@@ -3,9 +3,10 @@
 //! Provides RPC methods for managing keyboard shortcuts configuration.
 
 use crate::config::{Config, ShortcutsConfig};
-use crate::gateway::event_bus::GatewayEventBus;
+use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::sync::Arc;
 use tokio::sync::RwLock;
 
@@ -22,7 +23,8 @@ pub async fn handle_get(
     config: Arc<RwLock<Config>>,
 ) -> JsonRpcResponse {
     let cfg = config.read().await;
-    let shortcuts = cfg.shortcuts.as_ref().unwrap_or(&ShortcutsConfig::default());
+    let default_shortcuts = ShortcutsConfig::default();
+    let shortcuts = cfg.shortcuts.as_ref().unwrap_or(&default_shortcuts);
 
     let dto = ShortcutsConfigDto {
         summon: shortcuts.summon.clone(),
@@ -70,12 +72,12 @@ pub async fn handle_update(
         }
 
         if let Some(shortcuts) = &mut cfg.shortcuts {
-            shortcuts.summon = dto.summon;
-            shortcuts.cancel = dto.cancel;
-            shortcuts.command_prompt = dto.command_prompt;
+            shortcuts.summon = dto.summon.clone();
+            shortcuts.cancel = dto.cancel.clone();
+            shortcuts.command_prompt = dto.command_prompt.clone();
         }
 
-        if let Err(e) = cfg.save_to_file() {
+        if let Err(e) = cfg.save() {
             return JsonRpcResponse::error(
                 request.id,
                 INTERNAL_ERROR,
@@ -85,10 +87,12 @@ pub async fn handle_update(
     }
 
     // Broadcast config change event
-    let _ = event_bus.publish(
-        "config.shortcuts.changed",
-        serde_json::json!({ "timestamp": chrono::Utc::now().timestamp_millis() }),
-    );
+    let event = GatewayEvent::ConfigChanged(ConfigChangedEvent {
+        section: Some("shortcuts".to_string()),
+        value: serde_json::to_value(&dto).unwrap_or(Value::Null),
+        timestamp: chrono::Utc::now().timestamp_millis(),
+    });
+    let _ = event_bus.publish_json(&event);
 
     JsonRpcResponse::success(request.id, serde_json::json!({ "success": true }))
 }
