@@ -1,31 +1,31 @@
-//! Workspace CRUD, channel active agent, and maintenance operations
+//! AgentEnv CRUD, channel active agent, and maintenance operations
 
 use chrono::{DateTime, Utc};
 use rusqlite::{params, OptionalExtension};
 use std::collections::HashMap;
 use tracing::{debug, info};
 
-use super::{CacheState, Workspace, WorkspaceError, WorkspaceManager};
+use super::{CacheState, AgentEnv, AgentEnvError, AgentEnvStore};
 
-impl WorkspaceManager {
+impl AgentEnvStore {
     // =========================================================================
-    // Workspace CRUD
+    // AgentEnv CRUD
     // =========================================================================
 
-    /// Create a new workspace
+    /// Create a new agent environment
     pub async fn create(
         &self,
         id: &str,
         profile: &str,
         description: Option<&str>,
-    ) -> Result<Workspace, WorkspaceError> {
+    ) -> Result<AgentEnv, AgentEnvError> {
         // Validate profile exists
         if self.get_profile(profile).is_none() {
-            return Err(WorkspaceError::ProfileNotFound(profile.to_string()));
+            return Err(AgentEnvError::ProfileNotFound(profile.to_string()));
         }
 
         let now = Utc::now();
-        let workspace = Workspace {
+        let env = AgentEnv {
             id: id.to_string(),
             profile: profile.to_string(),
             created_at: now,
@@ -44,108 +44,108 @@ impl WorkspaceManager {
         };
 
         let conn = self.conn.lock().map_err(|e| {
-            WorkspaceError::Database(format!("Lock error: {}", e))
+            AgentEnvError::Database(format!("Lock error: {}", e))
         })?;
 
         conn.execute(
-            "INSERT INTO workspaces (id, profile, created_at, last_active_at, description, name)
+            "INSERT INTO agent_envs (id, profile, created_at, last_active_at, description, name)
              VALUES (?, ?, ?, ?, ?, ?)",
             params![
-                &workspace.id,
-                &workspace.profile,
+                &env.id,
+                &env.profile,
                 now.timestamp(),
                 now.timestamp(),
-                &workspace.description,
-                &workspace.name,
+                &env.description,
+                &env.name,
             ],
         )
         .map_err(|e| {
             if e.to_string().contains("UNIQUE constraint") {
-                WorkspaceError::AlreadyExists(id.to_string())
+                AgentEnvError::AlreadyExists(id.to_string())
             } else {
-                WorkspaceError::Database(format!("Insert failed: {}", e))
+                AgentEnvError::Database(format!("Insert failed: {}", e))
             }
         })?;
 
-        info!("Created workspace '{}' with profile '{}'", id, profile);
+        info!("Created agent env '{}' with profile '{}'", id, profile);
 
-        Ok(workspace)
+        Ok(env)
     }
 
-    /// Get a workspace by ID
-    pub async fn get(&self, id: &str) -> Result<Option<Workspace>, WorkspaceError> {
+    /// Get an agent environment by ID
+    pub async fn get(&self, id: &str) -> Result<Option<AgentEnv>, AgentEnvError> {
         let conn = self.conn.lock().map_err(|e| {
-            WorkspaceError::Database(format!("Lock error: {}", e))
+            AgentEnvError::Database(format!("Lock error: {}", e))
         })?;
 
         let result = conn.query_row(
             "SELECT id, profile, created_at, last_active_at, cache_state, env_vars, description,
                     name, icon, is_archived, decay_rate, permanent_fact_types,
                     default_model, system_prompt_override, allowed_tools
-             FROM workspaces WHERE id = ? AND archived = 0",
+             FROM agent_envs WHERE id = ? AND archived = 0",
             params![id],
             |row| {
-                Self::row_to_workspace(row)
+                Self::row_to_agent_env(row)
             },
         );
 
         match result {
             Ok(ws) => Ok(Some(ws)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(WorkspaceError::Database(e.to_string())),
+            Err(e) => Err(AgentEnvError::Database(e.to_string())),
         }
     }
 
-    /// List all workspaces
-    pub async fn list(&self, include_archived: bool) -> Result<Vec<Workspace>, WorkspaceError> {
+    /// List all agent environments
+    pub async fn list(&self, include_archived: bool) -> Result<Vec<AgentEnv>, AgentEnvError> {
         let conn = self.conn.lock().map_err(|e| {
-            WorkspaceError::Database(format!("Lock error: {}", e))
+            AgentEnvError::Database(format!("Lock error: {}", e))
         })?;
 
         let query = if include_archived {
             "SELECT id, profile, created_at, last_active_at, cache_state, env_vars, description,
                     name, icon, is_archived, decay_rate, permanent_fact_types,
                     default_model, system_prompt_override, allowed_tools
-             FROM workspaces ORDER BY last_active_at DESC"
+             FROM agent_envs ORDER BY last_active_at DESC"
         } else {
             "SELECT id, profile, created_at, last_active_at, cache_state, env_vars, description,
                     name, icon, is_archived, decay_rate, permanent_fact_types,
                     default_model, system_prompt_override, allowed_tools
-             FROM workspaces WHERE archived = 0 ORDER BY last_active_at DESC"
+             FROM agent_envs WHERE archived = 0 ORDER BY last_active_at DESC"
         };
 
         let mut stmt = conn.prepare(query)
-            .map_err(|e| WorkspaceError::Database(e.to_string()))?;
+            .map_err(|e| AgentEnvError::Database(e.to_string()))?;
 
-        let workspaces = stmt
-            .query_map([], Self::row_to_workspace)
-            .map_err(|e| WorkspaceError::Database(e.to_string()))?
+        let envs = stmt
+            .query_map([], Self::row_to_agent_env)
+            .map_err(|e| AgentEnvError::Database(e.to_string()))?
             .filter_map(|r| r.ok())
             .collect();
 
-        Ok(workspaces)
+        Ok(envs)
     }
 
-    /// Update workspace metadata (name, description, icon)
+    /// Update agent environment metadata (name, description, icon)
     ///
     /// Only non-None fields are applied. Uses COALESCE to preserve existing
-    /// values for fields not provided. Returns the updated workspace,
-    /// or None if the workspace was not found.
+    /// values for fields not provided. Returns the updated agent environment,
+    /// or None if the agent environment was not found.
     pub async fn update(
         &self,
         id: &str,
         name: Option<&str>,
         description: Option<&str>,
         icon: Option<&str>,
-    ) -> Result<Option<Workspace>, WorkspaceError> {
+    ) -> Result<Option<AgentEnv>, AgentEnvError> {
         if id == "global" {
-            return Err(WorkspaceError::CannotModifyGlobal);
+            return Err(AgentEnvError::CannotModifyGlobal);
         }
 
         // Scope the MutexGuard so it is dropped before any .await
         let affected = {
             let conn = self.conn.lock().map_err(|e| {
-                WorkspaceError::Database(format!("Lock error: {}", e))
+                AgentEnvError::Database(format!("Lock error: {}", e))
             })?;
 
             let now = Utc::now().timestamp();
@@ -154,7 +154,7 @@ impl WorkspaceManager {
             let icon_owned = icon.map(|s| s.to_string());
 
             conn.execute(
-                "UPDATE workspaces SET
+                "UPDATE agent_envs SET
                     name = COALESCE(?1, name),
                     description = COALESCE(?2, description),
                     icon = COALESCE(?3, icon),
@@ -162,88 +162,88 @@ impl WorkspaceManager {
                  WHERE id = ?5",
                 params![name_owned, desc_owned, icon_owned, now, id],
             )
-            .map_err(|e| WorkspaceError::Database(format!("Update failed: {}", e)))?
+            .map_err(|e| AgentEnvError::Database(format!("Update failed: {}", e)))?
         };
 
         if affected == 0 {
             return Ok(None);
         }
 
-        debug!("Updated workspace '{}' metadata", id);
+        debug!("Updated agent env '{}' metadata", id);
         self.get(id).await
     }
 
-    /// Update workspace's last active timestamp
-    pub async fn touch(&self, id: &str) -> Result<(), WorkspaceError> {
+    /// Update last active timestamp
+    pub async fn touch(&self, id: &str) -> Result<(), AgentEnvError> {
         let conn = self.conn.lock().map_err(|e| {
-            WorkspaceError::Database(format!("Lock error: {}", e))
+            AgentEnvError::Database(format!("Lock error: {}", e))
         })?;
 
         conn.execute(
-            "UPDATE workspaces SET last_active_at = ? WHERE id = ?",
+            "UPDATE agent_envs SET last_active_at = ? WHERE id = ?",
             params![Utc::now().timestamp(), id],
         )
-        .map_err(|e| WorkspaceError::Database(e.to_string()))?;
+        .map_err(|e| AgentEnvError::Database(e.to_string()))?;
 
         Ok(())
     }
 
-    /// Update workspace's cache state
+    /// Update cache state
     pub async fn update_cache_state(
         &self,
         id: &str,
         cache_state: &CacheState,
-    ) -> Result<(), WorkspaceError> {
+    ) -> Result<(), AgentEnvError> {
         let conn = self.conn.lock().map_err(|e| {
-            WorkspaceError::Database(format!("Lock error: {}", e))
+            AgentEnvError::Database(format!("Lock error: {}", e))
         })?;
 
         let cache_json = serde_json::to_string(cache_state)
-            .map_err(|e| WorkspaceError::Database(format!("Serialize error: {}", e)))?;
+            .map_err(|e| AgentEnvError::Database(format!("Serialize error: {}", e)))?;
 
         conn.execute(
-            "UPDATE workspaces SET cache_state = ?, last_active_at = ? WHERE id = ?",
+            "UPDATE agent_envs SET cache_state = ?, last_active_at = ? WHERE id = ?",
             params![cache_json, Utc::now().timestamp(), id],
         )
-        .map_err(|e| WorkspaceError::Database(e.to_string()))?;
+        .map_err(|e| AgentEnvError::Database(e.to_string()))?;
 
-        debug!("Updated cache state for workspace '{}'", id);
+        debug!("Updated cache state for agent '{}'", id);
 
         Ok(())
     }
 
-    /// Archive a workspace (soft delete)
-    pub async fn archive(&self, id: &str) -> Result<bool, WorkspaceError> {
+    /// Archive an agent environment (soft delete)
+    pub async fn archive(&self, id: &str) -> Result<bool, AgentEnvError> {
         if id == "global" {
-            return Err(WorkspaceError::CannotModifyGlobal);
+            return Err(AgentEnvError::CannotModifyGlobal);
         }
 
         let conn = self.conn.lock().map_err(|e| {
-            WorkspaceError::Database(format!("Lock error: {}", e))
+            AgentEnvError::Database(format!("Lock error: {}", e))
         })?;
 
         let affected = conn
-            .execute("UPDATE workspaces SET archived = 1 WHERE id = ?", params![id])
-            .map_err(|e| WorkspaceError::Database(e.to_string()))?;
+            .execute("UPDATE agent_envs SET archived = 1 WHERE id = ?", params![id])
+            .map_err(|e| AgentEnvError::Database(e.to_string()))?;
 
         if affected > 0 {
-            info!("Archived workspace '{}'", id);
+            info!("Archived agent env '{}'", id);
         }
 
         Ok(affected > 0)
     }
 
-    /// Delete a workspace permanently
-    pub async fn delete(&self, id: &str) -> Result<bool, WorkspaceError> {
+    /// Delete an agent environment permanently
+    pub async fn delete(&self, id: &str) -> Result<bool, AgentEnvError> {
         if id == "global" {
-            return Err(WorkspaceError::CannotModifyGlobal);
+            return Err(AgentEnvError::CannotModifyGlobal);
         }
 
         let conn = self.conn.lock().map_err(|e| {
-            WorkspaceError::Database(format!("Lock error: {}", e))
+            AgentEnvError::Database(format!("Lock error: {}", e))
         })?;
 
-        // Remove any channel_active_agent references pointing to this workspace (agent_id = workspace_id in 1:1 model)
+        // Remove any channel_active_agent references pointing to this agent (agent_id = agent_id in 1:1 model)
         conn.execute(
             "DELETE FROM channel_active_agent WHERE agent_id = ?",
             params![id],
@@ -251,11 +251,11 @@ impl WorkspaceManager {
         .ok();
 
         let affected = conn
-            .execute("DELETE FROM workspaces WHERE id = ?", params![id])
-            .map_err(|e| WorkspaceError::Database(e.to_string()))?;
+            .execute("DELETE FROM agent_envs WHERE id = ?", params![id])
+            .map_err(|e| AgentEnvError::Database(e.to_string()))?;
 
         if affected > 0 {
-            info!("Deleted workspace '{}'", id);
+            info!("Deleted agent env '{}'", id);
         }
 
         Ok(affected > 0)
@@ -267,95 +267,84 @@ impl WorkspaceManager {
 
     /// Set the active agent for a channel+peer combination.
     ///
-    /// Enforces 1:1 constraint: an agent may only be bound to one channel at a time.
-    /// Returns `AgentAlreadyBound` if the agent is already bound to a different channel.
-    pub fn set_active_agent(&self, channel: &str, peer_id: &str, agent_id: &str) -> Result<(), WorkspaceError> {
+    /// Bind an agent to a channel (many-to-one).
+    ///
+    /// Multiple channels can be bound to the same agent, but each channel
+    /// can only be bound to one agent. Re-binding a channel replaces the
+    /// previous binding.
+    pub fn set_active_agent(&self, channel: &str, agent_id: &str) -> Result<(), AgentEnvError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let now = Utc::now().timestamp();
 
-        // 1:1 constraint: check if agent is already bound to another channel
-        let existing: Option<String> = conn.prepare(
-            "SELECT channel FROM channel_active_agent WHERE agent_id = ?1 AND channel != ?2"
-        ).map_err(|e| WorkspaceError::Database(e.to_string()))?
-        .query_row(params![agent_id, channel], |row| row.get(0))
-        .optional()
-        .map_err(|e| WorkspaceError::Database(e.to_string()))?;
-
-        if let Some(occupied_channel) = existing {
-            return Err(WorkspaceError::AgentAlreadyBound {
-                agent_id: agent_id.to_string(),
-                channel: occupied_channel,
-            });
-        }
-
-        // Clear all existing bindings for this channel (any peer_id) before inserting
+        // Clear existing binding for this channel before inserting
         conn.execute(
             "DELETE FROM channel_active_agent WHERE channel = ?1",
             params![channel],
-        ).map_err(|e| WorkspaceError::Database(e.to_string()))?;
+        ).map_err(|e| AgentEnvError::Database(e.to_string()))?;
 
         conn.execute(
-            "INSERT INTO channel_active_agent (channel, peer_id, agent_id, updated_at)
-             VALUES (?1, ?2, ?3, ?4)",
-            params![channel, peer_id, agent_id, now],
-        ).map_err(|e| WorkspaceError::Database(e.to_string()))?;
+            "INSERT INTO channel_active_agent (channel, agent_id, updated_at)
+             VALUES (?1, ?2, ?3)",
+            params![channel, agent_id, now],
+        ).map_err(|e| AgentEnvError::Database(e.to_string()))?;
         Ok(())
     }
 
-    /// Clear the active agent override for a channel+peer combination.
+    /// Clear the agent binding for a channel.
     ///
-    /// This restores default routing (config bindings / default_agent) for
-    /// the given channel+peer. Called when user switches back to "main".
-    pub fn clear_active_agent(&self, channel: &str, _peer_id: &str) -> Result<(), WorkspaceError> {
+    /// This restores the channel to an unbound state. Called when unbinding
+    /// an agent or when deleting an agent that is currently bound.
+    pub fn clear_active_agent(&self, channel: &str) -> Result<(), AgentEnvError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
-        // Clear all bindings for this channel (any peer_id) to ensure clean unbind
         conn.execute(
             "DELETE FROM channel_active_agent WHERE channel = ?1",
             params![channel],
-        ).map_err(|e| WorkspaceError::Database(e.to_string()))?;
+        ).map_err(|e| AgentEnvError::Database(e.to_string()))?;
         Ok(())
     }
 
-    /// Get the active agent for a channel+peer combination
-    pub fn get_active_agent(&self, channel: &str, peer_id: &str) -> Result<Option<String>, WorkspaceError> {
+    /// Get the active agent for a channel.
+    ///
+    /// Returns the agent_id bound to this channel, or None if unbound.
+    pub fn get_active_agent(&self, channel: &str) -> Result<Option<String>, AgentEnvError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
-            "SELECT agent_id FROM channel_active_agent WHERE channel = ?1 AND peer_id = ?2"
-        ).map_err(|e| WorkspaceError::Database(e.to_string()))?;
-        let result = stmt.query_row(params![channel, peer_id], |row| row.get::<_, String>(0));
+            "SELECT agent_id FROM channel_active_agent WHERE channel = ?1"
+        ).map_err(|e| AgentEnvError::Database(e.to_string()))?;
+        let result = stmt.query_row(params![channel], |row| row.get::<_, String>(0));
         match result {
             Ok(id) => Ok(Some(id)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(WorkspaceError::Database(e.to_string())),
+            Err(e) => Err(AgentEnvError::Database(e.to_string())),
         }
     }
 
     /// Reverse lookup: which channel is this agent bound to?
-    pub fn get_channel_for_agent(&self, agent_id: &str) -> Result<Option<String>, WorkspaceError> {
+    pub fn get_channel_for_agent(&self, agent_id: &str) -> Result<Option<String>, AgentEnvError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT channel FROM channel_active_agent WHERE agent_id = ?1 LIMIT 1"
-        ).map_err(|e| WorkspaceError::Database(e.to_string()))?;
+        ).map_err(|e| AgentEnvError::Database(e.to_string()))?;
         let result = stmt.query_row(params![agent_id], |row| row.get::<_, String>(0));
         match result {
             Ok(ch) => Ok(Some(ch)),
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(WorkspaceError::Database(e.to_string())),
+            Err(e) => Err(AgentEnvError::Database(e.to_string())),
         }
     }
 
     /// Get all agent→channel bindings (for Panel agents.bindings RPC).
-    pub fn get_all_agent_bindings(&self) -> Result<std::collections::HashMap<String, String>, WorkspaceError> {
+    pub fn get_all_agent_bindings(&self) -> Result<std::collections::HashMap<String, String>, AgentEnvError> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(
             "SELECT DISTINCT agent_id, channel FROM channel_active_agent"
-        ).map_err(|e| WorkspaceError::Database(e.to_string()))?;
+        ).map_err(|e| AgentEnvError::Database(e.to_string()))?;
         let rows = stmt.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        }).map_err(|e| WorkspaceError::Database(e.to_string()))?;
+        }).map_err(|e| AgentEnvError::Database(e.to_string()))?;
         let mut map = std::collections::HashMap::new();
         for row in rows {
-            let (agent_id, channel) = row.map_err(|e| WorkspaceError::Database(e.to_string()))?;
+            let (agent_id, channel) = row.map_err(|e| AgentEnvError::Database(e.to_string()))?;
             map.insert(agent_id, channel);
         }
         Ok(map)
@@ -365,8 +354,8 @@ impl WorkspaceManager {
     // Maintenance
     // =========================================================================
 
-    /// Archive inactive workspaces
-    pub async fn archive_inactive(&self) -> Result<usize, WorkspaceError> {
+    /// Archive inactive agent environments
+    pub async fn archive_inactive(&self) -> Result<usize, AgentEnvError> {
         if self.config.archive_after_days == 0 {
             return Ok(0);
         }
@@ -375,19 +364,19 @@ impl WorkspaceManager {
             - (self.config.archive_after_days as i64 * 24 * 60 * 60);
 
         let conn = self.conn.lock().map_err(|e| {
-            WorkspaceError::Database(format!("Lock error: {}", e))
+            AgentEnvError::Database(format!("Lock error: {}", e))
         })?;
 
         let affected = conn
             .execute(
-                "UPDATE workspaces SET archived = 1
+                "UPDATE agent_envs SET archived = 1
                  WHERE last_active_at < ? AND id != 'global' AND archived = 0",
                 params![threshold],
             )
-            .map_err(|e| WorkspaceError::Database(e.to_string()))?;
+            .map_err(|e| AgentEnvError::Database(e.to_string()))?;
 
         if affected > 0 {
-            info!("Archived {} inactive workspaces", affected);
+            info!("Archived {} inactive agent environments", affected);
         }
 
         Ok(affected)
@@ -397,8 +386,8 @@ impl WorkspaceManager {
     // Internal Helpers
     // =========================================================================
 
-    /// Parse a workspace row from SQLite
-    fn row_to_workspace(row: &rusqlite::Row) -> rusqlite::Result<Workspace> {
+    /// Parse an agent environment row from SQLite
+    fn row_to_agent_env(row: &rusqlite::Row) -> rusqlite::Result<AgentEnv> {
         let cache_state_json: Option<String> = row.get(4)?;
         let env_vars_json: Option<String> = row.get(5)?;
         let permanent_fact_types_json: Option<String> = row.get(11)?;
@@ -407,7 +396,7 @@ impl WorkspaceManager {
         let name: String = row.get::<_, Option<String>>(7)?
             .unwrap_or_else(|| ws_id.clone());
 
-        Ok(Workspace {
+        Ok(AgentEnv {
             id: ws_id,
             profile: row.get(1)?,
             created_at: DateTime::from_timestamp(row.get::<_, i64>(2)?, 0)

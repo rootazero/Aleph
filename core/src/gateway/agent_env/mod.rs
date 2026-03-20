@@ -1,13 +1,14 @@
-//! Workspace Manager
+//! Agent Environment Store
 //!
-//! Workspaces provide context isolation and profile-based configuration.
-//! Each workspace is an instance of a profile, with its own session and cache state.
+//! Each agent has an environment (AgentEnv) that provides context isolation
+//! and profile-based configuration. An AgentEnv is a runtime instance of a
+//! profile, with its own session, cache state, and memory scope.
 //!
 //! # Architecture
 //!
 //! ```text
-//! Profile (Static Template)     Workspace (Runtime Instance)
-//! ├── model binding        →    ├── session_key (ws-{id})
+//! Profile (Static Template)     AgentEnv (Runtime Instance)
+//! ├── model binding        →    ├── session_key
 //! ├── tool whitelist       →    ├── cache_state
 //! ├── system_prompt        →    └── env_vars
 //! └── temperature
@@ -16,16 +17,16 @@
 //! # Example
 //!
 //! ```rust,ignore
-//! let manager = WorkspaceManager::new(config)?;
+//! let store = AgentEnvStore::new(config)?;
 //!
-//! // Create a workspace from a profile
-//! let ws = manager.create("project-x", "coding", None).await?;
+//! // Create an agent environment from a profile
+//! let env = store.create("project-x", "coding", None).await?;
 //!
-//! // Set active agent for a channel+peer
-//! manager.set_active_agent("telegram", "user-123", "project-x")?;
+//! // Bind agent to channel (1:1)
+//! store.set_active_agent("telegram", "project-x")?;
 //!
-//! // Get active agent for a channel+peer
-//! let agent_id = manager.get_active_agent("telegram", "user-123")?;
+//! // Get active agent for a channel
+//! let agent_id = store.get_active_agent("telegram")?;
 //! ```
 
 use chrono::{DateTime, Utc};
@@ -44,35 +45,35 @@ use crate::memory::namespace::NamespaceScope;
 use crate::memory::store::types::SearchFilter;
 use crate::routing::SessionKey;
 
-/// Default workspace identifier (maps to the "main" agent)
-pub const DEFAULT_WORKSPACE: &str = "main";
+/// Default agent identifier
+pub const DEFAULT_AGENT: &str = "main";
 
 // =============================================================================
-// WorkspaceFilter
+// AgentEnvFilter
 // =============================================================================
 
-/// Filter for selecting workspaces when querying memory facts.
+/// Filter for selecting agents when querying memory facts.
 #[derive(Debug, Clone)]
-pub enum WorkspaceFilter {
-    /// Filter to a single workspace by id
+pub enum AgentEnvFilter {
+    /// Filter to a single agent by id
     Single(String),
-    /// Filter to multiple workspaces by id
+    /// Filter to multiple agents by id
     Multiple(Vec<String>),
-    /// No filtering — include all workspaces
+    /// No filtering — include all agents
     All,
 }
 
-impl WorkspaceFilter {
+impl AgentEnvFilter {
     /// Convert the filter to a SQL WHERE clause fragment.
     ///
     /// Returns a string suitable for use in a SQL `WHERE` clause that filters
     /// on the `agent` column.
     pub fn to_sql_filter(&self) -> String {
         match self {
-            WorkspaceFilter::Single(id) => {
+            AgentEnvFilter::Single(id) => {
                 format!("agent = '{}'", id.replace('\'', "''"))
             }
-            WorkspaceFilter::Multiple(ids) => {
+            AgentEnvFilter::Multiple(ids) => {
                 if ids.is_empty() {
                     return "1=0".to_string(); // match nothing
                 }
@@ -82,78 +83,78 @@ impl WorkspaceFilter {
                     .collect();
                 format!("agent IN ({})", escaped.join(", "))
             }
-            WorkspaceFilter::All => "1=1".to_string(),
+            AgentEnvFilter::All => "1=1".to_string(),
         }
     }
 }
 
 // =============================================================================
-// WorkspaceContext
+// AgentEnvContext
 // =============================================================================
 
-/// Runtime context for the active workspace.
+/// Runtime context for the active agent environment.
 ///
 /// Created from a Session, flows through the Agent Loop to all memory
-/// operations.  Carries the workspace identifier and namespace scope so
+/// operations.  Carries the agent identifier and namespace scope so
 /// that every store call is automatically scoped.
 #[derive(Debug, Clone)]
-pub struct WorkspaceContext {
-    /// Active workspace identifier.
-    pub workspace_id: String,
+pub struct AgentEnvContext {
+    /// Active agent identifier.
+    pub agent_id: String,
     /// Namespace scope for access control.
     pub namespace: NamespaceScope,
 }
 
-impl WorkspaceContext {
-    /// Create a new workspace context.
-    pub fn new(workspace_id: impl Into<String>, namespace: NamespaceScope) -> Self {
+impl AgentEnvContext {
+    /// Create a new agent environment context.
+    pub fn new(agent_id: impl Into<String>, namespace: NamespaceScope) -> Self {
         Self {
-            workspace_id: workspace_id.into(),
+            agent_id: agent_id.into(),
             namespace,
         }
     }
 
     /// Convenience constructor for the default owner context.
     ///
-    /// Uses `DEFAULT_WORKSPACE` ("default") and `NamespaceScope::Owner`.
+    /// Uses `DEFAULT_AGENT` ("default") and `NamespaceScope::Owner`.
     pub fn default_owner() -> Self {
         Self {
-            workspace_id: DEFAULT_WORKSPACE.to_string(),
+            agent_id: DEFAULT_AGENT.to_string(),
             namespace: NamespaceScope::Owner,
         }
     }
 
-    /// Build a `SearchFilter` pre-populated with this context's workspace
+    /// Build a `SearchFilter` pre-populated with this agent context
     /// and namespace, restricted to valid facts only.
     pub fn to_search_filter(&self) -> SearchFilter {
         SearchFilter::new()
             .with_namespace(self.namespace.clone())
-            .with_workspace(WorkspaceFilter::Single(
-                self.workspace_id.clone(),
+            .with_agent_filter(AgentEnvFilter::Single(
+                self.agent_id.clone(),
             ))
             .with_valid_only()
     }
 
-    /// Return a reference to the workspace identifier.
-    pub fn workspace_id(&self) -> &str {
-        &self.workspace_id
+    /// Return a reference to the agent identifier.
+    pub fn agent_id(&self) -> &str {
+        &self.agent_id
     }
 }
 
 // =============================================================================
-// Workspace
+// AgentEnv
 // =============================================================================
 
-/// A workspace instance - runtime state derived from a profile
+/// Agent environment — per-agent runtime state derived from a profile
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Workspace {
-    /// Unique workspace identifier (e.g., "project-aleph")
+pub struct AgentEnv {
+    /// Unique agent environment identifier (e.g., "project-aleph")
     pub id: String,
 
-    /// Profile this workspace inherits from (e.g., "coding")
+    /// Profile this agent environment inherits from (e.g., "coding")
     pub profile: String,
 
-    /// When this workspace was created
+    /// When this agent environment was created
     pub created_at: DateTime<Utc>,
 
     /// Last activity timestamp
@@ -162,7 +163,7 @@ pub struct Workspace {
     /// Provider-side context caching state
     pub cache_state: CacheState,
 
-    /// Environment variables specific to this workspace
+    /// Environment variables specific to this agent
     #[serde(default)]
     pub env_vars: HashMap<String, String>,
 
@@ -177,7 +178,7 @@ pub struct Workspace {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
 
-    /// Whether this workspace is archived (soft-deleted)
+    /// Whether this agent environment is archived (soft-deleted)
     #[serde(default)]
     pub is_archived: bool,
 
@@ -185,7 +186,7 @@ pub struct Workspace {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub decay_rate: Option<f64>,
 
-    /// Fact types that should never decay in this workspace (stored as JSON array of strings)
+    /// Fact types that should never decay for this agent (stored as JSON array of strings)
     #[serde(default)]
     pub permanent_fact_types: Vec<String>,
 
@@ -193,17 +194,17 @@ pub struct Workspace {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_model: Option<String>,
 
-    /// System prompt override for this workspace
+    /// System prompt override
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_prompt_override: Option<String>,
 
-    /// Allowlist of tool names available in this workspace (empty = all tools)
+    /// Allowlist of tool names available (empty = all tools)
     #[serde(default)]
     pub allowed_tools: Vec<String>,
 }
 
-impl Workspace {
-    /// Create a new workspace
+impl AgentEnv {
+    /// Create a new agent environment
     pub fn new(id: impl Into<String>, profile: impl Into<String>) -> Self {
         let id = id.into();
         let now = Utc::now();
@@ -227,11 +228,11 @@ impl Workspace {
         }
     }
 
-    /// Get the session key for this workspace
+    /// Get the session key for this agent environment
     pub fn session_key(&self, agent_id: &str) -> SessionKey {
         SessionKey::Main {
             agent_id: agent_id.to_string(),
-            main_key: format!("ws-{}", self.id),
+            main_key: format!("agent-env-{}", self.id),
             epoch: 0,
         }
     }
@@ -241,7 +242,7 @@ impl Workspace {
         self.session_key(agent_id).to_key_string()
     }
 
-    /// Check if this is the global/default workspace
+    /// Check if this is the global/default agent
     pub fn is_global(&self) -> bool {
         self.id == "global" || self.id == "main"
     }
@@ -314,187 +315,187 @@ impl CacheState {
 }
 
 // =============================================================================
-// ActiveWorkspace
+// ActiveAgentEnv
 // =============================================================================
 
-/// Resolved workspace context for the current execution pipeline.
+/// Resolved agent environment for the current execution pipeline.
 ///
 /// This is the central data structure that flows through the entire execution
 /// pipeline (Thinker, Memory, Executor). It carries the resolved profile
-/// configuration and a memory filter scoped to this workspace.
+/// configuration and a memory filter scoped to this agent.
 ///
-/// Created via `from_manager()` (when a WorkspaceManager is available) or
+/// Created via `from_manager()` (when a AgentEnvStore is available) or
 /// `default_global()` (fallback when no manager exists).
 #[derive(Debug, Clone)]
-pub struct ActiveWorkspace {
-    /// The workspace identifier (e.g., "project-x", "global")
-    pub workspace_id: String,
+pub struct ActiveAgentEnv {
+    /// The agent identifier (e.g., "project-x", "global")
+    pub agent_id: String,
 
-    /// Resolved profile configuration for this workspace
+    /// Resolved profile configuration
     pub profile: ProfileConfig,
 
-    /// Memory filter scoped to this workspace
-    pub memory_filter: WorkspaceFilter,
+    /// Memory filter scoped to this agent
+    pub memory_filter: AgentEnvFilter,
 
-    /// Filesystem path to the workspace directory (for loading workspace files like SOUL.md)
-    pub workspace_path: Option<PathBuf>,
+    /// Filesystem path to the agent environment directory (for loading agent files like SOUL.md)
+    pub agent_env_path: Option<PathBuf>,
 }
 
-impl ActiveWorkspace {
-    /// Resolve the active workspace for an agent from the WorkspaceManager.
+impl ActiveAgentEnv {
+    /// Resolve the active agent environment from an agent from the AgentEnvStore.
     ///
-    /// Since Agent↔Workspace is 1:1, the agent_id is used directly as workspace_id.
-    /// Resolves the workspace's profile binding and builds a memory filter.
+    /// Since Agent↔AgentEnv is 1:1, the agent_id is used directly as agent_id.
+    /// Resolves the profile binding and builds a memory filter.
     ///
-    /// Falls back to a default global workspace if the workspace is not found.
+    /// Falls back to a default global agent environment if not found.
     pub async fn from_manager(
-        manager: &WorkspaceManager,
+        manager: &AgentEnvStore,
         agent_id: &str,
     ) -> Self {
-        let workspace = manager
+        let env = manager
             .get(agent_id)
             .await
             .ok()
             .flatten()
             .unwrap_or_else(|| {
-                debug!("Workspace '{}' not found, falling back to global", agent_id);
-                Workspace::new("global", "default")
+                debug!("AgentEnv '{}' not found, falling back to global", agent_id);
+                AgentEnv::new("global", "default")
             });
 
         let profile = manager
-            .get_profile(&workspace.profile)
+            .get_profile(&env.profile)
             .unwrap_or_else(|| {
                 debug!(
-                    "Profile '{}' not found for workspace '{}', using default",
-                    workspace.profile, workspace.id
+                    "Profile '{}' not found for agent '{}', using default",
+                    env.profile, env.id
                 );
                 ProfileConfig::default()
             });
 
         let memory_filter =
-            WorkspaceFilter::Single(workspace.id.clone());
+            AgentEnvFilter::Single(env.id.clone());
 
-        let workspace_path = Self::resolve_workspace_path(&workspace.id);
+        let agent_env_path = Self::resolve_agent_env_path(&env.id);
 
         Self {
-            workspace_id: workspace.id,
+            agent_id: env.id,
             profile,
             memory_filter,
-            workspace_path,
+            agent_env_path,
         }
     }
 
-    /// Build from a specific workspace ID (used by channel→workspace routing).
+    /// Build from a specific agent ID (used by channel→agent routing).
     ///
-    /// Unlike `from_manager()` which reads the user's active workspace,
-    /// this directly loads the specified workspace. Falls back to creating
-    /// a workspace with the given ID and default profile if not found.
-    pub async fn from_workspace_id(manager: &WorkspaceManager, workspace_id: &str) -> Self {
-        let workspace = manager
-            .get(workspace_id)
+    /// Unlike `from_manager()` which reads the active agent environment,
+    /// this directly loads the specified agent environment. Falls back to creating
+    /// an agent environment with the given ID and default profile if not found.
+    pub async fn from_agent_id(manager: &AgentEnvStore, agent_id: &str) -> Self {
+        let env = manager
+            .get(agent_id)
             .await
             .ok()
             .flatten()
-            .unwrap_or_else(|| Workspace::new(workspace_id, &manager.config.default_profile));
+            .unwrap_or_else(|| AgentEnv::new(agent_id, &manager.config.default_profile));
 
         let profile = manager
-            .get_profile(&workspace.profile)
+            .get_profile(&env.profile)
             .unwrap_or_else(|| {
                 debug!(
-                    "Profile '{}' not found for workspace '{}', using default",
-                    workspace.profile, workspace.id
+                    "Profile '{}' not found for agent '{}', using default",
+                    env.profile, env.id
                 );
                 ProfileConfig::default()
             });
 
         let memory_filter =
-            WorkspaceFilter::Single(workspace.id.clone());
+            AgentEnvFilter::Single(env.id.clone());
 
-        let workspace_path = Self::resolve_workspace_path(&workspace.id);
+        let agent_env_path = Self::resolve_agent_env_path(&env.id);
 
         Self {
-            workspace_id: workspace.id,
+            agent_id: env.id,
             profile,
             memory_filter,
-            workspace_path,
+            agent_env_path,
         }
     }
 
-    /// Create a default global workspace when no WorkspaceManager is available.
+    /// Create a default global agent environment when no AgentEnvStore is available.
     ///
-    /// Uses "global" as the workspace ID, default profile configuration,
+    /// Uses "global" as the agent ID, default profile configuration,
     /// and a memory filter scoped to "global".
     pub fn default_global() -> Self {
         Self {
-            workspace_id: "global".to_string(),
+            agent_id: "global".to_string(),
             profile: ProfileConfig::default(),
-            memory_filter: WorkspaceFilter::Single(
+            memory_filter: AgentEnvFilter::Single(
                 "global".to_string(),
             ),
-            workspace_path: dirs::home_dir().map(|h| h.join(".aleph")),
+            agent_env_path: dirs::home_dir().map(|h| h.join(".aleph")),
         }
     }
 
-    /// Resolve the workspace directory path from the workspace ID.
+    /// Resolve the agent environment directory path from the agent ID.
     ///
-    /// Convention: `~/.aleph/agents/{workspace_id}`
-    fn resolve_workspace_path(workspace_id: &str) -> Option<PathBuf> {
-        dirs::home_dir().map(|h| h.join(".aleph/agents").join(workspace_id))
+    /// Convention: `~/.aleph/agents/{agent_id}`
+    fn resolve_agent_env_path(agent_id: &str) -> Option<PathBuf> {
+        dirs::home_dir().map(|h| h.join(".aleph/agents").join(agent_id))
     }
 }
 
 // =============================================================================
-// WorkspaceManager
+// AgentEnvStore
 // =============================================================================
 
-/// Configuration for WorkspaceManager
+/// Configuration for AgentEnvStore
 #[derive(Debug, Clone)]
-pub struct WorkspaceManagerConfig {
-    /// Database path for workspace storage
+pub struct AgentEnvStoreConfig {
+    /// Database path for agent environment storage
     pub db_path: PathBuf,
-    /// Default profile for new workspaces
+    /// Default profile for new agent environments
     pub default_profile: String,
-    /// Auto-archive workspaces after N days of inactivity (0 = never)
+    /// Auto-archive agent environments after N days of inactivity (0 = never)
     pub archive_after_days: u32,
 }
 
-impl Default for WorkspaceManagerConfig {
+impl Default for AgentEnvStoreConfig {
     fn default() -> Self {
         Self {
             db_path: dirs::home_dir()
                 .unwrap_or_else(|| PathBuf::from("/tmp"))
-                .join(".aleph/data/workspaces.db"),
+                .join(".aleph/data/agent_envs.db"),
             default_profile: "default".to_string(),
             archive_after_days: 30,
         }
     }
 }
 
-/// Workspace manager with SQLite persistence
-pub struct WorkspaceManager {
-    pub(super) config: WorkspaceManagerConfig,
+/// AgentEnv manager with SQLite persistence
+pub struct AgentEnvStore {
+    pub(super) config: AgentEnvStoreConfig,
     pub(super) conn: Arc<Mutex<Connection>>,
     /// In-memory profile cache (loaded from config)
     pub(super) profiles: Arc<Mutex<HashMap<String, ProfileConfig>>>,
 }
 
-impl WorkspaceManager {
-    /// Create a new workspace manager
-    pub fn new(config: WorkspaceManagerConfig) -> Result<Self, WorkspaceError> {
+impl AgentEnvStore {
+    /// Create a new agent environment store
+    pub fn new(config: AgentEnvStoreConfig) -> Result<Self, AgentEnvError> {
         // Ensure parent directory exists
         if let Some(parent) = config.db_path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| {
-                WorkspaceError::Database(format!("Failed to create db directory: {}", e))
+                AgentEnvError::Database(format!("Failed to create db directory: {}", e))
             })?;
         }
 
         let conn = Connection::open(&config.db_path).map_err(|e| {
-            WorkspaceError::Database(format!("Failed to open database: {}", e))
+            AgentEnvError::Database(format!("Failed to open database: {}", e))
         })?;
 
         Self::init_schema(&conn)?;
 
-        info!("Workspace manager initialized: {:?}", config.db_path);
+        info!("AgentEnvStore initialized: {:?}", config.db_path);
 
         Ok(Self {
             config,
@@ -504,15 +505,15 @@ impl WorkspaceManager {
     }
 
     /// Create with default configuration
-    pub fn with_defaults() -> Result<Self, WorkspaceError> {
-        Self::new(WorkspaceManagerConfig::default())
+    pub fn with_defaults() -> Result<Self, AgentEnvError> {
+        Self::new(AgentEnvStoreConfig::default())
     }
 
     /// Initialize database schema
-    fn init_schema(conn: &Connection) -> Result<(), WorkspaceError> {
+    fn init_schema(conn: &Connection) -> Result<(), AgentEnvError> {
         conn.execute_batch(
             r#"
-            CREATE TABLE IF NOT EXISTS workspaces (
+            CREATE TABLE IF NOT EXISTS agent_envs (
                 id TEXT PRIMARY KEY,
                 profile TEXT NOT NULL,
                 created_at INTEGER NOT NULL,
@@ -532,41 +533,39 @@ impl WorkspaceManager {
             );
 
             CREATE TABLE IF NOT EXISTS channel_active_agent (
-                channel TEXT NOT NULL,
-                peer_id TEXT NOT NULL,
+                channel TEXT NOT NULL PRIMARY KEY,
                 agent_id TEXT NOT NULL,
-                updated_at INTEGER,
-                PRIMARY KEY (channel, peer_id)
+                updated_at INTEGER
             );
 
-            CREATE INDEX IF NOT EXISTS idx_workspaces_profile ON workspaces(profile);
-            CREATE INDEX IF NOT EXISTS idx_workspaces_last_active ON workspaces(last_active_at);
+            CREATE INDEX IF NOT EXISTS idx_agent_envs_profile ON agent_envs(profile);
+            CREATE INDEX IF NOT EXISTS idx_agent_envs_last_active ON agent_envs(last_active_at);
             "#,
         )
-        .map_err(|e| WorkspaceError::Database(format!("Schema init failed: {}", e)))?;
+        .map_err(|e| AgentEnvError::Database(format!("Schema init failed: {}", e)))?;
 
         // Migrate: add columns that may be missing on older databases.
         // SQLite ALTER TABLE ADD COLUMN is a no-op error if column exists,
         // so we simply ignore "duplicate column name" errors.
         let migrations = [
-            "ALTER TABLE workspaces ADD COLUMN name TEXT NOT NULL DEFAULT ''",
-            "ALTER TABLE workspaces ADD COLUMN icon TEXT",
-            "ALTER TABLE workspaces ADD COLUMN is_archived INTEGER DEFAULT 0",
-            "ALTER TABLE workspaces ADD COLUMN decay_rate REAL",
-            "ALTER TABLE workspaces ADD COLUMN permanent_fact_types TEXT",
-            "ALTER TABLE workspaces ADD COLUMN default_model TEXT",
-            "ALTER TABLE workspaces ADD COLUMN system_prompt_override TEXT",
-            "ALTER TABLE workspaces ADD COLUMN allowed_tools TEXT",
+            "ALTER TABLE agent_envs ADD COLUMN name TEXT NOT NULL DEFAULT ''",
+            "ALTER TABLE agent_envs ADD COLUMN icon TEXT",
+            "ALTER TABLE agent_envs ADD COLUMN is_archived INTEGER DEFAULT 0",
+            "ALTER TABLE agent_envs ADD COLUMN decay_rate REAL",
+            "ALTER TABLE agent_envs ADD COLUMN permanent_fact_types TEXT",
+            "ALTER TABLE agent_envs ADD COLUMN default_model TEXT",
+            "ALTER TABLE agent_envs ADD COLUMN system_prompt_override TEXT",
+            "ALTER TABLE agent_envs ADD COLUMN allowed_tools TEXT",
         ];
         for sql in &migrations {
             let _ = conn.execute(sql, []);  // ignore "duplicate column" errors
         }
 
-        // Ensure global workspace exists
+        // Ensure global agent environment exists
         let now = Utc::now().timestamp();
         conn.execute(
-            "INSERT OR IGNORE INTO workspaces (id, profile, created_at, last_active_at, description, name)
-             VALUES ('global', 'default', ?, ?, 'Default global workspace', 'global')",
+            "INSERT OR IGNORE INTO agent_envs (id, profile, created_at, last_active_at, description, name)
+             VALUES ('global', 'default', ?, ?, 'Default global agent environment', 'global')",
             params![now, now],
         )
         .ok();
@@ -603,28 +602,28 @@ impl WorkspaceManager {
 // =============================================================================
 
 impl SessionKey {
-    /// Create a session key for a workspace
-    pub fn workspace(agent_id: impl Into<String>, workspace_id: impl Into<String>) -> Self {
+    /// Create a session key for an agent environment
+    pub fn agent_env(agent_id: impl Into<String>, env_id: impl Into<String>) -> Self {
         Self::Main {
             agent_id: agent_id.into(),
-            main_key: format!("ws-{}", workspace_id.into()),
+            main_key: format!("agent-env-{}", env_id.into()),
             epoch: 0,
         }
     }
 
-    /// Check if this is a workspace session key
-    pub fn is_workspace(&self) -> bool {
+    /// Check if this is an agent-env session key
+    pub fn is_agent_env(&self) -> bool {
         match self {
-            Self::Main { main_key, .. } => main_key.starts_with("ws-"),
+            Self::Main { main_key, .. } => main_key.starts_with("agent-env-"),
             _ => false,
         }
     }
 
-    /// Get the workspace ID if this is a workspace session key
-    pub fn workspace_id(&self) -> Option<&str> {
+    /// Get the env ID if this is an agent-env session key
+    pub fn env_id(&self) -> Option<&str> {
         match self {
-            Self::Main { main_key, .. } if main_key.starts_with("ws-") => {
-                Some(&main_key[3..])
+            Self::Main { main_key, .. } if main_key.starts_with("agent-env-") => {
+                Some(&main_key[10..])
             }
             _ => None,
         }
@@ -636,20 +635,20 @@ impl SessionKey {
 // =============================================================================
 
 #[derive(Debug, Error)]
-pub enum WorkspaceError {
+pub enum AgentEnvError {
     #[error("Database error: {0}")]
     Database(String),
 
-    #[error("Workspace not found: {0}")]
+    #[error("Agent environment not found: {0}")]
     NotFound(String),
 
-    #[error("Workspace already exists: {0}")]
+    #[error("Agent environment already exists: {0}")]
     AlreadyExists(String),
 
     #[error("Profile not found: {0}")]
     ProfileNotFound(String),
 
-    #[error("Cannot modify global workspace")]
+    #[error("Cannot modify global agent")]
     CannotModifyGlobal,
 
     #[error("Agent '{agent_id}' is already bound to channel '{channel}'")]
@@ -665,8 +664,8 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn test_config(path: PathBuf) -> WorkspaceManagerConfig {
-        WorkspaceManagerConfig {
+    fn test_config(path: PathBuf) -> AgentEnvStoreConfig {
+        AgentEnvStoreConfig {
             db_path: path,
             default_profile: "default".to_string(),
             archive_after_days: 30,
@@ -674,10 +673,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_workspace_creation() {
+    async fn test_agent_env_creation() {
         let temp = tempdir().unwrap();
         let config = test_config(temp.path().join("test.db"));
-        let manager = WorkspaceManager::new(config).unwrap();
+        let manager = AgentEnvStore::new(config).unwrap();
 
         // Load default profile
         let mut profiles = HashMap::new();
@@ -697,20 +696,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn test_workspace_session_key() {
-        let ws = Workspace::new("project-x", "coding");
+    async fn test_agent_env_session_key() {
+        let ws = AgentEnv::new("project-x", "coding");
         let key = ws.session_key("main");
 
-        assert_eq!(key.to_key_string(), "agent:main:ws-project-x");
-        assert!(key.is_workspace());
-        assert_eq!(key.workspace_id(), Some("project-x"));
+        assert_eq!(key.to_key_string(), "agent:main:agent-env-project-x");
+        assert!(key.is_agent_env());
+        assert_eq!(key.env_id(), Some("project-x"));
     }
 
     #[tokio::test]
-    async fn test_global_workspace_exists() {
+    async fn test_global_agent_env_exists() {
         let temp = tempdir().unwrap();
         let config = test_config(temp.path().join("test.db"));
-        let manager = WorkspaceManager::new(config).unwrap();
+        let manager = AgentEnvStore::new(config).unwrap();
 
         let global = manager.get("global").await.unwrap();
         assert!(global.is_some());
@@ -721,44 +720,45 @@ mod tests {
     async fn test_channel_active_agent() {
         let temp = tempdir().unwrap();
         let config = test_config(temp.path().join("test.db"));
-        let manager = WorkspaceManager::new(config).unwrap();
+        let manager = AgentEnvStore::new(config).unwrap();
 
-        // Set active agent for a channel+peer
-        manager.set_active_agent("telegram", "user-123", "my-agent").unwrap();
+        // Bind agent to channel
+        manager.set_active_agent("telegram", "my-agent").unwrap();
 
         // Get active agent
-        let agent = manager.get_active_agent("telegram", "user-123").unwrap();
+        let agent = manager.get_active_agent("telegram").unwrap();
         assert_eq!(agent, Some("my-agent".to_string()));
 
-        // Unknown peer returns None
-        let unknown = manager.get_active_agent("telegram", "unknown-user").unwrap();
-        assert_eq!(unknown, None);
-
-        // Update active agent (upsert)
-        manager.set_active_agent("telegram", "user-123", "new-agent").unwrap();
-        let updated = manager.get_active_agent("telegram", "user-123").unwrap();
+        // Update binding (rebind to different agent)
+        manager.set_active_agent("telegram", "new-agent").unwrap();
+        let updated = manager.get_active_agent("telegram").unwrap();
         assert_eq!(updated, Some("new-agent".to_string()));
 
         // Different channel returns None
-        let other_channel = manager.get_active_agent("discord", "user-123").unwrap();
+        let other_channel = manager.get_active_agent("discord").unwrap();
         assert_eq!(other_channel, None);
+
+        // Clear binding
+        manager.clear_active_agent("telegram").unwrap();
+        let cleared = manager.get_active_agent("telegram").unwrap();
+        assert_eq!(cleared, None);
     }
 
     #[tokio::test]
     async fn test_cannot_delete_global() {
         let temp = tempdir().unwrap();
         let config = test_config(temp.path().join("test.db"));
-        let manager = WorkspaceManager::new(config).unwrap();
+        let manager = AgentEnvStore::new(config).unwrap();
 
         let result = manager.delete("global").await;
-        assert!(matches!(result, Err(WorkspaceError::CannotModifyGlobal)));
+        assert!(matches!(result, Err(AgentEnvError::CannotModifyGlobal)));
     }
 
     #[tokio::test]
     async fn test_cache_state_update() {
         let temp = tempdir().unwrap();
         let config = test_config(temp.path().join("test.db"));
-        let manager = WorkspaceManager::new(config).unwrap();
+        let manager = AgentEnvStore::new(config).unwrap();
 
         manager.load_profiles(HashMap::from([
             ("coding".to_string(), ProfileConfig::default()),
@@ -780,22 +780,22 @@ mod tests {
     }
 
     #[test]
-    fn test_session_key_workspace_methods() {
-        let key = SessionKey::workspace("main", "coding");
-        assert_eq!(key.to_key_string(), "agent:main:ws-coding");
-        assert!(key.is_workspace());
-        assert_eq!(key.workspace_id(), Some("coding"));
+    fn test_session_key_agent_env_methods() {
+        let key = SessionKey::agent_env("main", "coding");
+        assert_eq!(key.to_key_string(), "agent:main:agent-env-coding");
+        assert!(key.is_agent_env());
+        assert_eq!(key.env_id(), Some("coding"));
 
         let main_key = SessionKey::main("main");
-        assert!(!main_key.is_workspace());
-        assert_eq!(main_key.workspace_id(), None);
+        assert!(!main_key.is_agent_env());
+        assert_eq!(main_key.env_id(), None);
     }
 
     #[tokio::test]
-    async fn test_active_workspace_from_manager() {
+    async fn test_active_agent_env_from_store() {
         let temp = tempdir().unwrap();
         let config = test_config(temp.path().join("test.db"));
-        let manager = WorkspaceManager::new(config).unwrap();
+        let manager = AgentEnvStore::new(config).unwrap();
 
         // Load profiles with a custom "coding" profile
         let coding_profile = ProfileConfig {
@@ -809,35 +809,35 @@ mod tests {
             ("coding".to_string(), coding_profile.clone()),
         ]));
 
-        // Create a workspace bound to the "coding" profile (agent_id = workspace_id in 1:1 model)
+        // Create an agent environment bound to the "coding" profile (agent_id = agent_id in 1:1 model)
         manager.create("project-x", "coding", Some("Test project")).await.unwrap();
 
-        // Resolve active workspace by agent_id — should get "project-x" with "coding" profile
-        let active = ActiveWorkspace::from_manager(&manager, "project-x").await;
-        assert_eq!(active.workspace_id, "project-x");
+        // Resolve active agent environment by agent_id — should get "project-x" with "coding" profile
+        let active = ActiveAgentEnv::from_manager(&manager, "project-x").await;
+        assert_eq!(active.agent_id, "project-x");
         assert_eq!(active.profile.model, Some("claude-sonnet".to_string()));
         assert_eq!(active.profile.temperature, Some(0.2));
         assert_eq!(active.profile.tools, vec!["git_*".to_string()]);
 
-        // Memory filter should be scoped to this workspace
+        // Memory filter should be scoped to this agent
         let filter_sql = active.memory_filter.to_sql_filter();
         assert!(filter_sql.contains("project-x"));
     }
 
     #[tokio::test]
-    async fn test_active_workspace_fallback_to_global() {
+    async fn test_active_agent_env_fallback_to_global() {
         let temp = tempdir().unwrap();
         let config = test_config(temp.path().join("test.db"));
-        let manager = WorkspaceManager::new(config).unwrap();
+        let manager = AgentEnvStore::new(config).unwrap();
 
         // Load only default profile (no custom profiles)
         manager.load_profiles(HashMap::new());
 
         // Non-existent agent_id → should fall back to "global"
-        let active = ActiveWorkspace::from_manager(&manager, "nonexistent-agent").await;
-        assert_eq!(active.workspace_id, "global");
+        let active = ActiveAgentEnv::from_manager(&manager, "nonexistent-agent").await;
+        assert_eq!(active.agent_id, "global");
 
-        // Profile should be the default (since global workspace uses "default" profile)
+        // Profile should be the default (since global agent environment uses "default" profile)
         assert!(active.profile.model.is_none());
         assert!(active.profile.tools.is_empty());
 
@@ -847,9 +847,9 @@ mod tests {
     }
 
     #[test]
-    fn test_active_workspace_default_global() {
-        let active = ActiveWorkspace::default_global();
-        assert_eq!(active.workspace_id, "global");
+    fn test_active_agent_env_default_global() {
+        let active = ActiveAgentEnv::default_global();
+        assert_eq!(active.agent_id, "global");
         assert!(active.profile.model.is_none());
         assert!(active.profile.tools.is_empty());
 
@@ -858,53 +858,53 @@ mod tests {
     }
 
     // -----------------------------------------------------------------------
-    // WorkspaceFilter unit tests (moved from memory::workspace)
+    // AgentEnvFilter unit tests (moved from memory module)
     // -----------------------------------------------------------------------
 
     #[test]
-    fn test_workspace_filter_sql() {
-        let f = WorkspaceFilter::Single("work".to_string());
+    fn test_agent_env_filter_sql() {
+        let f = AgentEnvFilter::Single("work".to_string());
         assert_eq!(f.to_sql_filter(), "agent = 'work'");
 
-        let f = WorkspaceFilter::Multiple(vec!["a".to_string(), "b".to_string()]);
+        let f = AgentEnvFilter::Multiple(vec!["a".to_string(), "b".to_string()]);
         assert_eq!(f.to_sql_filter(), "agent IN ('a', 'b')");
 
-        let f = WorkspaceFilter::Multiple(vec![]);
+        let f = AgentEnvFilter::Multiple(vec![]);
         assert_eq!(f.to_sql_filter(), "1=0");
 
-        let f = WorkspaceFilter::All;
+        let f = AgentEnvFilter::All;
         assert_eq!(f.to_sql_filter(), "1=1");
     }
 
     #[test]
-    fn test_workspace_filter_sql_injection_escape() {
-        let f = WorkspaceFilter::Single("it's".to_string());
+    fn test_agent_env_filter_sql_injection_escape() {
+        let f = AgentEnvFilter::Single("it's".to_string());
         assert_eq!(f.to_sql_filter(), "agent = 'it''s'");
 
-        let f = WorkspaceFilter::Multiple(vec!["o'reilly".to_string()]);
+        let f = AgentEnvFilter::Multiple(vec!["o'reilly".to_string()]);
         assert_eq!(f.to_sql_filter(), "agent IN ('o''reilly')");
     }
 
     // -----------------------------------------------------------------------
-    // WorkspaceContext unit tests (moved from memory::workspace)
+    // AgentEnvContext unit tests (moved from memory module)
     // -----------------------------------------------------------------------
 
     #[test]
-    fn test_workspace_context_default_owner() {
-        let ctx = WorkspaceContext::default_owner();
-        assert_eq!(ctx.workspace_id(), "main");
+    fn test_agent_env_context_default_owner() {
+        let ctx = AgentEnvContext::default_owner();
+        assert_eq!(ctx.agent_id(), "main");
         assert!(matches!(ctx.namespace, NamespaceScope::Owner));
     }
 
     #[test]
-    fn test_workspace_context_custom() {
-        let ctx = WorkspaceContext::new("crypto", NamespaceScope::Owner);
-        assert_eq!(ctx.workspace_id(), "crypto");
+    fn test_agent_env_context_custom() {
+        let ctx = AgentEnvContext::new("crypto", NamespaceScope::Owner);
+        assert_eq!(ctx.agent_id(), "crypto");
     }
 
     #[test]
-    fn test_workspace_context_to_search_filter() {
-        let ctx = WorkspaceContext::new("crypto", NamespaceScope::Owner);
+    fn test_agent_env_context_to_search_filter() {
+        let ctx = AgentEnvContext::new("crypto", NamespaceScope::Owner);
         let filter = ctx.to_search_filter();
         let sql = filter.to_lance_filter().unwrap();
         assert!(sql.contains("agent = 'crypto'"));
