@@ -1,6 +1,7 @@
 //! Pinecone reranking provider
 //!
-//! Uses `Api-Key` header (not Bearer). Documents sent as `[{text: "..."}]`.
+//! Uses `Api-Key` header (not Bearer) plus the required `X-Pinecone-Api-Version`
+//! header. Documents sent as `[{text: "..."}]`.
 //! API format: `{model, query, documents: [{text}], top_n}` → `data[].{index, score}`
 
 use async_trait::async_trait;
@@ -94,6 +95,10 @@ impl RerankProvider for PineconeRerankProvider {
             .client
             .post(self.api_url())
             .header("Api-Key", &self.config.api_key)
+            // Required by Pinecone's API gateway — a missing/stale version header
+            // is rejected before reaching the rerank model. Pinned to the current
+            // stable date (2025-10); bump when adopting a newer API revision.
+            .header("X-Pinecone-Api-Version", "2025-10")
             .json(&body)
             .send()
             .await
