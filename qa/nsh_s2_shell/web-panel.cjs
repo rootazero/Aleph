@@ -1,6 +1,7 @@
 // Drives the TSX Panel web package served by an isolated Gateway at /v1/panel/.
 // Invoked by run.py with a fixture file; never pointed at an installed Gateway.
 const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
 const { createHash, X509Certificate } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -19,7 +20,7 @@ async function layoutEntries(page) {
   }, LAYOUT_PREFIX);
 }
 
-function recordGraphFrames(page) {
+function recordRpcFrames(page, prefix) {
   const frames = [];
   page.on('websocket', (socket) => {
     if (new URL(socket.url()).pathname !== '/v1/ws') return;
@@ -31,7 +32,7 @@ function recordGraphFrames(page) {
     };
     socket.on('framesent', ({ payload }) => {
       const request = decode(payload);
-      if (request.method.startsWith('graph.')) pending.set(request.id, request);
+      if (request.method.startsWith(prefix)) pending.set(request.id, request);
     });
     socket.on('framereceived', ({ payload }) => {
       const response = decode(payload);
@@ -265,6 +266,49 @@ async function verifyNebula(page, fixture, frames, step, shot) {
   }
 }
 
+async function verifyObservation(page, fixture, frames, step, shot) {
+  await page.getByLabel('Open Teams', { exact: true }).click();
+  await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  await page.getByText('S4 publish notes', { exact: true }).waitFor();
+  await page.getByText('pending', { exact: true }).waitFor();
+  assert.equal(await page.getByText('S4 Private', { exact: true }).count(), 0);
+  await page.screenshot({ path: shot('observation-baseline') });
+
+  function writeFixture(count, status) {
+    execFileSync('python3', ['-c', `
+import sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    for _ in range(int(sys.argv[2])):
+        db.execute("UPDATE coord_tasks SET status = ? WHERE id = 's4-visible-task'", (sys.argv[3],))
+`, fixture.observation_db, String(count), status]);
+  }
+  writeFixture(1, 'completed');
+  await page.getByText('Refresh tasks', { exact: true }).click();
+  await page.getByText('completed', { exact: true }).waitFor();
+  writeFixture(257, 'paused');
+  await page.getByText('Refresh tasks', { exact: true }).click();
+  await page.getByText('paused', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 390, height: 720 });
+  await page.getByText('S4 publish notes', { exact: true }).waitFor();
+  await page.screenshot({ path: shot('observation-recovered-narrow') });
+  await page.setViewportSize({ width: 1100, height: 720 });
+  await page.getByText('All teams', { exact: true }).click();
+  await page.getByLabel('Open team S4 Release', { exact: true }).waitFor();
+  assert.equal(await page.getByLabel('Open team S4 Private', { exact: true }).count(), 0);
+
+  const reads = frames.filter(({ request }) => request.method === 'teams.list_tasks');
+  const statuses = reads.map(({ response }) => response.result?.observation?.status);
+  assert.equal(reads[0].request.params.observation.cursor, undefined);
+  const resync = statuses.indexOf('resync_required');
+  assert.ok(resync > 0, `retention expiry was not observed: ${statuses}`);
+  assert.equal(typeof reads[resync].request.params.observation.cursor, 'string');
+  assert.equal(reads[resync + 1].request.params.observation.cursor, undefined);
+  assert.equal(statuses[resync + 1], 'snapshot');
+  assert.deepEqual([...new Set(frames.map(({ request }) => request.method))].sort(),
+    ['teams.list', 'teams.list_tasks']);
+  step('scoped_task_observation', { statuses, privateTeamVisible: false, narrowWidth: 390 });
+}
+
 async function run(fixturePath) {
   const fixture = JSON.parse(await fs.readFile(fixturePath, 'utf8'));
   assert.equal(new URL(fixture.origin).hostname, '127.0.0.1');
@@ -279,7 +323,8 @@ async function run(fixturePath) {
   try {
     const context = await browser.newContext({ viewport: { width: 1100, height: 720 } });
     const page = await context.newPage();
-    const graphFrames = fixture.nebula ? recordGraphFrames(page) : [];
+    const observationFrames = fixture.observation_db ? recordRpcFrames(page, 'teams.') : [];
+    const graphFrames = fixture.nebula ? recordRpcFrames(page, 'graph.') : [];
     page.on('console', (message) => {
       if (message.type() === 'error' || message.type() === 'warning') {
         report.console.push(`${message.type()}: ${message.text()}`);
@@ -326,6 +371,8 @@ async function run(fixturePath) {
         throw error;
       }
     }
+
+    if (fixture.observation_db) await verifyObservation(page, fixture, observationFrames, step, shot);
 
     // 3. Settings → Menu: Capabilities first, Sessions hidden.
     await page.getByLabel('Settings', { exact: true }).first().click();

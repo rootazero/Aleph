@@ -25,6 +25,8 @@ pub struct ListTasksParams {
     pub status: Option<String>,
     #[serde(default)]
     pub owner: Option<String>,
+    #[serde(default)]
+    observation: Option<super::super::observation::ObservationRequest>,
 }
 
 /// Handle `teams.list_tasks` — list all `CoordTasks` for a team with optional status/owner filter
@@ -41,6 +43,22 @@ pub async fn handle_list_tasks(
     };
     if let Err(resp) = gate_team(request.id.clone(), &store, &params.team_id).await {
         return resp;
+    }
+    if let Some(observation) = params.observation {
+        if params.status.is_some() || params.owner.is_some() {
+            return JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                "Task observation requires an unfiltered team board",
+            );
+        }
+        let observation = super::super::observation::observe_tasks(
+            coord_store.as_ref(),
+            &params.team_id,
+            observation,
+        )
+        .await;
+        return JsonRpcResponse::success(request.id, json!({ "observation": observation }));
     }
 
     use crate::agents::swarm::tasks::CoordTaskStatus;

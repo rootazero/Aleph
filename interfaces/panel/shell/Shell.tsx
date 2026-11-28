@@ -11,6 +11,7 @@ import { Chat } from "../modules/Chat";
 import { MemoryNebula } from "../modules/MemoryNebula";
 import { Overview } from "../modules/Overview";
 import { Sessions } from "../modules/Sessions";
+import { Teams } from "../modules/Teams";
 import { Voice } from "../modules/Voice";
 import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
 import { CommandPalette } from "./CommandPalette";
@@ -18,7 +19,7 @@ import { bindCommands, type Command, type KeyedCommand, menuCommands, resolveKey
 import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
-import { type CommandSpec, type ConnectionState, createSdk, type Intent, type PanelEvent, type PanelSdk, type ShellAccess } from "./sdk";
+import { type CommandSpec, type ConnectionState, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelSdk, type ShellAccess } from "./sdk";
 import { Settings } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import type { PanelTab, PanelView, Slot } from "./view";
@@ -53,10 +54,12 @@ export function Shell() {
   // Keep only the last confirmed identity, never a cache of previous identities.
   const intents = new Map<string, Intent>();
   let identity: { endpoint: string; subject: string } | null = null;
+  const observationPositions = new Map<string, ObservationPosition>();
   const sendUnknown = signal(false);
   let pendingSend: ((unknown: boolean) => void) | null = null;
   const clearContinuity = () => {
     intents.clear();
+    observationPositions.clear();
     sendUnknown.set(false);
     identity = null;
   };
@@ -142,7 +145,16 @@ export function Shell() {
       if (connection().state !== "connected") return false;
       if (sessionKey === null) intents.delete("aleph:chat");
       else intents.set("aleph:chat", { session_key: sessionKey });
+      if (observationPositions.get("aleph:chat")?.target !== sessionKey) observationPositions.delete("aleph:chat");
       return true;
+    },
+    observationPosition(module) {
+      return identity ? observationPositions.get(module) ?? null : null;
+    },
+    rememberObservation(module, position) {
+      if (!identity || connection().state !== "connected") return;
+      if (position) observationPositions.set(module, position);
+      else observationPositions.delete(module);
     },
     beginChatSend() {
       if (connection().state !== "connected" || pendingSend) return null;
@@ -390,6 +402,8 @@ function ModuleSlot(props: {
       return <Sessions sdk={sdk} />;
     case "aleph:chat":
       return <Chat sdk={sdk} setReaderMode={props.setReaderMode} />;
+    case "aleph:teams":
+      return <Teams sdk={sdk} />;
     case "aleph:voice":
       return <Voice sdk={sdk} />;
     case "aleph:capabilities":

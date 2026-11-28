@@ -247,7 +247,7 @@ const SHELL_PUBLIC_BASE: &str = "shell/";
 fn is_shell_module(key: &PanelTabKey) -> bool {
     key.plugin_id == BUILTIN_NAMESPACE
         && (key.tab_id == aleph_protocol::memory_graph::NEBULA_TAB_ID
-            || key.tab_id == "voice"
+            || matches!(key.tab_id.as_str(), "voice" | "teams")
             || SHELL_MODULES
                 .iter()
                 .any(|module| module.tab_id == key.tab_id))

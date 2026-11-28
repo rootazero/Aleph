@@ -20,6 +20,9 @@ type History = {
   session_key: string;
   messages?: { run_id?: string }[];
   active_run?: string | null;
+  run_observation?:
+    | { status: "snapshot" | "changes"; cursor: string; markers: { phase: string; run_id: string }[] }
+    | { status: "resync_required" | "unavailable" };
 };
 
 type TextRow = { kind: "text"; key: string; role: string; text: string; streaming: boolean };
@@ -140,6 +143,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     if (error.message !== "disposed") notice.set(error.message);
   };
   const denyHistory = (key: string) => {
+    sdk.rememberObservation(null);
     model.reset(key);
     batch(() => {
       waitingForAdmission.set(true);
@@ -188,11 +192,25 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       historyFailed.set(false);
     }
     try {
-      const history = (await sdk.invoke("chat.history", { session_key: key, limit: HISTORY_LIMIT, scrollback: {} })) as History;
+      const readHistory = async (cursor: string | null) => (await sdk.invoke("chat.history", {
+        session_key: key, limit: HISTORY_LIMIT, scrollback: {},
+        run_observation: cursor ? { cursor } : {},
+      })) as History;
+      const position = sdk.observationPosition();
+      const cursor = position?.target === key ? position.cursor : null;
+      let history = await readHistory(cursor);
       if (!current()) return;
+      if (cursor && history?.run_observation?.status === "resync_required") {
+        sdk.rememberObservation(null);
+        history = await readHistory(null);
+        if (!current()) return;
+      }
       if (history?.session_key !== key || !Array.isArray(history.messages)) throw new Error("Unable to read conversation history.");
+      const observation = history.run_observation;
+      const observed = observation?.status === "snapshot" || observation?.status === "changes" ? observation : undefined;
       const snapshot = model.replaceHistory({ ...history, live_status_stale: liveRevision !== revision }, null) as Snapshot | null;
       if (!snapshot) throw new Error("Unable to read conversation history.");
+      sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
       if (snapshot.scrollbackReset) resetWindowRequests();
       batch(() => {
         historyReady.set(true);
@@ -202,8 +220,10 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
         replace(snapshot);
       });
       void loadDetails(key, history.messages, true);
-      // Completion can reach the feed before Core stamps the projected history row.
-      if (terminalRun && snapshot.unconfirmedRuns.includes(terminalRun)) {
+      // A live terminal or a committed finish marker can arrive before the projected row.
+      if ((terminalRun && snapshot.unconfirmedRuns.includes(terminalRun)) ||
+          (observed?.status === "changes" && Array.isArray(observed.markers) && observed.markers.some((marker) =>
+            marker?.phase === "finished" && snapshot.unconfirmedRuns.includes(marker.run_id)))) {
         setTimeout(() => { if (current()) void load(); }, COMMIT_REREAD_MS);
       }
     } catch (failure) {
