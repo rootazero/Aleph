@@ -1375,6 +1375,11 @@ impl HandlerRegistry {
             if self.has_method("teams.list") && self.has_method("teams.list_tasks") {
                 panel_capabilities::project_teams(result);
             }
+            if ["projects.list", "projects.get"].iter().all(|method| {
+                matches!(self.handlers.get(*method), Some(RegisteredHandler::Plain(_)))
+            }) {
+                panel_capabilities::project_projects(result);
+            }
             if matches!(
                 self.handlers.get("agents.list"),
                 Some(RegisteredHandler::Plain(_))

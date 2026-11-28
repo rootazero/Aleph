@@ -11,6 +11,7 @@ import { Capabilities } from "../modules/Capabilities";
 import { Chat } from "../modules/Chat";
 import { MemoryNebula } from "../modules/MemoryNebula";
 import { Overview } from "../modules/Overview";
+import { Projects } from "../modules/Projects";
 import { Sessions } from "../modules/Sessions";
 import { Teams } from "../modules/Teams";
 import { Voice } from "../modules/Voice";
@@ -407,6 +408,8 @@ function ModuleSlot(props: {
       return <Agents sdk={sdk} />;
     case "aleph:teams":
       return <Teams sdk={sdk} />;
+    case "aleph:projects":
+      return <Projects sdk={sdk} />;
     case "aleph:voice":
       return <Voice sdk={sdk} />;
     case "aleph:capabilities":

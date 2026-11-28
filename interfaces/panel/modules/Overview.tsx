@@ -5,6 +5,7 @@ import { DashboardMetrics } from "./DashboardMetrics";
 import { GatewayLogs } from "./GatewayLogs";
 import { Runtimes } from "./Runtimes";
 import { ScheduledJobs } from "./ScheduledJobs";
+import { Subagents } from "./Subagents";
 import { UsageMetrics } from "./UsageMetrics";
 
 type Health = { status?: string };
@@ -14,7 +15,7 @@ export function Overview(props: { sdk: PanelSdk }) {
   const health = signal<Health | null>(null);
   const latency = signal<number | null>(null);
   const unreachable = signal(false);
-  const section = signal<"overview" | "runtimes" | "jobs" | "usage" | "logs">("overview");
+  const section = signal<"overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents">("overview");
   const closeSection = () => section.set("overview");
   let read = 0;
   cleanup(() => { read += 1; });
@@ -58,6 +59,7 @@ export function Overview(props: { sdk: PanelSdk }) {
               <Button onPress={() => section.set("jobs")}><Text>Open scheduled jobs</Text></Button>
               <Button onPress={() => section.set("usage")}><Text>Open usage</Text></Button>
               <Button onPress={() => section.set("logs")}><Text>Open Gateway logs</Text></Button>
+              <Button onPress={() => section.set("subagents")}><Text>Open subagents</Text></Button>
             </View>
           </View>
         </Scroll>
@@ -66,6 +68,7 @@ export function Overview(props: { sdk: PanelSdk }) {
       <If when={section() === "jobs"}><ScheduledJobs sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "usage"}><UsageMetrics sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "logs"}><GatewayLogs sdk={sdk} onClose={closeSection} /></If>
+      <If when={section() === "subagents"}><Subagents sdk={sdk} onClose={closeSection} /></If>
     </View>
   );
 }

@@ -189,6 +189,34 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
   await app.waitFor("One time QA revised · Disabled");
 });
 
+test("Dashboard subagents refreshes the scoped tree after an event or live gap", async () => {
+  const root = {
+    node_id: "root", parent_id: null, task: "Inspect primary session", root_session: "agent:main:qa",
+    lifecycle: "running", tool_count: 0, started_at_ms: 1, elapsed_ms: 0, depth: 1, model: null, last_tool: null,
+  };
+  const child = { ...root, node_id: "child", parent_id: root.node_id, task: "Check nested work", started_at_ms: 2, depth: 2 };
+  let nodes = [child, root];
+  const app = await openPanel({ host: { handlers: gateway({
+    "subagent.tree": (params) => {
+      expect(params).toEqual({});
+      return { nodes };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open subagents");
+  await app.waitFor("Check nested work");
+  const displayed = app.texts();
+  expect(displayed.indexOf(root.task)).toBeLessThan(displayed.indexOf(child.task));
+  nodes = [root, { ...child, lifecycle: "completed", tool_count: 2 }];
+  await app.host.send("aleph.event", { topic: "run.subagent_tree", data: {} });
+  await app.waitFor("completed · 2 tool calls");
+  nodes = [];
+  await app.host.send("aleph.event", { topic: "connection.warning", data: {} });
+  await app.waitFor("No subagents in visible sessions.");
+  expect(app.shows(root.task)).toBe(false);
+  expect(rpcCalls(app, "subagent.tree")).toBe(3);
+});
+
 test("Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
   let laneReads = 0;
   let runReads = 0;
@@ -378,6 +406,36 @@ const TEAMS_TAB = {
     entry: "shell/teams",
   },
 };
+
+test("Projects clears the selected overview when Core revokes access", async () => {
+  const project = { id: "p-qa", name: "Release project", status: "active", workspace_path: "/fixture/workspace", member_ids: ["u-owner"] };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  let visible = true;
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: visible ? [project] : [] }),
+    "projects.get": (params) => {
+      expect(params).toEqual({ id: project.id });
+      return { project };
+    },
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async (call) => !visible && call.method === "projects.get"
+    ? { error: { code: -32009, message: "project not found" } }
+    : rpc(call);
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Projects");
+  await app.waitFor("label:Open project Release project");
+  await app.press("label:Open project Release project");
+  await app.waitFor(project.workspace_path);
+  visible = false;
+  await app.press("Refresh projects");
+  await app.waitFor("This project is unavailable.");
+  expect(app.shows(project.workspace_path)).toBe(false);
+  await app.press("All projects");
+  await app.waitFor("No visible projects.");
+});
 
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;

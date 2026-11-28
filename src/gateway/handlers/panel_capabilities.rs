@@ -85,6 +85,12 @@ pub(crate) fn project_teams(result: &mut serde_json::Value) {
     });
 }
 
+pub(crate) fn project_projects(result: &mut serde_json::Value) {
+    project_declaration(result, |snapshot| {
+        with_builtin_shell_tab(snapshot, "projects", "Projects", "folder", &[])
+    });
+}
+
 pub(crate) fn project_voice(result: &mut serde_json::Value) {
     use aleph_protocol::panel_voice::VOICE_TAB_ID;
     project_declaration(result, |snapshot| {

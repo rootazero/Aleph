@@ -110,6 +110,19 @@ def seed_nebula(aleph, dense):
     (own / 'nebula-oversize.md').write_text(oversized, encoding='utf-8')
 
 
+def seed_project_directory(aleph):
+    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+        for project_id, name, owner in (
+            ('p-s5-visible', 'S5 shared project room', 'u-owner'),
+            ('p-s5-private', 'S5 foreign project room', 'u-s5-foreign'),
+        ):
+            db.execute('''INSERT INTO projects
+                (id, name, owner_user_id, created_at, updated_at, last_used_at)
+                VALUES (?, ?, ?, 1700000000, 1700000000, 1700000000)''', (project_id, name, owner))
+            db.execute('INSERT INTO project_members (project_id, user_id, added_at) VALUES (?, ?, 1700000000)',
+                       (project_id, owner))
+
+
 def seed_agent_teams(aleph):
     with sqlite3.connect(aleph / 'data' / 'teams.db') as teams:
         teams.executemany('''INSERT INTO teams
@@ -425,6 +438,11 @@ verified = true
                 else:
                     key = desktop_phases(desktop, gateway, phases, report, args.nebula, args.native_view)
 
+                if args.projects:
+                    require(gateway.stop() == 0, 'Gateway did not shut down for project fixture setup')
+                    seed_project_directory(aleph)
+                    gateway.start()
+
                 web_port, certificate = port, aleph / 'data/tls/cert.pem'
                 if args.reverse_proxy:
                     with (out / 'proxy.log').open('w', encoding='utf-8') as proxy_log:
@@ -459,6 +477,8 @@ verified = true
                     'scheduled_job_editor': args.scheduled_job_editor,
                     'usage': args.usage,
                     'gateway_logs': args.gateway_logs,
+                    'subagents': args.subagents,
+                    'projects': args.projects,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': seed_observation(aleph) if args.observation else None,
@@ -649,6 +669,8 @@ def main():
     parser.add_argument('--scheduled-job-editor', action='store_true', help='create and edit an isolated one-shot job')
     parser.add_argument('--usage', action='store_true', help='verify live Core lane and run-slot occupancy')
     parser.add_argument('--gateway-logs', action='store_true', help='verify filters on a synthetic log file in the fixture profile')
+    parser.add_argument('--subagents', action='store_true', help='verify the scoped subagent tree with an idle Gateway')
+    parser.add_argument('--projects', action='store_true', help='verify the scoped project directory and room overview')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
     parser.add_argument('--agent-file-create', action='store_true', help='create an empty canonical identity file in the fixture')
