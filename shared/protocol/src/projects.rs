@@ -183,6 +183,9 @@ pub struct ChannelUnbindParams {
     pub channel_id: String,
     pub peer_kind: BindingPeerKind,
     pub peer_id: String,
+    /// A room-scoped control must not remove a binding that has moved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_project_id: Option<String>,
 }
 
 /// `projects.channel.list`

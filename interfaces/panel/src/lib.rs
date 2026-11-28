@@ -393,6 +393,11 @@ pub struct PanelModel;
 
 #[module]
 impl PanelModel {
+    /// Explain the Gateway policy for transcripts after an unbind.
+    pub fn project_channel_unbind_notice() -> String {
+        aleph_protocol::projects::UNBIND_KEEPS_TRANSCRIPT_NOTICE.to_owned()
+    }
+
     /// Arrange an admitted subagent snapshot using the shared tree projection.
     pub fn subagent_trees(nodes: JsonValue) -> JsonValue {
         use aleph_protocol::subagent_tree::{SubagentNode, build_tree};

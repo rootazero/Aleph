@@ -269,7 +269,7 @@ export function Projects(props: { sdk: PanelSdk }) {
           </Scroll>
         </If>
         <If when={section() === "channels"}>
-          <ProjectChannels sdk={sdk} projectId={project().id} onUnavailable={projectUnavailable} />
+          <ProjectChannels sdk={sdk} projectId={project().id} canWrite={project().manageable} onUnavailable={projectUnavailable} />
         </If>
       </View>}</If>
     </View>
