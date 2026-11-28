@@ -113,6 +113,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "cron.list",
     "cron.runs",
     "cron.toggle",
+    "cron.run",
+    "cron.delete",
     "daemon.logs",
     "gateway.metrics.lanes",
     "gateway.metrics.run_concurrency",

@@ -99,13 +99,23 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
     schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main",
     session_target: "isolated", prompt: "Release reminder" };
   const changes: unknown[] = [];
+  let deleted = false;
   const app = await openPanel({ host: { handlers: gateway({
-    "cron.list": () => ({ jobs: [{ ...job }] }),
+    "cron.list": () => ({ jobs: deleted ? [] : [{ ...job }] }),
     "cron.toggle": (params) => {
       changes.push(params);
       const { job_id, enabled } = params as { job_id: string; enabled: boolean };
       if (enabled) job.enabled = true;
       return { job_id, enabled };
+    },
+    "cron.run": (params) => {
+      expect(params).toEqual({ job_id: job.id });
+      return { triggered: job.id, status: "queued" };
+    },
+    "cron.delete": (params) => {
+      expect(params).toEqual({ job_id: job.id });
+      deleted = true;
+      return { deleted: job.id };
     },
     "cron.runs": (params) => {
       expect(params).toEqual({ job_id: job.id, limit: 20 });
@@ -128,6 +138,19 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
   await app.press("All scheduled jobs");
   await app.waitFor("Release notes · Enabled");
   expect(app.shows("23 ms")).toBe(false);
+  await app.press("label:Open scheduled job Release notes");
+  await app.waitFor("23 ms");
+  await app.press("Run scheduled job now");
+  await app.waitFor("Run queued. Check Recent runs for its result.");
+  expect(rpcCalls(app, "cron.run")).toBe(1);
+  await app.press("Delete scheduled job");
+  await app.waitFor("Delete Release notes?");
+  await app.press("Cancel deletion");
+  expect(rpcCalls(app, "cron.delete")).toBe(0);
+  await app.press("Delete scheduled job");
+  await app.press("Confirm job deletion");
+  await app.waitFor("Scheduled job deleted.");
+  await app.waitFor("No scheduled jobs.");
 });
 
 test("Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
