@@ -166,6 +166,36 @@ def exercise_observation(pid, aleph):
     print('PASS native GTK task board after observation retention expired', flush=True)
 
 
+def activate(pid, name):
+    button = observe(pid, lambda item: item.name == name and item.getRoleName() == 'push button', name)
+    action = button.queryAction()
+    s2.require(action.nActions > 0 and action.doAction(0), f'could not activate {name}')
+
+
+def exercise_agent_file(pid, workspace_file):
+    activate(pid, 'Open Agents')
+    label = 'Open agent Main Agent'
+    activate(pid, label)
+    observe(pid, lambda item: item.name.startswith('Workspace files · '), 'Agent overview')
+    activate(pid, 'Agent workspace files')
+    activate(pid, 'Open file S5-native.md')
+    observe(pid, lambda item: item.name == 'Synthetic native persona', 'file opened')
+    activate(pid, 'Edit')
+    field = observe(pid, lambda item: item.name == 'Workspace file contents', 'workspace file editor')
+    bounds = field.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+    window = str(int(one_window(pid), 16))
+    xdotool('mousemove', '--window', window,
+            str(bounds.x + bounds.width // 2), str(bounds.y + bounds.height // 2), 'click', '1')
+    xdotool('key', 'ctrl+a')
+    replacement = 'Updated native persona'
+    xdotool('type', '--clearmodifiers', replacement)
+    activate(pid, 'Save')
+    observe(pid, lambda item: item.name == 'File saved.', 'saved after reread')
+    observe(pid, lambda item: item.name == replacement, 'persisted file shown')
+    s2.require(workspace_file.read_text(encoding='utf-8') == replacement, 'native edit did not reach disk')
+    print('PASS native GTK Agent directory, detail and workspace write', flush=True)
+
+
 def verify_close(shell, window):
     subprocess.run(['wmctrl', '-ic', window], check=True, timeout=5)
     for _ in range(25):
@@ -183,6 +213,7 @@ def main():
     parser.add_argument('--server', required=True, type=Path)
     parser.add_argument('--shell', required=True, type=Path)
     parser.add_argument('--observation', action='store_true', help='also verify native task recovery')
+    parser.add_argument('--agent-file', action='store_true', help='also verify an Agent workspace edit on disk')
     args = parser.parse_args()
     server_path, shell_path = args.server.resolve(strict=True), args.shell.resolve(strict=True)
     root = Path(tempfile.mkdtemp(prefix='aleph-linux-chat-'))
@@ -192,6 +223,10 @@ def main():
     aleph.mkdir(mode=0o700)
     port = s2.fixture_port()
     s2.write_config(aleph, port, root / 'unused-web')
+    workspace_file = root / 'agents' / 'main' / 'S5-native.md'
+    if args.agent_file:
+        workspace_file.parent.mkdir(parents=True)
+        workspace_file.write_text('Synthetic native persona', encoding='utf-8')
     ready, release = root / 'reply-ready', root / 'reply-release'
     provider = fixture_provider.install(aleph, ready, release, root / 'unused-web-release',
                                        root / 'provider.log')
@@ -225,6 +260,8 @@ def main():
                                   observation_endpoint=endpoint if args.observation else None)
                 if args.observation:
                     exercise_observation(shell.pid, aleph)
+                if args.agent_file:
+                    exercise_agent_file(shell.pid, workspace_file)
                 verify_close(shell, window)
             finally:
                 release.touch()
