@@ -290,6 +290,37 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
   }
 }
 
+async function verifyRawMemory(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Open Memory Nebula').click();
+  await page.getByText('Browse notes', { exact: true }).click();
+  await page.getByText('Raw records', { exact: true }).click();
+  await page.getByText('1–20 of 22', { exact: true }).waitFor();
+  await page.getByText('Next records', { exact: true }).click();
+  await page.getByText('21–22 of 22', { exact: true }).waitFor();
+  const query = page.getByPlaceholder('Search raw records');
+  await query.fill('Organization raw');
+  await page.getByText('Search records', { exact: true }).click();
+  await page.getByText('1–1 of 1', { exact: true }).waitFor();
+  await page.getByRole('button').filter({ hasText: 'Organization raw fixture' }).click();
+  await page.getByText('Organization raw fixture', { exact: true }).last().waitFor();
+  const reads = frames.filter(({ request }) => request.method === 'memory.search');
+  assert.deepEqual(reads.map(({ request }) => request.params), [
+    { agent_id: 'main', offset: 0, limit: 20, query: '' },
+    { agent_id: 'main', offset: 20, limit: 20, query: '' },
+    { agent_id: 'main', offset: 0, limit: 20, query: 'Organization raw' },
+  ]);
+  assert.deepEqual(reads.map(({ response }) => response.result.total), [22, 22, 1]);
+  const rows = reads.slice(0, 2).flatMap(({ response }) => response.result.memories);
+  assert.equal(new Set(rows.map(row => row.id)).size, 22);
+  assert.ok(rows.every(row => ['main', 'main__u-owner'].includes(row.agent_id)));
+  assert.equal(reads.at(-1).response.result.memories[0].content, 'Organization raw fixture');
+  await page.screenshot({ path: shot('memory-raw-narrow') });
+  step('memory_raw_search', { visibleRecords: rows.length, filteredRecords: 1, narrowWidth: 390 });
+  await page.getByText('Show graph', { exact: true }).click();
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifyTeamDetails(page, frames, step, shot) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Teams', { exact: true }).click();
@@ -922,7 +953,7 @@ async function run(fixturePath) {
     const principalFrames = recordRpcFrames(page, 'users.');
     const observationFrames = fixture.observation_db ? recordRpcFrames(page, 'teams.') : [];
     const graphFrames = fixture.nebula ? recordRpcFrames(page, 'graph.') : [];
-    const vaultFrames = fixture.nebula === 'normal' ? recordRpcFrames(page, 'memory.') : [];
+    const vaultFrames = fixture.nebula === 'normal' || fixture.memory_raw ? recordRpcFrames(page, 'memory.') : [];
     page.on('console', (message) => {
       if (message.type() === 'error' || message.type() === 'warning') {
         report.console.push(`${message.type()}: ${message.text()}`);
@@ -1167,6 +1198,7 @@ async function run(fixturePath) {
       }
     }
 
+    if (fixture.memory_raw) await verifyRawMemory(page, vaultFrames, step, shot);
     if (fixture.observe_tasks) await verifyObservation(page, fixture, observationFrames, step, shot);
     if (fixture.team_details) await verifyTeamDetails(page, observationFrames, step, shot);
     if (fixture.team_task_activity) await verifyTeamTaskActivity(page, observationFrames, step, shot);

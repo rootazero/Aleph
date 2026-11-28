@@ -1044,6 +1044,43 @@ test("Vault pages by Agent and opens the exact partition returned by Core", asyn
   ]);
 });
 
+test("Vault searches raw records on submit and resets the page to the filtered count", async () => {
+  const records = Array.from({ length: 20 }, (_, index) => ({
+    id: `record-${index}`, agent_id: "main__u-owner", content: `Initial record ${index}`,
+  }));
+  const last = { ...records[0], id: "record-20", content: "Final record" };
+  const app = await open("./App.tsx", { host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "agents.list": () => ({ agents: [{ id: "main", name: "Primary Agent", is_default: true }] }),
+    "memory.listFacts": () => ({ facts: [], total: 0 }),
+    "memory.search": (params) => {
+      const { query, offset } = params as { query: string; offset: number };
+      if (query) return { memories: [last], total: 1 };
+      return { memories: offset ? [last] : records, total: 21 };
+    },
+  }) } });
+  await app.press("label:Open Memory Nebula");
+  await app.press("Browse notes");
+  await app.waitFor("0 notes");
+  await app.press("Raw records");
+  await app.waitFor("1–20 of 21");
+  await app.press("Next records");
+  await app.waitFor("21–21 of 21");
+  await app.type("text:Search raw records", "  Final  ");
+  expect(rpcParams(app, "memory.search")).toHaveLength(2);
+  await app.press("Search records");
+  await app.waitFor("1–1 of 1");
+  expect(rpcParams(app, "memory.search")).toEqual([
+    { agent_id: "main", offset: 0, limit: 20, query: "" },
+    { agent_id: "main", offset: 20, limit: 20, query: "" },
+    { agent_id: "main", offset: 0, limit: 20, query: "Final" },
+  ]);
+  await app.press("Knowledge notes");
+  await app.waitFor("0 notes");
+  expect(app.shows("Final record")).toBe(false);
+});
+
 test("Nebula opens exact search addresses without assuming graph membership", async () => {
   const inGraph = { id: "concept/same", path: "concept/same", tags: [], link_count: 0, agent_id: "org-a", name: "In graph", category: "concept" };
   const outside = { ...inGraph, agent_id: "org-b", name: "Search only" };
