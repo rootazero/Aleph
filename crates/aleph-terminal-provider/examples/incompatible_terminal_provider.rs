@@ -28,6 +28,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return Ok(());
     }
+    if revision == "qa-rollback" {
+        let release = std::env::current_exe()?
+            .ancestors()
+            .nth(4)
+            .ok_or("fixture must be under the staged installation root")?
+            .join("qa-release-rejected-hello");
+        while !release.exists() {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    }
     write_frame(
         &mut output,
         &ProviderFrame::Hello {

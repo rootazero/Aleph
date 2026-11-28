@@ -10,7 +10,8 @@
 
 use crate::config::backup::ConfigBackup;
 use crate::config::live_apply::{
-    apply_live_sections_without_terminal, submit_terminal_live, terminal_landed, TERMINAL_TARGET,
+    apply_live_sections_without_terminal, submit_terminal_live, terminal_landed, TerminalLiveApply,
+    TERMINAL_TARGET,
 };
 use crate::config::reload_impact::dotted_prefix_matches;
 use crate::config::schema::generate_config_schema;
@@ -411,45 +412,22 @@ impl ConfigPatcher {
         // sections (e.g. embedding providers). By re-applying the patch on the
         // latest config, we only mutate the targeted section and preserve
         // concurrent changes to other sections.
-        let terminal_changed = self.commit_patch(&request, &top_section).await?;
-
-        // Record our persisted write before the cancellable lifecycle wait,
-        // so a cancelled caller does not later conflict with its own write.
+        let terminal = self
+            .commit_patch(&request, &top_section, terminal_patch)
+            .await?;
         self.record_mtime().await;
 
-        // 13. Hot-apply onto the running runtime.
-        //
-        // This lives in the patcher — the single write chokepoint — and NOT in
-        // each calling surface, because that is exactly how it went wrong
-        // before: the `self_config` tool inlined the pokes while the
-        // `config.patch` RPC (which attaches the same "applied live, no
-        // restart needed" hint to its response) did none of them. Every
-        // present and future consumer of the patcher now gets the behaviour
-        // its own response already promises.
         let terminal_path = dotted_prefix_matches(TERMINAL_TARGET, &request.path);
-        let (mut live_applied, terminal) = {
+        let mut live_applied = {
             let cfg = self.config.read().await;
             let current = &cfg.policies.terminal;
-            let pending = terminal_patch
-                && self
-                    .terminal_source
-                    .as_ref()
-                    .is_some_and(|source| source.terminal_config_pending(current));
-            let terminal = (pending || terminal_changed).then(|| {
-                submit_terminal_live(
-                    current,
-                    self.event_bus.as_ref(),
-                    self.terminal_source.as_ref(),
-                    false,
-                )
-            });
             let mut applied = apply_live_sections_without_terminal(&cfg, &[top_section.as_str()]);
             // Other terminal settings are read from the committed config. They
             // do not request a new process or resolution of the on-disk selector.
             if terminal.is_none() && terminal_path && self.terminal_settings_available(current) {
                 applied.push(TERMINAL_TARGET);
             }
-            (applied, terminal)
+            applied
         };
         if let Some(apply) = terminal {
             if terminal_landed(apply).await {
@@ -503,7 +481,12 @@ impl ConfigPatcher {
 
     /// Commit stage of `apply`: under the write lock, re-apply the patch onto
     /// the latest config, re-validate, persist, and swap in-memory.
-    async fn commit_patch(&self, request: &PatchRequest, top_section: &str) -> Result<bool> {
+    async fn commit_patch(
+        &self,
+        request: &PatchRequest,
+        top_section: &str,
+        terminal_patch: bool,
+    ) -> Result<Option<TerminalLiveApply>> {
         let mut config = self.config.write().await;
 
         // Re-check mtime now that we hold the write lock. The earlier
@@ -531,10 +514,26 @@ impl ConfigPatcher {
             return Err(e);
         }
         discovery_authority::config_replaced(&previous, &config);
-        Ok(terminal_intent_changed(
-            &previous.policies.terminal,
-            &config.policies.terminal,
-        ))
+        // Publish terminal intent before readers can observe the committed settings.
+        let current = &config.policies.terminal;
+        let pending = terminal_patch
+            && self
+                .terminal_source
+                .as_ref()
+                .is_some_and(|source| source.terminal_config_pending(current));
+        Ok(
+            (pending || terminal_intent_changed(&previous.policies.terminal, current))
+                .then(|| self.submit_terminal_intent(current)),
+        )
+    }
+
+    fn submit_terminal_intent(&self, terminal: &TerminalConfig) -> TerminalLiveApply {
+        submit_terminal_live(
+            terminal,
+            self.event_bus.as_ref(),
+            self.terminal_source.as_ref(),
+            false,
+        )
     }
 
     fn terminal_settings_available(&self, terminal: &TerminalConfig) -> bool {
@@ -742,7 +741,7 @@ impl ConfigPatcher {
         // 7. Commit to disk first; swap in-memory only on success. The
         //    boot-only offline installation remains disk-owned at save; an
         //    operator's edit does not change the running adapter.
-        let (terminal_changed, terminal_settings_changed) = {
+        let (terminal, terminal_settings_changed) = {
             let mut config = self.config.write().await;
             self.check_conflict().await?;
             restored.desktop.offline_stt = config.desktop.offline_stt.clone();
@@ -755,7 +754,9 @@ impl ConfigPatcher {
             discovery_authority::config_replaced(&previous, &config);
             let before = &previous.policies.terminal;
             let after = &config.policies.terminal;
-            (terminal_intent_changed(before, after), before != after)
+            let terminal =
+                terminal_intent_changed(before, after).then(|| self.submit_terminal_intent(after));
+            (terminal, before != after)
         };
 
         // The restored file is ours even if live application is cancelled.
@@ -774,16 +775,8 @@ impl ConfigPatcher {
             if !terminal_settings_changed {
                 live_targets.retain(|target| *target != TERMINAL_TARGET);
             }
-            let (mut live_applied, terminal) = {
+            let mut live_applied = {
                 let cfg = self.config.read().await;
-                let terminal = terminal_changed.then(|| {
-                    submit_terminal_live(
-                        &cfg.policies.terminal,
-                        self.event_bus.as_ref(),
-                        self.terminal_source.as_ref(),
-                        false,
-                    )
-                });
                 let mut applied = apply_live_sections_without_terminal(&cfg, &live_targets);
                 if terminal.is_none()
                     && terminal_settings_changed
@@ -791,7 +784,7 @@ impl ConfigPatcher {
                 {
                     applied.push(TERMINAL_TARGET);
                 }
-                (applied, terminal)
+                applied
             };
             if let Some(apply) = terminal {
                 if terminal_landed(apply).await {

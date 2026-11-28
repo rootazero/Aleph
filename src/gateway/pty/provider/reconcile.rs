@@ -175,6 +175,8 @@ impl Inner {
         let Some(selection) = selection else {
             return Ok(());
         };
+        #[cfg(test)]
+        self.startup_order.before_resolve.pause().await;
         let server = self.server.clone();
         let resolution = tokio::task::spawn_blocking(move || {
             resolve_terminal_provider(&server, selection.as_deref()).map(|installed| {
@@ -185,7 +187,7 @@ impl Inner {
             })
         })
         .await;
-        let (expected_revision, operation) = {
+        let (expected_revision, expected_digest, requires_admission, operation) = {
             let mut state = self.state();
             let (provider, generation) = self.provider.snapshot();
             verify_intent(&state, intent, generation)?;
@@ -205,12 +207,25 @@ impl Inner {
                 }
             };
             let expected_revision = installed.revision.clone();
+            let expected_digest = installed.digest;
             state.desired_revision = Some(expected_revision.clone());
             if let Some(CleanupEvidence::Unconfirmed(error)) = &state.cleanup {
                 return Err(error.clone());
             }
             let operation = match provider {
                 ProviderState::Cold => Ok(None),
+                ProviderState::Starting => {
+                    let active = state
+                        .active
+                        .as_ref()
+                        .filter(|active| active.generation == generation)
+                        .ok_or_else(|| residual(generation, "terminal startup owner is missing"))?;
+                    Ok(Some(Replacement::JoinStartup {
+                        generation,
+                        identity: active.identity.clone(),
+                        ready: active.ready.clone(),
+                    }))
+                }
                 ProviderState::Failed => self
                     .start(&mut state, Some(installed))
                     .map(|(generation, ready)| Some(Replacement::Startup(generation, ready)))
@@ -229,10 +244,28 @@ impl Inner {
                     "terminal provider changed state during revision resolution",
                 )),
             }?;
-            (expected_revision, operation)
+            (
+                expected_revision,
+                expected_digest,
+                provider != ProviderState::Cold,
+                operation,
+            )
         };
-        let requires_admission = operation.is_some();
+        let mut joined = None;
         match operation {
+            Some(Replacement::JoinStartup {
+                generation,
+                identity,
+                ready,
+            }) => {
+                #[cfg(test)]
+                self.startup_order.joined.notify_one();
+                let result = wait_ready(generation, ready).await;
+                let state = self.state();
+                verify_intent(&state, intent, self.provider.generation())?;
+                result?;
+                joined = Some((generation, identity));
+            }
             Some(Replacement::Startup(generation, ready)) => wait_ready(generation, ready).await?,
             Some(Replacement::Candidate {
                 generation,
@@ -254,7 +287,15 @@ impl Inner {
         verify_intent(&state, intent, generation)?;
         if requires_admission
             && (provider != ProviderState::Ready
-                || state.active_revision.as_deref() != Some(expected_revision.as_str()))
+                || state.active_revision.as_deref() != Some(expected_revision.as_str())
+                || state.active_digest != Some(expected_digest)
+                || joined.as_ref().is_some_and(|(expected, identity)| {
+                    generation != *expected
+                        || !state
+                            .active
+                            .as_ref()
+                            .is_some_and(|active| Arc::ptr_eq(&active.identity, identity))
+                }))
         {
             return Err(residual(
                 generation,
@@ -399,6 +440,11 @@ enum Prior {
 }
 
 enum Replacement {
+    JoinStartup {
+        generation: u64,
+        identity: Arc<()>,
+        ready: watch::Receiver<Option<Startup>>,
+    },
     Startup(u64, watch::Receiver<Option<Startup>>),
     Candidate {
         generation: u64,

@@ -190,8 +190,8 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
 
 #[tokio::test]
 #[serial_test::serial(spend_global_policy, search_live_handle, subagent_concurrency_cap)]
-async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_intent() {
-    if !child_only("gateway::handlers::config::terminal_tests::terminal_reload_releases_write_guard_and_applies_the_newest_shared_intent", "ALEPH_TERMINAL_RELOAD_ORDER_CHILD") { return; }
+async fn terminal_reload_releases_config_guard_before_the_lifecycle_receipt() {
+    if !child_only("gateway::handlers::config::terminal_tests::terminal_reload_releases_config_guard_before_the_lifecycle_receipt", "ALEPH_TERMINAL_RELOAD_ORDER_CHILD") { return; }
     let path =
         std::path::PathBuf::from(std::env::var_os("ALEPH_HOME").unwrap()).join("config.toml");
     let mut disk = Config::default();
@@ -233,29 +233,24 @@ async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_inte
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending(),
-        "reload must release its installation guard and wait for a fresh read"
+        "reload should be waiting on the submitted lifecycle receipt"
     );
-    let Poll::Ready(mut latest) = newer.as_mut().poll(&mut Context::from_waker(Waker::noop()))
-    else {
+    let Poll::Ready(latest) = newer.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
         panic!("reload retained the write guard across live apply")
     };
     assert!(
         !latest.policies.terminal.enabled,
         "reload installed disk intent first"
     );
-    latest.policies.terminal.enabled = true;
-    latest.save_to_file(&path).unwrap();
     drop(latest);
     let result = reload.await.result.unwrap();
     assert!(result["reloaded"]
         .as_array()
         .unwrap()
         .contains(&json!("live:policies.terminal")));
-    assert!(config.read().await.policies.terminal.enabled);
-    assert_eq!(result["terminal_provider"]["desired_revision"], "26.9.1");
-    assert!(result["terminal_provider"]["active_revision"].is_null());
-    assert_eq!(provider.snapshot(), (ProviderState::Cold, generation));
-    disk.policies.terminal.enabled = false;
+    assert!(!config.read().await.policies.terminal.enabled);
+    assert_eq!(provider.snapshot(), (ProviderState::Disabled, generation));
+    disk.policies.terminal.enabled = true;
     disk.save_to_file(&path).unwrap();
     let result = reload_with_terminal_source(
         rpc("config.reload"),
@@ -271,7 +266,9 @@ async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_inte
         .as_array()
         .unwrap()
         .contains(&json!("live:policies.terminal")));
-    assert_eq!(provider.snapshot(), (ProviderState::Disabled, generation));
+    assert_eq!(result["terminal_provider"]["desired_revision"], "26.9.1");
+    assert!(result["terminal_provider"]["active_revision"].is_null());
+    assert_eq!(provider.snapshot(), (ProviderState::Cold, generation));
     println!("ALEPH_TERMINAL_RELOAD_ORDER_CHILD:completed");
 }
 

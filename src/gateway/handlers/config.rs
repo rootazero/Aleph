@@ -114,17 +114,12 @@ pub(crate) async fn reload_with_terminal_source(
             let has_profiles = !new_app_config.profiles.is_empty();
             let has_providers = !new_app_config.generation.providers.is_empty();
 
-            {
-                let mut config_guard = app_config.write().await;
-                discovery_authority::replace_config(&mut config_guard, new_app_config);
-            }
             let (mut live_applied, terminal) = {
                 use crate::config::live_apply::{
                     apply_live_sections_without_terminal, submit_terminal_live,
                 };
-                // A queued writer can win the handoff from installing the file.
-                // Submit that newest shared terminal intent before releasing the read.
-                let config_guard = app_config.read().await;
+                let mut config_guard = app_config.write().await;
+                discovery_authority::replace_config(&mut config_guard, new_app_config);
                 let targets = crate::config::reload_impact::live_targets();
                 let terminal = submit_terminal_live(
                     &config_guard.policies.terminal,

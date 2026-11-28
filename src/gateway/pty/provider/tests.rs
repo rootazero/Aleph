@@ -6,6 +6,85 @@ use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
 
 use crate::capability::provider::{ProviderId, ProviderLifecycle, ProviderTransport};
 
+// Per-runtime barriers for the cold reload/startup interleaving.
+#[derive(Default)]
+pub(super) struct StartupOrder {
+    pub(super) before_resolve: TestPause,
+    pub(super) before_hello: TestPause,
+    pub(super) joined: Notify,
+}
+
+#[derive(Default)]
+pub(super) struct TestPause {
+    enabled: std::sync::atomic::AtomicBool,
+    reached: Notify,
+    resume: Notify,
+}
+
+impl TestPause {
+    fn enable(&self) {
+        self.enabled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub(super) async fn pause(&self) {
+        if self
+            .enabled
+            .swap(false, std::sync::atomic::Ordering::Relaxed)
+        {
+            self.reached.notify_one();
+            self.resume.notified().await;
+        }
+    }
+}
+
+#[tokio::test]
+#[ignore = "set ALEPH_TASK4A_COMPANION to a compiled native companion with its default build revision"]
+async fn terminal_provider_cold_reload_joins_startup_during_resolution() {
+    let (_installed, server) = crate::gateway::pty::provider_install::tests::install_companion();
+    let terminal = TerminalConfig {
+        enabled: true,
+        ..TerminalConfig::default()
+    };
+    let runtime = TerminalProviderRuntime::new(handle(), &terminal, server, |_| {}).unwrap();
+    let order = &runtime.inner.startup_order;
+    order.before_resolve.enable();
+    order.before_hello.enable();
+    let reload = runtime.submit_config(&terminal, true).unwrap();
+    time::timeout(CONFIG_WAIT, order.before_resolve.reached.notified())
+        .await
+        .unwrap();
+    let startup = async {
+        let spawn = runtime.ensure_ready();
+        tokio::pin!(spawn);
+        tokio::select! {
+            outcome = &mut spawn => panic!("startup bypassed the Hello barrier: {outcome:?}"),
+            () = order.before_hello.reached.notified() => {}
+        }
+        assert_eq!(runtime.snapshot().state, ProviderState::Starting);
+        order.before_resolve.resume.notify_one();
+        time::timeout(CONFIG_WAIT, order.joined.notified())
+            .await
+            .unwrap();
+        assert_eq!(runtime.snapshot().state, ProviderState::Starting);
+        order.before_hello.resume.notify_one();
+        spawn.await.unwrap()
+    };
+    let (generation, loaded) = tokio::join!(startup, reload.wait());
+    loaded.unwrap();
+    let active = runtime.snapshot();
+    assert_eq!(
+        (active.state, active.generation),
+        (ProviderState::Ready, generation)
+    );
+    assert_eq!(
+        active.active_revision.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(active.desired_revision, active.active_revision);
+    runtime.disable().await.unwrap();
+}
+
 fn handle() -> ProviderHandle {
     ProviderHandle::new(ProviderLifecycle::new(
         ProviderId::new("terminal/provider-test").unwrap(),
