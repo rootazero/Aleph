@@ -431,6 +431,11 @@ verified = true
                         proxy, web_port, certificate = start_reverse_proxy(root, port, proxy_log)
                 if scheduled_job:
                     seed_scheduled_run(cron_db, scheduled_job)
+                if args.gateway_logs:
+                    log_dir = aleph / 'logs'
+                    log_dir.mkdir(exist_ok=True)
+                    (log_dir / 'aleph-qa-fixture.log').write_text(
+                        'qa INFO S5 synthetic info line\nqa WARN S5 synthetic warning line\n', encoding='utf-8')
                 # Web: the same TSX source from /v1/panel/ in Chrome.
                 if args.agent_catalog:
                     seed_agent_teams(aleph)
@@ -451,6 +456,7 @@ verified = true
                     'scheduled_job': scheduled_job,
                     'scheduled_job_toggle': args.scheduled_job_toggle,
                     'usage': args.usage,
+                    'gateway_logs': args.gateway_logs,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': seed_observation(aleph) if args.observation else None,
@@ -620,6 +626,7 @@ def main():
     parser.add_argument('--scheduled-jobs', action='store_true', help='verify a disabled Core job and its scoped run history')
     parser.add_argument('--scheduled-job-toggle', action='store_true', help='enable the isolated fixture job and verify persistence')
     parser.add_argument('--usage', action='store_true', help='verify live Core lane and run-slot occupancy')
+    parser.add_argument('--gateway-logs', action='store_true', help='verify filters on a synthetic log file in the fixture profile')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
     parser.add_argument('--agent-file-create', action='store_true', help='create an empty canonical identity file in the fixture')
