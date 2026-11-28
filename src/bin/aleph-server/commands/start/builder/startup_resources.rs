@@ -84,17 +84,58 @@ impl StartupResources {
         self.terminal_source = Some(source);
     }
 
+    fn policy(&self) -> Option<Arc<alephcore::capability::policy::PolicyEngine>> {
+        self.policy.clone().or_else(|| {
+            self.projection_host
+                .as_ref()
+                .map(|host| host.facade().policy())
+        })
+    }
+
+    async fn shutdown_terminal(&mut self) -> Result<(), AlephError> {
+        if let Some(source) = &self.terminal_source {
+            if let Err(error) = source.shutdown_terminal().await {
+                return Err(AlephError::other(format!(
+                    "terminal source cleanup failed: {error}"
+                )));
+            }
+            self.terminal_source = None;
+        }
+        Ok(())
+    }
+
+    pub(in crate::commands::start) async fn run_gateway(
+        &mut self,
+        server: &alephcore::gateway::GatewayServer,
+        shutdown: tokio::sync::oneshot::Receiver<()>,
+        desktop_ipc: Option<&std::path::Path>,
+    ) -> Result<(), alephcore::gateway::server::GatewayError> {
+        let (stop, gateway_shutdown) = tokio::sync::oneshot::channel();
+        let gateway = server.run_with_desktop_ipc(gateway_shutdown, desktop_ipc);
+        tokio::pin!(gateway);
+        tokio::select! {
+            result = &mut gateway => result,
+            _ = shutdown => {
+                if let Some(policy) = self.policy() {
+                    policy.stop_admission();
+                }
+                let _ = stop.send(());
+                let (result, terminal) = tokio::join!(gateway, self.shutdown_terminal());
+                if let Err(error) = terminal {
+                    tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
+                }
+                result
+            }
+        }
+    }
+
     pub(in crate::commands::start) async fn cleanup(&mut self) -> Result<(), AlephError> {
         if self.cleanup_called.load(Ordering::SeqCst) {
             return Ok(()); // Already cleaned up
         }
         // STOP linearizes with both no-rule admissions and source publication.
         // UI waits must be released before waiting on their operation guards.
-        let policy = self.policy.clone().or_else(|| {
-            self.projection_host
-                .as_ref()
-                .map(|host| host.facade().policy())
-        });
+        let policy = self.policy();
         if let Some(policy) = &policy {
             policy.stop_admission();
         }
@@ -117,11 +158,8 @@ impl StartupResources {
                 observation_failure = Some(AlephError::other("UI source cleanup failed"));
             }
         }
-        if let Some(source) = &self.terminal_source {
-            if source.shutdown_terminal().await.is_err() && observation_failure.is_none() {
-                observation_failure = Some(AlephError::other("terminal source cleanup failed"));
-            }
-        }
+        let terminal_failure = self.shutdown_terminal().await.err();
+        observation_failure = observation_failure.or(terminal_failure);
         let failure = match &self.memory {
             Some(memory) => memory.stop().await.err(),
             None => None,
