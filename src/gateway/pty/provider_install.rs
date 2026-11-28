@@ -28,6 +28,21 @@ pub(crate) enum ProviderInstallError {
     Metadata,
     #[error("terminal provider digest does not match its manifest")]
     Digest,
+    #[error("{source}")]
+    SelectedDefault {
+        revision: String,
+        #[source]
+        source: Box<ProviderInstallError>,
+    },
+}
+
+impl ProviderInstallError {
+    pub(super) fn selected_default(&self) -> Option<&str> {
+        match self {
+            Self::SelectedDefault { revision, .. } => Some(revision),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -105,7 +120,23 @@ pub(crate) fn resolve_terminal_provider(
         return Err(ProviderInstallError::InvalidRevision);
     }
 
-    let directory = terminal.join(&revision);
+    let installed = verify_revision(&terminal, &revision, entries, trust);
+    if selected_revision.is_none() {
+        return installed.map_err(|source| ProviderInstallError::SelectedDefault {
+            revision,
+            source: Box::new(source),
+        });
+    }
+    installed
+}
+
+fn verify_revision(
+    terminal: &Path,
+    revision: &str,
+    mut entries: Vec<VerifiedEntry>,
+    trust: platform::Trust,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let directory = terminal.join(revision);
     entries.push(VerifiedEntry::open(&directory, true, false, &trust)?);
     let manifest = VerifiedEntry::open(&directory.join("manifest.json"), false, false, &trust)?;
     let metadata: Manifest = serde_json::from_slice(&manifest.read_metadata()?)?;
@@ -141,7 +172,7 @@ pub(crate) fn resolve_terminal_provider(
     entries.push(entry);
     let installed = InstalledTerminalProvider {
         executable,
-        revision,
+        revision: revision.to_owned(),
         digest,
         entries,
         trust,
