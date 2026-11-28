@@ -5,6 +5,7 @@ import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { APPLE, type ResolvedKey } from "./commands";
 import { GatewayBehavior } from "./GatewayBehavior";
+import { GatewayProviders } from "./GatewayProviders";
 import { LayoutEditor } from "./LayoutEditor";
 import type { PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type Prefs } from "./prefs";
@@ -141,6 +142,7 @@ export function Settings(props: {
           {(current) => <LayoutEditor view={current()} onMove={props.onMove} onHidden={props.onHidden} />}
         </If>
         {sdk && <GatewayBehavior sdk={sdk} />}
+        {sdk && <GatewayProviders sdk={sdk} />}
       </View>
     </Scroll>
   );

@@ -318,6 +318,34 @@ test("Settings confirms Gateway reply delivery and clears the value on denied re
   expect(app.shows("Current mode: Complete reply")).toBe(false);
 });
 
+test("Settings confirms the default provider against the Gateway directory and selected row", async () => {
+  let current = "Primary provider";
+  const row = (name: string) => ({
+    name, enabled: true, verified: true, models: ["test-model"], has_api_key: true,
+    is_default: current === name,
+  });
+  const app = await openPanel({ host: { handlers: gateway({
+    "providers.list": () => ({ providers: [row("Primary provider"), row("Secondary provider")] }),
+    "providers.get": (params) => ({ provider: row((params as { name: string }).name) }),
+    "providers.setDefault": (params) => {
+      current = (params as { name: string }).name;
+      return { ok: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("Open model providers");
+  await app.waitFor("Primary provider · Default");
+  await app.press("Secondary provider");
+  await app.waitFor("API key configured");
+  await app.press("Set default provider");
+  await app.waitFor("Default provider saved.");
+  expect(rpcParams(app, "providers.setDefault")).toEqual([{ name: "Secondary provider" }]);
+  expect(rpcCalls(app, "providers.list")).toBe(2);
+  expect(rpcCalls(app, "providers.get")).toBe(2);
+  await app.press("Back to model providers");
+  await app.waitFor("Secondary provider · Default");
+});
+
 test("a hidden module releases its subscriptions", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
