@@ -363,6 +363,34 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot) {
   step('scheduled_job_and_run_history', { narrowWidth: 390, jobId, enabled: false, runCount: 1 });
 }
 
+async function verifyUsage(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByText('Open usage', { exact: true }).click();
+  await page.getByText('Run slots', { exact: true }).waitFor();
+  await page.getByText(/^Queued messages · \d+$/).waitFor();
+  const firstRun = frames.find(({ request }) => request.method === 'gateway.metrics.run_concurrency');
+  const firstLanes = frames.find(({ request }) => request.method === 'gateway.metrics.lanes');
+  const counters = firstRun.response.result.run_concurrency;
+  const lanes = firstLanes.response.result.lanes;
+  assert.ok(Number.isSafeInteger(counters.global_total) && counters.global_total >= 0);
+  assert.ok(lanes.length > 0);
+  const runSlots = counters.global_total === 0
+    ? 'This Gateway does not report run-slot limits.'
+    : `${counters.global_in_use} / ${counters.global_total} slots in use`;
+  await page.getByText(runSlots, { exact: true }).waitFor();
+  await page.getByText(`Queued messages · ${firstRun.response.result.busy_queue.total_waiting}`, { exact: true }).waitFor();
+  await page.getByText(lanes[0].lane, { exact: true }).first().waitFor();
+  await page.getByText('Refresh usage', { exact: true }).click();
+  for (let attempt = 0; attempt < 100 && frames.length < 4; attempt++) await page.waitForTimeout(100);
+  assert.equal(frames.filter(({ request }) => request.method === 'gateway.metrics.run_concurrency').length, 2);
+  assert.equal(frames.filter(({ request }) => request.method === 'gateway.metrics.lanes').length, 2);
+  await page.screenshot({ path: shot('dashboard-usage-narrow') });
+  await page.getByText('Back to Overview', { exact: true }).click();
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1100, height: 720 });
+  step('dashboard_runtime_usage', { narrowWidth: 390, slots: counters.global_total, lanes: lanes.length });
+}
+
 async function run(fixturePath) {
   const fixture = JSON.parse(await fs.readFile(fixturePath, 'utf8'));
   assert.equal(new URL(fixture.origin).hostname, '127.0.0.1');
@@ -383,6 +411,7 @@ async function run(fixturePath) {
       runtimes: recordRpcFrames(page, 'runtimes.'),
     } : null;
     const cronFrames = fixture.scheduled_job ? recordRpcFrames(page, 'cron.') : [];
+    const usageFrames = fixture.usage ? recordRpcFrames(page, 'gateway.metrics.') : [];
     const agentFrames = recordRpcFrames(page, 'agents.');
     const providerFrames = recordRpcFrames(page, 'providers.');
     const principalFrames = recordRpcFrames(page, 'users.');
@@ -419,6 +448,7 @@ async function run(fixturePath) {
     if (fixture.scheduled_job) {
       await verifyScheduledJobs(page, fixture.scheduled_job, cronFrames, step, shot);
     }
+    if (fixture.usage) await verifyUsage(page, usageFrames, step, shot);
     await page.getByLabel('Open Sessions').click();
     await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
     step('sessions_listed');

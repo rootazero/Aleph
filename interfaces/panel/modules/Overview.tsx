@@ -4,6 +4,7 @@ import type { PanelSdk } from "../shell/sdk";
 import { DashboardMetrics } from "./DashboardMetrics";
 import { Runtimes } from "./Runtimes";
 import { ScheduledJobs } from "./ScheduledJobs";
+import { UsageMetrics } from "./UsageMetrics";
 
 type Health = { status?: string };
 
@@ -12,7 +13,7 @@ export function Overview(props: { sdk: PanelSdk }) {
   const health = signal<Health | null>(null);
   const latency = signal<number | null>(null);
   const unreachable = signal(false);
-  const section = signal<"overview" | "runtimes" | "jobs">("overview");
+  const section = signal<"overview" | "runtimes" | "jobs" | "usage">("overview");
   const closeSection = () => section.set("overview");
   let read = 0;
   cleanup(() => { read += 1; });
@@ -54,12 +55,14 @@ export function Overview(props: { sdk: PanelSdk }) {
             <View class="flex-row flex-wrap gap-2">
               <Button onPress={() => section.set("runtimes")}><Text>Open runtimes</Text></Button>
               <Button onPress={() => section.set("jobs")}><Text>Open scheduled jobs</Text></Button>
+              <Button onPress={() => section.set("usage")}><Text>Open usage</Text></Button>
             </View>
           </View>
         </Scroll>
       </If>
       <If when={section() === "runtimes"}><Runtimes sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "jobs"}><ScheduledJobs sdk={sdk} onClose={closeSection} /></If>
+      <If when={section() === "usage"}><UsageMetrics sdk={sdk} onClose={closeSection} /></If>
     </View>
   );
 }
