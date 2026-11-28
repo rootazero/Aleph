@@ -961,6 +961,45 @@ test("Team details display the admitted roster and clear the board on denial", a
   expect(app.shows("Ship notes")).toBe(false);
 });
 
+test("Task activity reads one task and discards prior details on denial", async () => {
+  let admitted = true;
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: {
+      status: "snapshot", cursor: "cut-1", truncated: false,
+      tasks: [{ id: "task-1", subject: "Ship notes", status: "pending" }],
+    } }),
+    "teams.list_task_runs": () => ({ runs: [{ id: "run-1", agent_id: "main", status: "failed", error: "Build timed out" }] }),
+    "teams.list_task_comments": () => ({ comments: [{ id: "comment-1", author: "main", body: "Check release notes" }] }),
+    "teams.list_task_events": () => ({ events: [
+      { id: "event-1", event_type: "task_failed", agent_id: "main", timestamp: "2026-11-28T00:00:00Z" },
+    ] }),
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async (call) => {
+    if (!admitted && call.method === "teams.list_task_events") return { error: { code: -32009, message: "Unavailable" } };
+    return rpc(call);
+  };
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press("label:Open task Ship notes");
+  await app.waitFor("Build timed out");
+  await app.waitFor("Check release notes");
+  await app.waitFor("task failed · main");
+  expect(rpcParams(app, "teams.list_task_runs")).toEqual([{ task_id: "task-1" }]);
+  expect(rpcParams(app, "teams.list_task_comments")).toEqual([{ task_id: "task-1" }]);
+  expect(rpcParams(app, "teams.list_task_events")).toEqual([{ task_id: "task-1", recent_only: true }]);
+  admitted = false;
+  await app.press("Refresh task activity");
+  await app.waitFor("This task is no longer available.");
+  expect(app.shows("Check release notes")).toBe(false);
+  expect(app.shows("Build timed out")).toBe(false);
+  await app.press("Back to tasks");
+  await app.waitFor("label:Open task Ship notes");
+});
+
 function nebulaSnapshot(declarations: unknown[]) {
   return { revision: 4, declarations, project_context: { project_id: null, generation: 0 } };
 }

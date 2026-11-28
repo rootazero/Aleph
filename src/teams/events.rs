@@ -143,6 +143,13 @@ pub trait EventLogStore: Send + Sync {
         until: Option<DateTime<Utc>>,
     ) -> crate::error::Result<Vec<TeamEvent>>;
 
+    /// Read the latest task-addressed events in chronological order.
+    async fn recent_task_events(
+        &self,
+        team_id: &str,
+        task_id: &str,
+    ) -> crate::error::Result<Vec<TeamEvent>>;
+
     /// Delete events older than `max_age` for a team. Returns the number of pruned rows.
     async fn prune_events(
         &self,
@@ -355,6 +362,35 @@ impl EventLogStore for SqliteEventLogStore {
         Ok(events)
     }
 
+    async fn recent_task_events(
+        &self,
+        team_id: &str,
+        task_id: &str,
+    ) -> crate::error::Result<Vec<TeamEvent>> {
+        const TASK_EVENT_HISTORY_CAP: i64 = 200;
+        let conn = self.conn.lock().await;
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT id, team_id, event_type, agent_id, payload, timestamp
+                 FROM team_events
+                 WHERE team_id = ?1
+                   AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.task_id') END = ?2
+                 ORDER BY timestamp DESC, rowid DESC
+                 LIMIT ?3",
+            )
+            .map_err(db_err)?;
+        let mut events: Vec<TeamEvent> = stmt
+            .query_map(params![team_id, task_id, TASK_EVENT_HISTORY_CAP], read_event_row)
+            .map_err(db_err)?
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .map_err(db_err)?
+            .into_iter()
+            .flatten()
+            .collect();
+        events.reverse();
+        Ok(events)
+    }
+
     async fn prune_events(
         &self,
         team_id: &str,
@@ -557,6 +593,30 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].id, event.id);
         assert_eq!(events[0].event_type, TeamEventType::MessageSent);
+    }
+
+    #[tokio::test]
+    async fn recent_task_events_are_scoped_before_the_history_limit() {
+        let store = SqliteEventLogStore::new_in_memory().await;
+        const INSERT: &str = "INSERT INTO team_events (id, team_id, event_type, agent_id, payload, timestamp)
+                              VALUES (?1, ?2, 'task_completed', 'agent-a', ?3, '2026-11-28T00:00:00Z')";
+        let payload = json!({ "task_id": "task-1" }).to_string();
+        {
+            let conn = store.conn.lock().await;
+            for index in 0..201 {
+                conn.execute(INSERT, params![format!("event-{index}"), "team-1", payload])
+                    .unwrap();
+            }
+            conn.execute(INSERT, params!["other-team", "team-2", payload]).unwrap();
+            conn.execute(INSERT, params!["other-task", "team-1", "{\"task_id\":\"task-2\"}"])
+                .unwrap();
+            conn.execute(INSERT, params!["malformed", "team-1", "{"]).unwrap();
+        }
+
+        let events = store.recent_task_events("team-1", "task-1").await.unwrap();
+        assert_eq!(events.len(), 200);
+        assert_eq!(events.first().unwrap().id, "event-1");
+        assert_eq!(events.last().unwrap().id, "event-200");
     }
 
     #[tokio::test]

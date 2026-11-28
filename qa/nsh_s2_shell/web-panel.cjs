@@ -289,6 +289,34 @@ async function verifyTeamDetails(page, frames, step, shot) {
   step('team_details', { teamId: 's4-owned', members: 1, narrowWidth: 390 });
 }
 
+async function verifyTeamTaskActivity(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Open Teams', { exact: true }).click();
+  await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  await page.getByLabel('Open task S4 publish notes', { exact: true }).click();
+  await page.getByText('Checked the release fixture', { exact: true }).waitFor();
+  await page.getByText('Ready for the release review', { exact: true }).waitFor();
+  await page.getByText('task completed · s5-reviewer', { exact: true }).waitFor();
+
+  const activity = [
+    ['runs', 's5-run'], ['comments', 's5-comment'], ['events', 's5-visible-task-event'],
+  ];
+  for (const [kind, id] of activity) {
+    const reads = frames.filter(({ request }) => request.method === `teams.list_task_${kind}`);
+    assert.equal(reads.length, 1);
+    assert.deepEqual(reads[0].request.params, {
+      task_id: 's4-visible-task', ...(kind === 'events' ? { recent_only: true } : {}),
+    });
+    assert.deepEqual(reads[0].response.result[kind].map((row) => row.id), [id]);
+  }
+  await page.screenshot({ path: shot('team-task-activity-narrow') });
+  await page.getByText('Back to tasks', { exact: true }).click();
+  await page.getByLabel('Open task S4 publish notes', { exact: true }).waitFor();
+  await page.getByText('All teams', { exact: true }).click();
+  await page.setViewportSize({ width: 1100, height: 720 });
+  step('team_task_activity', { taskId: 's4-visible-task', reads: activity.length, narrowWidth: 390 });
+}
+
 async function verifyObservation(page, fixture, frames, step, shot) {
   await page.getByLabel('Open Teams', { exact: true }).click();
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
@@ -1116,6 +1144,7 @@ async function run(fixturePath) {
 
     if (fixture.observe_tasks) await verifyObservation(page, fixture, observationFrames, step, shot);
     if (fixture.team_details) await verifyTeamDetails(page, observationFrames, step, shot);
+    if (fixture.team_task_activity) await verifyTeamTaskActivity(page, observationFrames, step, shot);
 
     // 3. Settings → Menu: Capabilities first, Sessions hidden.
     await page.getByLabel('Settings', { exact: true }).first().click();

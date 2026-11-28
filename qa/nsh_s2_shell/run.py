@@ -201,7 +201,7 @@ def seed_scheduled_run(database, job_id):
                    (job_id, started_at, started_at + 23, started_at))
 
 
-def seed_observation(aleph):
+def seed_observation(aleph, task_activity=False):
     data = aleph / 'data'
     with sqlite3.connect(data / 'teams.db') as teams:
         teams.executemany('''INSERT INTO teams
@@ -211,6 +211,14 @@ def seed_observation(aleph):
         ])
         teams.execute("UPDATE teams SET description = 'Coordinate the release fixture' WHERE id = 's4-owned'")
         teams.execute("INSERT INTO team_members (team_id, agent_id, role, joined_at) VALUES ('s4-owned', 's5-reviewer', 'reviewer', 1)")
+        if task_activity:
+            teams.executemany('''INSERT INTO team_events
+                (id, team_id, event_type, agent_id, payload, timestamp)
+                VALUES (?, ?, 'task_completed', 's5-reviewer', ?, '2026-11-28T00:00:00Z')''', [
+                ('s5-visible-task-event', 's4-owned', json.dumps({'task_id': 's4-visible-task'})),
+                ('s5-other-task-event', 's4-owned', json.dumps({'task_id': 's4-other-task'})),
+                ('s5-foreign-task-event', 's4-foreign', json.dumps({'task_id': 's4-visible-task'})),
+            ])
     coord = data / 'coord.db'
     with sqlite3.connect(coord) as tasks:
         tasks.executemany('''INSERT INTO coord_tasks
@@ -218,6 +226,13 @@ def seed_observation(aleph):
             ('s4-visible-task', 's4-owned', 'S4 publish notes'),
             ('s4-other-task', 's4-foreign', 'S4 private task'),
         ])
+        if task_activity:
+            tasks.execute('''INSERT INTO coord_task_runs
+                (id, task_id, agent_id, started_at, ended_at, status, summary)
+                VALUES ('s5-run', 's4-visible-task', 's5-reviewer', 1, 2, 'completed', 'Checked the release fixture')''')
+            tasks.execute('''INSERT INTO coord_task_comments
+                (id, task_id, author, body, created_at)
+                VALUES ('s5-comment', 's4-visible-task', 's5-reviewer', 'Ready for the release review', 2)''')
     return str(coord)
 
 
@@ -570,9 +585,11 @@ verified = true
                     'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
-                    'observation_db': seed_observation(aleph) if args.observation or args.team_details else None,
+                    'observation_db': (seed_observation(aleph, args.team_task_activity)
+                                       if args.observation or args.team_details or args.team_task_activity else None),
                     'observe_tasks': args.observation,
                     'team_details': args.team_details,
+                    'team_task_activity': args.team_task_activity,
                 }
                 fixture_path = root / 'web-fixture.json'
                 fixture_path.write_text(json.dumps(fixture), encoding='utf-8')
@@ -814,6 +831,7 @@ def main():
                         help='verify that project notes exclude organization and other room notes')
     parser.add_argument('--project-chat', action='store_true', help='verify the first turn and reopen the claimed project chat')
     parser.add_argument('--team-details', action='store_true', help='verify the admitted team roster and separate task read')
+    parser.add_argument('--team-task-activity', action='store_true', help='verify scoped task runs, comments, and events')
     parser.add_argument('--project-board', action='store_true', help='verify one project’s scoped board and team tasks')
     parser.add_argument('--project-create', action='store_true', help='create an isolated project and verify its owner roster')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
