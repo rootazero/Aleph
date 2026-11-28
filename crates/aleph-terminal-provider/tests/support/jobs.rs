@@ -342,6 +342,26 @@ impl CallerJob {
         use std::os::windows::io::AsRawHandle;
         process.in_job(self.0.as_raw_handle())
     }
+
+    pub fn active_processes(&self) -> u32 {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::System::JobObjects::{
+            JobObjectBasicAccountingInformation, QueryInformationJobObject,
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+        };
+        let mut accounting = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+        let result = unsafe {
+            QueryInformationJobObject(
+                self.0.as_raw_handle(),
+                JobObjectBasicAccountingInformation,
+                std::ptr::from_mut(&mut accounting).cast(),
+                std::mem::size_of_val(&accounting) as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        assert_ne!(result, 0, "{}", io::Error::last_os_error());
+        accounting.ActiveProcesses
+    }
 }
 
 #[cfg(target_os = "macos")]
