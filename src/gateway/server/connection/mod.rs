@@ -143,6 +143,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "providers.list",
     "providers.get",
     "providers.setDefault",
+    "embedding_providers.list",
+    "embedding_providers.setActive",
     "users.list",
     "agents.files.list",
     "agents.files.get",
