@@ -1,6 +1,6 @@
 # 桌面宿主 / Desktop shell
 
-`desktop/nsh-shell`（`aleph-nsh-shell`）使用 NSH 0.6.0 打开由 Rust Core 提供的 Leptos/WASM Panel。浏览器使用同一界面。Core 决定授权、会话历史、群组和实时运行状态。/ The NSH host opens the same Panel that Core serves to browsers and handles the native window, system integrations and packaged server lifecycle.
+`desktop/nsh-shell`（`aleph-nsh-shell`）使用 NSH 0.7.2 打开由 Rust Core 提供的 Leptos/WASM Panel。浏览器使用同一界面。Core 决定授权、会话历史、群组和实时运行状态。/ The NSH host opens the same Panel that Core serves to browsers and handles the native window, system integrations and packaged server lifecycle.
 
 ## 连接与服务 / Connection and service
 
@@ -34,6 +34,8 @@
 ## NSH Panel migration / Panel 迁移
 
 Leptos/WASM 是生产入口。以下 TSX 和 v1 工作通过各自的显式开发入口运行。 / The TSX and v1 slices below remain opt-in.
+
+NSH 0.7.2 的 macOS 嵌入式 `AppView` 会为 TSX 根节点打开独立窗口，桌面 TSX 验收需先接入上游修复。浏览器 TSX 和生产 WebView 仍可使用该版本。 / The macOS desktop TSX path requires the upstream AppView fix to render in the Aleph window. The browser TSX and production WebView paths can use 0.7.2. [Upstream fix](https://github.com/longbridge/nsh/pull/3528)
 
 - **现行聊天呈现 / Default chat presentation:** The default browser Panel and desktop WebView load the same Leptos bundle. It includes the optical chat surfaces, measured-context vial, optional wide-layout pixel companion and thought reader. The reader uses the authenticated legacy WebSocket transport and Core's scoped translation handlers. / 浏览器与桌面 WebView 共用 Leptos 构件。水瓶、像素伙伴和思考阅读器的代码与配置入口见 [FEATURE_LOCATOR §6.12](FEATURE_LOCATOR.md#612-光学聊天上下文水瓶与思考阅读--optical-chat-context-vial-and-thought-reading)。
 - **S0 基础 / Foundation:** [Gateway `system.hello`](../../src/gateway/handlers/system_hello.rs) on the legacy `/ws` path follows `connect`; it selects a compatible minor and advertises only implemented features. Its legacy limits are compatibility hints, not enforced bounds. / 旧入口的协商值不等于准入，也不代表旧 WS 已部署 IPC 帧上限。

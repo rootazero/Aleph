@@ -11,12 +11,14 @@ use crate::update::{self, InstallStep, Updater};
 use crate::{autostart, credentials, launch, menu, panel_bridge};
 use aleph_client::ConnectionTarget;
 use nsh_base::theme;
-use nsh_core::desktop::Shortcut;
+use nsh_core::desktop::{Shortcut, WindowAttributes};
 #[cfg(target_os = "macos")]
 use nsh_core::element::desktop::set_application_menu;
 use nsh_core::element::desktop::{
-    main_window, quit, register_global_shortcut, restart, set_tray, tray, WindowRef,
+    current_window, on_reopen, quit, register_global_shortcut, restart, set_tray, tray,
+    window as app_window, WindowRef,
 };
+use nsh_core::geometry::Size;
 use nsh_core::notifications::Notification;
 use nsh_core::prelude::{
     background, blocking, cleanup, component, dynamic, element_ref, next_notification_press,
@@ -70,6 +72,23 @@ fn injected_script(launch: &launch::Launch, bridge_prefix: &str) -> String {
 #[component]
 pub fn App() -> impl IntoElement {
     let launch = launch::current();
+    let restore_bounds = launch
+        .qa
+        .as_ref()
+        .is_none_or(|qa| qa.window_data_dir.is_some());
+    let mut attributes = WindowAttributes::default();
+    // Route the close button through hide so the mounted Panel keeps its session.
+    attributes.close_on_press = Some(false);
+    app_window()
+        .id("main")
+        .title("Aleph")
+        .default_size(Size::new(px(1180.0), px(800.0)))
+        .restore_bounds(restore_bounds)
+        .attributes(attributes)
+        .content(move || window_content(launch.clone()))
+}
+
+fn window_content(launch: launch::Launch) -> impl IntoElement {
     let switch = Switch {
         view: signal(connect_form::initial_view(
             &launch.settings.target,
@@ -81,7 +100,7 @@ pub fn App() -> impl IntoElement {
         #[cfg(feature = "embedded-core")]
         service: LocalService::bundled(),
     };
-    let window = main_window();
+    let window = current_window();
     #[cfg(all(feature = "tsx-panel", target_os = "macos"))]
     if crate::panel_surface::registered() {
         let observed_window = window.clone();
@@ -112,6 +131,8 @@ pub fn App() -> impl IntoElement {
         window.show();
         window.focus();
     };
+    let reopen = show.clone();
+    on_reopen(reopen);
     let connect = {
         let switch = switch.clone();
         let show = show.clone();

@@ -8,7 +8,6 @@ use crate::launch::{self, Launch, QaLaunch};
 use crate::platform::{run_app, AppOptions, AppSource, Root};
 use crate::shell_host::{self, APP_ID};
 use crate::{autostart, ipc_status};
-use nsh_core::desktop::MainWindowOptions;
 use std::io::Write;
 use std::process::ExitCode;
 
@@ -114,20 +113,13 @@ pub fn run() -> ExitCode {
             .map(std::path::PathBuf::from)
             .filter(|path| path.is_absolute() && path.is_dir()),
     });
-    let mut placement = MainWindowOptions::default();
-    // Use the public hide command so NSH reports visibility to the shortcut.
-    placement.attributes.close_on_press = Some(false);
     let window_data_dir = qa.as_ref().and_then(|qa| qa.window_data_dir.clone());
-    placement.restore_bounds = qa.is_none() || window_data_dir.is_some();
     launch::preset(Launch {
         settings,
         qa,
         rejected_address: None,
     });
-    let root = Root::of::<App>()
-        .app_id(APP_ID)
-        .url_schemes(["aleph"])
-        .main_window(placement);
+    let root = Root::of::<App>().app_id(APP_ID).url_schemes(["aleph"]);
     #[cfg(all(target_os = "macos", debug_assertions))]
     crate::clock::start();
     let exit = run_app(
@@ -136,8 +128,6 @@ pub fn run() -> ExitCode {
             title: "Aleph".to_string(),
             size: (1180, 800),
             app_id: APP_ID.to_string(),
-            #[cfg(target_os = "macos")]
-            keep_alive_on_close: true,
             notifications: true,
             data_dir: window_data_dir,
             ..AppOptions::default()
