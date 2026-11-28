@@ -1074,6 +1074,26 @@ async function verifyGatewayBehavior(page, frames, step, shot) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function verifyEmbeddingSettings(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Open embedding providers', exact: true }).click();
+  await page.getByText('Primary fixture embedder', { exact: true }).waitFor();
+  await page.getByText('s5-secondary-embedding · 8 dimensions', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Set Secondary fixture embedder as active embedding provider' }).click();
+  await page.getByText('Active embedding provider saved.', { exact: true }).waitFor();
+  assert.deepEqual(frames.map(({ request }) => request.method), [
+    'embedding_providers.list', 'embedding_providers.setActive', 'embedding_providers.list',
+  ]);
+  assert.deepEqual(frames[1].request.params, { id: 's5-embed-secondary' });
+  for (const { response } of [frames[0], frames[2]]) {
+    assert.ok(response.result.every(row => !('api_key' in row)));
+  }
+  assert.deepEqual(frames[2].response.result.filter(row => row.is_active).map(row => row.id),
+    ['s5-embed-secondary']);
+  await page.screenshot({ path: shot('embedding-settings-narrow') });
+  step('embedding_settings', { active: 's5-embed-secondary', narrowWidth: 390, credentialRedacted: true });
+}
+
 async function verifyProviderSettings(page, frames, step, shot) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Open model providers', exact: true }).click();
@@ -1303,6 +1323,7 @@ async function run(fixturePath) {
     const logFrames = fixture.gateway_logs ? recordRpcFrames(page, 'daemon.logs') : [];
     const behaviorFrames = fixture.gateway_behavior ? recordRpcFrames(page, 'behavior_config.') : null;
     const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
+    const embeddingSettingsFrames = fixture.embedding_settings ? recordRpcFrames(page, 'embedding_providers.') : null;
     const executionSettingsFrames = fixture.execution_settings ? recordRpcFrames(page, 'execution_config.') : null;
     const skillSettingsFrames = fixture.skill_settings ? recordRpcFrames(page, 'skills.') : null;
     const memorySettingsFrames = fixture.memory_settings ? recordRpcFrames(page, 'memory_config.') : null;
@@ -1600,6 +1621,7 @@ async function run(fixturePath) {
     await page.getByLabel('Settings', { exact: true }).first().click();
     if (behaviorFrames) await verifyGatewayBehavior(page, behaviorFrames, step, shot);
     if (providerSettingsFrames) await verifyProviderSettings(page, providerSettingsFrames, step, shot);
+    if (embeddingSettingsFrames) await verifyEmbeddingSettings(page, embeddingSettingsFrames, step, shot);
     if (executionSettingsFrames) await verifyExecutionSettings(page, executionSettingsFrames, step, shot);
     if (skillSettingsFrames) await verifySkillSettings(page, skillSettingsFrames, step, shot);
     if (memorySettingsFrames) await verifyMemorySettings(page, memorySettingsFrames, step, shot);

@@ -346,6 +346,31 @@ test("Settings confirms the default provider against the Gateway directory and s
   await app.waitFor("Secondary provider · Default");
 });
 
+test("Settings confirms the active embedding provider against the current Core directory", async () => {
+  let current = "primary";
+  const provider = (id: string, name: string, verified = true) => ({
+    id, name, model: "fixture-embedding", dimensions: 4, enabled: true,
+    verified, is_active: current === id, has_api_key: id === "secondary",
+  });
+  const app = await openPanel({ host: { handlers: gateway({
+    "embedding_providers.list": () => [provider("primary", "Primary embedder"),
+      provider("secondary", "Secondary embedder"), provider("unverified", "Unverified embedder", false)],
+    "embedding_providers.setActive": (params) => {
+      current = (params as { id: string }).id;
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("Open embedding providers");
+  await app.waitFor("Primary embedder");
+  await app.waitFor("API key configured");
+  await app.press("label:Set Secondary embedder as active embedding provider");
+  await app.waitFor("Active embedding provider saved.");
+  expect(rpcParams(app, "embedding_providers.setActive")).toEqual([{ id: "secondary" }]);
+  expect(rpcCalls(app, "embedding_providers.list")).toBe(2);
+  await app.waitFor("label:Set Primary embedder as active embedding provider");
+});
+
 test("Settings sends only the changed execution limit and shows the Core restart verdict", async () => {
   let timeout = 90;
   const app = await openPanel({ host: { handlers: gateway({

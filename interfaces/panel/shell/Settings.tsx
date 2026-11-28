@@ -10,6 +10,7 @@ import { GatewaySkills } from "./GatewaySkills";
 import { GatewayMemory } from "./GatewayMemory";
 import { SessionArchive } from "./SessionArchive";
 import { GatewayProviders } from "./GatewayProviders";
+import { GatewayEmbeddingProviders } from "./GatewayEmbeddingProviders";
 import { LayoutEditor } from "./LayoutEditor";
 import type { PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type Prefs } from "./prefs";
@@ -147,6 +148,7 @@ export function Settings(props: {
         </If>
         {sdk && <GatewayBehavior sdk={sdk} />}
         {sdk && <GatewayProviders sdk={sdk} />}
+        {sdk && <GatewayEmbeddingProviders sdk={sdk} />}
         {sdk && <GatewayExecution sdk={sdk} />}
         {sdk && <SessionArchive sdk={sdk} />}
         {sdk && <GatewaySkills sdk={sdk} />}

@@ -550,6 +550,27 @@ models = ["s5-secondary-model"]
 enabled = true
 verified = true
 ''')
+        if args.embedding_settings:
+            config_path = aleph / 'config.toml'
+            config_text = config_path.read_text(encoding='utf-8')
+            config_path.write_text(config_text.replace('providers = []\nactive_provider_id = ""', '''active_provider_id = "s5-embed-primary"
+[[memory.embedding.providers]]
+id = "s5-embed-primary"
+name = "Primary fixture embedder"
+preset = "custom"
+api_base = "http://127.0.0.1:9/v1"
+api_key = "s5-embedding-synthetic"
+models = ["s5-primary-embedding"]
+dimensions = 4
+verified = true
+[[memory.embedding.providers]]
+id = "s5-embed-secondary"
+name = "Secondary fixture embedder"
+preset = "custom"
+api_base = "http://127.0.0.1:9/v1"
+models = ["s5-secondary-embedding"]
+dimensions = 8
+verified = true'''), encoding='utf-8')
         if args.agent_catalog or args.skill_settings:
             skill = aleph / 'skills' / 's5-persona-check'
             skill.mkdir(parents=True)
@@ -661,6 +682,7 @@ verified = true
                     'gateway_logs': args.gateway_logs,
                     'gateway_behavior': args.gateway_behavior,
                     'provider_settings': args.provider_settings,
+                    'embedding_settings': args.embedding_settings,
                     'execution_settings': args.execution_settings,
                     'skill_settings': args.skill_settings,
                     'memory_settings': args.memory_settings,
@@ -786,6 +808,10 @@ verified = true
                     skill_config = tomllib.loads((aleph / 'data' / 'skills.toml').read_text())
                     saved = skill_config['entries']['s5-persona-check']
                     assert saved == {'enabled': False, 'scope_override': 'standalone'}, saved
+                if args.embedding_settings:
+                    saved = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
+                    require(saved['memory']['embedding']['active_provider_id'] == 's5-embed-secondary',
+                            'The Gateway did not persist the selected embedding provider')
                 if args.provider_settings:
                     config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
                     require(config.get('general', {}).get('default_provider') == 's5-secondary',
@@ -969,6 +995,7 @@ def main():
     parser.add_argument('--gateway-behavior', action='store_true', help='verify the Gateway reply mode through Settings and persisted TOML')
     parser.add_argument('--execution-settings', action='store_true', help='verify an execution timeout patch and persisted TOML')
     parser.add_argument('--provider-settings', action='store_true', help='verify redacted provider reads and a persisted default provider switch')
+    parser.add_argument('--embedding-settings', action='store_true', help='verify the redacted embedding directory and persisted active selection')
     parser.add_argument('--subagents', action='store_true', help='verify the scoped subagent tree with an idle Gateway')
     parser.add_argument('--projects', action='store_true', help='verify the scoped project directory and room overview')
     parser.add_argument('--project-workspace', action='store_true', help='verify the project directory and scoped workspace text preview')
