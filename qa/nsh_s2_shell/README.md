@@ -39,6 +39,12 @@ For the TLS-terminating reverse proxy path, add `--web-only --reverse-proxy` and
 
 验证 TLS 终止反代时加 `--web-only --reverse-proxy`，使用新的输出目录。本地夹具依赖 Go 和 OpenSSL，同一组 Chromium 断言覆盖配对、模块、布局及 Cookie 丢失。
 
+## Agent workspace files / Agent 工作区文件
+
+Add `--web-only --agent-files` to browse a synthetic persona file, or use `--agent-file-edit` to save it. The driver checks the `agents.files` requests, rereads the saved text, and verifies the exact UTF-8 bytes in the isolated Gateway home. Both paths use a 390 px viewport.
+
+加 `--web-only --agent-files` 浏览合成的 persona 文件。使用 `--agent-file-edit` 保存后，驱动验证 `agents.files` 请求、Core 回读和隔离 Gateway 的 UTF-8 文件内容。两条路径都使用 390 像素视口。
+
 ## Task observation / 任务观察
 
 Add `--observation` to exercise the actual Teams board through Chromium. The fixture writes into the isolated Gateway databases, checks the displayed scoped task and its refresh, exhausts the observation window, and verifies the `resync_required` exchange and cursor-free snapshot at 390 px. / 加 `--observation` 在 Chromium 验证真实任务板、可见范围、游标过期后的重取快照及 390 px 视口。写入仅发生在隔离 Gateway 的夹具数据库。
