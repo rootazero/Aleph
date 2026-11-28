@@ -480,7 +480,7 @@ async def replacement(args, root, server, incumbent):
 
             select_default(providers, args.revision)
             patch = await owner.result('config.patch', {
-                'path': 'policies.terminal.provider_revision', 'patch': None,
+                'path': 'policies.terminal', 'patch': {'provider_revision': None},
             })
             assert patch['reload_impact']['kind'] == 'live', patch
             select_default(providers, 'qa-pending')
