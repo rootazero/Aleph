@@ -19,22 +19,24 @@ export function Projects(props: { sdk: PanelSdk }) {
   const overview = signal<Project | null>(null);
   const workspaceOpen = signal(false);
   const renameDraft = signal<string | null>(null);
-  const renaming = signal(false);
-  const renameSaved = signal(false);
+  const archiveConfirm = signal(false);
+  const writing = signal(false);
+  const notice = signal<string | null>(null);
   const loading = signal(false);
   const error = signal<string | null>(null);
   let generation = 0;
   cleanup(() => { generation += 1; });
 
-  async function show(id: string | null) {
+  async function show(id: string | null, confirmed?: string) {
     const request = ++generation;
     const current = () => request === generation && sdk.active();
     projectId.set(id);
     overview.set(null);
     workspaceOpen.set(false);
     renameDraft.set(null);
-    renameSaved.set(false);
-    renaming.set(false);
+    archiveConfirm.set(false);
+    notice.set(confirmed ?? null);
+    writing.set(false);
     if (!id) projects.set(null);
     error.set(null);
     loading.set(true);
@@ -58,39 +60,50 @@ export function Projects(props: { sdk: PanelSdk }) {
     }
   }
 
-  async function rename(project: Project) {
+  async function change(project: Project, action: "rename" | "archive") {
     const name = renameDraft()?.trim();
-    if (!project.manageable || !name || name === project.name || renaming()) return;
+    if (!project.manageable || writing()) return;
+    if (action === "rename" && (!name || name === project.name)) return;
+    if (action === "archive" && (!archiveConfirm() || project.status !== "active")) return;
     const request = generation;
     const current = () => request === generation && sdk.active();
-    renaming.set(true);
-    renameSaved.set(false);
+    writing.set(true);
+    notice.set(null);
     error.set(null);
     try {
-      const result = await sdk.invoke("projects.rename", { id: project.id, name }) as { project: Project };
-      if (!current()) return;
-      if (result.project.id !== project.id || result.project.name !== name) {
-        throw new Error("Unexpected project rename result");
+      if (action === "archive") {
+        const result = await sdk.invoke("projects.archive", { id: project.id }) as { id: string; status: string };
+        if (!current()) return;
+        if (result.id !== project.id || result.status !== "archived") {
+          throw new Error("Unexpected project archive result");
+        }
+        await show(null, "Project archived.");
+      } else {
+        const result = await sdk.invoke("projects.rename", { id: project.id, name }) as { project: Project };
+        if (!current()) return;
+        if (result.project.id !== project.id || result.project.name !== name) {
+          throw new Error("Unexpected project rename result");
+        }
+        overview.set(result.project);
+        notice.set("Project name saved.");
       }
-      overview.set(result.project);
-      renameDraft.set(null);
-      renameSaved.set(true);
     } catch (failure) {
       if (!current()) return;
       if (failure instanceof RpcError && failure.code === -32009) {
         overview.set(null);
-        renameDraft.set(null);
         error.set("This project is unavailable.");
       } else if (failure instanceof RpcError && failure.code === -32008) {
         overview.set({ ...project, manageable: false });
-        renameDraft.set(null);
-        error.set("Core refused the rename. Project management access is required.");
+        error.set("Core refused the change. Project management access is required.");
       } else {
-        renameDraft.set(null);
-        error.set("The rename could not be confirmed. Refresh the project before retrying.");
+        error.set("The change could not be confirmed. Refresh the project before retrying.");
       }
     } finally {
-      if (current()) renaming.set(false);
+      if (current()) {
+        renameDraft.set(null);
+        archiveConfirm.set(false);
+        writing.set(false);
+      }
     }
   }
 
@@ -99,10 +112,11 @@ export function Projects(props: { sdk: PanelSdk }) {
   return (
     <View class="flex-1 gap-3 p-4">
       <View class="flex-row flex-wrap gap-2">
-        <If when={projectId()}><Button disabled={renaming()} onPress={() => void show(null)}><Text>All projects</Text></Button></If>
-        <Button onPress={() => void show(projectId())} disabled={loading() || renaming()}><Text>Refresh projects</Text></Button>
+        <If when={projectId()}><Button disabled={writing()} onPress={() => void show(null)}><Text>All projects</Text></Button></If>
+        <Button onPress={() => void show(projectId())} disabled={loading() || writing()}><Text>Refresh projects</Text></Button>
       </View>
       <If when={loading()}><Text class="text-muted-foreground">Loading projects…</Text></If>
+      <If when={notice()}>{(message) => <Text class="text-muted-foreground">{message()}</Text>}</If>
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
       <If when={workspaceOpen() ? overview() : null} else={
         <Scroll class="flex-1" scrollbar>
@@ -123,23 +137,34 @@ export function Projects(props: { sdk: PanelSdk }) {
                 <Text class="text-muted-foreground">Members · {project().member_ids.length}</Text>
                 <Text class="text-muted-foreground">{project().workspace_path ?? "No workspace bound"}</Text>
                 <View class="flex-row flex-wrap gap-2">
-                  <Button disabled={renaming()} onPress={() => workspaceOpen.set(true)}><Text>Open workspace</Text></Button>
-                  <If when={project().manageable && renameDraft() === null}>
-                    <Button onPress={() => { renameSaved.set(false); error.set(null); renameDraft.set(project().name); }}>
+                  <Button disabled={writing()} onPress={() => workspaceOpen.set(true)}><Text>Open workspace</Text></Button>
+                  <If when={project().manageable && renameDraft() === null && !archiveConfirm()}>
+                    <Button onPress={() => { notice.set(null); error.set(null); renameDraft.set(project().name); }}>
                       <Text>Rename project</Text>
                     </Button>
+                    <If when={project().status === "active"}>
+                      <Button onPress={() => { notice.set(null); error.set(null); archiveConfirm.set(true); }}>
+                        <Text>Archive project</Text>
+                      </Button>
+                    </If>
                   </If>
                 </View>
                 <If when={renameDraft() !== null}>
-                  <Input accessibilityLabel="Project name" value={renameDraft() ?? ""} readonly={renaming()}
+                  <Input accessibilityLabel="Project name" value={renameDraft() ?? ""} readonly={writing()}
                     onChange={({ value }) => renameDraft.set(value)} />
                   <View class="flex-row flex-wrap gap-2">
-                    <Button disabled={renaming() || !renameDraft()?.trim() || renameDraft()?.trim() === project().name}
-                      onPress={() => void rename(project())}><Text>Save project name</Text></Button>
-                    <Button disabled={renaming()} onPress={() => renameDraft.set(null)}><Text>Cancel rename</Text></Button>
+                    <Button disabled={writing() || !renameDraft()?.trim() || renameDraft()?.trim() === project().name}
+                      onPress={() => void change(project(), "rename")}><Text>Save project name</Text></Button>
+                    <Button disabled={writing()} onPress={() => renameDraft.set(null)}><Text>Cancel rename</Text></Button>
                   </View>
                 </If>
-                <If when={renameSaved()}><Text class="text-muted-foreground">Project name saved.</Text></If>
+                <If when={archiveConfirm()}>
+                  <Text class="text-muted-foreground">Archiving removes this project from the active list and keeps its roster and memory.</Text>
+                  <View class="flex-row flex-wrap gap-2">
+                    <Button disabled={writing()} onPress={() => void change(project(), "archive")}><Text>Confirm archive</Text></Button>
+                    <Button disabled={writing()} onPress={() => archiveConfirm.set(false)}><Text>Cancel archive</Text></Button>
+                  </View>
+                </If>
               </View>}
             </If>
           </View>
