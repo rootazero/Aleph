@@ -9,6 +9,7 @@ import { ContextSheet } from "./chat/ContextSheet";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
 import { ExecutionApprovals } from "./chat/ExecutionApprovals";
+import { createDraftAttachments } from "./chat/draftAttachments";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
 import type { Change } from "./chat/Diff";
@@ -98,6 +99,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const limited = signal(false);
   const notice = signal<string | null>(null);
   const draft = signal("");
+  const attachments = createDraftAttachments(sdk.active);
   const selectedModel = signal<ChatModelChoice | null>(null);
   const reasoning = signal<string | null>(null);
   const savingReasoning = signal(false);
@@ -326,6 +328,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
 
   const startNewConversation = () => {
     if (sending() || savingReasoning() || !sdk.rememberChat(null)) return;
+    attachments.clear();
     ++historyRequest;
     hasSessionRecord = false;
     model.reset("");
@@ -388,7 +391,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
 
   const send = async () => {
     const text = draft().trim();
-    if (!text || composing || sending() || savingReasoning() || activeRun() || waitingForAdmission() || recovering() || clarification.pending()) return;
+    if (!text || composing || sending() || savingReasoning() || attachments.picking() || activeRun() || waitingForAdmission() || recovering() || clarification.pending()) return;
     const key = sessionKey();
     const params: Record<string, unknown> = {
       message: text, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
@@ -399,15 +402,28 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     const selected = selectedModel();
     if (selected) params.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
     if (!hasSessionRecord && reasoning() !== null) params.thinking = reasoning();
-    ++historyRequest;
-    loading.set(false);
     sending.set(true);
     notice.set(null);
+    if (attachments.files().length) {
+      try {
+        params.attachments = await attachments.payload();
+        if (!attachments.active()) return;
+      } catch {
+        if (attachments.active()) {
+          notice.set("Could not read the selected attachments.");
+          sending.set(false);
+        }
+        return;
+      }
+    }
+    ++historyRequest;
+    loading.set(false);
     apply(model.beginSend(text, Date.now()) as Patch);
     draft.set("");
     try {
       const result = await sdk.sendChat(params);
       if (!sdk.rememberChat(result.session_key)) return;
+      attachments.clear();
       ++historyRequest;
       sessionKey.set(result.session_key);
       hasSessionRecord = true;
@@ -425,6 +441,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
         draft.set(text);
         notice.set(failure.message);
       } else if (sdk.chatSendUnknown()) {
+        attachments.clear();
         void load();
       } else {
         report(failure);
@@ -528,6 +545,29 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           disabled={sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
         <ReasoningPicker sdk={sdk} level={reasoning()} select={selectReasoning}
           disabled={sending() || savingReasoning() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
+        <View class="gap-1">
+          <View class="flex-row items-center gap-2">
+            <Button disabled={sending() || waitingForAdmission() || attachments.picking() || !attachments.available()}
+              onPress={() => void attachments.choose()}>
+              <Text>Attach files</Text>
+            </Button>
+            <If when={attachments.files().length > 0}>
+              <Text class="text-muted-foreground">512 KiB per message</Text>
+            </If>
+          </View>
+          <Each of={attachments.files()} key={(entry) => entry.id}>
+            {(entry) => (
+              <View class="flex-row items-center gap-2">
+                <Text class="flex-1">{entry().file.name}</Text>
+                <Button disabled={sending() || attachments.picking()} accessibilityLabel={`Remove ${entry().file.name}`}
+                  onPress={() => attachments.remove(entry().id)}>
+                  <Text>Remove</Text>
+                </Button>
+              </View>
+            )}
+          </Each>
+          <If when={attachments.error()}><Text class="text-destructive">{attachments.error()}</Text></If>
+        </View>
       </If>
       <View class={fullscreen() ? "hidden" : "flex-row items-end gap-2"}>
         <Input
@@ -543,7 +583,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           class="flex-1 rounded-(--radius) border border-input px-3 py-2 text-foreground"
         />
         <If when={activeRun()} else={
-          <Button disabled={sending() || savingReasoning() || waitingForAdmission() || recovering() || !!clarification.pending() || !draft().trim()} onPress={() => void send()}
+          <Button disabled={sending() || savingReasoning() || attachments.picking() || waitingForAdmission() || recovering() || !!clarification.pending() || !draft().trim()} onPress={() => void send()}
             class="rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40">
             <Text class="text-primary-foreground">Send</Text>
           </Button>
