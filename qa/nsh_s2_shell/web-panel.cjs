@@ -542,6 +542,21 @@ async function verifyProjectBinding(page, frames, step, shot, folder) {
   step('project_workspace_bind', { narrowWidth: 390, projectId: id });
 }
 
+async function verifyProjectChannels(page, frames, step, shot) {
+  const projectId = 'p-s5-visible';
+  await page.getByText('Open project channels', { exact: true }).click();
+  await page.getByText('S5 release channel', { exact: true }).waitFor();
+  await page.getByText('s5-channel-fixture · Group · C-S5-ROOM', { exact: true }).waitFor();
+  assert.equal(await page.getByText('S5 private channel', { exact: true }).count(), 0);
+  const reads = frames.filter(({ request }) => request.method === 'projects.channel.list');
+  assert.deepEqual(reads.map(({ request }) => request.params), [{ project_id: projectId }]);
+  assert.deepEqual(reads[0].response.result.bindings.map(({ project_id, peer_id }) => [project_id, peer_id]),
+    [[projectId, 'C-S5-ROOM']]);
+  await page.screenshot({ path: shot('project-channels-narrow') });
+  await page.getByText('Project overview', { exact: true }).click();
+  step('project_channels', { narrowWidth: 390, projectId });
+}
+
 async function verifyProjects(page, frames, step, shot, fixture) {
   const { project_workspace: withWorkspace, project_rename: rename, project_archive: archive } = fixture;
   const name = rename ? 'S5 shared project revised' : 'S5 shared project room';
@@ -558,6 +573,7 @@ async function verifyProjects(page, frames, step, shot, fixture) {
   if (withWorkspace) await verifyProjectWorkspace(page, frames, step, shot);
   if (fixture.project_members) await verifyProjectMembers(page, frames, step, shot);
   if (fixture.project_folder) await verifyProjectBinding(page, frames, step, shot, fixture.project_folder);
+  if (fixture.project_channels) await verifyProjectChannels(page, frames, step, shot);
   if (rename) {
     assert.equal(frames[1].response.result.project.manageable, true);
     await page.getByText('Rename project', { exact: true }).click();
@@ -591,6 +607,30 @@ async function verifyProjects(page, frames, step, shot, fixture) {
     await page.getByLabel(`Open project ${name}`, { exact: true }).waitFor();
   }
   assert.equal(await page.getByText('S5 foreign project room', { exact: true }).count(), 0);
+  if (fixture.project_create) {
+    const newName = 'S5 new project fixture';
+    const methods = () => frames.filter(({ request }) => request.method === 'projects.create');
+    await page.getByText('New project', { exact: true }).click();
+    await page.getByText('Cancel creation', { exact: true }).click();
+    assert.equal(methods().length, 0);
+    await page.getByText('New project', { exact: true }).click();
+    await page.getByRole('textbox', { name: 'New project name', exact: true }).fill(` ${newName} `);
+    await page.getByText('Create project', { exact: true }).click();
+    await page.getByText('Project created.', { exact: true }).waitFor();
+    await page.getByText(newName, { exact: true }).waitFor();
+    await page.getByText('Members · 1', { exact: true }).waitFor();
+    assert.equal(methods().length, 1);
+    const { request, response } = methods()[0];
+    const { project } = response.result;
+    assert.deepEqual(request.params, { name: newName });
+    assert.deepEqual(project.member_ids, ['u-owner']);
+    assert.equal(project.owner_user_id, 'u-owner');
+    const last = frames.at(-1);
+    assert.equal(last.request.method, 'projects.get');
+    assert.deepEqual(last.request.params, { id: project.id });
+    await page.screenshot({ path: shot('project-created-narrow') });
+    step('project_create', { narrowWidth: 390, projectId: project.id });
+  }
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });

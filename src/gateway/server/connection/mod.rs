@@ -146,6 +146,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "projects.member.add",
     "projects.member.remove",
     "projects.bind_workspace",
+    "projects.channel.list",
+    "projects.create",
     "projects.workspace.list",
     "projects.workspace.read",
     aleph_protocol::panel::PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,

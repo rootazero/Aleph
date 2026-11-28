@@ -574,6 +574,71 @@ test("Project workspace settings keep Core authority and show the canonical path
   expect(rpcCalls(app, "projects.bind_workspace")).toBe(2);
 });
 
+test("Project channels show Core bindings and clear the overview when access is revoked", async () => {
+  const project = { id: "p-qa", name: "Release project", status: "active", workspace_path: null,
+    member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  let allowed = true;
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: allowed ? [project] : [] }),
+    "projects.get": () => ({ project }),
+    "projects.channel.list": (params) => {
+      expect(params).toEqual({ project_id: project.id });
+      return { bindings: [{ channel_id: "slack-fixture", peer_kind: "group", peer_id: "C123", label: "Release room" }] };
+    },
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async (call) => !allowed && call.method === "projects.channel.list"
+    ? { error: { code: -32009, message: "Project unavailable" } } : rpc(call);
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Projects");
+  await app.waitFor("label:Open project Release project");
+  await app.press("label:Open project Release project");
+  await app.waitFor("Open project channels");
+  await app.press("Open project channels");
+  await app.waitFor("Release room");
+  await app.waitFor("slack-fixture · Group · C123");
+  allowed = false;
+  await app.press("Refresh project channels");
+  await app.waitFor("This project is unavailable.");
+  expect(app.shows("Release room")).toBe(false);
+  expect(app.shows("Open project channels")).toBe(false);
+  expect(rpcCalls(app, "projects.channel.list")).toBe(2);
+});
+
+test("Creating a project waits for Core and refreshes the returned project", async () => {
+  const project = { id: "p-created", name: "Release project", status: "active", workspace_path: null,
+    member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [] }),
+    "projects.create": (params) => {
+      expect(params).toEqual({ name: project.name });
+      return { project };
+    },
+    "projects.get": (params) => {
+      expect(params).toEqual({ id: project.id });
+      return { project };
+    },
+  }) } });
+  await app.press("label:Open Projects");
+  await app.waitFor("No visible projects.");
+  await app.press("New project");
+  await app.press("Cancel creation");
+  expect(rpcCalls(app, "projects.create")).toBe(0);
+  await app.press("New project");
+  await app.type("label:New project name", " Release project ");
+  await app.press("Create project");
+  await app.waitFor("Project created.");
+  await app.waitFor("Release project");
+  expect(rpcCalls(app, "projects.create")).toBe(1);
+  expect(rpcCalls(app, "projects.get")).toBe(1);
+});
+
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
   let detailAvailable = false;

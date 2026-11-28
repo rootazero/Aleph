@@ -449,8 +449,9 @@ verified = true
                 else:
                     key = desktop_phases(desktop, gateway, phases, report, args.nebula, args.native_view)
 
-                with_projects = (args.projects or args.project_workspace or args.project_rename
-                                 or args.project_archive or args.project_members or args.project_workspace_bind)
+                with_projects = (args.projects or args.project_workspace or args.project_rename or args.project_archive
+                                 or args.project_members or args.project_workspace_bind or args.project_channels
+                                 or args.project_create)
                 project_folder = None
                 if with_projects:
                     require(gateway.stop() == 0, 'Gateway did not shut down for project fixture setup')
@@ -465,6 +466,14 @@ verified = true
                     if args.project_workspace_bind:
                         project_folder = (root / 'project-bind-fixture').resolve()
                         project_folder.mkdir()
+                    if args.project_channels:
+                        with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                            db.executemany('''INSERT INTO project_channel_bindings
+                                (project_id, channel_id, peer_kind, peer_id, bound_by, bound_at, label)
+                                VALUES (?, 's5-channel-fixture', 'group', ?, ?, 1700000000, ?)''', [
+                                ('p-s5-visible', 'C-S5-ROOM', 'u-owner', 'S5 release channel'),
+                                ('p-s5-private', 'C-S5-PRIVATE', 'u-s5-private', 'S5 private channel'),
+                            ])
                     gateway.start()
 
                 web_port, certificate = port, aleph / 'data/tls/cert.pem'
@@ -508,6 +517,8 @@ verified = true
                     'project_archive': args.project_archive,
                     'project_members': args.project_members,
                     'project_folder': str(project_folder) if project_folder else None,
+                    'project_channels': args.project_channels,
+                    'project_create': args.project_create,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': seed_observation(aleph) if args.observation else None,
@@ -577,6 +588,13 @@ verified = true
                         roster = db.execute('SELECT user_id FROM project_members WHERE project_id = ?',
                                             ('p-s5-visible',)).fetchall()
                     require(roster == [('u-owner',)], 'Final project roster did not persist')
+                if args.project_create:
+                    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                        rows = db.execute('''SELECT p.owner_user_id, p.workspace_path, p.status, m.user_id
+                            FROM projects p JOIN project_members m ON p.id = m.project_id
+                            WHERE p.name = ?''', ('S5 new project fixture',)).fetchall()
+                    require(rows == [('u-owner', None, 'active', 'u-owner')],
+                            'created project and owner membership did not persist together')
                 if args.project_workspace_bind:
                     with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
                         workspace = db.execute('SELECT workspace_path FROM projects WHERE id = ?',
@@ -726,6 +744,8 @@ def main():
     parser.add_argument('--project-archive', action='store_true', help='archive an isolated project and verify its record and roster')
     parser.add_argument('--project-members', action='store_true', help='add and remove an isolated member and verify the roster')
     parser.add_argument('--project-workspace-bind', action='store_true', help='bind an isolated Gateway folder then verify unbinding')
+    parser.add_argument('--project-channels', action='store_true', help='verify the selected project’s channel bindings')
+    parser.add_argument('--project-create', action='store_true', help='create an isolated project and verify its owner roster')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
     parser.add_argument('--agent-file-create', action='store_true', help='create an empty canonical identity file in the fixture')
