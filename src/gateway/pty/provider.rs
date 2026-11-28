@@ -128,6 +128,8 @@ struct Inner {
     notify: Box<Sink>,
     state: Mutex<State>,
     reconcile_gate: tokio::sync::Mutex<()>,
+    #[cfg(test)]
+    startup_order: tests::StartupOrder,
 }
 
 struct State {
@@ -197,6 +199,8 @@ impl TerminalProviderRuntime {
                     cleanup: None,
                 }),
                 reconcile_gate: tokio::sync::Mutex::new(()),
+                #[cfg(test)]
+                startup_order: tests::StartupOrder::default(),
             }),
         })
     }
@@ -431,7 +435,10 @@ impl Inner {
             .generation;
         let source = match installed {
             Some(installed) => LaunchSource::Verified(installed),
-            None => LaunchSource::Selection(state.selected_revision.clone()),
+            None => LaunchSource::Selection {
+                revision: state.selected_revision.clone(),
+                intent: state.intent,
+            },
         };
         let active = self.spawn_instance(generation, source, None);
         let ready = active.ready.clone();
@@ -482,6 +489,25 @@ impl Inner {
         })
     }
 
+    fn observe_startup_selection(
+        &self,
+        identity: &Arc<()>,
+        generation: u64,
+        intent: u64,
+        revision: Option<&str>,
+    ) {
+        let mut state = self.state();
+        if state.intent == intent
+            && self.provider.snapshot() == (ProviderState::Starting, generation)
+            && state
+                .active
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(&active.identity, identity))
+        {
+            state.desired_revision = revision.map(str::to_owned);
+        }
+    }
+
     fn publish_ready(&self, generation: u64, revision: String, digest: [u8; 32]) -> bool {
         let mut state = self.state();
         if !state.enabled || self.provider.snapshot() != (ProviderState::Starting, generation) {
@@ -489,9 +515,6 @@ impl Inner {
         }
         self.provider
             .with_ready_commit(generation, |_| {
-                if !state.revision_pending {
-                    state.desired_revision = Some(revision.clone());
-                }
                 state.active_revision = Some(revision);
                 state.active_digest = Some(digest);
                 Ok::<_, crate::capability::provider::ProviderCallError>(())
@@ -622,7 +645,15 @@ impl Instance {
     async fn run(mut self, source: LaunchSource, mut preflight: Option<PrivatePreflight>) {
         let server = self.inner.server.clone();
         let stop = self.stop.clone();
-        let launch = tokio::task::spawn_blocking(move || launch(&server, source, &stop)).await;
+        let inner = self.inner.clone();
+        let identity = self.identity.clone();
+        let generation = self.generation;
+        let launch = tokio::task::spawn_blocking(move || {
+            launch(&server, source, &stop, |intent, revision| {
+                inner.observe_startup_selection(&identity, generation, intent, revision);
+            })
+        })
+        .await;
         let Launched {
             mut child,
             revision,
@@ -667,6 +698,8 @@ impl Instance {
         } else if let (Some(mut input), Some(mut output)) =
             (child.stdin.take(), child.stdout.take())
         {
+            #[cfg(test)]
+            self.inner.startup_order.before_hello.pause().await;
             let generation = Generation(self.generation);
             let nonce: [u8; 16] = rand::random();
             let result = tokio::select! {
@@ -905,7 +938,10 @@ struct VerifiedRevision {
 }
 
 enum LaunchSource {
-    Selection(Option<String>),
+    Selection {
+        revision: Option<String>,
+        intent: u64,
+    },
     Verified(VerifiedRevision),
 }
 
@@ -921,13 +957,21 @@ fn launch(
     server: &Path,
     source: LaunchSource,
     stop: &CancellationToken,
+    observe: impl FnOnce(u64, Option<&str>),
 ) -> Result<Launched, TerminalProviderError> {
     let revision = match &source {
-        LaunchSource::Selection(revision) => revision.as_deref(),
+        LaunchSource::Selection { revision, .. } => revision.as_deref(),
         LaunchSource::Verified(expected) => Some(expected.revision.as_str()),
     };
-    let installed = resolve_terminal_provider(server, revision)
-        .map_err(|error| TerminalProviderError::Startup(error.to_string()))?;
+    let resolved = resolve_terminal_provider(server, revision);
+    if let LaunchSource::Selection { intent, .. } = &source {
+        let observed = match &resolved {
+            Ok(installed) => Some(installed.revision.as_str()),
+            Err(error) => revision.or_else(|| error.selected_default()),
+        };
+        observe(*intent, observed);
+    }
+    let installed = resolved.map_err(|error| TerminalProviderError::Startup(error.to_string()))?;
     if let LaunchSource::Verified(expected) = source {
         if installed.digest != expected.digest {
             return Err(TerminalProviderError::Startup(

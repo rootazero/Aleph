@@ -201,7 +201,7 @@ def listener(pid, host, port):
 
 
 @asynccontextmanager
-async def gateway(root, server):
+async def gateway(root, server, *, allow_self_config=False):
     home = root / 'home'
     aleph_home = home / '.aleph'
     workspace = root / 'workspace'
@@ -239,6 +239,8 @@ provider = "qa-local"
     env.update(HOME=str(home), USERPROFILE=str(home), ALEPH_HOME=str(aleph_home),
                XDG_CONFIG_HOME=str(home / '.config'), XDG_DATA_HOME=str(home / '.local/share'),
                XDG_CACHE_HOME=str(home / '.cache'), LANG='C.UTF-8', RUST_MIN_STACK='268435456')
+    if allow_self_config:
+        env['ALEPH_GATEWAY_TOOLS_ALLOW'] = 'self_config'
     with (root / 'gateway.log').open('wb') as log:
         process = await asyncio.create_subprocess_exec(
             str(server), '--port', str(port), 'start', cwd=root, env=env, stdout=log, stderr=log,
@@ -418,6 +420,7 @@ async def replacement(args, root, server, incumbent):
     candidate = stage_revision(providers, args.replacement, args.replacement_revision)
     incompatible = stage_revision(providers, args.incompatible, 'qa-incompatible')
     pending = stage_revision(providers, args.incompatible, 'qa-pending')
+    rollback_candidate = stage_revision(providers, args.incompatible, 'qa-rollback')
     rejected_artifact = stage_revision(providers, args.replacement, 'qa-bad-digest')
     manifest = rejected_artifact.with_name('manifest.json')
     metadata = json.loads(manifest.read_text(encoding='utf-8'))
@@ -442,7 +445,24 @@ async def replacement(args, root, server, incumbent):
             assert confirm_settled(new_provider | jobs)
             select_default(providers, args.revision)
             print('Passed cold validation without spawn and first call selected the current trusted default.', flush=True)
-    async with gateway(root / 'replacement', server) as (core, port, workspace):
+    for label, selection, desired in (
+        ('digest', 'qa-bad-digest', 'qa-bad-digest'),
+        ('invalid', '../invalid', None),
+        ('hello', 'qa-incompatible', 'qa-incompatible'),
+    ):
+        async with gateway(root / f'cold-rejected-{label}', server) as (_, port, workspace):
+            async with connected('127.0.0.1', port, {'client_type': 'cli'}) as owner:
+                previous = await owner.result('config.reload')
+                assert previous['terminal_provider']['desired_revision'] == args.revision, previous
+                select_default(providers, selection)
+                assert 'error' in await owner.call('pty.spawn', spawn_params(workspace))
+                assert (await patch_enabled(owner, False))['reload_impact']['kind'] == 'live'
+                disabled = await owner.result('config.reload')
+                assert disabled['terminal_provider']['desired_revision'] == desired, disabled
+                assert disabled['terminal_provider']['active_revision'] is None, disabled
+        select_default(providers, args.revision)
+    print('Passed cold desired selection after digest, selector and Hello rejection.', flush=True)
+    async with gateway(root / 'replacement', server, allow_self_config=True) as (core, port, workspace):
         async with connected('127.0.0.1', port, {'client_type': 'cli'}) as owner:
             data = root / 'replacement'
             sid = (await owner.result('pty.spawn', spawn_params(workspace)))['session_id']
@@ -465,6 +485,35 @@ async def replacement(args, root, server, incumbent):
                 assert not provider_processes(table, core.pid, rejected_artifact), table
             print('Passed rejected default artifact and invalid selector reporting with the original session live.',
                   flush=True)
+            release_hello = server.parent / 'qa-release-rejected-hello'
+            async with asyncio.TaskGroup() as group:
+                failed_patch = group.create_task(owner.result('config.patch', {
+                    'path': 'policies.terminal.provider_revision', 'patch': 'qa-rollback',
+                }))
+                rejected_process = await eventually(
+                    lambda: provider_processes(process_table(), core.pid, rollback_candidate),
+                    'rollback candidate did not enter private preflight', timeout=5,
+                )
+                release_hello.touch()
+            assert failed_patch.result()['reload_impact']['kind'] != 'live', failed_patch.result()
+            assert confirm_settled(rejected_process), rejected_process
+            failed = await owner.result('config.get')
+            assert failed['config']['policies']['terminal']['provider_revision'] == 'qa-rollback', failed
+            rollback = (await owner.result('tools.invoke', {
+                'tool_name': 'self_config', 'arguments': {'action': 'rollback_config'},
+            }))['result']
+            assert rollback['success'] and 'policies.terminal' in rollback['data']['live_applied'], rollback
+            restored = await owner.result('config.get')
+            assert restored['config']['policies']['terminal'].get('provider_revision') is None, restored
+            current = await owner.result('config.reload')
+            assert current['terminal_provider']['generation'] == rejected['terminal_provider']['generation'], current
+            assert current['terminal_provider']['active_revision'] == args.revision, current
+            assert current['terminal_provider']['desired_revision'] == args.revision, current
+            assert await owner.result('pty.attach', {'session_id': sid})
+            table = await asyncio.to_thread(process_table)
+            assert provider_processes(table, core.pid, incumbent) == old
+            assert confirm_settled(rejected_process)
+            print('Passed registered self_config rollback with the original PID, generation and session.', flush=True)
             select_default(providers, 'qa-incompatible')
             rejected = await owner.result('config.reload')
             assert 'live:policies.terminal' not in rejected['reloaded'] and not rejected['ok'], rejected
@@ -517,6 +566,8 @@ async def replacement(args, root, server, incumbent):
                     assert await owner.result('pty.attach', {'session_id': sid})
                     disabled = await patch_enabled(owner, False)
             assert disabled['reload_impact']['kind'] == 'live', disabled
+            persisted = await owner.result('config.get')
+            assert persisted['config']['policies']['terminal']['enabled'] is False, persisted
             superseded = reload.result()
             assert 'live:policies.terminal' not in superseded['reloaded'], superseded
             assert any('superseded' in failure['error'] for failure in superseded['failed']), superseded
