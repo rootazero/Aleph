@@ -117,6 +117,35 @@ test("Scheduled jobs shows the scoped Core history for the selected job", async 
   expect(app.shows("23 ms")).toBe(false);
 });
 
+test("Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
+  let laneReads = 0;
+  let runReads = 0;
+  const app = await openPanel({ host: { handlers: gateway({
+    "gateway.metrics.lanes": () => ({ lanes: laneReads++ === 0
+      ? [{ lane: "query", shared_available: 5, shared_total: 8, desktop_available: 1, desktop_total: 2 }]
+      : undefined }),
+    "gateway.metrics.run_concurrency": () => ({
+      run_concurrency: { global_in_use: ++runReads === 3 ? 0 : runReads,
+        global_total: runReads === 3 ? 0 : 4, per_agent_cap: 2, waiting: 1 },
+      busy_queue: { total_waiting: 3, per_session: [{ session_key: "agent:main:main:s1", depth: 3 }] },
+    }),
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open usage");
+  await app.waitFor("1 / 4 slots in use");
+  await app.waitFor("Shared · 3 / 8");
+  await app.waitFor("Desktop reserve · 1 / 2");
+  await app.waitFor("text:agent:main:main:s1 · 3 waiting");
+  await app.press("Refresh usage");
+  await app.waitFor("2 / 4 slots in use");
+  await app.waitFor("Lane metrics are unavailable.");
+  expect(app.shows("Shared · 3 / 8")).toBe(false);
+  await app.press("Refresh usage");
+  await app.waitFor("This Gateway does not report run-slot limits.");
+  expect(app.shows("0 / 0 slots in use")).toBe(false);
+  expect(app.shows("Queued messages · 3")).toBe(true);
+});
+
 test("layout round-trips through storage", async () => {
   const first = await openPanel({ host: { handlers: gateway() } });
   await first.waitFor("Gateway: healthy");

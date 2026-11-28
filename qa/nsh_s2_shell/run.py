@@ -449,6 +449,7 @@ verified = true
                     'agent_manage': args.agent_manage,
                     'dashboard': args.dashboard,
                     'scheduled_job': scheduled_job,
+                    'usage': args.usage,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': seed_observation(aleph) if args.observation else None,
@@ -610,6 +611,7 @@ def main():
     parser.add_argument('--observation', action='store_true', help='exercise task recovery with isolated SQLite writes')
     parser.add_argument('--dashboard', action='store_true', help='verify Overview metrics and rescan the Core runtime inventory')
     parser.add_argument('--scheduled-jobs', action='store_true', help='verify a disabled Core job and its scoped run history')
+    parser.add_argument('--usage', action='store_true', help='verify live Core lane and run-slot occupancy')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
     parser.add_argument('--agent-file-create', action='store_true', help='create an empty canonical identity file in the fixture')

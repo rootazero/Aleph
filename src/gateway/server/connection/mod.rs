@@ -112,6 +112,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "runtimes.refresh",
     "cron.list",
     "cron.runs",
+    "gateway.metrics.lanes",
+    "gateway.metrics.run_concurrency",
     "sessions.list",
     "agents.list",
     "agents.get",
