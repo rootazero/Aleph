@@ -19,6 +19,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 HERE = Path(__file__).resolve().parent
 PANEL_APP_ID = 'com.aleph.panel'
@@ -344,6 +345,17 @@ def receipt(args):
         port = fixture_port()
         write_config(aleph, port, args.web, memory_enabled=args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog)
+        if args.agent_settings:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('''
+[providers.anthropic]
+protocol = "anthropic"
+base_url = "http://127.0.0.1:9"
+api_key = "s5-fixture-key"
+models = ["s5-settings-model"]
+enabled = true
+verified = true
+''')
         if args.agent_catalog:
             skill = aleph / 'skills' / 's5-persona-check'
             skill.mkdir(parents=True)
@@ -389,6 +401,9 @@ def receipt(args):
                 # Web: the same TSX source from /v1/panel/ in Chrome.
                 if args.agent_catalog:
                     seed_agent_teams(aleph)
+                identity_file = aleph / 'agents' / 'main' / 'IDENTITY.md'
+                if args.agent_file_create and identity_file.exists():
+                    identity_file.rename(root / 'generated-identity.md')
                 fixture = {
                     'origin': f'https://127.0.0.1:{web_port}',
                     'certificate': certificate.read_text(encoding='utf-8'),
@@ -399,6 +414,8 @@ def receipt(args):
                     'agent_file_edit': args.agent_file_edit,
                     'agent_catalog': args.agent_catalog,
                     'agent_manage': args.agent_manage,
+                    'agent_settings': args.agent_settings,
+                    'agent_file_create': args.agent_file_create,
                     'observation_db': seed_observation(aleph) if args.observation else None,
                 }
                 fixture_path = root / 'web-fixture.json'
@@ -414,6 +431,14 @@ def receipt(args):
                     edited_file = aleph / 'agents' / 'main' / 'S5-QA.md'
                     require(edited_file.read_text(encoding='utf-8') == 'Updated S5 persona contents\nSecond line',
                             'Agent file edit did not persist on disk')
+                if args.agent_file_create:
+                    require(identity_file.read_bytes() == b'', 'Expected an empty canonical identity file')
+                if args.agent_settings:
+                    config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
+                    agent = next(row for row in config['agents']['list'] if row['id'] == 'main')
+                    require(agent['identity']['description'] == 'S5 settings description', 'Agent description did not persist')
+                    require(agent['model'] == {'provider': 'anthropic', 'model': 's5-settings-model'}, 'Agent model did not persist')
+                    require(agent['allowed_users'] == ['u-owner'], 'Agent admission did not persist')
                 if args.agent_manage:
                     require(not (aleph / 'agents' / 's5-qa-created').exists(), 'Deleted Agent persona directory remains live')
                     require('s5-qa-created' not in (aleph / 'config.toml').read_text(encoding='utf-8'),
@@ -550,6 +575,8 @@ def main():
     parser.add_argument('--observation', action='store_true', help='exercise task recovery with isolated SQLite writes')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
+    parser.add_argument('--agent-file-create', action='store_true', help='create an empty canonical identity file in the fixture')
+    parser.add_argument('--agent-settings', action='store_true', help='save and verify Agent identity, model and admission settings')
     parser.add_argument('--agent-catalog', action='store_true', help='exercise Agent channel, team and skill configuration views')
     parser.add_argument('--agent-manage', action='store_true', help='create, rename, set default and delete a synthetic Agent')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
@@ -559,7 +586,7 @@ def main():
     parser.add_argument('--node-modules', type=Path, required=True, help='node_modules holding playwright')
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     args = parser.parse_args()
-    args.agent_files = args.agent_files or args.agent_file_edit
+    args.agent_files = args.agent_files or args.agent_file_edit or args.agent_file_create
     if not args.web_only and (sys.platform != 'darwin' or not (args.shell and args.winlist)):
         parser.error('desktop QA requires macOS, --shell and --winlist; use --web-only otherwise')
     for name in ('server', 'shell', 'web', 'winlist', 'native_view', 'node_modules'):

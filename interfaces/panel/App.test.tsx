@@ -292,7 +292,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.waitFor("label:Open file SOUL.md");
   await app.press("label:Open file SOUL.md");
   await app.waitFor("Synthetic persona file");
-  expect(rpcParams(app, "agents.files.list")).toEqual([{ agent_id: "review" }]);
+  expect(rpcParams(app, "agents.files.list")).toEqual([{ agent_id: "review", include_missing_identity_files: true }]);
   expect(rpcParams(app, "agents.files.get")).toEqual([{ agent_id: "review", filename: "SOUL.md" }]);
   await app.press("Edit");
   await app.type("label:Workspace file contents", " revised");
@@ -359,6 +359,51 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.press("label:Refresh agents");
   await app.waitFor("Release reviewer");
   expect(rpcCalls(app, "agents.list")).toBe(8);
+});
+
+test("Agent settings update only edited fields and confirm them through Core", async () => {
+  let definition = {
+    id: "review", name: "Reviewer", identity: { description: "Reviews", avatar: "existing.png" },
+    model: "legacy-model", allowed_users: ["u-retired"],
+  };
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB,
+      descriptor: {
+        ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" },
+        label: "Agents",
+        entry: "shell/agents",
+      },
+    }]),
+    "agents.list": () => ({ agents: [{ id: "review", name: "Reviewer" }] }),
+    "agents.get": () => ({ definition, file_count: 0 }),
+    "agents.update": (params) => {
+      const { patch } = params as { patch: { identity: { description: string } } };
+      definition = { ...definition, identity: { ...definition.identity, ...patch.identity } };
+      return { success: true };
+    },
+    "providers.catalog": () => ({ items: [{ id: "fixture", display_name: "Fixture", roster: [{ id: "model" }] }] }),
+    "users.list": () => ({ users: [{ user_id: "u-owner", display_name: "Owner", status: "active" }] }),
+  }) } });
+  await app.waitFor("label:Open Agents");
+  await app.press("label:Open Agents");
+  await app.waitFor("label:Open agent Reviewer");
+  await app.press("label:Open agent Reviewer");
+  await app.waitFor("Edit Agent settings");
+  await app.press("Edit Agent settings");
+  await app.waitFor("label:Fixture / model");
+  await app.waitFor("label:u-retired");
+  expect(rpcParams(app, "providers.catalog")).toEqual([{ view: "configured" }]);
+  expect(rpcParams(app, "agents.update")).toEqual([]);
+  await app.type("label:Agent description", " releases");
+  await app.press("Save Agent settings");
+  await app.waitFor("Agent settings saved. Restart the Gateway to apply identity and model changes.");
+  expect(rpcParams(app, "agents.update")).toEqual([{ id: "review", patch: { identity: { description: "Reviews releases" } } }]);
+  expect(rpcCalls(app, "agents.get")).toBe(2);
+  await app.press("Done");
+  await app.waitFor("Reviews releases");
+  expect(app.texts()).toContain("Model · legacy-model");
 });
 
 test("Teams refreshes a scoped board on live invalidation and renews a cursor at reconnect", async () => {

@@ -64,6 +64,58 @@ impl AgentManager {
         Ok(files)
     }
 
+    /// List canonical identity files whose paths do not exist.
+    pub fn missing_identity_files(&self, agent_id: &str) -> Result<Vec<&'static str>> {
+        self.validate_agent_id(agent_id)?;
+        let agent_dir = self.agents_root.join(agent_id);
+        let mut missing = Vec::new();
+        for &filename in BOOTSTRAP_FILES {
+            let path = agent_dir.join(filename);
+            self.require_contained(&agent_dir, &path)?;
+            match fs::symlink_metadata(path) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    missing.push(filename)
+                }
+                Err(error) => return Err(AlephError::IoError(error.to_string())),
+            }
+        }
+        Ok(missing)
+    }
+
+    /// Create an empty canonical identity file, refusing to replace an existing entry.
+    pub fn create_identity_file(&self, agent_id: &str, filename: &str) -> Result<()> {
+        self.validate_agent_id(agent_id)?;
+        if !BOOTSTRAP_FILES.contains(&filename) {
+            return Err(AlephError::invalid_config(
+                "Expected a canonical identity filename",
+            ));
+        }
+        let agent_dir = self.agents_root.join(agent_id);
+        let path = agent_dir.join(filename);
+        self.require_contained(&agent_dir, &path)?;
+        fs::create_dir_all(&agent_dir)
+            .map_err(|error| AlephError::IoError(format!("Failed to create agent dir: {error}")))?;
+        let metadata = fs::symlink_metadata(&agent_dir).map_err(|error| {
+            AlephError::IoError(format!("Failed to inspect agent dir: {error}"))
+        })?;
+        if !metadata.is_dir() {
+            return Err(AlephError::invalid_config("Expected an agent directory"));
+        }
+
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        options.open(path).map_err(|error| {
+            AlephError::IoError(format!("Failed to create identity file: {error}"))
+        })?;
+        Ok(())
+    }
+
     /// Read a file from an agent's identity directory
     pub fn read_file(&self, agent_id: &str, filename: &str) -> Result<String> {
         self.validate_agent_id(agent_id)?;

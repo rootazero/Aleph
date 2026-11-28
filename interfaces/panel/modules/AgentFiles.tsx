@@ -7,6 +7,7 @@ type WorkspaceFile = { filename: string; size_bytes: number };
 export function AgentFiles(props: { sdk: PanelSdk; agentId: string }) {
   const { sdk, agentId } = props;
   const files = signal<WorkspaceFile[] | null>(null);
+  const missing = signal<string[]>([]);
   const selected = signal<string | null>(null);
   const content = signal<string | null>(null);
   const draft = signal<string | null>(null);
@@ -36,11 +37,18 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string }) {
     draft.set(null);
     saved.set(false);
     files.set(null);
+    missing.set([]);
     error.set(null);
     loading.set(true);
     try {
-      const result = (await sdk.invoke("agents.files.list", { agent_id: agentId })) as { files: WorkspaceFile[] };
-      if (current === operation && sdk.active()) files.set(result.files);
+      const result = await sdk.invoke("agents.files.list", { agent_id: agentId, include_missing_identity_files: true }) as {
+        files: WorkspaceFile[];
+        missing_identity_files?: string[];
+      };
+      if (current === operation && sdk.active()) {
+        files.set(result.files);
+        missing.set(result.missing_identity_files ?? []);
+      }
     } catch (cause) {
       if (current === operation && sdk.active()) error.set(message(cause, "Could not list workspace files."));
     } finally {
@@ -48,19 +56,33 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string }) {
     }
   }
 
-  async function open(filename: string) {
+  async function open(filename: string, create = false) {
+    if (saving()) return;
     const current = ++operation;
     selected.set(filename);
     content.set(null);
     error.set(null);
     loading.set(true);
+    saving.set(create);
     try {
+      if (create) {
+        const result = await sdk.invoke("agents.files.set", {
+          agent_id: agentId, filename, content: "", create_only: true,
+        }) as { success: boolean };
+        if (result.success !== true) throw new Error("Creation unconfirmed");
+        if (current !== operation || !sdk.active()) return;
+        saved.set(true);
+      }
       const value = await readContent(filename);
       if (current === operation && sdk.active()) content.set(value);
     } catch (cause) {
-      if (current === operation && sdk.active()) error.set(message(cause, "Could not read this file."));
+      if (current === operation && sdk.active()) error.set(message(cause,
+        create && !saved() ? "Could not create this file. Reload the list before retrying." : "Could not read this file."));
     } finally {
-      if (current === operation && sdk.active()) loading.set(false);
+      if (current === operation && sdk.active()) {
+        loading.set(false);
+        saving.set(false);
+      }
     }
   }
 
@@ -92,17 +114,26 @@ export function AgentFiles(props: { sdk: PanelSdk; agentId: string }) {
   void list();
   return (
     <View class="flex-1 gap-2">
-      <If when={selected()} else={<List
-        each={files() ?? []}
-        keyExtractor={(file) => file.filename}
-        class="flex-1"
-        empty={<Text class="text-muted-foreground">{loading() ? "Loading workspace files…" : error() ?? "No workspace files"}</Text>}
-      >
-        {(file) => <Button onPress={() => void open(file().filename)} accessibilityLabel={`Open file ${file().filename}`}>
-          <Text class="flex-1 text-foreground">{file().filename}</Text>
-          <Text class="text-muted-foreground">{file().size_bytes} bytes</Text>
-        </Button>}
-      </List>}>
+      <If when={selected()} else={<View class="flex-1 gap-2">
+        <If when={missing().length > 0}>
+          <View class="flex-row flex-wrap gap-2">
+            <Each of={missing()} key={(filename) => filename}>
+              {(filename) => <Button onPress={() => void open(filename(), true)}><Text>Create {filename()}</Text></Button>}
+            </Each>
+          </View>
+        </If>
+        <List
+          each={files() ?? []}
+          keyExtractor={(file) => file.filename}
+          class="flex-1"
+          empty={<Text class="text-muted-foreground">{loading() ? "Loading workspace files…" : error() ?? "No workspace files"}</Text>}
+        >
+          {(file) => <Button onPress={() => void open(file().filename)} accessibilityLabel={`Open file ${file().filename}`}>
+            <Text class="flex-1 text-foreground">{file().filename}</Text>
+            <Text class="text-muted-foreground">{file().size_bytes} bytes</Text>
+          </Button>}
+        </List>
+      </View>}>
         {(filename) => <View class="flex-1 gap-2">
           <View class="flex-row items-center gap-2">
             <Button disabled={saving()} onPress={() => void list()}><Text>All files</Text></Button>
