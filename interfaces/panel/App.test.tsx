@@ -231,6 +231,7 @@ const TEAMS_TAB = {
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
   let detailAvailable = false;
+  let fileContent = "Synthetic persona file";
   const app = await openPanel({ host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([{
       ...NEBULA_TAB,
@@ -249,7 +250,11 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
       file_count: 3,
     } : null,
     "agents.files.list": () => ({ files: [{ filename: "SOUL.md", size_bytes: 42 }] }),
-    "agents.files.get": () => ({ filename: "SOUL.md", content: "Synthetic persona file" }),
+    "agents.files.get": () => ({ filename: "SOUL.md", content: fileContent }),
+    "agents.files.set": (params) => {
+      fileContent = (params as { content: string }).content;
+      return { success: true };
+    },
   }) } });
   await app.waitFor("label:Open Agents");
   await app.press("label:Open Agents");
@@ -267,9 +272,18 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.waitFor("Synthetic persona file");
   expect(rpcParams(app, "agents.files.list")).toEqual([{ agent_id: "review" }]);
   expect(rpcParams(app, "agents.files.get")).toEqual([{ agent_id: "review", filename: "SOUL.md" }]);
+  await app.press("Edit");
+  await app.type("label:Workspace file contents", " revised");
+  await app.press("Save");
+  await app.waitFor("File saved.");
+  await app.waitFor("Synthetic persona file revised");
+  expect(rpcParams(app, "agents.files.set")).toEqual([{
+    agent_id: "review", filename: "SOUL.md", content: "Synthetic persona file revised",
+  }]);
+  expect(rpcParams(app, "agents.files.get")).toHaveLength(2);
   await app.press("label:Agent overview");
   await app.waitFor("Model · provider / review-model");
-  expect(app.texts()).not.toContain("Synthetic persona file");
+  expect(app.texts()).not.toContain("Synthetic persona file revised");
   await app.press("All agents");
   await app.waitFor("label:Open agent Release reviewer");
   available = false;

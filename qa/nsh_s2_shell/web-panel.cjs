@@ -397,6 +397,21 @@ async function run(fixturePath) {
       ]);
       await page.screenshot({ path: shot('agent-file-narrow') });
       step('agent_file', { id: 'main', filename: 'S5-QA.md', narrowWidth: 390 });
+      if (fixture.agent_file_edit) {
+        const updated = 'Updated S5 persona contents\nSecond line';
+        await page.getByText('Edit', { exact: true }).click();
+        await page.getByLabel('Workspace file contents', { exact: true }).fill(updated);
+        await page.getByText('Save', { exact: true }).click();
+        await page.getByText('File saved.', { exact: true }).waitFor();
+        await page.getByText('Updated S5 persona contents Second line', { exact: true }).waitFor();
+        const writes = agentFrames.filter(({ request }) => request.method === 'agents.files.set');
+        assert.equal(writes.length, 1);
+        assert.deepEqual(writes[0].request.params, { agent_id: 'main', filename: 'S5-QA.md', content: updated });
+        assert.deepEqual(writes[0].response.result, { success: true });
+        const reload = agentFrames.filter(({ request }) => request.method === 'agents.files.get').at(-1);
+        assert.equal(reload.response.result.content, updated);
+        step('agent_file_edit', { id: 'main', filename: 'S5-QA.md', narrowWidth: 390 });
+      }
     }
     await page.setViewportSize({ width: 1100, height: 720 });
     await page.getByText('All agents', { exact: true }).click();
