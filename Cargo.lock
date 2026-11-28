@@ -389,6 +389,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-terminal-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-protocol",
+ "base64 0.23.1",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "aleph-terminal-ui"
 version = "26.9.1"
 dependencies = [
