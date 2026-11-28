@@ -420,6 +420,74 @@ async fn terminal_unconfirmed_compensation_reclaims_generation_without_resending
 }
 
 #[tokio::test]
+async fn terminal_resize_drop_before_writer_admission_cancels_only_the_queued_request() {
+    let _journal = process_journal::test_gate();
+    let root = tempfile::tempdir().unwrap();
+    process_journal::init_and_reconcile(root.path().to_owned());
+    let mut fixture = Fixture::new();
+    let session_id = fixture.spawn().await;
+    let initial = (40, 100);
+    fixture
+        .apply_size(&session_id, "owner", initial, initial)
+        .await;
+    let gate = fixture.manager.sessions().active[&session_id]
+        .viewport
+        .gate
+        .clone();
+    let parent = CancellationToken::new();
+    let generation = fixture.peer.generation;
+    let mut abandoned = Box::pin(fixture.manager.resize(
+        generation,
+        session_id.clone(),
+        Some("owner".into()),
+        (20, 60),
+        parent.clone(),
+    ));
+    // On this current-thread runtime, polling once queues the request without
+    // yielding to the writer. The retained task has already taken the gate.
+    std::future::poll_fn(|cx| {
+        assert!(std::future::Future::poll(abandoned.as_mut(), cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    assert!(gate.try_lock().is_err());
+    drop(abandoned);
+    assert!(!parent.is_cancelled());
+
+    let snapshot = ProviderRequest::Snapshot {
+        session_id: session_id.clone(),
+    };
+    let ticket = fixture
+        .manager
+        .runtime
+        .submit(generation, snapshot.clone(), parent.clone())
+        .unwrap();
+    // The snapshot is a FIFO barrier. Any abandoned Resize would appear first.
+    let (request_id, request) = fixture.request().await;
+    assert_eq!(request, snapshot);
+    assert_eq!(request_id, RequestId(3));
+    let screen = aleph_protocol::pty::PtyAttachResponse {
+        seq: 1,
+        rows: initial.0,
+        cols: initial.1,
+        patch: Default::default(),
+        scrollback_len: 0,
+    };
+    fixture
+        .reply(request_id, Ok(ProviderReply::Snapshot(screen.clone())))
+        .await;
+    assert_eq!(ticket.wait().await, Ok(ProviderReply::Snapshot(screen)));
+    let _ordered = time::timeout(Duration::from_secs(2), gate.lock_owned())
+        .await
+        .unwrap();
+    let sessions = fixture.manager.sessions();
+    assert_eq!(
+        sessions.active[&session_id].viewport.committed,
+        HashMap::from([("owner".into(), initial)])
+    );
+}
+
+#[tokio::test]
 async fn terminal_resize_orders_disconnect_and_commits_only_acknowledged_viewports() {
     let _journal = process_journal::test_gate();
     let root = tempfile::tempdir().unwrap();

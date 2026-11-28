@@ -562,6 +562,10 @@ impl PtyManager {
         requested: (u16, u16),
         cancel: CancellationToken,
     ) -> Result<ProviderReply, TerminalProviderError> {
+        // The caller can still cancel queued work after handing off the ticket.
+        // Once submitted, the task keeps the ordering gate through settlement.
+        let cancel = cancel.child_token();
+        let _cancel_on_drop = cancel.clone().drop_guard();
         let unavailable = || TerminalProviderError::Unavailable(generation);
         self.provider
             .acquire_call(generation)
