@@ -1152,7 +1152,69 @@ async fn input_wire_rejects_one_base64_request_above_the_existing_limit() {
 
 #[cfg(unix)]
 #[tokio::test]
-async fn default_command_uses_the_account_login_shell_without_shell_env() {
+async fn concurrent_terminal_starts_keep_independent_exit_receipts() {
+    use aleph_protocol::terminal_provider::{ProviderEvent, ProviderReply};
+    let generation = Generation(78);
+    let dir = tempfile::tempdir().unwrap();
+    let mut provider = Provider::start_configured(
+        generation,
+        |command| {
+            command.env("SHELL", dir.path().join("missing"));
+        },
+        |_| {},
+    )
+    .await;
+    for (id, session, code) in [(1, "first", 23), (2, "second", 24)] {
+        provider
+            .send(HostFrame::Request {
+                generation,
+                id: RequestId(id),
+                request: spawn(
+                    session,
+                    PtySpawnParams {
+                        command: Some("/bin/sh".into()),
+                        args: vec!["-c".into(), format!("exit {code}")],
+                        ..Default::default()
+                    },
+                ),
+            })
+            .await;
+    }
+    let mut starts = std::collections::BTreeSet::new();
+    let mut exits = std::collections::BTreeMap::new();
+    tokio::time::timeout(WAIT, async {
+        while starts.len() < 2 || exits.len() < 2 {
+            match provider.next().await {
+                ProviderFrame::Response { id, result, .. } => {
+                    let ProviderReply::Spawn { terminal, pid } = result.unwrap() else {
+                        panic!("unexpected reply for {id:?}");
+                    };
+                    assert_eq!(terminal.shell, "/bin/sh");
+                    assert!(pid.is_some_and(|pid| pid > 0));
+                    assert!(starts.insert(id.0));
+                }
+                ProviderFrame::Event {
+                    session_id,
+                    event: ProviderEvent::Exit { exit_code, .. },
+                    ..
+                } => assert_eq!(exits.insert(session_id, exit_code), None),
+                _ => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(starts, [1, 2].into());
+    assert_eq!(
+        exits,
+        [("first".into(), Some(23)), ("second".into(), Some(24))].into()
+    );
+    provider.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn default_command_uses_valid_shell_or_falls_back_to_account_login_shell() {
     use std::ffi::CStr;
     let mut account = std::mem::MaybeUninit::<libc::passwd>::uninit();
     let mut result = std::ptr::null_mut();
@@ -1168,28 +1230,48 @@ async fn default_command_uses_the_account_login_shell_without_shell_env() {
     };
     assert_eq!(status, 0);
     assert!(!result.is_null());
-    let shell = unsafe { CStr::from_ptr((*result).pw_shell) }.to_string_lossy();
-    let expected = if std::path::Path::new(shell.as_ref()).is_file() {
+    let shell_path = unsafe { (*result).pw_shell };
+    let shell = unsafe { CStr::from_ptr(shell_path) }.to_string_lossy();
+    let expected = if std::path::Path::new(shell.as_ref()).is_file()
+        && unsafe { libc::access(shell_path, libc::X_OK) } == 0
+    {
         shell.as_ref()
     } else {
         "/bin/sh"
     };
-    let generation = Generation(77);
-    let mut provider = Provider::start_configured(
-        generation,
-        |command| {
-            command.env_remove("SHELL");
-        },
-        |_| {},
-    )
-    .await;
-    let reply = provider
-        .request(generation, 1, spawn("account", PtySpawnParams::default()))
-        .await
-        .unwrap();
-    let aleph_protocol::terminal_provider::ProviderReply::Spawn { terminal, .. } = reply else {
-        panic!("{reply:?}")
-    };
-    provider.stop().await;
-    assert_eq!(terminal.shell, expected);
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing");
+    let nonexecutable = dir.path().join("readme");
+    std::fs::write(&nonexecutable, "Ordinary non-executable file").unwrap();
+    for (candidate, expected) in [
+        (None, expected),
+        (Some(missing.as_path()), expected),
+        (Some(nonexecutable.as_path()), expected),
+        (Some(dir.path()), expected),
+        (Some(std::path::Path::new("/bin/sh")), "/bin/sh"),
+    ] {
+        let generation = Generation(77);
+        let mut provider = Provider::start_configured(
+            generation,
+            |command| match candidate {
+                Some(shell) => {
+                    command.env("SHELL", shell);
+                }
+                None => {
+                    command.env_remove("SHELL");
+                }
+            },
+            |_| {},
+        )
+        .await;
+        let reply = provider
+            .request(generation, 1, spawn("account", PtySpawnParams::default()))
+            .await
+            .unwrap();
+        let aleph_protocol::terminal_provider::ProviderReply::Spawn { terminal, .. } = reply else {
+            panic!("{reply:?}")
+        };
+        provider.stop().await;
+        assert_eq!(terminal.shell, expected, "SHELL={candidate:?}");
+    }
 }

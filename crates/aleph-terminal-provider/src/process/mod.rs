@@ -219,10 +219,17 @@ fn resolve_program(program: &Path, cwd: &Path, path: Option<&OsString>) -> Optio
 
 #[cfg(unix)]
 fn default_shell(env: &BTreeMap<OsString, OsString>) -> (PathBuf, String, Vec<OsString>) {
+    use std::ffi::CString;
+
     let program = env
         .get(OsStr::new("SHELL"))
-        .filter(|shell| !shell.is_empty())
-        .cloned()
+        .and_then(|shell| shell.to_str())
+        .filter(|shell| {
+            Path::new(shell).is_file()
+                && CString::new(shell.as_bytes())
+                    .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0)
+        })
+        .map(OsString::from)
         .or_else(account_shell)
         .unwrap_or_else(|| "/bin/sh".into());
     (
