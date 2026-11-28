@@ -1,0 +1,144 @@
+import { cleanup, effect, signal, Text, untracked, View } from "nsh";
+import { Button, Input } from "nsh/base";
+import type { PanelSdk } from "../../shell/sdk";
+
+const DECISIONS = {
+  "allow-once": "Allow once",
+  "allow-session": "Allow for this conversation",
+  "allow-always": "Always allow",
+  deny: "Deny",
+};
+
+type Decision = keyof typeof DECISIONS;
+type Approval = {
+  id: string;
+  session_key: string;
+  command: string;
+  reason?: string | null;
+  allowed_decisions?: string[];
+};
+
+export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey: string }) {
+  const entries = signal<Approval[]>([]);
+  const failed = signal(false);
+  const writing = signal<string | null>(null);
+  const confirming = signal<string | null>(null);
+  const denial = signal<{ id: string; reason: string } | null>(null);
+  let request = 0;
+  let disposed = false;
+
+  const current = (session: string) => !disposed && props.sdk.active() && props.sessionKey === session;
+  async function refresh() {
+    const session = props.sessionKey;
+    const ticket = ++request;
+    try {
+      const result = await props.sdk.invoke("exec.approvals.pending") as { pending?: { record: Approval }[] } | null;
+      if (!current(session) || ticket !== request) return;
+      if (!Array.isArray(result?.pending)) throw new Error("Missing pending approvals");
+      entries.set(result.pending.flatMap(({ record }) => record?.session_key === session && record.id ? [record] : []));
+      failed.set(false);
+    } catch {
+      if (current(session) && ticket === request) {
+        entries.set([]);
+        failed.set(true);
+      }
+    }
+  }
+
+  function options(approval: Approval): Decision[] {
+    const allowed = approval.allowed_decisions ?? ["allow-once", "allow-session", "deny"];
+    return (Object.keys(DECISIONS) as Decision[]).filter((decision) => allowed.includes(decision));
+  }
+
+  async function resolve(approval: Approval, decision: Decision, reason?: string) {
+    const session = props.sessionKey;
+    if (writing() || !current(session) || !entries().includes(approval) || !options(approval).includes(decision)) return;
+    writing.set(approval.id);
+    confirming.set(null);
+    denial.set(null);
+    try {
+      const result = await props.sdk.invoke("exec.approval.resolve", {
+        id: approval.id, decision, ...(reason?.trim() ? { reason: reason.trim() } : {}),
+      }) as { ok?: boolean } | null;
+      if (!current(session)) return;
+      if (result?.ok !== true) throw new Error("Resolution rejected");
+      entries.set(entries().filter(({ id }) => id !== approval.id));
+      await refresh();
+    } catch {
+      if (current(session)) {
+        await refresh();
+        if (current(session)) failed.set(true);
+      }
+    } finally {
+      if (current(session)) writing.set(null);
+    }
+  }
+
+  effect(() => {
+    props.sessionKey;
+    untracked(() => {
+      entries.set([]);
+      failed.set(false);
+      writing.set(null);
+      confirming.set(null);
+      denial.set(null);
+      void refresh();
+    });
+  });
+  const stopApprovals = props.sdk.on("approval.", ({ data }) => {
+    const session = (data as { session_key?: string } | null)?.session_key;
+    if (!session || session === props.sessionKey) void refresh();
+  });
+  const stopConnection = props.sdk.on("connection.", ({ topic }) => {
+    if (topic === "connection.warning" || topic === "connection.stale") void refresh();
+  });
+  cleanup(() => { disposed = true; stopApprovals(); stopConnection(); });
+
+  return (
+    <View class="gap-1">
+      <If when={failed()}>
+        <View class="flex-row flex-wrap gap-2">
+          <Text>Could not confirm execution approvals.</Text>
+          <Button onPress={() => void refresh()}><Text>Refresh approvals</Text></Button>
+        </View>
+      </If>
+      <Each of={entries()} key={(entry) => entry.id}>
+        {(entry) => (
+          <View class="gap-2 rounded-md border border-border p-2">
+            <Text class="font-medium">Execution approval</Text>
+            <Text class="whitespace-normal">{entry().command}</Text>
+            <If when={entry().reason}><Text class="whitespace-normal">{entry().reason}</Text></If>
+            <If when={confirming() === entry().id}>
+              <Text class="whitespace-normal">This grants persistent approval for the requested action.</Text>
+              <View class="flex-row flex-wrap gap-2">
+                <Button onPress={() => confirming.set(null)}><Text>Cancel</Text></Button>
+                <Button onPress={() => void resolve(entry(), "allow-always")}><Text>Confirm always allow</Text></Button>
+              </View>
+            </If>
+            <If when={denial()?.id === entry().id}>
+              <Input accessibilityLabel="Reason for denial" placeholder="Reason for denial (optional)"
+                value={denial()?.reason ?? ""} onChange={({ value }) => denial.set({ id: entry().id, reason: value })} />
+              <View class="flex-row flex-wrap gap-2">
+                <Button onPress={() => denial.set(null)}><Text>Cancel</Text></Button>
+                <Button onPress={() => void resolve(entry(), "deny", denial()?.reason)}><Text>Confirm denial</Text></Button>
+              </View>
+            </If>
+            <If when={confirming() !== entry().id && denial()?.id !== entry().id}>
+              <View class="flex-row flex-wrap gap-2">
+                <Each of={options(entry())}>
+                  {(decision) => (
+                    <Button disabled={writing() !== null} onPress={() => {
+                      if (decision() === "allow-always") confirming.set(entry().id);
+                      else if (decision() === "deny") denial.set({ id: entry().id, reason: "" });
+                      else void resolve(entry(), decision());
+                    }}><Text>{DECISIONS[decision()]}</Text></Button>
+                  )}
+                </Each>
+              </View>
+            </If>
+          </View>
+        )}
+      </Each>
+    </View>
+  );
+}

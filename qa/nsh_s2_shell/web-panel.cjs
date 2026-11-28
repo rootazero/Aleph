@@ -749,9 +749,41 @@ async function verifyProjectMemory(page, frames, step, shot) {
   step('project_memory', { narrowWidth: 390, projectId, notes: notes.length });
 }
 
+async function verifyChatApproval(page, chat, approvals, step, shot, file) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
+  if (await newConversation.isVisible()) await newConversation.click();
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill('Approve fixture write');
+  await composer.press('Enter');
+  await page.getByText('Execution approval', { exact: true }).waitFor();
+  const send = chat.find(({ request }) => request.method === 'chat.send' && request.params.message === 'Approve fixture write');
+  const sessionKey = send?.response?.result?.session_key;
+  assert.ok(sessionKey);
+  const record = approvals.filter(({ request }) => request.method === 'exec.approvals.pending')
+    .flatMap(({ response }) => response?.result?.pending ?? [])
+    .map(({ record }) => record).find(({ session_key }) => session_key === sessionKey);
+  assert.ok(record?.allowed_decisions?.includes('allow-once'));
+  await page.screenshot({ path: shot('chat-approval-narrow') });
+  await page.getByRole('button', { name: 'Allow once', exact: true }).click();
+  await page.getByText('Execution approval', { exact: true }).waitFor({ state: 'hidden' });
+  const resolves = approvals.filter(({ request }) => request.method === 'exec.approval.resolve');
+  assert.equal(resolves.length, 1);
+  assert.deepEqual(resolves[0].request.params, { id: record.id, decision: 'allow-once' });
+  assert.equal(resolves[0].response.result.ok, true);
+  await page.getByRole('button', { name: 'Send', exact: true }).waitFor();
+  step('chat_execution_approval', { narrowWidth: 390, sessionKey, file });
+  await page.getByLabel('Open Overview', { exact: true }).click();
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifyChatReasoning(page, chat, presets, sessions, step, shot, reply) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Chat', { exact: true }).click();
+  const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
+  if (await newConversation.isVisible()) await newConversation.click();
+  const start = chat.length;
   await page.getByRole('button', { name: 'Choose reasoning depth', exact: true }).click();
   await page.getByRole('button', { name: 'Reasoning High', exact: true }).click();
   await page.getByText('Reasoning · High', { exact: true }).waitFor();
@@ -759,7 +791,7 @@ async function verifyChatReasoning(page, chat, presets, sessions, step, shot, re
   await composer.fill('Test first-turn reasoning');
   await composer.press('Enter');
   await page.getByText(reply, { exact: true }).first().waitFor();
-  const sends = chat.filter(({ request }) => request.method === 'chat.send');
+  const sends = chat.slice(start).filter(({ request }) => request.method === 'chat.send');
   assert.equal(sends.length, 1);
   assert.equal(sends[0].request.params.thinking, 'high');
   assert.equal(sessions.filter(({ request }) => request.method === 'sessions.patch').length, 0);
@@ -1222,6 +1254,8 @@ async function run(fixturePath) {
       teams: recordRpcFrames(page, 'teams.'),
     } : null;
     const modelChatFrames = fixture.chat_model_reply ? recordRpcFrames(page, 'chat.') : null;
+    const approvalChatFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'chat.') : null;
+    const approvalFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'exec.approval') : [];
     const reasoningChatFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'chat.') : null;
     const reasoningPresetFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'config.') : [];
     const reasoningSessionFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'sessions.') : [];
@@ -1276,6 +1310,7 @@ async function run(fixturePath) {
       await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
     }
     step('sessions_listed');
+    if (approvalChatFrames) await verifyChatApproval(page, approvalChatFrames, approvalFrames, step, shot, fixture.chat_approval_file);
     if (reasoningChatFrames) await verifyChatReasoning(page, reasoningChatFrames, reasoningPresetFrames,
       reasoningSessionFrames, step, shot, fixture.chat_reasoning_reply);
     if (modelChatFrames) await verifyChatModel(page, modelChatFrames, step, shot, fixture.chat_model_reply);

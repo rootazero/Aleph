@@ -2232,6 +2232,28 @@ test("chunks delivered before the send reply adopt only its run", async () => {
   expect(app.shows("Other run")).toBe(false);
 });
 
+test("Chat resolves only a current approval using Core’s offered decisions", async () => {
+  const pending = [{ record: { id: "approval-1", session_key: "s-1", command: "Fixture action",
+    reason: "Fixture reason", allowed_decisions: ["deny"] } },
+  { record: { id: "foreign", session_key: "s-2", command: "Foreign action", allowed_decisions: ["allow-once"] } }];
+  const { handlers } = chatGateway({
+    "exec.approvals.pending": () => ({ pending: [...pending] }),
+    "exec.approval.resolve": () => { pending.shift(); return { ok: true }; },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Fixture action");
+  expect(app.texts()).not.toContain("Foreign action");
+  expect(app.texts()).not.toContain("Allow once");
+  await app.press("Deny");
+  await app.type("label:Reason for denial", "Fixture objection");
+  await app.press("Confirm denial");
+  expect(rpcParams(app, "exec.approval.resolve")).toEqual([
+    { id: "approval-1", decision: "deny", reason: "Fixture objection" },
+  ]);
+  expect(app.texts()).not.toContain("Fixture action");
+  expect(rpcCalls(app, "exec.approvals.pending")).toBe(2);
+});
+
 test("Chat saves and clears reasoning from the authorized conversation snapshot", async () => {
   let thinkLevel: string | null = "low";
   const { handlers } = chatGateway({

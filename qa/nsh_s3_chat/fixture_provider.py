@@ -8,6 +8,8 @@ import time
 
 FILE = 's3-transcript-fixture.txt'
 WEB_FILE = 's3-web-transcript-fixture.txt'
+APPROVAL_FILE = 's5-execution-approval-fixture.txt'
+APPROVAL_CONTENT = 'Approved once by the fixture operator.\n'
 WEB_BEFORE = 'S3 Web before tool'
 WEB_AFTER = 'S3 Web after tool'
 REPLY = 'S3 scripted response'
@@ -46,12 +48,14 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             # Match only fixture prompts, not injected system context or tool results.
             fixture_turn = next((marker for message in reversed(messages)
                                  if message.get('role') == 'user'
-                                 for marker in ('Stop probe', '你好', 'desktophello')
+                                 for marker in ('Stop probe', '你好', 'desktophello', 'Approve fixture write')
                                  if marker in json.dumps(message.get('content'), ensure_ascii=False)), None)
             step = None
             release = None
             text = REPLY
-            if fixture_turn == '你好' and 'file_write' in tools:
+            if fixture_turn == 'Approve fixture write' and 'file_write' in tools and '"qa_s5_approval"' not in history:
+                step = ('qa_s5_approval', 'file_write', {'file_path': APPROVAL_FILE, 'content': APPROVAL_CONTENT})
+            elif fixture_turn == '你好' and 'file_write' in tools:
                 if '"qa_s3_web_write"' not in history:
                     text = WEB_BEFORE
                     step = ('qa_s3_web_write', 'file_write', {'file_path': WEB_FILE, 'content': 's3 web line\n'})
