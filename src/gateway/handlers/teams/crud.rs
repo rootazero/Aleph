@@ -45,8 +45,29 @@ pub struct AgentIdParams {
 pub async fn handle_list(request: JsonRpcRequest, store: Arc<dyn TeamStore>) -> JsonRpcResponse {
     debug!("Handling teams.list request");
 
+    let scope_id = match &request.params {
+        Some(params) if params.get("scope_id").is_some() => {
+            match super::super::kanban::parse_scope_filter(&request) {
+                Ok(scope_id) => scope_id,
+                Err(response) => return response,
+            }
+        }
+        _ => None,
+    };
+    if scope_id
+        .as_deref()
+        .is_some_and(|scope| !super::super::kanban::scope_query_visible(scope))
+    {
+        return crate::gateway::visibility::not_found_response(request.id);
+    }
+
     match store.list_teams().await {
-        Ok(teams) => JsonRpcResponse::success(request.id, json!({ "teams": teams })),
+        Ok(mut teams) => {
+            if let Some(scope) = scope_id.as_deref() {
+                teams.retain(|team| team.scope_id.as_deref() == Some(scope));
+            }
+            JsonRpcResponse::success(request.id, json!({ "teams": teams }))
+        }
         Err(e) => JsonRpcResponse::error(
             request.id,
             INTERNAL_ERROR,

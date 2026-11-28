@@ -457,6 +457,54 @@ test("Projects clears workspace and overview content when Core revokes access", 
   await app.waitFor("No visible projects.");
 });
 
+test("Project board reads scoped goals, loops and team tasks and clears them on denial", async () => {
+  const project = { id: "p-qa", name: "Release project", status: "active", workspace_path: null, member_ids: ["u-owner"] };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const scope = { scope_id: "project:p-qa" };
+  let visible = true;
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "goal.list": (params) => {
+      expect(params).toEqual(scope);
+      return { goals: [{ session_id: "g", objective: "Publish release", status: "active" }] };
+    },
+    "loop.list": (params) => {
+      expect(params).toEqual(scope);
+      return { loops: [{ session_id: "l", prompt: "Check progress", status: "waiting" }] };
+    },
+    "teams.list": (params) => {
+      expect(params).toEqual(scope);
+      return { teams: [{ id: "release", name: "Release team" }] };
+    },
+    "teams.list_tasks": (params) => {
+      expect(params).toEqual({ team_id: "release", observation: {} });
+      return { observation: { status: "snapshot", tasks: [{ id: "t", subject: "Draft notes", status: "pending" }] } };
+    },
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async (call) => {
+    if (!visible && call.method === "teams.list") return { error: { code: -32009, message: "Unavailable" } };
+    return rpc(call);
+  };
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Projects");
+  await app.waitFor("label:Open project Release project");
+  await app.press("label:Open project Release project");
+  await app.press("Open project board");
+  await app.waitFor("Publish release");
+  await app.waitFor("Check progress");
+  await app.press("label:Open project team Release team");
+  await app.waitFor("Draft notes");
+  visible = false;
+  await app.press("Refresh project board");
+  await app.waitFor("This project is unavailable.");
+  expect(app.shows("Draft notes")).toBe(false);
+  expect(app.shows("Publish release")).toBe(false);
+});
+
 test("Projects follows Core management access and confirms a rename", async () => {
   let project = { id: "p-qa", name: "Release project", status: "active", workspace_path: null,
     member_ids: ["u-owner"], manageable: false };

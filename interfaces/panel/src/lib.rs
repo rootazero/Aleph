@@ -398,6 +398,11 @@ impl PanelModel {
         aleph_protocol::projects::UNBIND_KEEPS_TRANSCRIPT_NOTICE.to_owned()
     }
 
+    /// Resolve a project's scope using the same encoding as the Gateway.
+    pub fn project_scope_id(project_id: String) -> String {
+        aleph_protocol::scope::project_scope_id(&project_id)
+    }
+
     /// Arrange an admitted subagent snapshot using the shared tree projection.
     pub fn subagent_trees(nodes: JsonValue) -> JsonValue {
         use aleph_protocol::subagent_tree::{SubagentNode, build_tree};

@@ -589,6 +589,36 @@ async function verifyProjectChannels(page, frames, step, shot, write) {
   step('project_channels', { narrowWidth: 390, projectId });
 }
 
+async function verifyProjectBoard(page, frames, step, shot) {
+  const scope = { scope_id: 'project:p-s5-visible' };
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Open Projects', { exact: true }).click();
+  await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
+  await page.getByText('Open project board', { exact: true }).click();
+  await page.getByText('No project goals.', { exact: true }).waitFor();
+  await page.getByText('No project loops.', { exact: true }).waitFor();
+  await page.getByLabel('Open project team S5 Room team', { exact: true }).click();
+  await page.getByText('S5 Room release notes', { exact: true }).waitFor();
+  for (const method of ['goal', 'loop']) {
+    assert.equal(frames[method].length, 1);
+    assert.equal(frames[method][0].request.method, `${method}.list`);
+    assert.deepEqual(frames[method][0].request.params, scope);
+    assert.deepEqual(frames[method][0].response.result[`${method}s`], []);
+  }
+  const directory = frames.teams.filter(({ request }) => request.method === 'teams.list');
+  assert.equal(directory.length, 1);
+  assert.deepEqual(directory[0].request.params, scope);
+  assert.deepEqual(directory[0].response.result.teams.map(({ id }) => id), ['s5-room-team']);
+  const board = frames.teams.filter(({ request }) => request.method === 'teams.list_tasks');
+  assert.equal(board.length, 1);
+  assert.deepEqual(board[0].request.params, { team_id: 's5-room-team', observation: {} });
+  assert.deepEqual(board[0].response.result.observation.tasks.map(({ id }) => id), ['s5-room-task']);
+  assert.equal(await page.getByText(/S5 Foreign room team|S5 Personal team|S5 Foreign release notes/).count(), 0);
+  await page.screenshot({ path: shot('project-board-narrow') });
+  await page.setViewportSize({ width: 1100, height: 720 });
+  step('project_board', { narrowWidth: 390, team: 's5-room-team', task: 's5-room-task' });
+}
+
 async function verifyProjectMemory(page, frames, step, shot) {
   const projectId = 'p-s5-visible';
   await page.setViewportSize({ width: 390, height: 844 });
@@ -607,6 +637,8 @@ async function verifyProjectMemory(page, frames, step, shot) {
   await page.getByText(notes[0].content, { exact: true }).waitFor();
   assert.equal(await page.getByText(/s5-foreign-note|s5-organization-note/).count(), 0);
   await page.screenshot({ path: shot('project-notes-narrow') });
+  await page.getByText('Project overview', { exact: true }).click();
+  await page.getByText('All projects', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
   step('project_memory', { narrowWidth: 390, projectId, notes: notes.length });
 }
@@ -805,6 +837,10 @@ async function run(fixturePath) {
     const logFrames = fixture.gateway_logs ? recordRpcFrames(page, 'daemon.logs') : [];
     const subagentFrames = fixture.subagents ? recordRpcFrames(page, 'subagent.') : [];
     const projectFrames = fixture.projects ? recordRpcFrames(page, 'projects.') : [];
+    const projectBoardFrames = fixture.project_board ? {
+      goal: recordRpcFrames(page, 'goal.'), loop: recordRpcFrames(page, 'loop.'),
+      teams: recordRpcFrames(page, 'teams.'),
+    } : null;
     const roomChatFrames = fixture.project_chat_reply ? recordRpcFrames(page, 'chat.') : [];
     const agentFrames = recordRpcFrames(page, 'agents.');
     const providerFrames = recordRpcFrames(page, 'providers.');
@@ -1035,6 +1071,7 @@ async function run(fixturePath) {
       step('agent_management', { deletedAgent: 's5-qa-created', defaultAgent: 'main', narrowWidth: 390 });
     }
     if (fixture.project_memory) await verifyProjectMemory(page, projectFrames, step, shot);
+    if (projectBoardFrames) await verifyProjectBoard(page, projectBoardFrames, step, shot);
     await page.getByLabel('Open Capabilities').click();
     await page.getByText('enabled').first().waitFor({ timeout: 15000 });
     await page.screenshot({ path: shot('capabilities') });

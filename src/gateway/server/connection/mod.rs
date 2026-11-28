@@ -138,6 +138,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "skills.status",
     "teams.list",
     "teams.list_tasks",
+    "goal.list",
+    "loop.list",
     "projects.list",
     "projects.get",
     "projects.rename",
