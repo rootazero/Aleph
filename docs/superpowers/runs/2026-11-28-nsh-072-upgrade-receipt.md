@@ -23,4 +23,17 @@
 
 发布版对嵌入式 AppView 使用默认 engine context。探针只对 `standalone == false` 的 AppView 设置 inline root。这个结果覆盖 Linux GTK 嵌入边界，Aleph 的 Linux TSX Chat 与 Windows 视觉验证属于后续放行项。 / The temporary patch set inline root for embedded views. Full Linux TSX Chat and Windows visual evidence remain release gates.
 
+## Windows AppView 线程探针 / Windows AppView UI-thread probe
+
+在同一 Windows 11 客体的 Session 0 运行 x64 夹具。父 `AppView` 创建后，用它的 HWND 嵌入另一个 `AppView` 并加载同一 JS bundle。host callback 确认挂载，`EnumThreadWindows` 统计该 UI 线程的顶层窗口。/ Both versions ran the same embedded JS fixture and enumerated their UI thread's top-level windows.
+
+| Windows AppView | JS host callback | 顶层 `NshWindow` / Top-level `NshWindow` |
+|---|---:|---:|
+| 发布版 0.7.2 / Published 0.7.2 | 已挂载 / Mounted | 2 |
+| 临时 `with_inline_root` 回补 / Temporary patch | 已挂载 / Mounted | 1 |
+
+临时回补只在 `AppView::standalone == false` 时标记 inline root。两次进程都在打印完整窗口观测之后以 `2170` 退出。该对照证明嵌入产生的窗口结构，交互可见性、退出生命周期和 Named Pipe 异账户拒绝仍需独立验收。 / The temporary patch applied to embedded views. Both processes exited with code `2170` after printing the counts. Interactive window behavior, teardown and alternate-account IPC admission require separate evidence.
+
+交叉构建的 Aleph `tsx-panel` 随后在同一客体通过 91 项 shell 单元测试。使用隔离的 `/ready` 夹具从正式 `--connect` 入口启动，父窗口下面创建一个 `NshWindow` 子窗口，未出现匿名 JS 顶层窗口。还有两个名为 Aleph 的不可见顶层句柄，其中一个承载该子窗口。此运行只覆盖启动和挂载结构，交互配对、窗口显示与切换、异账户 Named Pipe 仍待验收。 / The built shell passed 91 unit tests in the guest and mounted one child HWND through its normal Remote startup. Session 0 offered no visible desktop or pairing evidence.
+
 [完整迁移设计 / Full migration design](../specs/2026-11-28-nsh-panel-full-migration-design.md) · [S3 验证 / S3 verification](../../../qa/nsh_s3_chat/README.md)

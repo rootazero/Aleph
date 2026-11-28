@@ -15,10 +15,14 @@ use crate::panel_host;
 mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "windows")]
+mod windows;
 #[cfg(target_os = "linux")]
 use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
+#[cfg(target_os = "windows")]
+use windows as platform;
 
 const SURFACE: &str = "aleph/panel-surface";
 const TARGET_PROP: &str = "gateway";
@@ -56,7 +60,7 @@ pub(crate) fn registered() -> bool {
     LOCAL_SOCKET.get().is_some()
 }
 
-#[cfg(feature = "embedded-core")]
+#[cfg(all(feature = "embedded-core", unix))]
 pub(crate) fn uses_bundled_gateway() -> bool {
     matches!(LOCAL_SOCKET.get(), Some(None))
 }

@@ -123,7 +123,7 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
         },
     };
     let window = current_window();
-    #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(feature = "tsx-panel")]
     if crate::panel_surface::registered() {
         let observed_window = window.clone();
         let last_visible = Cell::new(None);
@@ -139,7 +139,7 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
     }
     let hide_window = window.clone();
     let hide = move || {
-        #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(feature = "tsx-panel")]
         crate::panel_surface::set_voice_visible(false);
         hide_window.hide();
     };
@@ -148,7 +148,7 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
     let shortcut_window = window.clone();
     let bridge_window = window.clone();
     let show = move || {
-        #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(feature = "tsx-panel")]
         crate::panel_surface::set_voice_visible(true);
         window.show();
         window.focus();
@@ -304,7 +304,7 @@ fn quit_and_stop(switch: &Switch, qa: bool) {
             return;
         }
         let _ = (switch, qa);
-        #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+        #[cfg(feature = "tsx-panel")]
         crate::panel_surface::set_voice_visible(false);
         quit();
     });
@@ -612,14 +612,20 @@ fn local_status(phase: ServerPhase, service: &LocalService, operation: Signal<bo
 
 /// Mounts the Panel for the current connection target.
 fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
-    #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+    #[cfg(all(
+        feature = "tsx-panel",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
     if crate::panel_surface::registered() && launch.qa.is_none() {
         let gateway = matches!(
             launch.settings.target,
             aleph_client::ConnectionTarget::Remote(_)
         )
         .then(|| launch.settings.gateway.clone());
-        return crate::panel_surface::render(gateway);
+        // Bundled Local on Windows still uses its production WebView transport.
+        if !cfg!(windows) || gateway.is_some() {
+            return crate::panel_surface::render(gateway);
+        }
     }
     let bridge_prefix = format!("aleph-shell-v1:{}:", uuid::Uuid::new_v4().simple());
     let script = injected_script(launch, &bridge_prefix);

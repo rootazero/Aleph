@@ -30,22 +30,25 @@ mod menu;
 mod panel_bridge;
 #[cfg(any(test, feature = "tsx-panel"))]
 mod panel_host;
-#[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+#[cfg(all(
+    feature = "tsx-panel",
+    any(target_os = "linux", target_os = "macos", target_os = "windows")
+))]
 mod panel_surface;
 #[cfg(all(target_os = "macos", feature = "embedded-core"))]
 mod perm_monitor;
 #[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
 mod update;
 #[cfg(any(test, feature = "tsx-panel"))]
-// Linux shares visibility and link admission while it has no native player.
-#[cfg_attr(all(target_os = "linux", not(test)), allow(dead_code))]
+// Hosts without a native player still share voice link admission.
+#[cfg_attr(all(not(target_os = "macos"), not(test)), allow(dead_code))]
 mod voice_playback;
 
 #[cfg(all(
     feature = "tsx-panel",
-    not(any(target_os = "linux", target_os = "macos"))
+    not(any(target_os = "linux", target_os = "macos", target_os = "windows"))
 ))]
-compile_error!("tsx-panel requires the Linux or macOS AppView adapter");
+compile_error!("tsx-panel requires a desktop AppView adapter");
 
 #[cfg(all(target_os = "macos", debug_assertions))]
 #[path = "../../../qa/phase9_clock.rs"]
