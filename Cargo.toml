@@ -26,6 +26,7 @@ members = [
 
     "crates/aleph-cdp",
     "crates/aleph-slot-api",
+    "crates/aleph-terminal-provider-ipc",
 ]
 
 [workspace.package]

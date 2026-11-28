@@ -1,0 +1,14 @@
+//! Bounded private transport for the Aleph terminal provider.
+
+mod framing;
+mod output;
+mod request;
+
+pub use framing::{read_frame, write_frame, MAX_MESSAGE_BYTES};
+pub use output::{
+    provider_output, ProviderOutputReceiver, ProviderOutputSender, SessionOutput, RELIABLE_CAPACITY,
+};
+pub use request::{
+    request_channel, AdmittedRequest, RequestAdmission, RequestReceiver, RequestReservation,
+    RequestSender, MAX_IN_FLIGHT,
+};
