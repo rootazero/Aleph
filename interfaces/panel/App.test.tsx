@@ -230,6 +230,7 @@ const TEAMS_TAB = {
 
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
+  let detailAvailable = false;
   const app = await openPanel({ host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([{
       ...NEBULA_TAB,
@@ -243,11 +244,23 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
     "agents.list": () => available
       ? { agents: [{ id: "review", name: "Release reviewer", description: "Checks release notes", model: null, is_default: true }] }
       : null,
+    "agents.get": () => detailAvailable ? {
+      definition: { id: "review", model: { provider: "provider", model: "review-model" } },
+      file_count: 3,
+    } : null,
   }) } });
   await app.waitFor("label:Open Agents");
   await app.press("label:Open Agents");
   await app.waitFor("Release reviewer");
   expect(app.texts()).toContain("Default agent");
+  await app.press("label:Open agent Release reviewer");
+  await app.waitFor("Agent details are unavailable.");
+  detailAvailable = true;
+  await app.press("Retry details");
+  await app.waitFor("Model · provider / review-model");
+  expect(rpcParams(app, "agents.get")).toEqual([{ id: "review" }, { id: "review" }]);
+  await app.press("All agents");
+  await app.waitFor("label:Open agent Release reviewer");
   available = false;
   await app.press("label:Refresh agents");
   await app.waitFor("Agent directory is unavailable.");
