@@ -110,7 +110,16 @@ def seed_nebula(aleph, dense):
     (own / 'nebula-oversize.md').write_text(oversized, encoding='utf-8')
 
 
-def seed_project_directory(aleph):
+def seed_project_directory(aleph, with_workspace):
+    workspace = None
+    if with_workspace:
+        workspace = (aleph.parent / 'project-fixture').resolve()
+        (workspace / 'docs').mkdir(parents=True)
+        (workspace / 'empty').mkdir()
+        (workspace / 'docs' / 'sample.txt').write_text('S5 scoped workspace preview\n', encoding='utf-8')
+        (workspace / '.env').write_text('FIXTURE_ONLY=excluded\n', encoding='utf-8')
+        with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+            config.write('\n[sandbox]\ndeny_read_globs = ["**/.env"]\n')
     with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
         for project_id, name, owner in (
             ('p-s5-visible', 'S5 shared project room', 'u-owner'),
@@ -121,6 +130,8 @@ def seed_project_directory(aleph):
                 VALUES (?, ?, ?, 1700000000, 1700000000, 1700000000)''', (project_id, name, owner))
             db.execute('INSERT INTO project_members (project_id, user_id, added_at) VALUES (?, ?, 1700000000)',
                        (project_id, owner))
+        if workspace:
+            db.execute('UPDATE projects SET workspace_path = ? WHERE id = ?', (str(workspace), 'p-s5-visible'))
 
 
 def seed_agent_teams(aleph):
@@ -438,9 +449,9 @@ verified = true
                 else:
                     key = desktop_phases(desktop, gateway, phases, report, args.nebula, args.native_view)
 
-                if args.projects:
+                if args.projects or args.project_workspace:
                     require(gateway.stop() == 0, 'Gateway did not shut down for project fixture setup')
-                    seed_project_directory(aleph)
+                    seed_project_directory(aleph, args.project_workspace)
                     gateway.start()
 
                 web_port, certificate = port, aleph / 'data/tls/cert.pem'
@@ -478,7 +489,8 @@ verified = true
                     'usage': args.usage,
                     'gateway_logs': args.gateway_logs,
                     'subagents': args.subagents,
-                    'projects': args.projects,
+                    'projects': args.projects or args.project_workspace,
+                    'project_workspace': args.project_workspace,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': seed_observation(aleph) if args.observation else None,
@@ -671,6 +683,7 @@ def main():
     parser.add_argument('--gateway-logs', action='store_true', help='verify filters on a synthetic log file in the fixture profile')
     parser.add_argument('--subagents', action='store_true', help='verify the scoped subagent tree with an idle Gateway')
     parser.add_argument('--projects', action='store_true', help='verify the scoped project directory and room overview')
+    parser.add_argument('--project-workspace', action='store_true', help='verify the project directory and scoped workspace text preview')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
     parser.add_argument('--agent-file-create', action='store_true', help='create an empty canonical identity file in the fixture')
