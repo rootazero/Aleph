@@ -197,6 +197,66 @@ async fn compiled_provider_spawns_default_shell() {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn compiled_provider_tries_absolute_shells_after_inherited_cwd_is_removed() {
+    use std::os::unix::fs::symlink;
+
+    use aleph_protocol::terminal_provider::ProviderReply;
+
+    let install = tempfile::tempdir().unwrap();
+    let absolute_bin = install.path().canonicalize().unwrap();
+    symlink("/bin/sh", absolute_bin.join("cwd-regression-sh")).unwrap();
+    let path = format!("relative:{}", absolute_bin.display());
+    let generation = Generation(184);
+    let mut provider = Provider::start_configured(
+        generation,
+        |command| {
+            let inherited_cwd = install.path().join("inherited");
+            std::fs::create_dir(&inherited_cwd).unwrap();
+            command
+                .current_dir(inherited_cwd)
+                .env_remove("HOME")
+                .env("PATH", path)
+                .env("SHELL", "./missing-shell");
+        },
+        |_| std::fs::remove_dir(install.path().join("inherited")).unwrap(),
+    )
+    .await;
+
+    let reply = provider
+        .request(
+            generation,
+            1,
+            spawn(
+                "absolute-path",
+                PtySpawnParams {
+                    command: Some("cwd-regression-sh".into()),
+                    args: vec!["-c".into(), "exit 0".into()],
+                    ..Default::default()
+                },
+            ),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(reply, ProviderReply::Spawn { terminal, .. } if terminal.shell == "cwd-regression-sh")
+    );
+
+    let reply = provider
+        .request(
+            generation,
+            2,
+            spawn("login-fallback", PtySpawnParams::default()),
+        )
+        .await
+        .unwrap();
+    assert!(
+        matches!(reply, ProviderReply::Spawn { terminal, .. } if terminal.shell.starts_with('/'))
+    );
+    provider.stop().await;
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn compiled_provider_preserves_absolute_explicit_argv0_for_relative_and_inherited_cwd() {
     use std::os::unix::fs::PermissionsExt;
 
