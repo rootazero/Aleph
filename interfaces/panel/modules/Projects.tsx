@@ -3,6 +3,7 @@ import { Button, Input } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { ProjectMembers } from "./ProjectMembers";
 import { ProjectWorkspace } from "./ProjectWorkspace";
+import { ProjectWorkspaceSettings } from "./ProjectWorkspaceSettings";
 
 type Project = {
   id: string;
@@ -19,7 +20,7 @@ export function Projects(props: { sdk: PanelSdk }) {
   const projects = signal<Project[] | null>(null);
   const projectId = signal<string | null>(null);
   const overview = signal<Project | null>(null);
-  const section = signal<"workspace" | "members" | null>(null);
+  const section = signal<"workspace" | "members" | "workspace-settings" | null>(null);
   const renameDraft = signal<string | null>(null);
   const archiveConfirm = signal(false);
   const writing = signal(false);
@@ -109,6 +110,12 @@ export function Projects(props: { sdk: PanelSdk }) {
     }
   }
 
+  function projectUnavailable() {
+    overview.set(null);
+    section.set(null);
+    error.set("This project is unavailable.");
+  }
+
   void show(null);
 
   return (
@@ -142,6 +149,9 @@ export function Projects(props: { sdk: PanelSdk }) {
                   <Button disabled={writing()} onPress={() => section.set("workspace")}><Text>Open workspace</Text></Button>
                   <Button disabled={writing()} onPress={() => section.set("members")}><Text>Open project members</Text></Button>
                   <If when={project().manageable && renameDraft() === null && !archiveConfirm()}>
+                    <Button disabled={writing()} onPress={() => section.set("workspace-settings")}>
+                      <Text>Workspace settings</Text>
+                    </Button>
                     <Button onPress={() => { notice.set(null); error.set(null); renameDraft.set(project().name); }}>
                       <Text>Rename project</Text>
                     </Button>
@@ -178,12 +188,18 @@ export function Projects(props: { sdk: PanelSdk }) {
           else section.set(null);
         }}><Text>Project overview</Text></Button>
         <If when={section() === "workspace"} else={
-          <ProjectMembers sdk={sdk} projectId={project().id} ownerId={project().owner_user_id}
-            manageable={project().manageable} onUnavailable={() => {
-              overview.set(null);
-              section.set(null);
-              error.set("This project is unavailable.");
-            }} />
+          <If when={section() === "members"} else={
+            <Scroll class="flex-1" style={{ minHeight: 0 }}>
+              <ProjectWorkspaceSettings sdk={sdk} projectId={project().id} workspacePath={project().workspace_path}
+                onUnavailable={projectUnavailable} onSaved={(path) => {
+                  section.set(null);
+                  overview.set({ ...project(), workspace_path: path });
+                  notice.set(path === null ? "Workspace folder unbound." : "Workspace folder saved.");
+                }} />
+            </Scroll>
+          }><ProjectMembers sdk={sdk} projectId={project().id} ownerId={project().owner_user_id}
+              manageable={project().manageable} onUnavailable={projectUnavailable} />
+          </If>
         }><ProjectWorkspace sdk={sdk} projectId={project().id} /></If>
       </View>}</If>
     </View>

@@ -519,6 +519,29 @@ async function verifyProjectMembers(page, frames, step, shot) {
   step('project_members', { narrowWidth: 390, projectId: roomId });
 }
 
+async function verifyProjectBinding(page, frames, step, shot, folder) {
+  const id = 'p-s5-visible';
+  const settings = page.getByText('Workspace settings', { exact: true });
+  const requested = `${folder}/.`;
+  await settings.click();
+  await page.getByRole('textbox', { name: 'Gateway folder path', exact: true }).fill(requested);
+  await page.getByText('Save workspace folder', { exact: true }).click();
+  await page.getByText('Workspace folder saved.', { exact: true }).waitFor();
+  await page.getByText(folder, { exact: true }).waitFor();
+  await page.screenshot({ path: shot('project-workspace-bound-narrow') });
+  await settings.click();
+  await page.getByText('Unbind workspace folder', { exact: true }).click();
+  await page.getByText('Cancel unbind', { exact: true }).click();
+  await page.getByText('Unbind workspace folder', { exact: true }).click();
+  await page.getByText('Confirm unbind', { exact: true }).click();
+  await page.getByText('Workspace folder unbound.', { exact: true }).waitFor();
+  await page.getByText('No workspace bound', { exact: true }).waitFor();
+  const writes = frames.filter(({ request }) => request.method === 'projects.bind_workspace');
+  assert.deepEqual(writes.map(({ request }) => request.params), [{ id, path: requested }, { id, path: null }]);
+  assert.deepEqual(writes.map(({ response }) => response.result.project.workspace_path), [folder, null]);
+  step('project_workspace_bind', { narrowWidth: 390, projectId: id });
+}
+
 async function verifyProjects(page, frames, step, shot, fixture) {
   const { project_workspace: withWorkspace, project_rename: rename, project_archive: archive } = fixture;
   const name = rename ? 'S5 shared project revised' : 'S5 shared project room';
@@ -534,6 +557,7 @@ async function verifyProjects(page, frames, step, shot, fixture) {
   await page.screenshot({ path: shot('project-overview-narrow') });
   if (withWorkspace) await verifyProjectWorkspace(page, frames, step, shot);
   if (fixture.project_members) await verifyProjectMembers(page, frames, step, shot);
+  if (fixture.project_folder) await verifyProjectBinding(page, frames, step, shot, fixture.project_folder);
   if (rename) {
     assert.equal(frames[1].response.result.project.manageable, true);
     await page.getByText('Rename project', { exact: true }).click();
