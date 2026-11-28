@@ -998,6 +998,22 @@ async function verifySessionHistory(page, frames, step, shot, withPreview) {
     await page.getByText(body, { exact: true }).waitFor({ state: 'hidden' });
     step('session_transcript_preview', { session: key, narrowWidth: 390 });
   }
+  const from = page.getByRole('textbox', { name: 'Session history start date', exact: true });
+  const through = page.getByRole('textbox', { name: 'Session history end date', exact: true });
+  await from.fill('2023-11-15');
+  await through.fill('2023-11-14');
+  await page.getByRole('button', { name: 'Filter session history', exact: true }).click();
+  await page.getByText('Enter valid dates in YYYY-MM-DD order.', { exact: true }).waitFor();
+  const before = frames.length;
+  await from.fill('2023-11-14');
+  await page.getByRole('button', { name: 'Filter session history', exact: true }).click();
+  await page.getByText('1 session', { exact: true }).waitFor();
+  assert.equal(frames.length, before + 1);
+  assert.deepEqual(frames.at(-1).request.params, {
+    start_date: 1699920000, end_date: 1700006399, compression_status: 'archived', limit: 20, offset: 0,
+  });
+  assert.equal(frames.at(-1).response.result.sessions[0].session_id, 'agent:main:main:s100');
+  step('session_history_dates', { firstDay: '2023-11-14', lastDay: '2023-11-14', narrowWidth: 390 });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 

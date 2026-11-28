@@ -15,11 +15,20 @@ type SessionRow = {
 type Filters = {
   agent_id?: string;
   workspace_id?: string;
+  start_date?: number;
+  end_date?: number;
   compression_status?: string;
 };
 type Page = { sessions: SessionRow[]; has_more: boolean; total: number };
 const pageSize = 20;
 const statusChoices = ["All", "Pending", "Compressed", "Archived"];
+
+function utcDate(value: string): number | null {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return null;
+  const date = new Date(`${value}T00:00:00Z`);
+  if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== value) return null;
+  return date.getTime() / 1000;
+}
 
 export function SessionArchive(props: { sdk: PanelSdk }) {
   const { sdk } = props;
@@ -29,6 +38,9 @@ export function SessionArchive(props: { sdk: PanelSdk }) {
   const offset = signal(0);
   const agent = signal("");
   const workspace = signal("");
+  const startDate = signal("");
+  const endDate = signal("");
+  const invalidDates = signal(false);
   const status = signal("All");
   const busy = signal(false);
   const error = signal(false);
@@ -65,6 +77,20 @@ export function SessionArchive(props: { sdk: PanelSdk }) {
     const next: Filters = {};
     if (agent().trim()) next.agent_id = agent().trim();
     if (workspace().trim()) next.workspace_id = workspace().trim();
+    const start = startDate().trim();
+    const end = endDate().trim();
+    const from = utcDate(start);
+    const through = utcDate(end);
+    const invalid = (start !== "" && from === null) || (end !== "" && through === null)
+      || (from !== null && through !== null && from > through);
+    invalidDates.set(invalid);
+    if (invalid) {
+      result.set(null);
+      error.set(false);
+      return;
+    }
+    if (from !== null) next.start_date = from;
+    if (through !== null) next.end_date = through + 86_399;
     if (status() !== "All") next.compression_status = status().toLowerCase();
     void load(0, next);
   }
@@ -78,6 +104,9 @@ export function SessionArchive(props: { sdk: PanelSdk }) {
     error.set(false);
     agent.set("");
     workspace.set("");
+    startDate.set("");
+    endDate.set("");
+    invalidDates.set(false);
     status.set("All");
     filters = {};
   }
@@ -95,6 +124,9 @@ export function SessionArchive(props: { sdk: PanelSdk }) {
           }>
             <Input accessibilityLabel="Session history agent" placeholder="Agent ID" value={agent()} onChange={({ value }) => agent.set(value)} />
             <Input accessibilityLabel="Session history workspace" placeholder="Workspace ID" value={workspace()} onChange={({ value }) => workspace.set(value)} />
+            <Input accessibilityLabel="Session history start date" placeholder="From YYYY-MM-DD (UTC)" value={startDate()} onChange={({ value }) => startDate.set(value)} />
+            <Input accessibilityLabel="Session history end date" placeholder="Through YYYY-MM-DD (UTC)" value={endDate()} onChange={({ value }) => endDate.set(value)} />
+            <If when={invalidDates()}><Text>Enter valid dates in YYYY-MM-DD order.</Text></If>
             <View class="flex-row flex-wrap gap-2">
               <Each of={statusChoices}>
                 {(choice) => <Button onPress={() => status.set(choice())}><Text>{status() === choice() ? `${choice()} ✓` : choice()}</Text></Button>}

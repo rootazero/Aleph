@@ -396,12 +396,23 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
   await app.waitFor("text:agent:main:archive:second");
   expect(app.shows("text:agent:main:archive:first")).toBe(false);
   await app.press("Archived");
+  await app.type("label:Session history end date", "2023-02-29");
+  await app.press("Filter session history");
+  await app.waitFor("Enter valid dates in YYYY-MM-DD order.");
+  expect(rpcParams(app, "memory.sessions.summary")).toHaveLength(2);
+  await app.press("Close session history");
+  await app.press("Open session history");
+  await app.waitFor("text:agent:main:archive:first");
+  await app.press("Archived");
+  await app.type("label:Session history start date", "2023-11-14");
+  await app.type("label:Session history end date", "2023-11-14");
   await app.press("Filter session history");
   await app.waitFor("No sessions match these filters.");
   expect(rpcParams(app, "memory.sessions.summary")).toEqual([
     { limit: 20, offset: 0 },
     { limit: 20, offset: 20 },
-    { compression_status: "archived", limit: 20, offset: 0 },
+    { limit: 20, offset: 0 },
+    { compression_status: "archived", start_date: 1699920000, end_date: 1700006399, limit: 20, offset: 0 },
   ]);
 });
 
