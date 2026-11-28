@@ -443,6 +443,47 @@ async function run(fixturePath) {
     await page.getByText('All agents', { exact: true }).click();
     await agentName.waitFor();
     step('agent_overview', { id: 'main', narrowWidth: 390 });
+    if (fixture.agent_manage) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      const openAgent = (name) => page.getByLabel(`Open agent ${name}`, { exact: true }).click();
+      const defaultAgent = (name) => page.getByLabel(`Open agent ${name}`, { exact: true })
+        .locator('..').getByText('Default agent', { exact: true });
+      const button = (name) => page.getByText(name, { exact: true });
+      const changeDefault = async (name) => {
+        await openAgent(name);
+        await button('Set default').click();
+        await button('Save Agent').click();
+        await defaultAgent(name).waitFor();
+      };
+      await button('New Agent').click();
+      await page.getByLabel('New Agent ID', { exact: true }).fill('s5-qa-created');
+      await page.getByLabel('Agent name', { exact: true }).fill('S5 QA Agent');
+      await button('Create Agent').click();
+      await openAgent('S5 QA Agent');
+      await button('Rename Agent').click();
+      await page.getByLabel('Agent name', { exact: true }).fill('S5 Renamed Agent');
+      await button('Save Agent').click();
+      await changeDefault('S5 Renamed Agent');
+      await changeDefault('Main Agent');
+      await openAgent('S5 Renamed Agent');
+      await button('Delete Agent').click();
+      assert.equal(agentFrames.filter(({ request }) => request.method === 'agents.delete').length, 0);
+      await button('Confirm deletion').click();
+      await page.getByLabel('Open agent S5 Renamed Agent', { exact: true }).waitFor({ state: 'hidden' });
+      await agentName.waitFor();
+      const changes = agentFrames.filter(({ request }) => ['agents.create', 'agents.update', 'agents.set_default', 'agents.delete'].includes(request.method));
+      const management = changes.filter(({ request }) => !request.params.patch?.skills_blacklist);
+      assert.deepEqual(management.map(({ request }) => [request.method, request.params]), [
+        ['agents.create', { id: 's5-qa-created', name: 'S5 QA Agent', archetype: 'assistant' }],
+        ['agents.update', { id: 's5-qa-created', patch: { name: 'S5 Renamed Agent' } }],
+        ['agents.set_default', { id: 's5-qa-created' }],
+        ['agents.set_default', { id: 'main' }],
+        ['agents.delete', { id: 's5-qa-created' }],
+      ]);
+      assert.ok(management.every(({ response }) => response?.result?.success === true));
+      await page.setViewportSize({ width: 1100, height: 720 });
+      step('agent_management', { deletedAgent: 's5-qa-created', defaultAgent: 'main', narrowWidth: 390 });
+    }
     await page.getByLabel('Open Capabilities').click();
     await page.getByText('enabled').first().waitFor({ timeout: 15000 });
     await page.screenshot({ path: shot('capabilities') });

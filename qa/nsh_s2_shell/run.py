@@ -398,6 +398,7 @@ def receipt(args):
                     'agent_files': args.agent_files,
                     'agent_file_edit': args.agent_file_edit,
                     'agent_catalog': args.agent_catalog,
+                    'agent_manage': args.agent_manage,
                     'observation_db': seed_observation(aleph) if args.observation else None,
                 }
                 fixture_path = root / 'web-fixture.json'
@@ -413,6 +414,10 @@ def receipt(args):
                     edited_file = aleph / 'agents' / 'main' / 'S5-QA.md'
                     require(edited_file.read_text(encoding='utf-8') == 'Updated S5 persona contents\nSecond line',
                             'Agent file edit did not persist on disk')
+                if args.agent_manage:
+                    require(not (aleph / 'agents' / 's5-qa-created').exists(), 'Deleted Agent persona directory remains live')
+                    require('s5-qa-created' not in (aleph / 'config.toml').read_text(encoding='utf-8'),
+                            'Deleted Agent remains in the persisted configuration')
                 web_report = json.loads((out / 'web-report.json').read_text(encoding='utf-8'))
                 web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                 if desktop is not None:
@@ -546,6 +551,7 @@ def main():
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
     parser.add_argument('--agent-catalog', action='store_true', help='exercise Agent channel, team and skill configuration views')
+    parser.add_argument('--agent-manage', action='store_true', help='create, rename, set default and delete a synthetic Agent')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')

@@ -231,6 +231,7 @@ const TEAMS_TAB = {
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
   let detailAvailable = false;
+  let created: { id: string; name: string; is_default: boolean } | null = null;
   let fileContent = "Synthetic persona file";
   let skillBlacklist = ["unlisted-skill"];
   const app = await openPanel({ host: { handlers: gateway({
@@ -243,15 +244,28 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
         entry: "shell/agents",
       },
     }]),
-    "agents.list": () => available
-      ? { agents: [{ id: "review", name: "Release reviewer", description: "Checks release notes", model: null, is_default: true }] }
-      : null,
-    "agents.get": () => detailAvailable ? {
-      definition: { id: "review", model: { provider: "provider", model: "review-model" }, skills_blacklist: skillBlacklist },
+    "agents.list": () => available ? { agents: [
+      { id: "review", name: "Release reviewer", description: "Checks release notes", model: null, is_default: !created?.is_default },
+      ...(created ? [created] : []),
+    ] } : null,
+    "agents.create": (params) => {
+      const { id, name } = params as { id: string; name: string };
+      created = { id, name, is_default: false };
+      return { id, success: true };
+    },
+    "agents.set_default": (params) => {
+      if (created) created = { ...created, is_default: (params as { id: string }).id === created.id };
+      return { success: true };
+    },
+    "agents.delete": () => { created = null; return { success: true }; },
+    "agents.get": (params) => detailAvailable ? {
+      definition: { id: (params as { id: string }).id, model: { provider: "provider", model: "review-model" }, skills_blacklist: skillBlacklist },
       file_count: 3,
     } : null,
     "agents.update": (params) => {
-      skillBlacklist = (params as { patch: { skills_blacklist: string[] } }).patch.skills_blacklist;
+      const { patch } = params as { patch: { skills_blacklist?: string[]; name?: string } };
+      if (patch.skills_blacklist) skillBlacklist = patch.skills_blacklist;
+      if (patch.name && created) created = { ...created, name: patch.name };
       return { success: true };
     },
     "skills.status": () => ({ skills: [{ id: "release-check", name: "Release check", description: "Checks release notes" }] }),
@@ -311,7 +325,32 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
     id: "review", patch: { skills_blacklist: ["unlisted-skill", "release-check"] },
   }]);
   await app.press("All agents");
+  await app.press("New Agent");
+  await app.type("label:New Agent ID", "qa-created");
+  await app.type("label:Agent name", "QA agent");
+  await app.press("Create Agent");
+  await app.waitFor("label:Open agent QA agent");
+  await app.press("label:Open agent QA agent");
+  await app.press("Rename Agent");
+  await app.type("label:Agent name", " revised");
+  await app.press("Save Agent");
+  await app.waitFor("label:Open agent QA agent revised");
+  await app.press("label:Open agent QA agent revised");
+  await app.press("Set default");
+  await app.press("Save Agent");
   await app.waitFor("label:Open agent Release reviewer");
+  await app.press("label:Open agent Release reviewer");
+  await app.press("Set default");
+  await app.press("Save Agent");
+  await app.waitFor("label:Open agent QA agent revised");
+  await app.press("label:Open agent QA agent revised");
+  await app.press("Delete Agent");
+  expect(rpcParams(app, "agents.delete")).toEqual([]);
+  await app.press("Confirm deletion");
+  await app.waitFor("label:Open agent Release reviewer");
+  expect(app.texts()).not.toContain("QA agent revised");
+  expect(rpcParams(app, "agents.delete")).toEqual([{ id: "qa-created" }]);
+  expect(rpcParams(app, "agents.create")).toEqual([{ id: "qa-created", name: "QA agent", archetype: "assistant" }]);
   available = false;
   await app.press("label:Refresh agents");
   await app.waitFor("Agent directory is unavailable.");
@@ -319,7 +358,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   available = true;
   await app.press("label:Refresh agents");
   await app.waitFor("Release reviewer");
-  expect(rpcCalls(app, "agents.list")).toBe(3);
+  expect(rpcCalls(app, "agents.list")).toBe(8);
 });
 
 test("Teams refreshes a scoped board on live invalidation and renews a cursor at reconnect", async () => {
