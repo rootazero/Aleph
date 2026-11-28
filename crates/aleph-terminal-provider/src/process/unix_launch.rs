@@ -647,7 +647,10 @@ unsafe fn select(
             } else if entry.first() == Some(&b'/') {
                 [&[][..], &[][..], entry, name]
             } else {
-                [base?, relative_cwd, entry, name]
+                let Ok(base) = base else {
+                    continue;
+                };
+                [base, relative_cwd, entry, name]
             };
             let Some(program) = assemble_path(scratch, parts) else {
                 continue;
@@ -665,7 +668,7 @@ unsafe fn select(
             }
         }
     }
-    Err(NO_PROGRAM)
+    Err(base.err().unwrap_or(NO_PROGRAM))
 }
 
 fn assemble_path<'a>(scratch: &'a mut [u8], parts: [&[u8]; 4]) -> Option<&'a std::ffi::CStr> {
