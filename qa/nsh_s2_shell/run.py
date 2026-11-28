@@ -592,6 +592,7 @@ verified = true
                     'scheduled_job_editor': args.scheduled_job_editor,
                     'usage': args.usage,
                     'gateway_logs': args.gateway_logs,
+                    'gateway_behavior': args.gateway_behavior,
                     'subagents': args.subagents,
                     'projects': with_projects,
                     'project_workspace': args.project_workspace,
@@ -691,6 +692,11 @@ verified = true
                         workspace = db.execute('SELECT workspace_path FROM projects WHERE id = ?',
                                                ('p-s5-visible',)).fetchone()
                     require(workspace == (None,), 'Cleared workspace path did not persist')
+                if args.gateway_behavior:
+                    config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
+                    require(config.get('behavior', {}).get('output_mode') == 'instant',
+                            'Gateway reply delivery mode was not persisted')
+
                 web_report = json.loads((out / 'web-report.json').read_text(encoding='utf-8'))
                 web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                 if args.project_chat:
@@ -840,6 +846,7 @@ def main():
     parser.add_argument('--scheduled-job-editor', action='store_true', help='create and edit an isolated one-shot job')
     parser.add_argument('--usage', action='store_true', help='verify live Core lane and run-slot occupancy')
     parser.add_argument('--gateway-logs', action='store_true', help='verify filters on a synthetic log file in the fixture profile')
+    parser.add_argument('--gateway-behavior', action='store_true', help='verify the Gateway reply mode through Settings and persisted TOML')
     parser.add_argument('--subagents', action='store_true', help='verify the scoped subagent tree with an idle Gateway')
     parser.add_argument('--projects', action='store_true', help='verify the scoped project directory and room overview')
     parser.add_argument('--project-workspace', action='store_true', help='verify the project directory and scoped workspace text preview')

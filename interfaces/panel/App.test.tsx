@@ -285,6 +285,39 @@ test("a DOM-ABI community tab shows unavailable in this renderer", async () => {
   await app.waitFor("Notes is unavailable");
 });
 
+test("Settings confirms Gateway reply delivery and clears the value on denied reread", async () => {
+  let mode = "typewriter";
+  let denied = false;
+  const handlers = gateway({
+    "behavior_config.get": () => ({ output_mode: mode }),
+    "behavior_config.update": (params) => {
+      mode = (params as { output_mode: string }).output_mode;
+      return { success: true };
+    },
+  });
+  const app = await openPanel({ host: { handlers: {
+    ...handlers,
+    "aleph.rpc": async (call: { method: string; params: unknown }) => {
+      if (denied && call.method === "behavior_config.get") {
+        return { error: { code: -32000, message: "permission denied" } };
+      }
+      return handlers["aleph.rpc"](call);
+    },
+  } } });
+  await app.press("label:Settings");
+  await app.press("Configure reply delivery");
+  await app.waitFor("Current mode: Progressive");
+  await app.press("Complete reply");
+  await app.waitFor("Reply delivery saved.");
+  await app.waitFor("Current mode: Complete reply");
+  expect(rpcParams(app, "behavior_config.update")).toEqual([{ output_mode: "instant" }]);
+  expect(rpcCalls(app, "behavior_config.get")).toBe(2);
+  denied = true;
+  await app.press("Refresh reply delivery");
+  await app.waitFor("Reply delivery requires administrator permission.");
+  expect(app.shows("Current mode: Complete reply")).toBe(false);
+});
+
 test("a hidden module releases its subscriptions", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");

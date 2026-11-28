@@ -894,6 +894,24 @@ async function verifySubagents(page, frames, step, shot) {
   step('dashboard_subagents', { narrowWidth: 390, reads: frames.length });
 }
 
+async function verifyGatewayBehavior(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Configure reply delivery', exact: true }).click();
+  await page.getByText('Current mode: Progressive', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Complete reply', exact: true }).click();
+  await page.getByText('Reply delivery saved.', { exact: true }).waitFor();
+  await page.getByText('Current mode: Complete reply', { exact: true }).waitFor();
+  assert.deepEqual(frames.map(({ request }) => request.method), [
+    'behavior_config.get', 'behavior_config.update', 'behavior_config.get',
+  ]);
+  assert.deepEqual(frames[1].request.params, { output_mode: 'instant' });
+  assert.equal(frames[1].response.result.success, true);
+  assert.equal(frames[2].response.result.output_mode, 'instant');
+  await page.screenshot({ path: shot('gateway-behavior-narrow') });
+  step('gateway_behavior', { outputMode: 'instant', narrowWidth: 390 });
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifyGatewayLogs(page, frames, step, shot) {
   const info = 'qa INFO S5 synthetic info line';
   const warning = 'qa WARN S5 synthetic warning line';
@@ -941,6 +959,7 @@ async function run(fixturePath) {
     const cronFrames = fixture.scheduled_job ? recordRpcFrames(page, 'cron.') : [];
     const usageFrames = fixture.usage ? recordRpcFrames(page, 'gateway.metrics.') : [];
     const logFrames = fixture.gateway_logs ? recordRpcFrames(page, 'daemon.logs') : [];
+    const behaviorFrames = fixture.gateway_behavior ? recordRpcFrames(page, 'behavior_config.') : null;
     const subagentFrames = fixture.subagents ? recordRpcFrames(page, 'subagent.') : [];
     const projectFrames = fixture.projects ? recordRpcFrames(page, 'projects.') : [];
     const projectBoardFrames = fixture.project_board ? {
@@ -1205,6 +1224,7 @@ async function run(fixturePath) {
 
     // 3. Settings → Menu: Capabilities first, Sessions hidden.
     await page.getByLabel('Settings', { exact: true }).first().click();
+    if (behaviorFrames) await verifyGatewayBehavior(page, behaviorFrames, step, shot);
     const moveUp = page.getByLabel('Move Capabilities up');
     const menuSize = await page.getByRole('button', { name: /^Move .* up$/ }).count();
     // The first entry cannot move further; extra presses are harmless.

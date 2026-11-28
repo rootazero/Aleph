@@ -377,6 +377,7 @@ export function Shell() {
                 }
                 labelOf={labelOf}
                 onBinding={changeBinding}
+                gatewaySdk={() => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null}
               />
             </If>
           </View>
