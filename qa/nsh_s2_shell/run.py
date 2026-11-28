@@ -455,6 +455,7 @@ verified = true
                     'dashboard': args.dashboard,
                     'scheduled_job': scheduled_job,
                     'scheduled_job_toggle': args.scheduled_job_toggle,
+                    'scheduled_job_action': args.scheduled_job_action,
                     'usage': args.usage,
                     'gateway_logs': args.gateway_logs,
                     'agent_settings': args.agent_settings,
@@ -470,12 +471,19 @@ verified = true
                 )
                 (out / 'web.log').write_text(web.stdout + web.stderr, encoding='utf-8')
                 require(web.returncode == 0, 'web driver failed; see web.log')
-                if args.scheduled_job_toggle:
+                if args.scheduled_job_toggle or args.scheduled_job_action:
                     with sqlite3.connect(cron_db) as db:
-                        enabled, data = db.execute('SELECT enabled, data FROM cron_jobs WHERE id = ?',
-                                                   (scheduled_job,)).fetchone()
-                    require(enabled == 1 and json.loads(data)['enabled'] is True,
-                            'Enabled scheduled job did not persist in the Cron store')
+                        row = db.execute('SELECT enabled, data FROM cron_jobs WHERE id = ?',
+                                         (scheduled_job,)).fetchone()
+                    if args.scheduled_job_action == 'delete':
+                        require(row is None, 'Deleted scheduled job still exists in SQLite')
+                    else:
+                        require(row is not None and row[0] == 1 and json.loads(row[1])['enabled'] is True,
+                                'Enabled scheduled job did not persist in the Cron store')
+                        if args.scheduled_job_action == 'run':
+                            state = json.loads(row[1])['state']
+                            require(state['manual_trigger_pending'] and state['next_run_at_ms'] > 0,
+                                    'Manual run was not persisted as pending')
                 if args.agent_file_edit:
                     edited_file = aleph / 'agents' / 'main' / 'S5-QA.md'
                     require(edited_file.read_text(encoding='utf-8') == 'Updated S5 persona contents\nSecond line',
@@ -625,6 +633,7 @@ def main():
     parser.add_argument('--dashboard', action='store_true', help='verify Overview metrics and rescan the Core runtime inventory')
     parser.add_argument('--scheduled-jobs', action='store_true', help='verify a disabled Core job and its scoped run history')
     parser.add_argument('--scheduled-job-toggle', action='store_true', help='enable the isolated fixture job and verify persistence')
+    parser.add_argument('--scheduled-job-action', choices=('run', 'delete'), help='verify a manual queue or confirmed deletion in SQLite')
     parser.add_argument('--usage', action='store_true', help='verify live Core lane and run-slot occupancy')
     parser.add_argument('--gateway-logs', action='store_true', help='verify filters on a synthetic log file in the fixture profile')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
@@ -641,7 +650,8 @@ def main():
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     args = parser.parse_args()
     args.agent_files = args.agent_files or args.agent_file_edit or args.agent_file_create
-    args.scheduled_jobs = args.scheduled_jobs or args.scheduled_job_toggle
+    args.scheduled_job_toggle = args.scheduled_job_toggle or args.scheduled_job_action == 'run'
+    args.scheduled_jobs = args.scheduled_jobs or args.scheduled_job_toggle or args.scheduled_job_action is not None
     if not args.web_only and (sys.platform != 'darwin' or not (args.shell and args.winlist)):
         parser.error('desktop QA requires macOS, --shell and --winlist; use --web-only otherwise')
     for name in ('server', 'shell', 'web', 'winlist', 'native_view', 'node_modules'):

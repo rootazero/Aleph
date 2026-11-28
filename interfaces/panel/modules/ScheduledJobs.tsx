@@ -22,6 +22,8 @@ type Job = {
   running_at_ms?: number | null;
 };
 
+type JobChange = { kind: "toggle"; enabled: boolean } | { kind: "run" } | { kind: "delete" };
+
 type Run = {
   id: string;
   status: string;
@@ -55,6 +57,8 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
   const runs = signal<Run[] | null>(null);
   const loading = signal(false);
   const saving = signal(false);
+  const confirmingDelete = signal(false);
+  const notice = signal<string | null>(null);
   const error = signal<string | null>(null);
   let version = 0;
   cleanup(() => { version += 1; });
@@ -70,6 +74,8 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
     const request = ++version;
     const current = () => request === version && sdk.active();
     selected.set(job);
+    confirmingDelete.set(false);
+    notice.set(null);
     loading.set(true);
     error.set(null);
     runs.set(null);
@@ -96,35 +102,58 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
     }
   }
 
-  async function setEnabled(job: Job, enabled: boolean) {
+  async function changeJob(job: Job, change: JobChange) {
     if (saving() || loading() || !sdk.active() || selected()?.id !== job.id) return;
     const request = ++version;
     const current = () => request === version && sdk.active();
+    const params = change.kind === "toggle"
+      ? { job_id: job.id, enabled: change.enabled } : { job_id: job.id };
+    confirmingDelete.set(false);
+    notice.set(null);
     saving.set(true);
     error.set(null);
-    let accepted = false;
     try {
-      const result = await sdk.invoke("cron.toggle", { job_id: job.id, enabled }) as {
+      const result = await sdk.invoke(`cron.${change.kind}`, params) as {
         job_id?: string;
         enabled?: boolean;
+        triggered?: string;
+        status?: string;
+        deleted?: string;
       } | null;
       if (!current()) return;
-      accepted = result?.job_id === job.id && result.enabled === enabled;
       const inventory = await readJobs();
       if (!current()) return;
       const updated = inventory.find((row) => row.id === job.id) ?? null;
       jobs.set(inventory);
       selected.set(updated);
       if (!updated) runs.set(null);
-      if (!accepted || updated?.enabled !== enabled) error.set("The requested job status could not be confirmed.");
+      switch (change.kind) {
+        case "toggle":
+          if (result?.job_id !== job.id || result.enabled !== change.enabled || updated?.enabled !== change.enabled) {
+            error.set("The requested job status could not be confirmed.");
+          }
+          break;
+        case "run":
+          if (result?.triggered === job.id && result.status === "queued") {
+            notice.set("Run queued. Check Recent runs for its result.");
+          } else {
+            error.set("The run request could not be confirmed.");
+          }
+          break;
+        case "delete":
+          if (result?.deleted === job.id && !updated) {
+            notice.set("Scheduled job deleted.");
+          } else {
+            error.set("Job deletion could not be confirmed.");
+          }
+          break;
+      }
     } catch (failure) {
       if (!current()) return;
       jobs.set(null);
       selected.set(null);
       runs.set(null);
-      error.set(loadMessage(failure, accepted
-        ? "The job status could not be refreshed. Check the current status before trying again."
-        : "The job status could not be confirmed. Refresh the list before trying again."));
+      error.set(loadMessage(failure, "The operation could not be confirmed. Refresh the list before trying again."));
     } finally {
       if (current()) saving.set(false);
     }
@@ -141,6 +170,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
       </View>
       <If when={loading()}><Text class="text-muted-foreground">Checking scheduled jobs…</Text></If>
       <If when={error()}><Text class="text-destructive">{error()}</Text></If>
+      <If when={notice()}><Text class="text-foreground">{notice()}</Text></If>
       <Scroll class="flex-1" scrollbar>
         <If when={selected()} else={<View class="gap-2">
           <Text class="font-semibold text-foreground">Scheduled jobs</Text>
@@ -154,9 +184,24 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
           {(job) => <View class="gap-2">
             <Text class="font-semibold text-foreground">{job().name}</Text>
             <Text class="text-foreground">Job status · {job().parked ? "Parked" : job().enabled ? "Enabled" : "Disabled"}</Text>
-            <Button onPress={() => void setEnabled(job(), !job().enabled)} disabled={loading() || saving()}>
-              <Text>{job().enabled ? "Disable scheduled job" : "Enable scheduled job"}</Text>
-            </Button>
+            <View class="flex-row flex-wrap gap-2">
+              <Button onPress={() => void changeJob(job(), { kind: "toggle", enabled: !job().enabled })} disabled={loading() || saving() || confirmingDelete()}>
+                <Text>{job().enabled ? "Disable scheduled job" : "Enable scheduled job"}</Text>
+              </Button>
+              <Button onPress={() => void changeJob(job(), { kind: "run" })} disabled={!job().enabled || job().running_at_ms != null || loading() || saving() || confirmingDelete()}>
+                <Text>Run scheduled job now</Text>
+              </Button>
+              <Button onPress={() => confirmingDelete.set(true)} disabled={loading() || saving() || confirmingDelete()}>
+                <Text>Delete scheduled job</Text>
+              </Button>
+            </View>
+            <If when={confirmingDelete()}>
+              <Text class="text-foreground">Delete {job().name}?</Text>
+              <View class="flex-row flex-wrap gap-2">
+                <Button onPress={() => confirmingDelete.set(false)}><Text>Cancel deletion</Text></Button>
+                <Button onPress={() => void changeJob(job(), { kind: "delete" })}><Text>Confirm job deletion</Text></Button>
+              </View>
+            </If>
             <Text class="text-foreground">Schedule · {scheduleLabel(job().schedule_kind)} {job().timezone ?? ""}</Text>
             <Text class="text-foreground">Agent · {job().agent_id}</Text>
             <Text class="text-foreground">Session · {job().session_target}</Text>
