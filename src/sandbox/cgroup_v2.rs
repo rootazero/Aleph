@@ -411,12 +411,7 @@ impl CgroupV2Scope {
 
         // SAFETY: `path_buf` is a NUL-terminated byte array with valid open flags.
         // rust-doctor-disable-next-line unsafe-block-audit
-        let fd = unsafe {
-            libc::open(
-                path_buf.as_ptr() as *const i8,
-                libc::O_WRONLY | libc::O_CLOEXEC,
-            )
-        };
+        let fd = unsafe { libc::open(path_buf.as_ptr().cast(), libc::O_WRONLY | libc::O_CLOEXEC) };
         if fd < 0 {
             return Err(std::io::Error::last_os_error());
         }
