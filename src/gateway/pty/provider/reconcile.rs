@@ -176,7 +176,7 @@ impl Inner {
             return Ok(());
         };
         let server = self.server.clone();
-        let installed = tokio::task::spawn_blocking(move || {
+        let resolution = tokio::task::spawn_blocking(move || {
             resolve_terminal_provider(&server, selection.as_deref()).map(|installed| {
                 VerifiedRevision {
                     revision: installed.revision,
@@ -184,19 +184,32 @@ impl Inner {
                 }
             })
         })
-        .await
-        .map_err(|error| residual(self.provider.generation(), error))?
-        .map_err(|error| residual(self.provider.generation(), error))?;
-        let expected_revision = installed.revision.clone();
-        let operation = {
+        .await;
+        let (expected_revision, operation) = {
             let mut state = self.state();
             let (provider, generation) = self.provider.snapshot();
             verify_intent(&state, intent, generation)?;
-            state.desired_revision = Some(installed.revision.clone());
+            let installed = match resolution {
+                Ok(Ok(installed)) => installed,
+                Ok(Err(error)) => {
+                    if state.selected_revision.is_none() {
+                        state.desired_revision = error.selected_default().map(str::to_owned);
+                    }
+                    return Err(residual(generation, error));
+                }
+                Err(error) => {
+                    if state.selected_revision.is_none() {
+                        state.desired_revision = None;
+                    }
+                    return Err(residual(generation, error));
+                }
+            };
+            let expected_revision = installed.revision.clone();
+            state.desired_revision = Some(expected_revision.clone());
             if let Some(CleanupEvidence::Unconfirmed(error)) = &state.cleanup {
                 return Err(error.clone());
             }
-            match provider {
+            let operation = match provider {
                 ProviderState::Cold => Ok(None),
                 ProviderState::Failed => self
                     .start(&mut state, Some(installed))
@@ -215,8 +228,9 @@ impl Inner {
                     generation,
                     "terminal provider changed state during revision resolution",
                 )),
-            }
-        }?;
+            }?;
+            (expected_revision, operation)
+        };
         let requires_admission = operation.is_some();
         match operation {
             Some(Replacement::Startup(generation, ready)) => wait_ready(generation, ready).await?,

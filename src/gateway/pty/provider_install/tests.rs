@@ -82,7 +82,19 @@ fn terminal_provider_install_resolves_default_and_explicit_revision() {
         b"missing",
     )
     .unwrap();
-    assert!(resolve_terminal_provider(&server, None).is_err());
+    let Err(error) = resolve_terminal_provider(&server, None) else {
+        panic!("missing selected revision resolved");
+    };
+    assert_eq!(error.selected_default(), Some("missing"));
+    fs::write(
+        directory.parent().unwrap().join("default-revision"),
+        b"../26.9.1",
+    )
+    .unwrap();
+    assert!(matches!(
+        resolve_terminal_provider(&server, None),
+        Err(ProviderInstallError::InvalidRevision)
+    ));
     assert!(resolve_terminal_provider(&server, Some("26.9.1")).is_ok());
     selected.revalidate().unwrap();
 }
@@ -119,7 +131,8 @@ fn terminal_provider_install_rejects_invalid_revision_and_metadata() {
     );
     assert!(matches!(
         resolve_terminal_provider(&server, None),
-        Err(ProviderInstallError::Metadata)
+        Err(ProviderInstallError::SelectedDefault { revision, source })
+            if revision == "26.9.1" && matches!(*source, ProviderInstallError::Metadata)
     ));
     write_manifest(
         &directory,
@@ -130,7 +143,8 @@ fn terminal_provider_install_rejects_invalid_revision_and_metadata() {
     );
     assert!(matches!(
         resolve_terminal_provider(&server, None),
-        Err(ProviderInstallError::Metadata)
+        Err(ProviderInstallError::SelectedDefault { revision, source })
+            if revision == "26.9.1" && matches!(*source, ProviderInstallError::Metadata)
     ));
     write_manifest(
         &directory,
@@ -141,7 +155,8 @@ fn terminal_provider_install_rejects_invalid_revision_and_metadata() {
     );
     assert!(matches!(
         resolve_terminal_provider(&server, None),
-        Err(ProviderInstallError::Metadata)
+        Err(ProviderInstallError::SelectedDefault { revision, source })
+            if revision == "26.9.1" && matches!(*source, ProviderInstallError::Metadata)
     ));
     write_manifest(
         &directory,
@@ -152,12 +167,14 @@ fn terminal_provider_install_rejects_invalid_revision_and_metadata() {
     );
     assert!(matches!(
         resolve_terminal_provider(&server, None),
-        Err(ProviderInstallError::Digest)
+        Err(ProviderInstallError::SelectedDefault { revision, source })
+            if revision == "26.9.1" && matches!(*source, ProviderInstallError::Digest)
     ));
     fs::write(directory.join("manifest.json"), b"invalid json").unwrap();
     assert!(matches!(
         resolve_terminal_provider(&server, None),
-        Err(ProviderInstallError::Manifest(_))
+        Err(ProviderInstallError::SelectedDefault { revision, source })
+            if revision == "26.9.1" && matches!(*source, ProviderInstallError::Manifest(_))
     ));
 }
 

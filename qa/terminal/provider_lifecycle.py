@@ -418,6 +418,11 @@ async def replacement(args, root, server, incumbent):
     candidate = stage_revision(providers, args.replacement, args.replacement_revision)
     incompatible = stage_revision(providers, args.incompatible, 'qa-incompatible')
     pending = stage_revision(providers, args.incompatible, 'qa-pending')
+    rejected_artifact = stage_revision(providers, args.replacement, 'qa-bad-digest')
+    manifest = rejected_artifact.with_name('manifest.json')
+    metadata = json.loads(manifest.read_text(encoding='utf-8'))
+    metadata['sha256'] = '0' * 64
+    manifest.write_text(json.dumps(metadata), encoding='utf-8')
     async with gateway(root / 'cold-selection', server) as (core, port, workspace):
         async with connected('127.0.0.1', port, {'client_type': 'cli'}) as owner:
             cold = await owner.result('config.reload')
@@ -442,6 +447,24 @@ async def replacement(args, root, server, incumbent):
             data = root / 'replacement'
             sid = (await owner.result('pty.spawn', spawn_params(workspace)))['session_id']
             old, _, jobs = await running_pids(data, {sid}, core.pid, incumbent)
+            for selection, desired, error in (
+                ('qa-bad-digest', 'qa-bad-digest', 'digest does not match'),
+                ('../invalid', None, 'invalid terminal provider revision'),
+            ):
+                select_default(providers, selection)
+                rejected = await owner.result('config.reload')
+                assert not rejected['ok'] and 'live:policies.terminal' not in rejected['reloaded'], rejected
+                assert rejected['terminal_provider']['state'] == 'Ready', rejected
+                assert rejected['terminal_provider']['desired_revision'] == desired, rejected
+                assert rejected['terminal_provider']['active_revision'] == args.revision, rejected
+                assert any(failure['subsystem'] == 'policies.terminal' and error in failure['error']
+                           for failure in rejected['failed']), rejected
+                assert await owner.result('pty.attach', {'session_id': sid})
+                table = await asyncio.to_thread(process_table)
+                assert provider_processes(table, core.pid, incumbent) == old
+                assert not provider_processes(table, core.pid, rejected_artifact), table
+            print('Passed rejected default artifact and invalid selector reporting with the original session live.',
+                  flush=True)
             select_default(providers, 'qa-incompatible')
             rejected = await owner.result('config.reload')
             assert 'live:policies.terminal' not in rejected['reloaded'] and not rejected['ok'], rejected
