@@ -494,7 +494,7 @@ async function verifyProjectWorkspace(page, frames, step, shot) {
 }
 
 async function verifyProjects(page, frames, step, shot, fixture) {
-  const { project_workspace: withWorkspace, project_rename: rename } = fixture;
+  const { project_workspace: withWorkspace, project_rename: rename, project_archive: archive } = fixture;
   const name = rename ? 'S5 shared project revised' : 'S5 shared project room';
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Projects', { exact: true }).click();
@@ -521,8 +521,24 @@ async function verifyProjects(page, frames, step, shot, fixture) {
     await page.screenshot({ path: shot('project-rename-narrow') });
     step('project_rename', { narrowWidth: 390, projectId: 'p-s5-visible' });
   }
-  await page.getByText('All projects', { exact: true }).click();
-  await page.getByLabel(`Open project ${name}`, { exact: true }).waitFor();
+  if (archive) {
+    await page.getByText('Archive project', { exact: true }).click();
+    await page.getByText('Cancel archive', { exact: true }).click();
+    assert.equal(frames.filter(({ request }) => request.method === 'projects.archive').length, 0);
+    await page.getByText('Archive project', { exact: true }).click();
+    await page.getByText('Confirm archive', { exact: true }).click();
+    await page.getByText('Project archived.', { exact: true }).waitFor();
+    await page.getByText('No visible projects.', { exact: true }).waitFor();
+    const writes = frames.filter(({ request }) => request.method === 'projects.archive');
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].request.params, { id: 'p-s5-visible' });
+    assert.deepEqual(writes[0].response.result, { id: 'p-s5-visible', status: 'archived' });
+    await page.screenshot({ path: shot('project-archive-narrow') });
+    step('project_archive', { narrowWidth: 390, projectId: 'p-s5-visible' });
+  } else {
+    await page.getByText('All projects', { exact: true }).click();
+    await page.getByLabel(`Open project ${name}`, { exact: true }).waitFor();
+  }
   assert.equal(await page.getByText('S5 foreign project room', { exact: true }).count(), 0);
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();

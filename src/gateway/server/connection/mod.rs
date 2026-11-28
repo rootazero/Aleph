@@ -141,6 +141,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "projects.list",
     "projects.get",
     "projects.rename",
+    "projects.archive",
     "projects.workspace.list",
     "projects.workspace.read",
     aleph_protocol::panel::PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
