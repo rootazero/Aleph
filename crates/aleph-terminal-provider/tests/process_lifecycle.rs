@@ -593,14 +593,22 @@ async fn nested_job_contains_conpty_jobs_under_an_already_jobbed_provider() {
     })
     .await;
     let caller_job = caller_job.unwrap();
+    assert_eq!(caller_job.active_processes(), 1);
     let identities = start_jobs(&mut provider, &jobs, false).await;
     assert!(identities
         .iter()
         .all(|identity| caller_job.contains(identity)));
+    assert!(caller_job.active_processes() > identities.len() as u32);
     // Keep the caller Job open. Only the provider's own Job handle closes here.
     provider.child.kill().await.unwrap();
     identities.iter().for_each(jobs::Identity::assert_reaped);
-    drop(caller_job);
+    tokio::time::timeout(WAIT, async {
+        while caller_job.active_processes() != 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("caller Job must acknowledge every nested process left");
 }
 
 #[cfg(windows)]
