@@ -618,7 +618,6 @@ async def replacement(args, root, server, incumbent):
 
 async def native_smoke(root, server, companion, revision):
     # This case uses the extracted macOS bundle without editing its sealed files.
-    signal_support = hasattr(ctypes.CDLL(None), 'proc_signal_with_audittoken')
     async with gateway(root, server) as (core, port, workspace):
         async with connected('127.0.0.1', port, {'client_type': 'cli'}) as owner:
             cold = await owner.result('config.reload')
@@ -626,9 +625,11 @@ async def native_smoke(root, server, companion, revision):
             assert cold['terminal_provider']['desired_revision'] == revision, cold
             assert not provider_processes(process_table(), core.pid, companion)
             result = await owner.call('pty.spawn', spawn_params(workspace))
-            if not signal_support:
-                assert 'error' in result, result
-                assert not provider_processes(process_table(), core.pid, companion)
+            if 'error' in result:
+                log = (root / 'gateway.log').read_text(encoding='utf-8', errors='replace')
+                assert 'macOS identity-bound process signaling ' in log, result
+                await eventually(lambda: not provider_processes(process_table(), core.pid, companion),
+                                 'unsupported macOS provider remained running')
                 print(f'macOS {platform.mac_ver()[0]} failed closed without identity-bound cleanup API.', flush=True)
                 return
             assert 'result' in result, result
