@@ -70,6 +70,23 @@ pub async fn handle_list(
     store: Arc<MarkdownSessionStore>,
     gateway_store: Arc<dyn SessionStore>,
 ) -> JsonRpcResponse {
+    list_sessions(request, store, gateway_store, false).await
+}
+
+pub async fn handle_summary(
+    request: JsonRpcRequest,
+    store: Arc<MarkdownSessionStore>,
+    gateway_store: Arc<dyn SessionStore>,
+) -> JsonRpcResponse {
+    list_sessions(request, store, gateway_store, true).await
+}
+
+async fn list_sessions(
+    request: JsonRpcRequest,
+    store: Arc<MarkdownSessionStore>,
+    gateway_store: Arc<dyn SessionStore>,
+    summary: bool,
+) -> JsonRpcResponse {
     let params: ListSessionsParams = match request.params {
         Some(p) => match serde_json::from_value(p) {
             Ok(params) => params,
@@ -200,6 +217,29 @@ pub async fn handle_list(
     // The visible rows start at `offset` in the store's ordering, so another
     // page exists exactly when more visible rows follow the current one.
     let has_more = total > params.offset.saturating_add(limit);
+
+    if summary {
+        let sessions: Vec<_> = sessions
+            .iter()
+            .map(|row| {
+                json!({
+                    "session_id": row.session_id,
+                    "agent_id": row.agent_id,
+                    "workspace_id": row.workspace_id,
+                    "started_at": row.started_at,
+                    "ended_at": row.ended_at,
+                    "duration_seconds": row.duration_seconds,
+                    "message_count": row.message_count,
+                    "tool_call_count": row.tool_call_count,
+                    "compression_status": row.compression_status,
+                })
+            })
+            .collect();
+        return JsonRpcResponse::success(
+            request.id,
+            json!({ "sessions": sessions, "total": total, "has_more": has_more }),
+        );
+    }
 
     JsonRpcResponse::success(
         request.id,
@@ -473,6 +513,27 @@ mod tests {
                 .collect();
             assert_eq!(ids, expected);
         }
+
+        let response = CALLER_USER
+            .scope(
+                Some("u-alice".to_string()),
+                handle_summary(
+                    JsonRpcRequest::new("memory.sessions.summary", None, Some(json!(2))),
+                    store,
+                    gateway,
+                ),
+            )
+            .await;
+        assert!(response.error.is_none(), "{:?}", response.error);
+        let result = response.result.unwrap();
+        assert_eq!(result["total"], 2);
+        let rows = result["sessions"].as_array().unwrap();
+        assert_eq!(rows[0]["session_id"], newest);
+        assert_eq!(rows[1]["session_id"], oldest);
+        for row in rows {
+            assert!(row.get("transcript_path").is_none());
+            assert!(row.get("tool_outputs_path").is_none());
+        }
     }
 
     fn test_metadata(session_id: &str) -> SessionMetadata {
@@ -490,6 +551,53 @@ mod tests {
             content_hash: None,
             compression_status: CompressionStatus::Pending,
             tags: Vec::new(),
+        }
+    }
+
+    #[tokio::test]
+    async fn archive_preview_authorizes_the_transcript_and_preserves_utf8_at_the_limit() {
+        let temp = TempDir::new().unwrap();
+        let archive = Arc::new(MarkdownSessionStore::new(temp.path()).await.unwrap());
+        let gateway = test_store(&temp);
+        let id = seed(gateway.clone(), "agent", "u-alice").await;
+        archive.create_session(test_metadata(&id)).await.unwrap();
+        let folder = crate::memory::store::markdown::session_directory_key(&id);
+        let body = "x".repeat(64 * 1024 - 1);
+        tokio::fs::write(
+            temp.path()
+                .join("raw/sessions")
+                .join(folder)
+                .join("transcript.md"),
+            format!("{body}é beyond the preview"),
+        )
+        .await
+        .unwrap();
+        for caller in ["u-alice", "u-bob"] {
+            let response = CALLER_USER
+                .scope(
+                    Some(caller.to_string()),
+                    handle_preview(
+                        JsonRpcRequest::new(
+                            "memory.sessions.preview",
+                            Some(json!({ "session_id": id })),
+                            Some(json!(1)),
+                        ),
+                        archive.clone(),
+                        gateway.clone(),
+                    ),
+                )
+                .await;
+            if caller == "u-alice" {
+                assert_eq!(
+                    response.result.unwrap(),
+                    json!({ "session_id": id, "text": body, "truncated": true })
+                );
+            } else {
+                assert_eq!(
+                    response.error.unwrap().code,
+                    crate::gateway::protocol::RESOURCE_NOT_FOUND
+                );
+            }
         }
     }
 
@@ -513,6 +621,42 @@ pub struct GetSessionResponse {
     pub transcript: String,
     pub tool_outputs: String,
     pub attachments: Vec<crate::memory::store::session::AttachmentInfo>,
+}
+
+/// Return an authorized, bounded transcript preview without storage paths.
+pub async fn handle_preview(
+    request: JsonRpcRequest,
+    store: Arc<MarkdownSessionStore>,
+    gateway_store: Arc<dyn SessionStore>,
+) -> JsonRpcResponse {
+    let Some(params) = request
+        .params
+        .and_then(|value| serde_json::from_value::<GetSessionParams>(value).ok())
+    else {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Expected session_id");
+    };
+    if !session_id_is_safe(&params.session_id) {
+        return visibility::not_found_response(request.id);
+    }
+    let Ok(metadata) = store.get_session_metadata(&params.session_id).await else {
+        return visibility::not_found_response(request.id);
+    };
+    if metadata.session_id != params.session_id
+        || !raw_session_visible(&gateway_store, &params.session_id, &metadata).await
+    {
+        return visibility::not_found_response(request.id);
+    }
+    match store.read_transcript_preview(&params.session_id).await {
+        Ok((text, truncated)) => JsonRpcResponse::success(
+            request.id,
+            json!({ "session_id": params.session_id, "text": text, "truncated": truncated }),
+        ),
+        Err(_) => JsonRpcResponse::error(
+            request.id,
+            INTERNAL_ERROR,
+            "Session transcript is unavailable",
+        ),
+    }
 }
 
 /// Get full session data (metadata, transcript, tool_outputs, attachments).

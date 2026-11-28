@@ -111,6 +111,40 @@ def seed_nebula(aleph, dense):
     (own / 'nebula-oversize.md').write_text(oversized, encoding='utf-8')
 
 
+def seed_session_history(aleph, *, index, with_preview=False):
+    rows = [(f'agent:main:main:s{100 + number}', number) for number in range(22)]
+    if index:
+        with sqlite3.connect(aleph / 'metadata.db') as db:
+            db.executemany('''INSERT INTO sessions
+                (session_id, agent_id, started_at, transcript_path, tool_outputs_path,
+                 message_count, tool_call_count, compression_status, created_at, updated_at)
+                VALUES (?, 'main', ?, 'private/transcript.md', 'private/tools.jsonl', 2, 1, ?, ?, ?)''', [
+                    (key, 1700000000 + number, 'archived' if number in (0, 21) else 'pending',
+                     1700000000 + number, 1700000000 + number)
+                    for key, number in rows
+                ])
+        if with_preview:
+            key, _number = rows[0]
+            folder = aleph / 'raw' / 'sessions' / hashlib.sha256(key.encode()).hexdigest()
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / 'transcript.md').write_text('Synthetic archived transcript for the paired user.\n', encoding='utf-8')
+            (folder / 'metadata.json').write_text(json.dumps({
+                'session_id': key, 'agent_id': 'main', 'started_at': 1700000000,
+                'transcript_path': 'private/transcript.md', 'tool_outputs_path': 'private/tools.jsonl',
+                'message_count': 2, 'tool_call_count': 1, 'compression_status': 'archived', 'tags': [],
+            }), encoding='utf-8')
+        return
+    for key, number in rows:
+        session = aleph / 'data' / 'sessions' / (key.replace(':', '_') if os.name == 'nt' else key)
+        session.mkdir(parents=True)
+        (session / 'metadata.json').write_text(json.dumps({
+            'key': key, 'agent_id': 'main', 'session_type': 'main',
+            'created_at': 1700000000 + number, 'last_active_at': 1700000000 + number,
+            'message_count': 2, 'total_tokens': 10,
+            'owner_user_id': 'u-s5-foreign' if number == 21 else 'u-owner',
+        }), encoding='utf-8')
+
+
 def seed_raw_memory(aleph):
     rows = [('main__u-owner', f'Owner raw record {index:02d}', index) for index in range(21)]
     rows += [('main', 'Organization raw fixture', 21), ('main__u-s5-foreign', 'Foreign raw fixture', 22)]
@@ -462,7 +496,7 @@ def receipt(args):
         aleph.mkdir(mode=0o700)
         port = fixture_port()
         write_config(aleph, port, args.web,
-                     memory_enabled=args.dashboard or args.project_memory or args.memory_raw or args.nebula in ('normal', 'dense'),
+                     memory_enabled=args.dashboard or args.project_memory or args.memory_raw or args.session_history or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog,
                      cron_enabled=args.scheduled_jobs)
         if args.project_memory:
@@ -514,6 +548,8 @@ verified = true
             (agent_files / 'S5-QA.md').write_text('Synthetic S5 persona contents\n', encoding='utf-8')
         if args.nebula in ('normal', 'dense'):
             seed_nebula(aleph, args.nebula == 'dense')
+        if args.session_history:
+            seed_session_history(aleph, index=False)
         env = {
             'PATH': os.environ['PATH'],
             'HOME': str(home),
@@ -542,6 +578,8 @@ verified = true
 
                 if args.memory_raw:
                     seed_raw_memory(aleph)
+                if args.session_history:
+                    seed_session_history(aleph, index=True, with_preview=args.session_preview)
 
                 with_projects = (args.projects or args.project_workspace or args.project_rename or args.project_archive
                                  or args.project_members or args.project_workspace_bind or args.project_channels
@@ -610,6 +648,8 @@ verified = true
                     'gateway_behavior': args.gateway_behavior,
                     'provider_settings': args.provider_settings,
                     'execution_settings': args.execution_settings,
+                    'session_history': args.session_history,
+                    'session_preview': args.session_preview,
                     'subagents': args.subagents,
                     'projects': with_projects,
                     'project_workspace': args.project_workspace,
@@ -901,6 +941,8 @@ def main():
     parser.add_argument('--agent-catalog', action='store_true', help='exercise Agent channel, team and skill configuration views')
     parser.add_argument('--agent-manage', action='store_true', help='create, rename, set default and delete a synthetic Agent')
     parser.add_argument('--memory-raw', action='store_true', help='verify scoped raw memory list and search')
+    parser.add_argument('--session-history', action='store_true', help='verify scoped archived session summary pagination')
+    parser.add_argument('--session-preview', action='store_true', help='also verify an archived transcript preview')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')
@@ -917,6 +959,8 @@ def main():
     for name in ('server', 'shell', 'web', 'winlist', 'native_view', 'node_modules'):
         if path := getattr(args, name):
             setattr(args, name, path.resolve(strict=True))
+    if args.session_preview:
+        args.session_history = True
     receipt(args)
 
 

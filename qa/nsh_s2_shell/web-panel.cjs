@@ -961,6 +961,46 @@ async function verifyExecutionSettings(page, frames, step, shot) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function verifySessionHistory(page, frames, step, shot, withPreview) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Open session history', exact: true }).click();
+  await page.getByText('21 sessions', { exact: true }).waitFor();
+  assert.equal(frames[0].response.result.sessions.length, 20);
+  await page.getByRole('button', { name: 'Next session history page', exact: true }).click();
+  await page.getByText('agent:main:main:s100', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await page.getByRole('button', { name: 'Filter session history', exact: true }).click();
+  await page.getByText('1 session', { exact: true }).waitFor();
+  assert(frames.every(({ request }) => request.method === 'memory.sessions.summary'));
+  assert.deepEqual(frames.map(({ request }) => request.params), [
+    { limit: 20, offset: 0 },
+    { limit: 20, offset: 20 },
+    { compression_status: 'archived', limit: 20, offset: 0 },
+  ]);
+  const rows = frames.slice(0, 2).flatMap(({ response }) => response.result.sessions);
+  assert.equal(new Set(rows.map((row) => row.session_id)).size, 21);
+  assert(rows.every((row) => row.session_id !== 'agent:main:main:s121'
+    && !Object.hasOwn(row, 'transcript_path') && !Object.hasOwn(row, 'tool_outputs_path')));
+  assert.deepEqual(frames[2].response.result.sessions.map((row) => row.session_id), ['agent:main:main:s100']);
+  await page.screenshot({ path: shot('session-history-narrow') });
+  step('session_history', { visibleSessions: rows.length, archivedSessions: 1, narrowWidth: 390 });
+  if (withPreview) {
+    const key = 'agent:main:main:s100';
+    const body = 'Synthetic archived transcript for the paired user.';
+    await page.getByRole('button', { name: `Preview archived session ${key}`, exact: true }).click();
+    await page.getByText(body, { exact: true }).waitFor();
+    const preview = frames[3];
+    assert.equal(preview.request.method, 'memory.sessions.preview');
+    assert.deepEqual(preview.request.params, { session_id: key });
+    assert.deepEqual(preview.response.result, { session_id: key, text: body + '\n', truncated: false });
+    await page.screenshot({ path: shot('session-transcript-narrow') });
+    await page.getByRole('button', { name: 'Back to session history', exact: true }).click();
+    await page.getByText(body, { exact: true }).waitFor({ state: 'hidden' });
+    step('session_transcript_preview', { session: key, narrowWidth: 390 });
+  }
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifyGatewayLogs(page, frames, step, shot) {
   const info = 'qa INFO S5 synthetic info line';
   const warning = 'qa WARN S5 synthetic warning line';
@@ -1011,6 +1051,7 @@ async function run(fixturePath) {
     const behaviorFrames = fixture.gateway_behavior ? recordRpcFrames(page, 'behavior_config.') : null;
     const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
     const executionSettingsFrames = fixture.execution_settings ? recordRpcFrames(page, 'execution_config.') : null;
+    const sessionHistoryFrames = fixture.session_history ? recordRpcFrames(page, 'memory.sessions.') : null;
     const subagentFrames = fixture.subagents ? recordRpcFrames(page, 'subagent.') : [];
     const projectFrames = fixture.projects ? recordRpcFrames(page, 'projects.') : [];
     const projectBoardFrames = fixture.project_board ? {
@@ -1062,7 +1103,11 @@ async function run(fixturePath) {
     if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot);
     if (fixture.projects) await verifyProjects(page, projectFrames, step, shot, fixture);
     await page.getByLabel('Open Sessions').click();
-    await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
+    if (fixture.session_history) {
+      await page.getByText('agent:main:main:s120', { exact: true }).waitFor({ timeout: 15000 });
+    } else {
+      await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
+    }
     step('sessions_listed');
     if (fixture.project_chat_reply) {
       await page.setViewportSize({ width: 390, height: 844 });
@@ -1278,6 +1323,7 @@ async function run(fixturePath) {
     if (behaviorFrames) await verifyGatewayBehavior(page, behaviorFrames, step, shot);
     if (providerSettingsFrames) await verifyProviderSettings(page, providerSettingsFrames, step, shot);
     if (executionSettingsFrames) await verifyExecutionSettings(page, executionSettingsFrames, step, shot);
+    if (sessionHistoryFrames) await verifySessionHistory(page, sessionHistoryFrames, step, shot, fixture.session_preview);
     const moveUp = page.getByLabel('Move Capabilities up');
     const menuSize = await page.getByRole('button', { name: /^Move .* up$/ }).count();
     // The first entry cannot move further; extra presses are harmless.

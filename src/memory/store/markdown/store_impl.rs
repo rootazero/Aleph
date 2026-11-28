@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::fs;
+use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 
 use crate::error::AlephError;
@@ -127,6 +128,52 @@ impl MarkdownSessionStore {
         self.base_dir
             .join("raw/sessions")
             .join(session_directory_key(session_id))
+    }
+
+    /// Read the first UTF-8 page of the stored archive transcript.
+    pub async fn read_transcript_preview(
+        &self,
+        session_id: &str,
+    ) -> std::io::Result<(String, bool)> {
+        const LIMIT: usize = 64 * 1024;
+        let base = fs::canonicalize(&self.base_dir).await?;
+        let path = base
+            .join("raw")
+            .join("sessions")
+            .join(session_directory_key(session_id))
+            .join("transcript.md");
+        if fs::canonicalize(&path).await? != path || !fs::symlink_metadata(&path).await?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid archive file",
+            ));
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let file = options.open(&path).await?;
+        if !file.metadata().await?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid archive file",
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.take((LIMIT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .await?;
+        let truncated = bytes.len() > LIMIT;
+        bytes.truncate(LIMIT);
+        if let Err(error) = std::str::from_utf8(&bytes) {
+            if !truncated || error.error_len().is_some() {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error));
+            }
+            bytes.truncate(error.valid_up_to());
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        Ok((text, truncated))
     }
 
     /// Get the attachment file path for a given hash and MIME type.

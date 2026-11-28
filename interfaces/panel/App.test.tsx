@@ -365,6 +365,46 @@ test("Settings sends only the changed execution limit and shows the Core restart
   expect(rpcCalls(app, "execution_config.get")).toBe(2);
 });
 
+test("Session history uses scoped summaries, pages, and submitted filters", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "memory.sessions.preview": (params) => ({
+      session_id: (params as { session_id: string }).session_id,
+      text: "Scoped archived transcript contents",
+      truncated: true,
+    }),
+    "memory.sessions.summary": (params) => {
+      const query = params as { offset: number; compression_status?: string };
+      const row = {
+        session_id: query.offset ? "agent:main:archive:second" : "agent:main:archive:first",
+        agent_id: "main", workspace_id: "qa-workspace", started_at: 1_700_000_000,
+        compression_status: "pending", message_count: 2, tool_call_count: 1,
+      };
+      return query.compression_status ? { sessions: [], total: 0, has_more: false }
+        : { sessions: [row], total: 21, has_more: !query.offset };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("Open session history");
+  await app.waitFor("text:agent:main:archive:first");
+  await app.press("label:Preview archived session agent:main:archive:first");
+  await app.waitFor("Scoped archived transcript contents");
+  await app.waitFor("Showing the first 64 KiB of this transcript.");
+  expect(rpcParams(app, "memory.sessions.preview")).toEqual([{ session_id: "agent:main:archive:first" }]);
+  await app.press("Back to session history");
+  expect(app.shows("Scoped archived transcript contents")).toBe(false);
+  await app.press("Next session history page");
+  await app.waitFor("text:agent:main:archive:second");
+  expect(app.shows("text:agent:main:archive:first")).toBe(false);
+  await app.press("Archived");
+  await app.press("Filter session history");
+  await app.waitFor("No sessions match these filters.");
+  expect(rpcParams(app, "memory.sessions.summary")).toEqual([
+    { limit: 20, offset: 0 },
+    { limit: 20, offset: 20 },
+    { compression_status: "archived", limit: 20, offset: 0 },
+  ]);
+});
+
 test("a hidden module releases its subscriptions", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
