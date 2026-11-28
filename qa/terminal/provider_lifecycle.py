@@ -125,6 +125,18 @@ def process_table():
         return {row['ProcessId']: (row['ParentProcessId'], row['CreationDate'],
                                      row['ExecutablePath'], row['CommandLine'] or '')
                 for row in json.loads(result.stdout)}
+    if platform.system() == 'Darwin':
+        result = subprocess.run(['/bin/ps', '-ww', '-axo', 'pid=,ppid=,lstart=,state=,command='],
+                                capture_output=True, check=True, text=True)
+        libproc = ctypes.CDLL('/usr/lib/libproc.dylib')
+        path = ctypes.create_string_buffer(4096)
+        table = {}
+        for line in result.stdout.splitlines():
+            pid, parent, day, month, date, time, year, state, command = line.split(maxsplit=8)
+            if not state.startswith('Z'):
+                executable = os.fsdecode(path.value) if libproc.proc_pidpath(int(pid), path, len(path)) > 0 else None
+                table[int(pid)] = (int(parent), f'{day} {month} {date} {time} {year}', executable, command)
+        return table
     table = {}
     for proc in Path('/proc').iterdir():
         if not proc.name.isdecimal():
@@ -138,6 +150,19 @@ def process_table():
         except (OSError, IndexError):
             continue
     return table
+
+
+def resident_memory(pids):
+    if os.name == 'nt':
+        identifiers = ','.join(map(str, sorted(pids)))
+        result = subprocess.run([
+            'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+            f'Get-Process -Id {identifiers} | ForEach-Object {{ "{{0}},{{1}}" -f $_.Id,$_.WorkingSet64 }}',
+        ], capture_output=True, text=True, check=True, timeout=15)
+        return {int(pid): int(size) for pid, size in csv.reader(result.stdout.splitlines())}
+    result = subprocess.run(['ps', '-o', 'pid=,rss=', '-p', ','.join(map(str, sorted(pids)))],
+                            capture_output=True, text=True, check=True, timeout=15)
+    return {int(pid): int(size) * 1024 for pid, size in map(str.split, result.stdout.splitlines())}
 
 
 def descendants(table, parent):
@@ -185,6 +210,11 @@ async def eventually(read, description, timeout=20):
 
 
 def listener(pid, host, port):
+    if platform.system() == 'Darwin':
+        result = subprocess.run(['/usr/sbin/lsof', '-a', '-p', str(pid), '-nP',
+                                 f'-iTCP@{host}:{port}', '-sTCP:LISTEN', '-Fp'],
+                                capture_output=True, text=True, timeout=5)
+        return result.returncode == 0 and f'p{pid}' in result.stdout.splitlines()
     if os.name != 'nt':
         return owns_listener(pid, host, port)
     try:
@@ -417,7 +447,11 @@ async def paired_device(owner, port, role):
 
 async def replacement(args, root, server, incumbent):
     providers = incumbent.parent.parent
-    candidate = stage_revision(providers, args.replacement, args.replacement_revision)
+    if args.existing_install:
+        candidate = providers / args.replacement_revision / incumbent.name
+        assert candidate.resolve(strict=True) == args.replacement, (candidate, args.replacement)
+    else:
+        candidate = stage_revision(providers, args.replacement, args.replacement_revision)
     incompatible = stage_revision(providers, args.incompatible, 'qa-incompatible')
     pending = stage_revision(providers, args.incompatible, 'qa-pending')
     rollback_candidate = stage_revision(providers, args.incompatible, 'qa-rollback')
@@ -436,13 +470,17 @@ async def replacement(args, root, server, incumbent):
             table = process_table()
             assert not (provider_processes(table, core.pid, incumbent) |
                         provider_processes(table, core.pid, candidate))
+            print(f'Cold RSS bytes {resident_memory({core.pid})}; provider absent.', flush=True)
             select_default(providers, args.replacement_revision)
             sid = (await owner.result('pty.spawn', spawn_params(workspace)))['session_id']
             new_provider, _, jobs = await running_pids(root / 'cold-selection', {sid}, core.pid, candidate)
             assert await owner.result('pty.attach', {'session_id': sid})
+            print(f'Active RSS bytes {resident_memory({core.pid} | new_provider.keys() | jobs.keys())}; '
+                  f'provider PIDs {list(new_provider)}, managed PIDs {list(jobs)}.', flush=True)
             disabled = await patch_enabled(owner, False)
             assert disabled['reload_impact']['kind'] == 'live', disabled
             assert confirm_settled(new_provider | jobs)
+            print(f'Stopped RSS bytes {resident_memory({core.pid})}; recorded provider and jobs exited.', flush=True)
             select_default(providers, args.revision)
             print('Passed cold validation without spawn and first call selected the current trusted default.', flush=True)
     for label, selection, desired in (
@@ -578,10 +616,41 @@ async def replacement(args, root, server, incumbent):
                   flush=True)
 
 
+async def native_smoke(root, server, companion, revision):
+    # This case uses the extracted macOS bundle without editing its sealed files.
+    signal_support = hasattr(ctypes.CDLL(None), 'proc_signal_with_audittoken')
+    async with gateway(root, server) as (core, port, workspace):
+        async with connected('127.0.0.1', port, {'client_type': 'cli'}) as owner:
+            cold = await owner.result('config.reload')
+            assert cold['terminal_provider']['state'] == 'Cold', cold
+            assert cold['terminal_provider']['desired_revision'] == revision, cold
+            assert not provider_processes(process_table(), core.pid, companion)
+            result = await owner.call('pty.spawn', spawn_params(workspace))
+            if not signal_support:
+                assert 'error' in result, result
+                assert not provider_processes(process_table(), core.pid, companion)
+                print(f'macOS {platform.mac_ver()[0]} failed closed without identity-bound cleanup API.', flush=True)
+                return
+            assert 'result' in result, result
+            session = result['result']['session_id']
+            processes, _, jobs = await running_pids(root, {session}, core.pid, companion)
+            print(f'Active RSS bytes {resident_memory({core.pid} | processes.keys() | jobs.keys())}', flush=True)
+            assert (await patch_enabled(owner, False))['reload_impact']['kind'] == 'live'
+            await eventually(lambda: confirm_settled(processes | jobs), 'macOS managed processes survived disable')
+            print(f'macOS {platform.mac_ver()[0]} reaped provider PIDs {list(processes)} and job PIDs {list(jobs)}.', flush=True)
+
+
 async def run(args):
     root = Path(tempfile.mkdtemp(prefix='aleph-terminal-provider-')).resolve()
     print(f'Terminal lifecycle evidence: {root}', flush=True)
-    server, companion = installed(root, args.server, args.companion, args.revision)
+    if args.native_smoke:
+        await native_smoke(root, args.server, args.companion, args.revision)
+        return
+    if args.existing_install:
+        server, companion = args.server, args.companion
+        assert (companion.parent.parent / 'default-revision').read_text(encoding='utf-8').strip() == args.revision
+    else:
+        server, companion = installed(root, args.server, args.companion, args.revision)
     if args.replacement is not None:
         await replacement(args, root, server, companion)
         return
@@ -613,10 +682,15 @@ if __name__ == '__main__':
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--companion', type=Path)
     parser.add_argument('--revision')
+    parser.add_argument('--existing-install', action='store_true',
+                        help='use a disposable installed tree directly; replacement tests modify its selector')
+    parser.add_argument('--native-smoke', action='store_true', help='read-only installed macOS Gateway smoke')
     parser.add_argument('--replacement', type=Path)
     parser.add_argument('--replacement-revision')
     parser.add_argument('--incompatible', type=Path)
     args = parser.parse_args()
+    if args.native_smoke and (platform.system() != 'Darwin' or args.replacement or args.existing_install):
+        parser.error('--native-smoke requires macOS and runs independently of replacement cases')
     if any((args.replacement, args.replacement_revision, args.incompatible)):
         if not all((args.replacement, args.replacement_revision, args.incompatible)):
             parser.error('replacement QA requires --replacement, --replacement-revision and --incompatible')

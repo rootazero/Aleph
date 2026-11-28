@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Packages the desktop app with the nsh toolchain, then adds the bundled
-# aleph-server, the one thing `nsh package` cannot place itself.
+# aleph-server and its terminal companion.
 #
 #   scripts/nsh_package.sh --target <macos|windows|linux> --out <dir>
-#                          [--server <path>] [--bridge <path>]
+#                          [--server <path> --provider <path>] [--bridge <path>]
 #
 # Output: `nsh package`'s app (<dir>/Aleph.app on macOS, <dir>/Aleph/ on
 # Windows and Linux) with aleph-server beside the app's executable (on macOS
@@ -12,11 +12,11 @@
 # the helpers and then the app are signed again (ad hoc), keeping the app's
 # entitlements; without that the bundle no longer verifies and the updater
 # refuses to install it. `--server` and `--bridge` use prebuilt binaries
-# instead of building them.
+# instead of building them. A prebuilt server requires a matching `--provider`.
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path>] [--bridge <path>]" >&2
+    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path>] [--bridge <path>]" >&2
     exit 2
 }
 
@@ -28,12 +28,14 @@ fail() {
 target=""
 out=""
 server=""
+provider=""
 bridge=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) target="${2:-}"; shift 2 || usage ;;
         --out) out="${2:-}"; shift 2 || usage ;;
         --server) server="${2:-}"; shift 2 || usage ;;
+        --provider) provider="${2:-}"; shift 2 || usage ;;
         --bridge) bridge="${2:-}"; shift 2 || usage ;;
         *) usage ;;
     esac
@@ -43,8 +45,10 @@ case "$target" in
     *) usage ;;
 esac
 [ -n "$out" ] || usage
+if [[ -n "$server" && -z "$provider" || -z "$server" && -n "$provider" ]]; then usage; fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/scripts/install.sh"
 app_dir="$root/desktop/nsh-shell"
 name="Aleph"
 
@@ -64,15 +68,19 @@ esac
 exe_suffix=""
 [ "$target" = "windows" ] && exe_suffix=".exe"
 
+protocol="$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$//p' "$root/shared/protocol/src/terminal_provider.rs")"
+
 if [ -z "$server" ]; then
-    cargo build --release -p alephcore --bin aleph-server --manifest-path "$root/Cargo.toml"
+    ALEPH_TERMINAL_PROVIDER_REVISION="$version" cargo build --locked --release \n        -p alephcore -p aleph-terminal-provider --bin aleph-server --bin aleph-terminal-provider \n        --manifest-path "$root/Cargo.toml"
     # The workspace may build into a shared target directory; ask cargo
     # where. JSON escapes Windows backslashes, which Git Bash reads as `/`.
     target_dir="$(cargo metadata --format-version 1 --no-deps --manifest-path "$root/Cargo.toml" |
         sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's/\\\\/\//g')"
     server="$target_dir/release/aleph-server$exe_suffix"
+    provider="$target_dir/release/aleph-terminal-provider$exe_suffix"
 fi
 [ -f "$server" ] || fail "aleph-server not found at $server"
+[ -f "$provider" ] || fail "aleph-terminal-provider not found at $provider"
 if [ "$target" = "macos" ]; then
     if [ -z "$bridge" ]; then
         (cd "$root/desktop/macos/bridge" && swift build -c release --product AlephBridge)
@@ -85,9 +93,28 @@ mkdir -p "$out"
 out="$(cd "$out" && pwd)"
 (cd "$app_dir" && nsh package --target "$target" -o "$out")
 
+app="$out/$name"
+if [ "$target" = macos ]; then
+    app+=.app
+    server_dir="$app/Contents/MacOS"
+else
+    server_dir="$app"
+fi
+work="$(mktemp -d "$out/.aleph-package.XXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+if [ "$target" = macos ]; then
+    # Digest the nested executable after signing. Seal the outer bundle only
+    # after the manifest, selector and all nested executables are final.
+    install -m 755 "$provider" "$work/aleph-terminal-provider"
+    provider="$work/aleph-terminal-provider"
+    codesign --force --sign - --identifier ai.aleph.terminal-provider "$provider"
+fi
+provider_hash="$(sha256_file "$provider")"
+stage_terminal_provider "$server_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash"
+select_terminal_provider "$server_dir" "$work"
+
 case "$target" in
     macos)
-        app="$out/$name.app"
         install -m 755 "$server" "$app/Contents/MacOS/aleph-server"
         install -m 755 "$bridge" "$app/Contents/MacOS/AlephBridge"
         codesign --force --sign - --identifier ai.aleph.server "$app/Contents/MacOS/aleph-server"

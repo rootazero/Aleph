@@ -1,13 +1,16 @@
-"""Linux: exercise terminal history admission with an actual paired device."""
+"""Exercise terminal history admission with an actual paired device."""
 
 import argparse
 import asyncio
 import json
 import os
+import tempfile
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import websockets
 from panel_live import disposable_gateway, file_path
+from provider_lifecycle import gateway
 
 
 @asynccontextmanager
@@ -37,7 +40,10 @@ def require_result(response, step):
 
 async def check_history(operator, session):
     request = {**session, 'limit': 32}
-    data = "i=0; while [ $i -lt 160 ]; do printf '%s%03d\\n' 'qa-principal-' \"$i\"; i=$((i+1)); done\n"
+    if os.name == 'nt':
+        data = 'for /L %i in (0,1,159) do @echo qa-principal-%i\r'
+    else:
+        data = "i=0; while [ $i -lt 160 ]; do printf '%s%03d\\n' 'qa-principal-' \"$i\"; i=$((i+1)); done\n"
     require_result(await operator('pty.input', {**session, 'data': data}), 'seed history')
     async with asyncio.timeout(8):
         while require_result(await operator('pty.attach', session), 'owner attach')['scrollback_len'] < 64:
@@ -67,7 +73,10 @@ async def check_history(operator, session):
 
     async def switch_grid(alternate):
         escape_suffix = 'h' if alternate else 'l'
-        data = f"printf '\\033[?1049{escape_suffix}'\n"
+        if os.name == 'nt':
+            data = f'''powershell.exe -NoProfile -Command "[Console]::Write(([string][char]27) + '[?1049{escape_suffix}')"\r'''
+        else:
+            data = f"printf '\\033[?1049{escape_suffix}'\n"
         require_result(await operator('pty.input', {**session, 'data': data}), 'switch screen')
         async with asyncio.timeout(8):
             while True:
@@ -92,7 +101,8 @@ async def check_device(operator, port, role, session):
     ticket = require_result(await operator('gateway.ticket.create', {
         'user_id': principal['user']['user_id'],
     }), 'mint fixture ticket')
-    async with connected(f'ws://192.0.2.23:{port}/ws', {
+    host = '127.0.0.1' if os.name == 'nt' else '192.0.2.23'
+    async with connected(f'ws://{host}:{port}/ws', {
         'client_type': 'panel', 'bootstrap_ticket': ticket['ticket'],
         'device_id': f'qa-terminal-{role}', 'device_name': f'QA Terminal {role}',
     }) as (device, hello):
@@ -115,14 +125,25 @@ async def check_device(operator, port, role, session):
         print(f'Paired {role}: terminal history denied ({owned["code"]})', flush=True)
 
 
+@asynccontextmanager
+async def history_gateway(server):
+    if os.name == 'nt':
+        root = Path(tempfile.mkdtemp(prefix='aleph-terminal-history-')).resolve()
+        print(f'Isolated terminal history evidence: {root}', flush=True)
+        async with gateway(root, server) as (_, port, workspace):
+            yield port, workspace
+    else:
+        async with disposable_gateway(server, paired_device=True) as (port, _, workspace, _):
+            yield port, workspace
+
+
 async def probe(server):
     async with (
-        disposable_gateway(server, paired_device=True) as (port, _, workspace, _),
+        history_gateway(server) as (port, workspace),
         connected(f'ws://127.0.0.1:{port}/ws', {'client_type': 'cli'}) as (operator, _),
     ):
-        spawned = require_result(await operator('pty.spawn', {
-            'command': '/bin/sh', 'cwd': str(workspace),
-        }), 'spawn fixture shell')
+        shell = {'command': 'cmd.exe', 'args': ['/D', '/Q']} if os.name == 'nt' else {'command': '/bin/sh'}
+        spawned = require_result(await operator('pty.spawn', {**shell, 'cwd': str(workspace)}), 'spawn fixture shell')
         session = {'session_id': spawned['session_id']}
         try:
             await check_history(operator, session)
