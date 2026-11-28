@@ -540,7 +540,29 @@ async fn two_users_cannot_see_each_others_teams() {
     assert_eq!(resumed["observation"]["status"], "unchanged");
 
     let team_addressed = json!({ "team_id": team.id });
+    let metadata_request = || {
+        req(
+            "teams.get",
+            Some(json!({ "team_id": team.id, "include_tasks": false })),
+        )
+    };
+    let metadata = as_caller(
+        "u-alice",
+        handle_get(metadata_request(), teams.clone(), coord.clone()),
+    )
+    .await
+    .result
+    .expect("Alice can read her team and roster");
+    assert_eq!(metadata["team"]["id"], team.id);
+    assert!(metadata["members"].is_array());
+    assert!(metadata.get("tasks").is_none());
+
     let by_team: Vec<crate::gateway::protocol::JsonRpcResponse> = vec![
+        as_caller(
+            "u-bob",
+            handle_get(metadata_request(), teams.clone(), coord.clone()),
+        )
+        .await,
         as_caller(
             "u-bob",
             handle_list_tasks(address(Some(cursor)), teams.clone(), coord.clone()),
