@@ -6,6 +6,7 @@
 import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, platform, signal, Storage, Text, View, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { PanelModel } from "aleph/panel";
+import { Agents } from "../modules/Agents";
 import { Capabilities } from "../modules/Capabilities";
 import { Chat } from "../modules/Chat";
 import { MemoryNebula } from "../modules/MemoryNebula";
@@ -402,6 +403,8 @@ function ModuleSlot(props: {
       return <Sessions sdk={sdk} />;
     case "aleph:chat":
       return <Chat sdk={sdk} setReaderMode={props.setReaderMode} />;
+    case "aleph:agents":
+      return <Agents sdk={sdk} />;
     case "aleph:teams":
       return <Teams sdk={sdk} />;
     case "aleph:voice":

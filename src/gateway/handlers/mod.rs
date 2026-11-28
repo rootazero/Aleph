@@ -318,6 +318,7 @@ type VoiceHandlerFn = Arc<
 enum RegisteredHandler {
     Plain(HandlerFn),
     Voice(VoiceHandlerFn),
+    Fallback(&'static str),
 }
 
 /// Registry for JSON-RPC method handlers
@@ -1128,13 +1129,12 @@ impl HandlerRegistry {
         });
 
         // Agent management handlers (placeholders — actual handlers wired with AgentManager)
-        registry.register("agents.list", |req| async move {
-            JsonRpcResponse::error(
-                req.id,
-                INTERNAL_ERROR,
-                "agents.list requires AgentManager — wire in Gateway startup".to_string(),
-            )
-        });
+        registry.handlers.insert(
+            "agents.list".into(),
+            RegisteredHandler::Fallback(
+                "agents.list requires AgentManager — wire in Gateway startup",
+            ),
+        );
         registry.register("agents.get", |req| async move {
             JsonRpcResponse::error(
                 req.id,
@@ -1322,6 +1322,9 @@ impl HandlerRegistry {
             Some(RegisteredHandler::Voice(handler)) => {
                 handler(request.clone(), voice_context.unwrap_or_default()).await
             }
+            Some(RegisteredHandler::Fallback(message)) => {
+                JsonRpcResponse::error(request.id.clone(), INTERNAL_ERROR, *message)
+            }
             None => {
                 return JsonRpcResponse::error(
                     request.id.clone(),
@@ -1371,6 +1374,12 @@ impl HandlerRegistry {
             }
             if self.has_method("teams.list") && self.has_method("teams.list_tasks") {
                 panel_capabilities::project_teams(result);
+            }
+            if matches!(
+                self.handlers.get("agents.list"),
+                Some(RegisteredHandler::Plain(_))
+            ) {
+                panel_capabilities::project_agents(result);
             }
             if voice_events_live
                 && [

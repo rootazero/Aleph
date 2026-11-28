@@ -107,6 +107,7 @@ pub(super) mod web_v1;
 pub(super) const V1_METHODS: &[&str] = &[
     "health",
     "sessions.list",
+    "agents.list",
     "teams.list",
     "teams.list_tasks",
     aleph_protocol::panel::PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,

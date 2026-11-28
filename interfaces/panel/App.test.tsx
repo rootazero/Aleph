@@ -228,6 +228,36 @@ const TEAMS_TAB = {
   },
 };
 
+test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
+  let available = true;
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([{
+      ...NEBULA_TAB,
+      descriptor: {
+        ...NEBULA_TAB.descriptor,
+        key: { plugin_id: "aleph", tab_id: "agents" },
+        label: "Agents",
+        entry: "shell/agents",
+      },
+    }]),
+    "agents.list": () => available
+      ? { agents: [{ id: "review", name: "Release reviewer", description: "Checks release notes", model: null, is_default: true }] }
+      : null,
+  }) } });
+  await app.waitFor("label:Open Agents");
+  await app.press("label:Open Agents");
+  await app.waitFor("Release reviewer");
+  expect(app.texts()).toContain("Default agent");
+  available = false;
+  await app.press("label:Refresh agents");
+  await app.waitFor("Agent directory is unavailable.");
+  expect(app.texts()).not.toContain("Release reviewer");
+  available = true;
+  await app.press("label:Refresh agents");
+  await app.waitFor("Release reviewer");
+  expect(rpcCalls(app, "agents.list")).toBe(3);
+});
+
 test("Teams refreshes a scoped board on live invalidation and renews a cursor at reconnect", async () => {
   let reads = 0;
   const app = await openPanel({ host: { handlers: gateway({
