@@ -266,6 +266,29 @@ async function verifyNebula(page, fixture, frames, step, shot) {
   }
 }
 
+async function verifyTeamDetails(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Open Teams', { exact: true }).click();
+  await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  await page.getByText('S4 publish notes', { exact: true }).waitFor();
+  await page.getByText('Team details', { exact: true }).click();
+  await page.getByText('Coordinate the release fixture', { exact: true }).waitFor();
+  await page.getByText('s5-reviewer', { exact: true }).waitFor();
+  const reads = frames.filter(({ request }) => request.method === 'teams.get');
+  assert.equal(reads.length, 1);
+  assert.deepEqual(reads[0].request.params, { team_id: 's4-owned', include_tasks: false });
+  assert.deepEqual(reads[0].response.result.members.map(({ agent_id, role }) => [agent_id, role]),
+    [['s5-reviewer', 'reviewer']]);
+  assert.equal(Object.hasOwn(reads[0].response.result, 'tasks'), false);
+  await page.screenshot({ path: shot('team-details-narrow') });
+  await page.getByText('Show tasks', { exact: true }).click();
+  await page.getByText('S4 publish notes', { exact: true }).waitFor();
+  await page.getByText('All teams', { exact: true }).click();
+  assert.equal(await page.getByLabel('Open team S4 Private', { exact: true }).count(), 0);
+  await page.setViewportSize({ width: 1100, height: 720 });
+  step('team_details', { teamId: 's4-owned', members: 1, narrowWidth: 390 });
+}
+
 async function verifyObservation(page, fixture, frames, step, shot) {
   await page.getByLabel('Open Teams', { exact: true }).click();
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
@@ -1091,7 +1114,8 @@ async function run(fixturePath) {
       }
     }
 
-    if (fixture.observation_db) await verifyObservation(page, fixture, observationFrames, step, shot);
+    if (fixture.observe_tasks) await verifyObservation(page, fixture, observationFrames, step, shot);
+    if (fixture.team_details) await verifyTeamDetails(page, observationFrames, step, shot);
 
     // 3. Settings → Menu: Capabilities first, Sessions hidden.
     await page.getByLabel('Settings', { exact: true }).first().click();

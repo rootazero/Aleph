@@ -923,6 +923,44 @@ test("Teams refreshes a scoped board on live invalidation and renews a cursor at
   ]);
 });
 
+test("Team details display the admitted roster and clear the board on denial", async () => {
+  const team = { id: "team-1", name: "Release", description: "Coordinate releases", status: "active", leader_id: "main" };
+  let admitted = true;
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [team] }),
+    "teams.get": (params) => {
+      expect(params).toEqual({ team_id: team.id, include_tasks: false });
+      return { team, members: [{ agent_id: "qa-agent", role: "reviewer" }] };
+    },
+    "teams.list_tasks": () => ({ observation: {
+      status: "snapshot", cursor: "cut-1", truncated: false,
+      tasks: [{ id: "task-1", subject: "Ship notes", status: "pending" }],
+    } }),
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async (call) => {
+    if (!admitted && call.method === "teams.get") return { error: { code: -32009, message: "Unavailable" } };
+    return rpc(call);
+  };
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("Ship notes");
+  await app.press("Team details");
+  await app.waitFor("Coordinate releases");
+  await app.waitFor("qa-agent");
+  await app.press("Show tasks");
+  await app.waitFor("Ship notes");
+  await app.press("Team details");
+  await app.waitFor("qa-agent");
+  admitted = false;
+  await app.press("Refresh team details");
+  await app.waitFor("This team is no longer available.");
+  expect(app.shows("qa-agent")).toBe(false);
+  expect(app.shows("Ship notes")).toBe(false);
+});
+
 function nebulaSnapshot(declarations: unknown[]) {
   return { revision: 4, declarations, project_context: { project_id: null, generation: 0 } };
 }

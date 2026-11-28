@@ -28,6 +28,12 @@ fn notify_team_changed(event_bus: &Arc<GatewayEventBus>, team_id: &str, change: 
 }
 
 #[derive(Debug, Deserialize)]
+struct TeamDetailParams {
+    team_id: String,
+    include_tasks: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct TeamIdParams {
     pub team_id: String,
 }
@@ -84,7 +90,7 @@ pub async fn handle_get(
 ) -> JsonRpcResponse {
     debug!("Handling teams.get request");
 
-    let params: TeamIdParams = match parse_params(&request) {
+    let params: TeamDetailParams = match parse_params(&request) {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -104,6 +110,10 @@ pub async fn handle_get(
             )
         }
     };
+
+    if params.include_tasks == Some(false) {
+        return JsonRpcResponse::success(request.id, json!({ "team": team, "members": members }));
+    }
 
     let tasks = match coord_store
         .list_tasks(CoordTaskFilter {

@@ -1,6 +1,7 @@
 import { batch, cleanup, List, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
+import { TeamDetails } from "./TeamDetails";
 
 const BOARD_CHECK_MS = 10_000;
 
@@ -14,9 +15,11 @@ type Observation =
 export function Teams({ sdk }: { sdk: PanelSdk }) {
   const teams = signal<Team[] | null>(null);
   const selected = signal<Team | null>(null);
+  const showingDetails = signal(false);
   const tasks = signal<Task[] | null>(null);
   const truncated = signal(false);
   const error = signal<string | null>(null);
+  let directoryGeneration = 0;
   let reading = false;
   let pending = false;
   let checking: ReturnType<typeof setTimeout> | undefined;
@@ -25,6 +28,7 @@ export function Teams({ sdk }: { sdk: PanelSdk }) {
     if (selected()?.id === team?.id) return;
     batch(() => {
       selected.set(team);
+      showingDetails.set(false);
       tasks.set(null);
       truncated.set(false);
       error.set(null);
@@ -34,9 +38,21 @@ export function Teams({ sdk }: { sdk: PanelSdk }) {
     if (team) void loadBoard();
   }
 
+  function unavailable() {
+    directoryGeneration += 1;
+    batch(() => {
+      open(null);
+      teams.set(null);
+      error.set("This team is no longer available.");
+    });
+  }
+
   async function loadTeams() {
+    const generation = ++directoryGeneration;
+    const current = () => sdk.active() && generation === directoryGeneration;
     try {
       const reply = await sdk.invoke("teams.list") as { teams?: Team[] };
+      if (!current()) return;
       if (!Array.isArray(reply?.teams)) throw new Error("Unable to read teams.");
       teams.set(reply.teams);
       error.set(null);
@@ -47,7 +63,9 @@ export function Teams({ sdk }: { sdk: PanelSdk }) {
         else sdk.rememberObservation(null);
       }
     } catch {
-      if (sdk.active()) error.set("Unable to read teams.");
+      if (!current()) return;
+      teams.set(null);
+      error.set("Unable to read teams.");
     }
   }
 
@@ -96,12 +114,15 @@ export function Teams({ sdk }: { sdk: PanelSdk }) {
       });
     } catch (failure) {
       if (!current()) return;
+      if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
+        unavailable();
+        return;
+      }
       sdk.rememberObservation(null);
       batch(() => {
         tasks.set(null);
         truncated.set(false);
-        error.set(failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND
-          ? "This team is no longer available." : "Unable to read task status.");
+        error.set("Unable to read task status.");
       });
     } finally {
       reading = false;
@@ -127,27 +148,39 @@ export function Teams({ sdk }: { sdk: PanelSdk }) {
   return (
     <View class="flex-1 gap-3 p-4">
       <If when={selected()} else={
-        <List each={teams() ?? []} keyExtractor={(team) => team.id} class="flex-1"
-          empty={<Text class="text-muted-foreground">{teams() ? "No teams" : error() ?? "Loading teams…"}</Text>}>
-          {(team) => <Button onPress={() => open(team())} accessibilityLabel={`Open team ${team().name}`}>
-            <Text class="text-foreground">{team().name}</Text>
-          </Button>}
-        </List>
+        <View class="flex-1 gap-2">
+          <Button class="self-start" onPress={() => void loadTeams()}><Text>Refresh teams</Text></Button>
+          <List each={teams() ?? []} keyExtractor={(team) => team.id} class="flex-1"
+            empty={<Text class="text-muted-foreground">{error() ?? (teams() ? "No teams" : "Loading teams…")}</Text>}>
+            {(team) => <Button onPress={() => open(team())} accessibilityLabel={`Open team ${team().name}`}>
+              <Text class="text-foreground">{team().name}</Text>
+            </Button>}
+          </List>
+        </View>
       }>
         {(team) => <View class="flex-1 gap-3">
-          <View class="flex-row items-center gap-3">
+          <View class="flex-row flex-wrap items-center gap-2">
             <Button onPress={() => { open(null); void loadTeams(); }}><Text>All teams</Text></Button>
             <Text class="flex-1 text-foreground">{team().name}</Text>
-            <Button onPress={() => void loadBoard()}><Text>Refresh tasks</Text></Button>
+            <Button onPress={() => showingDetails.set(!showingDetails())}>
+              <Text>{showingDetails() ? "Show tasks" : "Team details"}</Text>
+            </Button>
+            <If when={!showingDetails()}>
+              <Button onPress={() => void loadBoard()}><Text>Refresh tasks</Text></Button>
+            </If>
           </View>
-          <If when={truncated()}><Text class="text-muted-foreground">Showing a limited task list.</Text></If>
-          <List each={tasks() ?? []} keyExtractor={(task) => task.id} class="flex-1"
-            empty={<Text class="text-muted-foreground">{tasks() ? "No tasks" : error() ?? "Loading tasks…"}</Text>}>
-            {(task) => <View class="flex-row justify-between gap-3 px-2 py-2">
-              <Text class="flex-1 text-foreground">{task().subject}</Text>
-              <Text class="text-muted-foreground">{task().status.replaceAll("_", " ")}</Text>
-            </View>}
-          </List>
+          <If when={showingDetails()} else={<View class="flex-1 gap-2">
+            <If when={truncated()}><Text class="text-muted-foreground">Showing a limited task list.</Text></If>
+            <List each={tasks() ?? []} keyExtractor={(task) => task.id} class="flex-1"
+              empty={<Text class="text-muted-foreground">{tasks() ? "No tasks" : error() ?? "Loading tasks…"}</Text>}>
+              {(task) => <View class="flex-row justify-between gap-3 px-2 py-2">
+                <Text class="flex-1 text-foreground">{task().subject}</Text>
+                <Text class="text-muted-foreground">{task().status.replaceAll("_", " ")}</Text>
+              </View>}
+            </List>
+          </View>}>
+            <TeamDetails sdk={sdk} teamId={team().id} onUnavailable={unavailable} />
+          </If>
         </View>}
       </If>
     </View>

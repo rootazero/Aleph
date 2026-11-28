@@ -209,6 +209,8 @@ def seed_observation(aleph):
             ('s4-owned', 'S4 Release', 'u-owner'),
             ('s4-foreign', 'S4 Private', 'u-s4-other'),
         ])
+        teams.execute("UPDATE teams SET description = 'Coordinate the release fixture' WHERE id = 's4-owned'")
+        teams.execute("INSERT INTO team_members (team_id, agent_id, role, joined_at) VALUES ('s4-owned', 's5-reviewer', 'reviewer', 1)")
     coord = data / 'coord.db'
     with sqlite3.connect(coord) as tasks:
         tasks.executemany('''INSERT INTO coord_tasks
@@ -568,7 +570,9 @@ verified = true
                     'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
-                    'observation_db': seed_observation(aleph) if args.observation else None,
+                    'observation_db': seed_observation(aleph) if args.observation or args.team_details else None,
+                    'observe_tasks': args.observation,
+                    'team_details': args.team_details,
                 }
                 fixture_path = root / 'web-fixture.json'
                 fixture_path.write_text(json.dumps(fixture), encoding='utf-8')
@@ -809,6 +813,7 @@ def main():
     parser.add_argument('--project-memory', action='store_true',
                         help='verify that project notes exclude organization and other room notes')
     parser.add_argument('--project-chat', action='store_true', help='verify the first turn and reopen the claimed project chat')
+    parser.add_argument('--team-details', action='store_true', help='verify the admitted team roster and separate task read')
     parser.add_argument('--project-board', action='store_true', help='verify one project’s scoped board and team tasks')
     parser.add_argument('--project-create', action='store_true', help='create an isolated project and verify its owner roster')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
