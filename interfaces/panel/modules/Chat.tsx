@@ -6,6 +6,7 @@ import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ContextSheet } from "./chat/ContextSheet";
+import { ConversationFiles } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
 import { ExecutionApprovals } from "./chat/ExecutionApprovals";
@@ -72,6 +73,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const { sdk } = props;
   const fullscreen = signal<string | null>(null);
   const showContext = signal(false);
+  const showFiles = signal(false);
   const setFullscreen = (key: string | null) => {
     if (key) showContext.set(false);
     fullscreen.set(key);
@@ -169,6 +171,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
       showContext.set(false);
+      showFiles.set(false);
       setFullscreen(null);
     });
   };
@@ -329,6 +332,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const startNewConversation = () => {
     if (sending() || savingReasoning() || !sdk.rememberChat(null)) return;
     attachments.clear();
+    showFiles.set(false);
     ++historyRequest;
     hasSessionRecord = false;
     model.reset("");
@@ -465,7 +469,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   return (
     <View class="flex-1 gap-2 p-4">
       <If when={!fullscreen()}>
-        <View class="flex-row items-center justify-between">
+        <View class="gap-1">
           <Text class="text-muted-foreground">{sessionKey() ?? "New conversation"}</Text>
           <If when={sessionKey()}>
             <View class="flex-row gap-2">
@@ -473,9 +477,13 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
                 class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
                 <Text>New conversation</Text>
               </Button>
-              <If when={!waitingForAdmission() && !showContext()}>
+              <If when={historyReady() && !waitingForAdmission() && !showContext() && !showFiles()}>
                 <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showContext.set(true)}>
                   <Text>Context</Text>
+                </Button>
+                <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showFiles.set(true)}
+                  accessibilityLabel="Open conversation files">
+                  <Text>Files</Text>
                 </Button>
               </If>
             </View>
@@ -486,7 +494,10 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
         <ContextSheet session={sessionKey} sdk={sdk} project={(raw) => model.contextView(raw)} close={() => showContext.set(false)} />
       </If>
       <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
-      <If when={!loading() && historyReady()}>
+      <If when={showFiles() ? sessionKey() : null}>
+        {(key) => <ConversationFiles sessionKey={key()} sdk={sdk} close={() => showFiles.set(false)} />}
+      </If>
+      <If when={!loading() && historyReady() && !showFiles()}>
         <TranscriptList keys={keys} row={(key) => rows.get(key)!} sdk={sdk} session={sessionKey}
           fullscreen={fullscreen} setFullscreen={setFullscreen}
           scrollback={scrolling} loadingOlder={loadingOlder} olderFailed={olderFailed}
@@ -536,7 +547,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           </Button>
         </View>
       </If>
-      <If when={!fullscreen()}>
+      <If when={!fullscreen() && !showFiles()}>
         <Questionnaire state={clarification} />
         <If when={historyReady() && !waitingForAdmission() && sessionKey()}>
           <ExecutionApprovals sdk={sdk} sessionKey={sessionKey()!} />
@@ -569,7 +580,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           <If when={attachments.error()}><Text class="text-destructive">{attachments.error()}</Text></If>
         </View>
       </If>
-      <View class={fullscreen() ? "hidden" : "flex-row items-end gap-2"}>
+      <View class={fullscreen() || showFiles() ? "hidden" : "flex-row items-end gap-2"}>
         <Input
           value={draft()}
           onChange={({ value }) => draft.set(value)}
