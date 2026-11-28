@@ -1,6 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
+import { ProjectChannels } from "./ProjectChannels";
 import { ProjectMembers } from "./ProjectMembers";
 import { ProjectWorkspace } from "./ProjectWorkspace";
 import { ProjectWorkspaceSettings } from "./ProjectWorkspaceSettings";
@@ -20,7 +21,8 @@ export function Projects(props: { sdk: PanelSdk }) {
   const projects = signal<Project[] | null>(null);
   const projectId = signal<string | null>(null);
   const overview = signal<Project | null>(null);
-  const section = signal<"workspace" | "members" | "workspace-settings" | null>(null);
+  const section = signal<"workspace" | "members" | "workspace-settings" | "channels" | null>(null);
+  const createDraft = signal<string | null>(null);
   const renameDraft = signal<string | null>(null);
   const archiveConfirm = signal(false);
   const writing = signal(false);
@@ -36,6 +38,7 @@ export function Projects(props: { sdk: PanelSdk }) {
     projectId.set(id);
     overview.set(null);
     section.set(null);
+    createDraft.set(null);
     renameDraft.set(null);
     archiveConfirm.set(false);
     notice.set(confirmed ?? null);
@@ -60,6 +63,29 @@ export function Projects(props: { sdk: PanelSdk }) {
         : id ? "The project could not be loaded." : "Projects could not be loaded.");
     } finally {
       if (current()) loading.set(false);
+    }
+  }
+
+  async function create() {
+    const name = createDraft()?.trim();
+    if (!name || projectId() || writing()) return;
+    const request = generation;
+    const current = () => request === generation && sdk.active();
+    writing.set(true);
+    notice.set(null);
+    error.set(null);
+    try {
+      const { project } = await sdk.invoke("projects.create", { name }) as { project: Project };
+      if (!current()) return;
+      if (!project.id || project.name !== name) throw new Error("Unexpected project create result");
+      await show(project.id, "Project created.");
+    } catch {
+      if (!current()) return;
+      createDraft.set(null);
+      projects.set(null);
+      error.set("Project creation could not be confirmed. Refresh projects before retrying.");
+    } finally {
+      if (current()) writing.set(false);
     }
   }
 
@@ -131,10 +157,25 @@ export function Projects(props: { sdk: PanelSdk }) {
         <Scroll class="flex-1" scrollbar>
           <View class="gap-2">
             <If when={!projectId()}>
+              <If when={createDraft() === null} else={
+                <View class="gap-2 rounded-md border border-border p-3">
+                  <Input accessibilityLabel="New project name" value={createDraft() ?? ""} readonly={writing()}
+                    onChange={({ value }) => createDraft.set(value)} />
+                  <View class="flex-row flex-wrap gap-2">
+                    <Button disabled={writing() || !createDraft()?.trim()} onPress={() => void create()}>
+                      <Text>Create project</Text>
+                    </Button>
+                    <Button disabled={writing()} onPress={() => createDraft.set(null)}><Text>Cancel creation</Text></Button>
+                  </View>
+                </View>
+              }>
+                <Button class="self-start" disabled={loading() || projects() === null}
+                  onPress={() => { error.set(null); notice.set(null); createDraft.set(""); }}><Text>New project</Text></Button>
+              </If>
               <If when={projects()?.length === 0}><Text class="text-muted-foreground">No visible projects.</Text></If>
               <Each of={projects() ?? []} key={(project) => project.id}>
                 {(project) => <Button class="justify-start" accessibilityLabel={`Open project ${project().name}`}
-                  onPress={() => void show(project().id)}>
+                  disabled={writing() || createDraft() !== null} onPress={() => void show(project().id)}>
                   <Text>{project().name}</Text>
                 </Button>}
               </Each>
@@ -148,6 +189,7 @@ export function Projects(props: { sdk: PanelSdk }) {
                 <View class="flex-row flex-wrap gap-2">
                   <Button disabled={writing()} onPress={() => section.set("workspace")}><Text>Open workspace</Text></Button>
                   <Button disabled={writing()} onPress={() => section.set("members")}><Text>Open project members</Text></Button>
+                  <Button disabled={writing()} onPress={() => section.set("channels")}><Text>Open project channels</Text></Button>
                   <If when={project().manageable && renameDraft() === null && !archiveConfirm()}>
                     <Button disabled={writing()} onPress={() => section.set("workspace-settings")}>
                       <Text>Workspace settings</Text>
@@ -187,20 +229,24 @@ export function Projects(props: { sdk: PanelSdk }) {
           if (section() === "members") void show(project().id);
           else section.set(null);
         }}><Text>Project overview</Text></Button>
-        <If when={section() === "workspace"} else={
-          <If when={section() === "members"} else={
-            <Scroll class="flex-1" style={{ minHeight: 0 }}>
-              <ProjectWorkspaceSettings sdk={sdk} projectId={project().id} workspacePath={project().workspace_path}
-                onUnavailable={projectUnavailable} onSaved={(path) => {
-                  section.set(null);
-                  overview.set({ ...project(), workspace_path: path });
-                  notice.set(path === null ? "Workspace folder unbound." : "Workspace folder saved.");
-                }} />
-            </Scroll>
-          }><ProjectMembers sdk={sdk} projectId={project().id} ownerId={project().owner_user_id}
-              manageable={project().manageable} onUnavailable={projectUnavailable} />
-          </If>
-        }><ProjectWorkspace sdk={sdk} projectId={project().id} /></If>
+        <If when={section() === "workspace"}><ProjectWorkspace sdk={sdk} projectId={project().id} /></If>
+        <If when={section() === "members"}>
+          <ProjectMembers sdk={sdk} projectId={project().id} ownerId={project().owner_user_id}
+            manageable={project().manageable} onUnavailable={projectUnavailable} />
+        </If>
+        <If when={section() === "workspace-settings"}>
+          <Scroll class="flex-1" style={{ minHeight: 0 }}>
+            <ProjectWorkspaceSettings sdk={sdk} projectId={project().id} workspacePath={project().workspace_path}
+              onUnavailable={projectUnavailable} onSaved={(path) => {
+                section.set(null);
+                overview.set({ ...project(), workspace_path: path });
+                notice.set(path === null ? "Workspace folder unbound." : "Workspace folder saved.");
+              }} />
+          </Scroll>
+        </If>
+        <If when={section() === "channels"}>
+          <ProjectChannels sdk={sdk} projectId={project().id} onUnavailable={projectUnavailable} />
+        </If>
       </View>}</If>
     </View>
   );
