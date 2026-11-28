@@ -25,7 +25,7 @@ A[S3 Start] --> B[S3 Finish]
 '''
 
 
-def install(aleph, desktop_ready, desktop_release, web_release, log):
+def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None):
     serial = itertools.count(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -73,6 +73,8 @@ def install(aleph, desktop_ready, desktop_release, web_release, log):
             with log.open('a', encoding='utf-8') as stream:
                 print(f'request {request}: turn={fixture_turn!r}, tool={step[1] if step else None}, '
                       f'wait={release.name if release else None}', file=stream)
+                if alternate_model is not None:
+                    print(f'model={body.get("model")}', file=stream)
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Transfer-Encoding', 'chunked')
@@ -118,6 +120,8 @@ def install(aleph, desktop_ready, desktop_release, web_release, log):
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     config = aleph / 'config.toml'
     original = config.read_text(encoding='utf-8')
+    models = ['qa-s3-model'] + ([alternate_model] if alternate_model else [])
+    catalog_config = '\nverified = true' if alternate_model else ''
     config.write_text(original.replace('name = "Main Agent"', '''name = "Main Agent"
 provider = "qa-s3"
 model = "qa-s3-model"''', 1) + f'''
@@ -130,7 +134,7 @@ enabled = true
 protocol = "anthropic"
 base_url = "http://127.0.0.1:{server.server_port}"
 api_key = "qa-dummy-not-a-real-key"
-models = ["qa-s3-model"]
+models = {json.dumps(models)}{catalog_config}
 ''', encoding='utf-8')
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

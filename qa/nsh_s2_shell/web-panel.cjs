@@ -749,6 +749,31 @@ async function verifyProjectMemory(page, frames, step, shot) {
   step('project_memory', { narrowWidth: 390, projectId, notes: notes.length });
 }
 
+async function verifyChatModel(page, chat, step, shot, reply) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  await page.getByRole('button', { name: 'Choose chat model', exact: true }).click();
+  await page.getByRole('button', { name: /Choose .*qa-s5-alternate$/i }).waitFor();
+  const catalog = chat.find(({ request }) => request.method === 'chat.models.list');
+  const choice = catalog?.response?.result?.items?.find(({ model }) => model === 'qa-s5-alternate');
+  assert.ok(choice, 'Core did not publish the fixture model');
+  await page.getByRole('button', { name: `Choose ${choice.provider_label} ${choice.model_label}`, exact: true }).click();
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill('Test the selected Chat model');
+  await composer.press('Enter');
+  await page.getByText(reply, { exact: true }).first().waitFor();
+  const sends = chat.filter(({ request }) => request.method === 'chat.send');
+  assert.equal(sends.length, 1);
+  assert.deepEqual(sends[0].request.params.model_override, {
+    kind: 'qualified', provider: choice.provider, model: choice.model,
+  });
+  assert.ok(sends[0].response.result.run_id);
+  await page.screenshot({ path: shot('chat-model-narrow') });
+  step('chat_model', { narrowWidth: 390, model: choice.model, provider: choice.provider });
+  await page.getByLabel('Open Overview', { exact: true }).click();
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifyProjectChat(page, projects, chat, step, shot, reply) {
   const projectId = 'p-s5-visible';
   const prompt = 'S5 first project message';
@@ -1052,6 +1077,46 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function verifySkillSettings(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Open skill settings', exact: true }).click();
+  await page.getByRole('button', { name: 'Open skill s5-persona-check', exact: true }).click();
+  await page.getByRole('button', { name: 'Disable skill', exact: true }).click();
+  await page.getByRole('button', { name: 'Enable skill', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Set skill scope standalone', exact: true }).click();
+  await page.getByText('Scope: standalone', { exact: true }).waitFor();
+  await page.getByText('Skill settings confirmed.', { exact: true }).waitFor();
+  assert.deepEqual(frames.filter(({ request }) => request.method === 'skills.update')
+    .map(({ request }) => request.params), [
+    { skill_id: 's5-persona-check', enabled: false },
+    { skill_id: 's5-persona-check', scope: 'standalone' },
+  ]);
+  const saved = frames.at(-1).response.result.skills.find((skill) => skill.id === 's5-persona-check');
+  assert.equal(saved.disabled, true);
+  assert.equal(saved.scope, 'standalone');
+  await page.screenshot({ path: shot('skill-settings-narrow') });
+  step('skill_settings', { skill: saved.id, disabled: saved.disabled, scope: saved.scope, narrowWidth: 390 });
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
+async function verifyMemorySettings(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Open Gateway memory settings', exact: true }).click();
+  await page.getByText('Memory is configured off.', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Turn memory on', exact: true }).click();
+  await page.getByText('Memory configuration saved. Restart the Gateway to apply it.', { exact: true }).waitFor();
+  await page.getByText('Memory is configured on.', { exact: true }).waitFor();
+  assert.deepEqual(frames.map(({ request }) => request.method), [
+    'memory_config.summary', 'memory_config.update', 'memory_config.summary',
+  ]);
+  assert.deepEqual(frames[0].response.result, { enabled: false });
+  assert.deepEqual(frames[1].request.params, { enabled: true });
+  assert.deepEqual(frames[2].response.result, { enabled: true });
+  await page.screenshot({ path: shot('memory-settings-narrow') });
+  step('memory_settings', { savedEnabled: true, narrowWidth: 390 });
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifyGatewayLogs(page, frames, step, shot) {
   const info = 'qa INFO S5 synthetic info line';
   const warning = 'qa WARN S5 synthetic warning line';
@@ -1102,6 +1167,8 @@ async function run(fixturePath) {
     const behaviorFrames = fixture.gateway_behavior ? recordRpcFrames(page, 'behavior_config.') : null;
     const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
     const executionSettingsFrames = fixture.execution_settings ? recordRpcFrames(page, 'execution_config.') : null;
+    const skillSettingsFrames = fixture.skill_settings ? recordRpcFrames(page, 'skills.') : null;
+    const memorySettingsFrames = fixture.memory_settings ? recordRpcFrames(page, 'memory_config.') : null;
     const sessionHistoryFrames = fixture.session_history ? recordRpcFrames(page, 'memory.sessions.') : null;
     const subagentFrames = fixture.subagents ? recordRpcFrames(page, 'subagent.') : [];
     const projectFrames = fixture.projects ? recordRpcFrames(page, 'projects.') : [];
@@ -1109,6 +1176,7 @@ async function run(fixturePath) {
       goal: recordRpcFrames(page, 'goal.'), loop: recordRpcFrames(page, 'loop.'),
       teams: recordRpcFrames(page, 'teams.'),
     } : null;
+    const modelChatFrames = fixture.chat_model_reply ? recordRpcFrames(page, 'chat.') : null;
     const roomChatFrames = fixture.project_chat_reply ? recordRpcFrames(page, 'chat.') : [];
     const agentFrames = recordRpcFrames(page, 'agents.');
     const providerFrames = recordRpcFrames(page, 'providers.');
@@ -1160,6 +1228,7 @@ async function run(fixturePath) {
       await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
     }
     step('sessions_listed');
+    if (modelChatFrames) await verifyChatModel(page, modelChatFrames, step, shot, fixture.chat_model_reply);
     if (fixture.project_chat_reply) {
       await page.setViewportSize({ width: 390, height: 844 });
       await verifyProjectChat(page, projectFrames, roomChatFrames, step, shot, fixture.project_chat_reply);
@@ -1374,6 +1443,8 @@ async function run(fixturePath) {
     if (behaviorFrames) await verifyGatewayBehavior(page, behaviorFrames, step, shot);
     if (providerSettingsFrames) await verifyProviderSettings(page, providerSettingsFrames, step, shot);
     if (executionSettingsFrames) await verifyExecutionSettings(page, executionSettingsFrames, step, shot);
+    if (skillSettingsFrames) await verifySkillSettings(page, skillSettingsFrames, step, shot);
+    if (memorySettingsFrames) await verifyMemorySettings(page, memorySettingsFrames, step, shot);
     if (sessionHistoryFrames) {
       await verifySessionHistory(page, sessionHistoryFrames, step, shot, fixture.session_preview, fixture.session_tool_outputs);
     }

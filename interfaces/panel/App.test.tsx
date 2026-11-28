@@ -416,6 +416,54 @@ test("Session history uses scoped summaries, pages, and submitted filters", asyn
   ]);
 });
 
+test("Gateway skills confirm each administrator change from the current status", async () => {
+  const skill = {
+    id: "fixture-skill", name: "Fixture skill", description: "Synthetic skill",
+    source_label: "Aleph", scope: "system", disabled: false, eligible: true,
+  };
+  const app = await openPanel({ host: { handlers: gateway({
+    "skills.status": () => ({ skills: [{ ...skill }] }),
+    "skills.update": (params) => {
+      const change = params as { enabled?: boolean; scope?: string };
+      if (change.enabled !== undefined) skill.disabled = !change.enabled;
+      if (change.scope !== undefined) skill.scope = change.scope;
+      return { skill: { ...skill } };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("Open skill settings");
+  await app.press("label:Open skill fixture-skill");
+  await app.press("Disable skill");
+  await app.waitFor("Enable skill");
+  await app.press("label:Set skill scope standalone");
+  await app.waitFor("Scope: standalone");
+  expect(app.shows("Skill settings confirmed.")).toBe(true);
+  expect(rpcParams(app, "skills.update")).toEqual([
+    { skill_id: "fixture-skill", enabled: false },
+    { skill_id: "fixture-skill", scope: "standalone" },
+  ]);
+  expect(rpcParams(app, "skills.status")).toHaveLength(3);
+});
+
+test("Gateway memory persists enablement and confirms the saved configuration", async () => {
+  let enabled = false;
+  const app = await openPanel({ host: { handlers: gateway({
+    "memory_config.summary": () => ({ enabled }),
+    "memory_config.update": (params) => {
+      enabled = (params as { enabled: boolean }).enabled;
+      return { success: true };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("Open Gateway memory settings");
+  await app.waitFor("Memory is configured off.");
+  await app.press("Turn memory on");
+  await app.waitFor("Memory configuration saved. Restart the Gateway to apply it.");
+  expect(app.shows("Memory is configured on.")).toBe(true);
+  expect(rpcParams(app, "memory_config.update")).toEqual([{ enabled: true }]);
+  expect(rpcParams(app, "memory_config.summary")).toHaveLength(2);
+});
+
 test("a hidden module releases its subscriptions", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");
@@ -2182,6 +2230,23 @@ test("chunks delivered before the send reply adopt only its run", async () => {
   await submitted;
   await app.waitFor("Early text");
   expect(app.shows("Other run")).toBe(false);
+});
+
+test("Chat sends the Core model choice as a qualified override", async () => {
+  const { handlers } = chatGateway({
+    "chat.models.list": () => ({ items: [{
+      provider: "fixture", model: "fixture-model", provider_label: "Fixture", model_label: "Fast model",
+    }] }),
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Choose chat model");
+  await app.press("label:Choose Fixture Fast model");
+  await app.waitFor("Fixture · Fast model");
+  await app.type("label:Message", "Use the selected model");
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")[0].model_override).toEqual({
+    kind: "qualified", provider: "fixture", model: "fixture-model",
+  });
 });
 
 test("stop aborts the running reply", async () => {

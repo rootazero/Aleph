@@ -503,21 +503,22 @@ def receipt(args):
         port = fixture_port()
         write_config(aleph, port, args.web,
                      memory_enabled=args.dashboard or args.project_memory or args.memory_raw or args.session_history or args.nebula in ('normal', 'dense'),
-                     reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog,
+                     reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
                      cron_enabled=args.scheduled_jobs)
         if args.project_memory:
             seed_project_notes(aleph)
-        if args.project_chat:
+        if args.project_chat or args.chat_model:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
             provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
-                                                root / 'web-release', out / 'provider.log')
+                                                root / 'web-release', out / 'provider.log',
+                                                alternate_model='qa-s5-alternate' if args.chat_model else None)
             resources.callback(provider.server_close)
             resources.callback(provider.shutdown)
         cron_db = aleph / 'data' / 'cron-qa.db'
         scheduled_job = seed_scheduled_job(cron_db) if args.scheduled_jobs else None
-        if args.provider_settings and args.project_chat:
-            raise RuntimeError('Provider settings and project chat require separate provider fixtures')
+        if args.provider_settings and (args.project_chat or args.chat_model):
+            raise RuntimeError('Provider settings and Chat require separate provider fixtures')
         if args.agent_settings or args.provider_settings:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('''
@@ -542,7 +543,7 @@ models = ["s5-secondary-model"]
 enabled = true
 verified = true
 ''')
-        if args.agent_catalog:
+        if args.agent_catalog or args.skill_settings:
             skill = aleph / 'skills' / 's5-persona-check'
             skill.mkdir(parents=True)
             (skill / 'SKILL.md').write_text(
@@ -654,6 +655,8 @@ verified = true
                     'gateway_behavior': args.gateway_behavior,
                     'provider_settings': args.provider_settings,
                     'execution_settings': args.execution_settings,
+                    'skill_settings': args.skill_settings,
+                    'memory_settings': args.memory_settings,
                     'session_history': args.session_history,
                     'session_preview': args.session_preview,
                     'session_tool_outputs': args.session_tool_outputs,
@@ -670,6 +673,7 @@ verified = true
                     'project_board': args.project_board,
                     'project_create': args.project_create,
                     'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
+                    'chat_model_reply': fixture_provider.REPLY if args.chat_model else None,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': (seed_observation(aleph, args.team_task_activity)
@@ -761,6 +765,13 @@ verified = true
                     require(config.get('behavior', {}).get('output_mode') == 'instant',
                             'Gateway reply delivery mode was not persisted')
 
+                if args.memory_settings:
+                    saved_config = tomllib.loads((aleph / 'config.toml').read_text())
+                    assert saved_config['memory']['enabled'] is True, saved_config['memory']['enabled']
+                if args.skill_settings:
+                    skill_config = tomllib.loads((aleph / 'data' / 'skills.toml').read_text())
+                    saved = skill_config['entries']['s5-persona-check']
+                    assert saved == {'enabled': False, 'scope_override': 'standalone'}, saved
                 if args.provider_settings:
                     config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
                     require(config.get('general', {}).get('default_provider') == 's5-secondary',
@@ -774,6 +785,9 @@ verified = true
                     execution = config.get('execution', {})
                     require(execution.get('default_timeout_secs') == limits['timeout'],
                             'Execution timeout was not persisted')
+                if args.chat_model:
+                    requested = (out / 'provider.log').read_text(encoding='utf-8').splitlines()
+                    require('model=qa-s5-alternate' in requested, 'Provider did not receive the selected model')
                 if args.project_chat:
                     chat = next(step for step in web_report['steps'] if step['name'] == 'project_chat')
                     with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
@@ -948,6 +962,9 @@ def main():
     parser.add_argument('--agent-catalog', action='store_true', help='exercise Agent channel, team and skill configuration views')
     parser.add_argument('--agent-manage', action='store_true', help='create, rename, set default and delete a synthetic Agent')
     parser.add_argument('--memory-raw', action='store_true', help='verify scoped raw memory list and search')
+    parser.add_argument('--skill-settings', action='store_true', help='verify Core-backed Skill enablement and scope settings')
+    parser.add_argument('--chat-model', action='store_true', help='verify the selected Chat model reaches the fixture provider')
+    parser.add_argument('--memory-settings', action='store_true', help='verify persisted Gateway memory enablement')
     parser.add_argument('--session-history', action='store_true', help='verify scoped archived session summary pagination')
     parser.add_argument('--session-preview', action='store_true', help='also verify an archived transcript preview')
     parser.add_argument('--session-tool-outputs', action='store_true', help='also verify an archived tool output preview')
