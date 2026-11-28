@@ -111,6 +111,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "memory.listFacts",
     "memory.sessions.summary",
     "memory.sessions.preview",
+    "memory.sessions.search_summary",
     "memory.search",
     "runtimes.list",
     "runtimes.refresh",

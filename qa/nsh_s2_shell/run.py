@@ -123,6 +123,11 @@ def seed_session_history(aleph, *, index, with_preview=False):
                      1700000000 + number, 1700000000 + number)
                     for key, number in rows
                 ])
+            if with_preview:
+                db.executemany('INSERT INTO session_transcripts_fts (session_id, content) VALUES (?, ?)', [
+                    (rows[0][0], 'Synthetic archived transcript for the paired user.'),
+                    (rows[-1][0], 'Synthetic archived transcript with a foreign-only marker.'),
+                ])
         if with_preview:
             key, _number = rows[0]
             folder = aleph / 'raw' / 'sessions' / hashlib.sha256(key.encode()).hexdigest()

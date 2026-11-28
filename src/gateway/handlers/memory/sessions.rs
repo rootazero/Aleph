@@ -313,6 +313,7 @@ mod tests {
     use super::*;
     use crate::gateway::caller_identity::CALLER_USER;
     use crate::gateway::session_manager::{SessionManager, SessionManagerConfig};
+    use crate::memory::store::session::MessageRole;
     use crate::scope::{with_scope, ScopeAttribution};
     use tempfile::TempDir;
 
@@ -601,6 +602,55 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn archive_search_filters_before_limit_and_returns_plain_excerpts() {
+        let temp = TempDir::new().unwrap();
+        let archive = Arc::new(MarkdownSessionStore::new(temp.path()).await.unwrap());
+        let gateway = test_store(&temp);
+        let own = seed(gateway.clone(), "agent", "u-alice").await;
+        let foreign_key = SessionKey::main("agent").with_epoch(1);
+        with_scope(
+            Some(ScopeAttribution::personal("u-bob")),
+            gateway.get_or_create(&foreign_key),
+        )
+        .await
+        .unwrap();
+        let foreign = foreign_key.to_key_string();
+        for (id, timestamp, content) in [
+            (&own, 1000, "Shared phrase in Alice's own transcript."),
+            (&foreign, 2000, "Shared phrase and a foreign-only marker."),
+        ] {
+            let mut metadata = test_metadata(id);
+            metadata.started_at = timestamp;
+            archive.create_session(metadata).await.unwrap();
+            archive
+                .append_transcript(id, timestamp, MessageRole::User, content)
+                .await
+                .unwrap();
+        }
+        let response = CALLER_USER
+            .scope(
+                Some("u-alice".to_string()),
+                handle_search_summary(
+                    JsonRpcRequest::new(
+                        "memory.sessions.search_summary",
+                        Some(json!({ "query": "Shared phrase", "limit": 1 })),
+                        Some(json!(1)),
+                    ),
+                    archive,
+                    gateway,
+                ),
+            )
+            .await;
+        let result = response.result.unwrap();
+        let hits = result["results"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["session_id"], own);
+        let excerpt = hits[0]["excerpt"].as_str().unwrap();
+        assert!(excerpt.contains("Alice's own transcript"));
+        assert!(!excerpt.contains("<mark>"));
+    }
+
     #[test]
     fn session_ids_reject_path_traversal() {
         assert!(session_id_is_safe("agent:main:main"));
@@ -774,6 +824,50 @@ pub struct SearchSessionsParams {
 
 const fn default_search_limit() -> usize {
     10
+}
+
+/// Search only the authorized archive and return plain display excerpts.
+pub async fn handle_search_summary(
+    request: JsonRpcRequest,
+    store: Arc<MarkdownSessionStore>,
+    gateway_store: Arc<dyn SessionStore>,
+) -> JsonRpcResponse {
+    let Some(params) = request
+        .params
+        .and_then(|value| serde_json::from_value::<SearchSessionsParams>(value).ok())
+    else {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Expected search query");
+    };
+    let query = params.query.trim();
+    if query.is_empty() || query.chars().take(257).count() > 256 {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Expected a query of 1–256 characters",
+        );
+    }
+    let agent = params.agent_id.as_deref();
+    let Ok(visible_ids) = visible_session_ids(&gateway_store, agent).await else {
+        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, "Session search is unavailable");
+    };
+    let Ok(matches) = store
+        .search_visible_transcripts(query, agent, params.limit.min(20), visible_ids.as_ref())
+        .await
+    else {
+        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, "Session search is unavailable");
+    };
+    let matches: Vec<_> = matches
+        .into_iter()
+        .map(|row| {
+            json!({
+                "session_id": row.session_id,
+                "agent_id": row.agent_id,
+                "started_at": row.started_at,
+                "excerpt": row.snippet.chars().take(512).collect::<String>(),
+            })
+        })
+        .collect();
+    JsonRpcResponse::success(request.id, json!({ "results": matches }))
 }
 
 #[derive(Debug, Serialize)]

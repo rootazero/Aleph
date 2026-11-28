@@ -1014,6 +1014,27 @@ async function verifySessionHistory(page, frames, step, shot, withPreview) {
   });
   assert.equal(frames.at(-1).response.result.sessions[0].session_id, 'agent:main:main:s100');
   step('session_history_dates', { firstDay: '2023-11-14', lastDay: '2023-11-14', narrowWidth: 390 });
+  if (withPreview) {
+    await page.getByRole('button', { name: 'Search session history', exact: true }).click();
+    await page.getByRole('textbox', { name: 'Archive search query', exact: true }).fill('synthetic');
+    await page.getByRole('button', { name: 'Search transcripts', exact: true }).click();
+    const key = 'agent:main:main:s100';
+    const previewButton = page.getByRole('button', { name: 'Preview search result ' + key, exact: true });
+    await previewButton.waitFor();
+    const search = frames.at(-1);
+    assert.equal(search.request.method, 'memory.sessions.search_summary');
+    assert.deepEqual(search.request.params, { query: 'synthetic', limit: 20 });
+    assert.deepEqual(search.response.result.results, [{
+      session_id: key, agent_id: 'main', started_at: 1700000000,
+      excerpt: 'Synthetic archived transcript for the paired user.',
+    }]);
+    await page.screenshot({ path: shot('session-search-narrow') });
+    await previewButton.click();
+    await page.getByRole('button', { name: 'Back to session history', exact: true }).waitFor();
+    await page.getByText('Synthetic archived transcript for the paired user.', { exact: true }).waitFor();
+    assert.equal(frames.at(-1).request.method, 'memory.sessions.preview');
+    step('session_history_search', { results: 1, session: key, narrowWidth: 390 });
+  }
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
