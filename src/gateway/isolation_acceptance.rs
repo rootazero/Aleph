@@ -509,8 +509,43 @@ async fn two_users_cannot_see_each_others_teams() {
         "bob must not see alice's team in teams.list"
     );
 
+    let address = |cursor: Option<&str>| {
+        let observation = cursor.map_or_else(|| json!({}), |cursor| json!({ "cursor": cursor }));
+        req(
+            "teams.list_tasks",
+            Some(json!({ "team_id": team.id, "observation": observation })),
+        )
+    };
+    let observed = as_caller(
+        "u-alice",
+        handle_list_tasks(address(None), teams.clone(), coord.clone()),
+    )
+    .await
+    .result
+    .expect("Alice can observe her board");
+    let board = &observed["observation"];
+    assert_eq!(board["status"], "snapshot");
+    assert_eq!(
+        board["tasks"],
+        json!([{ "id": task_id, "subject": "ship it", "status": "pending" }])
+    );
+    let cursor = board["cursor"].as_str().expect("scoped cursor");
+    let resumed = as_caller(
+        "u-alice",
+        handle_list_tasks(address(Some(cursor)), teams.clone(), coord.clone()),
+    )
+    .await
+    .result
+    .expect("Alice can reuse her cursor");
+    assert_eq!(resumed["observation"]["status"], "unchanged");
+
     let team_addressed = json!({ "team_id": team.id });
     let by_team: Vec<crate::gateway::protocol::JsonRpcResponse> = vec![
+        as_caller(
+            "u-bob",
+            handle_list_tasks(address(Some(cursor)), teams.clone(), coord.clone()),
+        )
+        .await,
         as_caller(
             "u-bob",
             handle_get(

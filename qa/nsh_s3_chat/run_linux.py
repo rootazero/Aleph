@@ -5,6 +5,8 @@ import argparse
 import json
 import os
 from pathlib import Path
+import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -58,7 +60,37 @@ def xdotool(*argv):
     subprocess.run(['xdotool', *argv], check=True, timeout=8)
 
 
-def exercise(pid, root, ready, release):
+def read_run_observation(endpoint, session=None, cursor=None):
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.settimeout(8)
+        connection.connect(endpoint)
+        with connection.makefile('rwb') as stream:
+            def call(request_id, method, params):
+                payload = json.dumps({'jsonrpc': '2.0', 'id': request_id,
+                                      'method': method, 'params': params}).encode()
+                stream.write(len(payload).to_bytes(4, 'big') + payload)
+                stream.flush()
+                size = int.from_bytes(stream.read(4), 'big')
+                s2.require(0 < size <= 1_048_576, f'invalid response for {method}')
+                response = json.loads(stream.read(size))
+                s2.require(response.get('id') == request_id and 'result' in response,
+                           f'{method} failed: {response.get("error")}')
+                return response['result']
+
+            call(1, 'system.hello', {'protocol': {'major': 1, 'minor': 0},
+                                    'client': {'name': 'linux-qa', 'version': '1',
+                                               'platform': 'linux', 'ui_runtime': 'test'},
+                                    'features': []})
+            if session is None:
+                sessions = call(2, 'sessions.list', {})['sessions']
+                s2.require(len(sessions) == 1, 'expected exactly one Chat session')
+                session = sessions[0]['key']
+            history = call(3, 'chat.history', {'session_key': session,
+                                               'run_observation': {'cursor': cursor} if cursor else {}})
+            return session, history['run_observation']
+
+
+def exercise(pid, root, ready, release, observation_endpoint=None):
     observe(pid, lambda item: item.name == 'Connection: Connected', 'connected')
     window = one_window(pid)
     window_decimal = str(int(window, 16))
@@ -82,14 +114,56 @@ def exercise(pid, root, ready, release):
         return fixture_provider.REPLY in (item.name or '')
 
     observe(pid, reply, 'streaming reply before the provider closes', 5)
+    if observation_endpoint:
+        session, baseline = read_run_observation(observation_endpoint)
+        s2.require(baseline['status'] == 'snapshot', 'expected a run snapshot')
+        active = [marker['run_id'] for marker in baseline['markers'] if marker['phase'] == 'started']
+        s2.require(len(active) == 1 and not any(marker['phase'] == 'finished' for marker in baseline['markers']),
+                   'the held run must have one durable start and no durable finish')
     release.touch()
     observe(pid, lambda item: 'desktophello' in (item.name or '').lower(), 'user message', 12)
     observe(pid, reply, 'provider reply', 12)
+    if observation_endpoint:
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            _, resumed = read_run_observation(observation_endpoint, session, baseline['cursor'])
+            s2.require(resumed['status'] == 'changes', 'expected observation of the same prefix')
+            if any(marker['phase'] == 'finished' and marker['run_id'] == active[0]
+                   for marker in resumed['markers']):
+                print('PASS native IPC run observation across two connections', flush=True)
+                break
+            time.sleep(0.2)
+        else:
+            raise RuntimeError('missing durable finish for the held run')
     written = list(root.rglob(fixture_provider.FILE))
     s2.require(len(written) == 1 and written[0].read_text() == 's3 edited line\n',
                f'unexpected tool output at {written}')
     s2.require(one_window(pid) == window, 'Chat moved to another window')
     return window
+
+
+def exercise_observation(pid, aleph):
+    coord = s2.seed_observation(aleph)
+
+    def activate(label):
+        button = observe(pid, lambda item: item.name == label, label)
+        action = button.queryAction()
+        s2.require(action.nActions > 0 and action.doAction(0), f'could not activate {label}')
+
+    def state(label):
+        observe(pid, lambda item: item.name == label, label)
+
+    activate('Open Teams')
+    activate('Open team S4 Release')
+    state('S4 publish notes')
+    state('pending')
+    with sqlite3.connect(coord) as tasks:
+        for _ in range(257):
+            tasks.execute("UPDATE coord_tasks SET status = 'paused' WHERE id = 's4-visible-task'")
+    activate('Refresh tasks')
+    state('paused')
+    state('S4 publish notes')
+    print('PASS native GTK task board after observation retention expired', flush=True)
 
 
 def verify_close(shell, window):
@@ -108,6 +182,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--server', required=True, type=Path)
     parser.add_argument('--shell', required=True, type=Path)
+    parser.add_argument('--observation', action='store_true', help='also verify native task recovery')
     args = parser.parse_args()
     server_path, shell_path = args.server.resolve(strict=True), args.shell.resolve(strict=True)
     root = Path(tempfile.mkdtemp(prefix='aleph-linux-chat-'))
@@ -146,7 +221,10 @@ def main():
                     'ALEPH_SHELL_PANEL_IPC': endpoint,
                     'ALEPH_SHELL_HOTKEY': 'disabled',
                 }, stdout=panel_log, stderr=panel_log)
-                window = exercise(shell.pid, root, ready, release)
+                window = exercise(shell.pid, root, ready, release,
+                                  observation_endpoint=endpoint if args.observation else None)
+                if args.observation:
+                    exercise_observation(shell.pid, aleph)
                 verify_close(shell, window)
             finally:
                 release.touch()

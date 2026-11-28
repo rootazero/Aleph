@@ -107,6 +107,8 @@ pub(super) mod web_v1;
 pub(super) const V1_METHODS: &[&str] = &[
     "health",
     "sessions.list",
+    "teams.list",
+    "teams.list_tasks",
     aleph_protocol::panel::PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
     aleph_protocol::memory_graph::GRAPH_QUERY_METHOD,
     aleph_protocol::memory_graph::GRAPH_SEARCH_METHOD,
@@ -141,8 +143,8 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
 /// The event topics a v1 connection may receive once it negotiated
 /// `live_events`. This list only NARROWS: a frame must first pass the shared
 /// [`event_admission::admit_event`] decision (identity, scope, ownership,
-/// projection) and then name one of these topics. It is the chat slice's
-/// run lifecycle, questionnaire notifications, and the overflow warning.
+/// projection) and then name a permitted topic. Team task notifications
+/// invalidate the scoped board and never serve as observation records.
 /// Only [`event_admission::V1EventFeed`] can produce the tool presentation
 /// topic after negotiation. Its raw source topics remain excluded.
 pub(super) const V1_EVENT_TOPICS: &[&str] = &[
@@ -171,7 +173,27 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
 pub(super) fn v1_event_admitted(wire: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(wire)
         .ok()
-        .is_some_and(|frame| V1_EVENT_TOPICS.contains(&extract_topic_and_data(&frame).0))
+        .is_some_and(|frame| {
+            let (topic, _) = extract_topic_and_data(&frame);
+            V1_EVENT_TOPICS.contains(&topic)
+                || aleph_protocol::team_topic::team_topic_id(topic).is_some_and(|team_id| {
+                    topic["team.".len() + team_id.len()..]
+                        .strip_prefix(".task.")
+                        .is_some_and(|verb| {
+                            matches!(
+                                verb,
+                                "created"
+                                    | "updated"
+                                    | "completed"
+                                    | "failed"
+                                    | "cancelled"
+                                    | "waiting_review"
+                                    | "skipped"
+                                    | "paused"
+                            )
+                        })
+                })
+        })
 }
 
 // Bring every helper used by the orchestrator into this module's scope.

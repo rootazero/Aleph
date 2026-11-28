@@ -218,6 +218,46 @@ const NEBULA_TAB = {
   public_base: "shell/",
 };
 
+const TEAMS_TAB = {
+  ...NEBULA_TAB,
+  descriptor: {
+    ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "teams" },
+    label: "Teams",
+    entry: "shell/teams",
+  },
+};
+
+test("Teams refreshes a scoped board on live invalidation and renews a cursor at reconnect", async () => {
+  let reads = 0;
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => {
+      ++reads;
+      return { observation: reads === 3 ? { status: "resync_required" } : {
+        status: "snapshot", cursor: `cut-${reads}`, truncated: false,
+        tasks: [{ id: "task-1", subject: "Ship notes", status: reads === 1 ? "pending" : "completed" }],
+      } };
+    },
+  }) } });
+  await app.waitFor("label:Open Teams");
+  await app.press("label:Open Teams");
+  await app.waitFor("label:Open team Release");
+  await app.press("label:Open team Release");
+  await app.waitFor("pending");
+  await app.host.send("aleph.event", { topic: "team.other.task.completed", data: {} });
+  expect(rpcParams(app, "teams.list_tasks").length).toBe(1);
+  await app.host.send("aleph.event", { topic: "team.team-1.task.completed", data: {} });
+  await app.waitFor("completed");
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Ship notes");
+  expect(rpcParams(app, "teams.list_tasks").map((params) => params.observation)).toEqual([
+    {}, { cursor: "cut-1" }, { cursor: "cut-2" }, {},
+  ]);
+});
+
 function nebulaSnapshot(declarations: unknown[]) {
   return { revision: 4, declarations, project_context: { project_id: null, generation: 0 } };
 }
@@ -864,7 +904,7 @@ test("an open live Mermaid fence remains readable code", async () => {
 test("a session opens in chat and its reply streams in, then history takes over", async () => {
   const { handlers, complete } = chatGateway();
   const app = await openChat(handlers);
-  expect(rpcParams(app, "chat.history")[0]).toEqual({ session_key: "s-1", limit: 200, scrollback: {} });
+  expect(rpcParams(app, "chat.history")[0]).toEqual({ session_key: "s-1", limit: 200, scrollback: {}, run_observation: {} });
 
   await app.type("label:Message", "你好");
   await app.press("Send");
@@ -1118,6 +1158,32 @@ test("reopening an active run marks the prefix missing and retains its suffix", 
   await app.waitUntil(() => rpcParams(app, "chat.history").length === 2);
   await app.waitFor("Live suffix");
   expect(app.shows("Earlier live updates may be missing.")).toBe(true);
+});
+
+test("Chat resumes its run observation after reconnect and renews an expired cursor", async () => {
+  let reads = 0;
+  const { handlers } = chatGateway({
+    "chat.history": () => {
+      ++reads;
+      return {
+        session_key: "s-1",
+        messages: [{ role: "assistant", content: reads >= 3 ? "Current transcript" : "Earlier answer" }],
+        run_observation: reads === 2
+          ? { status: "resync_required" }
+          : { status: "snapshot", cursor: reads === 1 ? "original-cut" : "current-cut", markers: [] },
+      };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.host.send("aleph.connection", { ...CONNECTED, state: "disconnected", subject: null });
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("Current transcript");
+  await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 2 } });
+  await app.waitUntil(() => rpcParams(app, "chat.history").length === 4);
+  expect(rpcParams(app, "chat.history").map((params) => params.run_observation)).toEqual([
+    {}, { cursor: "original-cut" }, {}, { cursor: "current-cut" },
+  ]);
+  expect(rpcParams(app, "chat.send")).toEqual([]);
 });
 
 test("a live gap reloads the admitted transcript and preserves the draft when admission is lost", async () => {

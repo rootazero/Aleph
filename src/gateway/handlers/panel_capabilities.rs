@@ -73,6 +73,12 @@ pub(crate) fn project_memory_nebula(result: &mut serde_json::Value, mutation_mou
     });
 }
 
+pub(crate) fn project_teams(result: &mut serde_json::Value) {
+    project_declaration(result, |snapshot| {
+        with_builtin_shell_tab(snapshot, "teams", "Teams", "users", &[])
+    });
+}
+
 pub(crate) fn project_voice(result: &mut serde_json::Value) {
     use aleph_protocol::panel_voice::VOICE_TAB_ID;
     project_declaration(result, |snapshot| {

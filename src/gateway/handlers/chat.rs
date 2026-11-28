@@ -96,6 +96,8 @@ pub(crate) struct HistoryParams {
     // Decode the cursor shape only after the session is admitted.
     #[serde(default)]
     pub scrollback: Option<serde_json::Value>,
+    #[serde(default)]
+    pub run_observation: Option<super::observation::ObservationRequest>,
 }
 
 /// Parse the `chat.history` `before` cursor into the instant it names.
@@ -783,6 +785,10 @@ pub async fn handle_history(
             });
             if let Some(scrollback) = scrollback {
                 result["scrollback"] = json!(scrollback);
+            }
+            if let Some(observation) = params.run_observation {
+                result["run_observation"] =
+                    super::observation::observe_runs(&session_key, observation).await;
             }
             JsonRpcResponse::success(request.id, result)
         }

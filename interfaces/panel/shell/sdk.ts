@@ -20,6 +20,9 @@ export type ConnectionState = {
 export const HOST_UNAVAILABLE = -32090;
 export const RESOURCE_NOT_FOUND = -32009;
 const CHAT_TAB = "aleph:chat";
+const TEAMS_TAB = "aleph:teams";
+
+export type ObservationPosition = { target: string; cursor: string };
 type ChatSendAcknowledgement = { run_id: string; session_key: string };
 
 /** A JSON-RPC error answer, or a host failure (`code` -32090). */
@@ -64,6 +67,8 @@ export type ShellAccess = {
   /** The intent last handed to the module `key`, if any. */
   intent(key: string): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
+  observationPosition(module: string): ObservationPosition | null;
+  rememberObservation(module: string, position: ObservationPosition | null): void;
   beginChatSend(): ((unknown: boolean) => void) | null;
   chatSendUnknown(): boolean;
   dismissChatSendUnknown(): void;
@@ -164,6 +169,8 @@ export type PanelSdk = {
   /** What the module that navigated here handed over, if any. */
   intent(): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
+  observationPosition(): ObservationPosition | null;
+  rememberObservation(position: ObservationPosition | null): void;
   sendChat(params: Record<string, unknown>): Promise<ChatSendAcknowledgement>;
   chatSendUnknown(): boolean;
   dismissChatSendUnknown(): void;
@@ -195,6 +202,7 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
     return shell.rpc(method, params, voiceBinding);
   };
   const ownsChat = () => key === CHAT_TAB && current();
+  const ownsObservation = () => current() && (key === CHAT_TAB || key === TEAMS_TAB);
   // A listener registration the SDK releases on `dispose()`.
   const hold = (stop: () => void) => {
     const release = () => {
@@ -412,6 +420,10 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
     },
     intent: () => current() ? shell.intent(key) : null,
     rememberChat: (sessionKey) => ownsChat() && shell.rememberChat(sessionKey),
+    observationPosition: () => ownsObservation() ? shell.observationPosition(key) : null,
+    rememberObservation(position) {
+      if (ownsObservation()) shell.rememberObservation(key, position);
+    },
     async sendChat(params) {
       if (!ownsChat()) throw new Error("disposed");
       const finish = shell.beginChatSend();

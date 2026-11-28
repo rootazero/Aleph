@@ -14,6 +14,7 @@ from pathlib import Path
 import re
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -104,6 +105,24 @@ def seed_nebula(aleph, dense):
         (root / partition / 'reference/nebula-000.md').write_text(frontmatter + body, encoding='utf-8')
     oversized = frontmatter + ('星云 "\\" ' * 160_000)
     (own / 'nebula-oversize.md').write_text(oversized, encoding='utf-8')
+
+
+def seed_observation(aleph):
+    data = aleph / 'data'
+    with sqlite3.connect(data / 'teams.db') as teams:
+        teams.executemany('''INSERT INTO teams
+            (id, name, leader_id, created_at, owner_user_id) VALUES (?, ?, 'main', 1, ?)''', [
+            ('s4-owned', 'S4 Release', 'u-owner'),
+            ('s4-foreign', 'S4 Private', 'u-s4-other'),
+        ])
+    coord = data / 'coord.db'
+    with sqlite3.connect(coord) as tasks:
+        tasks.executemany('''INSERT INTO coord_tasks
+            (id, team_id, subject, created_at) VALUES (?, ?, ?, 1)''', [
+            ('s4-visible-task', 's4-owned', 'S4 publish notes'),
+            ('s4-other-task', 's4-foreign', 'S4 private task'),
+        ])
+    return str(coord)
 
 
 def stop(child, timeout=15):
@@ -351,6 +370,7 @@ def receipt(args):
                     'ticket': pairing_ticket(args.server, root, env),
                     'out': str(out),
                     'nebula': args.nebula,
+                    'observation_db': seed_observation(aleph) if args.observation else None,
                 }
                 fixture_path = root / 'web-fixture.json'
                 fixture_path.write_text(json.dumps(fixture), encoding='utf-8')
@@ -490,6 +510,7 @@ def main():
     parser.add_argument('--shell', type=Path, help='aleph-nsh-shell built with --features tsx-panel')
     parser.add_argument('--web-only', action='store_true', help='skip macOS desktop; run real Chromium Web v1')
     parser.add_argument('--reverse-proxy', action='store_true', help='terminate HTTPS at a local Go proxy')
+    parser.add_argument('--observation', action='store_true', help='exercise task recovery with isolated SQLite writes')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')

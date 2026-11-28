@@ -51,6 +51,8 @@ xvfb-run -a -s '-screen 0 1440x1080x24' dbus-run-session -- \
 
 The runner prints the isolated evidence directory. It verifies one titled Aleph window, Local IPC health, keyboard input and send, a reply visible while the provider holds the stream open, the final Write/Edit result, and hide on close. / 脚本输出隔离证据目录，核验单主窗口、本地 IPC 健康、键盘发送、流未结束时可见的回复、写入与编辑结果，以及关窗后隐藏。
 
+加 `--observation` 后，运行器还经两次真实 IPC 连接检查同一运行的持久化开始和结束，并在 GTK 验证任务游标超出保留窗口后的刷新。/ Add `--observation` to check the same run’s durable start and finish across separate IPC connections and refresh the GTK task board after its cursor expires.
+
 ## Linux GTK Remote Chat / Linux GTK 远程会话
 
 In an isolated Ubuntu X11 session with `python3-pyatspi`, GNOME Keyring, Openbox, Xvfb, `xdotool`, `wmctrl`, and OpenSSL, run:
