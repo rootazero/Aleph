@@ -591,24 +591,41 @@ impl Instance {
                 .send(Err(TerminalProviderError::Unavailable(self.generation)));
         }
         let status = self.wait_child(&mut child).await;
-        let evidence = if stop_received {
+        self.settle_child(status, admitted, stop_received, &error);
+    }
+
+    fn settle_child(
+        &self,
+        status: ExitStatus,
+        admitted: bool,
+        stop_received: bool,
+        error: &TerminalProviderError,
+    ) {
+        // On Unix the executor sends Stopped before the guardian settles it.
+        // Only a successful guardian exit confirms the rest of that cleanup.
+        let settled = cfg!(windows) || status.success();
+        let evidence = if stop_received && settled {
             CleanupEvidence::Stopped { status }
-        } else if !admitted && (cfg!(windows) || status.success()) {
-            // No user command was admitted. Unix also needs a settled guardian
-            // and execution child, which the native zero exit certifies here.
+        } else if !admitted && settled {
             CleanupEvidence::PreReadyExit { status }
         } else {
-            CleanupEvidence::Unconfirmed(residual(
-                self.generation,
-                format!(
-                "child settled ({status}); managed cleanup is unconfirmed without Stopped: {error}"
-            ),
-            ))
+            let detail = if stop_received {
+                format!("guardian exited unsuccessfully ({status}) after Stopped; managed cleanup is unconfirmed")
+            } else {
+                format!("child exited ({status}); managed cleanup is unconfirmed without Stopped: {error}")
+            };
+            CleanupEvidence::Unconfirmed(residual(self.generation, detail))
         };
         self.finish(evidence, !stop_received && !self.stop.is_cancelled());
     }
 
     fn finish(&self, evidence: CleanupEvidence, failed: bool) {
+        let evidence = match (&evidence, self.finished.borrow().as_ref()) {
+            (CleanupEvidence::Unconfirmed(_), Some(previous @ CleanupEvidence::Unconfirmed(_))) => {
+                previous.clone()
+            }
+            _ => evidence,
+        };
         self.inner
             .record_cleanup(self.generation, evidence.clone(), failed);
         self.finished.send_replace(Some(evidence));
