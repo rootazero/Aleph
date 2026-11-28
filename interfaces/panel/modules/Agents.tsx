@@ -3,6 +3,7 @@ import { Button } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
 import { AgentFiles } from "./AgentFiles";
 import { AgentLinks } from "./AgentLinks";
+import { AgentManage } from "./AgentManage";
 import { AgentSkills } from "./AgentSkills";
 
 type AgentSummary = {
@@ -40,6 +41,7 @@ export function Agents(props: { sdk: PanelSdk }) {
   const detailFailed = signal(false);
   const page = signal<"overview" | "files" | "skills" | "channels" | "teams">("overview");
   let detailRead = 0;
+  let rosterRead = 0;
 
   async function open(agent: AgentSummary | null) {
     const read = ++detailRead;
@@ -58,18 +60,19 @@ export function Agents(props: { sdk: PanelSdk }) {
   }
 
   async function refresh() {
-    if (loading()) return;
+    const read = ++rosterRead;
     loading.set(true);
     failed.set(false);
     try {
       const roster = (await sdk.invoke("agents.list")) as Roster;
-      agents.set(roster.agents);
+      if (!Array.isArray(roster.agents)) throw new Error("Invalid Agent roster");
+      if (read === rosterRead && sdk.active()) agents.set(roster.agents);
     } catch {
-      if (!sdk.active()) return;
+      if (read !== rosterRead || !sdk.active()) return;
       agents.set(null);
       failed.set(true);
     } finally {
-      if (sdk.active()) loading.set(false);
+      if (read === rosterRead && sdk.active()) loading.set(false);
     }
   }
 
@@ -83,6 +86,7 @@ export function Agents(props: { sdk: PanelSdk }) {
           <Text>Refresh</Text>
         </Button>
       </View>
+      <AgentManage sdk={sdk} onChanged={() => void refresh()} />
       <If when={failed()}>
         <Text class="text-destructive">Agent directory is unavailable.</Text>
       </If>
@@ -136,6 +140,7 @@ export function Agents(props: { sdk: PanelSdk }) {
       </View>
       <If when={page() === "overview"}>
         <View class="gap-2">
+          <AgentManage sdk={sdk} agent={agent()} onChanged={() => { void open(null); void refresh(); }} />
           <If when={detailFailed()}>
             <Text class="text-destructive">Agent details are unavailable.</Text>
             <Button onPress={() => void open(agent())}><Text>Retry details</Text></Button>
