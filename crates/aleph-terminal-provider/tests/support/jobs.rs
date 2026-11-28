@@ -196,6 +196,22 @@ impl Identity {
         );
     }
 
+    pub fn assert_exited_now(&self) {
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Foundation::WAIT_OBJECT_0;
+        use windows_sys::Win32::System::Threading::WaitForSingleObject;
+        assert_eq!(
+            unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) },
+            WAIT_OBJECT_0,
+            "Stopped arrived while pid {} was running",
+            self.pid
+        );
+        eprintln!(
+            "Stopped includes exited pid {} (retained process handle)",
+            self.pid
+        );
+    }
+
     pub fn in_job(&self, job: windows_sys::Win32::Foundation::HANDLE) -> bool {
         use std::os::windows::io::AsRawHandle;
         let mut result = 0;
@@ -251,6 +267,20 @@ impl Identity {
                 .success()
                 .then(|| String::from_utf8(output.stdout).unwrap())
         }
+    }
+
+    pub fn assert_exited_now(&self) {
+        assert_ne!(
+            Self::birth(self.pid).as_ref(),
+            Some(&self.birth),
+            "Stopped arrived while pid {} with identity {} was still present",
+            self.pid,
+            self.birth
+        );
+        eprintln!(
+            "Stopped includes exited pid {} (identity {} gone)",
+            self.pid, self.birth
+        );
     }
 
     pub fn assert_reaped(&self) {

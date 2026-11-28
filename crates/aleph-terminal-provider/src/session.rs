@@ -25,10 +25,13 @@ pub struct PtySession {
     pub shell: String,
     pid: u32,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
+    #[cfg(windows)]
+    write_cancellation: crate::process::WriteCancellation,
     master: Mutex<Master>,
     child: Mutex<ManagedChild>,
     closed: AtomicBool,
     master_closed: AtomicBool,
+    discard_output: AtomicBool,
     terminal: Mutex<(Screen, u64)>,
     settlement: Mutex<Option<Result<ExitEvidence, String>>>,
     settled: Notify,
@@ -59,10 +62,13 @@ impl PtySession {
             shell: label,
             pid: child.pid(),
             writer: Mutex::new(Some(writer)),
+            #[cfg(windows)]
+            write_cancellation: Default::default(),
             master: Mutex::new(master),
             child: Mutex::new(child),
             closed: AtomicBool::new(false),
             master_closed: AtomicBool::new(false),
+            discard_output: AtomicBool::new(false),
             terminal: Mutex::new((screen, 0)),
             settlement: Mutex::new(None),
             settled: Notify::new(),
@@ -90,8 +96,10 @@ impl PtySession {
         {
             Ok(reader) => {
                 if let Err(error) = started.send(reader) {
-                    session.request_stop()?;
+                    let cleanup = session.request_stop();
                     let _ = error.0.join();
+                    let _ = watcher.join();
+                    cleanup?;
                     return Err(NativeError::Launch(io::Error::other(
                         "terminal watcher stopped during launch",
                     )));
@@ -118,6 +126,11 @@ impl PtySession {
     pub fn write_input(&self, mut data: &[u8]) -> Result<(), String> {
         let mut writer = self.writer.lock().unwrap();
         let writer = writer.as_mut().ok_or("session closed")?;
+        #[cfg(windows)]
+        let _registered = self
+            .write_cancellation
+            .register()
+            .map_err(|error| format!("register terminal writer: {error}"))?;
         while !data.is_empty() {
             if self.is_closed() {
                 return Err("session closed".into());
@@ -153,14 +166,24 @@ impl PtySession {
     /// reader and emits the exit after the last terminal bytes have arrived.
     pub fn request_stop(&self) -> Result<ExitEvidence, NativeError> {
         self.closed.store(true, Ordering::Release);
+        #[cfg(windows)]
+        let cancelled = self
+            .write_cancellation
+            .cancel()
+            .map_err(NativeError::Cleanup);
         let result = self
             .child
             .lock()
             .unwrap()
             .stop()
             .map_err(NativeError::Cleanup);
+        if result.is_err() {
+            self.discard_output.store(true, Ordering::Release);
+        }
         self.master.lock().unwrap().close();
         self.master_closed.store(true, Ordering::Release);
+        #[cfg(windows)]
+        cancelled?;
         result
     }
 
@@ -178,10 +201,19 @@ impl PtySession {
 
     fn read(&self, mut reader: Box<dyn Read + Send>) -> Result<(), String> {
         let mut bytes = [0; READ_CHUNK];
-        loop {
+        while !self.discard_output.load(Ordering::Acquire) {
             match reader.read(&mut bytes) {
                 Ok(0) => return Ok(()),
-                Ok(n) => self.terminal.lock().unwrap().0.feed(&bytes[..n]),
+                Ok(n) => {
+                    let replies = {
+                        let mut terminal = self.terminal.lock().unwrap();
+                        terminal.0.feed(&bytes[..n]);
+                        terminal.0.take_replies()
+                    };
+                    if !replies.is_empty() && !self.is_closed() {
+                        let _ = self.write_input(&replies);
+                    }
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     if self.master_closed.load(Ordering::Acquire) {
@@ -196,13 +228,24 @@ impl PtySession {
                 Err(error) => return Err(format!("PTY reader: {error}")),
             }
         }
+        Ok(())
     }
 
     fn watch(&self, reader: thread::JoinHandle<Result<(), String>>, sink: ExitSink) {
+        let mut reader = Some(reader);
+        let mut drained = Ok(());
         let observed = loop {
             let result = self.child.lock().unwrap().poll();
             match result {
-                Ok(None) if !reader.is_finished() => thread::sleep(POLL),
+                Ok(None) if !self.is_closed() => {
+                    if reader.as_ref().is_some_and(thread::JoinHandle::is_finished) {
+                        drained = join_reader(reader.take().unwrap());
+                        if drained.is_err() {
+                            break Ok(None);
+                        }
+                    }
+                    thread::sleep(POLL);
+                }
                 result => break result,
             }
         };
@@ -210,10 +253,9 @@ impl PtySession {
         // Closing the master wakes pending reads and writes. A writer in
         // progress releases this lock before settlement can be published.
         self.writer.lock().unwrap().take();
-        let drained = reader
-            .join()
-            .map_err(|_| "PTY reader panicked".to_owned())
-            .and_then(|result| result);
+        if let Some(reader) = reader {
+            drained = join_reader(reader);
+        }
         let outcome = cleanup
             .map_err(|error| error.to_string())
             .and_then(|verified| {
@@ -232,15 +274,30 @@ impl PtySession {
         let mut terminal = self.terminal.lock().unwrap();
         let (screen, seq) = &mut *terminal;
         let patch = screen.take_patch()?;
+        Some(self.screen_frame(screen, seq, patch))
+    }
+
+    pub(crate) fn final_screen(&self) -> PtyScreenFrame {
+        let mut terminal = self.terminal.lock().unwrap();
+        let (screen, seq) = &mut *terminal;
+        self.screen_frame(screen, seq, screen.full_patch())
+    }
+
+    fn screen_frame(
+        &self,
+        screen: &Screen,
+        seq: &mut u64,
+        patch: screen::ScreenPatch,
+    ) -> PtyScreenFrame {
         let (rows, cols) = screen.grid.dims();
         *seq += 1;
-        Some(PtyScreenFrame {
+        PtyScreenFrame {
             session_id: self.id.clone(),
             seq: *seq,
             rows,
             cols,
             patch: screen::convert::patch(&patch),
-        })
+        }
     }
 
     pub fn with_screen<R>(&self, read: impl FnOnce(&Screen) -> R) -> R {
@@ -267,4 +324,10 @@ impl PtySession {
             scrollback_len: screen.grid.scrollback_len(),
         }
     }
+}
+
+fn join_reader(reader: thread::JoinHandle<Result<(), String>>) -> Result<(), String> {
+    reader
+        .join()
+        .map_err(|_| "PTY reader panicked".to_owned())?
 }

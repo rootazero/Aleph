@@ -18,7 +18,7 @@ use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinSet;
 
-use crate::process::{dimensions, NativeError, Owner};
+use crate::process::{dimensions, ExitEvidence, NativeError, Owner};
 use crate::screen::Screen;
 use crate::session::PtySession;
 
@@ -115,6 +115,7 @@ where
         owner_factory,
     ));
     let connection = {
+        let mut connection_state = shutdown.subscribe();
         let read = read_requests(&mut input, generation, requests, worker, routed, &shutdown);
         let write = async {
             while writer.write_next(&mut output).await? {}
@@ -124,6 +125,7 @@ where
         tokio::select! {
             result = &mut read => result,
             result = &mut write => result,
+            _ = connection_state.wait_for(|state| *state == Shutdown::Disconnected) => Ok(()),
         }
     };
     // Drop the framing writer before joining. This releases even a selected
@@ -179,7 +181,13 @@ async fn read_requests(
             HostFrame::Stop {
                 generation: requested,
             } if requested == generation => {
-                shutdown.send_replace(Shutdown::Stop);
+                shutdown.send_if_modified(|state| {
+                    if *state != Shutdown::Running {
+                        return false;
+                    }
+                    *state = Shutdown::Stop;
+                    true
+                });
             }
             HostFrame::Stop { .. } => {}
             HostFrame::Hello { .. } => return Err(RunError::ExpectedHello),
@@ -210,7 +218,7 @@ where
             _ = stopping(&mut shutdown) => break,
             Some(result) = jobs.join_next() => {
                 if let Err(error) = finish_job(result, &mut sessions) {
-                    if *shutdown.borrow() == Shutdown::Running { control.send_replace(Shutdown::Disconnected); }
+                    control.send_replace(Shutdown::Disconnected);
                     failure = Some(error);
                     break;
                 }
@@ -235,7 +243,15 @@ where
                         }
                         if owner.is_none() {
                             let launch = owner_factory.take().expect("initialize owner once");
-                            owner = Some(tokio::task::spawn_blocking(launch).await?.map_err(|error| error.to_string()));
+                            let result = match tokio::task::spawn_blocking(launch).await {
+                                Ok(result) => result,
+                                Err(error) => {
+                                    control.send_replace(Shutdown::Disconnected);
+                                    failure = Some(error.into());
+                                    break;
+                                }
+                            };
+                            owner = Some(result.map_err(|error| error.to_string()));
                         }
                         let session_owner = match owner.as_ref().unwrap() {
                             Ok(owner) => owner.clone(),
@@ -282,6 +298,7 @@ where
     sessions.clear();
     while let Some(result) = jobs.join_next().await {
         if let Err(error) = finish_job(result, &mut sessions) {
+            control.send_replace(Shutdown::Disconnected);
             failure.get_or_insert(error);
         }
     }
@@ -340,6 +357,7 @@ async fn run_session(
     .await?;
     let session = match session {
         Ok(session) => session,
+        Err(error @ NativeError::Cleanup(_)) => return Err(RunError::Cleanup(error.to_string())),
         Err(error) => {
             tokio::select! {
                 biased;
@@ -362,95 +380,111 @@ async fn run_session(
     let published = tokio::select! {
         biased;
         _ = stopping(&mut shutdown) => Ok(false),
-        response = output.reserve_response(permit) => response.and_then(|response| response.send_response(Ok(reply))).map(|()| true),
+        error = cleanup_failed(&session) => Err(error),
+        response = output.reserve_response(permit) => response.and_then(|response| response.send_response(Ok(reply))).map(|()| true).map_err(RunError::from),
     };
     if !matches!(published, Ok(true)) {
         stop_session(&session).await?;
-        return published.map(|_| ()).map_err(RunError::from);
+        return published.map(|_| ());
     }
-    let screens = async {
-        let mut ticks = tokio::time::interval(Duration::from_millis(25));
-        ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        loop {
-            ticks.tick().await;
-            if events
-                .publish_screen(|| session.feed_and_take_frame())
-                .await
-                .is_err()
-            {
-                break;
+    let outcome = {
+        let screens = async {
+            let mut ticks = tokio::time::interval(Duration::from_millis(25));
+            ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                ticks.tick().await;
+                if events
+                    .publish_screen(|| session.feed_and_take_frame())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
             }
+            std::future::pending::<()>().await;
+        };
+        let commands = serve_session(&session, &output, &mut operations, &mut shutdown);
+        tokio::pin!(screens, commands);
+        tokio::select! {
+            result = &mut commands => result,
+            () = &mut screens => unreachable!("screen loop does not settle the session"),
         }
-        std::future::pending::<()>().await;
     };
-    let commands = serve_session(&session, &output, &events, &mut operations, &mut shutdown);
-    tokio::pin!(screens, commands);
-    tokio::select! {
-        result = &mut commands => result,
-        () = &mut screens => unreachable!("screen loop does not settle the session"),
+    match outcome {
+        Ok(Some(evidence)) => {
+            let final_events = async {
+                events
+                    .publish_screen(|| Some(session.final_screen()))
+                    .await?;
+                events.flush_screen().await?;
+                events
+                    .send_exit(evidence.exit_code, || {
+                        session.with_screen(Screen::visible_text)
+                    })
+                    .await
+            };
+            tokio::select! {
+                _ = stopping(&mut shutdown) => {},
+                result = final_events => result?,
+            }
+            reject_unserved(&session.id, &output, &mut operations, &mut shutdown).await
+        }
+        Ok(None) => Ok(()),
+        Err(error) => {
+            let cleanup = stop_session(&session).await;
+            cleanup.and(Err(error))
+        }
     }
 }
 
 async fn serve_session(
     session: &Arc<PtySession>,
     output: &ProviderOutputSender,
-    events: &SessionOutput,
     operations: &mut mpsc::Receiver<Operation>,
     shutdown: &mut watch::Receiver<Shutdown>,
-) -> Result<(), RunError> {
+) -> Result<Option<ExitEvidence>, RunError> {
     loop {
         let (request, permit) = tokio::select! {
             biased;
-            _ = stopping(shutdown) => return stop_session(session).await,
+            _ = stopping(shutdown) => return stop_session(session).await.map(|()| None),
             exit = session.wait_for_exit() => {
                 let evidence = exit.map_err(RunError::Cleanup)?;
-                tokio::select! {
-                    _ = stopping(shutdown) => {},
-                    result = events.send_exit(evidence.exit_code, || session.with_screen(Screen::visible_text)) => result?,
-                }
-                return reject_unserved(&session.id, output, operations, shutdown).await;
+                return Ok(Some(evidence));
             }
             operation = operations.recv() => match operation {
                 Some(operation) => operation,
-                None => return stop_session(session).await,
+                None => return stop_session(session).await.map(|()| None),
             },
         };
         let response = tokio::select! {
             biased;
-            _ = stopping(shutdown) => return stop_session(session).await,
-            response = output.reserve_response(permit) => match response {
-                Ok(response) => response,
-                Err(error) => { stop_session(session).await?; return Err(error.into()); }
-            },
+            _ = stopping(shutdown) => return stop_session(session).await.map(|()| None),
+            error = cleanup_failed(session) => return Err(error),
+            response = output.reserve_response(permit) => response?,
         };
         let result = if matches!(request, ProviderRequest::Close { .. }) {
-            let terminal = Arc::clone(session);
-            match tokio::task::spawn_blocking(move || terminal.request_stop()).await? {
-                Ok(_) => {
-                    session.wait_for_exit().await.map_err(RunError::Cleanup)?;
-                    Ok(ProviderReply::Close {
-                        screen: session.with_screen(Screen::visible_text),
-                    })
-                }
-                Err(error) => Err(native_failure(error)),
-            }
+            stop_session(session).await?;
+            Ok(ProviderReply::Close {
+                screen: session.with_screen(Screen::visible_text),
+            })
         } else {
             let terminal = Arc::clone(session);
             let mut work = tokio::task::spawn_blocking(move || operate(&terminal, request));
             tokio::select! {
                 biased;
                 _ = stopping(shutdown) => {
-                    stop_session(session).await?;
-                    let _ = work.await?;
-                    return Ok(());
+                    let cleanup = stop_session(session).await;
+                    let joined = work.await.map(|_| None).map_err(RunError::from);
+                    return cleanup.and(joined);
+                }
+                error = cleanup_failed(session) => {
+                    let joined = work.await.map_err(RunError::from);
+                    return joined.and(Err(error));
                 }
                 result = &mut work => result?,
             }
         };
-        if let Err(error) = response.send_response(result) {
-            stop_session(session).await?;
-            return Err(error.into());
-        }
+        response.send_response(result)?;
     }
 }
 
@@ -473,11 +507,19 @@ async fn reject_unserved(
 
 async fn stop_session(session: &Arc<PtySession>) -> Result<(), RunError> {
     let terminal = Arc::clone(session);
-    tokio::task::spawn_blocking(move || terminal.request_stop())
-        .await?
-        .map_err(|error| RunError::Cleanup(error.to_string()))?;
-    session.wait_for_exit().await.map_err(RunError::Cleanup)?;
-    Ok(())
+    let requested = tokio::task::spawn_blocking(move || terminal.request_stop())
+        .await
+        .map_err(RunError::from)
+        .and_then(|result| result.map_err(|error| RunError::Cleanup(error.to_string())));
+    let settled = session.wait_for_exit().await.map_err(RunError::Cleanup);
+    requested.map(|_| ()).and(settled.map(|_| ()))
+}
+
+async fn cleanup_failed(session: &PtySession) -> RunError {
+    match session.wait_for_exit().await {
+        Ok(_) => std::future::pending().await,
+        Err(error) => RunError::Cleanup(error),
+    }
 }
 
 async fn stopping(shutdown: &mut watch::Receiver<Shutdown>) {
@@ -554,5 +596,140 @@ fn native_failure(error: NativeError) -> ProviderFailure {
 fn invalid(message: &str) -> ProviderFailure {
     ProviderFailure::InvalidRequest {
         message: bounded(message),
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicI32, Ordering};
+
+    use aleph_protocol::capability::PtySpawnParams;
+    use aleph_protocol::terminal_provider::ProviderFrame;
+    use aleph_terminal_provider_ipc::write_frame;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn fatal_cleanup_ends_connection_with_live_input_and_stalled_output() {
+        let generation = Generation(91);
+        let (mut host_input, input) = tokio::io::duplex(4096);
+        let (output, mut host_output) = tokio::io::duplex(1024);
+        let failed_pid = Arc::new(AtomicI32::new(0));
+        let injected = Arc::clone(&failed_pid);
+        let mut provider = tokio::spawn(run_connection(input, output, move || {
+            Ok(Owner::FailReapOnce(injected))
+        }));
+        write_frame(
+            &mut host_input,
+            &HostFrame::Hello {
+                protocol: TERMINAL_PROVIDER_PROTOCOL,
+                generation,
+                nonce: [1; 16],
+            },
+        )
+        .await
+        .unwrap();
+        assert!(matches!(
+            read_frame(&mut host_output).await.unwrap().unwrap(),
+            ProviderFrame::Hello { .. }
+        ));
+        let dir = tempfile::tempdir().unwrap();
+        let terminal = TerminalSpawn {
+            session_id: "fatal".into(),
+            params: PtySpawnParams {
+                command: Some("/bin/sh".into()),
+                args: vec![
+                    "-c".into(),
+                    "while [ ! -f release ]; do sleep .02; done; exit 23".into(),
+                ],
+                cwd: Some(dir.path().to_string_lossy().into_owned()),
+                rows: 600,
+                cols: 100,
+                ..Default::default()
+            },
+            scrollback_lines: 50,
+        };
+        write_frame(
+            &mut host_input,
+            &HostFrame::Request {
+                generation,
+                id: RequestId(1),
+                request: ProviderRequest::Spawn(terminal),
+            },
+        )
+        .await
+        .unwrap();
+        let pid = loop {
+            if let Some(ProviderFrame::Response {
+                result: Ok(ProviderReply::Spawn { pid: Some(pid), .. }),
+                ..
+            }) = read_frame(&mut host_output).await.unwrap()
+            {
+                break pid;
+            }
+        };
+        failed_pid.store(pid as i32, Ordering::Release);
+        write_frame(
+            &mut host_input,
+            &HostFrame::Request {
+                generation,
+                id: RequestId(2),
+                request: ProviderRequest::Snapshot {
+                    session_id: "fatal".into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+        // The physical frame header announces a selected response larger than
+        // the pipe. Keep its body unread and the request channel open.
+        use aleph_protocol::framing::{decode_header, DEFAULT_MAX_PAYLOAD_BYTES, HEADER_BYTES};
+        const RESPONSE: &[u8] = b"{\"message\":{\"response\":";
+        let length = loop {
+            let mut header = [0; HEADER_BYTES];
+            host_output.read_exact(&mut header).await.unwrap();
+            let length = decode_header(header, DEFAULT_MAX_PAYLOAD_BYTES).unwrap();
+            let mut prefix = [0; RESPONSE.len()];
+            host_output.read_exact(&mut prefix).await.unwrap();
+            if prefix == RESPONSE {
+                break length;
+            }
+            let mut rest = vec![0; length as usize - prefix.len()];
+            host_output.read_exact(&mut rest).await.unwrap();
+        };
+        assert!(length > 1024, "selected reply must block output");
+        // A second snapshot waits behind the selected frame's large-response
+        // reservation. Failure must interrupt that wait as well.
+        write_frame(
+            &mut host_input,
+            &HostFrame::Request {
+                generation,
+                id: RequestId(3),
+                request: ProviderRequest::Snapshot {
+                    session_id: "fatal".into(),
+                },
+            },
+        )
+        .await
+        .unwrap();
+        tokio::task::yield_now().await;
+        std::fs::write(dir.path().join("release"), []).unwrap();
+        let observed = tokio::time::timeout(Duration::from_secs(3), &mut provider).await;
+        if observed.is_err() {
+            drop(host_input);
+            let _ = provider.await;
+        }
+        let error = observed
+            .expect("fatal cleanup waited for protocol pipe activity")
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(error, RunError::Cleanup(message) if message.contains("injected cleanup failure"))
+        );
+        assert_eq!(
+            failed_pid.load(Ordering::Acquire),
+            -1,
+            "fixture never injected the cleanup failure"
+        );
     }
 }
