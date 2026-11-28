@@ -195,6 +195,74 @@ async fn compiled_provider_spawns_default_shell() {
     provider.stop().await;
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn compiled_provider_preserves_absolute_explicit_argv0_for_relative_and_inherited_cwd() {
+    use aleph_protocol::terminal_provider::{ProviderEvent, ProviderReply};
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let bin = base.join("child/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let shell = bin.join("probe");
+    std::fs::copy("/bin/bash", &shell).unwrap();
+    let generation = Generation(183);
+    let mut provider = Provider::start_configured(
+        generation,
+        |command| {
+            command.current_dir(&base).env_remove("HOME");
+        },
+        |_| {},
+    )
+    .await;
+    for (id, cwd, command, marker) in [
+        (1, Some("child"), "bin/probe", "child/argv0"),
+        (2, None, "child/bin/probe", "argv0"),
+    ] {
+        let name = format!("argv0-{id}");
+        let reply = provider
+            .request(
+                generation,
+                id,
+                spawn(
+                    &name,
+                    PtySpawnParams {
+                        cwd: cwd.map(str::to_owned),
+                        command: Some(command.to_owned()),
+                        args: vec!["-c".into(), "printf '%s' \"$0\" > argv0".into()],
+                        ..Default::default()
+                    },
+                ),
+            )
+            .await
+            .unwrap();
+        let ProviderReply::Spawn {
+            terminal,
+            pid: Some(pid),
+        } = reply
+        else {
+            panic!("unexpected Spawn reply: {reply:?}");
+        };
+        assert_eq!(terminal.shell, command);
+        loop {
+            if let ProviderFrame::Event {
+                session_id,
+                event: ProviderEvent::Exit { exit_code, .. },
+                ..
+            } = provider.next().await
+            {
+                if session_id == name {
+                    assert_eq!(exit_code, Some(0));
+                    break;
+                }
+            }
+        }
+        let argv0 = std::fs::read_to_string(base.join(marker)).unwrap();
+        assert_eq!(argv0, shell.to_str().unwrap());
+        eprintln!("explicit argv0 receipt cwd={cwd:?} label={command} pid={pid} argv0={argv0}");
+    }
+    provider.stop().await;
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn pidfd_unavailable_keeps_user_code_behind_the_launch_gate() {
