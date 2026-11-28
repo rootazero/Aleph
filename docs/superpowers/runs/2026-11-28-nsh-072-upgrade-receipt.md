@@ -36,4 +36,13 @@
 
 交叉构建的 Aleph `tsx-panel` 随后在同一客体通过 91 项 shell 单元测试。使用隔离的 `/ready` 夹具从正式 `--connect` 入口启动，父窗口下面创建一个 `NshWindow` 子窗口，未出现匿名 JS 顶层窗口。还有两个名为 Aleph 的不可见顶层句柄，其中一个承载该子窗口。此运行只覆盖启动和挂载结构，交互配对、窗口显示与切换、异账户 Named Pipe 仍待验收。 / The built shell passed 91 unit tests in the guest and mounted one child HWND through its normal Remote startup. Session 0 offered no visible desktop or pairing evidence.
 
+### 当前生产守卫复验 / Current production guard
+
+在 Windows 11 ARM64 客体 Session 0 上运行 x64 交叉构建的 Gateway 和 NSH 壳，仓库的 `baseline` 夹具在两端都观察到 `Desktop IPC is unavailable on this platform`，临时配置、锁和管道均未创建。/ The current x64 Gateway and shell passed the repository's refusal fixture in Windows 11 ARM64 Session 0. Stock binaries are guarded by `cfg!(unix)` at the shared IPC entry point. The separate [Named Pipe diagnostic receipt](2026-11-23-nsh-panel-s1b-windows-named-pipe-verification.md) records the earlier enabled build and the remaining cross-account and interactive validation.
+
+| Binary | SHA-256 |
+|---|---|
+| Gateway | `fad7ad37fccaa556289f33d107a17d33cd02d6188b993db37b243fddbc61354c` |
+| NSH shell | `56eae27602dda4d66c33566fe534a1d0aff751106c045ae86994a4f3054e64bd` |
+
 [完整迁移设计 / Full migration design](../specs/2026-11-28-nsh-panel-full-migration-design.md) · [S3 验证 / S3 verification](../../../qa/nsh_s3_chat/README.md)
