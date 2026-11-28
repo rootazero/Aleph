@@ -3,6 +3,7 @@ import { Button, Input } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
 import { ProjectChannels } from "./ProjectChannels";
 import { ProjectMembers } from "./ProjectMembers";
+import { ProjectMemory } from "./ProjectMemory";
 import { ProjectWorkspace } from "./ProjectWorkspace";
 import { ProjectWorkspaceSettings } from "./ProjectWorkspaceSettings";
 
@@ -21,7 +22,7 @@ export function Projects(props: { sdk: PanelSdk }) {
   const projects = signal<Project[] | null>(null);
   const projectId = signal<string | null>(null);
   const overview = signal<Project | null>(null);
-  const section = signal<"workspace" | "members" | "workspace-settings" | "channels" | null>(null);
+  const section = signal<"workspace" | "members" | "workspace-settings" | "channels" | "memory" | null>(null);
   const createDraft = signal<string | null>(null);
   const renameDraft = signal<string | null>(null);
   const archiveConfirm = signal(false);
@@ -214,6 +215,7 @@ export function Projects(props: { sdk: PanelSdk }) {
                   <Button disabled={writing()} onPress={() => section.set("workspace")}><Text>Open workspace</Text></Button>
                   <Button disabled={writing()} onPress={() => section.set("members")}><Text>Open project members</Text></Button>
                   <Button disabled={writing()} onPress={() => section.set("channels")}><Text>Open project channels</Text></Button>
+                  <Button disabled={writing()} onPress={() => section.set("memory")}><Text>Open project memory</Text></Button>
                   <If when={project().manageable && renameDraft() === null && !archiveConfirm()}>
                     <Button disabled={writing()} onPress={() => section.set("workspace-settings")}>
                       <Text>Workspace settings</Text>
@@ -270,6 +272,9 @@ export function Projects(props: { sdk: PanelSdk }) {
         </If>
         <If when={section() === "channels"}>
           <ProjectChannels sdk={sdk} projectId={project().id} canWrite={project().manageable} onUnavailable={projectUnavailable} />
+        </If>
+        <If when={section() === "memory"}>
+          <ProjectMemory sdk={sdk} projectId={project().id} onUnavailable={projectUnavailable} />
         </If>
       </View>}</If>
     </View>

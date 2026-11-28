@@ -49,6 +49,14 @@ pub(in crate::commands::start) fn register_memory_handlers(
     );
     register_handler!(
         server,
+        "projects.memory.list",
+        memory_handlers::runtime::handle_memory,
+        memory_runtime,
+        app_config,
+        event_bus
+    );
+    register_handler!(
+        server,
         "memory.list_corrections",
         memory_handlers::runtime::handle_memory,
         memory_runtime,
