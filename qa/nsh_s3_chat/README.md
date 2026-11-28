@@ -53,6 +53,8 @@ The runner prints the isolated evidence directory. It verifies one titled Aleph 
 
 加 `--observation` 后，运行器还经两次真实 IPC 连接检查同一运行的持久化开始和结束，并在 GTK 验证任务游标超出保留窗口后的刷新。/ Add `--observation` to check the same run’s durable start and finish across separate IPC connections and refresh the GTK task board after its cursor expires.
 
+加 `--agent-file` 后，运行器打开 Agent 目录与详情，编辑隔离 Agent 的测试文件，并核对界面回读与磁盘内容。/ Add `--agent-file` to open the Agent directory and detail, edit a fixture file, and compare the Panel readback with the contents on disk.
+
 ## Linux GTK Remote Chat / Linux GTK 远程会话
 
 In an isolated Ubuntu X11 session with `python3-pyatspi`, GNOME Keyring, Openbox, Xvfb, `xdotool`, `wmctrl`, and OpenSSL, run:
