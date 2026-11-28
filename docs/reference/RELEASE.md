@@ -32,4 +32,4 @@
 
 如 Windows 构建生成 `Aleph-setup.exe`，发布 job 会先安装到 runner 的临时目录，核对安装后的服务与同次构建的独立服务摘要。 / When Windows Setup is available, the release job installs it into a temporary directory on the runner and matches the installed server against the standalone server from the same build.
 
-`aleph-app-release.yml` 使用固定 NSH 0.6.0。配置 `NSH_UPDATE_SECRET_KEY` 后，发布任务为最终归档生成 `aleph-update.json` 和 `latest.json.sig`。未配置密钥时发布手动下载包。 / The release also includes the standalone install scripts. Monitor platform jobs with `python3 scripts/poll_release_run.py`. [Build workflow](../../.github/workflows/aleph-app-release.yml)
+`aleph-app-release.yml` 使用固定 NSH 0.7.2。配置 `NSH_UPDATE_SECRET_KEY` 后，发布任务为最终归档生成 `aleph-update.json` 和 `latest.json.sig`。未配置密钥时发布手动下载包。 / The release also includes the standalone install scripts. Monitor platform jobs with `python3 scripts/poll_release_run.py`. [Build workflow](../../.github/workflows/aleph-app-release.yml)
