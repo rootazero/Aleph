@@ -4093,8 +4093,8 @@ async fn start_server_body(
     );
 
     let shutdown_rx = setup_graceful_shutdown(args, daemon_shutdown);
-    let run_result = server
-        .run_with_desktop_ipc(shutdown_rx, args.desktop_ipc.as_deref())
+    let run_result = startup_resources
+        .run_gateway(&server, shutdown_rx, args.desktop_ipc.as_deref())
         .await;
     if let Some(handle) = webchat_handle {
         handle.abort();

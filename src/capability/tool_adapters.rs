@@ -509,8 +509,7 @@ impl TerminalCapabilitySource {
                 }
             }
         }
-        if let PtyToolParams::Spawn { params } = &params {
-            Self::validate_spawn(params, &cancel)?;
+        if matches!(&params, PtyToolParams::Spawn { .. }) {
             Self::check_spawn_enabled(&self.config.read().await.policies.terminal)?;
         }
         let facade = self

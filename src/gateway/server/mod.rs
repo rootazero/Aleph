@@ -1594,11 +1594,8 @@ impl GatewayServer {
         state: Arc<GatewaySharedState>,
         shutdown: tokio::sync::oneshot::Receiver<()>,
     ) -> Result<(), GatewayError> {
-        // Native TLS tiers terminate in-process via axum-server's own listener;
-        // plaintext binds its own listener below and stays on axum::serve. The
-        // bind is deliberately *not* hoisted above this branch — axum-server
-        // binds `self.addr` itself inside `.serve()`, so pre-binding here too
-        // would double-bind the port and fail with "address already in use".
+        // Native TLS binds its own listener. Plaintext binds below to preserve
+        // the address and OS error when the port is already in use.
         if self.config.tls_enabled {
             install_ring_provider();
             let tls_cfg = crate::gateway::config::GatewayTlsConfig {
@@ -1627,7 +1624,7 @@ impl GatewayServer {
             tokio::spawn(async move {
                 let _ = shutdown.await;
                 stop.cancel();
-                shutdown_handle.graceful_shutdown(Some(Duration::from_secs(3)));
+                shutdown_handle.graceful_shutdown(Some(NETWORK_DRAIN_TIMEOUT));
             });
             axum_server::bind_rustls(self.addr, tls)
                 .handle(handle)
@@ -1647,18 +1644,23 @@ impl GatewayServer {
         info!("  WebSocket: ws://{}/ws", self.addr);
         info!("  Panel UI:  http://{}/", self.addr);
         let router = self.router_from_shared(state);
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async {
-            let _ = shutdown.await;
-        })
-        .await
-        .map_err(|e| GatewayError::ConnectionError(e.to_string()))?;
-        Ok(())
+        let handle = axum_server::Handle::new();
+        let serve = axum_server::Server::<SocketAddr>::from_listener(listener)
+            .handle(handle.clone())
+            .serve(router.into_make_service_with_connect_info::<SocketAddr>());
+        tokio::pin!(serve);
+        let result = tokio::select! {
+            result = &mut serve => result,
+            _ = shutdown => {
+                handle.graceful_shutdown(Some(NETWORK_DRAIN_TIMEOUT));
+                serve.await
+            }
+        };
+        result.map_err(|e| GatewayError::ConnectionError(e.to_string()))
     }
 }
+
+const NETWORK_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Install the process-wide rustls crypto provider once (idempotent). Native
 /// TLS tiers need a default `CryptoProvider` installed before the first

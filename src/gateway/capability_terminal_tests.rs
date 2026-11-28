@@ -605,6 +605,15 @@ async fn denied_spawn_has_zero_effect_under_allocate_policy() {
     source
         .bind_manager_handle(manager.provider_handle())
         .expect("bind real manager provider");
+    let mut server = crate::gateway::GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    server.register_terminal_handlers(source.clone());
+    let oversized = server
+        .handlers()
+        .handle(&terminal_rpc(
+            "pty.spawn",
+            json!({"rows": crate::gateway::handlers::pty::MAX_TERMINAL_DIMENSION + 1}),
+        ))
+        .await;
     let service = canonical_tool_service(facade, tools);
     let denied = execute_terminal_tool(
         &service,
@@ -614,6 +623,11 @@ async fn denied_spawn_has_zero_effect_under_allocate_policy() {
     .await;
     let count = manager.list().len();
     manager.deactivate().await.expect("deactivate real manager");
+    assert_eq!(
+        oversized.error.expect("configured Gateway denial").code,
+        crate::gateway::protocol::PERMISSION_DENIED,
+        "Gateway policy admission precedes validation of the oversized dimensions"
+    );
     assert!(
         matches!(denied, Err(ToolError::PermissionDenied { .. })),
         "configured real domain denial: {denied:?}"
