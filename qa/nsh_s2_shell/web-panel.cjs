@@ -465,6 +465,44 @@ async function verifyUsage(page, frames, step, shot) {
   step('dashboard_runtime_usage', { narrowWidth: 390, slots: counters.global_total, lanes: lanes.length });
 }
 
+async function verifyProjects(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Open Projects', { exact: true }).click();
+  await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
+  await page.getByText('No workspace bound', { exact: true }).waitFor();
+  await page.getByText('Members · 1', { exact: true }).waitFor();
+  assert.deepEqual(frames.map(({ request }) => request.method), ['projects.list', 'projects.get']);
+  assert.deepEqual(frames[0].response.result.projects.map(({ id }) => id), ['p-s5-visible']);
+  assert.deepEqual(frames[1].request.params, { id: 'p-s5-visible' });
+  assert.equal(frames[1].response.result.project.name, 'S5 shared project room');
+  await page.screenshot({ path: shot('project-overview-narrow') });
+  await page.getByText('All projects', { exact: true }).click();
+  await page.getByLabel('Open project S5 shared project room', { exact: true }).waitFor();
+  assert.equal(await page.getByText('S5 foreign project room', { exact: true }).count(), 0);
+  await page.getByLabel('Open Overview', { exact: true }).click();
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1100, height: 720 });
+  step('project_directory', { narrowWidth: 390, projectId: 'p-s5-visible' });
+}
+
+async function verifySubagents(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByText('Open subagents', { exact: true }).click();
+  const empty = page.getByText('No subagents in visible sessions.', { exact: true });
+  await empty.waitFor();
+  await page.getByText('Refresh subagents', { exact: true }).click();
+  const deadline = Date.now() + 5000;
+  while (frames.length < 2 && Date.now() < deadline) await page.waitForTimeout(50);
+  assert.deepEqual(frames.map(({ request }) => request.method), ['subagent.tree', 'subagent.tree']);
+  for (const { response } of frames) assert.deepEqual(response.result, { count: 0, nodes: [] });
+  await empty.waitFor();
+  await page.screenshot({ path: shot('subagents-narrow') });
+  await page.getByText('Back to Overview', { exact: true }).click();
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1100, height: 720 });
+  step('dashboard_subagents', { narrowWidth: 390, reads: frames.length });
+}
+
 async function verifyGatewayLogs(page, frames, step, shot) {
   const info = 'qa INFO S5 synthetic info line';
   const warning = 'qa WARN S5 synthetic warning line';
@@ -512,6 +550,8 @@ async function run(fixturePath) {
     const cronFrames = fixture.scheduled_job ? recordRpcFrames(page, 'cron.') : [];
     const usageFrames = fixture.usage ? recordRpcFrames(page, 'gateway.metrics.') : [];
     const logFrames = fixture.gateway_logs ? recordRpcFrames(page, 'daemon.logs') : [];
+    const subagentFrames = fixture.subagents ? recordRpcFrames(page, 'subagent.') : [];
+    const projectFrames = fixture.projects ? recordRpcFrames(page, 'projects.') : [];
     const agentFrames = recordRpcFrames(page, 'agents.');
     const providerFrames = recordRpcFrames(page, 'providers.');
     const principalFrames = recordRpcFrames(page, 'users.');
@@ -552,6 +592,8 @@ async function run(fixturePath) {
     if (fixture.scheduled_job_editor) await verifyScheduledJobEditor(page, cronFrames, step, shot);
     if (fixture.usage) await verifyUsage(page, usageFrames, step, shot);
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, step, shot);
+    if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot);
+    if (fixture.projects) await verifyProjects(page, projectFrames, step, shot);
     await page.getByLabel('Open Sessions').click();
     await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
     step('sessions_listed');
