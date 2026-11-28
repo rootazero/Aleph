@@ -493,7 +493,9 @@ async function verifyProjectWorkspace(page, frames, step, shot) {
   step('project_workspace', { narrowWidth: 390, preview: 'docs/sample.txt', reads: reads.length });
 }
 
-async function verifyProjects(page, frames, step, shot, withWorkspace) {
+async function verifyProjects(page, frames, step, shot, fixture) {
+  const { project_workspace: withWorkspace, project_rename: rename } = fixture;
+  const name = rename ? 'S5 shared project revised' : 'S5 shared project room';
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Projects', { exact: true }).click();
   await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
@@ -505,8 +507,22 @@ async function verifyProjects(page, frames, step, shot, withWorkspace) {
   assert.equal(frames[1].response.result.project.name, 'S5 shared project room');
   await page.screenshot({ path: shot('project-overview-narrow') });
   if (withWorkspace) await verifyProjectWorkspace(page, frames, step, shot);
+  if (rename) {
+    assert.equal(frames[1].response.result.project.manageable, true);
+    await page.getByText('Rename project', { exact: true }).click();
+    await page.getByRole('textbox', { name: 'Project name', exact: true }).fill(name);
+    await page.getByText('Save project name', { exact: true }).click();
+    await page.getByText('Project name saved.', { exact: true }).waitFor();
+    await page.getByText(name, { exact: true }).waitFor();
+    const writes = frames.filter(({ request }) => request.method === 'projects.rename');
+    assert.equal(writes.length, 1);
+    assert.deepEqual(writes[0].request.params, { id: 'p-s5-visible', name });
+    assert.equal(writes[0].response.result.project.name, name);
+    await page.screenshot({ path: shot('project-rename-narrow') });
+    step('project_rename', { narrowWidth: 390, projectId: 'p-s5-visible' });
+  }
   await page.getByText('All projects', { exact: true }).click();
-  await page.getByLabel('Open project S5 shared project room', { exact: true }).waitFor();
+  await page.getByLabel(`Open project ${name}`, { exact: true }).waitFor();
   assert.equal(await page.getByText('S5 foreign project room', { exact: true }).count(), 0);
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
@@ -622,7 +638,7 @@ async function run(fixturePath) {
     if (fixture.usage) await verifyUsage(page, usageFrames, step, shot);
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, step, shot);
     if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot);
-    if (fixture.projects) await verifyProjects(page, projectFrames, step, shot, fixture.project_workspace);
+    if (fixture.projects) await verifyProjects(page, projectFrames, step, shot, fixture);
     await page.getByLabel('Open Sessions').click();
     await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
     step('sessions_listed');
