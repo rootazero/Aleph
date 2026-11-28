@@ -324,6 +324,8 @@ async function run(fixturePath) {
     const context = await browser.newContext({ viewport: { width: 1100, height: 720 } });
     const page = await context.newPage();
     const agentFrames = recordRpcFrames(page, 'agents.');
+    const providerFrames = recordRpcFrames(page, 'providers.');
+    const principalFrames = recordRpcFrames(page, 'users.');
     const observationFrames = fixture.observation_db ? recordRpcFrames(page, 'teams.') : [];
     const graphFrames = fixture.nebula ? recordRpcFrames(page, 'graph.') : [];
     page.on('console', (message) => {
@@ -392,7 +394,7 @@ async function run(fixturePath) {
       await page.getByText('Synthetic S5 persona contents', { exact: true }).waitFor();
       assert.deepEqual(agentFrames.filter(({ request }) => request.method.startsWith('agents.files.')).map(({ request }) =>
         [request.method, request.params]), [
-        ['agents.files.list', { agent_id: 'main' }],
+        ['agents.files.list', { agent_id: 'main', include_missing_identity_files: true }],
         ['agents.files.get', { agent_id: 'main', filename: 'S5-QA.md' }],
       ]);
       await page.screenshot({ path: shot('agent-file-narrow') });
@@ -411,6 +413,21 @@ async function run(fixturePath) {
         const reload = agentFrames.filter(({ request }) => request.method === 'agents.files.get').at(-1);
         assert.equal(reload.response.result.content, updated);
         step('agent_file_edit', { id: 'main', filename: 'S5-QA.md', narrowWidth: 390 });
+      }
+      if (fixture.agent_file_create) {
+        await page.getByText('All files', { exact: true }).click();
+        await page.getByText('Create IDENTITY.md', { exact: true }).click();
+        await page.getByText('File saved.', { exact: true }).waitFor();
+        await page.getByText('Edit', { exact: true }).waitFor();
+        const creation = agentFrames.filter(({ request }) => request.method === 'agents.files.set').at(-1);
+        assert.deepEqual(creation.request.params, { agent_id: 'main', filename: 'IDENTITY.md', content: '', create_only: true });
+        assert.equal(creation.response.result.success, true);
+        const readback = agentFrames.filter(({ request }) => request.method === 'agents.files.get').at(-1);
+        assert.equal(readback.response.result.content, '');
+        await page.getByText('All files', { exact: true }).click();
+        await page.getByLabel('Open file IDENTITY.md', { exact: true }).waitFor();
+        assert.equal(await page.getByText('Create IDENTITY.md', { exact: true }).count(), 0);
+        step('agent_file_create', { id: 'main', filename: 'IDENTITY.md', narrowWidth: 390 });
       }
     }
     if (fixture.agent_catalog) {
@@ -439,11 +456,41 @@ async function run(fixturePath) {
       await page.screenshot({ path: shot('agent-skills-narrow') });
       step('agent_catalog', { id: 'main', skill: 's5-persona-check', narrowWidth: 390 });
     }
+    if (fixture.agent_settings) {
+      await page.getByLabel('Agent overview', { exact: true }).click();
+      await page.getByText('Edit Agent settings', { exact: true }).click();
+      await page.getByLabel('System default model', { exact: true }).waitFor();
+      const catalog = providerFrames.find(({ request }) => request.method === 'providers.catalog');
+      assert.deepEqual(catalog.request.params, { view: 'configured' });
+      const provider = catalog.response.result.items.find(({ id }) => id === 'anthropic');
+      assert.ok(provider?.roster.some(({ id }) => id === 's5-settings-model'));
+      const users = principalFrames.find(({ request }) => request.method === 'users.list');
+      const owner = users.response.result.users.find(({ user_id }) => user_id === 'u-owner');
+      await page.getByLabel('Agent description', { exact: true }).fill('S5 settings description');
+      assert.ok(owner, 'owner principal missing from fixture');
+      await page.getByRole('radio', { name: `${provider.display_name} / s5-settings-model`, exact: true }).click();
+      await page.getByRole('checkbox', { name: owner.display_name, exact: true }).click();
+      await page.getByText('Save Agent settings', { exact: true }).click();
+      await page.getByText('Agent settings saved.', { exact: false }).waitFor();
+      const write = agentFrames.findLast(({ request }) => request.method === 'agents.update');
+      const expected = { identity: { description: 'S5 settings description' },
+        model: { provider: 'anthropic', model: 's5-settings-model' }, allowed_users: ['u-owner'] };
+      assert.deepEqual(write.request.params, { id: 'main', patch: expected });
+      assert.equal(write.response.result.success, true);
+      assert.equal(typeof write.response.result.allowed_users_applied_live, 'boolean');
+      const readback = agentFrames.findLast(({ request }) => request.method === 'agents.get');
+      for (const [field, value] of Object.entries(expected)) assert.deepEqual(readback.response.result.definition[field], value);
+      await page.screenshot({ path: shot('agent-settings-narrow') });
+      await page.getByText('Done', { exact: true }).click();
+      await page.getByText('Model · anthropic / s5-settings-model', { exact: true }).waitFor();
+      step('agent_settings', { id: 'main', narrowWidth: 390, liveAdmission: write.response.result.allowed_users_applied_live });
+    }
     await page.setViewportSize({ width: 1100, height: 720 });
     await page.getByText('All agents', { exact: true }).click();
     await agentName.waitFor();
     step('agent_overview', { id: 'main', narrowWidth: 390 });
     if (fixture.agent_manage) {
+      const firstManagementFrame = agentFrames.length;
       await page.setViewportSize({ width: 390, height: 844 });
       const openAgent = (name) => page.getByLabel(`Open agent ${name}`, { exact: true }).click();
       const defaultAgent = (name) => page.getByLabel(`Open agent ${name}`, { exact: true })
@@ -471,8 +518,8 @@ async function run(fixturePath) {
       await button('Confirm deletion').click();
       await page.getByLabel('Open agent S5 Renamed Agent', { exact: true }).waitFor({ state: 'hidden' });
       await agentName.waitFor();
-      const changes = agentFrames.filter(({ request }) => ['agents.create', 'agents.update', 'agents.set_default', 'agents.delete'].includes(request.method));
-      const management = changes.filter(({ request }) => !request.params.patch?.skills_blacklist);
+      const management = agentFrames.slice(firstManagementFrame).filter(({ request }) =>
+        ['agents.create', 'agents.update', 'agents.set_default', 'agents.delete'].includes(request.method));
       assert.deepEqual(management.map(({ request }) => [request.method, request.params]), [
         ['agents.create', { id: 's5-qa-created', name: 'S5 QA Agent', archetype: 'assistant' }],
         ['agents.update', { id: 's5-qa-created', patch: { name: 'S5 Renamed Agent' } }],

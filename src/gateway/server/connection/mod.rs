@@ -113,6 +113,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "agents.update",
     "agents.set_default",
     "agents.delete",
+    "providers.catalog",
+    "users.list",
     "agents.files.list",
     "agents.files.get",
     "agents.files.set",

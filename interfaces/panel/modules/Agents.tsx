@@ -4,6 +4,7 @@ import type { PanelSdk } from "../shell/sdk";
 import { AgentFiles } from "./AgentFiles";
 import { AgentLinks } from "./AgentLinks";
 import { AgentManage } from "./AgentManage";
+import { type AgentDefinition, AgentSettings } from "./AgentSettings";
 import { AgentSkills } from "./AgentSkills";
 
 type AgentSummary = {
@@ -16,15 +17,7 @@ type AgentSummary = {
 
 type Roster = { agents: AgentSummary[] };
 
-type AgentDetail = {
-  definition: {
-    id: string;
-    name?: string;
-    identity?: { description?: string };
-    model?: string | { provider: string; model: string };
-  };
-  file_count: number;
-};
+type AgentDetail = { definition: AgentDefinition; file_count: number };
 
 function modelLabel(model: AgentDetail["definition"]["model"]) {
   if (typeof model === "string") return model;
@@ -39,7 +32,7 @@ export function Agents(props: { sdk: PanelSdk }) {
   const selected = signal<AgentSummary | null>(null);
   const detail = signal<AgentDetail | null>(null);
   const detailFailed = signal(false);
-  const page = signal<"overview" | "files" | "skills" | "channels" | "teams">("overview");
+  const page = signal<"overview" | "settings" | "files" | "skills" | "channels" | "teams">("overview");
   let detailRead = 0;
   let rosterRead = 0;
 
@@ -156,9 +149,13 @@ export function Agents(props: { sdk: PanelSdk }) {
               </If>
               <Text class="text-foreground">Model · {modelLabel(record().definition.model)}</Text>
               <Text class="text-foreground">Workspace files · {record().file_count}</Text>
+              <Button onPress={() => page.set("settings")}><Text>Edit Agent settings</Text></Button>
             </View>}
           </If>
         </View>
+      </If>
+      <If when={page() === "settings" ? detail() : null}>
+        {(record) => <AgentSettings sdk={sdk} definition={record().definition} onClose={() => { void open(agent()); void refresh(); }} />}
       </If>
       <If when={page() === "files"}><AgentFiles sdk={sdk} agentId={agent().id} /></If>
       <If when={page() === "skills"}><AgentSkills sdk={sdk} agentId={agent().id} /></If>
