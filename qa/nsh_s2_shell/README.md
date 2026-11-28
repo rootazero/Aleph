@@ -51,6 +51,8 @@ Add `--observation` to exercise the actual Teams board through Chromium. The fix
 
 ## Memory Nebula fixtures / 记忆星云夹具
 
+Add `--gateway-behavior` to verify the administrator's reply delivery setting at 390 px. The fixture checks the real Core write, immediate readback, and the persisted `behavior.output_mode` in its isolated configuration.
+
 Add `--memory-raw` to exercise the scoped raw-record list and search against isolated Markdown records and the real Gateway index. Chromium at 390 px verifies two nonoverlapping pages, exclusion of another user's partition, and an exact result after an explicit search.
 
 Append `--nebula normal` to the replay above. It also verifies two distinct Vault pages at 390 px, excludes the foreign partition, and opens a note using the exact address from the list. Use fresh output directories with `--nebula dense` and `--nebula off` to check dense links and a mounted-but-unavailable runtime. For native interaction, compile `swiftc -O qa/nsh_s3_chat/native-view.swift -o /tmp/native-view` and pass `--native-view /tmp/native-view`. The runner then selects the exact personal note and opens its 500-note neighborhood in the dense case. `--web-only` omits the `--shell` and `--winlist` requirements and runs real Gateway + Chrome on hosts without the macOS embedding. Use `ALEPH_BROWSER_LIVE_CHROME_PATH` to name the installed Chrome and pass the package directory containing `index.html` to `--web`.

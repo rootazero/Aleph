@@ -1,11 +1,12 @@
 // The Settings page in the right column: appearance, shortcuts and the menu.
-// Every change goes through `PanelModel` and is saved by the shell; this view
-// only reports what the user pressed.
-import { keymap, Scroll, signal, Text, View } from "nsh";
+// Device preferences are stored by the shell; Gateway settings use its scoped SDK.
+import { cleanup, keymap, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { APPLE, type ResolvedKey } from "./commands";
+import { GatewayBehavior } from "./GatewayBehavior";
 import { LayoutEditor } from "./LayoutEditor";
+import type { PanelSdk } from "./sdk";
 import { type Binding, DENSITY_CLASSES, type Prefs } from "./prefs";
 import type { PanelView } from "./view";
 
@@ -89,7 +90,10 @@ export function Settings(props: {
   shortcuts: () => ShortcutRow[];
   labelOf: (id: string) => string;
   onBinding: (id: string, binding: Binding | null) => void;
+  gatewaySdk: () => PanelSdk | null;
 }) {
+  const sdk = props.gatewaySdk();
+  cleanup(() => sdk?.dispose());
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   return (
     <Scroll class="flex-1">
@@ -136,6 +140,7 @@ export function Settings(props: {
         <If when={props.view()} else={<Text class="text-muted-foreground">Connect to Aleph to arrange the menu.</Text>}>
           {(current) => <LayoutEditor view={current()} onMove={props.onMove} onHidden={props.onHidden} />}
         </If>
+        {sdk && <GatewayBehavior sdk={sdk} />}
       </View>
     </Scroll>
   );
