@@ -433,10 +433,8 @@ impl HandlerRegistry {
         // `TerminalCapabilitySource` (the owner of the live `Config` behind
         // `[policies.terminal]`: the session gate, and the
         // scrollback/session-cap values), which this stateless registry has no
-        // handle to. It is registered instead by `register_pty_handlers` in
-        // `src/bin/aleph-server/commands/start/builder/handlers/system.rs`,
-        // via `register_handler!`, alongside the rest of the server's
-        // source-carrying handlers.
+        // handle to. `GatewayServer::register_terminal_handlers` installs
+        // `pty.spawn` and the other source-backed handlers for the daemon.
         registry.register("pty.input", pty::handle_input);
         registry.register("pty.resize", pty::handle_resize);
         registry.register("pty.close", pty::handle_close);

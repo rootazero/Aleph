@@ -35,14 +35,7 @@ pub(in crate::commands::start) async fn setup_config_watcher(
 
             // Register config handlers
             if let Some(ref ac) = app_config {
-                register_handler!(
-                    server,
-                    "config.reload",
-                    config_handlers::handle_reload_with_subsystems,
-                    watcher.clone(),
-                    ac,
-                    event_bus
-                );
+                server.register_config_reload_handler(watcher.clone(), ac.clone());
             } else {
                 register_handler!(
                     server,

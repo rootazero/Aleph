@@ -17,7 +17,7 @@ pub(in crate::commands::start) struct StartupResources {
     policy: Option<Arc<alephcore::capability::policy::PolicyEngine>>,
     events: Option<Arc<alephcore::capability::events::InMemoryEventStream>>,
     bridge: Option<alephcore::gateway::capability_events::CapabilityEventBridge>,
-    pty: Option<&'static alephcore::gateway::pty::PtyManager>,
+    terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
     cleanup_called: AtomicBool,
 }
 
@@ -34,7 +34,7 @@ impl StartupResources {
             policy: None,
             events: None,
             bridge: None,
-            pty: None,
+            terminal_source: None,
             cleanup_called: AtomicBool::new(false),
         }
     }
@@ -77,11 +77,11 @@ impl StartupResources {
         self.bridge = Some(bridge);
     }
 
-    pub(in crate::commands::start) fn install_pty(
+    pub(in crate::commands::start) fn install_terminal_source(
         &mut self,
-        manager: &'static alephcore::gateway::pty::PtyManager,
+        source: Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>,
     ) {
-        self.pty = Some(manager);
+        self.terminal_source = Some(source);
     }
 
     pub(in crate::commands::start) async fn cleanup(&mut self) -> Result<(), AlephError> {
@@ -117,8 +117,8 @@ impl StartupResources {
                 observation_failure = Some(AlephError::other("UI source cleanup failed"));
             }
         }
-        if let Some(manager) = self.pty {
-            if manager.deactivate().await.is_err() && observation_failure.is_none() {
+        if let Some(source) = &self.terminal_source {
+            if source.shutdown_terminal().await.is_err() && observation_failure.is_none() {
                 observation_failure = Some(AlephError::other("terminal source cleanup failed"));
             }
         }

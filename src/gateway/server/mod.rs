@@ -24,6 +24,7 @@ mod probe;
 
 use super::control_plane::create_control_plane_router;
 use super::openai_api::{openai_routes, OpenAiApiState};
+use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::sync_primitives::Arc;
 use axum::{routing::get, Router};
 use std::collections::HashMap;
@@ -408,6 +409,7 @@ pub struct GatewayServer {
     addr: SocketAddr,
     config: GatewayConfig,
     application_config: Option<Arc<RwLock<crate::config::Config>>>,
+    terminal_source: Option<Arc<TerminalCapabilitySource>>,
     handlers: Arc<HandlerRegistry>,
     event_bus: Arc<GatewayEventBus>,
     pub connections: Arc<RwLock<HashMap<String, ConnectionState>>>,
@@ -558,6 +560,7 @@ impl GatewayServer {
             config: GatewayConfig::default(),
             panel_projects: None,
             application_config: None,
+            terminal_source: None,
             handlers: Arc::new(HandlerRegistry::new()),
             event_bus: Arc::new(GatewayEventBus::new()),
             connections: Arc::new(RwLock::new(HashMap::new())),
@@ -625,6 +628,7 @@ impl GatewayServer {
             config,
             panel_projects: None,
             application_config: None,
+            terminal_source: None,
             handlers: Arc::new(HandlerRegistry::new()),
             event_bus: Arc::new(GatewayEventBus::new()),
             connections: Arc::new(RwLock::new(HashMap::new())),
@@ -675,6 +679,103 @@ impl GatewayServer {
     /// runtime effects may be started during router construction.
     pub fn set_application_config(&mut self, config: Arc<RwLock<crate::config::Config>>) {
         self.application_config = Some(config);
+    }
+
+    /// Register terminal RPCs with their shared lifecycle source.
+    pub fn register_terminal_handlers(&mut self, source: Arc<TerminalCapabilitySource>) {
+        use super::handlers::pty;
+        use super::protocol::{JsonRpcRequest, JsonRpcResponse};
+
+        fn register<F, Fut>(
+            handlers: &mut HandlerRegistry,
+            source: &Arc<TerminalCapabilitySource>,
+            method: &str,
+            handler: F,
+        ) where
+            F: Fn(JsonRpcRequest, Arc<TerminalCapabilitySource>) -> Fut + Send + Sync + 'static,
+            Fut: std::future::Future<Output = JsonRpcResponse> + Send + 'static,
+        {
+            let source = source.clone();
+            handlers.register(method, move |request| handler(request, source.clone()));
+        }
+
+        let handlers = self.handlers_mut();
+        register(
+            handlers,
+            &source,
+            "pty.spawn",
+            pty::handle_spawn_with_source,
+        );
+        register(
+            handlers,
+            &source,
+            "pty.input",
+            pty::handle_input_with_source,
+        );
+        register(
+            handlers,
+            &source,
+            "pty.attach",
+            pty::handle_attach_with_source,
+        );
+        register(
+            handlers,
+            &source,
+            "pty.history",
+            pty::handle_history_with_source,
+        );
+        register(
+            handlers,
+            &source,
+            "pty.resize",
+            pty::handle_resize_with_source,
+        );
+        register(
+            handlers,
+            &source,
+            "pty.close",
+            pty::handle_close_with_source,
+        );
+        register(handlers, &source, "pty.list", pty::handle_list_with_source);
+        self.terminal_source = Some(source);
+    }
+
+    /// Register the explicit application reload through the server's terminal source.
+    pub fn register_config_reload_handler(
+        &mut self,
+        watcher: Arc<super::hot_reload::ConfigWatcher>,
+        config: Arc<RwLock<crate::Config>>,
+    ) {
+        let bus = self.event_bus.clone();
+        let source = self.terminal_source.clone();
+        self.handlers_mut()
+            .register("config.reload", move |request| {
+                super::handlers::config::reload_with_terminal_source(
+                    request,
+                    watcher.clone(),
+                    config.clone(),
+                    bus.clone(),
+                    source.clone(),
+                )
+            });
+    }
+
+    /// Register config patches through the shared patcher and server event bus.
+    pub fn register_config_patch_handler(
+        &mut self,
+        patcher: Arc<crate::ConfigPatcher>,
+        vault: Arc<super::security::SharedTokenManager>,
+    ) {
+        let bus = self.event_bus.clone();
+        self.handlers_mut()
+            .register("config.patch", move |request| {
+                super::handlers::config::handle_patch_config(
+                    request,
+                    patcher.clone(),
+                    bus.clone(),
+                    vault.clone(),
+                )
+            });
     }
 
     /// Get a reference to the subscription manager
@@ -964,26 +1065,19 @@ impl GatewayServer {
             MiddlewareChain::new(self.handlers.clone(), self.rate_limiter.clone())
                 .with_panel_projects(self.panel_projects.clone());
 
-        // Wire the embedded-PTY subsystem only when the live application
-        // policy admits Terminal runtime effects. A missing or locked Config
-        // fails closed and does not initialize the process-global manager.
-        if let Some(config) = self
+        // Standalone callers may supply application config without mounting capabilities.
+        if let Some(source) = &self.terminal_source {
+            if let Err(error) = source.boot_terminal(self.event_bus.clone()) {
+                warn!(%error, "terminal activation failed during gateway boot");
+            }
+        } else if let Some(config) = self
             .application_config
             .as_ref()
             .and_then(|config| config.try_read().ok())
         {
-            // Keep the intent read locked until activation commits.
             if config.policies.terminal.enabled {
                 if let Err(error) = crate::gateway::pty::attach_event_bus(self.event_bus.clone()) {
                     warn!(%error, "terminal activation failed during gateway boot");
-                } else if let Some(source) = crate::capability::projection_host::projection_host()
-                    .and_then(|host| host.facade().terminal_source())
-                {
-                    if let Err(error) = crate::gateway::pty::manager()
-                        .bind_capability_source(Arc::downgrade(&source))
-                    {
-                        warn!(%error, "terminal capability source binding failed during gateway boot");
-                    }
                 }
             }
         }

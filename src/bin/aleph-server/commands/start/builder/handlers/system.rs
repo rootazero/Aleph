@@ -6,6 +6,7 @@ use super::{
 pub(in crate::commands::start) fn register_daemon_handlers(
     server: &mut GatewayServer,
     start_time: std::time::Instant,
+    shutdown: Arc<tokio::sync::Notify>,
     daemon: bool,
 ) {
     use alephcore::gateway::handlers::daemon_control;
@@ -18,8 +19,12 @@ pub(in crate::commands::start) fn register_daemon_handlers(
         async move { daemon_control::handle_status(req, st).await }
     });
 
-    // Wire daemon.shutdown (stateless — sends SIGTERM to self)
-    register_handler!(server, "daemon.shutdown", daemon_control::handle_shutdown);
+    register_handler!(
+        server,
+        "daemon.shutdown",
+        daemon_control::handle_shutdown,
+        shutdown
+    );
 
     if !daemon {
         println!("Daemon methods:");
@@ -36,32 +41,6 @@ pub(in crate::commands::start) fn register_daemon_handlers(
 /// That setter re-registers after installation, so call order cannot fork state.
 pub(in crate::commands::start) fn register_browser_viewer_handlers(server: &mut GatewayServer) {
     server.register_browser_viewer_handlers();
-}
-
-// ─── register_pty_handlers ────────────────────────────────────────────────
-
-/// Registers the live terminal ingress for every `pty.*` method.
-/// The shared source keeps legacy RPCs on the same policy/facts/effect path as
-/// the canonical Tool and the capability RPC — including `[policies.terminal]`
-/// itself, which the source owns: the handlers hold no `Config` of their own.
-pub(in crate::commands::start) fn register_pty_handlers(
-    server: &mut GatewayServer,
-    source: &Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>,
-) {
-    use alephcore::gateway::handlers::pty;
-
-    register_handler!(server, "pty.spawn", pty::handle_spawn_with_source, source);
-    register_handler!(server, "pty.input", pty::handle_input_with_source, source);
-    register_handler!(server, "pty.attach", pty::handle_attach_with_source, source);
-    register_handler!(
-        server,
-        "pty.history",
-        pty::handle_history_with_source,
-        source
-    );
-    register_handler!(server, "pty.resize", pty::handle_resize_with_source, source);
-    register_handler!(server, "pty.close", pty::handle_close_with_source, source);
-    register_handler!(server, "pty.list", pty::handle_list_with_source, source);
 }
 
 // ─── register_oauth_handlers ─────────────────────────────────────────────────
@@ -185,3 +164,29 @@ pub(in crate::commands::start) fn register_group_chat_handlers(
 }
 
 // ─── register_agents_handlers ───────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alephcore::gateway::protocol::JsonRpcRequest;
+
+    #[tokio::test(start_paused = true)]
+    async fn registered_daemon_shutdown_signals_owned_cleanup() {
+        let mut server = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        let shutdown = Arc::new(tokio::sync::Notify::new());
+        register_daemon_handlers(
+            &mut server,
+            std::time::Instant::now(),
+            shutdown.clone(),
+            true,
+        );
+        let response = server
+            .handlers()
+            .handle(&JsonRpcRequest::new("daemon.shutdown", None, None))
+            .await;
+        assert_eq!(response.result.unwrap()["status"], "shutting_down");
+        tokio::time::timeout(std::time::Duration::from_secs(1), shutdown.notified())
+            .await
+            .expect("shutdown should notify the daemon after sending the response");
+    }
+}
