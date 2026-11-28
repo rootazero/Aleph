@@ -67,6 +67,33 @@ test("opens the overview with the gateway's health", async () => {
   expect(app.texts()).toContain("Sessions");
 });
 
+test("Dashboard reads scoped metrics and rescans the Core runtime inventory", async () => {
+  const runtime = { name: "fixture-runtime", status: "missing", deps: [], supported_on_current_os: true };
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "system.info": () => ({ version: "fixture-version", platform: "linux-aarch64", uptime_secs: 7200,
+      cpu_usage_percent: 5, cpu_count: 8, memory_used_bytes: 1073741824, memory_total_bytes: 2147483648,
+      disk_used_bytes: 1073741824, disk_total_bytes: 4294967296 }),
+    "memory.stats": (params) => {
+      expect(params).toEqual({ agent_id: "main" });
+      return { totalFacts: 5, totalMemories: 2 };
+    },
+    "runtimes.list": () => ({ runtimes: [runtime] }),
+    "runtimes.refresh": () => ({ runtimes: [{ ...runtime, status: "ready", version: "fixture-runtime-v2" }] }),
+  }) } });
+  await app.waitFor("Version · fixture-version");
+  await app.waitFor("5 facts · 2 memories");
+  expect(app.shows("Gateway: healthy")).toBe(true);
+  await app.press("Open runtimes");
+  await app.waitFor("fixture-runtime");
+  await app.waitFor("Missing");
+  await app.press("Rescan runtimes");
+  await app.waitFor("fixture-runtime-v2");
+  expect(app.shows("Missing")).toBe(false);
+  expect(rpcCalls(app, "runtimes.refresh")).toBe(1);
+  await app.press("Back to Overview");
+  await app.waitFor("Gateway: healthy");
+});
+
 test("layout round-trips through storage", async () => {
   const first = await openPanel({ host: { handlers: gateway() } });
   await first.waitFor("Gateway: healthy");
