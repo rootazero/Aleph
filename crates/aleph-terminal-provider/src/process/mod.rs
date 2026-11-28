@@ -10,6 +10,8 @@ use aleph_protocol::terminal_provider::TerminalSpawn;
 
 #[cfg(unix)]
 pub mod unix;
+#[cfg(unix)]
+mod unix_launch;
 #[cfg(windows)]
 mod windows;
 #[cfg(unix)]
@@ -49,8 +51,13 @@ impl ContainedTerminal {
         options: &TerminalSpawn,
         owner: &platform::Owner,
     ) -> Result<Self, NativeError> {
-        let launch = Launch::new(options).map_err(NativeError::Launch)?;
-        platform::spawn(launch, owner).map_err(NativeError::Launch)
+        #[cfg(unix)]
+        return platform::spawn(options, owner);
+        #[cfg(windows)]
+        {
+            let launch = Launch::new(options).map_err(NativeError::Launch)?;
+            platform::spawn(launch, owner).map_err(NativeError::Launch)
+        }
     }
 
     pub fn stop(&mut self) -> Result<ExitEvidence, NativeError> {
@@ -64,6 +71,7 @@ pub(crate) use platform::{ManagedChild, Master, Owner};
 #[cfg(windows)]
 pub(crate) use windows::WriteCancellation;
 
+#[cfg(windows)]
 struct Launch {
     program: PathBuf,
     args: Vec<OsString>,
@@ -72,8 +80,6 @@ struct Launch {
     label: String,
     rows: u16,
     cols: u16,
-    #[cfg(unix)]
-    login: bool,
 }
 
 // Keep the shell baseline independent of Core's service and model credentials.
@@ -148,6 +154,26 @@ fn default_cwd(env: &BTreeMap<OsString, OsString>) -> io::Result<PathBuf> {
         .unwrap_or_else(std::env::current_dir)
 }
 
+fn apply_environment(
+    env: &mut BTreeMap<OsString, OsString>,
+    overrides: &std::collections::HashMap<String, String>,
+) -> io::Result<()> {
+    for (key, value) in overrides {
+        if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid shell environment",
+            ));
+        }
+        #[cfg(windows)]
+        env.retain(|existing, _| !existing.to_string_lossy().eq_ignore_ascii_case(key));
+        env.insert(key.into(), value.into());
+    }
+    env.insert("TERM".into(), "xterm-256color".into());
+    Ok(())
+}
+
+#[cfg(windows)]
 impl Launch {
     fn new(options: &TerminalSpawn) -> io::Result<Self> {
         let params = &options.params;
@@ -162,23 +188,9 @@ impl Launch {
                 program.clone(),
                 params.args.iter().map(OsString::from).collect(),
             ),
-            #[cfg(unix)]
-            None => default_shell(&env, &cwd)?,
-            #[cfg(windows)]
             None => default_shell(&env),
         };
-        for (key, value) in &params.env {
-            if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "invalid shell environment",
-                ));
-            }
-            #[cfg(windows)]
-            env.retain(|existing, _| !existing.to_string_lossy().eq_ignore_ascii_case(key));
-            env.insert(key.into(), value.into());
-        }
-        env.insert("TERM".into(), "xterm-256color".into());
+        apply_environment(&mut env, &params.env)?;
         let path = env.get(OsStr::new("PATH"));
         #[cfg(windows)]
         let path = path.or_else(|| {
@@ -188,18 +200,12 @@ impl Launch {
                     .then_some(value)
             })
         });
-        // The Unix default already selected and checked the executable using
-        // the baseline PATH, before applying the child's environment overrides.
-        let program = if cfg!(windows) || params.command.is_some() {
-            resolve_program(&program, &cwd, path).ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    format!("shell program {label:?} was not found"),
-                )
-            })?
-        } else {
-            program
-        };
+        let program = resolve_program(&program, &cwd, path).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("shell program {label:?} was not found"),
+            )
+        })?;
         let (rows, cols) = dimensions(params.rows, params.cols);
         Ok(Self {
             program,
@@ -209,12 +215,11 @@ impl Launch {
             label,
             rows,
             cols,
-            #[cfg(unix)]
-            login: params.command.is_none(),
         })
     }
 }
 
+#[cfg(windows)]
 fn resolve_program(program: &Path, cwd: &Path, path: Option<&OsString>) -> Option<PathBuf> {
     find_program(program, cwd, path, |path| {
         if path.is_file() {
@@ -228,14 +233,17 @@ fn resolve_program(program: &Path, cwd: &Path, path: Option<&OsString>) -> Optio
     })
 }
 
+fn program_is_path(program: &Path) -> bool {
+    program.is_absolute() || program.components().count() != 1 || program.as_os_str().is_empty()
+}
+
 fn find_program(
     program: &Path,
     cwd: &Path,
     path: Option<&OsString>,
     check: impl Fn(PathBuf) -> Option<PathBuf>,
 ) -> Option<PathBuf> {
-    if program.is_absolute() || program.components().count() != 1 || program.as_os_str().is_empty()
-    {
+    if program_is_path(program) {
         return check(cwd.join(program));
     }
     path.into_iter()
@@ -269,12 +277,25 @@ fn default_shell(
 
     // Resolve each candidate once. Keep its original spelling for the label
     // and hand the checked absolute path to the native login-shell launch.
-    env.get(OsStr::new("SHELL"))
-        .and_then(|shell| shell.to_str())
-        .and_then(|shell| resolve(OsStr::new(shell)))
-        .or_else(|| account_shell().as_deref().and_then(resolve))
-        .or_else(|| resolve(OsStr::new("/bin/sh")))
+    default_shell_candidates(env, unix::Owner::local().account_shell())
+        .flatten()
+        .find_map(resolve)
         .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no executable default shell"))
+}
+
+#[cfg(unix)]
+fn default_shell_candidates<'a>(
+    env: &'a BTreeMap<OsString, OsString>,
+    account: Option<&'a OsStr>,
+) -> impl Iterator<Item = Option<&'a OsStr>> {
+    [
+        env.get(OsStr::new("SHELL"))
+            .and_then(|shell| shell.to_str())
+            .map(OsStr::new),
+        account,
+        Some(OsStr::new("/bin/sh")),
+    ]
+    .into_iter()
 }
 
 #[cfg(unix)]

@@ -70,7 +70,8 @@ pub async fn run<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
 
 #[cfg(unix)]
 pub async fn run_stdio() -> Result<(), RunError> {
-    run_connection(tokio::io::stdin(), tokio::io::stdout(), Owner::standalone).await
+    let owner = tokio::task::spawn_blocking(Owner::standalone).await??;
+    run_connection(tokio::io::stdin(), tokio::io::stdout(), || Ok(owner)).await
 }
 
 async fn run_connection<R, W, F>(
@@ -302,7 +303,18 @@ where
             failure.get_or_insert(error);
         }
     }
-    drop(owner);
+    #[cfg(unix)]
+    if let Some(Ok(owner)) = owner {
+        match tokio::task::spawn_blocking(move || owner.retry_residuals()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                failure.get_or_insert_with(|| RunError::Cleanup(error.to_string()));
+            }
+            Err(error) => {
+                failure.get_or_insert(error.into());
+            }
+        }
+    }
     if let Some(error) = failure {
         return Err(error);
     }
@@ -617,7 +629,7 @@ mod tests {
         let failed_pid = Arc::new(AtomicI32::new(0));
         let injected = Arc::clone(&failed_pid);
         let mut provider = tokio::spawn(run_connection(input, output, move || {
-            Ok(Owner::FailReapOnce(injected))
+            Ok(Owner::fail_reap_once(injected))
         }));
         write_frame(
             &mut host_input,
@@ -730,6 +742,208 @@ mod tests {
             failed_pid.load(Ordering::Acquire),
             -1,
             "fixture never injected the cleanup failure"
+        );
+    }
+    async fn read_provider(output: &mut tokio::io::DuplexStream) -> Option<ProviderFrame> {
+        tokio::time::timeout(Duration::from_secs(12), read_frame(output))
+            .await
+            .expect("provider frame deadline")
+            .unwrap()
+    }
+
+    async fn send_hello(input: &mut tokio::io::DuplexStream, generation: Generation) {
+        write_frame(
+            input,
+            &HostFrame::Hello {
+                protocol: TERMINAL_PROVIDER_PROTOCOL,
+                generation,
+                nonce: [2; 16],
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn send_spawn(
+        input: &mut tokio::io::DuplexStream,
+        generation: Generation,
+        id: RequestId,
+        name: &str,
+        command: &str,
+    ) {
+        write_frame(
+            input,
+            &HostFrame::Request {
+                generation,
+                id,
+                request: ProviderRequest::Spawn(TerminalSpawn {
+                    session_id: name.into(),
+                    params: PtySpawnParams {
+                        command: Some("/bin/sh".into()),
+                        args: vec!["-c".into(), command.into()],
+                        ..Default::default()
+                    },
+                    scrollback_lines: 0,
+                }),
+            },
+        )
+        .await
+        .unwrap();
+    }
+
+    async fn await_handoff(pause: &crate::process::unix::LaunchPause) -> i32 {
+        tokio::time::timeout(Duration::from_secs(3), async {
+            loop {
+                if let Some(pid) = pause.arrived() {
+                    return pid;
+                }
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        })
+        .await
+        .expect("registered child did not reach the delayed handoff")
+    }
+
+    #[tokio::test]
+    async fn delayed_exec_allows_independent_launch_then_stop() {
+        let generation = Generation(92);
+        let (mut host_input, input) = tokio::io::duplex(4096);
+        let (output, mut host_output) = tokio::io::duplex(4096);
+        let pause = crate::process::unix::LaunchPause::new();
+        let owner = Owner::pausing("delayed", pause.clone(), None);
+        let provider = tokio::spawn(run_connection(input, output, move || Ok(owner)));
+        send_hello(&mut host_input, generation).await;
+        assert!(matches!(
+            read_provider(&mut host_output).await,
+            Some(ProviderFrame::Hello { .. })
+        ));
+        send_spawn(
+            &mut host_input,
+            generation,
+            RequestId(1),
+            "delayed",
+            "exit 23",
+        )
+        .await;
+        let delayed_pid = await_handoff(&pause).await;
+        let independent = std::time::Instant::now();
+        send_spawn(
+            &mut host_input,
+            generation,
+            RequestId(2),
+            "independent",
+            "read line",
+        )
+        .await;
+        let independent_pid = loop {
+            if let Some(ProviderFrame::Response { id, result, .. }) =
+                read_provider(&mut host_output).await
+            {
+                assert_eq!(id, RequestId(2), "delayed launch crossed the fixture gate");
+                let ProviderReply::Spawn { pid: Some(pid), .. } = result.unwrap() else {
+                    panic!("missing Spawn PID");
+                };
+                break pid;
+            }
+        };
+        assert_eq!(pause.arrived(), Some(delayed_pid));
+        let independent_ms = independent.elapsed().as_millis();
+        pause.release();
+        let mut confirmed = false;
+        loop {
+            match read_provider(&mut host_output)
+                .await
+                .expect("provider exited early")
+            {
+                ProviderFrame::Response {
+                    id: RequestId(1),
+                    result: Ok(ProviderReply::Spawn { pid: Some(pid), .. }),
+                    ..
+                } => {
+                    assert_eq!(pid, delayed_pid as u32);
+                    confirmed = true;
+                }
+                ProviderFrame::Event {
+                    session_id,
+                    event: aleph_protocol::terminal_provider::ProviderEvent::Exit { exit_code, .. },
+                    ..
+                } if session_id == "delayed" => {
+                    assert!(confirmed);
+                    assert_eq!(exit_code, Some(23));
+                    break;
+                }
+                _ => {}
+            }
+        }
+        let stopped = std::time::Instant::now();
+        write_frame(&mut host_input, &HostFrame::Stop { generation })
+            .await
+            .unwrap();
+        loop {
+            if let ProviderFrame::Stopped { generation: actual } = read_provider(&mut host_output)
+                .await
+                .expect("no Stopped receipt")
+            {
+                assert_eq!(actual, generation);
+                break;
+            }
+        }
+        provider.await.unwrap().unwrap();
+        assert!(!std::path::Path::new(&format!("/proc/{independent_pid}")).exists());
+        eprintln!("handoff receipt delayed_pid={delayed_pid} independent_pid={independent_pid} independent_ms={independent_ms} exit=23 stop_ms={}", stopped.elapsed().as_millis());
+    }
+
+    #[tokio::test]
+    async fn expired_exec_reports_first_failure_and_suppresses_stopped_on_unconfirmed_cleanup() {
+        let generation = Generation(93);
+        let (mut host_input, input) = tokio::io::duplex(4096);
+        let (output, mut host_output) = tokio::io::duplex(4096);
+        let pause = crate::process::unix::LaunchPause::new();
+        let failed = Arc::new(AtomicI32::new(0));
+        let owner = Owner::pausing("delayed", pause.clone(), Some(failed.clone()));
+        let provider = tokio::spawn(run_connection(input, output, move || Ok(owner)));
+        send_hello(&mut host_input, generation).await;
+        assert!(matches!(
+            read_provider(&mut host_output).await,
+            Some(ProviderFrame::Hello { .. })
+        ));
+        let start = std::time::Instant::now();
+        send_spawn(
+            &mut host_input,
+            generation,
+            RequestId(1),
+            "delayed",
+            "exit 23",
+        )
+        .await;
+        let pid = await_handoff(&pause).await;
+        failed.store(pid, Ordering::Release);
+        write_frame(&mut host_input, &HostFrame::Stop { generation })
+            .await
+            .unwrap();
+        assert!(
+            read_provider(&mut host_output).await.is_none(),
+            "unconfirmed settlement emitted a frame"
+        );
+        let error = provider.await.unwrap().unwrap_err();
+        let RunError::Cleanup(message) = error else {
+            panic!("expected cleanup failure: {error}");
+        };
+        assert!(message.contains(&format!("PID {pid} birth ")), "{message}");
+        assert!(
+            message.contains("first failure: terminal launch handoff deadline expired"),
+            "{message}"
+        );
+        assert!(message.contains("injected cleanup failure"), "{message}");
+        assert_eq!(failed.load(Ordering::Acquire), -1);
+        assert!(
+            !std::path::Path::new(&format!("/proc/{pid}")).exists(),
+            "shutdown retry did not wait the retained child"
+        );
+        assert!(start.elapsed() < Duration::from_secs(15));
+        eprintln!(
+            "deadline receipt elapsed_ms={} stopped=false present_after_retry=false {message}",
+            start.elapsed().as_millis()
         );
     }
 }

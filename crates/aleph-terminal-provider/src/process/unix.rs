@@ -1,35 +1,105 @@
 use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, TryLockError};
 use std::time::{Duration, Instant};
 
-use super::{ContainedTerminal, ExitEvidence, Launch, CLEANUP_WAIT};
+use aleph_protocol::terminal_provider::TerminalSpawn;
+
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) use super::unix_launch::LaunchPause;
+use super::unix_launch::{launch_timeout, Handoff, PreparedLaunch, LAUNCH_WAIT};
+use super::{
+    account_shell, dimensions, ContainedTerminal, ExitEvidence, NativeError, CLEANUP_WAIT,
+};
 
 const POLL: Duration = Duration::from_millis(10);
 const CHILD_EXIT_POLL_MS: libc::c_int = 100;
-const LAUNCH_GATE_WAIT: Duration = Duration::from_secs(8);
+const STARTUP_WAIT: Duration = Duration::from_secs(3);
+// One in-progress guardian scan can precede this scan. Leave time for its
+// acknowledgement and a direct-child wait while bounding the whole attempt.
+const REMOTE_SETTLEMENT_WAIT: Duration = CLEANUP_WAIT
+    .saturating_mul(2)
+    .saturating_add(Duration::from_secs(1));
+const CHILD_CAPACITY: usize = 256;
 const CHANNEL_FD: i32 = 3;
 const REGISTER: u8 = 1;
 const REAP: u8 = 2;
+const INITIALIZED: u8 = 3;
 
 #[derive(Clone)]
-pub(crate) enum Owner {
+pub(crate) struct Owner(Arc<OwnerState>);
+
+struct OwnerState {
+    reaper: Reaper,
+    account_shell: Option<OsString>,
+    children: Mutex<Children>,
+    #[cfg(all(test, target_os = "linux"))]
+    pause: Option<(String, LaunchPause)>,
+}
+
+#[derive(Default)]
+struct Children {
+    occupied: usize,
+    residuals: Vec<PendingChild>,
+}
+
+enum Reaper {
     Local,
-    Remote(Arc<Guardian>),
+    Remote(Guardian),
     #[cfg(all(test, target_os = "linux"))]
     FailReapOnce(Arc<std::sync::atomic::AtomicI32>),
-    #[cfg(all(test, target_os = "linux"))]
-    RejectAtGate(Arc<std::sync::Barrier>, std::sync::mpsc::Sender<i32>),
 }
 
 impl Owner {
+    fn new(reaper: Reaper) -> Self {
+        Self(Arc::new(OwnerState {
+            reaper,
+            account_shell: account_shell(),
+            children: Mutex::new(Children::default()),
+            #[cfg(all(test, target_os = "linux"))]
+            pause: None,
+        }))
+    }
+
     pub(crate) fn local() -> Self {
-        Self::Local
+        static OWNER: OnceLock<Owner> = OnceLock::new();
+        if let Some(owner) = OWNER.get() {
+            return owner.clone();
+        }
+        // Account services can block. Publish only the completed snapshot so
+        // the lookup holds neither the owner registry nor the launch lock.
+        let snapshot = Self::new(Reaper::Local);
+        OWNER.get_or_init(|| snapshot).clone()
+    }
+
+    pub(super) fn account_shell(&self) -> Option<&OsStr> {
+        self.0.account_shell.as_deref()
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn fail_reap_once(pid: Arc<std::sync::atomic::AtomicI32>) -> Self {
+        Self::new(Reaper::FailReapOnce(pid))
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    pub(crate) fn pausing(
+        id: &str,
+        pause: LaunchPause,
+        fail_pid: Option<Arc<std::sync::atomic::AtomicI32>>,
+    ) -> Self {
+        let mut owner = if let Some(pid) = fail_pid {
+            Self::fail_reap_once(pid)
+        } else {
+            Self::new(Reaper::Local)
+        };
+        Arc::get_mut(&mut owner.0).unwrap().pause = Some((id.to_owned(), pause));
+        owner
     }
 
     pub(crate) fn standalone() -> io::Result<Self> {
@@ -38,35 +108,40 @@ impl Owner {
         }
         let connection = unsafe { UnixStream::from_raw_fd(CHANNEL_FD) };
         nonnegative(unsafe { libc::fcntl(CHANNEL_FD, libc::F_SETFD, libc::FD_CLOEXEC) })?;
-        connection.set_read_timeout(Some(CLEANUP_WAIT + Duration::from_secs(1)))?;
-        connection.set_write_timeout(Some(CLEANUP_WAIT))?;
-        Ok(Self::Remote(Arc::new(Guardian {
+        let owner = Self::new(Reaper::Remote(Guardian {
             connection,
             available: Mutex::new(true),
-        })))
+        }));
+        owner.guardian().unwrap().send(
+            INITIALIZED,
+            Identity { pid: 0, birth: 0 },
+            Instant::now() + STARTUP_WAIT,
+        )?;
+        Ok(owner)
     }
 
-    fn register(&self, session: Identity) -> io::Result<()> {
-        match self {
-            Self::Local => register_leader(session),
-            #[cfg(all(test, target_os = "linux"))]
-            Self::FailReapOnce(_) => register_leader(session),
-            Self::Remote(guardian) => guardian.send(REGISTER, session),
-            #[cfg(all(test, target_os = "linux"))]
-            Self::RejectAtGate(_, ready) => {
-                ready.send(session.pid).unwrap();
-                Err(io::Error::other("rejected at launch gate"))
-            }
+    fn guardian(&self) -> Option<&Guardian> {
+        match &self.0.reaper {
+            Reaper::Remote(guardian) => Some(guardian),
+            _ => None,
         }
     }
 
-    fn reap(&self, session: Identity) -> io::Result<()> {
-        match self {
-            Self::Local => reap(session),
+    fn register(&self, session: Identity, deadline: Instant) -> io::Result<()> {
+        if let Some(guardian) = self.guardian() {
+            guardian.send(REGISTER, session, deadline)
+        } else {
+            register_leader(session)
+        }
+    }
+
+    fn reap(&self, session: Identity, deadline: Instant) -> io::Result<()> {
+        match &self.0.reaper {
+            Reaper::Local => reap_until(session, deadline),
             #[cfg(all(test, target_os = "linux"))]
-            Self::FailReapOnce(failed_pid) => {
+            Reaper::FailReapOnce(failed_pid) => {
                 use std::sync::atomic::Ordering;
-                reap(session)?;
+                reap_until(session, deadline)?;
                 if failed_pid
                     .compare_exchange(session.pid, -1, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
@@ -75,26 +150,93 @@ impl Owner {
                 }
                 Ok(())
             }
-            Self::Remote(guardian) => guardian.send(REAP, session),
-            #[cfg(all(test, target_os = "linux"))]
-            Self::RejectAtGate(..) => unreachable!(),
+            Reaper::Remote(guardian) => guardian.send(REAP, session, deadline),
         }
+    }
+
+    fn settlement_deadline(&self) -> Instant {
+        let wait = if self.guardian().is_some() {
+            REMOTE_SETTLEMENT_WAIT
+        } else {
+            CLEANUP_WAIT
+        };
+        Instant::now() + wait
+    }
+
+    fn children(&self) -> std::sync::MutexGuard<'_, Children> {
+        self.0
+            .children
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    fn reserve(&self) -> io::Result<ChildSlot> {
+        let mut children = self.children();
+        if children.occupied == CHILD_CAPACITY {
+            return Err(io::Error::other(
+                "terminal child ownership capacity reached",
+            ));
+        }
+        children.occupied += 1;
+        Ok(ChildSlot {
+            owner: self.clone(),
+            pending: None,
+        })
+    }
+
+    // Move the wait owners out so native cleanup never holds the registry lock.
+    pub(crate) fn retry_residuals(&self) -> io::Result<()> {
+        let mut residuals = std::mem::take(&mut self.children().residuals);
+        let deadline = self.settlement_deadline();
+        let mut first_error = None;
+        let mut settled = 0;
+        residuals.retain_mut(|child| match child.settle(self, deadline) {
+            Ok(_) => {
+                settled += 1;
+                false
+            }
+            Err(error) => {
+                first_error.get_or_insert_with(|| child.cleanup_receipt(error));
+                true
+            }
+        });
+        let mut children = self.children();
+        children.occupied -= settled;
+        children.residuals.extend(residuals);
+        first_error.map_or(Ok(()), Err)
     }
 }
 
 pub(crate) struct Guardian {
-    // Keep the descriptor reserved for the lifetime of the owner so a shell's
-    // pre_exec can close its inherited copy even after an exchange fails.
     connection: UnixStream,
     available: Mutex<bool>,
 }
 
 impl Guardian {
-    fn send(&self, command: u8, session: Identity) -> io::Result<()> {
-        let mut available = self
-            .available
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+    fn send(&self, command: u8, session: Identity, deadline: Instant) -> io::Result<()> {
+        let timeout = || {
+            let operation = match command {
+                INITIALIZED => "initialization",
+                REGISTER => "registration",
+                REAP => "cleanup",
+                _ => "request",
+            };
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("terminal guardian {operation} deadline expired"),
+            )
+        };
+        let mut available = loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return Err(timeout());
+            }
+            match self.available.try_lock() {
+                Ok(lock) => break lock,
+                Err(TryLockError::Poisoned(error)) => break error.into_inner(),
+                Err(TryLockError::WouldBlock) => std::thread::sleep(POLL.min(remaining)),
+            }
+        };
         if !*available {
             return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
@@ -107,13 +249,25 @@ impl Guardian {
         message[1..5].copy_from_slice(&session.pid.to_ne_bytes());
         message[5..].copy_from_slice(&session.birth.to_ne_bytes());
         let mut reply = [0];
-        if let Err(error) = connection
-            .write_all(&message)
-            .and_then(|()| connection.read_exact(&mut reply))
-        {
+        let remaining = || {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                Err(timeout())
+            } else {
+                Ok(remaining)
+            }
+        };
+        connection.set_write_timeout(Some(remaining()?))?;
+        if let Err(error) = connection.write_all(&message).and_then(|()| {
+            connection.set_read_timeout(Some(remaining()?))?;
+            connection.read_exact(&mut reply)
+        }) {
             // A timed-out or partial exchange destroys the framing.
             *available = false;
             let _ = connection.shutdown(std::net::Shutdown::Both);
+            if error.kind() == io::ErrorKind::WouldBlock {
+                return Err(timeout());
+            }
             return Err(error);
         }
         if reply[0] == 0 {
@@ -145,6 +299,7 @@ pub fn supervise_stdio() -> io::Result<()> {
             Ok(())
         });
     }
+    let startup_deadline = Instant::now() + STARTUP_WAIT;
     let mut child = command.spawn()?;
     drop(inherited);
     // Release the guardian's copy of the response pipe. It still observes
@@ -159,16 +314,32 @@ pub fn supervise_stdio() -> io::Result<()> {
         io::stdin().as_fd(),
         &mut child,
         &mut sessions,
+        startup_deadline,
     );
     drop(connection);
     let cleanup = reap_registered(&mut sessions, &mut HashSet::new());
-    // The execution child owns std::process::Child handles for its leaders.
-    // Once it exits, the Linux subreaper can also wait its adopted jobs.
-    let status = child.wait();
+    // Once the execution child exits, the Linux subreaper can wait its adopted leaders.
+    let status = wait_execution(&mut child);
+    let retry = reap_registered(&mut sessions, &mut HashSet::new());
     #[cfg(target_os = "linux")]
-    let adopted = reap_adopted();
+    let adopted = if status.is_ok() {
+        reap_adopted()
+    } else {
+        Ok(())
+    };
+    for error in [
+        cleanup.as_ref().err(),
+        status.as_ref().err(),
+        retry.as_ref().err(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        eprintln!("terminal guardian: {error}");
+    }
     result.and(cleanup)?;
     let status = status?;
+    retry?;
     #[cfg(target_os = "linux")]
     adopted?;
     if status.success() {
@@ -178,6 +349,40 @@ pub fn supervise_stdio() -> io::Result<()> {
             "terminal execution child: {status}"
         )))
     }
+}
+
+fn wait_execution(child: &mut Child) -> io::Result<std::process::ExitStatus> {
+    let deadline = Instant::now() + CLEANUP_WAIT;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                format!("execution child PID {} settlement unconfirmed", child.id(),),
+            ));
+        }
+        std::thread::sleep(POLL.min(remaining));
+    }
+}
+
+fn startup_timeout() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "terminal execution startup deadline expired",
+    )
+}
+
+fn stop_uninitialized(child: &mut Child, failure: io::Error) -> io::Result<()> {
+    if let Err(error) = child.kill() {
+        eprintln!(
+            "terminal guardian: execution child PID {} termination: {error}",
+            child.id()
+        );
+    }
+    Err(failure)
 }
 
 fn reap_registered(
@@ -238,8 +443,10 @@ fn guardian_loop(
     core: BorrowedFd<'_>,
     child: &mut Child,
     sessions: &mut HashMap<i32, Identity>,
+    startup_deadline: Instant,
 ) -> io::Result<()> {
     let mut core_open = true;
+    let mut initialized = false;
     let mut settled = HashSet::new();
     loop {
         // try_wait observes our own child through the OS and caches its status
@@ -247,6 +454,15 @@ fn guardian_loop(
         if child.try_wait()?.is_some() {
             return Ok(());
         }
+        let poll_ms = if initialized {
+            CHILD_EXIT_POLL_MS
+        } else {
+            let remaining = startup_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return stop_uninitialized(child, startup_timeout());
+            }
+            CHILD_EXIT_POLL_MS.min(remaining.as_millis().max(1) as i32)
+        };
         let mut fds = [
             libc::pollfd {
                 fd: connection.as_raw_fd(),
@@ -259,7 +475,7 @@ fn guardian_loop(
                 revents: 0,
             },
         ];
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, CHILD_EXIT_POLL_MS) } < 0 {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, poll_ms) } < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
                 continue;
@@ -269,6 +485,15 @@ fn guardian_loop(
         // EOF on either liveness pipe closes the launch gate and takes over
         // every registered session. Process their identities before exiting.
         let lost = libc::POLLHUP | libc::POLLERR | libc::POLLNVAL;
+        if !initialized && (fds[0].revents & lost != 0 || fds[1].revents & lost != 0) {
+            return stop_uninitialized(
+                child,
+                io::Error::new(
+                    io::ErrorKind::BrokenPipe,
+                    "terminal startup connection closed",
+                ),
+            );
+        }
         if fds[0].revents & lost != 0 {
             return Ok(());
         }
@@ -282,8 +507,23 @@ fn guardian_loop(
             continue;
         }
         let mut message = [0; 13];
+        if !initialized {
+            let remaining = startup_deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
+                return stop_uninitialized(child, startup_timeout());
+            }
+            connection.set_read_timeout(Some(remaining))?;
+        }
         match connection.read_exact(&mut message) {
             Ok(()) => {}
+            Err(error) if !initialized => {
+                let error = if error.kind() == io::ErrorKind::WouldBlock {
+                    startup_timeout()
+                } else {
+                    error
+                };
+                return stop_uninitialized(child, error);
+            }
             Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
             Err(error) => return Err(error),
         }
@@ -292,7 +532,20 @@ fn guardian_loop(
             birth: u64::from_ne_bytes(message[5..].try_into().unwrap()),
         };
         let outcome = match message[0] {
-            REGISTER if core_open && identity.pid > 0 && !sessions.contains_key(&identity.pid) => {
+            INITIALIZED if !initialized && identity.pid == 0 && identity.birth == 0 => {
+                if Instant::now() >= startup_deadline {
+                    return stop_uninitialized(child, startup_timeout());
+                }
+                connection.set_read_timeout(Some(CLEANUP_WAIT))?;
+                initialized = true;
+                Ok(())
+            }
+            REGISTER
+                if initialized
+                    && core_open
+                    && identity.pid > 0
+                    && !sessions.contains_key(&identity.pid) =>
+            {
                 register_leader(identity).map(|()| {
                     sessions.insert(identity.pid, identity);
                 })
@@ -327,29 +580,43 @@ impl Master {
     }
 }
 
-pub(crate) struct ManagedChild {
-    child: Child,
-    session: Identity,
+struct ChildSlot {
     owner: Owner,
-    exit: Option<ExitEvidence>,
+    pending: Option<PendingChild>,
 }
 
-impl ManagedChild {
-    pub(crate) fn pid(&self) -> u32 {
-        self.child.id()
-    }
-
-    pub(crate) fn poll(&mut self) -> io::Result<Option<ExitEvidence>> {
-        if let Some(exit) = self.exit {
-            return Ok(Some(exit));
+impl Drop for ChildSlot {
+    fn drop(&mut self) {
+        if let Some(pending) = self.pending.take() {
+            self.owner.children().residuals.push(pending);
+        } else {
+            self.owner.children().occupied -= 1;
         }
-        // WNOWAIT keeps the exited leader's PID reserved until the guardian
-        // verifies every other member of the registered session is gone.
+    }
+}
+
+struct PendingChild {
+    pid: libc::pid_t,
+    registration: Registration,
+    first_failure: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Registration {
+    Pending,
+    Observed(Identity),
+    Registered(Identity),
+    Reaped(Identity),
+}
+
+impl PendingChild {
+    fn poll(&self) -> io::Result<Option<ExitEvidence>> {
+        // Keep the leader PID reserved until the session cleanup is verified.
         let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
         nonnegative(unsafe {
             libc::waitid(
                 libc::P_PID,
-                self.child.id(),
+                self.pid as libc::id_t,
                 &mut info,
                 libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
             )
@@ -361,169 +628,216 @@ impl ManagedChild {
         Ok(Some(ExitEvidence { exit_code: code }))
     }
 
-    pub(crate) fn stop(&mut self) -> io::Result<ExitEvidence> {
-        if let Some(exit) = self.exit {
-            return Ok(exit);
+    fn kill(&self) -> io::Result<()> {
+        if self.poll()?.is_none() {
+            // The only waiter holds this unreaped direct child, reserving its PID.
+            ignore_missing(
+                nonnegative(unsafe { libc::kill(self.pid, libc::SIGKILL) }).map(|_| ()),
+            )?;
         }
-        self.owner.reap(self.session)?;
-        let deadline = Instant::now() + CLEANUP_WAIT;
-        loop {
-            if let Some(status) = self.child.try_wait()? {
-                let exit = ExitEvidence {
-                    exit_code: status.code().map(|code| code as u32),
-                };
-                self.exit = Some(exit);
-                return Ok(exit);
+        Ok(())
+    }
+
+    fn settle(&mut self, owner: &Owner, deadline: Instant) -> io::Result<ExitEvidence> {
+        if Instant::now() >= deadline {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "terminal cleanup deadline expired",
+            ));
+        }
+        match self.registration {
+            Registration::Registered(session) => {
+                if let Err(error) = owner.reap(session, deadline) {
+                    let _ = self.kill();
+                    return Err(error);
+                }
+                self.registration = Registration::Reaped(session);
             }
-            if Instant::now() >= deadline {
+            Registration::Pending | Registration::Observed(_) => self.kill()?,
+            Registration::Reaped(_) => {}
+        }
+        loop {
+            let mut status = 0;
+            let waited = unsafe { libc::waitpid(self.pid, &mut status, libc::WNOHANG) };
+            if waited == self.pid {
+                let exit_code = libc::WIFEXITED(status).then(|| libc::WEXITSTATUS(status) as u32);
+                return Ok(ExitEvidence { exit_code });
+            }
+            if waited < 0 {
+                let error = io::Error::last_os_error();
+                if error.kind() != io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return Err(io::Error::new(
                     io::ErrorKind::TimedOut,
                     "terminal leader has not exited",
                 ));
             }
-            std::thread::sleep(POLL);
+            std::thread::sleep(POLL.min(remaining));
+        }
+    }
+
+    fn cleanup_receipt(&self, error: io::Error) -> io::Error {
+        let identity = match self.registration {
+            Registration::Pending => format!("PID {}", self.pid),
+            Registration::Observed(session)
+            | Registration::Registered(session)
+            | Registration::Reaped(session) => {
+                format!("PID {} birth {}", session.pid, session.birth)
+            }
+        };
+        let first = self
+            .first_failure
+            .as_deref()
+            .map_or_else(String::new, |failure| format!("first failure: {failure}; "));
+        io::Error::new(
+            error.kind(),
+            format!("{identity} settlement unconfirmed: {first}{error}"),
+        )
+    }
+}
+
+pub(crate) struct ManagedChild {
+    slot: Option<ChildSlot>,
+    pid: u32,
+    exit: Option<ExitEvidence>,
+    stop_error: Option<String>,
+}
+
+impl ManagedChild {
+    pub(crate) fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    pub(crate) fn poll(&mut self) -> io::Result<Option<ExitEvidence>> {
+        if let Some(error) = &self.stop_error {
+            return Err(io::Error::other(error.clone()));
+        }
+        if let Some(exit) = self.exit {
+            return Ok(Some(exit));
+        }
+        self.slot.as_ref().unwrap().pending.as_ref().unwrap().poll()
+    }
+
+    pub(crate) fn stop(&mut self) -> io::Result<ExitEvidence> {
+        if let Some(exit) = self.exit {
+            return Ok(exit);
+        }
+        if let Some(error) = &self.stop_error {
+            return Err(io::Error::other(error.clone()));
+        }
+        let mut slot = self.slot.take().unwrap();
+        let child = slot.pending.as_mut().unwrap();
+        match child.settle(&slot.owner, slot.owner.settlement_deadline()) {
+            Ok(exit) => {
+                slot.pending = None;
+                self.exit = Some(exit);
+                Ok(exit)
+            }
+            Err(error) => {
+                let first_failure = error.to_string();
+                let receipt = child.cleanup_receipt(error);
+                child.first_failure = Some(first_failure);
+                self.stop_error = Some(receipt.to_string());
+                Err(receipt)
+            }
         }
     }
 }
 
-pub(super) fn spawn(launch: Launch, owner: &Owner) -> io::Result<ContainedTerminal> {
-    let (master, slave) = open_pty(launch.rows, launch.cols)?;
-    let reader = master.try_clone()?;
-    let writer = master.try_clone()?;
-
+pub(super) fn spawn(
+    options: &TerminalSpawn,
+    owner: &Owner,
+) -> Result<ContainedTerminal, NativeError> {
+    if matches!(owner.0.reaper, Reaper::Local) {
+        let _ = owner.retry_residuals();
+    }
+    let prepared =
+        PreparedLaunch::new(options, owner.account_shell()).map_err(NativeError::Launch)?;
     #[cfg(all(test, target_os = "linux"))]
-    if let Owner::RejectAtGate(barrier, _) = owner {
-        barrier.wait();
-    }
-    // Even CLOEXEC descriptors are inherited until exec. Serialize native
-    // terminal launches until the gate endpoints and child handoff are settled.
-    static LAUNCH_LOCK: Mutex<()> = Mutex::new(());
-    let launch_lock = LAUNCH_LOCK
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let (mut ready, ready_to_parent) = UnixStream::pair()?;
-    ready.set_read_timeout(Some(CLEANUP_WAIT))?;
-    ready_to_parent.set_write_timeout(Some(CLEANUP_WAIT))?;
-    let (gate_from_parent, mut gate) = UnixStream::pair()?;
-    // The child must also leave the gate if registration doesn't finish.
-    gate_from_parent.set_read_timeout(Some(LAUNCH_GATE_WAIT))?;
-    gate.set_write_timeout(Some(CLEANUP_WAIT))?;
-    let (parent_ready, parent_gate) = (ready.as_raw_fd(), gate.as_raw_fd());
-    let guardian_fd = match owner {
-        Owner::Remote(guardian) => Some(guardian.connection.as_raw_fd()),
-        _ => None,
-    };
-    let mut command = Command::new(&launch.program);
-    if launch.login {
-        let name = launch
-            .program
-            .file_name()
-            .unwrap_or(launch.program.as_os_str());
-        let mut login_name = std::ffi::OsString::from("-");
-        login_name.push(name);
-        command.arg0(login_name);
-    }
-    command
-        .args(launch.args)
-        .env_clear()
-        .envs(launch.env)
-        .current_dir(launch.cwd)
-        .stdin(Stdio::from(slave.try_clone()?))
-        .stdout(Stdio::from(slave.try_clone()?))
-        .stderr(Stdio::from(slave));
-    // Rust's spawn waits for exec. A scoped launch thread lets this thread
-    // register the child while pre_exec waits at the private pipe gate. The
-    // child only invokes async-signal-safe calls before the shell exec.
-    unsafe {
-        command.pre_exec(move || {
-            libc::close(parent_ready);
-            libc::close(parent_gate);
-            if let Some(fd) = guardian_fd {
-                libc::close(fd);
-            }
-            nonnegative(libc::setsid())?;
-            #[cfg(target_os = "linux")]
-            let set_controlling_tty = libc::TIOCSCTTY;
-            #[cfg(target_os = "macos")]
-            let set_controlling_tty = libc::c_ulong::from(libc::TIOCSCTTY);
-            nonnegative(libc::ioctl(libc::STDIN_FILENO, set_controlling_tty, 0))?;
-            let pid = libc::getpid().to_ne_bytes();
-            if libc::write(ready_to_parent.as_raw_fd(), pid.as_ptr().cast(), pid.len())
-                != pid.len() as isize
-            {
-                return Err(io::Error::last_os_error());
-            }
-            let mut signal = 0u8;
-            if libc::read(
-                gate_from_parent.as_raw_fd(),
-                (&mut signal as *mut u8).cast(),
-                1,
-            ) != 1
-                || signal != 1
-            {
-                return Err(io::Error::from_raw_os_error(libc::ECANCELED));
-            }
-            Ok(())
-        });
-    }
-    let (child, session) = std::thread::scope(|scope| {
-        let spawn = std::thread::Builder::new().spawn_scoped(scope, move || command.spawn())?;
-        let mut pid = [0; 4];
-        let received = ready.read_exact(&mut pid);
-        let closed_before_ready =
-            matches!(&received, Err(error) if error.kind() == io::ErrorKind::UnexpectedEof);
-        let mut registered = None;
-        let launch_result = received.and_then(|()| {
-            let session = identity(i32::from_ne_bytes(pid))?
-                .ok_or_else(|| io::Error::other("PTY launch gate lost its process"))?
-                .identity;
-            owner.register(session)?;
-            registered = Some(session);
-            gate.write_all(&[1])?;
-            Ok(session)
-        });
-        // Wake the child while reserving both parent descriptor numbers until
-        // pre_exec has closed its inherited copies, even if readiness timed out.
-        let _ = gate.shutdown(std::net::Shutdown::Write);
-        let child_result = spawn
-            .join()
-            .map_err(|_| io::Error::other("PTY launch thread panicked"))
-            .and_then(|result| result);
-        drop(gate);
-        drop(ready);
-        drop(launch_lock);
-        match (launch_result, child_result) {
-            (Ok(session), Ok(child)) => Ok((child, session)),
-            (gate_result, child_result) => {
-                if let Some(session) = registered {
-                    if let Err(error) = owner.reap(session) {
-                        eprintln!("terminal launch: session {} cleanup: {error}", session.pid);
-                    }
-                }
-                let gate_error = gate_result.err();
-                let child_error = child_result.err();
-                // A pre-exec failure closes readiness without a message.
-                // Otherwise the first gate error precedes child cancellation.
-                let first_error = if closed_before_ready {
-                    child_error.or(gate_error)
-                } else {
-                    gate_error.or(child_error)
-                };
-                Err(first_error.unwrap())
+    let prepared = {
+        let mut prepared = prepared;
+        if let Some((id, pause)) = &owner.0.pause {
+            if id == &options.session_id {
+                prepared.pause = Some(pause.clone());
             }
         }
-    })?;
+        prepared
+    };
+    let (rows, cols) = dimensions(options.params.rows, options.params.cols);
+    launch(prepared, rows, cols, owner)
+}
+
+fn launch(
+    mut prepared: PreparedLaunch,
+    rows: u16,
+    cols: u16,
+    owner: &Owner,
+) -> Result<ContainedTerminal, NativeError> {
+    let mut slot = owner.reserve().map_err(NativeError::Launch)?;
+    let (master, slave) = open_pty(rows, cols).map_err(NativeError::Launch)?;
+    let reader = master.try_clone().map_err(NativeError::Launch)?;
+    let writer = master.try_clone().map_err(NativeError::Launch)?;
+    let deadline = Instant::now() + LAUNCH_WAIT;
+    let mut handoff = Handoff::fork(&mut prepared, &slave).map_err(NativeError::Launch)?;
+    let pid = handoff.pid;
+    slot.pending = Some(PendingChild {
+        pid,
+        registration: Registration::Pending,
+        first_failure: None,
+    });
+    drop(slave);
+    let child = slot.pending.as_mut().unwrap();
+    let outcome = (|| {
+        handoff.ready(deadline)?;
+        let session = identity(pid)?
+            .ok_or_else(|| io::Error::other("PTY launch gate lost its process"))?
+            .identity;
+        child.registration = Registration::Observed(session);
+        owner.register(session, deadline)?;
+        child.registration = Registration::Registered(session);
+        if Instant::now() >= deadline {
+            return Err(launch_timeout());
+        }
+        handoff.release();
+        let label = handoff
+            .exec(deadline)?
+            .ok_or_else(|| prepared.missing_program())?;
+        if child.poll()?.is_some_and(|exit| exit.exit_code.is_none()) {
+            return Err(io::Error::other(
+                "terminal child was signaled during the exec handoff",
+            ));
+        }
+        prepared.label(label).map(str::to_owned)
+    })();
+    let label = match outcome {
+        Ok(label) => label,
+        Err(first) => {
+            handoff.cancel();
+            child.first_failure = Some(first.to_string());
+            return match child.settle(owner, owner.settlement_deadline()) {
+                Ok(_) => {
+                    slot.pending = None;
+                    Err(NativeError::Launch(first))
+                }
+                Err(error) => Err(NativeError::Cleanup(child.cleanup_receipt(error))),
+            };
+        }
+    };
     Ok(ContainedTerminal {
         master: Master(Some(master)),
         reader: Box::new(reader),
         writer: Box::new(writer),
         child: ManagedChild {
-            child,
-            session,
-            owner: owner.clone(),
+            slot: Some(slot),
+            pid: pid as u32,
             exit: None,
+            stop_error: None,
         },
-        label: launch.label,
+        label,
     })
 }
 
@@ -610,7 +924,10 @@ fn register_leader(leader: Identity) -> io::Result<()> {
 }
 
 fn reap(leader: Identity) -> io::Result<()> {
-    let deadline = Instant::now() + CLEANUP_WAIT;
+    reap_until(leader, Instant::now() + CLEANUP_WAIT)
+}
+
+fn reap_until(leader: Identity, deadline: Instant) -> io::Result<()> {
     let mut empty = false;
     loop {
         if identity(leader.pid)?.is_some_and(|proc| proc.identity != leader) {
@@ -641,13 +958,14 @@ fn reap(leader: Identity) -> io::Result<()> {
             return Ok(());
         }
         empty = !live;
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "live processes remain in terminal session",
             ));
         }
-        std::thread::sleep(POLL);
+        std::thread::sleep(POLL.min(remaining));
     }
 }
 
@@ -938,7 +1256,14 @@ mod tests {
         std::thread::scope(|scope| {
             scope.spawn(move || {
                 let mut sessions = HashMap::new();
-                guardian_loop(&mut connection, core.as_fd(), &mut child, &mut sessions).unwrap();
+                guardian_loop(
+                    &mut connection,
+                    core.as_fd(),
+                    &mut child,
+                    &mut sessions,
+                    Instant::now() + STARTUP_WAIT,
+                )
+                .unwrap();
                 finished.send(child.wait().unwrap().code()).unwrap();
             });
             let status = receipt.recv_timeout(CLEANUP_WAIT);
@@ -960,7 +1285,10 @@ mod tests {
         let first = Identity { pid: 101, birth: 1 };
         let second = Identity { pid: 102, birth: 2 };
         assert!(matches!(
-            guardian.send(REAP, first).unwrap_err().kind(),
+            guardian
+                .send(REAP, first, Instant::now() + Duration::from_millis(40))
+                .unwrap_err()
+                .kind(),
             io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
         ));
         let mut request = [0; 13];
@@ -969,7 +1297,9 @@ mod tests {
         // Hold the first reply until the request has already timed out.
         let _ = peer.write_all(&[0]);
         assert!(
-            guardian.send(REGISTER, second).is_err(),
+            guardian
+                .send(REGISTER, second, Instant::now() + CLEANUP_WAIT)
+                .is_err(),
             "the stale REAP receipt authorized REGISTER"
         );
         assert_eq!(
@@ -984,25 +1314,25 @@ mod tests {
         let (connection, mut peer) = UnixStream::pair().unwrap();
         connection.set_read_timeout(Some(CLEANUP_WAIT)).unwrap();
         peer.set_read_timeout(Some(CLEANUP_WAIT)).unwrap();
-        let owner = Owner::Remote(Arc::new(Guardian {
+        let owner = Owner::new(Reaper::Remote(Guardian {
             connection,
             available: Mutex::new(true),
         }));
         let cwd = tempfile::tempdir().unwrap();
-        let launch = Launch {
-            program: "/bin/sh".into(),
-            args: ["-c", ": > started"].map(Into::into).into(),
-            env: Default::default(),
-            cwd: cwd.path().into(),
-            login: false,
-            rows: 24,
-            cols: 80,
-            label: "sh".into(),
+        let options = TerminalSpawn {
+            session_id: "rejected".to_owned(),
+            params: aleph_protocol::capability::PtySpawnParams {
+                command: Some("/bin/sh".to_owned()),
+                args: vec!["-c".to_owned(), ": > started".to_owned()],
+                cwd: Some(cwd.path().to_str().unwrap().to_owned()),
+                ..Default::default()
+            },
+            scrollback_lines: 0,
         };
         let (done, result) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
             scope.spawn(move || {
-                done.send(spawn(launch, &owner).err()).unwrap();
+                done.send(spawn(&options, &owner).err()).unwrap();
             });
             let mut request = [0; 13];
             peer.read_exact(&mut request).unwrap();
@@ -1028,68 +1358,44 @@ mod tests {
         });
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
-    fn concurrent_rejected_launches_close_both_child_gates() {
-        let (ready, children) = std::sync::mpsc::channel();
-        let owner = Owner::RejectAtGate(Arc::new(std::sync::Barrier::new(2)), ready);
-        let (done, results) = std::sync::mpsc::channel();
-        let dir = tempfile::tempdir().unwrap();
-        let workers: Vec<_> = (0..2)
-            .map(|id| {
-                let owner = owner.clone();
-                let done = done.clone();
-                let cwd = dir.path().to_owned();
-                std::thread::spawn(move || {
-                    let launch = Launch {
-                        program: "/bin/sh".into(),
-                        args: vec!["-c".into(), format!("echo opened > started-{id}").into()],
-                        env: Default::default(),
-                        cwd,
-                        login: false,
-                        rows: 24,
-                        cols: 80,
-                        label: "sh".into(),
-                    };
-                    done.send(spawn(launch, &owner).is_err()).unwrap();
-                })
-            })
-            .collect();
-        let mut handles = Vec::new();
-        for _ in 0..2 {
-            let pid = children.recv_timeout(Duration::from_secs(3)).unwrap();
-            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-            if fd >= 0 {
-                handles.push(unsafe { File::from_raw_fd(fd as i32) });
-            }
+    fn guardian_terminates_an_uninitialized_execution_child_on_deadline_or_core_eof() {
+        use std::os::unix::process::ExitStatusExt;
+        for early_eof in [false, true] {
+            let (mut connection, _peer) = UnixStream::pair().unwrap();
+            let (core, core_peer) = UnixStream::pair().unwrap();
+            let mut child = Command::new("/bin/sleep").arg("20").spawn().unwrap();
+            let pid = child.id();
+            let now = Instant::now();
+            let deadline = if early_eof {
+                STARTUP_WAIT
+            } else {
+                Duration::from_millis(75)
+            };
+            let _core_peer = (!early_eof).then_some(core_peer);
+            let error = guardian_loop(
+                &mut connection,
+                core.as_fd(),
+                &mut child,
+                &mut HashMap::new(),
+                now + deadline,
+            )
+            .unwrap_err();
+            let status = wait_execution(&mut child).unwrap();
+            assert_eq!(status.signal(), Some(libc::SIGKILL));
+            assert!(now.elapsed() < STARTUP_WAIT);
+            assert_eq!(
+                error.kind(),
+                if early_eof {
+                    io::ErrorKind::BrokenPipe
+                } else {
+                    io::ErrorKind::TimedOut
+                }
+            );
+            eprintln!(
+                "startup receipt eof={early_eof} pid={pid} elapsed_ms={} status={status}",
+                now.elapsed().as_millis()
+            );
         }
-        let outcomes: Vec<_> = (0..2)
-            .map(|_| results.recv_timeout(Duration::from_millis(500)))
-            .collect();
-        // Recover the pre-fix deadlock without leaving forked test children.
-        for handle in handles {
-            unsafe {
-                libc::syscall(
-                    libc::SYS_pidfd_send_signal,
-                    handle.as_raw_fd(),
-                    libc::SIGKILL,
-                    0,
-                    0,
-                );
-            }
-        }
-        for worker in workers {
-            worker.join().unwrap();
-        }
-        assert_eq!(
-            outcomes,
-            vec![Ok(true), Ok(true)],
-            "inherited write ends kept both launch gates open"
-        );
-        assert_eq!(
-            dir.path().read_dir().unwrap().count(),
-            0,
-            "user code crossed the rejected launch gate"
-        );
     }
 }
