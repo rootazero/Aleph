@@ -940,6 +940,27 @@ async function verifyProviderSettings(page, frames, step, shot) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function verifyExecutionSettings(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Configure execution limits', exact: true }).click();
+  const field = page.getByRole('textbox', { name: 'Timeout in seconds', exact: true });
+  await field.waitFor();
+  const before = frames[0].response.result;
+  const timeout = before.default_timeout_secs === 95 ? 96 : 95;
+  await field.fill(String(timeout));
+  await page.getByRole('button', { name: 'Save execution limits', exact: true }).click();
+  await page.getByText(/^Execution limits saved./).waitFor();
+  assert.deepEqual(frames.map(({ request }) => request.method), [
+    'execution_config.get', 'execution_config.update', 'execution_config.get',
+  ]);
+  assert.deepEqual(frames[1].request.params, { default_timeout_secs: timeout });
+  assert.equal(frames[1].response.result.success, true);
+  assert.deepEqual(frames[2].response.result, { ...before, default_timeout_secs: timeout });
+  await page.screenshot({ path: shot('execution-settings-narrow') });
+  step('execution_settings', { timeout, narrowWidth: 390, impact: frames[1].response.result.reload_impact.kind });
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifyGatewayLogs(page, frames, step, shot) {
   const info = 'qa INFO S5 synthetic info line';
   const warning = 'qa WARN S5 synthetic warning line';
@@ -989,6 +1010,7 @@ async function run(fixturePath) {
     const logFrames = fixture.gateway_logs ? recordRpcFrames(page, 'daemon.logs') : [];
     const behaviorFrames = fixture.gateway_behavior ? recordRpcFrames(page, 'behavior_config.') : null;
     const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
+    const executionSettingsFrames = fixture.execution_settings ? recordRpcFrames(page, 'execution_config.') : null;
     const subagentFrames = fixture.subagents ? recordRpcFrames(page, 'subagent.') : [];
     const projectFrames = fixture.projects ? recordRpcFrames(page, 'projects.') : [];
     const projectBoardFrames = fixture.project_board ? {
@@ -1255,6 +1277,7 @@ async function run(fixturePath) {
     await page.getByLabel('Settings', { exact: true }).first().click();
     if (behaviorFrames) await verifyGatewayBehavior(page, behaviorFrames, step, shot);
     if (providerSettingsFrames) await verifyProviderSettings(page, providerSettingsFrames, step, shot);
+    if (executionSettingsFrames) await verifyExecutionSettings(page, executionSettingsFrames, step, shot);
     const moveUp = page.getByLabel('Move Capabilities up');
     const menuSize = await page.getByRole('button', { name: /^Move .* up$/ }).count();
     // The first entry cannot move further; extra presses are harmless.

@@ -346,6 +346,25 @@ test("Settings confirms the default provider against the Gateway directory and s
   await app.waitFor("Secondary provider · Default");
 });
 
+test("Settings sends only the changed execution limit and shows the Core restart verdict", async () => {
+  let timeout = 90;
+  const app = await openPanel({ host: { handlers: gateway({
+    "execution_config.get": () => ({ default_timeout_secs: timeout, max_iterations: 40 }),
+    "execution_config.update": (params) => {
+      timeout = (params as { default_timeout_secs: number }).default_timeout_secs;
+      return { success: true, reload_impact: { kind: "restart" } };
+    },
+  }) } });
+  await app.press("label:Settings");
+  await app.press("Configure execution limits");
+  await app.waitFor("label:Timeout in seconds");
+  await app.type("label:Timeout in seconds", "5");
+  await app.press("Save execution limits");
+  await app.waitFor("Execution limits saved. The Gateway requires a restart.");
+  expect(rpcParams(app, "execution_config.update")).toEqual([{ default_timeout_secs: 905 }]);
+  expect(rpcCalls(app, "execution_config.get")).toBe(2);
+});
+
 test("a hidden module releases its subscriptions", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
   await app.waitFor("Gateway: healthy");

@@ -609,6 +609,7 @@ verified = true
                     'gateway_logs': args.gateway_logs,
                     'gateway_behavior': args.gateway_behavior,
                     'provider_settings': args.provider_settings,
+                    'execution_settings': args.execution_settings,
                     'subagents': args.subagents,
                     'projects': with_projects,
                     'project_workspace': args.project_workspace,
@@ -720,6 +721,12 @@ verified = true
 
                 web_report = json.loads((out / 'web-report.json').read_text(encoding='utf-8'))
                 web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
+                if args.execution_settings:
+                    limits = next(step for step in web_report['steps'] if step['name'] == 'execution_settings')
+                    config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
+                    execution = config.get('execution', {})
+                    require(execution.get('default_timeout_secs') == limits['timeout'],
+                            'Execution timeout was not persisted')
                 if args.project_chat:
                     chat = next(step for step in web_report['steps'] if step['name'] == 'project_chat')
                     with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
@@ -868,6 +875,7 @@ def main():
     parser.add_argument('--usage', action='store_true', help='verify live Core lane and run-slot occupancy')
     parser.add_argument('--gateway-logs', action='store_true', help='verify filters on a synthetic log file in the fixture profile')
     parser.add_argument('--gateway-behavior', action='store_true', help='verify the Gateway reply mode through Settings and persisted TOML')
+    parser.add_argument('--execution-settings', action='store_true', help='verify an execution timeout patch and persisted TOML')
     parser.add_argument('--provider-settings', action='store_true', help='verify redacted provider reads and a persisted default provider switch')
     parser.add_argument('--subagents', action='store_true', help='verify the scoped subagent tree with an idle Gateway')
     parser.add_argument('--projects', action='store_true', help='verify the scoped project directory and room overview')
