@@ -132,9 +132,22 @@ impl MarkdownSessionStore {
     }
 
     /// Read the first UTF-8 page of the stored archive transcript.
-    pub async fn read_transcript_preview(
+    pub async fn read_transcript_preview(&self, session_id: &str) -> std::io::Result<(String, bool)> {
+        self.read_archive_preview(session_id, "transcript.md").await
+    }
+
+    /// Read the first UTF-8 page of recorded tool output.
+    pub(crate) async fn read_tool_outputs_preview(
         &self,
         session_id: &str,
+    ) -> std::io::Result<(String, bool)> {
+        self.read_archive_preview(session_id, "tool_outputs.md").await
+    }
+
+    async fn read_archive_preview(
+        &self,
+        session_id: &str,
+        filename: &'static str,
     ) -> std::io::Result<(String, bool)> {
         const LIMIT: usize = 64 * 1024;
         let base = fs::canonicalize(&self.base_dir).await?;
@@ -142,7 +155,7 @@ impl MarkdownSessionStore {
             .join("raw")
             .join("sessions")
             .join(session_directory_key(session_id))
-            .join("transcript.md");
+            .join(filename);
         if fs::canonicalize(&path).await? != path || !fs::symlink_metadata(&path).await?.is_file() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
