@@ -15,8 +15,8 @@
 //!   `live_events`), or the host's own `connection.stale` when the client
 //!   dropped frames — the Panel then refetches instead of trusting its view
 //!
-//! The desktop Panel reaches only a local Gateway over Desktop IPC, never a
-//! WebSocket: any other target reports `unavailable`.
+//! Local uses Desktop IPC when supported. Remote uses the verified device
+//! connection through the Gateway WebSocket.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -69,7 +69,7 @@ const LIVENESS_TICK: Duration = Duration::from_secs(1);
 pub(crate) enum Target {
     Local(PathBuf),
     Remote(String),
-    #[cfg(feature = "embedded-core")]
+    #[cfg(all(unix, feature = "embedded-core"))]
     Bundled,
     Unavailable(&'static str),
 }
@@ -83,9 +83,9 @@ impl Target {
             return Target::Unavailable("Desktop IPC is unavailable on this platform");
         }
         let Some(path) = ipc.map(PathBuf::from) else {
-            #[cfg(feature = "embedded-core")]
+            #[cfg(all(unix, feature = "embedded-core"))]
             return Target::Bundled;
-            #[cfg(not(feature = "embedded-core"))]
+            #[cfg(not(all(unix, feature = "embedded-core")))]
             return Target::Unavailable("ALEPH_SHELL_PANEL_IPC is not set");
         };
         if !path.is_absolute() || path.file_name().is_none() {
@@ -174,7 +174,7 @@ impl Handle {
         let voice_available = voice_available && !matches!(target, Target::Remote(_));
         let state = match target {
             Target::Local(_) | Target::Remote(_) => "connecting",
-            #[cfg(feature = "embedded-core")]
+            #[cfg(all(unix, feature = "embedded-core"))]
             Target::Bundled => "connecting",
             Target::Unavailable(_) => "unavailable",
         };
@@ -421,7 +421,7 @@ impl Shared {
                     .map_err(str::to_owned);
             }
             Target::Local(path) => path.clone(),
-            #[cfg(feature = "embedded-core")]
+            #[cfg(all(unix, feature = "embedded-core"))]
             Target::Bundled => aleph_desktop_host::local_server::bundled_desktop_endpoint().await?,
             Target::Unavailable(reason) => return Err((*reason).to_owned()),
         };
@@ -729,9 +729,9 @@ mod tests {
             Target::resolve(Some(remote), Some(socket.clone().into())),
             Target::Remote(remote.into()),
         );
-        #[cfg(feature = "embedded-core")]
+        #[cfg(all(unix, feature = "embedded-core"))]
         assert_eq!(Target::resolve(None, None), Target::Bundled);
-        #[cfg(not(feature = "embedded-core"))]
+        #[cfg(not(all(unix, feature = "embedded-core")))]
         assert!(matches!(
             Target::resolve(None, None),
             Target::Unavailable(_)

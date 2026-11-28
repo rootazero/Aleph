@@ -12,7 +12,7 @@ path = "src/lib.rs"
 default = ["embedded-core"]
 embedded-core = ["dep:aleph-desktop-host"]
 qa-service = ["aleph-client/qa-service"]
-# Opt-in embedded TSX Panel on macOS and Linux. Runs `interfaces/panel`
+# Opt-in embedded TSX Panel on macOS, Linux and Windows. Runs `interfaces/panel`
 # in an NSH AppView with ALEPH_SHELL_PANEL=tsx. Build the Panel bundle first
 # with `just panel-tsx-bundle`.
 # Keep the platform /crypto feature off. The Panel does not use the crypto global.
@@ -22,6 +22,7 @@ tsx-panel = [
     "dep:objc2-avf-audio",
     "nsh-platform-macos/js",
     "nsh-platform-linux/js",
+    "nsh-platform-windows/js",
 ]
 
 [dependencies]
