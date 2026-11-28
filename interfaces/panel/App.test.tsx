@@ -94,12 +94,19 @@ test("Dashboard reads scoped metrics and rescans the Core runtime inventory", as
   await app.waitFor("Gateway: healthy");
 });
 
-test("Scheduled jobs shows the scoped Core history for the selected job", async () => {
+test("Scheduled jobs shows scoped history and confirms status changes through Core", async () => {
   const job = { id: "job-qa", name: "Release notes", enabled: false, parked: false,
     schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main",
     session_target: "isolated", prompt: "Release reminder" };
+  const changes: unknown[] = [];
   const app = await openPanel({ host: { handlers: gateway({
-    "cron.list": () => ({ jobs: [job] }),
+    "cron.list": () => ({ jobs: [{ ...job }] }),
+    "cron.toggle": (params) => {
+      changes.push(params);
+      const { job_id, enabled } = params as { job_id: string; enabled: boolean };
+      if (enabled) job.enabled = true;
+      return { job_id, enabled };
+    },
     "cron.runs": (params) => {
       expect(params).toEqual({ job_id: job.id, limit: 20 });
       return { runs: [{ id: "run-qa", status: "ok", started_at: 1700000000000, duration_ms: 23 }] };
@@ -112,8 +119,14 @@ test("Scheduled jobs shows the scoped Core history for the selected job", async 
   await app.waitFor("Schedule · Every 60 seconds");
   await app.waitFor("23 ms");
   expect(rpcCalls(app, "cron.runs")).toBe(1);
+  await app.press("Enable scheduled job");
+  await app.waitFor("Job status · Enabled");
+  await app.press("Disable scheduled job");
+  await app.waitFor("The requested job status could not be confirmed.");
+  expect(app.shows("Job status · Enabled")).toBe(true);
+  expect(changes).toEqual([{ job_id: job.id, enabled: true }, { job_id: job.id, enabled: false }]);
   await app.press("All scheduled jobs");
-  await app.waitFor("Release notes · Disabled");
+  await app.waitFor("Release notes · Enabled");
   expect(app.shows("23 ms")).toBe(false);
 });
 
