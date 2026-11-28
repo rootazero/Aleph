@@ -1,6 +1,10 @@
 use std::io;
 use std::sync::Arc;
 
+use aleph_protocol::terminal_provider::{
+    Generation, HostFrame, ProviderOperation, ProviderRequest, RequestId,
+};
+
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore, TryAcquireError};
 
 pub const MAX_IN_FLIGHT: usize = 8;
@@ -44,8 +48,50 @@ pub struct RequestAdmission {
 }
 
 pub struct AdmittedRequest<T> {
-    pub request: T,
-    pub admission: RequestAdmission,
+    request: T,
+    admission: RequestAdmission,
+}
+
+impl<T> AdmittedRequest<T> {
+    /// Retain the admission separately from the host-side pending request.
+    pub fn into_parts(self) -> (T, RequestAdmission) {
+        (self.request, self.admission)
+    }
+}
+
+/// One response credit bound to an admitted host request. Only the worker
+/// request queue can mint it, and sending a response consumes it.
+#[must_use]
+pub struct RequestPermit {
+    pub(crate) generation: Generation,
+    pub(crate) id: RequestId,
+    pub(crate) operation: ProviderOperation,
+    _admission: RequestAdmission,
+}
+
+impl AdmittedRequest<HostFrame> {
+    /// Use on the provider side after accepting the request's generation and
+    /// ID. The connection owner rejects repeated IDs before queueing.
+    pub fn into_provider_request(self) -> io::Result<(ProviderRequest, RequestPermit)> {
+        let HostFrame::Request {
+            generation,
+            id,
+            request,
+        } = self.request
+        else {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "expected a terminal provider request",
+            ));
+        };
+        let permit = RequestPermit {
+            generation,
+            id,
+            operation: request.operation(),
+            _admission: self.admission,
+        };
+        Ok((request, permit))
+    }
 }
 
 impl<T> Clone for RequestSender<T> {

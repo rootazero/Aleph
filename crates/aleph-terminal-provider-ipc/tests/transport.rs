@@ -7,10 +7,11 @@ use aleph_protocol::framing::DEFAULT_MAX_PAYLOAD_BYTES;
 use aleph_protocol::pty::{PtyScreenFrame, PtyScreenPatch};
 use aleph_protocol::terminal_provider::{
     Generation, HostFrame, ProviderEvent, ProviderFrame, ProviderOperation, ProviderReply,
-    RequestId, TERMINAL_PROVIDER_PROTOCOL,
+    ProviderRequest, RequestId, TERMINAL_PROVIDER_PROTOCOL,
 };
 use aleph_terminal_provider_ipc::{
-    provider_output, read_frame, request_channel, write_frame, MAX_IN_FLIGHT, RELIABLE_CAPACITY,
+    provider_output, read_frame, request_channel, write_frame, RequestPermit, RequestReceiver,
+    RequestSender, MAX_IN_FLIGHT, RELIABLE_CAPACITY,
 };
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::time::timeout;
@@ -55,7 +56,7 @@ async fn rejects_truncated_frame_and_unknown_variant() {
         read_frame::<HostFrame>(&mut Cursor::new([])).await.unwrap(),
         None
     );
-    let encoded = physical(br#"{"message":{"kind":"stop","generation":1}}"#);
+    let encoded = physical(br#"{"message":{"stop":{"generation":1}}}"#);
     for prefix in 1..encoded.len() {
         assert_eq!(
             read_frame::<HostFrame>(&mut Cursor::new(&encoded[..prefix]))
@@ -67,8 +68,8 @@ async fn rejects_truncated_frame_and_unknown_variant() {
         );
     }
     for body in [
-        br#"{"message":{"kind":"future"}}"#.as_slice(),
-        br#"{"message":{"kind":"stop","generation":}}"#,
+        br#"{"message":{"future":{}}}"#.as_slice(),
+        br#"{"message":{"stop":{"generation":}}}"#,
         b"{\"message\":\"\xff\"}",
     ] {
         assert_eq!(
@@ -123,6 +124,55 @@ fn response(id: u64) -> ProviderFrame {
     }
 }
 
+async fn permit(
+    sender: &RequestSender<HostFrame>,
+    worker: &mut RequestReceiver<HostFrame>,
+    id: u64,
+    request: ProviderRequest,
+) -> RequestPermit {
+    sender
+        .reserve()
+        .await
+        .unwrap()
+        .enqueue(HostFrame::Request {
+            generation: Generation(3),
+            id: RequestId(id),
+            request,
+        })
+        .unwrap();
+    worker
+        .recv()
+        .await
+        .unwrap()
+        .into_provider_request()
+        .unwrap()
+        .1
+}
+
+async fn input_permit(
+    sender: &RequestSender<HostFrame>,
+    worker: &mut RequestReceiver<HostFrame>,
+    id: u64,
+) -> RequestPermit {
+    permit(
+        sender,
+        worker,
+        id,
+        ProviderRequest::Input {
+            session_id: "active".into(),
+            data: String::new(),
+            base64: false,
+        },
+    )
+    .await
+}
+
+fn stopped(id: u64) -> ProviderFrame {
+    ProviderFrame::Stopped {
+        generation: Generation(id),
+    }
+}
+
 fn screen(session_id: &str, seq: u64) -> PtyScreenFrame {
     PtyScreenFrame {
         session_id: session_id.into(),
@@ -136,37 +186,42 @@ fn screen(session_id: &str, seq: u64) -> PtyScreenFrame {
 #[tokio::test]
 async fn control_transmission_survives_screen_pressure() {
     let (sender, mut writer) = provider_output();
-    let exited = sender.session(Generation(3), "gone".into());
-    let active = sender.session(Generation(3), "active".into());
+    let exited = sender.session(Generation(3), "gone".into()).unwrap();
+    let active = sender.session(Generation(3), "active".into()).unwrap();
     for seq in 1..=1_000 {
-        exited.publish_screen(screen("gone", seq)).unwrap();
-        active.publish_screen(screen("active", seq)).unwrap();
+        exited
+            .publish_screen(|| Some(screen("gone", seq)))
+            .await
+            .unwrap();
+        active
+            .publish_screen(|| Some(screen("active", seq)))
+            .await
+            .unwrap();
     }
     let (requests, mut worker) = request_channel();
     let held: Vec<_> = (1..MAX_IN_FLIGHT)
         .map(|_| requests.try_reserve().unwrap())
         .collect();
-    requests.reserve().await.unwrap().enqueue(()).unwrap();
     sender
-        .send_response(
-            Generation(3),
-            RequestId(0),
-            Ok(ProviderReply::Input),
-            worker.recv().await.unwrap().admission,
-        )
+        .reserve_response(input_permit(&requests, &mut worker, 0).await)
         .await
+        .unwrap()
+        .send_response(Ok(ProviderReply::Input))
         .unwrap();
     for id in 1..(RELIABLE_CAPACITY - 1) as u64 {
-        sender.send_reliable(response(id)).await.unwrap();
+        sender.send_stopped(Generation(id)).await.unwrap();
     }
     exited
-        .send_exit(Some(4), "last output".into())
+        .send_exit(Some(4), || "last output".into())
         .await
         .unwrap();
-    assert!(exited.publish_screen(screen("gone", 1_001)).is_err());
+    assert!(exited
+        .publish_screen(|| Some(screen("gone", 1_001)))
+        .await
+        .is_err());
 
     let (mut sink, mut source) = tokio::io::duplex(1);
-    let extra = sender.send_reliable(response(50));
+    let extra = sender.send_stopped(Generation(50));
     let mut wire = Vec::new();
     {
         let blocked_write = writer.write_next(&mut sink);
@@ -191,7 +246,7 @@ async fn control_transmission_survives_screen_pressure() {
     // Decode in wire order so the observed exit can be compared with following screens.
     let mut wire = Cursor::new(wire);
     for id in 1..(RELIABLE_CAPACITY - 1) as u64 {
-        assert_eq!(read_frame(&mut wire).await.unwrap(), Some(response(id)));
+        assert_eq!(read_frame(&mut wire).await.unwrap(), Some(stopped(id)));
     }
     assert_eq!(
         read_frame(&mut wire).await.unwrap(),
@@ -204,7 +259,7 @@ async fn control_transmission_survives_screen_pressure() {
             },
         })
     );
-    assert_eq!(read_frame(&mut wire).await.unwrap(), Some(response(50)));
+    assert_eq!(read_frame(&mut wire).await.unwrap(), Some(stopped(50)));
     assert_eq!(
         read_frame(&mut wire).await.unwrap(),
         Some(ProviderFrame::Event {
@@ -220,8 +275,8 @@ async fn control_transmission_survives_screen_pressure() {
 #[tokio::test]
 async fn selected_screen_finishes_before_exit_and_queued_screen_is_discarded() {
     let (sender, mut writer) = provider_output();
-    let session = sender.session(Generation(3), "gone".into());
-    let producer = sender.session(Generation(3), "gone".into());
+    let session = sender.session(Generation(3), "gone".into()).unwrap();
+    let producer = sender.session(Generation(3), "gone".into()).unwrap();
     let (mut sink, mut source) = tokio::io::duplex(1);
 
     // Start a waiting writer before publishing to exercise the producer wake path.
@@ -229,11 +284,20 @@ async fn selected_screen_finishes_before_exit_and_queued_screen_is_discarded() {
         let writing = writer.write_next(&mut sink);
         tokio::pin!(writing);
         assert!(timeout(Duration::ZERO, &mut writing).await.is_err());
-        session.publish_screen(screen("gone", 1)).unwrap();
+        session
+            .publish_screen(|| Some(screen("gone", 1)))
+            .await
+            .unwrap();
         assert!(timeout(Duration::ZERO, &mut writing).await.is_err());
-        producer.publish_screen(screen("gone", 2)).unwrap();
-        session.send_exit(None, String::new()).await.unwrap();
-        assert!(producer.publish_screen(screen("gone", 3)).is_err());
+        producer
+            .publish_screen(|| Some(screen("gone", 2)))
+            .await
+            .unwrap();
+        session.send_exit(None, String::new).await.unwrap();
+        assert!(producer
+            .publish_screen(|| Some(screen("gone", 3)))
+            .await
+            .is_err());
 
         let (sent, received) = tokio::join!(&mut writing, read_frame(&mut source));
         assert!(sent.unwrap());
@@ -275,25 +339,20 @@ async fn dropping_output_receiver_releases_queued_request_credit_and_wakes_relia
     let held: Vec<_> = (1..MAX_IN_FLIGHT)
         .map(|_| requests.try_reserve().unwrap())
         .collect();
-    requests.reserve().await.unwrap().enqueue(()).unwrap();
-    let admitted = worker.recv().await.unwrap();
     sender
-        .send_response(
-            Generation(3),
-            RequestId(0),
-            Ok(ProviderReply::Input),
-            admitted.admission,
-        )
+        .reserve_response(input_permit(&requests, &mut worker, 0).await)
         .await
+        .unwrap()
+        .send_response(Ok(ProviderReply::Input))
         .unwrap();
     assert_eq!(
         requests.try_reserve().err().unwrap().kind(),
         io::ErrorKind::WouldBlock
     );
     for id in 1..RELIABLE_CAPACITY as u64 {
-        sender.send_reliable(response(id)).await.unwrap();
+        sender.send_stopped(Generation(id)).await.unwrap();
     }
-    let pending = sender.send_reliable(response(50));
+    let pending = sender.send_stopped(Generation(50));
     tokio::pin!(pending);
     assert!(timeout(Duration::ZERO, &mut pending).await.is_err());
     drop(writer);
@@ -310,8 +369,8 @@ async fn admission_covers_reservation_queue_and_settlement() {
     for id in 0..MAX_IN_FLIGHT {
         sender.try_reserve().unwrap().enqueue(id).unwrap();
     }
-    let first = worker.recv().await.unwrap();
-    assert_eq!(first.request, 0);
+    let (first, admission) = worker.recv().await.unwrap().into_parts();
+    assert_eq!(first, 0);
     assert_eq!(
         sender.try_reserve().err().unwrap().kind(),
         io::ErrorKind::WouldBlock
@@ -319,7 +378,7 @@ async fn admission_covers_reservation_queue_and_settlement() {
     let blocked = sender.reserve();
     tokio::pin!(blocked);
     assert!(timeout(Duration::ZERO, &mut blocked).await.is_err());
-    drop(first);
+    drop(admission);
     let after_settlement = blocked.await.unwrap();
     let blocked = sender.reserve();
     tokio::pin!(blocked);
@@ -333,4 +392,85 @@ async fn admission_covers_reservation_queue_and_settlement() {
         after_settlement.enqueue(42).unwrap_err().kind(),
         io::ErrorKind::BrokenPipe
     );
+}
+
+#[tokio::test]
+async fn mismatched_reply_and_invalid_control_are_rejected_without_queueing() {
+    let (sender, mut writer) = provider_output();
+    let (requests, mut worker) = request_channel();
+    let reservation = sender
+        .reserve_response(input_permit(&requests, &mut worker, 17).await)
+        .await
+        .unwrap();
+    assert_eq!(
+        reservation
+            .send_response(Ok(ProviderReply::Resize))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    let held: Vec<_> = (0..MAX_IN_FLIGHT)
+        .map(|_| requests.try_reserve().unwrap())
+        .collect();
+    assert_eq!(
+        sender
+            .send_hello(1, Generation(3), [0; 16], &"x".repeat(4097), &[])
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    let session = sender.session(Generation(3), "active".into()).unwrap();
+    assert_eq!(
+        session
+            .publish_screen(|| Some(screen("other", 1)))
+            .await
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::InvalidInput
+    );
+    drop((session, held, sender));
+    assert!(!writer.write_next(&mut Vec::new()).await.unwrap());
+}
+
+#[tokio::test]
+async fn cancel_or_close_response_reservations_release_all_permits() {
+    let (sender, writer) = provider_output();
+    let (requests, mut worker) = request_channel();
+    let snapshot = || ProviderRequest::Snapshot {
+        session_id: "active".into(),
+    };
+    let capture = sender
+        .reserve_response(permit(&requests, &mut worker, 17, snapshot()).await)
+        .await
+        .unwrap();
+    {
+        let waiting = sender.reserve_response(permit(&requests, &mut worker, 18, snapshot()).await);
+        tokio::pin!(waiting);
+        assert!(timeout(Duration::ZERO, &mut waiting).await.is_err());
+    }
+    let held: Vec<_> = (2..MAX_IN_FLIGHT)
+        .map(|_| requests.try_reserve().unwrap())
+        .collect();
+    let waiting = sender.reserve_response(permit(&requests, &mut worker, 19, snapshot()).await);
+    tokio::pin!(waiting);
+    assert!(timeout(Duration::ZERO, &mut waiting).await.is_err());
+    drop(writer);
+    assert_eq!(
+        waiting.await.err().unwrap().kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    assert_eq!(
+        capture
+            .send_response(Err(
+                aleph_protocol::terminal_provider::ProviderFailure::NativeFailure {
+                    message: "closing".into(),
+                }
+            ))
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::BrokenPipe
+    );
+    assert!(requests.try_reserve().is_ok());
+    drop(held);
 }

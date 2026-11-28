@@ -1,4 +1,5 @@
 use super::*;
+use crate::pty::{PtyRowPatch, PtyScreenPatch, PtyStyleRun};
 use serde_json::json;
 
 fn check_round_trip<T>(frame: T)
@@ -139,6 +140,112 @@ fn terminal_provider_failures_are_typed_on_the_wire() {
             }),
         })
         .unwrap(),
-        json!({"kind":"response","generation":7,"id":9,"result":{"Err":{"wrong_protocol":{"expected":1,"received":2}}}})
+        json!({"response":{"generation":7,"id":9,"result":{"Err":{"wrong_protocol":{"expected":1,"received":2}}}}})
     );
+}
+
+#[test]
+fn terminal_provider_rejects_unknown_variants_and_fields_before_reading_their_values() {
+    // These values are intentionally malformed. A buffered enum or field
+    // would fail on their syntax before it could report the unknown key.
+    for (input, expected) in [
+        (r#"{"unknown":[{"#, "unknown variant `unknown`"),
+        (
+            r#"{"response":{"unexpected":[{"#,
+            "unknown field `unexpected`",
+        ),
+        (
+            r#"{"response":{"generation":1,"id":2,"result":{"Ok":{"unknown":[{"#,
+            "unknown variant `unknown`",
+        ),
+        (
+            r#"{"event":{"generation":1,"session_id":"t","event":{"unknown":[{"#,
+            "unknown variant `unknown`",
+        ),
+    ] {
+        let error = serde_json::from_str::<ProviderFrame>(input).unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+        assert!(error.column() < input.len(), "{error}");
+    }
+    let input = r#"{"request":{"generation":1,"id":2,"request":{"unknown":[{"#;
+    let error = serde_json::from_str::<HostFrame>(input).unwrap_err();
+    assert!(
+        error.to_string().contains("unknown variant `unknown`"),
+        "{error}"
+    );
+    assert!(error.column() < input.len());
+}
+
+#[test]
+fn terminal_provider_screen_checks_collection_limit_before_decoding_extra_element() {
+    let prefix = r#"{"response":{"generation":1,"id":2,"result":{"Ok":{"snapshot":{"seq":1,"rows":1000,"cols":1000,"patch":{"rows":["#;
+    let row = r#"{"row":0,"runs":[]},"#;
+    let input = format!(
+        "{prefix}{}[{{",
+        row.repeat(crate::capability::MAX_PTY_DIMENSION.into())
+    );
+    let error = serde_json::from_str::<ProviderFrame>(&input).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("terminal provider collection element limit"),
+        "{error}"
+    );
+    assert!(error.column() < input.len());
+
+    let prefix = format!(r#"{prefix}{{"row":0,"runs":["#);
+    let run = r#"{"text":"a"},"#;
+    let input = format!(
+        "{prefix}{}[{{",
+        run.repeat(crate::capability::MAX_PTY_DIMENSION.into())
+    );
+    let error = serde_json::from_str::<ProviderFrame>(&input).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("terminal provider collection element limit"),
+        "{error}"
+    );
+    assert!(error.column() < input.len());
+}
+
+#[test]
+fn terminal_provider_caps_individual_and_aggregate_row_text_without_changing_public_pty() {
+    let oversized_single = vec![PtyStyleRun {
+        text: "x".repeat(4001),
+        fg: Default::default(),
+        bg: Default::default(),
+        attrs: Default::default(),
+    }];
+    let aggregate = vec![
+        PtyStyleRun {
+            text: "x".repeat(2001),
+            ..oversized_single[0].clone()
+        };
+        2
+    ];
+    for (runs, expected) in [
+        (oversized_single, "a string of at most 4000 UTF-8 bytes"),
+        (aggregate, "terminal provider collection byte limit"),
+    ] {
+        let patch = PtyScreenPatch {
+            rows: vec![PtyRowPatch { row: 0, runs }],
+            ..Default::default()
+        };
+        check_round_trip(patch.clone());
+        let frame = ProviderFrame::Response {
+            generation: Generation(1),
+            id: RequestId(2),
+            result: Ok(ProviderReply::Snapshot(PtyAttachResponse {
+                seq: 1,
+                rows: 1000,
+                cols: 1000,
+                scrollback_len: 0,
+                patch,
+            })),
+        };
+        let error = serde_json::from_slice::<ProviderFrame>(&serde_json::to_vec(&frame).unwrap())
+            .unwrap_err();
+        assert!(error.to_string().contains(expected), "{error}");
+    }
 }
