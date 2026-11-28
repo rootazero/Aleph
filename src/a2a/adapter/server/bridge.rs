@@ -224,7 +224,7 @@ impl AgentLoopBridge {
     ///   streaming run OFF the unrestricted arm; "denied everywhere" is a
     ///   behaviour change, not "today's behavior unchanged".
     ///
-    /// [`crate::gateway::pty::session::SpawnOptions::created_by`] names the same
+    /// The terminal session owner names the same
     /// two-kinds-of-identity hazard correctly and is worth reading first: a
     /// column that holds a user id everywhere else starts holding an agent id
     /// the moment a run is the caller.

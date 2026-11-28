@@ -101,7 +101,7 @@ async fn admit_with_presentation(
         if topic == CHAT_TOOL_TOPIC || (presenting_tool && ctx.session_store.is_none()) {
             return EventVerdict::Skip;
         }
-        if !crate::gateway::pty::manager::frame_admits(topic, event_data) {
+        if !ctx.event_visibility.terminal_frame_admits(topic, event_data) {
             return EventVerdict::Skip;
         }
         // The event bus is process-wide; enforce UI ownership at
@@ -272,7 +272,7 @@ async fn admit_with_presentation(
     // Subscription/visibility checks await; revalidate at transport admission.
     if parsed.as_ref().is_some_and(|event| {
         let (topic, data) = extract_topic_and_data(event);
-        !crate::gateway::pty::manager::frame_admits(topic, data)
+        !ctx.event_visibility.terminal_frame_admits(topic, data)
     }) {
         return EventVerdict::Skip;
     }

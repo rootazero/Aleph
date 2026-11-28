@@ -71,13 +71,12 @@ pub struct TerminalConfig {
     /// every execution tier including `full` — see the struct doc above and
     /// `GATE_DECIDING_CONFIG_PATHS`.
     pub enabled: bool,
-    /// Server-held scrollback per session (see `gateway::pty::screen::grid`).
+    /// Provider-held scrollback per session.
     /// Applies to sessions started after a live patch; a session already
     /// running keeps the ring it was built with.
     pub scrollback_lines: u32,
     /// Concurrent session ceiling; beyond it the oldest is killed FIFO.
-    /// Read fresh at spawn time (`PtyManager::set_max_sessions`), not a
-    /// boot-time snapshot.
+    /// Read fresh for each spawn by the Core terminal manager.
     pub max_sessions: usize,
     /// The canvas font stack. A CSS `font-family` list, applied verbatim to
     /// the terminal canvas.

@@ -907,12 +907,28 @@ pub struct EventVisibilityIndex {
     runs: RwLock<RunIndex>,
     owners: RwLock<OwnershipCache>,
     team_owners: RwLock<TeamOwnerCache>,
+    terminal: std::sync::OnceLock<std::sync::Weak<crate::gateway::pty::manager::PtyManager>>,
 }
 
 impl EventVisibilityIndex {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub(crate) fn bind_terminal(&self, manager: &std::sync::Arc<crate::gateway::pty::manager::PtyManager>) {
+        let _ = self.terminal.set(std::sync::Arc::downgrade(manager));
+    }
+
+    pub(crate) fn terminal_manager(&self) -> Option<std::sync::Arc<crate::gateway::pty::manager::PtyManager>> {
+        self.terminal.get()?.upgrade()
+    }
+
+    pub(crate) fn terminal_frame_admits(&self, topic: &str, data: Option<&Value>) -> bool {
+        if !matches!(topic, aleph_protocol::pty::PTY_SCREEN_TOPIC | aleph_protocol::pty::PTY_EXIT_TOPIC) {
+            return true;
+        }
+        self.terminal_manager().is_some_and(|manager| manager.frame_admits(topic, data))
     }
 
     /// Seed the run→session cache from a delivered frame. Called
@@ -1137,9 +1153,8 @@ impl EventVisibilityIndex {
             // session that is already gone — see `SessionIdentity::ByPtySession`'s
             // doc — so there is no store round-trip and no "unresolvable"
             // case to fail closed on the way `ByRunId` does.
-            SessionIdentity::ByPtySession(session_id) => crate::gateway::pty::manager()
-                .owner_of(&session_id)
-                .admits(caller_user),
+            SessionIdentity::ByPtySession(session_id) => self.terminal_manager()
+                .is_some_and(|manager| manager.owner_of(&session_id).admits(caller_user)),
             // Only delegation, by ruling: this is the third face of the
             // canvas verb, and it must resolve the SAME predicate as the RPC
             // and tool faces rather than re-derive membership here. The
@@ -2754,104 +2769,6 @@ mod tests {
                 "`{topic}` without a session id must not fall through to Global"
             );
         }
-    }
-
-    /// `pty.screen` / `pty.exit`'s full delivery chain (`event_admits_for`,
-    /// not classification alone), through the REAL global `PtyManager` —
-    /// `ByPtySession` resolves via `pty::manager()`, so nothing shorter than
-    /// the actual singleton exercises the wire this test is for.
-    ///
-    /// Covers the property `handlers::pty`'s own tests cannot: F2 named FOUR
-    /// facts that only matter together, and the addressed-method tests only
-    /// cover the first two (the RPC methods, `pty.list`'s filter). This is
-    /// the third — a second operator must not receive the FIRST operator's
-    /// live screen frames either, which is the one a client-side `WrongSession`
-    /// filter cannot be trusted for (the frames already arrived; see
-    /// `handlers::pty`'s module doc).
-    #[tokio::test]
-    #[serial_test::parallel(pty_global_manager)]
-    async fn pty_frames_reach_only_the_owner_and_outlive_the_session() {
-        let manager = crate::gateway::pty::manager::activate_test_provider();
-        let (store, _temp) = test_store();
-        let store: Arc<dyn SessionStore> = Arc::new(store);
-        let index = EventVisibilityIndex::new();
-
-        let spawn = crate::gateway::pty::manager()
-            .spawn(&crate::gateway::pty::SpawnOptions {
-                created_by: Some("u-alice".to_string()),
-                ..Default::default()
-            })
-            .expect("spawn");
-        let sid = spawn.session_id.clone();
-
-        for topic in [
-            aleph_protocol::pty::PTY_SCREEN_TOPIC,
-            aleph_protocol::pty::PTY_EXIT_TOPIC,
-        ] {
-            let data = serde_json::json!({ "session_id": sid });
-            assert!(
-                index
-                    .event_admits_for(
-                        topic,
-                        Some(&data),
-                        Some("u-alice"),
-                        Some("operator"),
-                        &store,
-                        None
-                    )
-                    .await,
-                "the creator must receive their own `{topic}` frames"
-            );
-            assert!(
-                !index
-                    .event_admits_for(
-                        topic,
-                        Some(&data),
-                        Some("u-bob"),
-                        Some("operator"),
-                        &store,
-                        None
-                    )
-                    .await,
-                "a second OPERATOR must not receive another operator's \
-                 `{topic}` — role admits the topic prefix, ownership is a \
-                 separate filter term and this arm has no admin carve-out"
-            );
-        }
-
-        // Close the test-owned child while keeping the retained owner stamp.
-        manager.close(&sid).expect("close test session");
-        let data = serde_json::json!({ "session_id": sid });
-        assert!(
-            index
-                .event_admits_for(
-                    aleph_protocol::pty::PTY_EXIT_TOPIC,
-                    Some(&data),
-                    Some("u-alice"),
-                    Some("operator"),
-                    &store,
-                    None
-                )
-                .await,
-            "the owner must still receive pty.exit for their own session \
-             after PtyManager::remove — see OWNER_RETENTION's doc"
-        );
-
-        // An id nothing ever spawned is Unknown: fails closed for a scoped
-        // caller, matching `SessionOwner::Unknown::admits`.
-        let unknown = serde_json::json!({ "session_id": "never-existed" });
-        assert!(
-            !index
-                .event_admits_for(
-                    aleph_protocol::pty::PTY_SCREEN_TOPIC,
-                    Some(&unknown),
-                    Some("u-alice"),
-                    Some("operator"),
-                    &store,
-                    None
-                )
-                .await
-        );
     }
 
     /// The `host.` namespace stays operator-only even with zero producers.

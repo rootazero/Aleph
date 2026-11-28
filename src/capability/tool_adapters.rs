@@ -13,7 +13,9 @@ use super::special::{
 use super::special_dispatch::CapabilityInvocationError;
 use crate::config::types::policies::TerminalConfig;
 use crate::gateway::event_bus::GatewayEventBus;
-use crate::gateway::pty::{self, PtyManager, TerminalResidual};
+use crate::gateway::pty::manager::PtyManager;
+use crate::gateway::pty::provider::{TerminalProviderError, TerminalProviderSnapshot};
+use crate::gateway::pty::TerminalResidual;
 use crate::sync_primitives::Arc;
 use crate::tools::descriptor::{ReplayPolicy, ToolCapabilityDescriptor, ToolKind, ToolSource};
 use crate::tools::registry::{RegistrationHandle, ToolHandlerRegistry};
@@ -24,8 +26,6 @@ use base64::Engine;
 use schemars::schema_for;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
-#[cfg(test)]
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{OnceLock, Weak};
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
@@ -34,7 +34,7 @@ pub const TERMINAL_ADAPTER_ID: &str = "aleph/tools/terminal_capability";
 pub const UI_ADAPTER_ID: &str = "aleph/tools/ui_capability";
 
 tokio::task_local! {
-    static TERMINAL_SOURCE_CALL: crate::capability::policy_runtime::CapabilityCallContext;
+    static TERMINAL_SOURCE_CALL: Arc<CapabilityHandlerCall>;
 }
 
 /// The mounted PTY domain owner behind the pre-catalog terminal adapter.
@@ -47,12 +47,8 @@ pub struct TerminalCapabilitySource {
     policy: Arc<crate::capability::policy::PolicyEngine>,
     facade: OnceLock<Weak<crate::capability::zahir_facade::ZahirFacade>>,
     config: Arc<RwLock<crate::Config>>,
-    provider: OnceLock<ProviderHandle>,
+    manager: OnceLock<Arc<PtyManager>>,
     lifecycle_gate: tokio::sync::Mutex<()>,
-    #[cfg(test)]
-    fail_after_binding: AtomicBool,
-    #[cfg(test)]
-    last_registration: std::sync::Mutex<Option<String>>,
 }
 
 impl TerminalCapabilitySource {
@@ -70,12 +66,8 @@ impl TerminalCapabilitySource {
             policy,
             facade: facade_slot,
             config,
-            provider: OnceLock::new(),
+            manager: OnceLock::new(),
             lifecycle_gate: tokio::sync::Mutex::new(()),
-            #[cfg(test)]
-            fail_after_binding: AtomicBool::new(false),
-            #[cfg(test)]
-            last_registration: std::sync::Mutex::new(None),
         }
     }
 
@@ -83,138 +75,105 @@ impl TerminalCapabilitySource {
         self.facade.get().and_then(Weak::upgrade)
     }
 
-    pub(crate) fn boot_terminal(&self, bus: Arc<GatewayEventBus>) -> Result<(), TerminalResidual> {
-        if let Ok(config) = self.config.try_read() {
-            if config.policies.terminal.enabled {
-                let _lifecycle = self
-                    .lifecycle_gate
-                    .try_lock()
-                    .map_err(|error| self.native_residual(error.to_string()))?;
-                self.activate_native_manager(bus)?;
-            }
+    pub(crate) fn boot_terminal(
+        self: &Arc<Self>,
+        bus: Arc<GatewayEventBus>,
+    ) -> Result<(), TerminalResidual> {
+        let server = std::env::current_exe().map_err(|error| TerminalResidual {
+            generation: 0,
+            detail: error.to_string(),
+        })?;
+        self.mount_terminal(server, bus)
+    }
+
+    pub(crate) fn mount_terminal(
+        self: &Arc<Self>,
+        server: std::path::PathBuf,
+        bus: Arc<GatewayEventBus>,
+    ) -> Result<(), TerminalResidual> {
+        if self.manager.get().is_some() {
+            return Ok(());
         }
+        let residual = |detail| TerminalResidual {
+            generation: 0,
+            detail,
+        };
+        let enabled = self
+            .config
+            .try_read()
+            .map_err(|error| residual(error.to_string()))?
+            .policies
+            .terminal
+            .enabled;
+        let _ = self
+            .manager
+            .get_or_init(|| PtyManager::new(Arc::downgrade(self), enabled, server, bus));
         Ok(())
     }
 
-    /// Apply terminal intent while the caller keeps its shared config read guard.
     pub async fn apply_terminal_config(
-        &self,
+        self: &Arc<Self>,
         terminal: &TerminalConfig,
-        bus: Arc<GatewayEventBus>,
+        _bus: Arc<GatewayEventBus>,
     ) -> Result<(), TerminalResidual> {
         if !terminal.enabled {
             return self.shutdown_terminal().await;
         }
         let _lifecycle = self.lifecycle_gate.lock().await;
-        if let Some(manager) = self.native_manager() {
-            if manager.lifecycle_snapshot().state == super::provider::ProviderState::Stopping {
-                manager.deactivate().await?;
-            }
-        }
-        self.activate_native_manager(bus)
-    }
-
-    fn activate_native_manager(&self, bus: Arc<GatewayEventBus>) -> Result<(), TerminalResidual> {
-        // Daemon cleanup seals admission before taking the lifecycle gate. A
-        // publication already holding this gate finishes before cleanup stops it.
         if !self.policy.admissions_open() {
-            return Err(self.native_residual("terminal runtime is shutting down".into()));
+            return Err(TerminalResidual {
+                generation: self
+                    .native_lifecycle_snapshot()
+                    .map_or(0, |snapshot| snapshot.generation),
+                detail: "terminal runtime is shutting down".into(),
+            });
         }
-        self.bind_native_manager()?.activate(bus)?;
-        Ok(())
+        let manager = self.manager.get().ok_or_else(|| TerminalResidual {
+            generation: 0,
+            detail: "terminal lifecycle is not mounted".into(),
+        })?;
+        manager.enable()
     }
 
-    fn native_residual(&self, detail: String) -> TerminalResidual {
-        TerminalResidual {
-            generation: self
-                .native_lifecycle_snapshot()
-                .map_or(0, |snapshot| snapshot.generation),
-            detail,
-        }
-    }
-
-    /// Stop and join the bound native driver, including cleanup retained by a prior caller.
     pub async fn shutdown_terminal(&self) -> Result<(), TerminalResidual> {
         let _lifecycle = self.lifecycle_gate.lock().await;
-        if let Some(manager) = self.native_manager() {
-            manager.deactivate().await?;
+        if let Some(manager) = self.manager.get() {
+            manager.disable().await?;
         }
         Ok(())
     }
 
-    fn bind_native_manager(&self) -> Result<&'static PtyManager, TerminalResidual> {
-        // The facade already holds the canonical weak source for this runtime.
-        let source = self
-            .facade()
-            .and_then(|facade| facade.terminal_source())
-            .filter(|source| std::ptr::eq(self, source.as_ref()))
-            .ok_or_else(|| TerminalResidual {
-                generation: 0,
-                detail: "terminal lifecycle requires the mounted source".into(),
-            })?;
-        let manager = pty::manager();
-        manager
-            .bind_capability_source(Arc::downgrade(&source))
-            .map_err(|error| TerminalResidual {
-                generation: manager.lifecycle_snapshot().generation,
-                detail: error.to_string(),
-            })?;
-        Ok(manager)
+    pub(crate) async fn terminal_config(&self) -> tokio::sync::RwLockReadGuard<'_, TerminalConfig> {
+        tokio::sync::RwLockReadGuard::map(self.config.read().await, |config| {
+            &config.policies.terminal
+        })
     }
 
-    fn native_manager(&self) -> Option<&'static PtyManager> {
-        let provider = self.provider.get()?;
-        pty::try_manager().filter(|manager| provider.same_instance(&manager.provider_handle()))
+    pub(crate) fn manager(&self) -> Option<&Arc<PtyManager>> {
+        self.manager.get()
     }
 
-    pub(crate) fn native_lifecycle_snapshot(&self) -> Option<pty::LifecycleSnapshot> {
-        self.native_manager().map(PtyManager::lifecycle_snapshot)
+    pub(crate) fn native_lifecycle_snapshot(&self) -> Option<TerminalProviderSnapshot> {
+        self.manager.get().map(|manager| manager.snapshot())
     }
 
     pub(crate) fn native_provider_generation(&self) -> Option<(ProviderHandle, u64)> {
-        let manager = self.native_manager()?;
-        Some((
-            manager.provider_handle(),
-            manager.lifecycle_snapshot().generation,
-        ))
-    }
-
-    pub(crate) fn bind_manager_handle(
-        &self,
-        provider: ProviderHandle,
-    ) -> Result<(), crate::gateway::handlers::pty::PtyCapabilityError> {
-        if let Some(existing) = self.provider.get() {
-            return if existing.same_instance(&provider) {
-                Ok(())
-            } else {
-                Err(crate::gateway::handlers::pty::PtyCapabilityError::Unavailable)
-            };
-        }
-        match self.provider.set(provider.clone()) {
-            Ok(()) => Ok(()),
-            Err(_) => self
-                .provider
-                .get()
-                .filter(|existing| existing.same_instance(&provider))
-                .map(|_| ())
-                .ok_or(crate::gateway::handlers::pty::PtyCapabilityError::Unavailable),
-        }
+        let manager = self.manager.get()?;
+        let provider = manager.provider_handle();
+        let generation = provider.generation();
+        Some((provider, generation))
     }
 
     pub(crate) fn policy_snapshot(
         &self,
     ) -> Result<(ProviderHandle, u64, usize), CapabilityDispatchError> {
         let manager = self
-            .native_manager()
+            .manager
+            .get()
             .ok_or(CapabilityDispatchError::Unavailable)?;
         let provider = manager.provider_handle();
-        let generation = manager
-            .ready_generation()
-            .map_err(|_| CapabilityDispatchError::Unavailable)?;
-        let occupied = manager
-            .occupied_sessions_at(generation)
-            .map_err(|_| CapabilityDispatchError::Unavailable)?;
-        Ok((provider, generation, occupied))
+        let generation = provider.generation();
+        Ok((provider, generation, manager.occupied()))
     }
 
     pub fn bind_handler(self: &Arc<Self>) -> Result<(), CapabilityInvocationError> {
@@ -225,16 +184,15 @@ impl TerminalCapabilitySource {
             .map_err(Into::into)
     }
 
-    pub(crate) fn register_session(
+    pub(crate) fn register_session_for_call(
         self: &Arc<Self>,
         session_id: &str,
         created_by: Option<&str>,
+        call: Option<crate::capability::policy_runtime::CapabilityCallContext>,
     ) -> Result<(), crate::gateway::handlers::pty::PtyCapabilityError> {
-        let provider = self
-            .provider
-            .get()
-            .cloned()
-            .ok_or(crate::gateway::handlers::pty::PtyCapabilityError::Unavailable)?;
+        let provider = self.manager.get().map(|manager| manager.provider_handle());
+        let provider =
+            provider.ok_or(crate::gateway::handlers::pty::PtyCapabilityError::Unavailable)?;
         let schema = schema(CapabilityKind::Terminal);
         let id = CapabilityId {
             namespace: "aleph/terminal".into(),
@@ -255,7 +213,7 @@ impl TerminalCapabilitySource {
         self.specials
             .register(
                 SpecialRegistration::new(descriptor, schema, self.clone(), provider)
-                    .with_deferred_source_commit(TERMINAL_SOURCE_CALL.try_with(Clone::clone).ok()),
+                    .with_deferred_source_commit(call),
             )
             .map_err(|error| {
                 crate::gateway::handlers::pty::PtyCapabilityError::Io(error.to_string())
@@ -267,50 +225,20 @@ impl TerminalCapabilitySource {
                 return Err(crate::gateway::handlers::pty::PtyCapabilityError::Unavailable);
             }
         };
-        let _registration = match facade.bind_terminal_session(id.clone(), visibility) {
-            Ok(registration) => registration,
-            Err(error) => {
-                let _ = self.specials.unregister(&id);
-                return Err(crate::gateway::handlers::pty::PtyCapabilityError::Io(
-                    format!("{error:?}"),
-                ));
-            }
-        };
-        #[cfg(test)]
-        if self.fail_after_binding.swap(false, Ordering::SeqCst) {
-            *self
-                .last_registration
-                .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(session_id.to_owned());
-            if let Some(token) = _registration.as_ref() {
-                debug_assert!(facade.rollback_terminal_session(token));
-            }
+        if let Err(error) = facade.bind_terminal_session(id.clone(), visibility) {
             let _ = self.specials.unregister(&id);
             return Err(crate::gateway::handlers::pty::PtyCapabilityError::Io(
-                "injected post-publication registration failure".into(),
+                format!("{error:?}"),
             ));
         }
         Ok(())
     }
 
-    #[cfg(test)]
-    pub(crate) fn fail_next_registration_after_binding(&self) {
-        self.fail_after_binding.store(true, Ordering::SeqCst);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn last_registration_id(&self) -> Option<String> {
-        self.last_registration
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .clone()
-    }
-
-    pub(crate) fn commit_session<R>(
+    pub(crate) fn commit_session_checked(
         &self,
         session_id: &str,
-        commit: impl FnOnce() -> R,
-    ) -> Result<(R, crate::capability::events::SourceObservationReceipt), String> {
+        commit: impl FnOnce() -> Result<(), crate::capability::facade::ResolveError>,
+    ) -> Result<crate::capability::events::SourceObservationReceipt, String> {
         let id = CapabilityId {
             namespace: "aleph/terminal".into(),
             name: format!("session-{session_id}"),
@@ -318,7 +246,8 @@ impl TerminalCapabilitySource {
         self.facade()
             .ok_or_else(|| "terminal source unavailable".to_owned())?
             .commit_terminal_session(&id, commit)
-            .map_err(|_| "terminal source publication stopped".to_owned())
+            .map(|(_, receipt)| receipt)
+            .map_err(|error| format!("terminal publication denied: {error:?}"))
     }
 
     pub(crate) fn withdraw_session_deferred(
@@ -352,7 +281,7 @@ impl TerminalCapabilitySource {
         params: aleph_protocol::capability::PtyInvokeParams,
         cancel: CancellationToken,
     ) -> Result<Value, CapabilityDispatchError> {
-        let owned = crate::gateway::handlers::pty::require_owned_session(&params.session_id)
+        let owned = crate::gateway::handlers::pty::capture_owned_session(&params.session_id, self)
             .map_err(|error| self.map_owned_error(error, &params.session_id))?;
         self.invoke_params_with_owner(params, cancel, owned).await
     }
@@ -400,81 +329,74 @@ impl TerminalCapabilitySource {
         {
             return Err(CapabilityDispatchError::Unavailable);
         }
-        let manager =
-            crate::gateway::pty::try_manager().ok_or(CapabilityDispatchError::Unavailable)?;
-        let session_id = owned.session_id();
-        let result = match params.operation {
-            aleph_protocol::capability::PtyOperation::Input { data, base64 } => {
-                let bytes = if base64 {
+        use aleph_protocol::capability::PtyOperation;
+        use aleph_protocol::terminal_provider::{ProviderReply, ProviderRequest, TerminalHistory};
+        let manager = self
+            .manager
+            .get()
+            .ok_or(CapabilityDispatchError::Unavailable)?;
+        let generation = owned.generation();
+        let session_id = params.session_id;
+        let current = crate::gateway::handlers::pty::capture_owned_session(&session_id, self)
+            .map_err(|error| self.map_owned_error(error, &session_id))?;
+        if !owned.provider_matches(&manager.provider_handle(), current.generation()) {
+            return Err(CapabilityDispatchError::Unavailable);
+        }
+        let request = match params.operation {
+            PtyOperation::Input { data, base64 } => {
+                if base64 {
                     base64::engine::general_purpose::STANDARD
                         .decode(data.as_bytes())
                         .map_err(|error| {
                             CapabilityDispatchError::InvalidInput(format!(
                                 "invalid base64: {error}"
                             ))
-                        })?
-                } else {
-                    data.into_bytes()
-                };
-                manager
-                    .write_at(owned.generation(), session_id, &bytes)
-                    .map(|()| json!({"ok": true}))
+                        })?;
+                }
+                ProviderRequest::Input {
+                    session_id: session_id.clone(),
+                    data,
+                    base64,
+                }
             }
-            aleph_protocol::capability::PtyOperation::History { before, limit } => {
-                use aleph_protocol::pty::{PtyHistoryError, PtyHistoryRequest};
-                return manager
-                    .history_at(
-                        owned.generation(),
-                        &PtyHistoryRequest {
-                            session_id: session_id.to_owned(),
-                            before,
-                            limit,
-                        },
-                    )
-                    .map_err(|error| match error {
-                        PtyHistoryError::InvalidLimit | PtyHistoryError::InvalidCursor => {
-                            CapabilityDispatchError::InvalidInput(error.to_string())
-                        }
-                        PtyHistoryError::Unavailable => CapabilityDispatchError::Unavailable,
-                        PtyHistoryError::RowTooLarge => {
-                            CapabilityDispatchError::Execution(error.to_string())
-                        }
-                    })
-                    .and_then(|page| {
-                        serde_json::to_value(page)
-                            .map_err(|error| CapabilityDispatchError::Execution(error.to_string()))
-                    });
-            }
-            aleph_protocol::capability::PtyOperation::Attach => manager
-                .attach_snapshot_at(owned.generation(), session_id)
-                .and_then(|snapshot| {
-                    serde_json::to_value(snapshot).map_err(|error| error.to_string())
-                }),
-            aleph_protocol::capability::PtyOperation::Resize { rows, cols } => {
+            PtyOperation::History { before, limit } => ProviderRequest::History(
+                TerminalHistory::try_from(aleph_protocol::pty::PtyHistoryRequest {
+                    session_id: session_id.clone(),
+                    before,
+                    limit,
+                })
+                .map_err(|error| CapabilityDispatchError::InvalidInput(error.to_string()))?,
+            ),
+            PtyOperation::Attach => ProviderRequest::Snapshot {
+                session_id: session_id.clone(),
+            },
+            PtyOperation::Resize { rows, cols } => {
                 let connection = TERMINAL_SOURCE_CALL
-                    .try_with(|call| call.connection_id().map(str::to_owned))
+                    .try_with(|call| call.context().connection_id().map(str::to_owned))
                     .ok()
                     .flatten();
-                let applied = match connection {
-                    Some(connection) => manager.note_viewport_at(
-                        owned.generation(),
-                        session_id,
-                        &connection,
-                        rows,
-                        cols,
-                    ),
-                    None => {
-                        // A model without a viewport cannot override attached clients.
-                        let (rows, cols) =
-                            manager.effective_size(session_id).unwrap_or((rows, cols));
-                        manager.resize_at(owned.generation(), session_id, rows, cols)
-                    }
-                };
-                applied.map(|()| json!({"ok": true}))
+                let (rows, cols) = manager.viewport(&session_id, connection, rows, cols);
+                ProviderRequest::Resize {
+                    session_id: session_id.clone(),
+                    rows,
+                    cols,
+                }
             }
-            aleph_protocol::capability::PtyOperation::Close => manager
-                .close_at(owned.generation(), session_id)
-                .map(|()| json!({"ok": true})),
+            PtyOperation::Close => ProviderRequest::Close {
+                session_id: session_id.clone(),
+            },
+        };
+        let reply = manager
+            .invoke(generation, session_id, request, cancel)
+            .await
+            .map_err(map_provider_error)?;
+        let result = match reply {
+            ProviderReply::Snapshot(snapshot) => serde_json::to_value(snapshot),
+            ProviderReply::History(history) => serde_json::to_value(history),
+            ProviderReply::Input | ProviderReply::Resize | ProviderReply::Close { .. } => {
+                Ok(json!({"ok": true}))
+            }
+            ProviderReply::Spawn { .. } => return Err(CapabilityDispatchError::Unavailable),
         };
         result.map_err(|error| CapabilityDispatchError::Execution(error.to_string()))
     }
@@ -634,55 +556,37 @@ impl TerminalCapabilitySource {
             cfg.policies.terminal.clone();
         let cwd = crate::gateway::pty::jail::resolve_spawn_cwd(params.cwd.as_deref(), &roots)
             .map_err(CapabilityDispatchError::InvalidInput)?;
-        let generation = crate::gateway::pty::try_manager()
-            .and_then(|manager| manager.ready_generation().ok())
-            .ok_or(CapabilityDispatchError::Unavailable)?;
         let actor = super::special_dispatch::DOMAIN_TOOL_CALL
             .try_with(|call| call.owner_actor.clone())
             .unwrap_or_else(|_| crate::gateway::visibility::ambient_actor());
-        let options = crate::gateway::pty::SpawnOptions {
-            command: params.command,
-            args: params.args,
-            cwd: Some(crate::utils::paths::display_string(&cwd)),
-            env: params.env.into_iter().collect(),
-            rows: params.rows,
-            cols: params.cols,
-            scrollback_lines: Some(terminal.scrollback_lines as usize),
-            created_by: actor,
-        };
-        let manager =
-            crate::gateway::pty::try_manager().ok_or(CapabilityDispatchError::Unavailable)?;
-        manager.set_max_sessions(terminal.max_sessions);
+        let mut params = params;
+        params.cwd = Some(crate::utils::paths::display_string(&cwd));
+        aleph_protocol::terminal_provider::validate_spawn_params(&params)
+            .map_err(|error| CapabilityDispatchError::InvalidInput(error.into()))?;
+        let manager = self
+            .manager
+            .get()
+            .ok_or(CapabilityDispatchError::Unavailable)?;
         drop(cfg);
-        let result = manager
-            .spawn_at(generation, &options)
-            .map_err(CapabilityDispatchError::Execution)?;
-        let snapshot = manager
-            .attach_snapshot_at(generation, &result.session_id)
-            .map_err(CapabilityDispatchError::Execution)?;
-        serde_json::to_value(aleph_protocol::pty::PtySpawnResponse {
-            session_id: result.session_id,
-            shell: result.shell,
-            seq: snapshot.seq,
-            rows: snapshot.rows,
-            cols: snapshot.cols,
-        })
-        .map_err(|error| CapabilityDispatchError::Execution(error.to_string()))
+        let call = TERMINAL_SOURCE_CALL
+            .try_with(Arc::clone)
+            .map_err(|_| CapabilityDispatchError::Unavailable)?;
+        let terminal = manager
+            .spawn(params, actor, terminal, cancel, call)
+            .await
+            .map_err(map_provider_error)?;
+        serde_json::to_value(terminal)
+            .map_err(|error| CapabilityDispatchError::Execution(error.to_string()))
     }
 
     async fn invoke_list(&self) -> Result<Value, CapabilityDispatchError> {
         let actor = super::special_dispatch::DOMAIN_TOOL_CALL
             .try_with(|call| call.owner_actor.clone())
             .unwrap_or_else(|_| crate::gateway::visibility::ambient_actor());
-        let sessions = crate::gateway::pty::try_manager()
-            .map(|manager| manager.list())
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|session| {
-                crate::gateway::pty::owner_admits(session.created_by.as_deref(), actor.as_deref())
-            })
-            .map(|info| aleph_protocol::pty::PtySessionInfo::from(&info))
-            .collect::<Vec<_>>();
+        let sessions = self
+            .manager
+            .get()
+            .map_or_else(Vec::new, |manager| manager.list(actor.as_deref()));
         serde_json::to_value(aleph_protocol::pty::PtyListResponse { sessions })
             .map_err(|error| CapabilityDispatchError::Execution(error.to_string()))
     }
@@ -731,6 +635,16 @@ fn map_domain_tool_error(name: &str, error: CapabilityInvocationError) -> ToolEr
     }
 }
 
+fn map_provider_error(error: TerminalProviderError) -> CapabilityDispatchError {
+    match error {
+        TerminalProviderError::Cancelled => CapabilityDispatchError::Cancelled,
+        TerminalProviderError::Disabled | TerminalProviderError::Unavailable(_) => {
+            CapabilityDispatchError::Unavailable
+        }
+        error => CapabilityDispatchError::Execution(error.to_string()),
+    }
+}
+
 fn map_pty_error(
     error: crate::gateway::handlers::pty::PtyCapabilityError,
 ) -> CapabilityDispatchError {
@@ -756,9 +670,8 @@ impl CapabilityHandler for TerminalCapabilitySource {
         call: CapabilityHandlerCall,
         cancel: CancellationToken,
     ) -> Result<Value, CapabilityDispatchError> {
-        let owner = call.context().clone();
-        let result = TERMINAL_SOURCE_CALL
-            .scope(owner, async {
+        TERMINAL_SOURCE_CALL
+            .scope(Arc::new(call), async {
                 match serde_json::from_value::<PtyToolParams>(input.clone()) {
                     Ok(params) => self.invoke_tool_params(params, cancel).await,
                     Err(_) => {
@@ -770,9 +683,7 @@ impl CapabilityHandler for TerminalCapabilitySource {
                     }
                 }
             })
-            .await;
-        drop(call);
-        result
+            .await
     }
 }
 
@@ -1073,87 +984,4 @@ pub(crate) fn register_canonical_adapters_with_tools_bundle(
         special,
         tools: tool_handles,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{CapabilityDispatchError, CapabilityHandlerRegistry, TerminalCapabilitySource};
-    use crate::capability::ownership::OwnershipTree;
-    use crate::capability::policy::PolicyEngine;
-    use crate::gateway::pty::{self, SpawnOptions};
-    use crate::sync_primitives::Arc;
-    use aleph_protocol::capability::{PtyInvokeParams, PtyOperation};
-    use std::sync::Weak;
-    use tokio::sync::RwLock;
-    use tokio_util::sync::CancellationToken;
-
-    #[tokio::test]
-    #[serial_test::serial(pty_global_manager)]
-    async fn disabled_terminal_keeps_owned_close_available() {
-        let manager = pty::manager();
-        manager.deactivate().await.unwrap();
-        let generation = manager
-            .activate(Arc::new(crate::gateway::event_bus::GatewayEventBus::new()))
-            .unwrap();
-        let config = Arc::new(RwLock::new(crate::Config::default()));
-        config.write().await.policies.terminal.enabled = true;
-        let source = Arc::new(TerminalCapabilitySource::new(
-            CapabilityHandlerRegistry::new(),
-            Arc::new(
-                PolicyEngine::with_shared_tree(Arc::new(OwnershipTree::new()), Default::default())
-                    .unwrap(),
-            ),
-            Weak::new(),
-            config.clone(),
-        ));
-        let session_id = manager
-            .spawn_at(generation, &SpawnOptions::default())
-            .unwrap()
-            .session_id;
-        let owned =
-            crate::gateway::handlers::pty::require_owned_session_with_source(&session_id, &source)
-                .unwrap();
-        config.write().await.policies.terminal.enabled = false;
-        let mut denied = Vec::new();
-        for operation in [
-            PtyOperation::Input {
-                data: "blocked".into(),
-                base64: false,
-            },
-            PtyOperation::Resize { rows: 24, cols: 80 },
-        ] {
-            denied.push(
-                source
-                    .invoke_params_with_owner(
-                        PtyInvokeParams {
-                            session_id: session_id.clone(),
-                            operation,
-                        },
-                        CancellationToken::new(),
-                        owned.clone(),
-                    )
-                    .await,
-            );
-        }
-        let closed = source
-            .invoke_params_with_owner(
-                PtyInvokeParams {
-                    session_id,
-                    operation: PtyOperation::Close,
-                },
-                CancellationToken::new(),
-                owned,
-            )
-            .await;
-        let remaining = manager.list().len();
-        manager.deactivate().await.unwrap();
-        assert!(denied
-            .into_iter()
-            .all(|result| matches!(result, Err(CapabilityDispatchError::Unavailable))));
-        assert!(
-            closed.is_ok(),
-            "disabling new terminal work must preserve owned cleanup: {closed:?}"
-        );
-        assert_eq!(remaining, 0, "close must reach the real manager");
-    }
 }

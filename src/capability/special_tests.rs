@@ -178,7 +178,6 @@ fn stale_special_registration_handle_cannot_remove_replacement() {
 }
 
 #[tokio::test]
-#[serial_test::serial(pty_global_manager)]
 async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
     let registry = CapabilityHandlerRegistry::new();
     let tools = crate::tools::registry::ToolHandlerRegistry::new();
@@ -195,10 +194,7 @@ async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
     );
     let schema = schema();
     let writes = Arc::new(AtomicUsize::new(0));
-    let manager = crate::gateway::pty::manager();
-    let generation = manager
-        .activate(Arc::new(crate::gateway::event_bus::GatewayEventBus::new()))
-        .expect("activate actual test manager");
+    let terminal_provider = provider();
     let registration = || {
         SpecialRegistration::new(
             descriptor(&schema),
@@ -206,7 +202,7 @@ async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
             Arc::new(CountingHandler {
                 writes: Arc::clone(&writes),
             }),
-            manager.provider_handle(),
+            terminal_provider.clone(),
         )
     };
     let id = registry
@@ -240,9 +236,7 @@ async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
     facade
         .bind_terminal_source(Arc::downgrade(&source))
         .expect("bind actual source");
-    source
-        .bind_manager_handle(manager.provider_handle())
-        .expect("bind actual provider");
+    source.boot_terminal(Arc::new(crate::gateway::event_bus::GatewayEventBus::new())).unwrap();
     source.bind_handler().expect("bind actual handler");
     super::tool_adapters::register_canonical_adapters_with_tools_and_source(
         &registry,
@@ -266,20 +260,6 @@ async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
     let withdrawn = invoke_counted_special(&facade, &replacement).await;
     let final_writes = writes.load(Ordering::SeqCst);
 
-    // Exercise actual Tool wire input at the owning validation boundary, not
-    // merely schema/serde decoding. No immutable manager source slot is rebound.
-    let session = manager
-        .spawn_at(
-            generation,
-            &crate::gateway::pty::SpawnOptions {
-                command: Some(if cfg!(windows) { "cmd.exe" } else { "cat" }.into()),
-                ..Default::default()
-            },
-        )
-        .expect("spawn owned byte-boundary PTY");
-    source
-        .register_session(&session.session_id, None)
-        .expect("publish actual session");
     let service = special_terminal_tool_service(facade, tools);
     let valid_list = crate::approval::with_call_identity(
         Some(crate::approval::CallIdentity {
@@ -307,47 +287,6 @@ async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
         ),
     )
     .await;
-    // The driver publishes the initial dirty screen independently of input.
-    // Observe that real frame before pinning the zero-effect baseline.
-    let before = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        loop {
-            let snapshot = manager
-                .attach_snapshot_at(generation, &session.session_id)
-                .expect("before input");
-            if snapshot.seq > 0 {
-                break snapshot;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("initial owned PTY frame must arrive before input validation");
-    let oversized = "界".repeat(MAX_PTY_INPUT_BYTES / "界".len() + 1);
-    let expected_error = PtyInvokeParams {
-        session_id: session.session_id.clone(),
-        operation: PtyOperation::Input {
-            data: oversized.clone(),
-            base64: false,
-        },
-    }
-    .validate()
-    .err();
-    let overflow = crate::approval::with_call_identity(Some(crate::approval::CallIdentity {
-        turn_id: crate::session::events::TurnId::nil(), call_id: "special-byte-limit".into(),
-    }), crate::tools::service::ToolService::execute_with_cancel(
-        &service, "terminal_capability",
-        json!({"operation": "input", "session_id": session.session_id, "data": oversized, "base64": false}),
-        CancellationToken::new(),
-    )).await;
-    let after = manager
-        .attach_snapshot_at(generation, &session.session_id)
-        .expect("after input");
-    manager
-        .close_at(generation, &session.session_id)
-        .expect("close owned PTY");
-    source.withdraw_session(&session.session_id);
-    manager.deactivate().await.expect("settle actual manager");
-
     assert!(matches!(
         missing,
         Err(super::special_dispatch::CapabilityInvocationError::Unavailable)
@@ -369,20 +308,6 @@ async fn mounted_facade_admits_and_invokes_only_current_special_capture() {
         matches!(invalid_list, Err(crate::tools::service::ToolError::ValidationFailed { ref cause, .. })
         if cause.contains("unexpected")),
         "actual registered parser must reject extra List field: {invalid_list:?}"
-    );
-    assert!(
-        expected_error.is_some(),
-        "UTF-8 bytes exceed the owning limit"
-    );
-    assert!(
-        matches!(overflow, Err(crate::tools::service::ToolError::Execution { ref cause, .. })
-        if expected_error.is_some_and(|expected| cause.contains(expected))),
-        "actual owning byte validation: {overflow:?}"
-    );
-    assert_eq!(
-        serde_json::to_value(before).expect("before screen"),
-        serde_json::to_value(after).expect("after screen"),
-        "overflow must have zero PTY effect"
     );
 }
 

@@ -1,0 +1,429 @@
+"""Exercise the terminal companion through a disposable installed Gateway.
+
+Run with websockets 15+ and a server from the same build as its companion.
+The Gateway listens on loopback and issues real pairing tickets for isolated
+fixture principals.
+"""
+
+import argparse
+import asyncio
+import csv
+import ctypes
+import hashlib
+import json
+import os
+import platform
+import shutil
+import signal
+import socket
+import subprocess
+import tempfile
+from contextlib import asynccontextmanager, suppress
+from pathlib import Path
+
+import websockets
+from panel_live import owns_listener
+
+
+class Client:
+    def __init__(self, ws):
+        self.ws = ws
+        self.sequence = 0
+        self.pending = {}
+        self.exits = asyncio.Queue()
+
+    async def receive(self):
+        async for message in self.ws:
+            frame = json.loads(message)
+            if (reply := self.pending.get(frame.get('id'))) is not None:
+                reply.set_result(frame)
+            else:
+                event = frame.get('params', frame)
+                if event.get('topic') == 'pty.exit':
+                    self.exits.put_nowait(event['data'])
+
+    async def call(self, method, params=None):
+        self.sequence += 1
+        request_id = self.sequence
+        reply = asyncio.get_running_loop().create_future()
+        self.pending[request_id] = reply
+        try:
+            await self.ws.send(json.dumps({'jsonrpc': '2.0', 'id': request_id,
+                                           'method': method, 'params': params or {}}))
+            return await asyncio.wait_for(reply, 15)
+        finally:
+            self.pending.pop(request_id, None)
+
+    async def result(self, method, params=None):
+        reply = await self.call(method, params)
+        assert 'result' in reply, (method, reply.get('error'))
+        return reply['result']
+
+
+@asynccontextmanager
+async def connected(host, port, params):
+    async with websockets.connect(f'ws://{host}:{port}/ws', proxy=None) as ws:
+        client = Client(ws)
+        reader = asyncio.create_task(client.receive())
+        try:
+            hello = await client.result('connect', params)
+            if 'bootstrap_ticket' in params:
+                assert hello.get('device_token'), 'pairing did not issue a device token'
+            yield client
+        finally:
+            reader.cancel()
+            with suppress(asyncio.CancelledError, websockets.ConnectionClosed):
+                await reader
+
+
+def installed(root, server, companion, revision):
+    install = root / 'install'
+    if os.name == 'nt':
+        identity = subprocess.run(['whoami.exe', '/user', '/fo', 'csv', '/nh'],
+                                  capture_output=True, check=True, text=True)
+        sid = next(csv.reader(identity.stdout.splitlines()))[1]
+        subprocess.run(['icacls.exe', str(root), '/grant:r',
+                        f'*{sid}:(OI)(CI)(F)', '*S-1-5-18:(OI)(CI)(F)',
+                        '*S-1-5-32-544:(OI)(CI)(F)'], capture_output=True, check=True)
+        subprocess.run(['icacls.exe', str(root), '/inheritance:r', '/remove', '*S-1-3-4'],
+                       capture_output=True, check=True)
+    providers = install / 'aleph-providers' / 'terminal'
+    version = providers / revision
+    version.mkdir(parents=True)
+    shutil.copy2(server, install / server.name)
+    executable = version / companion.name
+    shutil.copy2(companion, executable)
+    arch = {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(platform.machine().lower(),
+                                                     platform.machine().lower())
+    (version / 'manifest.json').write_text(json.dumps({
+        'revision': revision, 'platform': f'{platform.system().lower()}-{arch}',
+        'protocol': 1, 'sha256': hashlib.sha256(executable.read_bytes()).hexdigest(),
+    }), encoding='utf-8')
+    (providers / 'default-revision').write_text(revision + '\n', encoding='utf-8')
+    return install / server.name, executable
+
+
+def process_table():
+    if os.name == 'nt':
+        result = subprocess.run([
+            'powershell.exe', '-NoProfile', '-NonInteractive', '-Command',
+            '$p = Get-CimInstance Win32_Process; '
+            'ConvertTo-Json -Compress -InputObject @($p | Select-Object ProcessId,'
+            'ParentProcessId,CreationDate,ExecutablePath,CommandLine)',
+        ], capture_output=True, check=True, text=True, timeout=15)
+        return {row['ProcessId']: (row['ParentProcessId'], row['CreationDate'],
+                                     row['ExecutablePath'], row['CommandLine'] or '')
+                for row in json.loads(result.stdout)}
+    table = {}
+    for proc in Path('/proc').iterdir():
+        if not proc.name.isdecimal():
+            continue
+        try:
+            fields = (proc / 'stat').read_text().rsplit(') ', 1)[1].split()
+            if fields[0] == 'Z':
+                continue
+            table[int(proc.name)] = (int(fields[1]), fields[19], os.readlink(proc / 'exe'),
+                                     (proc / 'cmdline').read_bytes().decode(errors='replace'))
+        except (OSError, IndexError):
+            continue
+    return table
+
+
+def descendants(table, parent):
+    children = {pid for pid, row in table.items() if row[0] == parent}
+    return children.union(*(descendants(table, pid) for pid in children))
+
+
+def provider_processes(table, parent, executable):
+    return {pid: row for pid in descendants(table, parent)
+            if (row := table[pid])[2]
+            and os.path.normcase(row[2]) == os.path.normcase(str(executable))}
+
+
+def kill_execution(pid, identity):
+    assert process_table().get(pid) == identity, f'provider identity changed for PID {pid}'
+    if os.name == 'nt':
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.restype = ctypes.c_void_p
+        handle = kernel.OpenProcess(1, False, pid)
+        if not handle:
+            raise ctypes.WinError(ctypes.get_last_error())
+        try:
+            assert process_table().get(pid) == identity, f'provider identity changed for PID {pid}'
+            if not kernel.TerminateProcess(ctypes.c_void_p(handle), 1):
+                raise ctypes.WinError(ctypes.get_last_error())
+        finally:
+            kernel.CloseHandle(ctypes.c_void_p(handle))
+    else:
+        handle = os.pidfd_open(pid)
+        try:
+            assert process_table().get(pid) == identity, f'provider identity changed for PID {pid}'
+            signal.pidfd_send_signal(handle, signal.SIGKILL)
+        finally:
+            os.close(handle)
+
+
+async def eventually(read, description, timeout=20):
+    try:
+        async with asyncio.timeout(timeout):
+            while not (value := await asyncio.to_thread(read)):
+                await asyncio.sleep(0.1)
+            return value
+    except TimeoutError as error:
+        raise AssertionError(description) from error
+
+
+def listener(pid, host, port):
+    if os.name != 'nt':
+        return owns_listener(pid, host, port)
+    try:
+        connection = socket.create_connection((host, port), timeout=0.5)
+    except OSError:
+        return False
+    with connection:
+        local_host, local_port = connection.getsockname()
+        result = subprocess.run(['netstat.exe', '-ano', '-p', 'tcp'],
+                                capture_output=True, text=True, check=True, timeout=10)
+        return any(len(fields := line.split()) == 5 and fields[1] == f'{host}:{port}'
+                   and fields[2] == f'{local_host}:{local_port}' and fields[4] == str(pid)
+                   for line in result.stdout.splitlines())
+
+
+@asynccontextmanager
+async def gateway(root, server):
+    home = root / 'home'
+    aleph_home = home / '.aleph'
+    workspace = root / 'workspace'
+    aleph_home.mkdir(parents=True)
+    workspace.mkdir()
+    host = '127.0.0.1'
+    with socket.socket() as reservation:
+        reservation.bind((host, 0))
+        port = reservation.getsockname()[1]
+    config = f'''[gateway]
+host = "{host}"
+port = {port}
+[policies.terminal]
+enabled = true
+[agents.defaults]
+workspace_root = {json.dumps(str(workspace))}
+[providers.qa-local]
+enabled = true
+protocol = "anthropic"
+base_url = "http://127.0.0.1:1"
+api_key = "qa-not-a-real-key"
+models = ["qa-model"]
+[[agents.list]]
+id = "main"
+name = "QA"
+default = true
+model = "qa-model"
+provider = "qa-local"
+'''
+    for section in ('cron', 'heartbeat', 'mcp', 'acp', 'evolution', 'memory', 'skills'):
+        config += f'\n[{section}]\nenabled = false\n'
+    (aleph_home / 'config.toml').write_text(config, encoding='utf-8')
+    env = {key: os.environ[key] for key in ('PATH', 'SystemRoot', 'ComSpec', 'TEMP', 'TMP')
+           if key in os.environ}
+    env.update(HOME=str(home), USERPROFILE=str(home), ALEPH_HOME=str(aleph_home),
+               XDG_CONFIG_HOME=str(home / '.config'), XDG_DATA_HOME=str(home / '.local/share'),
+               XDG_CACHE_HOME=str(home / '.cache'), LANG='C.UTF-8', RUST_MIN_STACK='268435456')
+    with (root / 'gateway.log').open('wb') as log:
+        process = await asyncio.create_subprocess_exec(
+            str(server), '--port', str(port), 'start', cwd=root, env=env, stdout=log, stderr=log,
+        )
+        try:
+            await eventually(lambda: listener(process.pid, host, port), 'Gateway did not listen', 45)
+            yield process, port, workspace
+        finally:
+            if process.returncode is None:
+                process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), 10)
+                except TimeoutError:
+                    process.kill()
+                    await process.wait()
+
+
+def row(root, session_id):
+    matches = list((root / 'home').rglob(f'background_processes/pty-{session_id}/state.json'))
+    if len(matches) != 1:
+        return None
+    try:
+        return json.loads(matches[0].read_text(encoding='utf-8'))
+    except (OSError, json.JSONDecodeError):
+        return None
+
+
+async def expect_exit(client, ids):
+    remaining = set(ids)
+    async with asyncio.timeout(15):
+        while remaining:
+            exit_frame = await client.exits.get()
+            session_id = exit_frame['session_id']
+            assert session_id in remaining, ('unexpected or duplicate exit', exit_frame)
+            remaining.remove(session_id)
+    await expect_quiet(client)
+
+
+async def expect_quiet(client):
+    try:
+        event = await asyncio.wait_for(client.exits.get(), 0.4)
+    except TimeoutError:
+        return
+    raise AssertionError(('unexpected exit', event))
+
+
+async def patch_enabled(owner, enabled):
+    return await owner.result('config.patch', {'path': 'policies.terminal.enabled',
+                                                'patch': enabled})
+
+
+def confirm_settled(identities):
+    current = process_table()
+    return all(pid not in current or current[pid][1] != identity[1]
+               for pid, identity in identities.items())
+
+
+async def running_pids(root, ids, core, executable):
+    rows = [await eventually(lambda sid=sid: row(root, sid), f'journal missing {sid}') for sid in ids]
+    assert all(entry['phase'] == 'running' and entry['pid'] for entry in rows), rows
+    table = await asyncio.to_thread(process_table)
+    provider = provider_processes(table, core, executable)
+    assert len(provider) == (1 if os.name == 'nt' else 2), provider
+    execution = next(iter(provider)) if os.name == 'nt' else next(
+        pid for pid, info in provider.items() if '--terminal-execution' in info[3])
+    jobs = {pid: table[pid] for pid in descendants(table, execution)}
+    assert {entry['pid'] for entry in rows} <= jobs.keys(), (rows, jobs)
+    return provider, execution, jobs
+
+
+def spawn_params(workspace):
+    return {'command': 'cmd.exe' if os.name == 'nt' else '/bin/sh',
+            'args': ['/D', '/Q'] if os.name == 'nt' else [], 'cwd': str(workspace)}
+
+
+async def exercise(owner, other, root, workspace, core, executable):
+    params = spawn_params(workspace)
+    described = await owner.result('capabilities.describe')
+    assert any(entry['descriptor']['id'].endswith('/terminal_capability')
+               for entry in described['capabilities']), described
+    await owner.result('events.subscribe', {'topics': ['pty.exit']})
+    await other.result('events.subscribe', {'topics': ['pty.exit']})
+    assert (await owner.result('pty.list'))['sessions'] == []
+    assert 'error' in await owner.call('pty.attach', {'session_id': 'unknown'})
+    assert 'error' in await owner.call('pty.spawn', {**params, 'rows': 65535})
+    assert not provider_processes(await asyncio.to_thread(process_table), core.pid, executable)
+    assert not list((root / 'home').rglob('background_processes/pty-*'))
+
+    first = await asyncio.gather(*(owner.result('pty.spawn', params) for _ in range(2)))
+    ids = {item['session_id'] for item in first}
+    assert len(ids) == 2
+    provider, _, jobs = await running_pids(root, ids, core.pid, executable)
+    assert (await other.result('pty.list'))['sessions'] == []
+    for sid in ids:
+        assert 'error' in await other.call('pty.attach', {'session_id': sid})
+        assert 'error' in await other.call('pty.close', {'session_id': sid})
+    assert (await owner.result('pty.attach', {'session_id': first[0]['session_id']}))['rows'] > 0
+    await patch_enabled(owner, False)
+    await expect_exit(owner, ids)
+    await expect_quiet(other)
+    await eventually(lambda: confirm_settled(provider | jobs), 'disable left recorded processes live')
+    for sid in ids:
+        entry = await eventually(lambda sid=sid: row(root, sid), 'disable journal missing')
+        assert entry['outcome'] == 'killed' and entry.get('exit_code') is None, entry
+    assert (await owner.result('pty.list'))['sessions'] == []
+    assert 'error' in await owner.call('pty.spawn', params)
+    await patch_enabled(owner, True)
+    assert not provider_processes(await asyncio.to_thread(process_table), core.pid, executable)
+
+    sid = (await owner.result('pty.spawn', params))['session_id']
+    provider, execution, jobs = await running_pids(root, {sid}, core.pid, executable)
+    await asyncio.to_thread(kill_execution, execution, provider[execution])
+    await expect_exit(owner, {sid})
+    await expect_quiet(other)
+    await eventually(lambda: confirm_settled(provider | jobs), 'provider crash left recorded processes live')
+    assert (await owner.result('pty.list'))['sessions'] == []
+    entry = await eventually(lambda: (value if (value := row(root, sid)) and value['phase'] != 'running'
+                                      else None), 'provider crash journal did not settle')
+    assert entry['outcome'] == 'killed' and entry.get('exit_code') is None, entry
+    assert not provider_processes(await asyncio.to_thread(process_table), core.pid, executable)
+
+    sid = (await owner.result('pty.spawn', params))['session_id']
+    provider, _, jobs = await running_pids(root, {sid}, core.pid, executable)
+    await owner.result('pty.input', {'session_id': sid, 'data': 'exit 7\r' if os.name == 'nt' else 'exit 7\n'})
+    await expect_exit(owner, {sid})
+    final = await eventually(lambda: (value if (value := row(root, sid)) and value['phase'] == 'settled'
+                                      else None), 'natural exit journal did not settle')
+    assert final['outcome'] == 'exited' and final['exit_code'] == 7, final
+    await eventually(lambda: confirm_settled(jobs), 'normal shell exit left processes live')
+
+    sid = (await owner.result('pty.spawn', params))['session_id']
+    _, _, jobs = await running_pids(root, {sid}, core.pid, executable)
+    await owner.result('pty.close', {'session_id': sid})
+    await expect_exit(owner, {sid})
+    await expect_quiet(other)
+    closed = row(root, sid)
+    assert closed['outcome'] == 'killed' and closed.get('exit_code') is None, closed
+    await eventually(lambda: confirm_settled(jobs), 'explicit close left recorded processes live')
+
+    sid = (await owner.result('pty.spawn', params))['session_id']
+    provider, _, jobs = await running_pids(root, {sid}, core.pid, executable)
+    core.kill()
+    await core.wait()
+    await eventually(lambda: confirm_settled(provider | jobs), 'Core death left recorded processes live')
+    print('Passed cold discovery and authorization, concurrent spawn, owner-filtered exits, disable, '
+          'provider crash, natural exit, explicit close and Core death.', flush=True)
+
+
+async def paired_device(owner, port, role):
+    principal = await owner.result('users.create', {'display_name': f'QA Terminal {role}', 'role': role})
+    ticket = await owner.result('gateway.ticket.create', {'user_id': principal['user']['user_id']})
+    return connected('127.0.0.1', port, {
+        'client_type': 'panel', 'bootstrap_ticket': ticket['ticket'],
+        'device_id': f'terminal-provider-qa-{role}', 'device_name': f'QA Terminal {role}',
+    })
+
+
+async def run(args):
+    root = Path(tempfile.mkdtemp(prefix='aleph-terminal-provider-')).resolve()
+    print(f'Terminal lifecycle evidence: {root}', flush=True)
+    server, companion = installed(root, args.server, args.companion, args.revision)
+    async with gateway(root, server) as (core, port, workspace):
+        async with connected('127.0.0.1', port, {'client_type': 'cli'}) as owner:
+            async with await paired_device(owner, port, 'member') as member:
+                denied = await member.call('pty.spawn', {'cwd': str(workspace)})
+                assert 'error' in denied and not denied.get('result'), denied
+                assert not provider_processes(await asyncio.to_thread(process_table), core.pid, companion)
+            async with await paired_device(owner, port, 'admin') as other:
+                await exercise(owner, other, root, workspace, core, companion)
+
+    graceful = root / 'graceful'
+    async with gateway(graceful, server) as (core, port, workspace):
+        async with connected('127.0.0.1', port, {'client_type': 'cli'}) as owner:
+            sid = (await owner.result('pty.spawn', spawn_params(workspace)))['session_id']
+            provider, _, jobs = await running_pids(graceful, {sid}, core.pid, companion)
+            assert (await owner.result('daemon.shutdown'))['status'] == 'shutting_down'
+            assert await asyncio.wait_for(core.wait(), 30) == 0
+            await eventually(lambda: confirm_settled(provider | jobs),
+                             'graceful shutdown left recorded processes live')
+            settled = row(graceful, sid)
+            assert settled['outcome'] == 'killed' and settled.get('exit_code') is None, settled
+            print('Passed daemon.shutdown with verified managed cleanup and journal settlement.', flush=True)
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--server', type=Path, required=True)
+    parser.add_argument('--companion', type=Path)
+    parser.add_argument('--revision')
+    args = parser.parse_args()
+    args.server = args.server.resolve(strict=True)
+    if args.companion is None:
+        provider_root = args.server.parent / 'aleph-providers' / 'terminal'
+        args.revision = args.revision or (provider_root / 'default-revision').read_text(encoding='utf-8').strip()
+        args.companion = provider_root / args.revision / f'aleph-terminal-provider{args.server.suffix}'
+    elif args.revision is None:
+        parser.error('--revision is required with --companion')
+    args.companion = args.companion.resolve(strict=True)
+    asyncio.run(run(args))

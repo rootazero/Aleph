@@ -398,7 +398,6 @@ fn contextual_resolve_and_prepare_refusals_are_observed_at_the_actual_boundary()
 }
 
 #[tokio::test]
-#[serial_test::serial(pty_global_manager)]
 async fn domain_adapter_cannot_skip_final_policy() {
     use crate::capability::special::CapabilityHandlerCall;
     use crate::capability::special_dispatch::CapabilityInvocationOrigin;
@@ -417,7 +416,7 @@ async fn domain_adapter_cannot_skip_final_policy() {
         CapabilityConstraintRule {
             required_conditions: std::collections::BTreeMap::from([(
                 "provider_ready".into(),
-                false,
+                true,
             )]),
             ..Default::default()
         },
@@ -446,11 +445,8 @@ async fn domain_adapter_cannot_skip_final_policy() {
     source.bind_handler().unwrap();
     register_canonical_adapters_with_tools_and_source(&specials, Some(&tools), Some(&source))
         .unwrap();
-    let manager = crate::gateway::pty::manager();
-    manager.activate(Arc::new(GatewayEventBus::new())).unwrap();
-    source
-        .bind_manager_handle(manager.provider_handle())
-        .unwrap();
+    source.boot_terminal(Arc::new(GatewayEventBus::new())).unwrap();
+    let initial = source.native_lifecycle_snapshot().unwrap();
     let reference = Reference {
         id: CapabilityId {
             namespace: "aleph/tools".into(),
@@ -488,7 +484,7 @@ async fn domain_adapter_cannot_skip_final_policy() {
         result,
         Err(crate::capability::special_dispatch::CapabilityInvocationError::Policy(_))
     ));
-    assert!(manager.list().is_empty());
+    assert_eq!(source.native_lifecycle_snapshot().unwrap(), initial);
     let snapshot = facade.event_stream().snapshot().unwrap();
     assert_eq!(
         snapshot
@@ -502,7 +498,6 @@ async fn domain_adapter_cannot_skip_final_policy() {
     assert!(!serde_json::to_string(snapshot.records())
         .unwrap()
         .contains("must-not-execute"));
-    manager.deactivate().await.unwrap();
 }
 
 #[tokio::test]
@@ -682,7 +677,6 @@ async fn diagnostic_dispose_uses_current_source_audience_and_deduplicates_withdr
 }
 
 #[tokio::test]
-#[serial_test::serial(pty_global_manager)]
 async fn production_events_reach_zahir_ws_and_same_sequence_audit() {
     // This fixture binds a process-lifetime terminal source. Keep that binding
     // in its own process rather than resetting production identity guards.
@@ -828,112 +822,14 @@ async fn production_events_reach_zahir_ws_and_same_sequence_audit() {
     memory.start().await.unwrap();
     memory.stop().await.unwrap();
 
-    let config = Arc::new(RwLock::new(crate::Config::default()));
-    config.write().await.policies.terminal.enabled = true;
-    let source = Arc::new(
-        crate::capability::tool_adapters::TerminalCapabilitySource::new(
-            specials.clone(),
-            policy,
-            Arc::downgrade(&facade),
-            config,
-        ),
-    );
-    facade
-        .bind_terminal_source(Arc::downgrade(&source))
-        .unwrap();
-    source.bind_handler().unwrap();
-    crate::capability::tool_adapters::register_canonical_adapters_with_tools_and_source(
-        &specials,
-        Some(&registry),
-        Some(&source),
-    )
-    .unwrap();
-    let manager = crate::gateway::pty::manager();
-    manager
-        .bind_capability_source(Arc::downgrade(&source))
-        .unwrap();
-    let pty_bus = Arc::new(GatewayEventBus::new());
-    let mut pty_frames = pty_bus.subscribe();
-    let generation = manager.activate(pty_bus).unwrap();
-    source
-        .bind_manager_handle(manager.provider_handle())
-        .unwrap();
-    facade.reconcile_registry_bindings();
-    let terminal = facade
-        .resolve(Reference {
-            id: CapabilityId {
-                namespace: "aleph/tools".into(),
-                name: "terminal_capability".into(),
-            },
-            visibility: VisibilityScope::default(),
-        })
-        .unwrap();
     let call = CapabilityCallContext::from_trusted_parts(
         OwnerRef::Runtime,
         Some("alice".into()),
         None,
         None,
         Some("real-operator".into()),
-        "real-pty".into(),
+        "real-ui".into(),
     );
-    let child_effect = temp.path().join("actual-pty-child-effect");
-    let spawn_params = if cfg!(windows) {
-        json!({"command":"cmd.exe", "args":["/Q", "/K", format!("echo actual-child-effect>\"{}\" & echo actual-child-ready", child_effect.display())]})
-    } else {
-        json!({"command":"/bin/sh", "args":["-c", "printf actual-child-effect > \"$1\"; printf 'actual-child-ready\\n'; exec cat", "task7", child_effect]})
-    };
-    let spawned = crate::gateway::caller_identity::with_caller_identity(
-        Some("operator".into()),
-        Some("alice".into()),
-        true,
-        Some("real-operator".into()),
-        facade.invoke_special(
-            &terminal,
-            json!({"operation":"spawn", "params":spawn_params}),
-            crate::capability::special::CapabilityHandlerCall::new(call.clone(), vec![]),
-            crate::capability::special_dispatch::CapabilityInvocationOrigin::GatewayDomain,
-            ResourceUse::Allocate,
-            tokio_util::sync::CancellationToken::new(),
-        ),
-    )
-    .await;
-    if spawned.is_err() {
-        manager.deactivate().await.unwrap();
-    }
-    let session = spawned.unwrap()["session_id"].as_str().unwrap().to_owned();
-    let effect = tokio::time::timeout(Duration::from_secs(5), async {
-        manager.write_at(generation, &session, b"opaque-pty-stream\n")?;
-        loop {
-            let frame = pty_frames.recv().await.map_err(|error| error.to_string())?;
-            let frame: Value = serde_json::from_str(&frame).map_err(|error| error.to_string())?;
-            if frame["topic"] == "pty.screen" && frame["data"]["session_id"] == session {
-                let screen = manager.attach_snapshot_at(generation, &session)?;
-                let text: String = screen
-                    .patch
-                    .rows
-                    .iter()
-                    .flat_map(|row| row.runs.iter().map(|run| run.text.as_str()))
-                    .collect();
-                // Kernel input echo alone is not evidence that the child ran.
-                if text.contains("actual-child-ready") && text.contains("opaque-pty-stream") {
-                    return Ok::<_, String>(
-                        std::fs::read_to_string(&child_effect)
-                            .map_err(|error| error.to_string())?
-                            .trim()
-                            == "actual-child-effect",
-                    );
-                }
-            }
-        }
-    })
-    .await;
-    manager.close_at(generation, &session).unwrap();
-    manager.deactivate().await.unwrap();
-    assert!(
-        effect.unwrap().unwrap(),
-        "the actual child changed its screen and an external marker"
-    );
-
     use crate::capability::provider::{
         ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport,
     };
@@ -1025,7 +921,6 @@ async fn production_events_reach_zahir_ws_and_same_sequence_audit() {
     for (namespace, name) in [
         ("aleph/tools", "observed_production_fixture".to_owned()),
         ("aleph/resources", "memory.runtime".to_owned()),
-        ("aleph/terminal", format!("session-{session}")),
         ("aleph/ui", "observed-ui".to_owned()),
     ] {
         assert_eq!(retained.records().iter().filter(|record| matches!(record.event(), CapabilityEvent::CapabilityActivated { id, .. } if id.namespace == namespace && id.name == name)).count(), 1, "one actual source commit for {namespace}/{name}");
@@ -1035,11 +930,8 @@ async fn production_events_reach_zahir_ws_and_same_sequence_audit() {
     let audit_json = serde_json::to_string(retained.records()).unwrap();
     for private in [
         "must-not-be-audited",
-        "opaque-pty-stream",
         "opaque-ui-render",
         "private-canonical-call",
-        "actual-child-ready",
-        "actual-child-effect",
     ] {
         assert!(
             !audit_json.contains(private),

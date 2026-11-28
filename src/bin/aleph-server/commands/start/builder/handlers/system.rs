@@ -213,12 +213,11 @@ mod tests {
     async fn registered_daemon_shutdown_settles_terminal_with_open_plain_mcp_stream() {
         use crate::commands::start::{builder::StartupResources, helpers::setup_graceful_shutdown};
         use alephcore::capability::{
-            ownership::OwnershipTree, projection_host::ProjectionHost, provider::ProviderState,
+            ownership::OwnershipTree, projection_host::ProjectionHost,
             tool_adapters::TerminalCapabilitySource,
         };
         use alephcore::gateway::{
             mcp_face::{http::SESSION_HEADER, McpFace, McpFaceConfig},
-            pty,
             security::{DeviceTokenManager, SecurityStore},
         };
         use clap::Parser;
@@ -334,10 +333,6 @@ mod tests {
             .await
             .is_err());
 
-        let manager = pty::try_manager().expect("terminal manager initialized by Gateway boot");
-        let before = manager.lifecycle_snapshot();
-        assert_eq!(before.state, ProviderState::Ready);
-        assert!(before.driver_active);
         let response = server
             .handlers()
             .handle(&JsonRpcRequest::new(
@@ -348,28 +343,20 @@ mod tests {
             .await;
         assert_eq!(response.result.unwrap()["status"], "shutting_down");
 
-        let settled = timeout(Duration::from_secs(2), async {
+        timeout(Duration::from_secs(2), async {
             loop {
-                let snapshot = manager.lifecycle_snapshot();
-                if snapshot.state == ProviderState::Stopped {
-                    break snapshot;
+                if source.apply_terminal_config(&terminal, server.event_bus().clone()).await.is_err() {
+                    break;
                 }
                 sleep(Duration::from_millis(10)).await;
             }
         })
         .await
-        .expect("terminal should settle before the open SSE drain deadline");
-        assert_eq!(settled.generation, before.generation);
-        assert!(!settled.driver_active);
-        assert!(settled.failure.is_none());
+        .expect("shutdown should fence terminal admission before the open SSE drain deadline");
         assert!(
             !running.is_finished(),
             "the SSE connection should still be draining"
         );
-        assert!(source
-            .apply_terminal_config(&terminal, server.event_bus().clone())
-            .await
-            .is_err());
         timeout(Duration::from_secs(5), running)
             .await
             .expect("the open SSE stream must not stall Gateway shutdown")

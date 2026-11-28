@@ -136,6 +136,11 @@ impl ProviderRequest {
     }
 }
 
+/// Check the private Spawn payload before starting a companion.
+pub fn validate_spawn_params(params: &PtySpawnParams) -> Result<(), &'static str> {
+    bounded::validate_spawn_params(params)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerminalSpawn {
