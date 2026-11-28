@@ -4,6 +4,22 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 
+if (-not ('AlephInstallFile' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System.Runtime.InteropServices;
+public static class AlephInstallFile {
+    private const int MoveFileReplaceExisting = 1;
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern bool MoveFileEx(string source, string destination, int flags);
+
+    public static int Rename(string source, string destination) {
+        return MoveFileEx(source, destination, MoveFileReplaceExisting) ? 0 : Marshal.GetLastWin32Error();
+    }
+}
+'@
+}
+
 function Assert-InstallEntry($Path, [bool]$Directory, [bool]$Ancestor = $false) {
     $item = Get-Item -LiteralPath $Path -Force
     if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $item.PSIsContainer -ne $Directory) {
@@ -31,12 +47,11 @@ function Assert-Digest($Path, $Digest) {
 }
 
 function Set-InstallFile($Stage, $Destination) {
-    if (Test-Path -LiteralPath $Destination) {
-        Assert-InstallEntry $Destination $false
-        [IO.File]::Replace($Stage, $Destination, [NullString]::Value)
-    } else {
-        [IO.File]::Move($Stage, $Destination)
-    }
+    if (Test-Path -LiteralPath $Destination) { Assert-InstallEntry $Destination $false }
+    # Same-volume rename keeps the destination intact if Windows denies the move.
+    # Do not allow a cross-volume copy or delete the previous selector first.
+    $code = [AlephInstallFile]::Rename($Stage, $Destination)
+    if ($code -ne 0) { throw [ComponentModel.Win32Exception]::new($code) }
 }
 
 $repo = if ($env:ALEPH_REPO) { $env:ALEPH_REPO } else { 'rootazero/Aleph' }

@@ -68,10 +68,12 @@ esac
 exe_suffix=""
 [ "$target" = "windows" ] && exe_suffix=".exe"
 
-protocol="$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$//p' "$root/shared/protocol/src/terminal_provider.rs")"
+protocol="$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' "$root/shared/protocol/src/terminal_provider.rs")"
 
 if [ -z "$server" ]; then
-    ALEPH_TERMINAL_PROVIDER_REVISION="$version" cargo build --locked --release \n        -p alephcore -p aleph-terminal-provider --bin aleph-server --bin aleph-terminal-provider \n        --manifest-path "$root/Cargo.toml"
+    ALEPH_TERMINAL_PROVIDER_REVISION="$version" cargo build --locked --release \
+        -p alephcore -p aleph-terminal-provider --bin aleph-server --bin aleph-terminal-provider \
+        --manifest-path "$root/Cargo.toml"
     # The workspace may build into a shared target directory; ask cargo
     # where. JSON escapes Windows backslashes, which Git Bash reads as `/`.
     target_dir="$(cargo metadata --format-version 1 --no-deps --manifest-path "$root/Cargo.toml" |
