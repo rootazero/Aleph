@@ -340,6 +340,29 @@ async function verifyDashboard(page, system, memory, runtimes, step, shot) {
   step('dashboard_overview_and_runtimes', { narrowWidth: 390, runtimes: inventory.length, platform: info.platform });
 }
 
+async function verifyScheduledJobs(page, jobId, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByText('Open scheduled jobs', { exact: true }).click();
+  await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Open scheduled job S5 release reminder' }).click();
+  await page.getByText(/^Schedule · Once · /).waitFor();
+  await page.getByText('23 ms', { exact: true }).waitFor();
+  assert.deepEqual(frames.map(({ request }) => request.method), ['cron.list', 'cron.runs']);
+  const job = frames[0].response.result.jobs.find(({ id }) => id === jobId);
+  assert.deepEqual(job.schedule_kind, { kind: 'at', at: 1893456000000, delete_after_run: false });
+  assert.equal(job.enabled, false);
+  assert.deepEqual(frames[1].request.params, { job_id: jobId, limit: 20 });
+  assert.deepEqual(frames[1].response.result.runs.map(({ id, status }) => [id, status]),
+    [['s5-fixture-run', 'ok']]);
+  await page.screenshot({ path: shot('scheduled-job-narrow') });
+  await page.getByText('All scheduled jobs', { exact: true }).click();
+  await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
+  await page.getByText('Back to Overview', { exact: true }).click();
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1100, height: 720 });
+  step('scheduled_job_and_run_history', { narrowWidth: 390, jobId, enabled: false, runCount: 1 });
+}
+
 async function run(fixturePath) {
   const fixture = JSON.parse(await fs.readFile(fixturePath, 'utf8'));
   assert.equal(new URL(fixture.origin).hostname, '127.0.0.1');
@@ -359,6 +382,7 @@ async function run(fixturePath) {
       memory: recordRpcFrames(page, 'memory.stats'),
       runtimes: recordRpcFrames(page, 'runtimes.'),
     } : null;
+    const cronFrames = fixture.scheduled_job ? recordRpcFrames(page, 'cron.') : [];
     const agentFrames = recordRpcFrames(page, 'agents.');
     const providerFrames = recordRpcFrames(page, 'providers.');
     const principalFrames = recordRpcFrames(page, 'users.');
@@ -391,6 +415,9 @@ async function run(fixturePath) {
     step('paired_overview_healthy', { cookies });
     if (dashboardFrames) {
       await verifyDashboard(page, dashboardFrames.system, dashboardFrames.memory, dashboardFrames.runtimes, step, shot);
+    }
+    if (fixture.scheduled_job) {
+      await verifyScheduledJobs(page, fixture.scheduled_job, cronFrames, step, shot);
     }
     await page.getByLabel('Open Sessions').click();
     await page.getByText('No sessions yet').waitFor({ timeout: 15000 });

@@ -45,7 +45,8 @@ def fixture_port():
             return port
 
 
-def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False, skills_enabled=False):
+def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False, skills_enabled=False,
+                 cron_enabled=False):
     (aleph / 'config.toml').write_text(f'''[gateway]
 host = "127.0.0.1"
 port = {port}
@@ -70,7 +71,8 @@ enabled = false
 providers = []
 active_provider_id = ""
 [cron]
-enabled = false
+enabled = {'true' if cron_enabled else 'false'}
+db_path = {json.dumps(str(aleph / 'data' / 'cron-qa.db'))}
 [heartbeat]
 enabled = false
 [mcp]
@@ -119,6 +121,32 @@ def seed_agent_teams(aleph):
             (team_id, agent_id, role, joined_at) VALUES (?, 'main', 'leader', 1)''', [
             ('s5-agent-team',), ('s5-private-team',),
         ])
+
+
+def seed_scheduled_job(database):
+    database.parent.mkdir(exist_ok=True)
+    job = {
+        'id': 's5-disabled-job', 'name': 'S5 release reminder', 'agent_id': 'main',
+        'prompt': 'Synthetic reminder used for read-only QA', 'enabled': False,
+        'schedule_kind': {'kind': 'at', 'at': 1893456000000}, 'session_target': 'isolated',
+    }
+    # Seed the disabled job before CronService loads its in-memory job index.
+    with sqlite3.connect(database) as db:
+        db.execute('''CREATE TABLE cron_jobs (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT 'main',
+            enabled INTEGER NOT NULL DEFAULT 1, data TEXT NOT NULL)''')
+        db.execute('INSERT INTO cron_jobs VALUES (?, ?, ?, 0, ?)',
+                   (job['id'], job['name'], job['agent_id'], json.dumps(job)))
+    return job['id']
+
+
+def seed_scheduled_run(database, job_id):
+    started_at = time.time_ns() // 1_000_000 - 1000
+    with sqlite3.connect(database) as db:
+        db.execute('''INSERT INTO cron_job_runs
+            (id, job_id, trigger_source, status, started_at, ended_at, duration_ms, created_at)
+            VALUES ('s5-fixture-run', ?, 'manual', 'ok', ?, ?, 23, ?)''',
+                   (job_id, started_at, started_at + 23, started_at))
 
 
 def seed_observation(aleph):
@@ -344,7 +372,10 @@ def receipt(args):
         aleph.mkdir(mode=0o700)
         port = fixture_port()
         write_config(aleph, port, args.web, memory_enabled=args.dashboard or args.nebula in ('normal', 'dense'),
-                     reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog)
+                     reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog,
+                     cron_enabled=args.scheduled_jobs)
+        cron_db = aleph / 'data' / 'cron-qa.db'
+        scheduled_job = seed_scheduled_job(cron_db) if args.scheduled_jobs else None
         if args.agent_settings:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('''
@@ -398,6 +429,8 @@ verified = true
                 if args.reverse_proxy:
                     with (out / 'proxy.log').open('w', encoding='utf-8') as proxy_log:
                         proxy, web_port, certificate = start_reverse_proxy(root, port, proxy_log)
+                if scheduled_job:
+                    seed_scheduled_run(cron_db, scheduled_job)
                 # Web: the same TSX source from /v1/panel/ in Chrome.
                 if args.agent_catalog:
                     seed_agent_teams(aleph)
@@ -415,6 +448,7 @@ verified = true
                     'agent_catalog': args.agent_catalog,
                     'agent_manage': args.agent_manage,
                     'dashboard': args.dashboard,
+                    'scheduled_job': scheduled_job,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': seed_observation(aleph) if args.observation else None,
@@ -575,6 +609,7 @@ def main():
     parser.add_argument('--reverse-proxy', action='store_true', help='terminate HTTPS at a local Go proxy')
     parser.add_argument('--observation', action='store_true', help='exercise task recovery with isolated SQLite writes')
     parser.add_argument('--dashboard', action='store_true', help='verify Overview metrics and rescan the Core runtime inventory')
+    parser.add_argument('--scheduled-jobs', action='store_true', help='verify a disabled Core job and its scoped run history')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
     parser.add_argument('--agent-file-create', action='store_true', help='create an empty canonical identity file in the fixture')
