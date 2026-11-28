@@ -80,6 +80,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const historyReady = signal(sessionKey() === null);
   const waitingForAdmission = signal(sessionKey() !== null);
   const historyFailed = signal(false);
+  const recovering = signal(false);
   const activeRun = signal<string | null>(null);
   const missingPrefix = signal(false);
   const unconfirmed = signal(false);
@@ -138,6 +139,21 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     const error = failure as Error;
     if (error.message !== "disposed") notice.set(error.message);
   };
+  const denyHistory = (key: string) => {
+    model.reset(key);
+    batch(() => {
+      waitingForAdmission.set(true);
+      historyReady.set(false);
+      resetWindowRequests();
+      rows.clear();
+      keys.set([]);
+      scrolling.set(NO_SCROLLBACK);
+      runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
+      limited.set(false);
+      showContext.set(false);
+      setFullscreen(null);
+    });
+  };
 
   const loadDetails = async (key: string, messages: NonNullable<History["messages"]>, fromTail: boolean) => {
     const runIds = [...new Set([...messages].reverse().map((message) => message.run_id)
@@ -167,6 +183,10 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     const request = ++historyRequest;
     const revision = liveRevision;
     const current = () => sdk.active() && request === historyRequest && key === sessionKey();
+    if (recovering() && historyFailed()) {
+      notice.set(null);
+      historyFailed.set(false);
+    }
     try {
       const history = (await sdk.invoke("chat.history", { session_key: key, limit: HISTORY_LIMIT, scrollback: {} })) as History;
       if (!current()) return;
@@ -178,6 +198,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
         historyReady.set(true);
         waitingForAdmission.set(false);
         historyFailed.set(false);
+        recovering.set(false);
         replace(snapshot);
       });
       void loadDetails(key, history.messages, true);
@@ -187,7 +208,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       }
     } catch (failure) {
       if (current()) {
-        if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) waitingForAdmission.set(true);
+        if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) denyHistory(key);
         historyFailed.set(true);
         report(failure);
       }
@@ -218,7 +239,8 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       if (!current() || before !== scrolling().nextBefore) return;
       olderFailed.set(true);
       if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
-        waitingForAdmission.set(true);
+        ++historyRequest;
+        denyHistory(key);
         historyFailed.set(true);
         report(failure);
       }
@@ -254,8 +276,8 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   };
   sdk.on("stream.", onStream);
   sdk.on("connection.", (event) => {
-    if (event.topic === "connection.warning" || event.topic === "connection.stale") {
-      notice.set("Live updates were interrupted; reloaded from Aleph.");
+    if (sessionKey() && (event.topic === "connection.warning" || event.topic === "connection.stale")) {
+      recovering.set(true);
       apply(model.interrupt() as Patch);
       void load();
     }
@@ -276,6 +298,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       historyReady.set(true);
       waitingForAdmission.set(false);
       historyFailed.set(false);
+      recovering.set(false);
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
       notice.set(null);
@@ -287,7 +310,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
 
   const send = async () => {
     const text = draft().trim();
-    if (!text || composing || sending() || activeRun() || waitingForAdmission() || clarification.pending()) return;
+    if (!text || composing || sending() || activeRun() || waitingForAdmission() || recovering() || clarification.pending()) return;
     const key = sessionKey();
     const params: Record<string, unknown> = {
       message: text, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
@@ -305,12 +328,14 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       ++historyRequest;
       sessionKey.set(result.session_key);
       apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
+      if (recovering()) void load();
     } catch (failure) {
       if (!sdk.active()) return;
       apply(model.resolveSend(key ?? "", null, Date.now()) as Patch);
       if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) {
         if (failure.code === RESOURCE_NOT_FOUND && key) {
-          waitingForAdmission.set(true);
+          ++historyRequest;
+          denyHistory(key);
           historyFailed.set(true);
         }
         draft.set(text);
@@ -395,6 +420,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       </If>
       <If when={droppedUnconfirmed()}><Text class="text-muted-foreground">The oldest unconfirmed turn exceeded the preview limit.</Text></If>
       <If when={limited()}><Text class="text-muted-foreground">Some earlier tool details are unavailable.</Text></If>
+      <If when={recovering() && !historyFailed()}><Text class="text-muted-foreground">Resyncing conversation…</Text></If>
       <If when={notice()}><Text class="text-destructive">{notice()}</Text></If>
       <If when={!fullscreen() && historyFailed()}>
         <Button onPress={() => { notice.set(null); void load(); }} class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
@@ -424,7 +450,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           class="flex-1 rounded-(--radius) border border-input px-3 py-2 text-foreground"
         />
         <If when={activeRun()} else={
-          <Button disabled={sending() || waitingForAdmission() || !!clarification.pending() || !draft().trim()} onPress={() => void send()}
+          <Button disabled={sending() || waitingForAdmission() || recovering() || !!clarification.pending() || !draft().trim()} onPress={() => void send()}
             class="rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40">
             <Text class="text-primary-foreground">Send</Text>
           </Button>

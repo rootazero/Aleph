@@ -1120,6 +1120,30 @@ test("reopening an active run marks the prefix missing and retains its suffix", 
   expect(app.shows("Earlier live updates may be missing.")).toBe(true);
 });
 
+test("a live gap reloads the admitted transcript and preserves the draft when admission is lost", async () => {
+  const { handlers } = chatGateway();
+  const base = handlers["aleph.rpc"];
+  let reads = 0;
+  handlers["aleph.rpc"] = async (call) => {
+    if (call.method !== "chat.history" || ++reads === 1) return base(call);
+    if (reads === 2) return { error: { code: -32009, message: "session not found" } };
+    return { result: { session_key: "s-1", messages: [{ role: "assistant", content: "Fresh snapshot" }] } };
+  };
+  const app = await openChat(handlers);
+  await app.type("label:Message", "Keep the draft");
+  await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 2 } });
+  await app.waitFor("session not found");
+  expect(app.shows("Earlier answer")).toBe(false);
+  expect(app.shows("Resyncing conversation…")).toBe(false);
+  await app.submit("label:Message");
+  expect(rpcParams(app, "chat.send").length).toBe(0);
+  await app.press("Retry history");
+  await app.waitFor("Fresh snapshot");
+  expect(app.shows("Earlier answer")).toBe(false);
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send").map((params) => params.message)).toEqual(["Keep the draft"]);
+});
+
 test("chunks delivered before the send reply adopt only its run", async () => {
   const { handlers } = chatGateway();
   const base = handlers["aleph.rpc"];
@@ -1172,12 +1196,14 @@ test("an ended composition does not block sending", async () => {
 });
 
 test("an interrupted live feed refetches the transcript", async () => {
-  const { handlers } = chatGateway();
+  const { handlers, complete } = chatGateway();
   const app = await openChat(handlers);
   const loads = rpcParams(app, "chat.history").length;
+  complete("Committed while disconnected");
   await app.host.send("aleph.event", { topic: "connection.stale", data: { dropped: 3 } });
-  await app.waitFor("Live updates were interrupted; reloaded from Aleph.");
-  await app.waitUntil(() => rpcParams(app, "chat.history").length === loads + 1);
+  await app.waitFor("Committed while disconnected");
+  expect(app.shows("Resyncing conversation…")).toBe(false);
+  expect(rpcParams(app, "chat.history").length).toBe(loads + 1);
 });
 
 test("a send whose answer was lost is reported unknown, not retried", async () => {
