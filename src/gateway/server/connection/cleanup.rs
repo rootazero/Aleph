@@ -129,7 +129,7 @@ pub(super) async fn run_cleanup(
     ctx.subscription_manager.remove_connection(conn_id).await;
 
     // 6. PTY viewport lock
-    if let Some(manager) = crate::gateway::pty::try_manager() {
+    if let Some(manager) = ctx.event_visibility.terminal_manager() {
         manager.release_conn(conn_id);
     }
 

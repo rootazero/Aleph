@@ -441,7 +441,7 @@ async fn run_session(
             }
             reject_unserved(&session.id, &output, &mut operations, &mut shutdown).await
         }
-        Ok(None) => Ok(()),
+        Ok(None) => reject_unserved(&session.id, &output, &mut operations, &mut shutdown).await,
         Err(error) => {
             let cleanup = stop_session(&session).await;
             cleanup.and(Err(error))
@@ -474,12 +474,14 @@ async fn serve_session(
             error = cleanup_failed(session) => return Err(error),
             response = output.reserve_response(permit) => response?,
         };
-        let result = if matches!(request, ProviderRequest::Close { .. }) {
+        if matches!(request, ProviderRequest::Close { .. }) {
             stop_session(session).await?;
-            Ok(ProviderReply::Close {
+            response.send_response(Ok(ProviderReply::Close {
                 screen: session.with_screen(Screen::visible_text),
-            })
-        } else {
+            }))?;
+            return Ok(None);
+        }
+        let result = {
             let terminal = Arc::clone(session);
             let mut work = tokio::task::spawn_blocking(move || operate(&terminal, request));
             tokio::select! {

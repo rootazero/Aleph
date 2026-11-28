@@ -360,6 +360,8 @@ pub(crate) enum Verdict {
     /// when the code is `None` — never "exited 0". Never written for a bash
     /// job, whose natural end is `Completed`.
     Exited,
+    /// The owning terminal instance could not prove the submitted outcome.
+    Unknown,
 }
 
 impl Verdict {
@@ -368,6 +370,7 @@ impl Verdict {
             Self::Completed => "completed",
             Self::Killed => "killed",
             Self::Exited => "exited",
+            Self::Unknown => "settled_unknown",
         }
     }
 }

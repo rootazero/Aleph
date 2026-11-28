@@ -841,24 +841,9 @@ impl ZahirFacade {
     pub(crate) fn commit_terminal_session<R>(
         &self,
         id: &CapabilityId,
-        commit: impl FnOnce() -> R,
+        commit: impl FnOnce() -> Result<R, ResolveError>,
     ) -> Result<(R, crate::capability::events::SourceObservationReceipt), ResolveError> {
         self.specials.commit_source(id, &self.tree, commit)
-    }
-
-    /// Roll back one exact, unclaimed registration without creating a tombstone.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "paired with the test-injected post-publication failure path; production registration currently has no later fallible step"
-        )
-    )]
-    pub(crate) fn rollback_terminal_session(
-        &self,
-        token: &crate::capability::ownership::RegistrationToken,
-    ) -> bool {
-        self.tree.rollback_if_matches(token)
     }
 
     /// Revoke one published terminal session without tombstoning an unbound id.

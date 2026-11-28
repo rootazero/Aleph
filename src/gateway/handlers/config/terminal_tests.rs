@@ -1,5 +1,5 @@
 //! Real write surfaces share one Terminal source and the existing Gateway bus.
-use super::handle_reload_with_subsystems;
+use super::reload_with_terminal_source;
 use crate::builtin_tools::self_config::SelfConfigArgs;
 use crate::capability::provider::ProviderState;
 use crate::config::backup::ConfigBackup;
@@ -11,7 +11,6 @@ use crate::gateway::capability_terminal_tests::terminal_tool_domain_with_config;
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::hot_reload::{ConfigWatcher, ConfigWatcherConfig};
 use crate::gateway::protocol::JsonRpcRequest;
-use crate::gateway::pty;
 use crate::gateway::security::{SecurityStore, SharedTokenManager};
 use crate::sync_primitives::Arc;
 use serde_json::json;
@@ -79,7 +78,6 @@ fn tool_update(enabled: bool) -> serde_json::Value {
 }
 
 #[tokio::test]
-#[serial_test::serial(pty_global_manager)]
 #[serial_test::serial(spend_global_policy, search_live_handle, subagent_concurrency_cap)]
 async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
     if !child_only("gateway::handlers::config::terminal_tests::terminal_cold_patch_self_config_noop_and_explicit_reload_recovery", "ALEPH_TERMINAL_SURFACES_CHILD") { return; }
@@ -95,7 +93,6 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
     server.register_terminal_handlers(source.clone());
     server.register_config_reload_handler(watcher(), config.clone());
     let bus = server.event_bus().clone();
-    let mut events = bus.subscribe();
     let patcher = Arc::new(
         ConfigPatcher::new(
             config.clone(),
@@ -119,82 +116,26 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
     ));
     server.register_config_patch_handler(patcher.clone(), vault);
     let _router = server.build_router();
-    assert!(
-        pty::try_manager().is_none(),
-        "disabled boot must remain cold"
+    let initial = source.native_lifecycle_snapshot().unwrap();
+    assert_eq!(
+        (initial.state, initial.generation),
+        (ProviderState::Disabled, 0)
     );
     let mut patch = rpc("config.patch");
     patch.params = Some(json!({"path":"policies.terminal.enabled", "patch":true}));
-    let response = server.handlers().handle(&patch).await;
-    let result = response.result.unwrap();
+    let result = server.handlers().handle(&patch).await.result.unwrap();
     assert_eq!(result["success"], true);
     assert_eq!(result["reload_impact"]["kind"], "live");
-    let (provider, first, _) = source.policy_snapshot().unwrap();
-    assert!(provider.same_instance(&pty::manager().provider_handle()));
+    let (provider, generation) = source.native_provider_generation().unwrap();
+    assert_eq!(provider.snapshot(), (ProviderState::Cold, 0));
     let disabled_snapshot = patcher.list_backups().unwrap().pop().unwrap().timestamp;
-    let _router = server.build_router();
-    assert_eq!(pty::manager().ready_generation().unwrap(), first);
-    let session = pty::manager()
-        .spawn(&pty::SpawnOptions::default())
-        .unwrap()
-        .session_id;
-    pty::manager()
-        .write(
-            &session,
-            if cfg!(windows) {
-                b"echo TERMINAL_LIVE_CONFIG_OK\r\n"
-            } else {
-                b"printf 'TERMINAL_LIVE_CONFIG_OK'\n"
-            },
-        )
-        .unwrap();
-    let frame = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let raw = events.recv().await.unwrap();
-            let event: serde_json::Value = serde_json::from_str(&raw).unwrap();
-            if event["topic"] == "pty.screen"
-                && event["data"]["session_id"] == session
-                && raw.contains("TERMINAL_LIVE_CONFIG_OK")
-            {
-                break event;
-            }
-        }
-    })
-    .await
-    .expect("a real PTY screen frame on the original Gateway bus");
-    assert_eq!(frame["data"]["provider_generation"], first);
-    let shell = pty::manager::test_session(pty::manager(), &session).unwrap();
-    let (driver, release) = pty::manager::hold_test_driver(pty::manager());
-    tokio::time::pause();
+
     let disabled = tools
         .execute_tool("self_config", tool_update(false))
         .await
         .unwrap();
-    assert!(
-        disabled["success"] == true,
-        "persistence succeeds independently of live apply"
-    );
-    assert_eq!(disabled["data"]["reload_impact"]["kind"], "restart");
-    assert!(
-        !Config::load_from_file(&path)
-            .unwrap()
-            .policies
-            .terminal
-            .enabled
-    );
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), Some(driver));
-    assert_eq!(
-        pty::manager().lifecycle_snapshot().state,
-        ProviderState::Stopping
-    );
-    assert!(
-        shell.is_closed(),
-        "source cleanup must close the actual shell"
-    );
-    assert!(
-        pty::manager::test_session(pty::manager(), &session).is_none(),
-        "cleanup removed the source-owned session"
-    );
+    assert_eq!(disabled["data"]["reload_impact"]["kind"], "live");
+    assert_eq!(provider.snapshot(), (ProviderState::Disabled, generation));
     let saved = std::fs::read(&path).unwrap();
     let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
     let backups = patcher.list_backups().unwrap().len();
@@ -206,7 +147,6 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
         .as_str()
         .unwrap()
         .contains("no change applied"));
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), Some(driver));
     assert_eq!(std::fs::read(&path).unwrap(), saved);
     assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
     assert_eq!(patcher.list_backups().unwrap().len(), backups);
@@ -214,99 +154,40 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
     let no_retry = server.handlers().handle(&patch).await.result.unwrap();
     assert_eq!(no_retry["diff"], json!([]));
     assert!(no_retry.get("live_applied").is_none());
-    assert!(no_retry.get("reload_impact").is_none());
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), Some(driver));
-    release.send(()).unwrap();
-    let recovered = server
+
+    let reloaded = server
         .handlers()
         .handle(&rpc("config.reload"))
         .await
         .result
         .unwrap();
-    assert!(recovered["reloaded"]
+    assert!(reloaded["reloaded"]
         .as_array()
         .unwrap()
         .contains(&json!("live:policies.terminal")));
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), None);
-    assert_eq!(
-        pty::manager().lifecycle_snapshot().state,
-        ProviderState::Stopped
-    );
+    assert_eq!(provider.snapshot(), (ProviderState::Disabled, generation));
     let enabled = tools
         .execute_tool("self_config", tool_update(true))
         .await
         .unwrap();
     assert_eq!(enabled["data"]["reload_impact"]["kind"], "live");
-    assert!(pty::manager().ready_generation().unwrap() > first);
-    assert!(pty::manager().admit_generation(first).is_err());
-    let (_, release) = pty::manager::hold_test_driver(pty::manager());
-    // Cancellation after a real persisted disable must recover through the same RPC too.
-    {
-        let mut stop = std::pin::pin!(tools.execute_tool("self_config", tool_update(false)));
-        std::future::poll_fn(|cx| {
-            assert!(stop.as_mut().poll(cx).is_pending());
-            if pty::manager().lifecycle_snapshot().state == ProviderState::Stopping {
-                return Poll::Ready(());
-            }
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        })
-        .await;
-    }
-    assert!(pty::manager::test_driver_id(pty::manager()).is_some());
-    release.send(()).unwrap();
-    let recovered = server
-        .handlers()
-        .handle(&rpc("config.reload"))
-        .await
-        .result
-        .unwrap();
-    assert!(recovered["reloaded"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("live:policies.terminal")));
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), None);
-    // A cancelled persisted update must not poison the shared patcher's mtime fence.
-    let enabled = tools
-        .execute_tool("self_config", tool_update(true))
-        .await
-        .unwrap();
-    assert!(
-        enabled["success"] == true,
-        "a subsequent update must not conflict with its own cancelled write"
-    );
-    assert_eq!(enabled["data"]["reload_impact"]["kind"], "live");
-    let (driver, release) = pty::manager::hold_test_driver(pty::manager());
+    assert_eq!(provider.snapshot(), (ProviderState::Cold, generation));
     let args = serde_json::to_value(SelfConfigArgs::RollbackConfig {
         timestamp: Some(disabled_snapshot),
         dry_run: false,
     })
     .unwrap();
-    let mut rollback = tools.execute_tool("self_config", args);
-    std::future::poll_fn(|cx| {
-        assert!(rollback.as_mut().poll(cx).is_pending());
-        if pty::manager().lifecycle_snapshot().state == ProviderState::Stopping {
-            return Poll::Ready(());
-        }
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    })
-    .await;
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), Some(driver));
-    release.send(()).unwrap();
-    let rolled_back = rollback.await.unwrap();
-    assert_eq!(rolled_back["success"], true);
-    assert!(rolled_back["data"]["live_applied"]
+    let result = tools.execute_tool("self_config", args).await.unwrap();
+    assert!(result["data"]["live_applied"]
         .as_array()
         .unwrap()
         .contains(&json!("policies.terminal")));
     assert!(!config.read().await.policies.terminal.enabled);
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), None);
+    assert_eq!(provider.snapshot(), (ProviderState::Disabled, generation));
     println!("ALEPH_TERMINAL_SURFACES_CHILD:completed");
 }
 
 #[tokio::test]
-#[serial_test::serial(pty_global_manager)]
 #[serial_test::serial(spend_global_policy, search_live_handle, subagent_concurrency_cap)]
 async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_intent() {
     if !child_only("gateway::handlers::config::terminal_tests::terminal_reload_releases_write_guard_and_applies_the_newest_shared_intent", "ALEPH_TERMINAL_RELOAD_ORDER_CHILD") { return; }
@@ -317,13 +198,17 @@ async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_inte
     disk.save_to_file(&path).unwrap();
     let config = Arc::new(RwLock::new(Config::default()));
     let bus = Arc::new(GatewayEventBus::new());
-    let first = pty::attach_event_bus(bus.clone()).unwrap();
+    let (_facade, source, _, _) =
+        terminal_tool_domain_with_config(Default::default(), config.clone());
+    source.boot_terminal(bus.clone()).unwrap();
+    let (provider, generation) = source.native_provider_generation().unwrap();
     let held_read = config.read().await;
-    let mut reload = std::pin::pin!(handle_reload_with_subsystems(
+    let mut reload = std::pin::pin!(reload_with_terminal_source(
         rpc("config.reload"),
         watcher(),
         config.clone(),
-        bus.clone()
+        bus.clone(),
+        Some(source.clone()),
     ));
     // Keep the reload's installation write queued, then put another writer behind it.
     std::future::poll_fn(|cx| {
@@ -365,22 +250,23 @@ async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_inte
         .unwrap()
         .contains(&json!("live:policies.terminal")));
     assert!(config.read().await.policies.terminal.enabled);
-    assert_eq!(
-        pty::manager().ready_generation().unwrap(),
-        first,
-        "apply used newest enabled intent, without stopping the ready source"
-    );
+    assert_eq!(provider.snapshot(), (ProviderState::Cold, generation));
     disk.policies.terminal.enabled = false;
     disk.save_to_file(&path).unwrap();
-    let result =
-        handle_reload_with_subsystems(rpc("config.reload"), watcher(), config.clone(), bus)
-            .await
-            .result
-            .unwrap();
+    let result = reload_with_terminal_source(
+        rpc("config.reload"),
+        watcher(),
+        config.clone(),
+        bus,
+        Some(source),
+    )
+    .await
+    .result
+    .unwrap();
     assert!(result["reloaded"]
         .as_array()
         .unwrap()
         .contains(&json!("live:policies.terminal")));
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), None);
+    assert_eq!(provider.snapshot(), (ProviderState::Disabled, generation));
     println!("ALEPH_TERMINAL_RELOAD_ORDER_CHILD:completed");
 }

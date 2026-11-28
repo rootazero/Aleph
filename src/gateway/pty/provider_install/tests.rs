@@ -1,10 +1,15 @@
 use super::*;
 
-pub(in crate::gateway::pty) fn stage(
-    root: &Path,
-    revision: &str,
-    executable: &Path,
-) -> (PathBuf, PathBuf) {
+pub(crate) fn install_companion() -> (tempfile::TempDir, std::path::PathBuf) {
+    let companion = std::env::var_os("ALEPH_TASK4A_COMPANION")
+        .map(std::path::PathBuf::from)
+        .expect("ALEPH_TASK4A_COMPANION must point to a built companion");
+    let root = tempfile::tempdir().unwrap();
+    let (server, _) = stage(root.path(), env!("CARGO_PKG_VERSION"), &companion);
+    (root, server)
+}
+
+pub(crate) fn stage(root: &Path, revision: &str, executable: &Path) -> (PathBuf, PathBuf) {
     let server = root.join(format!("aleph-server{}", std::env::consts::EXE_SUFFIX));
     fs::write(&server, b"server fixture").unwrap();
     let terminal = root.join("aleph-providers/terminal");
