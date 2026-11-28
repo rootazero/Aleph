@@ -375,6 +375,7 @@ def receipt(args):
                     'out': str(out),
                     'nebula': args.nebula,
                     'agent_files': args.agent_files,
+                    'agent_file_edit': args.agent_file_edit,
                     'observation_db': seed_observation(aleph) if args.observation else None,
                 }
                 fixture_path = root / 'web-fixture.json'
@@ -386,6 +387,10 @@ def receipt(args):
                 )
                 (out / 'web.log').write_text(web.stdout + web.stderr, encoding='utf-8')
                 require(web.returncode == 0, 'web driver failed; see web.log')
+                if args.agent_file_edit:
+                    edited_file = aleph / 'agents' / 'main' / 'S5-QA.md'
+                    require(edited_file.read_text(encoding='utf-8') == 'Updated S5 persona contents\nSecond line',
+                            'Agent file edit did not persist on disk')
                 web_report = json.loads((out / 'web-report.json').read_text(encoding='utf-8'))
                 web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                 if desktop is not None:
@@ -517,6 +522,7 @@ def main():
     parser.add_argument('--reverse-proxy', action='store_true', help='terminate HTTPS at a local Go proxy')
     parser.add_argument('--observation', action='store_true', help='exercise task recovery with isolated SQLite writes')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
+    parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')
@@ -524,6 +530,7 @@ def main():
     parser.add_argument('--node-modules', type=Path, required=True, help='node_modules holding playwright')
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     args = parser.parse_args()
+    args.agent_files = args.agent_files or args.agent_file_edit
     if not args.web_only and (sys.platform != 'darwin' or not (args.shell and args.winlist)):
         parser.error('desktop QA requires macOS, --shell and --winlist; use --web-only otherwise')
     for name in ('server', 'shell', 'web', 'winlist', 'native_view', 'node_modules'):
