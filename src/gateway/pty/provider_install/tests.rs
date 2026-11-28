@@ -172,7 +172,7 @@ fn terminal_provider_install_rejects_substitution_and_untrusted_unix_permissions
 
 #[cfg(windows)]
 #[test]
-fn terminal_provider_install_rejects_reparse_and_untrusted_windows_permissions() {
+fn terminal_provider_install_rejects_untrusted_windows_permissions() {
     use std::process::Command;
 
     let (_root, server, directory) = install();
@@ -192,6 +192,15 @@ fn terminal_provider_install_rejects_reparse_and_untrusted_windows_permissions()
         String::from_utf8_lossy(&status.stderr)
     );
     assert!(resolve_terminal_provider(&server, None).is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_provider_install_rejects_windows_junction_to_trusted_revision() {
+    use std::process::Command;
+
+    let (_root, server, directory) = install();
+    assert!(resolve_terminal_provider(&server, None).is_ok());
     let moved = directory.with_file_name("moved");
     fs::rename(&directory, &moved).unwrap();
     let status = Command::new("cmd.exe")

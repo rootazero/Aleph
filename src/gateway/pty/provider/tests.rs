@@ -367,6 +367,84 @@ async fn terminal_provider_unconfirmed_cleanup_fences_restart_across_enable() {
     assert_eq!(snapshot.cleanup, Some(evidence));
 }
 
+#[cfg(unix)]
+#[tokio::test]
+async fn terminal_provider_stopped_receipt_requires_successful_guardian_exit() {
+    use std::os::unix::process::ExitStatusExt;
+
+    for publish_early_residual in [false, true] {
+        let Connection {
+            runtime,
+            generation,
+            engine,
+            mut from_host,
+            mut to_host,
+            stop,
+            ..
+        } = Connection::new();
+        let (finished, cleanup) = watch::channel(None);
+        runtime.inner.state().active.as_mut().unwrap().finished = cleanup;
+        let instance = Instance {
+            inner: runtime.inner.clone(),
+            generation,
+            requests: mpsc::channel(1).1,
+            stop,
+            retry: Arc::new(Notify::new()),
+            ready: watch::channel(None).0,
+            finished,
+        };
+        let prior = residual(generation, "child exit wait expired");
+        let settle = async {
+            let wire_generation = Generation(generation);
+            assert_eq!(
+                read_frame(&mut from_host).await.unwrap(),
+                Some(HostFrame::Stop {
+                    generation: wire_generation,
+                })
+            );
+            write_frame(
+                &mut to_host,
+                &ProviderFrame::Stopped {
+                    generation: wire_generation,
+                },
+            )
+            .await
+            .unwrap();
+            let receipt = engine.await.unwrap();
+            assert_eq!(receipt, Ok(()));
+            if publish_early_residual {
+                instance.finish(CleanupEvidence::Unconfirmed(prior.clone()), true);
+            }
+            instance.settle_child(
+                ExitStatus::from_raw(1 << 8),
+                true,
+                receipt.is_ok(),
+                &TerminalProviderError::Unavailable(generation),
+            );
+        };
+        let (disabled, ()) = tokio::join!(runtime.disable(), settle);
+        let error = disabled.unwrap_err();
+        assert_eq!(error.generation, generation);
+        if publish_early_residual {
+            assert_eq!(error, prior);
+        } else {
+            assert!(error.detail.contains("guardian exited unsuccessfully"));
+        }
+        assert_eq!(
+            runtime.snapshot().cleanup,
+            Some(CleanupEvidence::Unconfirmed(error))
+        );
+        runtime.enable().unwrap();
+        assert_eq!(
+            runtime.ensure_ready().await,
+            Err(TerminalProviderError::Unavailable(generation))
+        );
+        let snapshot = runtime.snapshot();
+        assert_eq!(snapshot.state, ProviderState::Failed);
+        assert_eq!(snapshot.generation, generation);
+    }
+}
+
 #[tokio::test]
 #[ignore = "set ALEPH_TASK4A_COMPANION to a compiled native companion with its default build revision"]
 async fn terminal_provider_runs_from_a_verified_native_install() {
