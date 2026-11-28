@@ -402,6 +402,31 @@ async function verifyUsage(page, frames, step, shot) {
   step('dashboard_runtime_usage', { narrowWidth: 390, slots: counters.global_total, lanes: lanes.length });
 }
 
+async function verifyGatewayLogs(page, frames, step, shot) {
+  const info = 'qa INFO S5 synthetic info line';
+  const warning = 'qa WARN S5 synthetic warning line';
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByText('Open Gateway logs', { exact: true }).click();
+  await page.getByText(info, { exact: true }).waitFor();
+  await page.getByText(warning, { exact: true }).waitFor();
+  await page.getByRole('radio', { name: 'Warn level', exact: true }).click();
+  await page.getByText(info, { exact: true }).waitFor({ state: 'hidden' });
+  await page.getByText(warning, { exact: true }).waitFor();
+  await page.getByRole('radio', { name: '50 log lines', exact: true }).click();
+  for (let attempt = 0; attempt < 100 && frames.length < 3; attempt++) await page.waitForTimeout(100);
+  await page.getByText(warning, { exact: true }).waitFor();
+  assert.deepEqual(frames.map(({ request }) => request.params), [
+    { lines: 100 }, { lines: 100, level: 'warn' }, { lines: 50, level: 'warn' },
+  ]);
+  assert.ok(frames.every(({ response }) => response.result.file.endsWith('/aleph-qa-fixture.log')));
+  assert.deepEqual(frames.at(-1).response.result.logs, [warning]);
+  await page.screenshot({ path: shot('gateway-logs-narrow') });
+  await page.getByText('Back to Overview', { exact: true }).click();
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1100, height: 720 });
+  step('dashboard_gateway_logs', { narrowWidth: 390, level: 'warn', lines: 50 });
+}
+
 async function run(fixturePath) {
   const fixture = JSON.parse(await fs.readFile(fixturePath, 'utf8'));
   assert.equal(new URL(fixture.origin).hostname, '127.0.0.1');
@@ -423,6 +448,7 @@ async function run(fixturePath) {
     } : null;
     const cronFrames = fixture.scheduled_job ? recordRpcFrames(page, 'cron.') : [];
     const usageFrames = fixture.usage ? recordRpcFrames(page, 'gateway.metrics.') : [];
+    const logFrames = fixture.gateway_logs ? recordRpcFrames(page, 'daemon.logs') : [];
     const agentFrames = recordRpcFrames(page, 'agents.');
     const providerFrames = recordRpcFrames(page, 'providers.');
     const principalFrames = recordRpcFrames(page, 'users.');
@@ -460,6 +486,7 @@ async function run(fixturePath) {
       await verifyScheduledJobs(page, fixture.scheduled_job, cronFrames, step, shot, fixture.scheduled_job_toggle);
     }
     if (fixture.usage) await verifyUsage(page, usageFrames, step, shot);
+    if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, step, shot);
     await page.getByLabel('Open Sessions').click();
     await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
     step('sessions_listed');
