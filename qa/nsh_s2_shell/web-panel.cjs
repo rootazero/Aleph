@@ -493,6 +493,32 @@ async function verifyProjectWorkspace(page, frames, step, shot) {
   step('project_workspace', { narrowWidth: 390, preview: 'docs/sample.txt', reads: reads.length });
 }
 
+async function verifyProjectMembers(page, frames, step, shot) {
+  const roomId = 'p-s5-visible';
+  const member = 'u-s5-active';
+  const add = page.getByText('Add S5 active colleague', { exact: true });
+  await page.getByText('Open project members', { exact: true }).click();
+  await add.waitFor();
+  assert.equal(await page.getByText('Add S5 inactive colleague', { exact: true }).count(), 0);
+  await add.click();
+  const confirm = page.getByText('Confirm membership change', { exact: true });
+  await confirm.click();
+  const remove = page.getByText('Remove S5 active colleague', { exact: true });
+  await remove.waitFor();
+  await page.screenshot({ path: shot('project-members-narrow') });
+  await remove.click();
+  await confirm.click();
+  await add.waitFor();
+  const writes = frames.filter(({ request }) => ['projects.member.add', 'projects.member.remove'].includes(request.method));
+  assert.deepEqual(writes.map(({ request }) => request.method), ['projects.member.add', 'projects.member.remove']);
+  for (const { request } of writes) assert.deepEqual(request.params, { id: roomId, user_id: member });
+  assert.deepEqual(writes[0].response.result.member_ids.slice().sort(), [member, 'u-owner'].sort());
+  assert.deepEqual(writes[1].response.result.member_ids, ['u-owner']);
+  await page.getByText('Project overview', { exact: true }).click();
+  await page.getByText('Members · 1', { exact: true }).waitFor();
+  step('project_members', { narrowWidth: 390, projectId: roomId });
+}
+
 async function verifyProjects(page, frames, step, shot, fixture) {
   const { project_workspace: withWorkspace, project_rename: rename, project_archive: archive } = fixture;
   const name = rename ? 'S5 shared project revised' : 'S5 shared project room';
@@ -507,6 +533,7 @@ async function verifyProjects(page, frames, step, shot, fixture) {
   assert.equal(frames[1].response.result.project.name, 'S5 shared project room');
   await page.screenshot({ path: shot('project-overview-narrow') });
   if (withWorkspace) await verifyProjectWorkspace(page, frames, step, shot);
+  if (fixture.project_members) await verifyProjectMembers(page, frames, step, shot);
   if (rename) {
     assert.equal(frames[1].response.result.project.manageable, true);
     await page.getByText('Rename project', { exact: true }).click();

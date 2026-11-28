@@ -449,10 +449,18 @@ verified = true
                 else:
                     key = desktop_phases(desktop, gateway, phases, report, args.nebula, args.native_view)
 
-                with_projects = args.projects or args.project_workspace or args.project_rename or args.project_archive
+                with_projects = (args.projects or args.project_workspace or args.project_rename
+                                 or args.project_archive or args.project_members)
                 if with_projects:
                     require(gateway.stop() == 0, 'Gateway did not shut down for project fixture setup')
                     seed_project_directory(aleph, args.project_workspace)
+                    if args.project_members:
+                        with sqlite3.connect(aleph / 'data' / 'security.db') as db:
+                            db.executemany('''INSERT INTO users (user_id, display_name, status, created_at)
+                                VALUES (?, ?, ?, 1700000000)''', [
+                                ('u-s5-active', 'S5 active colleague', 'active'),
+                                ('u-s5-inactive', 'S5 inactive colleague', 'deactivated'),
+                            ])
                     gateway.start()
 
                 web_port, certificate = port, aleph / 'data/tls/cert.pem'
@@ -494,6 +502,7 @@ verified = true
                     'project_workspace': args.project_workspace,
                     'project_rename': args.project_rename,
                     'project_archive': args.project_archive,
+                    'project_members': args.project_members,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': seed_observation(aleph) if args.observation else None,
@@ -558,6 +567,11 @@ verified = true
                                             ('p-s5-visible',)).fetchall()
                     require(status == ('archived',), 'Project archive did not persist')
                     require(roster == [('u-owner',)], 'Archived project roster changed')
+                if args.project_members:
+                    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                        roster = db.execute('SELECT user_id FROM project_members WHERE project_id = ?',
+                                            ('p-s5-visible',)).fetchall()
+                    require(roster == [('u-owner',)], 'Final project roster did not persist')
                 web_report = json.loads((out / 'web-report.json').read_text(encoding='utf-8'))
                 web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                 if desktop is not None:
@@ -700,6 +714,7 @@ def main():
     parser.add_argument('--project-workspace', action='store_true', help='verify the project directory and scoped workspace text preview')
     parser.add_argument('--project-rename', action='store_true', help='verify the project directory and persist a new fixture room name')
     parser.add_argument('--project-archive', action='store_true', help='archive an isolated project and verify its record and roster')
+    parser.add_argument('--project-members', action='store_true', help='add and remove an isolated member and verify the roster')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
     parser.add_argument('--agent-file-create', action='store_true', help='create an empty canonical identity file in the fixture')
