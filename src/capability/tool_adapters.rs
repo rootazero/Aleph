@@ -48,7 +48,7 @@ pub struct TerminalCapabilitySource {
     facade: OnceLock<Weak<crate::capability::zahir_facade::ZahirFacade>>,
     config: Arc<RwLock<crate::Config>>,
     manager: OnceLock<Arc<PtyManager>>,
-    lifecycle_gate: tokio::sync::Mutex<()>,
+    intent_gate: std::sync::Mutex<()>,
 }
 
 impl TerminalCapabilitySource {
@@ -67,7 +67,7 @@ impl TerminalCapabilitySource {
             facade: facade_slot,
             config,
             manager: OnceLock::new(),
-            lifecycle_gate: tokio::sync::Mutex::new(()),
+            intent_gate: std::sync::Mutex::new(()),
         }
     }
 
@@ -98,16 +98,13 @@ impl TerminalCapabilitySource {
             generation: 0,
             detail,
         };
-        let enabled = self
+        let config = self
             .config
             .try_read()
-            .map_err(|error| residual(error.to_string()))?
-            .policies
-            .terminal
-            .enabled;
-        let _ = self
-            .manager
-            .get_or_init(|| PtyManager::new(Arc::downgrade(self), enabled, server, bus));
+            .map_err(|error| residual(error.to_string()))?;
+        let _ = self.manager.get_or_init(|| {
+            PtyManager::new(Arc::downgrade(self), &config.policies.terminal, server, bus)
+        });
         Ok(())
     }
 
@@ -116,11 +113,29 @@ impl TerminalCapabilitySource {
         terminal: &TerminalConfig,
         _bus: Arc<GatewayEventBus>,
     ) -> Result<(), TerminalResidual> {
-        if !terminal.enabled {
-            return self.shutdown_terminal().await;
+        if let Some(receipt) = self.submit_terminal_config(terminal, false)? {
+            receipt.wait().await?;
         }
-        let _lifecycle = self.lifecycle_gate.lock().await;
-        if !self.policy.admissions_open() {
+        Ok(())
+    }
+
+    pub(crate) fn terminal_config_pending(&self, terminal: &TerminalConfig) -> bool {
+        self.manager
+            .get()
+            .is_some_and(|manager| manager.config_pending(terminal))
+    }
+
+    pub(crate) fn submit_terminal_config(
+        &self,
+        terminal: &TerminalConfig,
+        explicit_reload: bool,
+    ) -> Result<Option<crate::gateway::pty::provider::TerminalConfigReceipt>, TerminalResidual>
+    {
+        let _gate = self
+            .intent_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if terminal.enabled && !self.policy.admissions_open() {
             return Err(TerminalResidual {
                 generation: self
                     .native_lifecycle_snapshot()
@@ -128,17 +143,33 @@ impl TerminalCapabilitySource {
                 detail: "terminal runtime is shutting down".into(),
             });
         }
-        let manager = self.manager.get().ok_or_else(|| TerminalResidual {
-            generation: 0,
-            detail: "terminal lifecycle is not mounted".into(),
-        })?;
-        manager.enable()
+        match self.manager.get() {
+            Some(manager) => manager.submit_config(terminal, explicit_reload).map(Some),
+            None if !terminal.enabled => Ok(None),
+            None => Err(TerminalResidual {
+                generation: 0,
+                detail: "terminal lifecycle is not mounted".into(),
+            }),
+        }
+    }
+
+    pub(crate) fn submit_terminal_shutdown(
+        &self,
+    ) -> Result<Option<crate::gateway::pty::provider::TerminalConfigReceipt>, TerminalResidual>
+    {
+        let _gate = self
+            .intent_gate
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.manager
+            .get()
+            .map(|manager| manager.submit_disable())
+            .transpose()
     }
 
     pub async fn shutdown_terminal(&self) -> Result<(), TerminalResidual> {
-        let _lifecycle = self.lifecycle_gate.lock().await;
-        if let Some(manager) = self.manager.get() {
-            manager.disable().await?;
+        if let Some(receipt) = self.submit_terminal_shutdown()? {
+            receipt.wait().await?;
         }
         Ok(())
     }

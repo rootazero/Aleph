@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 /// All three fields are live — see `reload_impact::LIVE_SUBSECTIONS`'s doc
 /// for the per-field liveness story, since "declared live" and "every field
 /// actually applies without a restart" are not the same claim.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct TerminalConfig {
     /// The sole Terminal enabled intent. Disabled boot creates no manager or
@@ -71,6 +71,9 @@ pub struct TerminalConfig {
     /// every execution tier including `full` — see the struct doc above and
     /// `GATE_DECIDING_CONFIG_PATHS`.
     pub enabled: bool,
+    /// An installed revision ID. Omission follows the trusted installation default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider_revision: Option<String>,
     /// Provider-held scrollback per session.
     /// Applies to sessions started after a live patch; a session already
     /// running keeps the ring it was built with.
@@ -160,6 +163,7 @@ impl Default for TerminalConfig {
     fn default() -> Self {
         Self {
             enabled: true,
+            provider_revision: None,
             scrollback_lines: 1000,
             max_sessions: 64,
             font_family: DEFAULT_TERMINAL_FONT_FAMILY.to_string(),

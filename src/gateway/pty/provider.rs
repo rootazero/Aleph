@@ -15,7 +15,7 @@ use aleph_protocol::terminal_provider::{
     ProviderReply, ProviderRequest, RequestId, TERMINAL_PROVIDER_PROTOCOL,
 };
 use aleph_terminal_provider_ipc::{read_frame, write_frame, MAX_IN_FLIGHT};
-use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot, watch, Notify, OwnedSemaphorePermit, Semaphore};
 use tokio::task::JoinHandle;
@@ -25,7 +25,11 @@ use tokio_util::sync::CancellationToken;
 use crate::capability::provider::{ProviderHandle, ProviderLifecycleError, ProviderState};
 
 use super::provider_install::resolve_terminal_provider;
+use crate::config::TerminalConfig;
+
+mod reconcile;
 use super::TerminalResidual;
+pub(crate) use reconcile::TerminalConfigReceipt;
 
 #[cfg(windows)]
 mod windows_job;
@@ -91,7 +95,6 @@ pub(crate) struct TerminalProviderSnapshot {
     pub state: ProviderState,
     pub generation: u64,
     pub enabled: bool,
-    /// `None` means the installed default selector.
     pub desired_revision: Option<String>,
     pub active_revision: Option<String>,
     pub cleanup: Option<CleanupEvidence>,
@@ -124,16 +127,29 @@ struct Inner {
     server: PathBuf,
     notify: Box<Sink>,
     state: Mutex<State>,
+    reconcile_gate: tokio::sync::Mutex<()>,
 }
 
 struct State {
     enabled: bool,
+    selected_revision: Option<String>,
+    desired_revision: Option<String>,
+    revision_pending: bool,
+    intent: u64,
     active: Option<Active>,
+    candidate: Option<Candidate>,
     active_revision: Option<String>,
+    active_digest: Option<[u8; 32]>,
     cleanup: Option<CleanupEvidence>,
 }
 
+struct Candidate {
+    active: Active,
+    promote: oneshot::Sender<()>,
+}
+
 struct Active {
+    identity: Arc<()>,
     generation: u64,
     ready: watch::Receiver<Option<Startup>>,
     finished: watch::Receiver<Option<CleanupEvidence>>,
@@ -149,10 +165,11 @@ impl TerminalProviderRuntime {
     /// Constructing or enabling the runtime does not resolve or start the companion.
     pub(crate) fn new(
         provider: ProviderHandle,
-        enabled: bool,
+        terminal: &TerminalConfig,
         server: PathBuf,
         notify: impl Fn(TerminalProviderNotification) + Send + Sync + 'static,
     ) -> Result<Self, ProviderLifecycleError> {
+        let enabled = terminal.enabled;
         let desired = if enabled {
             ProviderState::Cold
         } else {
@@ -169,10 +186,17 @@ impl TerminalProviderRuntime {
                 notify: Box::new(notify),
                 state: Mutex::new(State {
                     enabled,
+                    selected_revision: terminal.provider_revision.clone(),
+                    desired_revision: terminal.provider_revision.clone(),
+                    revision_pending: false,
+                    intent: 0,
                     active: None,
+                    candidate: None,
                     active_revision: None,
+                    active_digest: None,
                     cleanup: None,
                 }),
+                reconcile_gate: tokio::sync::Mutex::new(()),
             }),
         })
     }
@@ -184,12 +208,18 @@ impl TerminalProviderRuntime {
             state: provider,
             generation,
             enabled: state.enabled,
-            desired_revision: None,
+            desired_revision: state.desired_revision.clone(),
             active_revision: state.active_revision.clone(),
-            cleanup: state.cleanup.clone(),
+            cleanup: state
+                .candidate
+                .as_ref()
+                .and_then(|candidate| candidate.active.finished.borrow().clone())
+                .filter(|evidence| matches!(evidence, CleanupEvidence::Unconfirmed(_)))
+                .or_else(|| state.cleanup.clone()),
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn enable(&self) -> Result<(), ProviderLifecycleError> {
         let mut state = self.inner.state();
         state.enabled = true;
@@ -214,13 +244,15 @@ impl TerminalProviderRuntime {
                     .ok_or(TerminalProviderError::Unavailable(generation))?
                     .ready
                     .clone(),
-                ProviderState::Stopping => {
+                ProviderState::Stopping | ProviderState::Disabled => {
                     return Err(TerminalProviderError::Unavailable(generation))
                 }
-                _ if matches!(state.cleanup, Some(CleanupEvidence::Unconfirmed(_))) => {
+                _ if state.candidate.is_some()
+                    || matches!(state.cleanup, Some(CleanupEvidence::Unconfirmed(_))) =>
+                {
                     return Err(TerminalProviderError::Unavailable(generation));
                 }
-                _ => self.inner.start(&mut state)?,
+                _ => self.inner.start(&mut state, None)?.1,
             }
         };
         let outcome = time::timeout(CONFIG_WAIT, ready.wait_for(Option::is_some))
@@ -342,48 +374,9 @@ impl TerminalProviderRuntime {
         }
     }
 
+    #[cfg(test)]
     pub(crate) async fn disable(&self) -> Result<(), TerminalResidual> {
-        let (generation, mut finished) = {
-            let mut state = self.inner.state();
-            state.enabled = false;
-            let (provider, generation) = self.inner.provider.snapshot();
-            if matches!(provider, ProviderState::Starting | ProviderState::Ready) {
-                self.inner
-                    .provider
-                    .transition(ProviderState::Stopping)
-                    .map_err(|error| residual(generation, error))?;
-            }
-            if let Some(active) = &state.active {
-                active.stop.cancel();
-                active.retry.notify_one();
-                if !active.worker.is_finished()
-                    || matches!(state.cleanup, Some(CleanupEvidence::Unconfirmed(_)))
-                {
-                    (generation, active.finished.clone())
-                } else {
-                    self.inner
-                        .disable_settled(self.inner.provider.state(), generation)?;
-                    return Ok(());
-                }
-            } else {
-                self.inner
-                    .disable_settled(self.inner.provider.state(), generation)?;
-                return Ok(());
-            }
-        };
-        let evidence = time::timeout(CONFIG_WAIT, finished.wait_for(Option::is_some))
-            .await
-            .map_err(|_| residual(generation, "stop wait expired; cleanup remains owned"))?
-            .map_err(|_| residual(generation, "cleanup worker ended without a receipt"))?;
-        if let Some(CleanupEvidence::Unconfirmed(error)) = evidence.as_ref() {
-            return Err(error.clone());
-        }
-        let state = self.inner.state();
-        let (provider, current) = self.inner.provider.snapshot();
-        if !state.enabled && current == generation {
-            self.inner.disable_settled(provider, generation)?;
-        }
-        Ok(())
+        self.submit_disable()?.wait().await
     }
 }
 
@@ -411,7 +404,11 @@ impl Drop for TerminalProviderRuntime {
         ) {
             let _ = self.inner.provider.transition(ProviderState::Stopping);
         }
-        if let Some(active) = &state.active {
+        for active in state
+            .active
+            .iter()
+            .chain(state.candidate.iter().map(|candidate| &candidate.active))
+        {
             active.stop.cancel();
         }
     }
@@ -425,12 +422,31 @@ impl Inner {
     fn start(
         self: &Arc<Self>,
         state: &mut State,
-    ) -> Result<watch::Receiver<Option<Startup>>, TerminalProviderError> {
+        installed: Option<VerifiedRevision>,
+    ) -> Result<(u64, watch::Receiver<Option<Startup>>), TerminalProviderError> {
         let generation = self
             .provider
             .transition(ProviderState::Starting)
             .map_err(|error| TerminalProviderError::Startup(error.to_string()))?
             .generation;
+        let source = match installed {
+            Some(installed) => LaunchSource::Verified(installed),
+            None => LaunchSource::Selection(state.selected_revision.clone()),
+        };
+        let active = self.spawn_instance(generation, source, None);
+        let ready = active.ready.clone();
+        state.cleanup = None;
+        state.active = Some(active);
+        Ok((generation, ready))
+    }
+
+    fn spawn_instance(
+        self: &Arc<Self>,
+        generation: u64,
+        source: LaunchSource,
+        preflight: Option<PrivatePreflight>,
+    ) -> Active {
+        let identity = Arc::new(());
         let (ready_tx, ready) = watch::channel(None);
         let (finished_tx, finished) = watch::channel(None);
         let (requests, request_rx) = mpsc::channel(MAX_IN_FLIGHT);
@@ -438,6 +454,7 @@ impl Inner {
         let retry = Arc::new(Notify::new());
         let instance = Instance {
             inner: self.clone(),
+            identity: identity.clone(),
             generation,
             requests: request_rx,
             stop: stop.clone(),
@@ -445,29 +462,38 @@ impl Inner {
             ready: ready_tx,
             finished: finished_tx,
         };
-        let worker = tokio::spawn(instance.run());
-        state.cleanup = None;
-        state.active = Some(Active {
+        let worker = tokio::spawn(instance.run(source, preflight));
+        Active {
+            identity,
             generation,
-            ready: ready.clone(),
+            ready,
             finished,
             stop,
             retry,
             requests,
             capacity: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             worker,
-        });
-        Ok(ready)
+        }
     }
 
-    fn publish_ready(&self, generation: u64, revision: String) -> bool {
+    fn is_active(&self, identity: &Arc<()>, generation: u64) -> bool {
+        self.state().active.as_ref().is_some_and(|active| {
+            active.generation == generation && Arc::ptr_eq(&active.identity, identity)
+        })
+    }
+
+    fn publish_ready(&self, generation: u64, revision: String, digest: [u8; 32]) -> bool {
         let mut state = self.state();
         if !state.enabled || self.provider.snapshot() != (ProviderState::Starting, generation) {
             return false;
         }
         self.provider
             .with_ready_commit(generation, |_| {
+                if !state.revision_pending {
+                    state.desired_revision = Some(revision.clone());
+                }
                 state.active_revision = Some(revision);
+                state.active_digest = Some(digest);
                 Ok::<_, crate::capability::provider::ProviderCallError>(())
             })
             .is_ok()
@@ -519,12 +545,13 @@ impl Inner {
             }
             if state.enabled {
                 let _ = self.provider.transition(ProviderState::Cold);
-            } else {
+            } else if state.candidate.is_none() {
                 let _ = self.disable_settled(self.provider.state(), generation);
             }
         }
         if !unconfirmed {
             state.active_revision = None;
+            state.active_digest = None;
         }
     }
 
@@ -582,6 +609,7 @@ struct Queued {
 
 struct Instance {
     inner: Arc<Inner>,
+    identity: Arc<()>,
     generation: u64,
     requests: mpsc::Receiver<Queued>,
     stop: CancellationToken,
@@ -591,13 +619,14 @@ struct Instance {
 }
 
 impl Instance {
-    async fn run(mut self) {
+    async fn run(mut self, source: LaunchSource, mut preflight: Option<PrivatePreflight>) {
         let server = self.inner.server.clone();
         let stop = self.stop.clone();
-        let launch = tokio::task::spawn_blocking(move || launch(&server, &stop)).await;
+        let launch = tokio::task::spawn_blocking(move || launch(&server, source, &stop)).await;
         let Launched {
             mut child,
             revision,
+            digest,
             #[cfg(windows)]
             job,
         } = match launch {
@@ -608,8 +637,7 @@ impl Instance {
                     Err(error) => TerminalProviderError::Startup(error.to_string()),
                     Ok(Ok(_)) => unreachable!(),
                 };
-                self.inner.revoke(self.generation, false);
-                self.ready.send_replace(Some(Err(error)));
+                self.reject_startup(&mut preflight, &error);
                 self.finish(CleanupEvidence::NoChild, !self.stop.is_cancelled());
                 return;
             }
@@ -648,8 +676,18 @@ impl Instance {
                     result.unwrap_or_else(|_| Err(TerminalProviderError::Startup("hello wait expired".into())))
                 }
             };
+            let result = match result {
+                Ok(()) => {
+                    self.await_promotion(&mut preflight, &mut child, &mut output)
+                        .await
+                }
+                Err(error) => Err(error),
+            };
             match result {
-                Ok(()) if self.inner.publish_ready(self.generation, revision) => {
+                Ok(())
+                    if self.inner.is_active(&self.identity, self.generation)
+                        && self.inner.publish_ready(self.generation, revision, digest) =>
+                {
                     admitted = true;
                     self.ready.send_replace(Some(Ok(self.generation)));
                     match connect(
@@ -676,8 +714,7 @@ impl Instance {
             TerminalProviderError::Startup("child is missing its private pipes".into())
         };
         if !admitted {
-            self.inner.revoke(self.generation, false);
-            self.ready.send_replace(Some(Err(error.clone())));
+            self.reject_startup(&mut preflight, &error);
         }
         self.requests.close();
         while let Ok(queued) = self.requests.try_recv() {
@@ -693,6 +730,42 @@ impl Instance {
         #[cfg(windows)]
         self.wait_job(&job).await;
         self.settle_child(status, admitted, stop_received, &error);
+    }
+
+    async fn await_promotion(
+        &self,
+        preflight: &mut Option<PrivatePreflight>,
+        child: &mut Child,
+        output: &mut (impl AsyncRead + Unpin),
+    ) -> Result<(), TerminalProviderError> {
+        let Some(PrivatePreflight { verified, promote }) = preflight.take() else {
+            return Ok(());
+        };
+        if verified.send(Ok(())).is_err() {
+            return Err(TerminalProviderError::Unavailable(self.generation));
+        }
+        let mut extra = [0];
+        tokio::select! {
+            biased;
+            _ = self.stop.cancelled() => Err(TerminalProviderError::Unavailable(self.generation)),
+            result = child.wait() => Err(TerminalProviderError::Startup(format!("candidate exited before promotion: {result:?}"))),
+            result = output.read(&mut extra) => Err(TerminalProviderError::Startup(format!("candidate produced unexpected private pipe activity: {result:?}"))),
+            result = promote => result.map_err(|_| TerminalProviderError::Unavailable(self.generation)),
+        }
+    }
+
+    fn reject_startup(
+        &self,
+        preflight: &mut Option<PrivatePreflight>,
+        error: &TerminalProviderError,
+    ) {
+        if let Some(preflight) = preflight.take() {
+            let _ = preflight.verified.send(Err(error.clone()));
+        }
+        if self.inner.is_active(&self.identity, self.generation) {
+            self.inner.revoke(self.generation, false);
+        }
+        self.ready.send_replace(Some(Err(error.clone())));
     }
 
     #[cfg(windows)]
@@ -771,12 +844,14 @@ impl Instance {
             }
             _ => evidence,
         };
-        self.inner.notify(TerminalProviderNotification::Settled {
-            generation: self.generation,
-            evidence: evidence.clone(),
-        });
-        self.inner
-            .record_cleanup(self.generation, evidence.clone(), failed);
+        if self.inner.is_active(&self.identity, self.generation) {
+            self.inner.notify(TerminalProviderNotification::Settled {
+                generation: self.generation,
+                evidence: evidence.clone(),
+            });
+            self.inner
+                .record_cleanup(self.generation, evidence.clone(), failed);
+        }
         self.finished.send_replace(Some(evidence));
     }
 
@@ -819,16 +894,47 @@ impl Instance {
     }
 }
 
+struct PrivatePreflight {
+    verified: oneshot::Sender<Result<(), TerminalProviderError>>,
+    promote: oneshot::Receiver<()>,
+}
+
+struct VerifiedRevision {
+    revision: String,
+    digest: [u8; 32],
+}
+
+enum LaunchSource {
+    Selection(Option<String>),
+    Verified(VerifiedRevision),
+}
+
 struct Launched {
     child: Child,
     revision: String,
+    digest: [u8; 32],
     #[cfg(windows)]
     job: ManagedJob,
 }
 
-fn launch(server: &Path, stop: &CancellationToken) -> Result<Launched, TerminalProviderError> {
-    let installed = resolve_terminal_provider(server, None)
+fn launch(
+    server: &Path,
+    source: LaunchSource,
+    stop: &CancellationToken,
+) -> Result<Launched, TerminalProviderError> {
+    let revision = match &source {
+        LaunchSource::Selection(revision) => revision.as_deref(),
+        LaunchSource::Verified(expected) => Some(expected.revision.as_str()),
+    };
+    let installed = resolve_terminal_provider(server, revision)
         .map_err(|error| TerminalProviderError::Startup(error.to_string()))?;
+    if let LaunchSource::Verified(expected) = source {
+        if installed.digest != expected.digest {
+            return Err(TerminalProviderError::Startup(
+                "terminal provider bytes changed between resolution and launch".into(),
+            ));
+        }
+    }
     let mut command = Command::new(&installed.executable);
     command
         .env_clear()
@@ -858,6 +964,7 @@ fn launch(server: &Path, stop: &CancellationToken) -> Result<Launched, TerminalP
     Ok(Launched {
         child,
         revision: installed.revision,
+        digest: installed.digest,
         #[cfg(windows)]
         job,
     })

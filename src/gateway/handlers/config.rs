@@ -118,29 +118,33 @@ pub(crate) async fn reload_with_terminal_source(
                 let mut config_guard = app_config.write().await;
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
             }
-            let live_applied = {
-                // Release the installation write before joining the source.
-                // A writer can win this handoff; apply its newest shared intent
-                // and keep readers admitted while excluding further writers.
+            let (mut live_applied, terminal) = {
+                use crate::config::live_apply::{
+                    apply_live_sections_without_terminal, submit_terminal_live,
+                };
+                // A queued writer can win the handoff from installing the file.
+                // Submit that newest shared terminal intent before releasing the read.
                 let config_guard = app_config.read().await;
-                // A reload replaces the WHOLE config from disk, so every live
-                // target — section or subsection — may have changed; push
-                // them all onto the running runtime via `live_targets()`
-                // (sections AND subsections), not `LIVE_SECTIONS` alone, or
-                // a reload would silently skip `policies.spend`. Swapping
-                // the shared `Config` alone reaches only the subsystems that
-                // re-read it per turn; `route`, `execution`, and
-                // `policies.spend` captured handles at boot and would
-                // otherwise keep serving the pre-reload values while this
-                // response says "reloaded".
-                crate::config::live_apply::apply_live_sections(
-                    &config_guard,
-                    &crate::config::reload_impact::live_targets(),
+                let targets = crate::config::reload_impact::live_targets();
+                let terminal = submit_terminal_live(
+                    &config_guard.policies.terminal,
                     Some(&event_bus),
                     terminal_source.as_ref(),
+                    true,
+                );
+                (
+                    apply_live_sections_without_terminal(&config_guard, &targets),
+                    terminal,
                 )
-                .await
             };
+            match terminal.wait().await {
+                Ok(true) => live_applied.push(crate::config::live_apply::TERMINAL_TARGET),
+                Ok(false) => {}
+                Err(error) => failed.push((
+                    crate::config::live_apply::TERMINAL_TARGET.to_string(),
+                    error.to_string(),
+                )),
+            }
             reloaded.push("app_config".to_string());
             reloaded.extend(live_applied.iter().map(|s| format!("live:{s}")));
 
@@ -174,6 +178,18 @@ pub(crate) async fn reload_with_terminal_source(
         json!(null)
     };
 
+    let terminal_provider = terminal_source
+        .as_ref()
+        .and_then(|source| source.native_lifecycle_snapshot())
+        .map(|snapshot| {
+            json!({
+                "state": snapshot.state,
+                "generation": snapshot.generation,
+                "desired_revision": snapshot.desired_revision,
+                "active_revision": snapshot.active_revision,
+            })
+        });
+
     JsonRpcResponse::success(
         request.id,
         json!({
@@ -184,6 +200,7 @@ pub(crate) async fn reload_with_terminal_source(
                 "error": err,
             })).collect::<Vec<_>>(),
             "config": config_summary,
+            "terminal_provider": terminal_provider,
         }),
     )
 }
@@ -588,8 +605,8 @@ pub async fn handle_patch_config(
         Ok(mut v) => {
             // Attach the reload impact so Panel users get the same
             // "takes effect live / needs restart" signal the `self_config`
-            // tool gives the agent. Absent on a no-op patch: nothing was
-            // persisted, so no reload semantics apply.
+            // tool gives the agent. Reapplying a pending terminal intent can
+            // land live while leaving the config file untouched.
             //
             // Verified against what `ConfigPatcher::apply` actually hot-applied
             // (`result.live_applied`), not inferred from the section name. This
@@ -597,7 +614,7 @@ pub async fn handle_patch_config(
             // while performing no hot-apply at all — the claim was true only on
             // the `self_config` tool path, which had the pokes inlined. Both
             // halves now come from the same place.
-            if !result.diff.is_empty() {
+            if !result.diff.is_empty() || !result.live_applied.is_empty() {
                 let impact = crate::config::classify_verified(&path, &result.live_applied);
                 if let Some(obj) = v.as_object_mut() {
                     obj.insert(

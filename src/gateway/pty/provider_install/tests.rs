@@ -12,10 +12,21 @@ pub(crate) fn install_companion() -> (tempfile::TempDir, std::path::PathBuf) {
 pub(crate) fn stage(root: &Path, revision: &str, executable: &Path) -> (PathBuf, PathBuf) {
     let server = root.join(format!("aleph-server{}", std::env::consts::EXE_SUFFIX));
     fs::write(&server, b"server fixture").unwrap();
+    let directory = stage_revision(root, revision, executable);
+    select_default(root, revision);
+    (server, directory)
+}
+
+pub(crate) fn select_default(root: &Path, revision: &str) {
     let terminal = root.join("aleph-providers/terminal");
-    let directory = terminal.join(revision);
+    let staging = terminal.join("default-revision.staged");
+    fs::write(&staging, format!("{revision}\n")).unwrap();
+    fs::rename(staging, terminal.join("default-revision")).unwrap();
+}
+
+pub(crate) fn stage_revision(root: &Path, revision: &str, executable: &Path) -> PathBuf {
+    let directory = root.join("aleph-providers/terminal").join(revision);
     fs::create_dir_all(&directory).unwrap();
-    fs::write(terminal.join("default-revision"), format!("{revision}\n")).unwrap();
     let candidate = directory.join(EXECUTABLE);
     fs::copy(executable, &candidate).unwrap();
     #[cfg(unix)]
@@ -31,7 +42,7 @@ pub(crate) fn stage(root: &Path, revision: &str, executable: &Path) -> (PathBuf,
         TERMINAL_PROVIDER_PROTOCOL,
         &hex::encode(digest),
     );
-    (server, directory)
+    directory
 }
 
 fn write_manifest(directory: &Path, revision: &str, platform: &str, protocol: u16, digest: &str) {
@@ -45,7 +56,7 @@ fn write_manifest(directory: &Path, revision: &str, platform: &str, protocol: u1
     .unwrap();
 }
 
-fn install() -> (tempfile::TempDir, PathBuf, PathBuf) {
+pub(crate) fn install_metadata() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let root = tempfile::tempdir().unwrap();
     let bytes = root.path().join("source");
     fs::write(&bytes, b"candidate fixture").unwrap();
@@ -55,7 +66,7 @@ fn install() -> (tempfile::TempDir, PathBuf, PathBuf) {
 
 #[test]
 fn terminal_provider_install_resolves_default_and_explicit_revision() {
-    let (_root, server, directory) = install();
+    let (_root, server, directory) = install_metadata();
     let selected = resolve_terminal_provider(&server, None).unwrap();
     assert_eq!(selected.revision, "26.9.1");
     assert_eq!(
@@ -78,7 +89,7 @@ fn terminal_provider_install_resolves_default_and_explicit_revision() {
 
 #[test]
 fn terminal_provider_install_rejects_invalid_revision_and_metadata() {
-    let (_root, server, directory) = install();
+    let (_root, server, directory) = install_metadata();
     for revision in [
         "",
         ".",
@@ -155,7 +166,7 @@ fn terminal_provider_install_rejects_invalid_revision_and_metadata() {
 fn terminal_provider_install_rejects_substitution_and_untrusted_unix_permissions() {
     use std::os::unix::fs::{symlink, PermissionsExt};
 
-    let (_root, server, directory) = install();
+    let (_root, server, directory) = install_metadata();
     let installed = resolve_terminal_provider(&server, None).unwrap();
     fs::set_permissions(&directory, fs::Permissions::from_mode(0o777)).unwrap();
     assert!(matches!(
@@ -180,7 +191,7 @@ fn terminal_provider_install_rejects_substitution_and_untrusted_unix_permissions
 fn terminal_provider_install_rejects_untrusted_windows_permissions() {
     use std::process::Command;
 
-    let (_root, server, directory) = install();
+    let (_root, server, directory) = install_metadata();
     let installed = resolve_terminal_provider(&server, None).unwrap();
     let candidate = directory.join(EXECUTABLE);
     assert!(fs::rename(&candidate, directory.join("new.exe")).is_err());
@@ -204,7 +215,7 @@ fn terminal_provider_install_rejects_untrusted_windows_permissions() {
 fn terminal_provider_install_rejects_windows_junction_to_trusted_revision() {
     use std::process::Command;
 
-    let (_root, server, directory) = install();
+    let (_root, server, directory) = install_metadata();
     assert!(resolve_terminal_provider(&server, None).is_ok());
     let moved = directory.with_file_name("moved");
     fs::rename(&directory, &moved).unwrap();
@@ -221,4 +232,18 @@ fn terminal_provider_install_rejects_windows_junction_to_trusted_revision() {
         String::from_utf8_lossy(&status.stderr)
     );
     assert!(resolve_terminal_provider(&server, None).is_err());
+}
+
+#[test]
+fn terminal_provider_install_interrupted_staging_keeps_the_selected_revision() {
+    let (root, server, directory) = install_metadata();
+    let staged = stage_revision(root.path(), "26.9.1-candidate", &directory.join(EXECUTABLE));
+    fs::write(staged.join("manifest.json"), "unfinished manifest").unwrap();
+    assert!(resolve_terminal_provider(&server, Some("26.9.1-candidate")).is_err());
+    let selected = resolve_terminal_provider(&server, None).unwrap();
+    assert_eq!(selected.revision, "26.9.1");
+    assert_eq!(
+        selected.executable,
+        directory.join(EXECUTABLE).canonicalize().unwrap()
+    );
 }
