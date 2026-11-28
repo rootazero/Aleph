@@ -2,6 +2,8 @@ import { List, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
 import { AgentFiles } from "./AgentFiles";
+import { AgentLinks } from "./AgentLinks";
+import { AgentSkills } from "./AgentSkills";
 
 type AgentSummary = {
   id: string;
@@ -36,12 +38,12 @@ export function Agents(props: { sdk: PanelSdk }) {
   const selected = signal<AgentSummary | null>(null);
   const detail = signal<AgentDetail | null>(null);
   const detailFailed = signal(false);
-  const showingFiles = signal(false);
+  const page = signal<"overview" | "files" | "skills" | "channels" | "teams">("overview");
   let detailRead = 0;
 
   async function open(agent: AgentSummary | null) {
     const read = ++detailRead;
-    showingFiles.set(false);
+    page.set("overview");
     selected.set(agent);
     detail.set(null);
     detailFailed.set(false);
@@ -125,11 +127,14 @@ export function Agents(props: { sdk: PanelSdk }) {
           {detail()?.definition.name || agent().name || agent().id}
         </Text>
       </View>
-      <View class="flex-row items-center gap-2">
-        <Button onPress={() => showingFiles.set(false)} accessibilityLabel="Agent overview"><Text>Overview</Text></Button>
-        <Button onPress={() => showingFiles.set(true)} accessibilityLabel="Agent workspace files"><Text>Files</Text></Button>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Button onPress={() => page.set("overview")} accessibilityLabel="Agent overview"><Text>Overview</Text></Button>
+        <Button onPress={() => page.set("files")} accessibilityLabel="Agent workspace files"><Text>Files</Text></Button>
+        <Button onPress={() => page.set("skills")} accessibilityLabel="Agent skills"><Text>Skills</Text></Button>
+        <Button onPress={() => page.set("channels")} accessibilityLabel="Agent channels"><Text>Channels</Text></Button>
+        <Button onPress={() => page.set("teams")} accessibilityLabel="Agent teams"><Text>Teams</Text></Button>
       </View>
-      <If when={showingFiles()} else={
+      <If when={page() === "overview"}>
         <View class="gap-2">
           <If when={detailFailed()}>
             <Text class="text-destructive">Agent details are unavailable.</Text>
@@ -149,9 +154,11 @@ export function Agents(props: { sdk: PanelSdk }) {
             </View>}
           </If>
         </View>
-      }>
-        <AgentFiles sdk={sdk} agentId={agent().id} />
       </If>
+      <If when={page() === "files"}><AgentFiles sdk={sdk} agentId={agent().id} /></If>
+      <If when={page() === "skills"}><AgentSkills sdk={sdk} agentId={agent().id} /></If>
+      <If when={page() === "channels"}><AgentLinks sdk={sdk} agentId={agent().id} page="channels" /></If>
+      <If when={page() === "teams"}><AgentLinks sdk={sdk} agentId={agent().id} page="teams" /></If>
     </View>}
   </If>;
 }

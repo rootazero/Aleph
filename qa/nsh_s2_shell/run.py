@@ -44,7 +44,7 @@ def fixture_port():
             return port
 
 
-def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False):
+def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False, skills_enabled=False):
     (aleph / 'config.toml').write_text(f'''[gateway]
 host = "127.0.0.1"
 port = {port}
@@ -79,7 +79,7 @@ enabled = false
 [evolution]
 enabled = false
 [skills]
-enabled = false
+enabled = {'true' if skills_enabled else 'false'}
 ''', encoding='utf-8')
 
 
@@ -105,6 +105,19 @@ def seed_nebula(aleph, dense):
         (root / partition / 'reference/nebula-000.md').write_text(frontmatter + body, encoding='utf-8')
     oversized = frontmatter + ('星云 "\\" ' * 160_000)
     (own / 'nebula-oversize.md').write_text(oversized, encoding='utf-8')
+
+
+def seed_agent_teams(aleph):
+    with sqlite3.connect(aleph / 'data' / 'teams.db') as teams:
+        teams.executemany('''INSERT INTO teams
+            (id, name, leader_id, created_at, owner_user_id) VALUES (?, ?, 'main', 1, ?)''', [
+            ('s5-agent-team', 'S5 Agent team', 'u-owner'),
+            ('s5-private-team', 'S5 Private Agent team', 'u-s5-other'),
+        ])
+        teams.executemany('''INSERT INTO team_members
+            (team_id, agent_id, role, joined_at) VALUES (?, 'main', 'leader', 1)''', [
+            ('s5-agent-team',), ('s5-private-team',),
+        ])
 
 
 def seed_observation(aleph):
@@ -330,7 +343,13 @@ def receipt(args):
         aleph.mkdir(mode=0o700)
         port = fixture_port()
         write_config(aleph, port, args.web, memory_enabled=args.nebula in ('normal', 'dense'),
-                     reverse_proxy=args.reverse_proxy)
+                     reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog)
+        if args.agent_catalog:
+            skill = aleph / 'skills' / 's5-persona-check'
+            skill.mkdir(parents=True)
+            (skill / 'SKILL.md').write_text(
+                '---\nname: s5-persona-check\ndescription: Isolated QA skill\n---\n\nRead the synthetic persona.\n',
+                encoding='utf-8')
         if args.agent_files:
             agent_files = aleph / 'agents' / 'main'
             agent_files.mkdir(parents=True)
@@ -368,6 +387,8 @@ def receipt(args):
                     with (out / 'proxy.log').open('w', encoding='utf-8') as proxy_log:
                         proxy, web_port, certificate = start_reverse_proxy(root, port, proxy_log)
                 # Web: the same TSX source from /v1/panel/ in Chrome.
+                if args.agent_catalog:
+                    seed_agent_teams(aleph)
                 fixture = {
                     'origin': f'https://127.0.0.1:{web_port}',
                     'certificate': certificate.read_text(encoding='utf-8'),
@@ -376,6 +397,7 @@ def receipt(args):
                     'nebula': args.nebula,
                     'agent_files': args.agent_files,
                     'agent_file_edit': args.agent_file_edit,
+                    'agent_catalog': args.agent_catalog,
                     'observation_db': seed_observation(aleph) if args.observation else None,
                 }
                 fixture_path = root / 'web-fixture.json'
@@ -523,6 +545,7 @@ def main():
     parser.add_argument('--observation', action='store_true', help='exercise task recovery with isolated SQLite writes')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
+    parser.add_argument('--agent-catalog', action='store_true', help='exercise Agent channel, team and skill configuration views')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')
