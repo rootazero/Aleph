@@ -485,6 +485,7 @@ async def replacement(args, root, server, incumbent):
                 assert not provider_processes(table, core.pid, rejected_artifact), table
             print('Passed rejected default artifact and invalid selector reporting with the original session live.',
                   flush=True)
+            select_default(providers, args.revision)
             release_hello = server.parent / 'qa-release-rejected-hello'
             async with asyncio.TaskGroup() as group:
                 failed_patch = group.create_task(owner.result('config.patch', {
