@@ -35,6 +35,10 @@ terminal, and `screencapture` needs Screen Recording permission.
 
 桌面阶段会依次打开并前置 Aleph 窗口数秒；终端需要“辅助功能”与“屏幕录制”权限。
 
+For the TLS-terminating reverse proxy path, add `--web-only --reverse-proxy` and use a fresh `--out`. The runner uses Go and OpenSSL to start a loopback HTTPS proxy in front of its plaintext Gateway, then runs the same Chrome assertions.
+
+验证 TLS 终止反代时加 `--web-only --reverse-proxy`，使用新的输出目录。本地夹具依赖 Go 和 OpenSSL，同一组 Chromium 断言覆盖配对、模块、布局及 Cookie 丢失。
+
 ## Memory Nebula fixtures / 记忆星云夹具
 
 Append `--nebula normal` to the replay above. Use fresh output directories with `--nebula dense` and `--nebula off` to check dense links and a mounted-but-unavailable runtime. For native interaction, compile `swiftc -O qa/nsh_s3_chat/native-view.swift -o /tmp/native-view` and pass `--native-view /tmp/native-view`. The runner then selects the exact personal note and opens its 500-note neighborhood in the dense case. `--web-only` omits the `--shell` and `--winlist` requirements and runs real Gateway + Chrome on hosts without the macOS embedding. Use `ALEPH_BROWSER_LIVE_CHROME_PATH` to name the installed Chrome and pass the package directory containing `index.html` to `--web`.

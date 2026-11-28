@@ -43,13 +43,16 @@ def fixture_port():
             return port
 
 
-def write_config(aleph, port, panel_web_dir, memory_enabled=False):
+def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False):
     (aleph / 'config.toml').write_text(f'''[gateway]
 host = "127.0.0.1"
 port = {port}
 panel_web_dir = {json.dumps(str(panel_web_dir))}
 [gateway.tls]
-enabled = true
+enabled = {'false' if reverse_proxy else 'true'}
+[gateway.trusted_proxy]
+enabled = {'true' if reverse_proxy else 'false'}
+trusted_ips = ["127.0.0.1"]
 [agents]
 [[agents.list]]
 id = "main"
@@ -264,6 +267,32 @@ def pairing_ticket(server, root, env):
     return match.group(0)
 
 
+def start_reverse_proxy(root, upstream, log):
+    cert, key, binary = root / 'proxy-cert.pem', root / 'proxy-key.pem', root / 'reverse-proxy'
+    subprocess.run(
+        ['openssl', 'req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+         '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-out', str(cert), '-keyout', str(key)],
+        check=True, stdout=log, stderr=log, timeout=15,
+    )
+    subprocess.run(['go', 'build', '-o', str(binary), str(HERE / 'reverse_proxy.go')],
+                   check=True, stdout=log, stderr=log, timeout=90)
+    port = fixture_port()
+    child = subprocess.Popen([binary, '-port', str(port), '-upstream', str(upstream),
+                              '-cert', cert, '-key', key], stdout=log, stderr=log)
+    try:
+        deadline = time.monotonic() + 10
+        while child.poll() is None and time.monotonic() < deadline:
+            try:
+                with socket.create_connection(('127.0.0.1', port), timeout=0.5):
+                    return child, port, cert
+            except OSError:
+                time.sleep(0.1)
+        raise RuntimeError('TLS proxy failed to start; see proxy.log')
+    except BaseException:
+        stop(child)
+        raise
+
+
 def receipt(args):
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -272,6 +301,7 @@ def receipt(args):
         'server_sha256': sha256(args.server),
         'shell_sha256': sha256(args.shell) if args.shell else None,
         'nebula_fixture': args.nebula,
+        'web_transport': 'tls_terminating_proxy' if args.reverse_proxy else 'native_tls',
         'web_index_sha256': sha256(args.web / 'index.html'),
     }
     with tempfile.TemporaryDirectory(prefix='aleph-s2-', dir=None if args.web_only else '/tmp') as directory:
@@ -280,7 +310,8 @@ def receipt(args):
         home.mkdir(mode=0o700)
         aleph.mkdir(mode=0o700)
         port = fixture_port()
-        write_config(aleph, port, args.web, memory_enabled=args.nebula in ('normal', 'dense'))
+        write_config(aleph, port, args.web, memory_enabled=args.nebula in ('normal', 'dense'),
+                     reverse_proxy=args.reverse_proxy)
         if args.nebula in ('normal', 'dense'):
             seed_nebula(aleph, args.nebula == 'dense')
         env = {
@@ -301,6 +332,7 @@ def receipt(args):
         with (out / 'gateway.log').open('w', encoding='utf-8') as log:
             gateway = Gateway(args.server, root, env, port, log)
             phases = []
+            proxy = None
             try:
                 if desktop is None:
                     gateway.start()
@@ -308,10 +340,14 @@ def receipt(args):
                 else:
                     key = desktop_phases(desktop, gateway, phases, report, args.nebula, args.native_view)
 
+                web_port, certificate = port, aleph / 'data/tls/cert.pem'
+                if args.reverse_proxy:
+                    with (out / 'proxy.log').open('w', encoding='utf-8') as proxy_log:
+                        proxy, web_port, certificate = start_reverse_proxy(root, port, proxy_log)
                 # Web: the same TSX source from /v1/panel/ in Chrome.
                 fixture = {
-                    'origin': f'https://127.0.0.1:{port}',
-                    'certificate': (aleph / 'data/tls/cert.pem').read_text(encoding='utf-8'),
+                    'origin': f'https://127.0.0.1:{web_port}',
+                    'certificate': certificate.read_text(encoding='utf-8'),
                     'ticket': pairing_ticket(args.server, root, env),
                     'out': str(out),
                     'nebula': args.nebula,
@@ -331,6 +367,8 @@ def receipt(args):
                     report['subject_matches_desktop'] = web_key.rsplit(':', 1)[1] == key.rsplit(':', 1)[1]
                 print('PASS web: pairing, modules, layout restore, cookie loss', flush=True)
             finally:
+                if proxy is not None:
+                    report['proxy_exit'] = stop(proxy)
                 if gateway.child is not None:
                     report['gateway_exit'] = gateway.stop()
     (out / 'report.json').write_text(f'{json.dumps(report, indent=2)}\n', encoding='utf-8')
@@ -451,6 +489,7 @@ def main():
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--shell', type=Path, help='aleph-nsh-shell built with --features tsx-panel')
     parser.add_argument('--web-only', action='store_true', help='skip macOS desktop; run real Chromium Web v1')
+    parser.add_argument('--reverse-proxy', action='store_true', help='terminate HTTPS at a local Go proxy')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')
