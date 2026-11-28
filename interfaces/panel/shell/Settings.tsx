@@ -6,6 +6,7 @@ import { PanelModel } from "aleph/panel";
 import { APPLE, type ResolvedKey } from "./commands";
 import { GatewayBehavior } from "./GatewayBehavior";
 import { GatewayExecution } from "./GatewayExecution";
+import { SessionArchive } from "./SessionArchive";
 import { GatewayProviders } from "./GatewayProviders";
 import { LayoutEditor } from "./LayoutEditor";
 import type { PanelSdk } from "./sdk";
@@ -145,6 +146,7 @@ export function Settings(props: {
         {sdk && <GatewayBehavior sdk={sdk} />}
         {sdk && <GatewayProviders sdk={sdk} />}
         {sdk && <GatewayExecution sdk={sdk} />}
+        {sdk && <SessionArchive sdk={sdk} />}
       </View>
     </Scroll>
   );
