@@ -54,11 +54,19 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
   const selected = signal<Job | null>(null);
   const runs = signal<Run[] | null>(null);
   const loading = signal(false);
+  const saving = signal(false);
   const error = signal<string | null>(null);
   let version = 0;
   cleanup(() => { version += 1; });
 
+  async function readJobs() {
+    const result = await sdk.invoke("cron.list") as { jobs?: Job[] } | null;
+    if (!Array.isArray(result?.jobs)) throw new Error("Missing scheduled job inventory");
+    return result.jobs;
+  }
+
   async function load(job: Job | null) {
+    if (saving()) return;
     const request = ++version;
     const current = () => request === version && sdk.active();
     selected.set(job);
@@ -72,10 +80,9 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
         if (!Array.isArray(result?.runs)) throw new Error("Missing scheduled job history");
         runs.set(result.runs);
       } else {
-        const result = await sdk.invoke("cron.list") as { jobs?: Job[] } | null;
+        const inventory = await readJobs();
         if (!current()) return;
-        if (!Array.isArray(result?.jobs)) throw new Error("Missing scheduled job inventory");
-        jobs.set(result.jobs);
+        jobs.set(inventory);
       }
     } catch (failure) {
       if (!current()) return;
@@ -89,14 +96,48 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
     }
   }
 
+  async function setEnabled(job: Job, enabled: boolean) {
+    if (saving() || loading() || !sdk.active() || selected()?.id !== job.id) return;
+    const request = ++version;
+    const current = () => request === version && sdk.active();
+    saving.set(true);
+    error.set(null);
+    let accepted = false;
+    try {
+      const result = await sdk.invoke("cron.toggle", { job_id: job.id, enabled }) as {
+        job_id?: string;
+        enabled?: boolean;
+      } | null;
+      if (!current()) return;
+      accepted = result?.job_id === job.id && result.enabled === enabled;
+      const inventory = await readJobs();
+      if (!current()) return;
+      const updated = inventory.find((row) => row.id === job.id) ?? null;
+      jobs.set(inventory);
+      selected.set(updated);
+      if (!updated) runs.set(null);
+      if (!accepted || updated?.enabled !== enabled) error.set("The requested job status could not be confirmed.");
+    } catch (failure) {
+      if (!current()) return;
+      jobs.set(null);
+      selected.set(null);
+      runs.set(null);
+      error.set(loadMessage(failure, accepted
+        ? "The job status could not be refreshed. Check the current status before trying again."
+        : "The job status could not be confirmed. Refresh the list before trying again."));
+    } finally {
+      if (current()) saving.set(false);
+    }
+  }
+
   void load(null);
   return (
     <View class="flex-1 gap-3 p-4">
       <View class="flex-row flex-wrap gap-2">
         <If when={selected()} else={<Button onPress={props.onClose}><Text>Back to Overview</Text></Button>}>
-          <Button onPress={() => void load(null)}><Text>All scheduled jobs</Text></Button>
+          <Button onPress={() => void load(null)} disabled={saving()}><Text>All scheduled jobs</Text></Button>
         </If>
-        <Button onPress={() => void load(selected())} disabled={loading()}><Text>Refresh scheduled jobs</Text></Button>
+        <Button onPress={() => void load(selected())} disabled={loading() || saving()}><Text>Refresh scheduled jobs</Text></Button>
       </View>
       <If when={loading()}><Text class="text-muted-foreground">Checking scheduled jobs…</Text></If>
       <If when={error()}><Text class="text-destructive">{error()}</Text></If>
@@ -112,6 +153,10 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
         </View>}>
           {(job) => <View class="gap-2">
             <Text class="font-semibold text-foreground">{job().name}</Text>
+            <Text class="text-foreground">Job status · {job().parked ? "Parked" : job().enabled ? "Enabled" : "Disabled"}</Text>
+            <Button onPress={() => void setEnabled(job(), !job().enabled)} disabled={loading() || saving()}>
+              <Text>{job().enabled ? "Disable scheduled job" : "Enable scheduled job"}</Text>
+            </Button>
             <Text class="text-foreground">Schedule · {scheduleLabel(job().schedule_kind)} {job().timezone ?? ""}</Text>
             <Text class="text-foreground">Agent · {job().agent_id}</Text>
             <Text class="text-foreground">Session · {job().session_target}</Text>

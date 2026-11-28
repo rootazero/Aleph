@@ -340,7 +340,7 @@ async function verifyDashboard(page, system, memory, runtimes, step, shot) {
   step('dashboard_overview_and_runtimes', { narrowWidth: 390, runtimes: inventory.length, platform: info.platform });
 }
 
-async function verifyScheduledJobs(page, jobId, frames, step, shot) {
+async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByText('Open scheduled jobs', { exact: true }).click();
   await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
@@ -355,8 +355,19 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot) {
   assert.deepEqual(frames[1].response.result.runs.map(({ id, status }) => [id, status]),
     [['s5-fixture-run', 'ok']]);
   await page.screenshot({ path: shot('scheduled-job-narrow') });
+  if (toggle) {
+    await page.getByText('Enable scheduled job', { exact: true }).click();
+    await page.getByText('Job status · Enabled', { exact: true }).waitFor();
+    assert.deepEqual(frames.slice(2).map(({ request }) => request.method), ['cron.toggle', 'cron.list']);
+    assert.deepEqual(frames[2].request.params, { job_id: jobId, enabled: true });
+    assert.deepEqual(frames[2].response.result, { job_id: jobId, enabled: true });
+    assert.equal(frames[3].response.result.jobs.find(({ id }) => id === jobId).enabled, true);
+    await page.screenshot({ path: shot('scheduled-job-enabled-narrow') });
+    step('scheduled_job_enabled', { narrowWidth: 390, jobId });
+  }
   await page.getByText('All scheduled jobs', { exact: true }).click();
-  await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
+  const status = toggle ? 'Enabled' : 'Disabled';
+  await page.getByText(`S5 release reminder · ${status}`, { exact: true }).waitFor();
   await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -446,7 +457,7 @@ async function run(fixturePath) {
       await verifyDashboard(page, dashboardFrames.system, dashboardFrames.memory, dashboardFrames.runtimes, step, shot);
     }
     if (fixture.scheduled_job) {
-      await verifyScheduledJobs(page, fixture.scheduled_job, cronFrames, step, shot);
+      await verifyScheduledJobs(page, fixture.scheduled_job, cronFrames, step, shot, fixture.scheduled_job_toggle);
     }
     if (fixture.usage) await verifyUsage(page, usageFrames, step, shot);
     await page.getByLabel('Open Sessions').click();
