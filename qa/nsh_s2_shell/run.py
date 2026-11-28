@@ -461,7 +461,7 @@ verified = true
 
                 with_projects = (args.projects or args.project_workspace or args.project_rename or args.project_archive
                                  or args.project_members or args.project_workspace_bind or args.project_channels
-                                 or args.project_create or args.project_chat)
+                                 or args.project_channel_write or args.project_create or args.project_chat)
                 project_folder = None
                 if with_projects:
                     require(gateway.stop() == 0, 'Gateway did not shut down for project fixture setup')
@@ -476,7 +476,7 @@ verified = true
                     if args.project_workspace_bind:
                         project_folder = (root / 'project-bind-fixture').resolve()
                         project_folder.mkdir()
-                    if args.project_channels:
+                    if args.project_channels or args.project_channel_write:
                         with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
                             db.executemany('''INSERT INTO project_channel_bindings
                                 (project_id, channel_id, peer_kind, peer_id, bound_by, bound_at, label)
@@ -527,7 +527,8 @@ verified = true
                     'project_archive': args.project_archive,
                     'project_members': args.project_members,
                     'project_folder': str(project_folder) if project_folder else None,
-                    'project_channels': args.project_channels,
+                    'project_channels': args.project_channels or args.project_channel_write,
+                    'project_channel_write': args.project_channel_write,
                     'project_create': args.project_create,
                     'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
                     'agent_settings': args.agent_settings,
@@ -619,6 +620,12 @@ verified = true
                         claimed = db.execute('SELECT current_session_key FROM projects WHERE id = ?',
                                              (chat['projectId'],)).fetchone()
                     require(claimed == (chat['sessionKey'],), 'Project conversation claim did not persist')
+                if args.project_channel_write:
+                    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                        bindings = db.execute('''SELECT project_id, peer_id FROM project_channel_bindings
+                            WHERE channel_id = 's5-channel-fixture' ORDER BY project_id''').fetchall()
+                    require(bindings == [('p-s5-private', 'C-S5-PRIVATE'), ('p-s5-visible', 'C-S5-ROOM')],
+                            'Unbinding did not preserve the two independent fixture conversations')
                 if desktop is not None:
                     report['subject_matches_desktop'] = web_key.rsplit(':', 1)[1] == key.rsplit(':', 1)[1]
                 print('PASS web: pairing, modules, layout restore, cookie loss', flush=True)
@@ -762,6 +769,8 @@ def main():
     parser.add_argument('--project-members', action='store_true', help='add and remove an isolated member and verify the roster')
     parser.add_argument('--project-workspace-bind', action='store_true', help='bind an isolated Gateway folder then verify unbinding')
     parser.add_argument('--project-channels', action='store_true', help='verify the selected project’s channel bindings')
+    parser.add_argument('--project-channel-write', action='store_true',
+                        help='bind and unbind a synthetic conversation in the selected project')
     parser.add_argument('--project-chat', action='store_true', help='verify the first turn and reopen the claimed project chat')
     parser.add_argument('--project-create', action='store_true', help='create an isolated project and verify its owner roster')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')

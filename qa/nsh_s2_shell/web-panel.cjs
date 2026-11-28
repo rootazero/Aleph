@@ -542,7 +542,7 @@ async function verifyProjectBinding(page, frames, step, shot, folder) {
   step('project_workspace_bind', { narrowWidth: 390, projectId: id });
 }
 
-async function verifyProjectChannels(page, frames, step, shot) {
+async function verifyProjectChannels(page, frames, step, shot, write) {
   const projectId = 'p-s5-visible';
   await page.getByText('Open project channels', { exact: true }).click();
   await page.getByText('S5 release channel', { exact: true }).waitFor();
@@ -553,6 +553,38 @@ async function verifyProjectChannels(page, frames, step, shot) {
   assert.deepEqual(reads[0].response.result.bindings.map(({ project_id, peer_id }) => [project_id, peer_id]),
     [[projectId, 'C-S5-ROOM']]);
   await page.screenshot({ path: shot('project-channels-narrow') });
+  if (write) {
+    const label = 'S5 newly bound conversation';
+    const method = (name) => frames.filter(({ request }) => request.method === `projects.channel.${name}`);
+    const click = (name) => page.getByRole('button', { name, exact: true }).click();
+    await click('Bind conversation');
+    await click('Cancel binding');
+    assert.equal(method('bind').length, 0);
+    await click('Bind conversation');
+    await page.getByRole('textbox', { name: 'Channel ID', exact: true }).fill('s5-channel-fixture');
+    await page.getByRole('textbox', { name: 'Conversation ID', exact: true }).fill('C-S5-NEW');
+    await page.getByRole('textbox', { name: 'Channel label', exact: true }).fill(label);
+    await click('Confirm binding');
+    await page.getByText(label, { exact: true }).waitFor();
+    await page.getByText('The Gateway found no conversation history to move.', { exact: true }).waitFor();
+    assert.equal(method('bind').length, 1);
+    const [binding] = method('bind');
+    assert.equal(binding.response.result.binding.project_id, projectId);
+    assert.equal(binding.response.result.binding.peer_id, 'c-s5-new');
+    await click(`Unbind ${label}`);
+    await click('Cancel unbinding');
+    assert.equal(method('unbind').length, 0);
+    await click(`Unbind ${label}`);
+    await click('Confirm unbinding');
+    await page.getByText(label, { exact: true }).waitFor({ state: 'hidden' });
+    await page.getByText('S5 release channel', { exact: true }).waitFor();
+    assert.equal(method('unbind').length, 1);
+    const [unbinding] = method('unbind');
+    assert.equal(unbinding.request.params.expected_project_id, projectId);
+    assert.equal(unbinding.response.result.unbound, true);
+    await page.screenshot({ path: shot('project-channel-write-narrow') });
+    step('project_channel_write', { narrowWidth: 390, projectId });
+  }
   await page.getByText('Project overview', { exact: true }).click();
   step('project_channels', { narrowWidth: 390, projectId });
 }
@@ -613,7 +645,7 @@ async function verifyProjects(page, frames, step, shot, fixture) {
   if (withWorkspace) await verifyProjectWorkspace(page, frames, step, shot);
   if (fixture.project_members) await verifyProjectMembers(page, frames, step, shot);
   if (fixture.project_folder) await verifyProjectBinding(page, frames, step, shot, fixture.project_folder);
-  if (fixture.project_channels) await verifyProjectChannels(page, frames, step, shot);
+  if (fixture.project_channels) await verifyProjectChannels(page, frames, step, shot, fixture.project_channel_write);
   if (rename) {
     assert.equal(frames[1].response.result.project.manageable, true);
     await page.getByText('Rename project', { exact: true }).click();
