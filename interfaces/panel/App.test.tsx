@@ -489,6 +489,55 @@ test("Projects follows Core management access and confirms a rename", async () =
   expect(rpcCalls(app, "projects.rename")).toBe(1);
 });
 
+test("Project membership uses the Core roster and clears it after revocation", async () => {
+  const project = { id: "p-qa", name: "Release project", status: "active", workspace_path: null,
+    member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  let memberIds = project.member_ids;
+  let visible = true;
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "projects.member.list": () => ({ id: project.id, member_ids: memberIds }),
+    "users.list": () => ({ users: [
+      { user_id: "u-owner", display_name: "Project owner", status: "active" },
+      { user_id: "u-new", display_name: "New colleague", status: "active" },
+      { user_id: "u-inactive", display_name: "Inactive colleague", status: "deactivated" },
+    ] }),
+    "projects.member.add": (params) => {
+      expect(params).toEqual({ id: project.id, user_id: "u-new" });
+      memberIds = [...memberIds, "u-new"];
+      return { id: project.id, member_ids: memberIds };
+    },
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async (call) => !visible && call.method === "projects.member.list"
+    ? { error: { code: -32009, message: "Unavailable" } } : rpc(call);
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Projects");
+  await app.waitFor("label:Open project Release project");
+  await app.press("label:Open project Release project");
+  await app.waitFor("Open project members");
+  await app.press("Open project members");
+  await app.waitFor("Add New colleague");
+  expect(app.shows("Add Inactive colleague")).toBe(false);
+  expect(app.shows("Remove Project owner")).toBe(false);
+  await app.press("Add New colleague");
+  await app.press("Cancel membership change");
+  expect(rpcCalls(app, "projects.member.add")).toBe(0);
+  await app.press("Add New colleague");
+  await app.press("Confirm membership change");
+  await app.waitFor("Remove New colleague");
+  expect(rpcCalls(app, "projects.member.add")).toBe(1);
+  visible = false;
+  await app.press("Refresh members");
+  await app.waitFor("This project is unavailable.");
+  expect(app.shows("Project owner")).toBe(false);
+  expect(app.shows("Open workspace")).toBe(false);
+});
+
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
   let detailAvailable = false;

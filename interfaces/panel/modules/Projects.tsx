@@ -1,6 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
+import { ProjectMembers } from "./ProjectMembers";
 import { ProjectWorkspace } from "./ProjectWorkspace";
 
 type Project = {
@@ -9,6 +10,7 @@ type Project = {
   status: string;
   workspace_path: string | null;
   member_ids: string[];
+  owner_user_id: string | null;
   manageable: boolean;
 };
 
@@ -17,7 +19,7 @@ export function Projects(props: { sdk: PanelSdk }) {
   const projects = signal<Project[] | null>(null);
   const projectId = signal<string | null>(null);
   const overview = signal<Project | null>(null);
-  const workspaceOpen = signal(false);
+  const section = signal<"workspace" | "members" | null>(null);
   const renameDraft = signal<string | null>(null);
   const archiveConfirm = signal(false);
   const writing = signal(false);
@@ -32,7 +34,7 @@ export function Projects(props: { sdk: PanelSdk }) {
     const current = () => request === generation && sdk.active();
     projectId.set(id);
     overview.set(null);
-    workspaceOpen.set(false);
+    section.set(null);
     renameDraft.set(null);
     archiveConfirm.set(false);
     notice.set(confirmed ?? null);
@@ -118,7 +120,7 @@ export function Projects(props: { sdk: PanelSdk }) {
       <If when={loading()}><Text class="text-muted-foreground">Loading projects…</Text></If>
       <If when={notice()}>{(message) => <Text class="text-muted-foreground">{message()}</Text>}</If>
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-      <If when={workspaceOpen() ? overview() : null} else={
+      <If when={section() ? overview() : null} else={
         <Scroll class="flex-1" scrollbar>
           <View class="gap-2">
             <If when={!projectId()}>
@@ -137,7 +139,8 @@ export function Projects(props: { sdk: PanelSdk }) {
                 <Text class="text-muted-foreground">Members · {project().member_ids.length}</Text>
                 <Text class="text-muted-foreground">{project().workspace_path ?? "No workspace bound"}</Text>
                 <View class="flex-row flex-wrap gap-2">
-                  <Button disabled={writing()} onPress={() => workspaceOpen.set(true)}><Text>Open workspace</Text></Button>
+                  <Button disabled={writing()} onPress={() => section.set("workspace")}><Text>Open workspace</Text></Button>
+                  <Button disabled={writing()} onPress={() => section.set("members")}><Text>Open project members</Text></Button>
                   <If when={project().manageable && renameDraft() === null && !archiveConfirm()}>
                     <Button onPress={() => { notice.set(null); error.set(null); renameDraft.set(project().name); }}>
                       <Text>Rename project</Text>
@@ -170,8 +173,18 @@ export function Projects(props: { sdk: PanelSdk }) {
           </View>
         </Scroll>
       }>{(project) => <View class="flex-1 gap-2">
-        <Button class="self-start" onPress={() => workspaceOpen.set(false)}><Text>Project overview</Text></Button>
-        <ProjectWorkspace sdk={sdk} projectId={project().id} />
+        <Button class="self-start" onPress={() => {
+          if (section() === "members") void show(project().id);
+          else section.set(null);
+        }}><Text>Project overview</Text></Button>
+        <If when={section() === "workspace"} else={
+          <ProjectMembers sdk={sdk} projectId={project().id} ownerId={project().owner_user_id}
+            manageable={project().manageable} onUnavailable={() => {
+              overview.set(null);
+              section.set(null);
+              error.set("This project is unavailable.");
+            }} />
+        }><ProjectWorkspace sdk={sdk} projectId={project().id} /></If>
       </View>}</If>
     </View>
   );
