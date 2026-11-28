@@ -1,0 +1,210 @@
+use super::*;
+
+pub(in crate::gateway::pty) fn stage(
+    root: &Path,
+    revision: &str,
+    executable: &Path,
+) -> (PathBuf, PathBuf) {
+    let server = root.join(format!("aleph-server{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&server, b"server fixture").unwrap();
+    let terminal = root.join("aleph-providers/terminal");
+    let directory = terminal.join(revision);
+    fs::create_dir_all(&directory).unwrap();
+    fs::write(terminal.join("default-revision"), format!("{revision}\n")).unwrap();
+    let candidate = directory.join(EXECUTABLE);
+    fs::copy(executable, &candidate).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let digest = Sha256::digest(fs::read(&candidate).unwrap());
+    write_manifest(
+        &directory,
+        revision,
+        &platform_id(),
+        TERMINAL_PROVIDER_PROTOCOL,
+        &hex::encode(digest),
+    );
+    (server, directory)
+}
+
+fn write_manifest(directory: &Path, revision: &str, platform: &str, protocol: u16, digest: &str) {
+    fs::write(
+        directory.join("manifest.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "revision": revision, "platform": platform, "protocol": protocol, "sha256": digest,
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+}
+
+fn install() -> (tempfile::TempDir, PathBuf, PathBuf) {
+    let root = tempfile::tempdir().unwrap();
+    let bytes = root.path().join("source");
+    fs::write(&bytes, b"candidate fixture").unwrap();
+    let (server, directory) = stage(root.path(), "26.9.1", &bytes);
+    (root, server, directory)
+}
+
+#[test]
+fn terminal_provider_install_resolves_default_and_explicit_revision() {
+    let (_root, server, directory) = install();
+    let selected = resolve_terminal_provider(&server, None).unwrap();
+    assert_eq!(selected.revision, "26.9.1");
+    assert_eq!(
+        selected.executable,
+        directory.join(EXECUTABLE).canonicalize().unwrap()
+    );
+    assert_eq!(
+        selected.digest.as_slice(),
+        Sha256::digest(b"candidate fixture").as_slice()
+    );
+    fs::write(
+        directory.parent().unwrap().join("default-revision"),
+        b"missing",
+    )
+    .unwrap();
+    assert!(resolve_terminal_provider(&server, None).is_err());
+    assert!(resolve_terminal_provider(&server, Some("26.9.1")).is_ok());
+    selected.revalidate().unwrap();
+}
+
+#[test]
+fn terminal_provider_install_rejects_invalid_revision_and_metadata() {
+    let (_root, server, directory) = install();
+    for revision in [
+        "",
+        ".",
+        "..",
+        "../26.9.1",
+        "under_score",
+        "foo\\bar",
+        "C:drive",
+        "COM1.exe",
+    ] {
+        assert!(
+            matches!(
+                resolve_terminal_provider(&server, Some(revision)),
+                Err(ProviderInstallError::InvalidRevision)
+            ),
+            "{revision:?}"
+        );
+    }
+    let platform = platform_id();
+    let digest = hex::encode(Sha256::digest(b"candidate fixture"));
+    write_manifest(
+        &directory,
+        "unexpected",
+        &platform,
+        TERMINAL_PROVIDER_PROTOCOL,
+        &digest,
+    );
+    assert!(matches!(
+        resolve_terminal_provider(&server, None),
+        Err(ProviderInstallError::Metadata)
+    ));
+    write_manifest(
+        &directory,
+        "26.9.1",
+        "another-platform",
+        TERMINAL_PROVIDER_PROTOCOL,
+        &digest,
+    );
+    assert!(matches!(
+        resolve_terminal_provider(&server, None),
+        Err(ProviderInstallError::Metadata)
+    ));
+    write_manifest(
+        &directory,
+        "26.9.1",
+        &platform,
+        TERMINAL_PROVIDER_PROTOCOL + 1,
+        &digest,
+    );
+    assert!(matches!(
+        resolve_terminal_provider(&server, None),
+        Err(ProviderInstallError::Metadata)
+    ));
+    write_manifest(
+        &directory,
+        "26.9.1",
+        &platform,
+        TERMINAL_PROVIDER_PROTOCOL,
+        &"00".repeat(32),
+    );
+    assert!(matches!(
+        resolve_terminal_provider(&server, None),
+        Err(ProviderInstallError::Digest)
+    ));
+    fs::write(directory.join("manifest.json"), b"invalid json").unwrap();
+    assert!(matches!(
+        resolve_terminal_provider(&server, None),
+        Err(ProviderInstallError::Manifest(_))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn terminal_provider_install_rejects_substitution_and_untrusted_unix_permissions() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    let (_root, server, directory) = install();
+    let installed = resolve_terminal_provider(&server, None).unwrap();
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o777)).unwrap();
+    assert!(matches!(
+        installed.revalidate(),
+        Err(ProviderInstallError::Path { .. })
+    ));
+    assert!(resolve_terminal_provider(&server, None).is_err());
+    fs::set_permissions(&directory, fs::Permissions::from_mode(0o755)).unwrap();
+    let candidate = directory.join(EXECUTABLE);
+    fs::set_permissions(&candidate, fs::Permissions::from_mode(0o775)).unwrap();
+    assert!(resolve_terminal_provider(&server, None).is_err());
+    fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755)).unwrap();
+    let moved = directory.with_file_name("moved");
+    fs::rename(&directory, &moved).unwrap();
+    symlink(&moved, &directory).unwrap();
+    assert!(resolve_terminal_provider(&server, None).is_err());
+    assert!(installed.revalidate().is_err());
+}
+
+#[cfg(windows)]
+#[test]
+fn terminal_provider_install_rejects_reparse_and_untrusted_windows_permissions() {
+    use std::process::Command;
+
+    let (_root, server, directory) = install();
+    let installed = resolve_terminal_provider(&server, None).unwrap();
+    let candidate = directory.join(EXECUTABLE);
+    assert!(fs::rename(&candidate, directory.join("new.exe")).is_err());
+    assert!(fs::OpenOptions::new().write(true).open(&candidate).is_err());
+    drop(installed);
+    let status = Command::new("icacls.exe")
+        .arg(&candidate)
+        .args(["/grant", "*S-1-1-0:(M)"])
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    assert!(resolve_terminal_provider(&server, None).is_err());
+    let moved = directory.with_file_name("moved");
+    fs::rename(&directory, &moved).unwrap();
+    let status = Command::new("cmd.exe")
+        .current_dir(directory.parent().unwrap())
+        .args(["/d", "/c", "mklink", "/j"])
+        .arg(directory.file_name().unwrap())
+        .arg(moved.file_name().unwrap())
+        .output()
+        .unwrap();
+    assert!(
+        status.status.success(),
+        "{}",
+        String::from_utf8_lossy(&status.stderr)
+    );
+    assert!(resolve_terminal_provider(&server, None).is_err());
+}

@@ -19,6 +19,11 @@
 
 pub mod jail;
 pub mod manager;
+// Task 4B gives the existing PTY owner these verified process seams.
+#[allow(dead_code)]
+pub(crate) mod provider;
+#[allow(dead_code)]
+pub(crate) mod provider_install;
 pub use aleph_terminal_provider::screen;
 pub mod session;
 
