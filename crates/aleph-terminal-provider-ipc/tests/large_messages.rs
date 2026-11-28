@@ -6,12 +6,13 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use aleph_protocol::capability::PtySpawnParams;
 use aleph_protocol::framing::{split_frame, DEFAULT_MAX_PAYLOAD_BYTES};
 use aleph_protocol::pty::{
     PtyAttachResponse, PtyAttrs, PtyColor, PtyRowPatch, PtyScreenFrame, PtyScreenPatch, PtyStyleRun,
 };
 use aleph_protocol::terminal_provider::{
-    Generation, HostFrame, ProviderFrame, ProviderReply, ProviderRequest, RequestId,
+    Generation, HostFrame, ProviderFrame, ProviderReply, ProviderRequest, RequestId, TerminalSpawn,
 };
 use aleph_terminal_provider_ipc::{
     provider_connection, read_frame, write_frame, MAX_MESSAGE_BYTES,
@@ -407,4 +408,124 @@ async fn long_private_journal_retains_its_full_text_limit() {
     let mut wire = Vec::new();
     write_frame(&mut wire, &frame).await.unwrap();
     assert_chunked_round_trip(wire, frame).await;
+}
+
+#[tokio::test]
+async fn spawn_preserves_escaped_and_unicode_requests_near_the_old_logical_limit() {
+    const FIELD: usize = 2 * 1024 * 1024;
+    let escaped = "\u{1}".repeat(FIELD);
+    let unicode = "𐐀".repeat(FIELD / 4 - 1) + "éλ";
+    let cases = [
+        (
+            "reviewer workload",
+            PtySpawnParams {
+                command: Some(escaped.clone()),
+                cwd: Some(escaped.clone()),
+                args: vec![escaped.clone(); 4],
+                env: [("A".into(), "\u{1}".repeat(1_397_000))].into(),
+                ..Default::default()
+            },
+            true,
+        ),
+        (
+            "mixed near-ceiling workload",
+            PtySpawnParams {
+                command: Some(unicode.clone()),
+                cwd: Some(escaped.clone()),
+                args: vec![escaped.clone(); 4],
+                env: [
+                    ("A".into(), escaped),
+                    ("B".into(), "\u{1}".repeat(FIELD / 2 - 64)),
+                ]
+                .into(),
+                ..Default::default()
+            },
+            false,
+        ),
+        (
+            "maximum low-escape text workload",
+            PtySpawnParams {
+                command: Some(unicode.clone()),
+                cwd: Some(unicode.clone()),
+                args: vec![unicode.clone(); 4],
+                env: ["A", "B", "C", "D"]
+                    .into_iter()
+                    .map(|key| (key.into(), "𐐀".repeat(FIELD / 4 - 1) + "abc"))
+                    .collect(),
+                ..Default::default()
+            },
+            false,
+        ),
+    ];
+    for (index, (label, params, command_is_base64)) in cases.into_iter().enumerate() {
+        let public = serde_json::to_vec(&params).unwrap();
+        // Round 1 embedded the public Spawn params JSON directly in the
+        // private envelope. This prefix and suffix reproduce its exact size.
+        let prefix = br#"{"request":{"generation":1,"id":2,"request":{"spawn":{"session_id":"active","params":"#;
+        let suffix = br#","scrollback_lines":0}}}}"#;
+        let old_bytes = prefix.len() + public.len() + suffix.len();
+        let params: PtySpawnParams = serde_json::from_slice(&public).unwrap();
+        drop(public);
+        let fields = params
+            .command
+            .iter()
+            .chain(&params.cwd)
+            .chain(&params.args)
+            .map(String::as_str)
+            .chain(
+                params
+                    .env
+                    .iter()
+                    .flat_map(|(key, val)| [key.as_str(), val.as_str()]),
+            );
+        let round2_bytes = old_bytes
+            + 2 * params.env.len()
+            + fields
+                .map(|mut value| {
+                    let mut chunks = 0;
+                    while !value.is_empty() {
+                        value = &value[value.floor_char_boundary(4096)..];
+                        chunks += 1;
+                    }
+                    (3usize * chunks).saturating_sub(1)
+                })
+                .sum::<usize>();
+        assert!(old_bytes <= MAX_MESSAGE_BYTES, "{label}: {old_bytes}");
+        if index < 2 {
+            assert!(old_bytes > MAX_MESSAGE_BYTES - 7_000);
+            assert!(round2_bytes > MAX_MESSAGE_BYTES, "{label}: {round2_bytes}");
+        }
+
+        let frame = HostFrame::Request {
+            generation: Generation(1),
+            id: RequestId(2),
+            request: ProviderRequest::Spawn(TerminalSpawn {
+                session_id: "active".into(),
+                params,
+                scrollback_lines: 0,
+            }),
+        };
+        let logical = serde_json::to_vec(&frame).unwrap();
+        let marker = if command_is_base64 {
+            br#""command":{"base64":["#.as_slice()
+        } else {
+            br#""command":["#.as_slice()
+        };
+        assert!(logical.windows(marker.len()).any(|part| part == marker));
+        if index == 2 {
+            assert_eq!(logical.len(), round2_bytes);
+            assert!(!logical
+                .windows(b"base64".len())
+                .any(|part| part == b"base64"));
+        }
+        println!(
+            "{label}: old={old_bytes}, round2={round2_bytes}, adaptive={} bytes",
+            logical.len()
+        );
+        let expected = logical.len();
+        drop(logical);
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &frame).await.unwrap();
+        assert_eq!(assert_chunked_round_trip(wire, frame).await, expected);
+    }
 }

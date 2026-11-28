@@ -4,42 +4,31 @@
 use std::fmt;
 
 use serde::de::{self, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserializer, Serializer};
 
 use super::{Text, LABEL};
 
-pub(super) struct Borrowed<'a, const MAX: usize>(pub &'a str);
-pub(super) struct Owned<const MAX: usize>(pub String);
-
-impl<const MAX: usize> Serialize for Borrowed<'_, MAX> {
-    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        Chunks::<MAX>::serialize(self.0, s)
-    }
-}
-
-impl<'de, const MAX: usize> Deserialize<'de> for Owned<MAX> {
-    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
-        Chunks::<MAX>::deserialize(d).map(Self)
-    }
+pub(super) fn parts(mut value: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || {
+        if value.is_empty() {
+            return None;
+        }
+        let (chunk, remaining) = value.split_at(value.floor_char_boundary(LABEL));
+        value = remaining;
+        Some(chunk)
+    })
 }
 
 pub(super) struct Chunks<const MAX: usize>;
 
 impl<const MAX: usize> Chunks<MAX> {
-    pub(super) fn serialize<S: Serializer>(mut value: &str, s: S) -> Result<S::Ok, S::Error> {
+    pub(super) fn serialize<S: Serializer>(value: &str, s: S) -> Result<S::Ok, S::Error> {
         if value.len() > MAX {
             return Err(serde::ser::Error::custom(
                 "terminal provider text byte limit",
             ));
         }
-        s.collect_seq(std::iter::from_fn(move || {
-            if value.is_empty() {
-                return None;
-            }
-            let (chunk, remaining) = value.split_at(value.floor_char_boundary(LABEL));
-            value = remaining;
-            Some(chunk)
-        }))
+        s.collect_seq(parts(value))
     }
 
     pub(super) fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {

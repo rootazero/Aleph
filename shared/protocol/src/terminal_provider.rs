@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 mod bounded;
 use bounded::{text, Text, ID, JOURNAL_TEXT, LABEL};
 mod long_text;
+mod spawn_text;
 
 pub const TERMINAL_PROVIDER_PROTOCOL: u16 = 1;
 

@@ -7,6 +7,8 @@ use std::marker::PhantomData;
 use serde::de::{self, DeserializeSeed, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::spawn_text::{OwnedSpawnText, SpawnText};
+
 use crate::capability::{PtySpawnParams, MAX_PTY_DIMENSION};
 use crate::pty::{
     PtyAttachResponse, PtyAttrs, PtyColor, PtyHistoryResponse, PtyHistoryRow, PtyRowPatch,
@@ -255,32 +257,25 @@ pub(super) struct SpawnParams {
     cols: u16,
 }
 
-type SpawnText<'a> = super::long_text::Borrowed<'a, SPAWN_FIELD>;
-type OwnedSpawnText = super::long_text::Owned<SPAWN_FIELD>;
+type SpawnField = OwnedSpawnText<SPAWN_FIELD>;
 
 fn serialize_optional_spawn_text<S: Serializer>(
     v: &Option<String>,
     s: S,
 ) -> Result<S::Ok, S::Error> {
-    v.as_deref()
-        .map(super::long_text::Borrowed::<SPAWN_FIELD>)
-        .serialize(s)
+    v.as_deref().map(SpawnText::<SPAWN_FIELD>).serialize(s)
 }
 
 fn optional_spawn_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Option::<OwnedSpawnText>::deserialize(d).map(|value| value.map(|v| v.0))
+    Option::<SpawnField>::deserialize(d).map(|value| value.map(|v| v.0))
 }
 
 fn serialize_args<S: Serializer>(values: &[String], s: S) -> Result<S::Ok, S::Error> {
-    s.collect_seq(
-        values
-            .iter()
-            .map(|value| super::long_text::Borrowed::<SPAWN_FIELD>(value)),
-    )
+    s.collect_seq(values.iter().map(|value| SpawnText::<SPAWN_FIELD>(value)))
 }
 
 fn args<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    sequence::<_, OwnedSpawnText, SPAWN_ITEMS>(d, SPAWN_TEXT, |value| value.0.len())
+    sequence::<_, SpawnField, SPAWN_ITEMS>(d, SPAWN_TEXT, |value| value.0.len())
         .map(|values| values.into_iter().map(|value| value.0).collect())
 }
 
@@ -289,17 +284,16 @@ fn serialize_environment<S: Serializer>(
     s: S,
 ) -> Result<S::Ok, S::Error> {
     s.collect_seq(values.iter().map(|(key, value)| {
-        let pair: (SpawnText<'_>, SpawnText<'_>) = (
-            super::long_text::Borrowed(key),
-            super::long_text::Borrowed(value),
-        );
-        pair
+        (
+            SpawnText::<SPAWN_FIELD>(key),
+            SpawnText::<SPAWN_FIELD>(value),
+        )
     }))
 }
 
 fn environment<'de, D: Deserializer<'de>>(d: D) -> Result<HashMap<String, String>, D::Error> {
     struct Environment;
-    type Entry = (OwnedSpawnText, OwnedSpawnText);
+    type Entry = (SpawnField, SpawnField);
 
     impl<'de> Visitor<'de> for Environment {
         type Value = HashMap<String, String>;
