@@ -374,3 +374,47 @@ fn command_line(program: &OsStr, args: &[OsString]) -> io::Result<Vec<u16>> {
     line.push(0);
     Ok(line)
 }
+
+#[derive(Default)]
+pub(crate) struct WriteCancellation(std::sync::Mutex<Option<OwnedHandle>>);
+
+impl WriteCancellation {
+    pub(crate) fn register(&self) -> io::Result<ActiveWriter<'_>> {
+        let handle = unsafe { OpenThread(THREAD_TERMINATE, 0, GetCurrentThreadId()) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        *self.0.lock().unwrap() = Some(owned(handle));
+        Ok(ActiveWriter(self))
+    }
+
+    pub(crate) fn cancel(&self) -> io::Result<()> {
+        use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
+        use windows_sys::Win32::System::IO::CancelSynchronousIo;
+        loop {
+            {
+                let current = self.0.lock().unwrap();
+                let Some(thread) = current.as_ref() else {
+                    return Ok(());
+                };
+                if unsafe { CancelSynchronousIo(thread.as_raw_handle()) } == 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() != Some(ERROR_NOT_FOUND as i32) {
+                        return Err(error);
+                    }
+                }
+            }
+            // Cancellation can race the writer's final native call. Its
+            // registration stays live until all synchronous I/O has returned.
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+}
+
+pub(crate) struct ActiveWriter<'a>(&'a WriteCancellation);
+
+impl Drop for ActiveWriter<'_> {
+    fn drop(&mut self) {
+        self.0 .0.lock().unwrap().take();
+    }
+}

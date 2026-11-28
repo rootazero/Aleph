@@ -62,6 +62,7 @@ struct SessionKey {
     id: Box<str>,
     // Checked and set under the output queue lock, together with screen removal.
     exited: AtomicBool,
+    screen_selected: Notify,
 }
 
 struct Shared {
@@ -131,6 +132,7 @@ impl ProviderOutputSender {
                     generation,
                     id: session_id.into_boxed_str(),
                     exited: AtomicBool::new(false),
+                    screen_selected: Notify::new(),
                 });
                 queue.sessions.push(Arc::downgrade(&key));
                 key
@@ -287,6 +289,29 @@ impl SessionOutput {
         }
     }
 
+    /// Wait until the sole writer has taken this session's pending screen.
+    /// That screen will finish writing before the writer can take a later Exit.
+    pub async fn flush_screen(&self) -> io::Result<()> {
+        let shared = &self.sender.0.shared;
+        loop {
+            let selected = self.key.screen_selected.notified();
+            tokio::pin!(selected);
+            selected.as_mut().enable();
+            {
+                let queue = shared.queue.lock().unwrap();
+                self.check_open(&queue)?;
+                if !queue
+                    .screens
+                    .iter()
+                    .any(|(pending, _)| Arc::ptr_eq(pending, &self.key))
+                {
+                    return Ok(());
+                }
+            }
+            selected.await;
+        }
+    }
+
     fn check_open(&self, queue: &Queue) -> io::Result<()> {
         if queue.receiver_gone {
             return Err(closed());
@@ -362,6 +387,7 @@ impl Shared {
                 .screens
                 .retain(|(pending, _)| !Arc::ptr_eq(pending, key));
             self.screen_space.notify_one();
+            key.screen_selected.notify_waiters();
         }
         queue.reliable.push_back(ReliableFrame {
             frame: encoded,
@@ -407,7 +433,8 @@ impl ProviderOutputReceiver {
                 if let Some(frame) = queue.reliable.pop_front() {
                     break Delivery::Reliable(frame);
                 }
-                if let Some((_, frame)) = queue.screens.pop_front() {
+                if let Some((key, frame)) = queue.screens.pop_front() {
+                    key.screen_selected.notify_waiters();
                     queue.screen_writing = screen_cost(&frame);
                     break Delivery::Screen(ScreenDelivery {
                         frame,
@@ -443,7 +470,9 @@ impl Drop for ProviderOutputReceiver {
         queue.receiver_gone = true;
         queue.reliable.clear();
         queue.screens.clear();
-        queue.sessions.clear();
+        for key in queue.sessions.drain(..).filter_map(|key| key.upgrade()) {
+            key.screen_selected.notify_waiters();
+        }
         self.0.reliable_slots.close();
         self.0.large_reliable.close();
         self.0.screen_builder.close();

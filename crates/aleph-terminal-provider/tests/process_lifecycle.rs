@@ -26,6 +26,14 @@ impl Provider {
     }
 
     async fn start_with(generation: Generation, before_hello: impl FnOnce(&Child)) -> Self {
+        Self::start_configured(generation, |_| {}, before_hello).await
+    }
+
+    async fn start_configured(
+        generation: Generation,
+        configure: impl FnOnce(&mut Command),
+        before_hello: impl FnOnce(&Child),
+    ) -> Self {
         use std::process::Stdio;
         let companion = std::path::PathBuf::from(env!("CARGO_BIN_EXE_aleph-terminal-provider"));
         let companion = if companion.is_file() {
@@ -36,7 +44,9 @@ impl Provider {
                 std::env::consts::EXE_SUFFIX
             ))
         };
-        let mut child = Command::new(companion)
+        let mut command = Command::new(companion);
+        configure(&mut command);
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .kill_on_drop(cfg!(windows))
@@ -105,7 +115,7 @@ impl Provider {
         }
     }
 
-    async fn stop(mut self) {
+    async fn stop_receipt(&mut self) {
         self.send(HostFrame::Stop {
             generation: self.generation,
         })
@@ -116,11 +126,18 @@ impl Provider {
                 break;
             }
         }
+    }
+
+    async fn wait_success(&mut self) {
         let status = tokio::time::timeout(WAIT, self.child.wait())
             .await
             .unwrap()
             .unwrap();
         assert!(status.success(), "provider exit: {status}");
+    }
+    async fn stop(mut self) {
+        self.stop_receipt().await;
+        self.wait_success().await;
     }
 }
 
@@ -178,10 +195,96 @@ async fn compiled_provider_spawns_default_shell() {
     provider.stop().await;
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn pidfd_unavailable_keeps_user_code_behind_the_launch_gate() {
+    let generation = Generation(73);
+    let jobs = jobs::Jobs::new();
+    let mut provider = Provider::start_configured(
+        generation,
+        |command| unsafe {
+            command.pre_exec(|| {
+                // Make new kernels behave like kernels without either pidfd syscall.
+                let mut filter = [
+                    libc::sock_filter {
+                        code: 0x20,
+                        jt: 0,
+                        jf: 0,
+                        k: 0,
+                    },
+                    libc::sock_filter {
+                        code: 0x15,
+                        jt: 1,
+                        jf: 0,
+                        k: libc::SYS_pidfd_open as u32,
+                    },
+                    libc::sock_filter {
+                        code: 0x15,
+                        jt: 0,
+                        jf: 1,
+                        k: libc::SYS_pidfd_send_signal as u32,
+                    },
+                    libc::sock_filter {
+                        code: 0x06,
+                        jt: 0,
+                        jf: 0,
+                        k: 0x0005_0000 | libc::ENOSYS as u32,
+                    },
+                    libc::sock_filter {
+                        code: 0x06,
+                        jt: 0,
+                        jf: 0,
+                        k: 0x7fff_0000,
+                    },
+                ];
+                let program = libc::sock_fprog {
+                    len: filter.len() as u16,
+                    filter: filter.as_mut_ptr(),
+                };
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) < 0
+                    || libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program) < 0
+                {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        },
+        |_| {},
+    )
+    .await;
+    let reply = provider
+        .request(generation, 1, spawn("unavailable", jobs.params(false)))
+        .await;
+    if reply.is_ok() {
+        let identities = jobs.identities(false).await;
+        provider.stop().await;
+        identities.iter().for_each(jobs::Identity::assert_reaped);
+        panic!("a shell and its jobs ran with identity-bound signaling unavailable");
+    }
+    assert!(
+        matches!(reply, Err(ProviderFailure::NativeFailure { .. })),
+        "{reply:?}"
+    );
+    jobs.assert_cold();
+    jobs::assert_no_terminal_child(provider.child.id().unwrap());
+    provider.stop().await;
+}
+
 #[test]
 fn terminal_fixture_entry() {
     match std::env::var("ALEPH_TASK3_FIXTURE").as_deref() {
         Ok("input") => input_fixture(),
+        #[cfg(unix)]
+        Ok("query") => query_fixture(),
+        #[cfg(unix)]
+        Ok("blocked-query") => query_behind_pending_input(),
+        Ok("styled-exit") => {
+            use std::io::Write;
+            let mut stdout = std::io::stdout().lock();
+            writeln!(stdout, "\x1b[1;31mFINAL-STYLED\x1b[0m").unwrap();
+            stdout.flush().unwrap();
+            std::process::exit(23);
+        }
         _ if std::env::var_os(jobs::FIXTURE_READY).is_some() => {
             std::thread::sleep(Duration::from_secs(180));
         }
@@ -365,8 +468,7 @@ async fn incompatible_caller_job_fails_before_terminal_program_runs() {
     drop(caller_job);
 }
 
-fn input_fixture() {
-    use std::io::{Read, Write};
+fn use_raw_terminal_input() {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::Console::{GetStdHandle, SetConsoleMode, STD_INPUT_HANDLE};
@@ -382,6 +484,42 @@ fn input_fixture() {
         unsafe { libc::cfmakeraw(&mut mode) };
         assert_eq!(unsafe { libc::tcsetattr(0, libc::TCSANOW, &mode) }, 0);
     }
+}
+
+#[cfg(unix)]
+fn query_fixture() {
+    use std::io::{Read, Write};
+    use_raw_terminal_input();
+    let mut output = std::io::stdout().lock();
+    write!(output, "\x1b[4;9H\x1b[6n").unwrap();
+    output.flush().unwrap();
+    let mut reply = [0; 6];
+    std::io::stdin().read_exact(&mut reply).unwrap();
+    assert_eq!(&reply, b"\x1b[4;9R");
+    write!(output, "\r\nCURSOR-REPLY-OK").unwrap();
+    output.flush().unwrap();
+    std::thread::sleep(Duration::from_secs(90));
+}
+
+#[cfg(unix)]
+fn query_behind_pending_input() {
+    use std::io::Write;
+    use_raw_terminal_input();
+    let mut output = std::io::stdout().lock();
+    write!(output, "\r\nREADY-BLOCKED\r\n").unwrap();
+    output.flush().unwrap();
+    let release = std::env::var_os("ALEPH_TASK3_INPUT_GATE").unwrap();
+    while !std::path::Path::new(&release).is_file() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    write!(output, "\r\nQUERY-WITH-INPUT-PENDING\x1b[6n").unwrap();
+    output.flush().unwrap();
+    std::thread::sleep(Duration::from_secs(90));
+}
+
+fn input_fixture() {
+    use std::io::{Read, Write};
+    use_raw_terminal_input();
     assert!(std::env::var_os("ALEPH_TASK3_PARENT_ONLY").is_none());
     let mut output = std::io::stdout().lock();
     for i in 0..20 {
@@ -483,6 +621,150 @@ async fn wait_screen(provider: &mut Provider, id: &str, text: &str) {
     })
     .await
     .unwrap_or_else(|_| panic!("missing PTY screen text {text}"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn real_pty_cursor_query_is_written_back() {
+    let generation = Generation(74);
+    let mut provider = Provider::start(generation).await;
+    let mut params = input_params("CURSOR");
+    params
+        .env
+        .insert("ALEPH_TASK3_FIXTURE".into(), "query".into());
+    let reply = provider
+        .request(generation, 1, spawn("query", params))
+        .await
+        .unwrap();
+    let aleph_protocol::terminal_provider::ProviderReply::Spawn { pid: Some(pid), .. } = reply
+    else {
+        panic!("{reply:?}")
+    };
+    let identity = jobs::Identity::capture(pid);
+    let observed = tokio::time::timeout(Duration::from_secs(2), async {
+        use aleph_protocol::terminal_provider::ProviderEvent;
+        loop {
+            if let ProviderFrame::Event {
+                session_id,
+                event: ProviderEvent::Screen(screen),
+                ..
+            } = provider.next().await
+            {
+                if session_id == "query"
+                    && screen
+                        .patch
+                        .rows
+                        .iter()
+                        .flat_map(|row| &row.runs)
+                        .any(|run| run.text.contains("CURSOR-REPLY-OK"))
+                {
+                    return;
+                }
+            }
+        }
+    })
+    .await;
+    provider.stop().await;
+    identity.assert_reaped();
+    assert!(
+        observed.is_ok(),
+        "PTY program never received the CSI 6n response"
+    );
+}
+
+#[tokio::test]
+async fn final_styled_frame_precedes_exit() {
+    use aleph_protocol::pty::PtyColor;
+    use aleph_protocol::terminal_provider::ProviderEvent;
+    let generation = Generation(75);
+    let mut provider = Provider::start(generation).await;
+    let mut params = input_params("STYLE");
+    params
+        .env
+        .insert("ALEPH_TASK3_FIXTURE".into(), "styled-exit".into());
+    provider
+        .send(HostFrame::Request {
+            generation,
+            id: RequestId(1),
+            request: spawn("styled", params),
+        })
+        .await;
+    let mut styled = false;
+    loop {
+        match provider.next().await {
+            ProviderFrame::Event {
+                session_id,
+                event: ProviderEvent::Screen(screen),
+                ..
+            } if session_id == "styled" => {
+                styled |= screen
+                    .patch
+                    .rows
+                    .iter()
+                    .flat_map(|row| &row.runs)
+                    .any(|run| {
+                        run.text.contains("FINAL-STYLED")
+                            && matches!(run.fg, PtyColor::Indexed(1 | 9))
+                    });
+            }
+            ProviderFrame::Event {
+                session_id,
+                event: ProviderEvent::Exit { exit_code, screen },
+                ..
+            } if session_id == "styled" => {
+                assert_eq!(exit_code, Some(23));
+                assert!(screen.contains("FINAL-STYLED"), "{screen}");
+                break;
+            }
+            _ => {}
+        }
+    }
+    provider.stop().await;
+    assert!(styled, "exit overtook the last styled screen frame");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn terminal_reader_eof_does_not_terminate_a_live_leader() {
+    use aleph_protocol::terminal_provider::ProviderEvent;
+    let dir = tempfile::tempdir().unwrap();
+    let generation = Generation(76);
+    let mut provider = Provider::start(generation).await;
+    let params = PtySpawnParams {
+        command: Some("/bin/sh".into()),
+        args: vec![
+            "-c".into(),
+            "exec 0<&- 1>&- 2>&-; sleep 1; printf '%s' survived > marker; exit 23".into(),
+        ],
+        cwd: Some(dir.path().to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let reply = provider
+        .request(generation, 1, spawn("eof", params))
+        .await
+        .unwrap();
+    let aleph_protocol::terminal_provider::ProviderReply::Spawn { pid: Some(pid), .. } = reply
+    else {
+        panic!("{reply:?}")
+    };
+    let identity = jobs::Identity::capture(pid);
+    let code = loop {
+        if let ProviderFrame::Event {
+            event: ProviderEvent::Exit { exit_code, .. },
+            ..
+        } = provider.next().await
+        {
+            break exit_code;
+        }
+    };
+    provider.stop().await;
+    identity.assert_reaped();
+    assert_eq!(
+        std::fs::read(dir.path().join("marker")).ok().as_deref(),
+        Some(b"survived".as_slice()),
+        "PTY EOF killed a still-running leader before its side effect"
+    );
+    assert_eq!(code, Some(23));
 }
 
 #[tokio::test]
@@ -638,6 +920,82 @@ async fn selected_snapshot_prefix(output: &mut ChildStdout) -> u32 {
 }
 
 #[tokio::test]
+async fn stop_settles_blocked_terminal_input_before_receipt() {
+    use aleph_protocol::terminal_provider::ProviderReply;
+    let dir = tempfile::tempdir().unwrap();
+    let gate = dir.path().join("query");
+    let generation = Generation(78);
+    let mut params = input_params("BLOCKED");
+    params.env.insert(
+        "ALEPH_TASK3_INPUT_GATE".into(),
+        gate.to_string_lossy().into_owned(),
+    );
+    #[cfg(unix)]
+    params
+        .env
+        .insert("ALEPH_TASK3_FIXTURE".into(), "blocked-query".into());
+    let mut provider = Provider::start(generation).await;
+    let reply = provider
+        .request(generation, 1, spawn("blocked", params))
+        .await
+        .unwrap();
+    let ProviderReply::Spawn { pid: Some(pid), .. } = reply else {
+        panic!("{reply:?}")
+    };
+    let identity = jobs::Identity::capture(pid);
+    wait_screen(&mut provider, "blocked", "READY-BLOCKED").await;
+    provider
+        .request(generation, 2, spawn("other", PtySpawnParams::default()))
+        .await
+        .unwrap();
+    for id in 3..=8 {
+        provider
+            .send(HostFrame::Request {
+                generation,
+                id: RequestId(id),
+                request: ProviderRequest::Input {
+                    session_id: "blocked".into(),
+                    data: "x".repeat(65_536),
+                    base64: false,
+                },
+            })
+            .await;
+    }
+    provider
+        .send(HostFrame::Request {
+            generation,
+            id: RequestId(9),
+            request: ProviderRequest::Resize {
+                session_id: "other".into(),
+                rows: 12,
+                cols: 50,
+            },
+        })
+        .await;
+    let mut inputs_completed = 0;
+    loop {
+        if let ProviderFrame::Response { id, result, .. } = provider.next().await {
+            if id == RequestId(9) {
+                assert!(matches!(result, Ok(ProviderReply::Resize)));
+                break;
+            }
+            inputs_completed += 1;
+        }
+    }
+    assert!(inputs_completed < 6, "PTY input must still be pending");
+    #[cfg(unix)]
+    {
+        std::fs::write(&gate, []).unwrap();
+        eprintln!("waiting for the query behind pending input");
+        wait_screen(&mut provider, "blocked", "QUERY-WITH-INPUT-PENDING").await;
+    }
+    eprintln!("waiting for Stop with a pending terminal write");
+    provider.stop_receipt().await;
+    identity.assert_exited_now();
+    provider.wait_success().await;
+}
+
+#[tokio::test]
 async fn separate_sessions_overlap_while_mutations_stay_in_order() {
     use aleph_protocol::terminal_provider::ProviderReply;
     let gate = tempfile::tempdir().unwrap();
@@ -790,4 +1148,48 @@ async fn input_wire_rejects_one_base64_request_above_the_existing_limit() {
         },
     };
     assert!(write_frame(&mut tokio::io::sink(), &frame).await.is_err());
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn default_command_uses_the_account_login_shell_without_shell_env() {
+    use std::ffi::CStr;
+    let mut account = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut result = std::ptr::null_mut();
+    let mut buffer = [0; 16_384];
+    let status = unsafe {
+        libc::getpwuid_r(
+            libc::getuid(),
+            account.as_mut_ptr(),
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            &mut result,
+        )
+    };
+    assert_eq!(status, 0);
+    assert!(!result.is_null());
+    let shell = unsafe { CStr::from_ptr((*result).pw_shell) }.to_string_lossy();
+    let expected = if std::path::Path::new(shell.as_ref()).is_file() {
+        shell.as_ref()
+    } else {
+        "/bin/sh"
+    };
+    let generation = Generation(77);
+    let mut provider = Provider::start_configured(
+        generation,
+        |command| {
+            command.env_remove("SHELL");
+        },
+        |_| {},
+    )
+    .await;
+    let reply = provider
+        .request(generation, 1, spawn("account", PtySpawnParams::default()))
+        .await
+        .unwrap();
+    let aleph_protocol::terminal_provider::ProviderReply::Spawn { terminal, .. } = reply else {
+        panic!("{reply:?}")
+    };
+    provider.stop().await;
+    assert_eq!(terminal.shell, expected);
 }

@@ -61,6 +61,8 @@ impl ContainedTerminal {
 }
 
 pub(crate) use platform::{ManagedChild, Master, Owner};
+#[cfg(windows)]
+pub(crate) use windows::WriteCancellation;
 
 struct Launch {
     program: PathBuf,
@@ -221,12 +223,47 @@ fn default_shell(env: &BTreeMap<OsString, OsString>) -> (PathBuf, String, Vec<Os
         .get(OsStr::new("SHELL"))
         .filter(|shell| !shell.is_empty())
         .cloned()
+        .or_else(account_shell)
         .unwrap_or_else(|| "/bin/sh".into());
     (
         PathBuf::from(&program),
         program.to_string_lossy().into_owned(),
         Vec::new(),
     )
+}
+
+#[cfg(unix)]
+fn account_shell() -> Option<OsString> {
+    use std::ffi::CStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut account = std::mem::MaybeUninit::<libc::passwd>::uninit();
+    let mut result = std::ptr::null_mut();
+    let mut buffer = vec![0; 16_384];
+    loop {
+        let status = unsafe {
+            libc::getpwuid_r(
+                libc::getuid(),
+                account.as_mut_ptr(),
+                buffer.as_mut_ptr(),
+                buffer.len(),
+                &mut result,
+            )
+        };
+        if status == libc::ERANGE && buffer.len() < 1024 * 1024 {
+            buffer.resize(buffer.len() * 2, 0);
+            continue;
+        }
+        if status != 0 || result.is_null() {
+            return None;
+        }
+        let shell = unsafe { (*result).pw_shell };
+        if shell.is_null() || unsafe { libc::access(shell, libc::X_OK) } != 0 {
+            return None;
+        }
+        let path = OsStr::from_bytes(unsafe { CStr::from_ptr(shell) }.to_bytes());
+        return Path::new(path).is_file().then(|| path.to_owned());
+    }
 }
 
 #[cfg(windows)]

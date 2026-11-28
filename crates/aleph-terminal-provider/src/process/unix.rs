@@ -19,6 +19,10 @@ const REAP: u8 = 2;
 pub(crate) enum Owner {
     Local,
     Remote(Arc<Guardian>),
+    #[cfg(all(test, target_os = "linux"))]
+    FailReapOnce(Arc<std::sync::atomic::AtomicI32>),
+    #[cfg(all(test, target_os = "linux"))]
+    RejectAtGate(Arc<std::sync::Barrier>, std::sync::mpsc::Sender<i32>),
 }
 
 impl Owner {
@@ -35,42 +39,78 @@ impl Owner {
         connection.set_read_timeout(Some(CLEANUP_WAIT + Duration::from_secs(1)))?;
         connection.set_write_timeout(Some(CLEANUP_WAIT))?;
         Ok(Self::Remote(Arc::new(Guardian {
-            connection: Mutex::new(connection),
+            connection: Mutex::new(Some(connection)),
         })))
     }
 
     fn register(&self, session: Identity) -> io::Result<()> {
         match self {
-            Self::Local => check_leader(session),
+            Self::Local => register_leader(session),
+            #[cfg(all(test, target_os = "linux"))]
+            Self::FailReapOnce(_) => register_leader(session),
             Self::Remote(guardian) => guardian.send(REGISTER, session),
+            #[cfg(all(test, target_os = "linux"))]
+            Self::RejectAtGate(barrier, ready) => {
+                barrier.wait();
+                ready.send(session.pid).unwrap();
+                Err(io::Error::other("rejected at launch gate"))
+            }
         }
     }
 
     fn reap(&self, session: Identity) -> io::Result<()> {
         match self {
             Self::Local => reap(session),
+            #[cfg(all(test, target_os = "linux"))]
+            Self::FailReapOnce(failed_pid) => {
+                use std::sync::atomic::Ordering;
+                reap(session)?;
+                if failed_pid
+                    .compare_exchange(session.pid, -1, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return Err(io::Error::other("injected cleanup failure"));
+                }
+                Ok(())
+            }
             Self::Remote(guardian) => guardian.send(REAP, session),
+            #[cfg(all(test, target_os = "linux"))]
+            Self::RejectAtGate(..) => unreachable!(),
         }
     }
 }
 
 pub(crate) struct Guardian {
-    connection: Mutex<UnixStream>,
+    connection: Mutex<Option<UnixStream>>,
 }
 
 impl Guardian {
     fn send(&self, command: u8, session: Identity) -> io::Result<()> {
-        let mut connection = self
+        let mut slot = self
             .connection
             .lock()
             .unwrap_or_else(|error| error.into_inner());
+        let mut connection = slot.take().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "terminal guardian connection lost",
+            )
+        })?;
         let mut message = [0; 13];
         message[0] = command;
         message[1..5].copy_from_slice(&session.pid.to_ne_bytes());
         message[5..].copy_from_slice(&session.birth.to_ne_bytes());
-        connection.write_all(&message)?;
         let mut reply = [0];
-        connection.read_exact(&mut reply)?;
+        if let Err(error) = connection
+            .write_all(&message)
+            .and_then(|()| connection.read_exact(&mut reply))
+        {
+            // A timed-out or partial exchange destroys the framing. Shut down
+            // even if a pre-exec child still has an inherited descriptor.
+            let _ = connection.shutdown(std::net::Shutdown::Both);
+            return Err(error);
+        }
+        *slot = Some(connection);
         if reply[0] == 0 {
             Ok(())
         } else {
@@ -230,7 +270,7 @@ fn guardian_loop(
         };
         let outcome = match message[0] {
             REGISTER if core_open && identity.pid > 0 && !sessions.contains_key(&identity.pid) => {
-                check_leader(identity).map(|()| {
+                register_leader(identity).map(|()| {
                     sessions.insert(identity.pid, identity);
                 })
             }
@@ -324,29 +364,21 @@ impl ManagedChild {
 }
 
 pub(super) fn spawn(launch: Launch, owner: &Owner) -> io::Result<ContainedTerminal> {
-    let (mut master_fd, mut slave_fd) = (-1, -1);
-    let mut size = winsize(launch.rows, launch.cols);
-    nonnegative(unsafe {
-        libc::openpty(
-            &mut master_fd,
-            &mut slave_fd,
-            std::ptr::null_mut(),
-            std::ptr::null_mut(),
-            std::ptr::addr_of_mut!(size),
-        )
-    })?;
-    let master = unsafe { File::from_raw_fd(master_fd) };
-    let slave = unsafe { File::from_raw_fd(slave_fd) };
-    for fd in [master_fd, slave_fd] {
-        nonnegative(unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) })?;
-    }
-    let flags = nonnegative(unsafe { libc::fcntl(master_fd, libc::F_GETFL) })?;
-    nonnegative(unsafe { libc::fcntl(master_fd, libc::F_SETFL, flags | libc::O_NONBLOCK) })?;
+    let (master, slave) = open_pty(launch.rows, launch.cols)?;
     let reader = master.try_clone()?;
     let writer = master.try_clone()?;
 
-    let (mut ready, ready_to_parent) = io::pipe()?;
-    let (gate_from_parent, mut gate) = io::pipe()?;
+    // Darwin's socketpair sets FD_CLOEXEC after allocating the descriptors.
+    // Hold other terminal forks until these sockets are marked and this
+    // child reaches its gate. Registration can then proceed independently.
+    #[cfg(target_os = "macos")]
+    let gate_allocation = {
+        static LOCK: Mutex<()> = Mutex::new(());
+        LOCK.lock().unwrap_or_else(|error| error.into_inner())
+    };
+    let (mut ready, ready_to_parent) = UnixStream::pair()?;
+    ready.set_read_timeout(Some(CLEANUP_WAIT))?;
+    let (gate_from_parent, mut gate) = UnixStream::pair()?;
     let (parent_ready, parent_gate) = (ready.as_raw_fd(), gate.as_raw_fd());
     let mut command = Command::new(&launch.program);
     if launch.login {
@@ -398,12 +430,19 @@ pub(super) fn spawn(launch: Launch, owner: &Owner) -> io::Result<ContainedTermin
             Ok(())
         });
     }
+    #[cfg(all(test, target_os = "linux"))]
+    if let Owner::RejectAtGate(barrier, _) = owner {
+        barrier.wait();
+    }
     let (child, session) = std::thread::scope(|scope| {
         let spawn = std::thread::Builder::new().spawn_scoped(scope, move || command.spawn())?;
         let mut pid = [0; 4];
         let mut registered = None;
         let launch_result = (|| {
-            ready.read_exact(&mut pid)?;
+            let received = ready.read_exact(&mut pid);
+            #[cfg(target_os = "macos")]
+            drop(gate_allocation);
+            received?;
             let session = identity(i32::from_ne_bytes(pid))?
                 .ok_or_else(|| io::Error::other("PTY launch gate lost its process"))?
                 .identity;
@@ -412,6 +451,9 @@ pub(super) fn spawn(launch: Launch, owner: &Owner) -> io::Result<ContainedTermin
             gate.write_all(&[1])?;
             Ok::<_, io::Error>(session)
         })();
+        // Closing the local descriptor is insufficient: another in-flight
+        // fork can have inherited the write end while its own gate is closed.
+        let _ = gate.shutdown(std::net::Shutdown::Write);
         drop(gate);
         let child_result = spawn
             .join()
@@ -438,6 +480,46 @@ pub(super) fn spawn(launch: Launch, owner: &Owner) -> io::Result<ContainedTermin
         },
         label: launch.label,
     })
+}
+
+fn open_pty(rows: u16, cols: u16) -> io::Result<(File, File)> {
+    // Set close-on-exec when each descriptor is installed. Another concurrent
+    // fork may occur anywhere between opening and configuring these handles.
+    let fd = unsafe {
+        libc::open(
+            c"/dev/ptmx".as_ptr(),
+            libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC | libc::O_NONBLOCK,
+        )
+    };
+    let master = unsafe { File::from_raw_fd(nonnegative(fd)?) };
+    nonnegative(unsafe { libc::grantpt(fd) })?;
+    nonnegative(unsafe { libc::unlockpt(fd) })?;
+    let slave = open_slave(fd)?;
+    let size = winsize(rows, cols);
+    nonnegative(unsafe { libc::ioctl(slave.as_raw_fd(), libc::TIOCSWINSZ, &size) })?;
+    Ok((master, slave))
+}
+
+#[cfg(target_os = "linux")]
+fn open_slave(master: i32) -> io::Result<File> {
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let fd = nonnegative(unsafe { libc::ioctl(master, libc::TIOCGPTPEER, flags) })?;
+    Ok(unsafe { File::from_raw_fd(fd) })
+}
+
+#[cfg(target_os = "macos")]
+fn open_slave(master: i32) -> io::Result<File> {
+    let mut name = [0 as libc::c_char; 128];
+    nonnegative(unsafe {
+        libc::ioctl(
+            master,
+            libc::c_ulong::from(libc::TIOCPTYGNAME),
+            name.as_mut_ptr(),
+        )
+    })?;
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let fd = nonnegative(unsafe { libc::open(name.as_ptr(), flags) })?;
+    Ok(unsafe { File::from_raw_fd(fd) })
 }
 
 fn winsize(rows: u16, cols: u16) -> libc::winsize {
@@ -467,9 +549,12 @@ struct Process {
     identity: Identity,
     session: i32,
     zombie: bool,
+    #[cfg(target_os = "macos")]
+    pid_version: i32,
 }
 
-fn check_leader(leader: Identity) -> io::Result<()> {
+fn register_leader(leader: Identity) -> io::Result<()> {
+    verify_signal_support()?;
     if identity(leader.pid)?
         .is_some_and(|proc| proc.identity == leader && proc.session == leader.pid && !proc.zombie)
     {
@@ -533,49 +618,111 @@ fn matches_process(process: &Process, leader: Identity) -> io::Result<bool> {
 }
 
 #[cfg(target_os = "linux")]
-fn terminate(process: &Process, leader: Identity) -> io::Result<()> {
-    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, process.identity.pid, 0) };
-    if fd < 0 {
-        let error = io::Error::last_os_error();
-        return match error.raw_os_error() {
-            Some(libc::ESRCH) => Ok(()),
-            Some(libc::ENOSYS) => kill_checked(process, leader),
-            _ => Err(error),
-        };
-    }
-    let handle = unsafe { File::from_raw_fd(fd as i32) };
-    if !matches_process(process, leader)? {
-        return Ok(());
-    }
+fn pidfd(pid: i32) -> io::Result<File> {
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    Ok(unsafe { File::from_raw_fd(nonnegative(fd as i32)?) })
+}
+
+#[cfg(target_os = "linux")]
+fn pidfd_signal(handle: &File, signum: i32) -> io::Result<()> {
     let result = unsafe {
         libc::syscall(
             libc::SYS_pidfd_send_signal,
             handle.as_raw_fd(),
-            libc::SIGKILL,
+            signum,
             std::ptr::null::<libc::siginfo_t>(),
             0,
         )
     };
-    signal_result(result as i32)
+    nonnegative(result as i32).map(|_| ())
+}
+
+#[cfg(target_os = "linux")]
+fn verify_signal_support() -> io::Result<()> {
+    let result = pidfd(unsafe { libc::getpid() }).and_then(|handle| pidfd_signal(&handle, 0));
+    result.map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("pidfd signaling unavailable: {error}"),
+        )
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn terminate(process: &Process, leader: Identity) -> io::Result<()> {
+    ignore_missing((|| {
+        let handle = pidfd(process.identity.pid)?;
+        if matches_process(process, leader)? {
+            pidfd_signal(&handle, libc::SIGKILL)?;
+        }
+        Ok(())
+    })())
+}
+
+#[cfg(target_os = "macos")]
+type AuditSignal = unsafe extern "C" fn(*mut [u32; 8], i32) -> i32;
+
+#[cfg(target_os = "macos")]
+fn audit_signal() -> io::Result<AuditSignal> {
+    static SIGNAL: std::sync::OnceLock<Option<AuditSignal>> = std::sync::OnceLock::new();
+    SIGNAL
+        .get_or_init(|| {
+            let symbol =
+                unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"proc_signal_with_audittoken".as_ptr()) };
+            if symbol.is_null() {
+                None
+            } else {
+                Some(unsafe { std::mem::transmute::<*mut libc::c_void, AuditSignal>(symbol) })
+            }
+        })
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "macOS identity-bound process signaling is unavailable",
+            )
+        })
+}
+
+#[cfg(target_os = "macos")]
+fn verify_signal_support() -> io::Result<()> {
+    let pid = unsafe { libc::getpid() };
+    let own = bsd_identity(pid)?.ok_or_else(|| io::Error::from_raw_os_error(libc::ESRCH))?;
+    let mut stale = [0; 8];
+    stale[5] = pid as u32;
+    stale[7] = (own.unique.pid_version as u32) ^ 1;
+    // Unknown proc_info commands return EINVAL. A live PID with the wrong
+    // version must return ESRCH without delivering a signal.
+    let result = unsafe { audit_signal()?(&mut stale, libc::SIGCHLD) };
+    if result == libc::ESRCH {
+        Ok(())
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            format!("macOS identity-bound process signaling probe returned {result}"),
+        ))
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn terminate(process: &Process, leader: Identity) -> io::Result<()> {
-    kill_checked(process, leader)
-}
-
-fn kill_checked(process: &Process, leader: Identity) -> io::Result<()> {
-    if matches_process(process, leader)? {
-        signal_result(unsafe { libc::kill(process.identity.pid, libc::SIGKILL) })?;
+    if !matches_process(process, leader)? {
+        return Ok(());
     }
-    Ok(())
+    let mut token = [0; 8];
+    token[5] = process.identity.pid as u32;
+    token[7] = process.pid_version as u32;
+    let result = unsafe { audit_signal()?(&mut token, libc::SIGKILL) };
+    if result == 0 {
+        Ok(())
+    } else {
+        ignore_missing(Err(io::Error::from_raw_os_error(result)))
+    }
 }
 
-fn signal_result(result: i32) -> io::Result<()> {
-    match nonnegative(result) {
-        Ok(_) => Ok(()),
+fn ignore_missing(result: io::Result<()>) -> io::Result<()> {
+    match result {
         Err(error) if error.raw_os_error() == Some(libc::ESRCH) => Ok(()),
-        Err(error) => Err(error),
+        result => result,
     }
 }
 
@@ -658,34 +805,175 @@ fn session_id(pid: i32) -> io::Result<Option<i32>> {
 }
 
 #[cfg(target_os = "macos")]
-fn identity(pid: i32) -> io::Result<Option<Process>> {
-    use std::mem::size_of;
-    let Some(session) = session_id(pid)? else {
-        return Ok(None);
-    };
-    let mut info = std::mem::MaybeUninit::<libc::proc_bsdinfo>::uninit();
+#[repr(C)]
+struct ProcUniqueIdentifier {
+    uuid: [u8; 16],
+    unique_id: u64,
+    parent_unique_id: u64,
+    pid_version: i32,
+    reserved: u32,
+    reserved_tail: [u64; 2],
+}
+
+#[cfg(target_os = "macos")]
+#[repr(C)]
+struct ProcBsdWithIdentity {
+    bsd: libc::proc_bsdinfo,
+    unique: ProcUniqueIdentifier,
+}
+
+#[cfg(target_os = "macos")]
+fn bsd_identity(pid: i32) -> io::Result<Option<ProcBsdWithIdentity>> {
+    const PROC_PIDT_BSDINFOWITHUNIQID: i32 = 18;
+    let mut info = std::mem::MaybeUninit::<ProcBsdWithIdentity>::uninit();
+    let size = std::mem::size_of::<ProcBsdWithIdentity>() as i32;
     let found = unsafe {
         libc::proc_pidinfo(
             pid,
-            libc::PROC_PIDTBSDINFO,
+            PROC_PIDT_BSDINFOWITHUNIQID,
             0,
             info.as_mut_ptr().cast(),
-            size_of::<libc::proc_bsdinfo>() as i32,
+            size,
         )
     };
-    if found != size_of::<libc::proc_bsdinfo>() as i32 {
+    if found == size {
+        Ok(Some(unsafe { info.assume_init() }))
+    } else {
         let error = io::Error::last_os_error();
-        return if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::ENOENT)) {
+        if matches!(error.raw_os_error(), Some(libc::ESRCH | libc::ENOENT)) {
             Ok(None)
         } else {
             Err(error)
-        };
+        }
     }
-    let info = unsafe { info.assume_init() };
-    let birth = info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec;
+}
+
+#[cfg(target_os = "macos")]
+fn identity(pid: i32) -> io::Result<Option<Process>> {
+    let Some(before) = bsd_identity(pid)? else {
+        return Ok(None);
+    };
+    let Some(session) = session_id(pid)? else {
+        return Ok(None);
+    };
+    let Some(after) = bsd_identity(pid)? else {
+        return Ok(None);
+    };
+    // getsid is a separate lookup. Bind its result to one PID version before
+    // using the kernel's audit-token signal to address that same incarnation.
+    if before.unique.unique_id != after.unique.unique_id
+        || before.unique.pid_version != after.unique.pid_version
+    {
+        return Ok(None);
+    }
     Ok(Some(Process {
-        identity: Identity { pid, birth },
+        identity: Identity {
+            pid,
+            birth: after.unique.unique_id,
+        },
         session,
-        zombie: info.pbi_status == 5,
+        zombie: after.bsd.pbi_status == 5,
+        pid_version: after.unique.pid_version,
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timed_out_reap_cannot_release_a_different_launch_gate() {
+        let (connection, mut peer) = UnixStream::pair().unwrap();
+        connection
+            .set_read_timeout(Some(Duration::from_millis(40)))
+            .unwrap();
+        let guardian = Guardian {
+            connection: Mutex::new(Some(connection)),
+        };
+        let first = Identity { pid: 101, birth: 1 };
+        let second = Identity { pid: 102, birth: 2 };
+        assert!(matches!(
+            guardian.send(REAP, first).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+        ));
+        let mut request = [0; 13];
+        peer.read_exact(&mut request).unwrap();
+        assert_eq!(request[0], REAP);
+        // Hold the first reply until the request has already timed out.
+        let _ = peer.write_all(&[0]);
+        assert!(
+            guardian.send(REGISTER, second).is_err(),
+            "the stale REAP receipt authorized REGISTER"
+        );
+        assert_eq!(
+            peer.read(&mut request).unwrap(),
+            0,
+            "a second exchange reached the poisoned connection"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn concurrent_rejected_launches_close_both_child_gates() {
+        let (ready, children) = std::sync::mpsc::channel();
+        let owner = Owner::RejectAtGate(Arc::new(std::sync::Barrier::new(2)), ready);
+        let (done, results) = std::sync::mpsc::channel();
+        let dir = tempfile::tempdir().unwrap();
+        let workers: Vec<_> = (0..2)
+            .map(|id| {
+                let owner = owner.clone();
+                let done = done.clone();
+                let cwd = dir.path().to_owned();
+                std::thread::spawn(move || {
+                    let launch = Launch {
+                        program: "/bin/sh".into(),
+                        args: vec!["-c".into(), format!("echo opened > started-{id}").into()],
+                        env: Default::default(),
+                        cwd,
+                        login: false,
+                        rows: 24,
+                        cols: 80,
+                        label: "sh".into(),
+                    };
+                    done.send(spawn(launch, &owner).is_err()).unwrap();
+                })
+            })
+            .collect();
+        let mut handles = Vec::new();
+        for _ in 0..2 {
+            let pid = children.recv_timeout(Duration::from_secs(3)).unwrap();
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+            if fd >= 0 {
+                handles.push(unsafe { File::from_raw_fd(fd as i32) });
+            }
+        }
+        let outcomes: Vec<_> = (0..2)
+            .map(|_| results.recv_timeout(Duration::from_millis(500)))
+            .collect();
+        // Recover the pre-fix deadlock without leaving forked test children.
+        for handle in handles {
+            unsafe {
+                libc::syscall(
+                    libc::SYS_pidfd_send_signal,
+                    handle.as_raw_fd(),
+                    libc::SIGKILL,
+                    0,
+                    0,
+                );
+            }
+        }
+        for worker in workers {
+            worker.join().unwrap();
+        }
+        assert_eq!(
+            outcomes,
+            vec![Ok(true), Ok(true)],
+            "inherited write ends kept both launch gates open"
+        );
+        assert_eq!(
+            dir.path().read_dir().unwrap().count(),
+            0,
+            "user code crossed the rejected launch gate"
+        );
+    }
 }
