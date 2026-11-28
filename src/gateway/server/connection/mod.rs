@@ -182,6 +182,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
     "chat.history",
     "chat.models.list",
+    "config.get_tool_permissions",
+    "sessions.patch",
     "chat.send",
     "chat.abort",
     "clarification.pending",

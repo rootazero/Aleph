@@ -2232,6 +2232,41 @@ test("chunks delivered before the send reply adopt only its run", async () => {
   expect(app.shows("Other run")).toBe(false);
 });
 
+test("Chat saves and clears reasoning from the authorized conversation snapshot", async () => {
+  let thinkLevel: string | null = "low";
+  const { handlers } = chatGateway({
+    "config.get_tool_permissions": () => ({ think_levels: [{ id: "low" }, { id: "high" }] }),
+    "chat.history": () => ({ session_key: "s-1", messages: [{ role: "assistant", content: "Earlier answer", timestamp: "t0" }],
+      session: { think_level: thinkLevel } }),
+    "sessions.patch": (params) => {
+      const patch = params as { metadata: { think_level: string | null } };
+      thinkLevel = patch.metadata.think_level;
+      return { session_key: "s-1", updated: true };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.waitFor("Reasoning · Low");
+  await app.press("label:Choose reasoning depth");
+  await app.press("label:Reasoning High");
+  await app.waitFor("Reasoning · High");
+  await app.press("label:Choose reasoning depth");
+  await app.press("Default reasoning");
+  await app.waitFor("Reasoning · Default");
+  expect(rpcParams(app, "sessions.patch")).toEqual([
+    { session_key: "s-1", metadata: { think_level: "high" } },
+    { session_key: "s-1", metadata: { think_level: null } },
+  ]);
+  expect(rpcCalls(app, "chat.history")).toBe(3);
+
+  await app.press("label:Start new conversation");
+  await app.press("label:Choose reasoning depth");
+  await app.press("label:Reasoning High");
+  await app.type("label:Message", "Reason about this");
+  await app.press("Send");
+  expect(rpcParams(app, "chat.send")[0]?.thinking).toBe("high");
+  expect(rpcCalls(app, "sessions.patch")).toBe(2);
+});
+
 test("Chat sends the Core model choice as a qualified override", async () => {
   const { handlers } = chatGateway({
     "chat.models.list": () => ({ items: [{
