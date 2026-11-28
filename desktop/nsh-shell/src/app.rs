@@ -101,11 +101,11 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
         service: LocalService::bundled(),
     };
     let window = current_window();
-    #[cfg(all(feature = "tsx-panel", target_os = "macos"))]
+    #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
     if crate::panel_surface::registered() {
         let observed_window = window.clone();
         let last_visible = Cell::new(None);
-        // The Dock can reopen the window without using the shell's show action.
+        // Native window visibility can also change outside the shell's show action.
         nsh_core::element::effect(move || {
             if let Some(state) = observed_window.state() {
                 let visible = Some(state.visible);
@@ -117,7 +117,7 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
     }
     let hide_window = window.clone();
     let hide = move || {
-        #[cfg(all(feature = "tsx-panel", target_os = "macos"))]
+        #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
         crate::panel_surface::set_voice_visible(false);
         hide_window.hide();
     };
@@ -126,7 +126,7 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
     let shortcut_window = window.clone();
     let bridge_window = window.clone();
     let show = move || {
-        #[cfg(all(feature = "tsx-panel", target_os = "macos"))]
+        #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
         crate::panel_surface::set_voice_visible(true);
         window.show();
         window.focus();
@@ -220,7 +220,7 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
             }
         });
     }
-    #[cfg(feature = "tsx-panel")]
+    #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
     if crate::panel_surface::registered() {
         return nsh_core::prelude::native(crate::panel_surface::SURFACE)
             .flex_1()
@@ -288,7 +288,7 @@ fn quit_and_stop(switch: &Switch, qa: bool) {
             return;
         }
         let _ = (switch, qa);
-        #[cfg(all(feature = "tsx-panel", target_os = "macos"))]
+        #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
         crate::panel_surface::set_voice_visible(false);
         quit();
     });

@@ -39,6 +39,18 @@ Use `--rich` to execute a real Desktop IPC Write/Edit and reopen its durable car
 
 `--rich` 不联网调用模型，不读写真实工作区。Desktop IPC 驱动真实写入/编辑，在终态前截图。Chrome 重开历史验证变更、悬停、全屏退出与焦点归还、Markdown、Context 和跳到末尾，并单独发起一次真实写入，在完成前断言正文 → 工具 → 正文顺序。可用环境变量指定本机 Chrome。
 
+## Linux GTK Local Chat / Linux GTK 本地会话
+
+On a Linux system with the GTK shell build dependencies and `xvfb`, `xauth`, `dbus`, `openbox`, `wmctrl`, `xdotool`, `at-spi2-core`, and `python3-pyatspi`, build the bundle and both binaries with the commands above. Run the native slice inside its own X11 display and session bus. / 在装有 GTK 构建依赖和上述工具的 Linux 上构建 bundle 与两个二进制，在独立的 X11 显示和会话总线中运行。
+
+```sh
+xvfb-run -a -s '-screen 0 1440x1080x24' dbus-run-session -- \
+  python3 qa/nsh_s3_chat/run_linux.py \
+  --server target/debug/aleph-server --shell target/debug/aleph-nsh-shell
+```
+
+The runner prints the isolated evidence directory. It verifies one titled Aleph window, Local IPC health, keyboard input and send, a reply visible while the provider holds the stream open, the final Write/Edit result, and hide on close. / 脚本输出隔离证据目录，核验单主窗口、本地 IPC 健康、键盘发送、流未结束时可见的回复、写入与编辑结果，以及关窗后隐藏。
+
 ## Evidence / 证据
 
 The selected output directory holds `report.json`, `web-report.json`, fixture-provider decisions and screenshots. See the [R6 continuity receipt](../../docs/superpowers/runs/2026-11-25-nsh-panel-r6-continuity-receipt.md) and the [rich transcript receipt](../../docs/superpowers/runs/2026-11-25-nsh-chat-transcript-receipt.md) for the evidence boundaries. / 输出目录保留报告和截图；验证范围见第六轮会话连续性和富转录收据。

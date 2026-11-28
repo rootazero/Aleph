@@ -103,6 +103,7 @@ struct Shared {
     target: Target,
     runtime: tokio::runtime::Handle,
     link: Mutex<Link>,
+    voice_available: bool,
     playback_admission: Arc<crate::voice_playback::admission::Admission>,
     on_lost: Box<dyn Fn() + Send + Sync>,
     /// Generic calls take turns here. Capture controls must reach Core while
@@ -139,11 +140,11 @@ struct Link {
 }
 
 impl Link {
-    fn install_client(&mut self, client: Arc<AlephClient>) {
+    fn install_client(&mut self, client: Arc<AlephClient>, voice_available: bool) {
         self.state = "connected";
         self.subject = client.hello_subject();
         self.client = Some(client);
-        self.voice_binding = Some(Uuid::new_v4());
+        self.voice_binding = voice_available.then(Uuid::new_v4);
         self.capture = None;
     }
 }
@@ -153,6 +154,7 @@ impl Handle {
         host: HostChannel,
         target: Target,
         visible: bool,
+        voice_available: bool,
         playback_admission: Arc<crate::voice_playback::admission::Admission>,
         on_lost: impl Fn() + Send + Sync + 'static,
     ) -> std::io::Result<Handle> {
@@ -180,6 +182,7 @@ impl Handle {
                 voice_binding: None,
                 last_capture: 0,
             }),
+            voice_available,
             playback_admission,
             on_lost: Box::new(on_lost),
             turn: tokio::sync::Mutex::new(()),
@@ -265,9 +268,11 @@ impl Shared {
                         self.publish_visibility(self.playback_admission.visibility().0);
                     }
                 }
-                call.resolve(
-                    json!({"capture": true, "playback": true, "capture_transport": "desktop"}),
-                );
+                call.resolve(json!({
+                    "capture": self.voice_available,
+                    "playback": self.voice_available,
+                    "capture_transport": "desktop",
+                }));
             }
             "aleph.connection" => {
                 let state = self.connection();
@@ -341,7 +346,7 @@ impl Shared {
                 Ok((client, events)) => {
                     let topics = client.take_topic_events();
                     let client = Arc::new(client);
-                    link.install_client(client.clone());
+                    link.install_client(client.clone(), shared.voice_available);
                     shared.playback_admission.connected(attempt, client.clone());
                     shared.runtime.spawn(forward_events(
                         Arc::downgrade(&shared),
@@ -415,6 +420,12 @@ impl Shared {
         if method.starts_with("voice.turn.")
             || (matches!(method, "chat.send" | "chat.abort") && binding.is_some())
         {
+            if !self.voice_available {
+                return Err(error_reply(
+                    PANEL_HOST_UNAVAILABLE,
+                    "native voice is unavailable",
+                ));
+            }
             return self
                 .admit_voice_rpc(method, params, binding)
                 .map(AdmittedRpc::Voice);
@@ -671,6 +682,7 @@ mod tests {
             host,
             Target::resolve(true, None),
             true,
+            true,
             Arc::default(),
             || {},
         )
@@ -682,10 +694,33 @@ mod tests {
     }
 
     #[test]
+    fn a_host_without_native_voice_still_admits_plain_chat() {
+        let handle = Handle::start(
+            HostChannel::default(),
+            Target::Unavailable("test transport is disabled"),
+            true,
+            false,
+            Arc::default(),
+            || {},
+        )
+        .unwrap();
+        let host = &handle.shared;
+        assert!(matches!(
+            host.admit_rpc(&json!({ "method": "chat.send" })),
+            Ok(AdmittedRpc::Ordinary(_))
+        ));
+        let voice = host.admit_rpc(&json!({ "method": "voice.turn.capture" }));
+        assert!(
+            matches!(voice, Err(reply) if reply["error"]["message"] == "native voice is unavailable")
+        );
+    }
+
+    #[test]
     fn rpc_without_a_connection_is_host_unavailable() {
         let handle = Handle::start(
             HostChannel::default(),
             Target::resolve(true, None),
+            true,
             true,
             Arc::default(),
             || {},

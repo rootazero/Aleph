@@ -2,6 +2,7 @@
 //! serializes these transitions on the main queue; tests use a fake player.
 
 pub(crate) mod admission;
+#[cfg(any(test, target_os = "macos"))]
 mod inline;
 #[cfg(all(feature = "tsx-panel", target_os = "macos"))]
 pub(crate) mod macos;

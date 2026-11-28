@@ -91,7 +91,7 @@ pub fn run() -> ExitCode {
         Some(value)
             if value == "tsx" && cfg!(feature = "tsx-panel") && settings.qa_nonce.is_none() =>
         {
-            #[cfg(feature = "tsx-panel")]
+            #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
             crate::panel_surface::register(crate::panel_host::Target::resolve(
                 args.iter().any(|arg| arg == "--connect"),
                 std::env::var_os(crate::panel_host::IPC_ENV),
