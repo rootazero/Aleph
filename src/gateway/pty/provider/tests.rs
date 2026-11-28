@@ -140,11 +140,7 @@ async fn terminal_provider_hello_requires_every_identity_and_operation_field() {
 
 struct Connection {
     runtime: TerminalProviderRuntime,
-    generation: u64,
-    engine: JoinHandle<Result<(), TerminalProviderError>>,
-    from_host: ReadHalf<DuplexStream>,
-    to_host: WriteHalf<DuplexStream>,
-    stop: CancellationToken,
+    peer: TestPeer,
     notifications: mpsc::UnboundedReceiver<TerminalProviderNotification>,
 }
 
@@ -152,11 +148,37 @@ impl Connection {
     fn new() -> Self {
         let provider = handle();
         let (sink, notifications) = mpsc::unbounded_channel();
-        let runtime =
-            TerminalProviderRuntime::new(provider.clone(), true, PathBuf::new(), move |event| {
-                let _ = sink.send(event);
-            })
-            .unwrap();
+        let runtime = TerminalProviderRuntime::new(provider, true, PathBuf::new(), move |event| {
+            let _ = sink.send(event);
+        })
+        .unwrap();
+        let peer = TestPeer::attach(&runtime);
+        Self {
+            runtime,
+            peer,
+            notifications,
+        }
+    }
+
+    fn submit(&self, request: ProviderRequest, cancel: CancellationToken) -> TerminalRequestTicket {
+        self.runtime
+            .submit(self.peer.generation, request, cancel)
+            .unwrap()
+    }
+}
+
+pub(in crate::gateway::pty) struct TestPeer {
+    pub generation: u64,
+    pub engine: JoinHandle<Result<(), TerminalProviderError>>,
+    from_host: ReadHalf<DuplexStream>,
+    to_host: WriteHalf<DuplexStream>,
+    stop: CancellationToken,
+    capacity: Arc<Semaphore>,
+}
+
+impl TestPeer {
+    pub fn attach(runtime: &TerminalProviderRuntime) -> Self {
+        let provider = &runtime.inner.provider;
         let generation = provider
             .transition(ProviderState::Starting)
             .unwrap()
@@ -180,6 +202,7 @@ impl Connection {
             )
             .await
         });
+        let capacity = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
         runtime.inner.state().active = Some(Active {
             generation,
             requests,
@@ -187,21 +210,20 @@ impl Connection {
             retry: Arc::new(Notify::new()),
             ready: watch::channel(Some(Ok(generation))).1,
             finished: watch::channel(None).1,
-            capacity: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
+            capacity: capacity.clone(),
             worker: tokio::spawn(async {}),
         });
         Self {
-            runtime,
             generation,
             engine,
             from_host,
             to_host,
             stop,
-            notifications,
+            capacity,
         }
     }
 
-    async fn next(&mut self) -> HostFrame {
+    pub async fn next(&mut self) -> HostFrame {
         time::timeout(Duration::from_secs(2), read_frame(&mut self.from_host))
             .await
             .unwrap()
@@ -209,21 +231,27 @@ impl Connection {
             .unwrap()
     }
 
-    async fn send(&mut self, frame: ProviderFrame) {
+    pub async fn send(&mut self, frame: ProviderFrame) {
         write_frame(&mut self.to_host, &frame).await.unwrap();
     }
 
-    fn submit(&self, request: ProviderRequest, cancel: CancellationToken) -> TerminalRequestTicket {
-        self.runtime
-            .submit(self.generation, request, cancel)
-            .unwrap()
+    pub async fn exhaust_capacity(&self) -> OwnedSemaphorePermit {
+        time::timeout(
+            Duration::from_secs(2),
+            self.capacity
+                .clone()
+                .acquire_many_owned(MAX_IN_FLIGHT as u32),
+        )
+        .await
+        .unwrap()
+        .unwrap()
     }
 }
 
 #[tokio::test]
 async fn terminal_provider_submitted_cancelled_spawn_settles_once() {
     let mut connection = Connection::new();
-    let generation = Generation(connection.generation);
+    let generation = Generation(connection.peer.generation);
     let before = CancellationToken::new();
     let cancelled = connection.submit(spawn_request("cancelled-before-write"), before.clone());
     before.cancel();
@@ -237,7 +265,7 @@ async fn terminal_provider_submitted_cancelled_spawn_settles_once() {
         generation: actual,
         id,
         request,
-    } = connection.next().await
+    } = connection.peer.next().await
     else {
         panic!("expected exactly one submitted request");
     };
@@ -256,6 +284,7 @@ async fn terminal_provider_submitted_cancelled_spawn_settles_once() {
         pid: Some(123),
     };
     connection
+        .peer
         .send(ProviderFrame::Response {
             generation,
             id,
@@ -263,25 +292,29 @@ async fn terminal_provider_submitted_cancelled_spawn_settles_once() {
         })
         .await;
     assert_eq!(submitted.wait().await, Ok(reply));
-    connection.stop.cancel();
-    assert_eq!(connection.next().await, HostFrame::Stop { generation });
-    connection.send(ProviderFrame::Stopped { generation }).await;
-    assert_eq!(connection.engine.await.unwrap(), Ok(()));
+    connection.peer.stop.cancel();
+    assert_eq!(connection.peer.next().await, HostFrame::Stop { generation });
+    connection
+        .peer
+        .send(ProviderFrame::Stopped { generation })
+        .await;
+    assert_eq!(connection.peer.engine.await.unwrap(), Ok(()));
 }
 
 #[tokio::test]
 async fn terminal_provider_stale_wire_frame_fences_generation_and_settles_unknown() {
     let mut connection = Connection::new();
-    let generation = connection.generation;
+    let generation = connection.peer.generation;
     let pending = connection.submit(spawn_request("pending"), CancellationToken::new());
     assert!(matches!(
-        connection.next().await,
+        connection.peer.next().await,
         HostFrame::Request {
             id: RequestId(1),
             ..
         }
     ));
     connection
+        .peer
         .send(ProviderFrame::Event {
             generation: Generation(generation + 1),
             session_id: "pending".into(),
@@ -305,7 +338,7 @@ async fn terminal_provider_stale_wire_frame_fences_generation_and_settles_unknow
         Err(TerminalProviderError::Unavailable(_))
     ));
     assert!(matches!(
-        connection.engine.await.unwrap(),
+        connection.peer.engine.await.unwrap(),
         Err(TerminalProviderError::Connection(_))
     ));
 }
@@ -322,7 +355,7 @@ async fn terminal_provider_limits_pending_and_expires_submitted_work() {
     }
     assert!(matches!(
         connection.runtime.submit(
-            connection.generation,
+            connection.peer.generation,
             spawn_request("over-capacity"),
             CancellationToken::new()
         ),
@@ -330,7 +363,7 @@ async fn terminal_provider_limits_pending_and_expires_submitted_work() {
     ));
     for serial in 1..=MAX_IN_FLIGHT {
         assert!(
-            matches!(connection.next().await, HostFrame::Request { id, .. } if id.0 == serial as u64)
+            matches!(connection.peer.next().await, HostFrame::Request { id, .. } if id.0 == serial as u64)
         );
     }
     time::advance(REQUEST_WAIT).await;
@@ -340,7 +373,7 @@ async fn terminal_provider_limits_pending_and_expires_submitted_work() {
         );
     }
     assert!(matches!(
-        connection.engine.await.unwrap(),
+        connection.peer.engine.await.unwrap(),
         Err(TerminalProviderError::Connection(_))
     ));
 }
@@ -348,7 +381,7 @@ async fn terminal_provider_limits_pending_and_expires_submitted_work() {
 #[tokio::test]
 async fn terminal_provider_unconfirmed_cleanup_fences_restart_across_enable() {
     let connection = Connection::new();
-    let generation = connection.generation;
+    let generation = connection.peer.generation;
     connection.runtime.inner.revoke(generation, true);
     let evidence = CleanupEvidence::Unconfirmed(residual(generation, "fixture cleanup unresolved"));
     connection
@@ -375,11 +408,15 @@ async fn terminal_provider_stopped_receipt_requires_successful_guardian_exit() {
     for publish_early_residual in [false, true] {
         let Connection {
             runtime,
-            generation,
-            engine,
-            mut from_host,
-            mut to_host,
-            stop,
+            peer:
+                TestPeer {
+                    generation,
+                    engine,
+                    mut from_host,
+                    mut to_host,
+                    stop,
+                    ..
+                },
             ..
         } = Connection::new();
         let (finished, cleanup) = watch::channel(None);

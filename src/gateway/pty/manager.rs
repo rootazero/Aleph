@@ -9,11 +9,12 @@ use aleph_protocol::terminal_provider::{
     ProviderEvent, ProviderReply, ProviderRequest, TerminalSpawn,
 };
 use serde_json::{json, Value};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, Semaphore};
 use tokio_util::sync::CancellationToken;
 
 use super::provider::{
     CleanupEvidence, TerminalProviderError, TerminalProviderNotification, TerminalProviderRuntime,
+    TerminalRequestTicket,
 };
 use super::{owner_admits, SessionOwner, TerminalResidual};
 use crate::builtin_tools::process_journal::{self, Verdict};
@@ -31,11 +32,75 @@ struct Session {
     owner: Option<String>,
     info: Option<PtySessionInfo>,
     cwd: String,
-    early_exit: Option<(Option<u32>, String)>,
-    viewports: HashMap<String, (u16, u16)>,
+    natural_exit: Option<NaturalExit>,
+    viewport: Viewport,
     revoked: bool,
     spawn_pending: bool,
-    cleanup: Option<Verdict>,
+    cleanup: Option<(Verdict, &'static str)>,
+}
+
+#[derive(Default)]
+struct Viewport {
+    gate: Arc<tokio::sync::Mutex<()>>,
+    committed: HashMap<String, (u16, u16)>,
+    pending: HashMap<String, Weak<()>>,
+    disconnect_dirty: bool,
+    disconnect_running: bool,
+}
+
+impl Viewport {
+    fn register(&mut self, connection: String) -> (String, Arc<()>) {
+        self.pending.retain(|_, marker| marker.strong_count() > 0);
+        let marker = self
+            .pending
+            .get(&connection)
+            .and_then(Weak::upgrade)
+            .unwrap_or_else(|| {
+                let marker = Arc::new(());
+                self.pending
+                    .insert(connection.clone(), Arc::downgrade(&marker));
+                marker
+            });
+        (connection, marker)
+    }
+
+    fn connected(&self, connection: &str, marker: &Arc<()>) -> bool {
+        self.pending
+            .get(connection)
+            .is_some_and(|current| current.ptr_eq(&Arc::downgrade(marker)))
+    }
+
+    fn requested_size(&self, connection: Option<&str>, requested: (u16, u16)) -> (u16, u16) {
+        let sizes = self
+            .committed
+            .iter()
+            .filter_map(|(id, &size)| (Some(id.as_str()) != connection).then_some(size));
+        match connection {
+            Some(_) => size(sizes.chain([requested])).unwrap_or(requested),
+            None => size(sizes).unwrap_or(requested),
+        }
+    }
+
+    fn disconnect(&mut self, connection: &str) -> bool {
+        let pending = self
+            .pending
+            .remove(connection)
+            .is_some_and(|marker| marker.strong_count() > 0);
+        if self.committed.remove(connection).is_none() && !pending {
+            return false;
+        }
+        self.disconnect_dirty = true;
+        !std::mem::replace(&mut self.disconnect_running, true)
+    }
+}
+
+struct NaturalExit {
+    code: Option<u32>,
+    screen: String,
+}
+
+struct ExitNotice {
+    code: Option<u32>,
 }
 
 #[derive(Default)]
@@ -45,6 +110,14 @@ struct Sessions {
     exits: VecDeque<(String, u64, Option<String>)>,
 }
 
+impl Sessions {
+    fn viewport(&mut self, id: &str, generation: u64) -> Option<&mut Viewport> {
+        let session = self.active.get_mut(id)?;
+        (session.generation == generation && session.info.is_some() && !session.revoked)
+            .then_some(&mut session.viewport)
+    }
+}
+
 pub struct PtyManager {
     source: Weak<TerminalCapabilitySource>,
     provider: ProviderHandle,
@@ -52,6 +125,7 @@ pub struct PtyManager {
     bus: Arc<GatewayEventBus>,
     sessions: Mutex<Sessions>,
     spawn_gate: Arc<tokio::sync::Mutex<()>>,
+    resize_slots: Arc<Semaphore>,
 }
 
 impl PtyManager {
@@ -81,6 +155,7 @@ impl PtyManager {
                 bus,
                 sessions: Mutex::new(Sessions::default()),
                 spawn_gate: Default::default(),
+                resize_slots: Arc::new(Semaphore::new(aleph_terminal_provider_ipc::MAX_IN_FLIGHT)),
             }
         })
     }
@@ -238,8 +313,8 @@ impl PtyManager {
                 owner,
                 info: None,
                 cwd,
-                early_exit: None,
-                viewports: HashMap::new(),
+                natural_exit: None,
+                viewport: Viewport::default(),
                 revoked: false,
                 spawn_pending: true,
                 cleanup: None,
@@ -281,7 +356,11 @@ impl PtyManager {
     }
 
     fn abort_spawn(&self, id: &str, error: &TerminalProviderError) {
-        if self.sessions().active.remove(id).is_some() {
+        if let Some(session) = self.sessions().active.remove(id) {
+            if let Some(exit) = session.natural_exit {
+                record_natural_exit(id, &exit);
+                return;
+            }
             let verdict = match error {
                 TerminalProviderError::UnknownOutcome { .. }
                 | TerminalProviderError::Rejected(
@@ -315,75 +394,102 @@ impl PtyManager {
             }
         };
         let unavailable = || TerminalProviderError::Unavailable(generation);
-        let Some(source) = self.source.upgrade() else {
-            let _ = self.close(generation, id, CancellationToken::new()).await;
-            return Err(unavailable());
+        let source = self.source.upgrade();
+        let terminal_policy = match &source {
+            Some(source) => Some(source.terminal_config().await),
+            None => None,
         };
-        let publication = {
-            let terminal_policy = source.terminal_config().await;
+        let (publication, notice, needs_close) = {
             let mut sessions = self.sessions();
             let session = sessions.active.get_mut(&id).ok_or_else(unavailable)?;
             process_journal::record_pty_launch(&id, pid, &terminal.shell, &session.cwd);
             session.spawn_pending = false;
-            if let Some(verdict) = session.cleanup.take() {
-                drop(sessions);
-                self.retire(
-                    generation,
-                    &id,
-                    Some((verdict, None, "terminal provider generation settled")),
-                );
-                return Err(unavailable());
-            }
-            let registration = if terminal_policy.enabled {
-                source.register_session_for_call(
-                    &id,
-                    session.owner.as_deref(),
-                    Some(call.context().clone()),
-                )
+            let cleanup = session.cleanup.take();
+            let publication = if let (Some(source), Some(policy)) = (&source, &terminal_policy) {
+                if policy.enabled && !session.revoked && cleanup.is_none() {
+                    source
+                        .register_session_for_call(
+                            &id,
+                            session.owner.as_deref(),
+                            Some(call.context().clone()),
+                        )
+                        .map_err(|error| TerminalProviderError::Connection(error.to_string()))
+                        .and_then(|()| {
+                            let info = PtySessionInfo {
+                                session_id: id.clone(),
+                                shell: terminal.shell.clone(),
+                                cwd: session.cwd.clone(),
+                                created_at: chrono::Utc::now().timestamp(),
+                                closed: false,
+                            };
+                            source
+                                .commit_session_checked(&id, || {
+                                    self.provider
+                                        .with_call_admission(generation, || {
+                                            session.info = Some(info);
+                                        })
+                                        .map_err(|_| {
+                                            crate::capability::facade::ResolveError::StaleProvider
+                                        })
+                                })
+                                .map_err(TerminalProviderError::Connection)
+                        })
+                } else {
+                    Err(unavailable())
+                }
             } else {
-                Err(crate::gateway::handlers::pty::PtyCapabilityError::Unavailable)
+                Err(unavailable())
             };
-            match registration {
-                Ok(()) => {
-                    let info = PtySessionInfo {
-                        session_id: id.clone(),
-                        shell: terminal.shell.clone(),
-                        cwd: session.cwd.clone(),
-                        created_at: chrono::Utc::now().timestamp(),
-                        closed: false,
-                    };
-                    let committed = source.commit_session_checked(&id, || {
-                        self.provider
-                            .with_call_admission(generation, || {
-                                session.info = Some(info);
-                            })
-                            .map_err(|_| crate::capability::facade::ResolveError::StaleProvider)
-                    });
-                    match committed {
-                        Ok(receipt) => {
-                            let early_exit = session.early_exit.take();
-                            sessions.order.push_back(id.clone());
-                            Ok((receipt, early_exit))
-                        }
-                        Err(error) => Err(error),
-                    }
-                }
-                Err(error) => Err(error.to_string()),
+            let has_exit = session.natural_exit.is_some();
+            if publication.is_ok() {
+                sessions.order.push_back(id.clone());
             }
+            let notice = if has_exit || cleanup.is_some() {
+                Self::retire_locked(&mut sessions, generation, &id, cleanup)
+            } else {
+                None
+            };
+            let needs_close = publication.is_err() && sessions.active.contains_key(&id);
+            (publication, notice, needs_close)
         };
+        drop(terminal_policy);
         match publication {
-            Ok((receipt, early_exit)) => {
+            Ok(receipt) => {
                 receipt.flush();
-                if let Some((code, screen)) = early_exit {
-                    self.exit(generation, &id, code, screen);
-                }
+                self.publish_exit(generation, &id, notice);
                 Ok(terminal)
             }
             Err(error) => {
-                source.withdraw_session(&id);
-                let _ = self.close(generation, id, CancellationToken::new()).await;
-                Err(TerminalProviderError::Connection(error))
+                if let Some(source) = source {
+                    source.withdraw_session(&id);
+                }
+                if needs_close {
+                    self.compensate_spawn(generation, &id).await;
+                }
+                Err(error)
             }
+        }
+    }
+
+    async fn compensate_spawn(&self, generation: u64, id: &str) {
+        if !self.sessions().active.contains_key(id) {
+            return;
+        }
+        let result = match self
+            .runtime
+            .submit_cleanup(
+                generation,
+                ProviderRequest::Close {
+                    session_id: id.to_owned(),
+                },
+            )
+            .await
+        {
+            Ok(ticket) => self.settle_close(generation, id, ticket).await,
+            Err(error) => Err(error),
+        };
+        if result.is_err() && self.sessions().active.contains_key(id) {
+            self.runtime.reclaim_generation(generation);
         }
     }
 
@@ -419,16 +525,7 @@ impl PtyManager {
         let manager = self.clone();
         let (complete, result) = oneshot::channel();
         tokio::spawn(async move {
-            let outcome = match ticket.wait().await {
-                Ok(ProviderReply::Close { screen }) => {
-                    manager.retire(generation, &id, Some((Verdict::Killed, None, &screen)));
-                    Ok(screen)
-                }
-                Ok(_) => Err(TerminalProviderError::Connection(
-                    "provider returned a mismatched close reply".into(),
-                )),
-                Err(error) => Err(error),
-            };
+            let outcome = manager.settle_close(generation, &id, ticket).await;
             let _ = complete.send(outcome);
         });
         let screen = result
@@ -440,52 +537,151 @@ impl PtyManager {
         Ok(screen)
     }
 
-    pub(crate) fn viewport(
+    async fn settle_close(
         &self,
+        generation: u64,
         id: &str,
-        connection: Option<String>,
-        rows: u16,
-        cols: u16,
-    ) -> (u16, u16) {
-        let mut sessions = self.sessions();
-        let Some(session) = sessions.active.get_mut(id) else {
-            return (rows, cols);
-        };
-        if let Some(connection) = connection {
-            session.viewports.insert(connection, (rows, cols));
+        ticket: TerminalRequestTicket,
+    ) -> Result<String, TerminalProviderError> {
+        match ticket.wait().await? {
+            ProviderReply::Close { screen } => {
+                self.retire(generation, id, Some((Verdict::Killed, &screen)));
+                Ok(screen)
+            }
+            _ => Err(TerminalProviderError::Connection(
+                "provider returned a mismatched close reply".into(),
+            )),
         }
-        size(&session.viewports).unwrap_or((rows, cols))
+    }
+
+    pub(crate) async fn resize(
+        self: &Arc<Self>,
+        generation: u64,
+        id: String,
+        connection: Option<String>,
+        requested: (u16, u16),
+        cancel: CancellationToken,
+    ) -> Result<ProviderReply, TerminalProviderError> {
+        let unavailable = || TerminalProviderError::Unavailable(generation);
+        self.provider
+            .acquire_call(generation)
+            .map_err(|_| unavailable())?;
+        let slot = self
+            .resize_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| TerminalProviderError::Busy)?;
+        let (gate, connection) = {
+            let mut sessions = self.sessions();
+            let viewport = sessions.viewport(&id, generation).ok_or_else(unavailable)?;
+            (
+                viewport.gate.clone(),
+                connection.map(|connection| viewport.register(connection)),
+            )
+        };
+        let ordered = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(TerminalProviderError::Cancelled),
+            ordered = gate.lock_owned() => ordered,
+        };
+        let ticket = {
+            let mut sessions = self.sessions();
+            let viewport = sessions.viewport(&id, generation).ok_or_else(unavailable)?;
+            if connection
+                .as_ref()
+                .is_some_and(|(id, marker)| !viewport.connected(id, marker))
+            {
+                return Err(TerminalProviderError::Cancelled);
+            }
+            let (rows, cols) =
+                viewport.requested_size(connection.as_ref().map(|(id, _)| id.as_str()), requested);
+            self.runtime.submit(
+                generation,
+                ProviderRequest::Resize {
+                    session_id: id.clone(),
+                    rows,
+                    cols,
+                },
+                cancel,
+            )?
+        };
+        let (complete, result) = oneshot::channel();
+        let manager = self.clone();
+        tokio::spawn(async move {
+            let (_ordered, _slot) = (ordered, slot);
+            let outcome = ticket.wait().await;
+            if let (Ok(ProviderReply::Resize), Some((connection, marker))) = (&outcome, connection)
+            {
+                let mut sessions = manager.sessions();
+                if let Some(viewport) = sessions.viewport(&id, generation) {
+                    if viewport.connected(&connection, &marker) {
+                        viewport.committed.insert(connection, requested);
+                    }
+                }
+            }
+            let _ = complete.send(outcome);
+        });
+        let reply = result.await.map_err(|_| unavailable())??;
+        self.provider
+            .acquire_call(generation)
+            .map_err(|_| unavailable())?;
+        Ok(reply)
     }
 
     pub(crate) fn release_conn(self: &Arc<Self>, connection: &str) {
-        let resize = {
-            let mut sessions = self.sessions();
-            sessions
-                .active
-                .iter_mut()
-                .filter_map(|(id, session)| {
-                    session.viewports.remove(connection)?;
-                    let (rows, cols) = size(&session.viewports)?;
-                    Some((
+        let work = self
+            .sessions()
+            .active
+            .iter_mut()
+            .filter_map(|(id, session)| {
+                (!session.revoked && session.viewport.disconnect(connection)).then(|| {
+                    (
+                        id.clone(),
                         session.generation,
-                        ProviderRequest::Resize {
-                            session_id: id.clone(),
-                            rows,
-                            cols,
-                        },
-                    ))
+                        session.viewport.gate.clone(),
+                    )
                 })
-                .collect::<Vec<_>>()
-        };
-        let manager = self.clone();
-        tokio::spawn(async move {
-            for (generation, request) in resize {
-                let _ = manager
-                    .runtime
-                    .invoke(generation, request, CancellationToken::new())
-                    .await;
+            })
+            .collect::<Vec<_>>();
+        for (id, generation, gate) in work {
+            let manager = self.clone();
+            tokio::spawn(async move {
+                let _ordered = gate.lock_owned().await;
+                manager.resize_after_disconnect(generation, &id).await;
+            });
+        }
+    }
+
+    async fn resize_after_disconnect(&self, generation: u64, id: &str) {
+        loop {
+            let (rows, cols) = {
+                let mut sessions = self.sessions();
+                let Some(viewport) = sessions.viewport(id, generation) else {
+                    return;
+                };
+                if !std::mem::take(&mut viewport.disconnect_dirty) {
+                    viewport.disconnect_running = false;
+                    return;
+                }
+                let Some(dimensions) = size(viewport.committed.values().copied()) else {
+                    viewport.disconnect_running = false;
+                    return;
+                };
+                dimensions
+            };
+            let request = ProviderRequest::Resize {
+                session_id: id.to_owned(),
+                rows,
+                cols,
+            };
+            let outcome = match self.runtime.submit_cleanup(generation, request).await {
+                Ok(ticket) => ticket.wait().await,
+                Err(error) => Err(error),
+            };
+            if let Err(error) = outcome {
+                tracing::debug!(%error, generation, session_id = id, "terminal disconnect resize failed");
             }
-        });
+        }
     }
 
     fn receive(&self, notice: TerminalProviderNotification) {
@@ -558,74 +754,84 @@ impl PtyManager {
                             return None;
                         }
                         if session.spawn_pending {
-                            session.cleanup = Some(verdict);
+                            session.cleanup = Some((verdict, detail));
                             return None;
                         }
                         Some(id.clone())
                     })
                     .collect::<Vec<_>>();
                 for id in ids {
-                    self.retire(generation, &id, Some((verdict, None, detail)));
+                    self.retire(generation, &id, Some((verdict, detail)));
                 }
             }
         }
     }
 
     fn exit(&self, generation: u64, id: &str, code: Option<u32>, screen: String) {
-        {
+        let notice = {
             let mut sessions = self.sessions();
             let Some(session) = sessions.active.get_mut(id) else {
                 return;
             };
-            if session.revoked || session.generation != generation {
+            if session.revoked || session.generation != generation || session.natural_exit.is_some()
+            {
                 return;
             }
-            if session.info.is_none() {
-                session.early_exit = Some((code, screen));
+            session.natural_exit = Some(NaturalExit { code, screen });
+            if session.spawn_pending {
                 return;
             }
-        }
-        self.retire(generation, id, Some((Verdict::Exited, code, &screen)));
+            Self::retire_locked(&mut sessions, generation, id, None)
+        };
+        self.publish_exit(generation, id, notice);
     }
 
-    fn retire(&self, generation: u64, id: &str, verdict: Option<(Verdict, Option<u32>, &str)>) {
-        {
-            let mut sessions = self.sessions();
-            let Some(session) = sessions
-                .active
-                .get_mut(id)
-                .filter(|session| session.generation == generation)
-            else {
-                return;
-            };
-            let published = session.info.take().is_some();
-            let owner = session.owner.clone();
-            session.revoked = true;
-            if let Some((verdict, code, screen)) = verdict {
-                sessions.active.remove(id);
-                process_journal::record_pty_settled(
-                    id,
-                    verdict,
-                    code.map(|code| code as i32),
-                    screen,
-                );
-            }
-            if !published {
-                return;
-            }
-            sessions.order.retain(|active| active != id);
-            if sessions.exits.len() >= RETAINED_EXITS {
-                sessions.exits.pop_front();
-            }
-            sessions.exits.push_back((id.to_owned(), generation, owner));
+    fn retire(&self, generation: u64, id: &str, fallback: Option<(Verdict, &str)>) {
+        let notice = Self::retire_locked(&mut self.sessions(), generation, id, fallback);
+        self.publish_exit(generation, id, notice);
+    }
+
+    fn retire_locked(
+        sessions: &mut Sessions,
+        generation: u64,
+        id: &str,
+        fallback: Option<(Verdict, &str)>,
+    ) -> Option<ExitNotice> {
+        let session = sessions
+            .active
+            .get_mut(id)
+            .filter(|session| session.generation == generation)?;
+        let published = session.info.take().is_some();
+        let owner = session.owner.clone();
+        session.revoked = true;
+        let natural = (!session.spawn_pending)
+            .then(|| session.natural_exit.take())
+            .flatten();
+        let code = natural.as_ref().and_then(|exit| exit.code);
+        if let Some(exit) = natural {
+            record_natural_exit(id, &exit);
+            sessions.active.remove(id);
+        } else if let Some((verdict, detail)) = fallback {
+            process_journal::record_pty_settled(id, verdict, None, detail);
+            sessions.active.remove(id);
         }
-        let code = verdict.and_then(|(_, code, _)| code);
-        let receipt = self
-            .source
-            .upgrade()
-            .map(|source| source.withdraw_session_deferred(id));
-        if let Some(receipt) = receipt {
-            receipt.flush();
+        if !published {
+            return None;
+        }
+        sessions.order.retain(|active| active != id);
+        if sessions.exits.len() >= RETAINED_EXITS {
+            sessions.exits.pop_front();
+        }
+        sessions.exits.push_back((id.to_owned(), generation, owner));
+        Some(ExitNotice { code })
+    }
+
+    fn publish_exit(&self, generation: u64, id: &str, notice: Option<ExitNotice>) {
+        let Some(ExitNotice { code }) = notice else {
+            return;
+        };
+        if let Some(source) = self.source.upgrade() {
+            source.withdraw_session_deferred(id).flush();
         }
         self.emit(PTY_EXIT_TOPIC, json!({"session_id": id, "exit_code": code.unwrap_or(0), "provider_generation": generation}));
     }
@@ -635,11 +841,22 @@ impl PtyManager {
     }
 }
 
-fn size(viewports: &HashMap<String, (u16, u16)>) -> Option<(u16, u16)> {
+fn record_natural_exit(id: &str, exit: &NaturalExit) {
+    process_journal::record_pty_settled(
+        id,
+        Verdict::Exited,
+        exit.code.map(|code| code as i32),
+        &exit.screen,
+    );
+}
+
+fn size(viewports: impl IntoIterator<Item = (u16, u16)>) -> Option<(u16, u16)> {
     viewports
-        .values()
-        .copied()
+        .into_iter()
         .reduce(|(rows, cols), (other_rows, other_cols)| {
             (rows.min(other_rows), cols.min(other_cols))
         })
 }
+
+#[cfg(test)]
+mod tests;

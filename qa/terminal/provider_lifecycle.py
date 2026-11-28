@@ -303,7 +303,24 @@ def spawn_params(workspace):
             'args': ['/D', '/Q'] if os.name == 'nt' else [], 'cwd': str(workspace)}
 
 
-async def exercise(owner, other, root, workspace, core, executable):
+async def viewport_after_disconnect(owner, port, session_id):
+    request = {'session_id': session_id}
+
+    async def size():
+        screen = await owner.result('pty.attach', request)
+        return screen['rows'], screen['cols']
+
+    assert (await owner.result('pty.resize', {**request, 'rows': 34, 'cols': 96}))['ok']
+    async with connected('127.0.0.1', port, {'client_type': 'cli'}) as small:
+        assert (await small.result('pty.resize', {**request, 'rows': 21, 'cols': 70}))['ok']
+        assert await size() == (21, 70)
+    async with asyncio.timeout(10):
+        while await size() != (34, 96):
+            await asyncio.sleep(0.05)
+    print('Passed real PTY viewport minimum and native resize after WebSocket disconnect.', flush=True)
+
+
+async def exercise(owner, other, root, workspace, core, executable, port):
     params = spawn_params(workspace)
     described = await owner.result('capabilities.describe')
     assert any(entry['descriptor']['id'].endswith('/terminal_capability')
@@ -324,7 +341,7 @@ async def exercise(owner, other, root, workspace, core, executable):
     for sid in ids:
         assert 'error' in await other.call('pty.attach', {'session_id': sid})
         assert 'error' in await other.call('pty.close', {'session_id': sid})
-    assert (await owner.result('pty.attach', {'session_id': first[0]['session_id']}))['rows'] > 0
+    await viewport_after_disconnect(owner, port, first[0]['session_id'])
     await patch_enabled(owner, False)
     await expect_exit(owner, ids)
     await expect_quiet(other)
@@ -396,7 +413,7 @@ async def run(args):
                 assert 'error' in denied and not denied.get('result'), denied
                 assert not provider_processes(await asyncio.to_thread(process_table), core.pid, companion)
             async with await paired_device(owner, port, 'admin') as other:
-                await exercise(owner, other, root, workspace, core, companion)
+                await exercise(owner, other, root, workspace, core, companion, port)
 
     graceful = root / 'graceful'
     async with gateway(graceful, server) as (core, port, workspace):

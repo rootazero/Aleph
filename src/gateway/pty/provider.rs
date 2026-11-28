@@ -249,19 +249,55 @@ impl TerminalProviderRuntime {
             return Err(TerminalProviderError::Cancelled);
         }
         let state = self.inner.state();
-        let active = state
-            .active
-            .as_ref()
-            .ok_or(TerminalProviderError::Unavailable(generation))?;
-        self.inner
-            .provider
-            .acquire_call(generation)
-            .map_err(|_| TerminalProviderError::Unavailable(generation))?;
+        let active = self.admitted_active(&state, generation)?;
         let permit = active
             .capacity
             .clone()
             .try_acquire_owned()
             .map_err(|_| TerminalProviderError::Busy)?;
+        Self::enqueue(active, request, cancel, permit)
+    }
+
+    /// Await capacity for an accepted Core obligation before submitting its only request.
+    pub(crate) async fn submit_cleanup(
+        &self,
+        generation: u64,
+        request: ProviderRequest,
+    ) -> Result<TerminalRequestTicket, TerminalProviderError> {
+        let (capacity, stop) = {
+            let state = self.inner.state();
+            let active = self.admitted_active(&state, generation)?;
+            (active.capacity.clone(), active.stop.clone())
+        };
+        let permit = wait_for_cleanup_capacity(capacity, stop, generation).await?;
+        let state = self.inner.state();
+        let active = self.admitted_active(&state, generation)?;
+        Self::enqueue(active, request, CancellationToken::new(), permit)
+    }
+
+    fn admitted_active<'a>(
+        &self,
+        state: &'a State,
+        generation: u64,
+    ) -> Result<&'a Active, TerminalProviderError> {
+        self.inner
+            .provider
+            .acquire_call(generation)
+            .map_err(|_| TerminalProviderError::Unavailable(generation))?;
+        state
+            .active
+            .as_ref()
+            .filter(|active| active.generation == generation)
+            .ok_or(TerminalProviderError::Unavailable(generation))
+    }
+
+    fn enqueue(
+        active: &Active,
+        request: ProviderRequest,
+        cancel: CancellationToken,
+        permit: OwnedSemaphorePermit,
+    ) -> Result<TerminalRequestTicket, TerminalProviderError> {
+        let generation = active.generation;
         let (complete, result) = oneshot::channel();
         let abandoned = CancellationToken::new();
         active
@@ -296,6 +332,14 @@ impl TerminalProviderRuntime {
                 .map_err(|_| TerminalProviderError::Unavailable(generation))?;
         }
         outcome
+    }
+
+    pub(crate) fn reclaim_generation(&self, generation: u64) {
+        let state = self.inner.state();
+        if let Ok(active) = self.admitted_active(&state, generation) {
+            let _ = self.inner.provider.transition(ProviderState::Stopping);
+            active.stop.cancel();
+        }
     }
 
     pub(crate) async fn disable(&self) -> Result<(), TerminalResidual> {
@@ -340,6 +384,20 @@ impl TerminalProviderRuntime {
             self.inner.disable_settled(provider, generation)?;
         }
         Ok(())
+    }
+}
+
+async fn wait_for_cleanup_capacity(
+    capacity: Arc<Semaphore>,
+    stop: CancellationToken,
+    generation: u64,
+) -> Result<OwnedSemaphorePermit, TerminalProviderError> {
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => Err(TerminalProviderError::Unavailable(generation)),
+        acquired = time::timeout(REQUEST_WAIT, capacity.acquire_owned()) => acquired
+            .map_err(|_| TerminalProviderError::RequestDeadline)?
+            .map_err(|_| TerminalProviderError::Unavailable(generation)),
     }
 }
 
@@ -1140,4 +1198,4 @@ async fn read_responses(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
