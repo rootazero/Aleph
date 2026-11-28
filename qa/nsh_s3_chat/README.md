@@ -51,6 +51,18 @@ xvfb-run -a -s '-screen 0 1440x1080x24' dbus-run-session -- \
 
 The runner prints the isolated evidence directory. It verifies one titled Aleph window, Local IPC health, keyboard input and send, a reply visible while the provider holds the stream open, the final Write/Edit result, and hide on close. / 脚本输出隔离证据目录，核验单主窗口、本地 IPC 健康、键盘发送、流未结束时可见的回复、写入与编辑结果，以及关窗后隐藏。
 
+## Linux GTK Remote Chat / Linux GTK 远程会话
+
+In an isolated Ubuntu X11 session with `python3-pyatspi`, GNOME Keyring, Openbox, Xvfb, `xdotool`, `wmctrl`, and OpenSSL, run:
+
+```sh
+NO_AT_BRIDGE=0 dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' \
+  /usr/bin/python3 qa/nsh_s3_chat/run_remote_linux.py \
+  --server /path/to/aleph-server --shell /path/to/aleph-nsh-shell
+```
+
+运行器用独立的 HOME、D-Bus 会话及临时证书验证配对、系统凭据复连、流式会话、托盘切换和按保存目标重启。 / The runner uses a private home, D-Bus session and temporary certificate to verify pairing, credential reuse, streaming Chat, tray switching and saved-target relaunch.
+
 ## Evidence / 证据
 
 The selected output directory holds `report.json`, `web-report.json`, fixture-provider decisions and screenshots. See the [R6 continuity receipt](../../docs/superpowers/runs/2026-11-25-nsh-panel-r6-continuity-receipt.md) and the [rich transcript receipt](../../docs/superpowers/runs/2026-11-25-nsh-chat-transcript-receipt.md) for the evidence boundaries. / 输出目录保留报告和截图；验证范围见第六轮会话连续性和富转录收据。

@@ -11,6 +11,8 @@ export type ConnectionState = {
   endpoint: string;
   subject: string | null;
   pairing: boolean;
+  /** The desktop Remote handshake binds imported tokens to a device ID. */
+  pairing_requires_device_id?: true;
   /** Opaque host-issued identity for this actual live connection. */
   voice_binding?: string;
 };

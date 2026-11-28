@@ -1,10 +1,12 @@
 //! Shared registration and ownership for the native TSX Panel surface.
 
 use std::cell::{Cell, RefCell};
+use std::ffi::OsString;
 use std::rc::Weak;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::OnceLock;
 
+use nsh_core::prelude::{native, AnyElement, IntoElement, Styled};
 use serde_json::Value;
 
 use crate::panel_host;
@@ -18,7 +20,8 @@ use linux as platform;
 #[cfg(target_os = "macos")]
 use macos as platform;
 
-pub(crate) const SURFACE: &str = "aleph/panel-surface";
+const SURFACE: &str = "aleph/panel-surface";
+const TARGET_PROP: &str = "gateway";
 
 const PANEL_APP_ID: &str = "com.aleph.panel";
 const BUNDLE: &str = include_str!(concat!(
@@ -33,7 +36,7 @@ const FONT_SCALE: &str = "aleph.fontScale";
 const FONT_SCALE_RANGE: std::ops::RangeInclusive<f64> = 0.5..=3.0;
 const FONT_SCALE_ERROR: &str = "font scale must be a number from 0.5 to 3";
 
-static TARGET: OnceLock<panel_host::Target> = OnceLock::new();
+static LOCAL_SOCKET: OnceLock<Option<OsString>> = OnceLock::new();
 static LIVE: AtomicBool = AtomicBool::new(false);
 // Queued UI effects can only apply to the surface that accepted them.
 static SURFACE_NUMBER: AtomicU64 = AtomicU64::new(0);
@@ -43,19 +46,26 @@ thread_local! {
     static SURFACE_HOST: RefCell<Weak<panel_host::Handle>> = const { RefCell::new(Weak::new()) };
 }
 
-pub(crate) fn register(target: panel_host::Target) {
-    if TARGET.set(target).is_ok() {
+pub(crate) fn register(local_socket: Option<OsString>) {
+    if LOCAL_SOCKET.set(local_socket).is_ok() {
         platform::register();
     }
 }
 
 pub(crate) fn registered() -> bool {
-    TARGET.get().is_some()
+    LOCAL_SOCKET.get().is_some()
 }
 
 #[cfg(feature = "embedded-core")]
 pub(crate) fn uses_bundled_gateway() -> bool {
-    matches!(TARGET.get(), Some(panel_host::Target::Bundled))
+    matches!(LOCAL_SOCKET.get(), Some(None))
+}
+
+pub(crate) fn render(gateway: Option<String>) -> AnyElement {
+    native(SURFACE)
+        .prop(TARGET_PROP, Value::String(gateway.unwrap_or_default()))
+        .flex_1()
+        .into_element()
 }
 
 pub(crate) fn set_voice_visible(visible: bool) {
@@ -70,13 +80,16 @@ pub(crate) fn set_voice_visible(visible: bool) {
     }
 }
 
-fn target() -> panel_host::Target {
-    TARGET
-        .get()
-        .cloned()
-        .unwrap_or(panel_host::Target::Unavailable(
-            "the Panel surface is not registered",
-        ))
+fn target(name: &str, value: Option<&Value>) -> Option<panel_host::Target> {
+    if name != TARGET_PROP {
+        return None;
+    }
+    let gateway = value?.as_str()?;
+    let remote = (!gateway.is_empty()).then_some(gateway);
+    Some(panel_host::Target::resolve(
+        remote,
+        LOCAL_SOCKET.get()?.clone(),
+    ))
 }
 
 fn parse_font_scale(data: &Value) -> Result<Option<f32>, &'static str> {

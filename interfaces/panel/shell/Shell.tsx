@@ -420,7 +420,7 @@ const OFFLINE_LABELS: Record<ConnectionState["state"], string> = {
 function Offline(props: { connection: () => ConnectionState }) {
   const { connection } = props;
   return (
-    <If when={!connection().pairing} else={<PairingForm />}>
+    <If when={!connection().pairing} else={<PairingForm remote={connection().pairing_requires_device_id === true} />}>
       <View class="flex-1 items-center justify-center gap-3 p-6">
         <Text class="text-foreground">{OFFLINE_LABELS[connection().state]}</Text>
         <If when={connection().state === "disconnected" && host.available()}>

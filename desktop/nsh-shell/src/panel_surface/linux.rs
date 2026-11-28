@@ -43,44 +43,61 @@ fn make_surface(context: ComponentContext) -> Box<dyn NativeComponent> {
         );
         return Box::new(RefusedSurface(gtk::Box::new(gtk::Orientation::Vertical, 0)));
     };
-    let surface_number = SURFACE_NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
     let channel = HostChannel::default();
-    channel.handle(FONT_SCALE, move |call| {
-        handle_font_scale(surface_number, call)
-    });
-    let host = match panel_host::Handle::start(
-        channel.clone(),
-        target(),
-        SURFACE_VISIBLE.get(),
-        false,
-        Arc::default(),
-        || {},
-    ) {
-        Ok(host) => Some(Rc::new(host)),
-        Err(error) => {
-            eprintln!("NSH TSX Panel host refused to start: {error}");
-            None
-        }
-    };
-    if let Some(host) = &host {
-        SURFACE_HOST.with_borrow_mut(|slot| *slot = Rc::downgrade(host));
-    }
     let view = AppView::new(AppOptions {
         app_id: PANEL_APP_ID.to_owned(),
         host: channel.clone(),
         ..AppOptions::default()
     });
-    SURFACE_VIEW.with_borrow_mut(|slot| *slot = (surface_number, Rc::downgrade(&view)));
-    match Bundle::source(BUNDLE.to_owned()).with_capabilities_json(Some(CAPABILITIES)) {
-        Ok(bundle) => view.load(bundle.with_app_id(Some(PANEL_APP_ID)).into()),
-        Err(error) => eprintln!("NSH TSX Panel bundle refused: {error}"),
-    }
     Box::new(PanelSurface {
         view,
         channel,
-        host,
+        host: None,
+        target: None,
         _claim: claim,
     })
+}
+
+impl PanelSurface {
+    fn mount(&mut self, target: panel_host::Target) {
+        let surface_number = SURFACE_NUMBER.fetch_add(1, Ordering::Relaxed) + 1;
+        self.channel.handle(FONT_SCALE, move |call| {
+            handle_font_scale(surface_number, call)
+        });
+        match panel_host::Handle::start(
+            self.channel.clone(),
+            target,
+            SURFACE_VISIBLE.get(),
+            false,
+            Arc::default(),
+            || {},
+        ) {
+            Ok(host) => {
+                let host = Rc::new(host);
+                SURFACE_HOST.with_borrow_mut(|slot| *slot = Rc::downgrade(&host));
+                self.host = Some(host);
+            }
+            Err(error) => eprintln!("NSH TSX Panel host refused to start: {error}"),
+        }
+        SURFACE_VIEW.with_borrow_mut(|slot| *slot = (surface_number, Rc::downgrade(&self.view)));
+        match Bundle::source(BUNDLE.to_owned()).with_capabilities_json(Some(CAPABILITIES)) {
+            Ok(bundle) => self
+                .view
+                .load(bundle.with_app_id(Some(PANEL_APP_ID)).into()),
+            Err(error) => eprintln!("NSH TSX Panel bundle refused: {error}"),
+        }
+    }
+
+    fn unmount(&mut self) {
+        if self.target.take().is_none() {
+            return;
+        }
+        SURFACE_HOST.with_borrow_mut(|slot| *slot = Weak::new());
+        drop(self.host.take());
+        self.view.stop();
+        self.channel.remove_handler(FONT_SCALE);
+        SURFACE_VIEW.with_borrow_mut(|slot| *slot = (0, Weak::new()));
+    }
 }
 
 fn handle_font_scale(surface_number: u64, call: HostCall) {
@@ -103,6 +120,7 @@ struct PanelSurface {
     view: Rc<AppView>,
     channel: HostChannel,
     host: Option<Rc<panel_host::Handle>>,
+    target: Option<panel_host::Target>,
     _claim: Claim,
 }
 
@@ -111,16 +129,20 @@ impl NativeComponent for PanelSurface {
         self.view.widget()
     }
 
-    fn set_prop(&mut self, _name: &str, _value: Option<&Value>) {}
+    fn set_prop(&mut self, name: &str, value: Option<&Value>) {
+        if let Some(target) = target(name, value) {
+            if self.target.as_ref() != Some(&target) {
+                self.unmount();
+                self.target = Some(target.clone());
+                self.mount(target);
+            }
+        }
+    }
 }
 
 impl Drop for PanelSurface {
     fn drop(&mut self) {
-        SURFACE_HOST.with_borrow_mut(|slot| *slot = Weak::new());
-        drop(self.host.take());
-        self.view.stop();
-        self.channel.remove_handler(FONT_SCALE);
-        SURFACE_VIEW.with_borrow_mut(|slot| *slot = (0, Weak::new()));
+        self.unmount();
     }
 }
 

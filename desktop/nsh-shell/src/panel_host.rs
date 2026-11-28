@@ -4,8 +4,8 @@
 //!
 //! - `aleph.rpc` `{ method, params, voice_binding? }` -> `{ result }` | `{ error: { code, message } }`
 //!   Voice RPCs carry a host-only binding to the current authenticated link.
-//! - `aleph.pair` -> an error: Desktop IPC is authenticated by the operating
-//!   system, so the desktop shell never asks for pairing
+//! - `aleph.pair` exchanges a credential for a verified Remote device. Local
+//!   Desktop IPC is authenticated by the operating system.
 //! - `aleph.connect` -> opens a new Desktop IPC connection (after a drop)
 //! - `aleph.connection` -> the current connection state
 //! - event `aleph.connection` `{ state, endpoint, subject, pairing, voice_binding? }`
@@ -23,7 +23,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use aleph_client::{AlephClient, CliError, CliResult, TopicEvent};
+use aleph_client::{AlephClient, CliError, CliResult, DeviceCredential, TopicEvent};
 use aleph_protocol::panel::PANEL_HOST_UNAVAILABLE;
 use aleph_protocol::system_hello::{ClientHello, Feature, HelloParams, ProtocolVersion};
 use aleph_protocol::StreamEvent;
@@ -32,6 +32,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
+mod remote;
 mod voice;
 use voice::{CaptureOwner, VoiceSlots};
 
@@ -67,19 +68,16 @@ const LIVENESS_TICK: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Local(PathBuf),
+    Remote(String),
     #[cfg(feature = "embedded-core")]
     Bundled,
     Unavailable(&'static str),
 }
 
 impl Target {
-    /// `explicit_connect`: the shell was launched with `--connect`, a
-    /// WebSocket target the TSX Panel does not serve.
-    pub(crate) fn resolve(explicit_connect: bool, ipc: Option<OsString>) -> Target {
-        if explicit_connect {
-            return Target::Unavailable(
-                "the TSX Panel reaches only a local Gateway over Desktop IPC",
-            );
+    pub(crate) fn resolve(remote: Option<&str>, ipc: Option<OsString>) -> Target {
+        if let Some(gateway) = remote {
+            return Target::Remote(gateway.to_owned());
         }
         if !cfg!(unix) {
             return Target::Unavailable("Desktop IPC is unavailable on this platform");
@@ -145,9 +143,14 @@ struct Link {
 }
 
 impl Link {
-    fn install_client(&mut self, client: Arc<AlephClient>, voice_available: bool) {
+    fn install_client(
+        &mut self,
+        client: Arc<AlephClient>,
+        subject: Option<String>,
+        voice_available: bool,
+    ) {
         self.state = "connected";
-        self.subject = client.hello_subject();
+        self.subject = subject;
         self.client = Some(client);
         self.voice_binding = voice_available.then(Uuid::new_v4);
         self.capture = None;
@@ -168,8 +171,9 @@ impl Handle {
             .thread_name("aleph-panel-host")
             .enable_all()
             .build()?;
+        let voice_available = voice_available && !matches!(target, Target::Remote(_));
         let state = match target {
-            Target::Local(_) => "connecting",
+            Target::Local(_) | Target::Remote(_) => "connecting",
             #[cfg(feature = "embedded-core")]
             Target::Bundled => "connecting",
             Target::Unavailable(_) => "unavailable",
@@ -205,7 +209,7 @@ impl Handle {
                     None => call.reject("the Panel host has stopped"),
                 });
         }
-        shared.connect();
+        shared.connect(None, None);
         Ok(Handle {
             shared,
             runtime: Some(runtime),
@@ -286,13 +290,25 @@ impl Shared {
                 call.resolve(state);
             }
             "aleph.connect" => {
-                self.connect();
+                self.connect(None, None);
                 call.resolve(Value::Null);
             }
-            "aleph.pair" => call.resolve(error_reply(
-                PANEL_HOST_UNAVAILABLE,
-                "the desktop shell is authenticated by the operating system and does not pair",
-            )),
+            "aleph.pair" => {
+                if !matches!(self.target, Target::Remote(_)) {
+                    call.resolve(error_reply(
+                        PANEL_HOST_UNAVAILABLE,
+                        "Desktop IPC is authenticated by the operating system",
+                    ));
+                    return;
+                }
+                let pairing = serde_json::from_value::<remote::Pairing>(call.take_data())
+                    .map_err(|_| "Invalid pairing request")
+                    .and_then(remote::Pairing::credential);
+                match pairing {
+                    Ok(credential) => self.connect(Some(credential), Some(call)),
+                    Err(message) => call.resolve(error_reply(-32602, message)),
+                }
+            }
             "aleph.rpc" => {
                 let data = call.take_data();
                 self.start_rpc(data, move |reply| call.resolve(reply));
@@ -307,6 +323,11 @@ impl Shared {
     fn connection(&self) -> Value {
         let link = self.link();
         let mut state = connection_state(link.state, link.subject.as_deref());
+        if let Target::Remote(gateway) = &self.target {
+            state["endpoint"] = json!(gateway);
+            state["pairing"] = json!(link.state == "disconnected");
+            state["pairing_requires_device_id"] = json!(true);
+        }
         if let Some(binding) = link.voice_binding {
             state["voice_binding"] = json!(binding);
         }
@@ -323,7 +344,7 @@ impl Shared {
         let _ = self.host.send("aleph.connection", self.connection());
     }
 
-    fn connect(self: &Arc<Self>) {
+    fn connect(self: &Arc<Self>, credential: Option<DeviceCredential>, reply: Option<HostCall>) {
         if matches!(self.target, Target::Unavailable(_)) {
             self.publish();
             return;
@@ -332,6 +353,13 @@ impl Shared {
             let mut link = self.link();
             let pending = link.state == "connecting" && link.attempt > 0;
             if link.closed || pending || link.state == "connected" {
+                drop(link);
+                if let Some(reply) = reply {
+                    reply.resolve(error_reply(
+                        PANEL_HOST_UNAVAILABLE,
+                        "Connection is already active",
+                    ));
+                }
                 return;
             }
             link.attempt += 1;
@@ -340,32 +368,23 @@ impl Shared {
             link.client = None;
             link.attempt
         };
-        self.publish();
+        // Keep the pairing form mounted while its request is pending so that
+        // a rejected credential can be reported in the same form.
+        if reply.is_none() {
+            self.publish();
+        }
         let shared = self.clone();
         self.runtime.spawn(async move {
-            let endpoint = match &shared.target {
-                Target::Local(path) => Ok(path.clone()),
-                #[cfg(feature = "embedded-core")]
-                Target::Bundled => {
-                    aleph_desktop_host::local_server::bundled_desktop_endpoint().await
-                }
-                Target::Unavailable(reason) => Err((*reason).to_owned()),
-            };
-            let outcome = match endpoint {
-                Ok(path) => AlephClient::connect_local(&path, &hello())
-                    .await
-                    .map_err(|error| error.to_string()),
-                Err(error) => Err(error),
-            };
+            let outcome = shared.open(credential).await;
             let mut link = shared.link();
             if link.closed || link.attempt != attempt {
                 return;
             }
-            match outcome {
-                Ok((client, events)) => {
+            let answer = match outcome {
+                Ok((client, events, subject)) => {
                     let topics = client.take_topic_events();
                     let client = Arc::new(client);
-                    link.install_client(client.clone(), shared.voice_available);
+                    link.install_client(client.clone(), subject, shared.voice_available);
                     shared.playback_admission.connected(attempt, client.clone());
                     shared.runtime.spawn(forward_events(
                         Arc::downgrade(&shared),
@@ -374,15 +393,43 @@ impl Shared {
                         events,
                         topics,
                     ));
+                    json!({ "result": null })
                 }
                 Err(error) => {
-                    eprintln!("NSH TSX Panel Desktop IPC connect failed: {error}");
+                    eprintln!("NSH TSX Panel connection failed: {error}");
                     link.state = "disconnected";
+                    error_reply(PANEL_HOST_UNAVAILABLE, &error)
                 }
-            }
+            };
             drop(link);
+            if let Some(reply) = reply {
+                reply.resolve(answer);
+            }
             shared.publish();
         });
+    }
+
+    async fn open(
+        &self,
+        credential: Option<DeviceCredential>,
+    ) -> Result<(AlephClient, mpsc::Receiver<StreamEvent>, Option<String>), String> {
+        let endpoint = match &self.target {
+            Target::Remote(gateway) => {
+                return remote::connect(gateway, credential)
+                    .await
+                    .map(|(client, events, subject)| (client, events, Some(subject)))
+                    .map_err(str::to_owned);
+            }
+            Target::Local(path) => path.clone(),
+            #[cfg(feature = "embedded-core")]
+            Target::Bundled => aleph_desktop_host::local_server::bundled_desktop_endpoint().await?,
+            Target::Unavailable(reason) => return Err((*reason).to_owned()),
+        };
+        let (client, events) = AlephClient::connect_local(&endpoint, &hello())
+            .await
+            .map_err(|error| error.to_string())?;
+        let subject = client.hello_subject();
+        Ok((client, events, subject))
     }
 
     /// Whether `attempt` still owns the link: a replaced or closed connection
@@ -675,26 +722,27 @@ mod tests {
     }
 
     #[test]
-    fn remote_target_reports_unavailable() {
+    fn remote_target_takes_precedence_over_any_local_override() {
         let socket = std::env::temp_dir().join("aleph.sock");
-        assert!(matches!(
-            Target::resolve(true, Some(socket.clone().into())),
-            Target::Unavailable(_)
-        ));
+        let remote = "wss://gw.example/ws";
+        assert_eq!(
+            Target::resolve(Some(remote), Some(socket.clone().into())),
+            Target::Remote(remote.into()),
+        );
         #[cfg(feature = "embedded-core")]
-        assert_eq!(Target::resolve(false, None), Target::Bundled);
+        assert_eq!(Target::resolve(None, None), Target::Bundled);
         #[cfg(not(feature = "embedded-core"))]
         assert!(matches!(
-            Target::resolve(false, None),
+            Target::resolve(None, None),
             Target::Unavailable(_)
         ));
         assert!(matches!(
-            Target::resolve(false, Some("aleph.sock".into())),
+            Target::resolve(None, Some("aleph.sock".into())),
             Target::Unavailable(_)
         ));
         if cfg!(unix) {
             assert_eq!(
-                Target::resolve(false, Some(socket.clone().into())),
+                Target::resolve(None, Some(socket.clone().into())),
                 Target::Local(socket)
             );
         }
@@ -702,7 +750,7 @@ mod tests {
         let host = HostChannel::default();
         let handle = Handle::start(
             host,
-            Target::resolve(true, None),
+            Target::Unavailable("test transport is disabled"),
             true,
             true,
             Arc::default(),
@@ -741,7 +789,7 @@ mod tests {
     fn rpc_without_a_connection_is_host_unavailable() {
         let handle = Handle::start(
             HostChannel::default(),
-            Target::resolve(true, None),
+            Target::Unavailable("test transport is disabled"),
             true,
             true,
             Arc::default(),
