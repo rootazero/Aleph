@@ -407,11 +407,12 @@ const TEAMS_TAB = {
   },
 };
 
-test("Projects clears the selected overview when Core revokes access", async () => {
+test("Projects clears workspace and overview content when Core revokes access", async () => {
   const project = { id: "p-qa", name: "Release project", status: "active", workspace_path: "/fixture/workspace", member_ids: ["u-owner"] };
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
     key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
   let visible = true;
+  let readable = true;
   const handlers = gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
     "projects.list": () => ({ projects: visible ? [project] : [] }),
@@ -419,16 +420,35 @@ test("Projects clears the selected overview when Core revokes access", async () 
       expect(params).toEqual({ id: project.id });
       return { project };
     },
+    "projects.workspace.list": (params) => {
+      expect(params).toEqual({ project_id: project.id });
+      return { root_bound: true, entries: [{ name: "notes.txt", is_dir: false, size: 13 }] };
+    },
+    "projects.workspace.read": (params) => {
+      expect(params).toEqual({ project_id: project.id, rel_path: "notes.txt" });
+      return { content: "Project notes", truncated: false };
+    },
   });
   const rpc = handlers["aleph.rpc"];
-  handlers["aleph.rpc"] = async (call) => !visible && call.method === "projects.get"
-    ? { error: { code: -32009, message: "project not found" } }
-    : rpc(call);
+  handlers["aleph.rpc"] = async (call) => {
+    if ((!visible && call.method === "projects.get") || (!readable && call.method === "projects.workspace.read")) {
+      return { error: { code: -32009, message: "Unavailable" } };
+    }
+    return rpc(call);
+  };
   const app = await openPanel({ width: 390, host: { handlers } });
   await app.press("label:Open Projects");
   await app.waitFor("label:Open project Release project");
   await app.press("label:Open project Release project");
   await app.waitFor(project.workspace_path);
+  await app.press("Open workspace");
+  await app.waitFor("label:Open file notes.txt");
+  await app.press("label:Open file notes.txt");
+  await app.waitFor("Project notes");
+  readable = false;
+  await app.press("Refresh workspace");
+  await app.waitFor("This workspace item is unavailable.");
+  expect(app.shows("Project notes")).toBe(false);
   visible = false;
   await app.press("Refresh projects");
   await app.waitFor("This project is unavailable.");

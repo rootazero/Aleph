@@ -465,17 +465,46 @@ async function verifyUsage(page, frames, step, shot) {
   step('dashboard_runtime_usage', { narrowWidth: 390, slots: counters.global_total, lanes: lanes.length });
 }
 
-async function verifyProjects(page, frames, step, shot) {
+async function verifyProjectWorkspace(page, frames, step, shot) {
+  await page.getByText('Open workspace', { exact: true }).click();
+  await page.getByLabel('Open folder empty', { exact: true }).click();
+  await page.getByText('This folder is empty.', { exact: true }).waitFor();
+  await page.getByText('Parent folder', { exact: true }).click();
+  await page.getByLabel('Open folder docs', { exact: true }).click();
+  await page.getByLabel('Open file sample.txt', { exact: true }).click();
+  await page.getByText('S5 scoped workspace preview', { exact: true }).waitFor();
+
+  const reads = frames.filter(({ request }) => request.method.startsWith('projects.workspace.'));
+  assert.deepEqual(reads.map(({ request }) => [request.method, request.params.rel_path]), [
+    ['projects.workspace.list', undefined],
+    ['projects.workspace.list', 'empty'],
+    ['projects.workspace.list', undefined],
+    ['projects.workspace.list', 'docs'],
+    ['projects.workspace.read', 'docs/sample.txt'],
+  ]);
+  assert(reads.every(({ request }) => request.params.project_id === 'p-s5-visible'));
+  assert.deepEqual(reads[0].response.result.entries.map(({ name }) => name), ['docs', 'empty']);
+  assert.deepEqual(reads[1].response.result, { root_bound: true, entries: [] });
+  assert.deepEqual(reads[4].response.result, { content: 'S5 scoped workspace preview\n', truncated: false });
+  await page.screenshot({ path: shot('project-workspace-narrow') });
+  await page.getByText('Project overview', { exact: true }).click();
+  await page.getByText('Members · 1', { exact: true }).waitFor();
+  assert.equal(await page.getByText('S5 scoped workspace preview', { exact: true }).count(), 0);
+  step('project_workspace', { narrowWidth: 390, preview: 'docs/sample.txt', reads: reads.length });
+}
+
+async function verifyProjects(page, frames, step, shot, withWorkspace) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Projects', { exact: true }).click();
   await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
-  await page.getByText('No workspace bound', { exact: true }).waitFor();
+  if (!withWorkspace) await page.getByText('No workspace bound', { exact: true }).waitFor();
   await page.getByText('Members · 1', { exact: true }).waitFor();
   assert.deepEqual(frames.map(({ request }) => request.method), ['projects.list', 'projects.get']);
   assert.deepEqual(frames[0].response.result.projects.map(({ id }) => id), ['p-s5-visible']);
   assert.deepEqual(frames[1].request.params, { id: 'p-s5-visible' });
   assert.equal(frames[1].response.result.project.name, 'S5 shared project room');
   await page.screenshot({ path: shot('project-overview-narrow') });
+  if (withWorkspace) await verifyProjectWorkspace(page, frames, step, shot);
   await page.getByText('All projects', { exact: true }).click();
   await page.getByLabel('Open project S5 shared project room', { exact: true }).waitFor();
   assert.equal(await page.getByText('S5 foreign project room', { exact: true }).count(), 0);
@@ -593,7 +622,7 @@ async function run(fixturePath) {
     if (fixture.usage) await verifyUsage(page, usageFrames, step, shot);
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, step, shot);
     if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot);
-    if (fixture.projects) await verifyProjects(page, projectFrames, step, shot);
+    if (fixture.projects) await verifyProjects(page, projectFrames, step, shot, fixture.project_workspace);
     await page.getByLabel('Open Sessions').click();
     await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
     step('sessions_listed');
