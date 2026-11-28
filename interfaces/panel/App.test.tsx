@@ -457,6 +457,38 @@ test("Projects clears workspace and overview content when Core revokes access", 
   await app.waitFor("No visible projects.");
 });
 
+test("Projects follows Core management access and confirms a rename", async () => {
+  let project = { id: "p-qa", name: "Release project", status: "active", workspace_path: null,
+    member_ids: ["u-owner"], manageable: false };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "projects.rename": (params) => {
+      expect(params).toEqual({ id: project.id, name: "Release project updated" });
+      project = { ...project, name: "Release project updated" };
+      return { project };
+    },
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Projects");
+  await app.waitFor("label:Open project Release project");
+  await app.press("label:Open project Release project");
+  await app.waitFor("Open workspace");
+  expect(app.shows("Rename project")).toBe(false);
+  project = { ...project, manageable: true };
+  await app.press("Refresh projects");
+  await app.waitFor("Rename project");
+  await app.press("Rename project");
+  await app.type("label:Project name", " updated  ");
+  await app.press("Save project name");
+  await app.waitFor("Project name saved.");
+  await app.waitFor("Release project updated");
+  expect(rpcCalls(app, "projects.rename")).toBe(1);
+});
+
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
   let detailAvailable = false;

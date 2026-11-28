@@ -449,7 +449,7 @@ verified = true
                 else:
                     key = desktop_phases(desktop, gateway, phases, report, args.nebula, args.native_view)
 
-                if args.projects or args.project_workspace:
+                if args.projects or args.project_workspace or args.project_rename:
                     require(gateway.stop() == 0, 'Gateway did not shut down for project fixture setup')
                     seed_project_directory(aleph, args.project_workspace)
                     gateway.start()
@@ -489,8 +489,9 @@ verified = true
                     'usage': args.usage,
                     'gateway_logs': args.gateway_logs,
                     'subagents': args.subagents,
-                    'projects': args.projects or args.project_workspace,
+                    'projects': args.projects or args.project_workspace or args.project_rename,
                     'project_workspace': args.project_workspace,
+                    'project_rename': args.project_rename,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': seed_observation(aleph) if args.observation else None,
@@ -544,6 +545,10 @@ verified = true
                     require(not (aleph / 'agents' / 's5-qa-created').exists(), 'Deleted Agent persona directory remains live')
                     require('s5-qa-created' not in (aleph / 'config.toml').read_text(encoding='utf-8'),
                             'Deleted Agent remains in the persisted configuration')
+                if args.project_rename:
+                    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                        row = db.execute('SELECT name FROM projects WHERE id = ?', ('p-s5-visible',)).fetchone()
+                    require(row == ('S5 shared project revised',), 'Project rename did not persist')
                 web_report = json.loads((out / 'web-report.json').read_text(encoding='utf-8'))
                 web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                 if desktop is not None:
@@ -684,6 +689,7 @@ def main():
     parser.add_argument('--subagents', action='store_true', help='verify the scoped subagent tree with an idle Gateway')
     parser.add_argument('--projects', action='store_true', help='verify the scoped project directory and room overview')
     parser.add_argument('--project-workspace', action='store_true', help='verify the project directory and scoped workspace text preview')
+    parser.add_argument('--project-rename', action='store_true', help='verify the project directory and persist a new fixture room name')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
     parser.add_argument('--agent-file-create', action='store_true', help='create an empty canonical identity file in the fixture')
