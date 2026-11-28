@@ -127,24 +127,34 @@ pub(crate) fn dimensions(rows: u16, cols: u16) -> (u16, u16) {
 }
 
 pub fn shell_label(command: Option<&str>) -> String {
-    command
-        .map(str::to_owned)
-        .unwrap_or_else(|| default_shell(&baseline()).1)
+    command.map(str::to_owned).unwrap_or_else(|| {
+        let env = baseline();
+        #[cfg(windows)]
+        let (_, label, _) = default_shell(&env);
+        #[cfg(unix)]
+        let label = default_cwd(&env)
+            .and_then(|cwd| default_shell(&env, &cwd))
+            .map_or_else(|_| "/bin/sh".into(), |(_, label, _)| label);
+        label
+    })
+}
+
+fn default_cwd(env: &BTreeMap<OsString, OsString>) -> io::Result<PathBuf> {
+    let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
+    env.get(OsStr::new(home_key))
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
+        .map(Ok)
+        .unwrap_or_else(std::env::current_dir)
 }
 
 impl Launch {
     fn new(options: &TerminalSpawn) -> io::Result<Self> {
         let params = &options.params;
         let mut env = baseline();
-        let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
         let cwd = match &params.cwd {
             Some(cwd) => std::path::absolute(cwd)?,
-            None => env
-                .get(OsStr::new(home_key))
-                .map(PathBuf::from)
-                .filter(|path| path.is_dir())
-                .map(Ok)
-                .unwrap_or_else(std::env::current_dir)?,
+            None => default_cwd(&env)?,
         };
         let (program, label, args) = match &params.command {
             Some(program) => (
@@ -152,6 +162,9 @@ impl Launch {
                 program.clone(),
                 params.args.iter().map(OsString::from).collect(),
             ),
+            #[cfg(unix)]
+            None => default_shell(&env, &cwd)?,
+            #[cfg(windows)]
             None => default_shell(&env),
         };
         for (key, value) in &params.env {
@@ -175,12 +188,18 @@ impl Launch {
                     .then_some(value)
             })
         });
-        let program = resolve_program(&program, &cwd, path).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                format!("shell program {label:?} was not found"),
-            )
-        })?;
+        // The Unix default already selected and checked the executable using
+        // the baseline PATH, before applying the child's environment overrides.
+        let program = if cfg!(windows) || params.command.is_some() {
+            resolve_program(&program, &cwd, path).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("shell program {label:?} was not found"),
+                )
+            })?
+        } else {
+            program
+        };
         let (rows, cols) = dimensions(params.rows, params.cols);
         Ok(Self {
             program,
@@ -197,7 +216,7 @@ impl Launch {
 }
 
 fn resolve_program(program: &Path, cwd: &Path, path: Option<&OsString>) -> Option<PathBuf> {
-    fn existing(path: PathBuf) -> Option<PathBuf> {
+    find_program(program, cwd, path, |path| {
         if path.is_file() {
             return Some(path);
         }
@@ -206,37 +225,56 @@ fn resolve_program(program: &Path, cwd: &Path, path: Option<&OsString>) -> Optio
             return Some(path.with_extension("exe"));
         }
         None
-    }
+    })
+}
 
+fn find_program(
+    program: &Path,
+    cwd: &Path,
+    path: Option<&OsString>,
+    check: impl Fn(PathBuf) -> Option<PathBuf>,
+) -> Option<PathBuf> {
     if program.is_absolute() || program.components().count() != 1 || program.as_os_str().is_empty()
     {
-        return existing(cwd.join(program));
+        return check(cwd.join(program));
     }
     path.into_iter()
         .flat_map(std::env::split_paths)
-        .find_map(|dir| existing(cwd.join(dir).join(program)))
+        .find_map(|dir| check(cwd.join(dir).join(program)))
 }
 
 #[cfg(unix)]
-fn default_shell(env: &BTreeMap<OsString, OsString>) -> (PathBuf, String, Vec<OsString>) {
+fn default_shell(
+    env: &BTreeMap<OsString, OsString>,
+    cwd: &Path,
+) -> io::Result<(PathBuf, String, Vec<OsString>)> {
     use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
 
-    let program = env
-        .get(OsStr::new("SHELL"))
+    let cwd = std::path::absolute(cwd)?;
+    let path = env.get(OsStr::new("PATH"));
+    let resolve = |name: &OsStr| {
+        let program = find_program(Path::new(name), &cwd, path, |path| {
+            if !path.is_file() {
+                return None;
+            }
+            let name = CString::new(path.as_os_str().as_bytes()).ok()?;
+            let status = unsafe {
+                libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS)
+            };
+            (status == 0).then_some(path)
+        })?;
+        Some((program, name.to_string_lossy().into_owned(), Vec::new()))
+    };
+
+    // Resolve each candidate once. Keep its original spelling for the label
+    // and hand the checked absolute path to the native login-shell launch.
+    env.get(OsStr::new("SHELL"))
         .and_then(|shell| shell.to_str())
-        .filter(|shell| {
-            Path::new(shell).is_file()
-                && CString::new(shell.as_bytes())
-                    .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::X_OK) } == 0)
-        })
-        .map(OsString::from)
-        .or_else(account_shell)
-        .unwrap_or_else(|| "/bin/sh".into());
-    (
-        PathBuf::from(&program),
-        program.to_string_lossy().into_owned(),
-        Vec::new(),
-    )
+        .and_then(|shell| resolve(OsStr::new(shell)))
+        .or_else(|| account_shell().as_deref().and_then(resolve))
+        .or_else(|| resolve(OsStr::new("/bin/sh")))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no executable default shell"))
 }
 
 #[cfg(unix)]
@@ -265,11 +303,11 @@ fn account_shell() -> Option<OsString> {
             return None;
         }
         let shell = unsafe { (*result).pw_shell };
-        if shell.is_null() || unsafe { libc::access(shell, libc::X_OK) } != 0 {
+        if shell.is_null() {
             return None;
         }
         let path = OsStr::from_bytes(unsafe { CStr::from_ptr(shell) }.to_bytes());
-        return Path::new(path).is_file().then(|| path.to_owned());
+        return Some(path.to_owned());
     }
 }
 

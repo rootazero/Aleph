@@ -979,6 +979,55 @@ mod tests {
         );
     }
 
+    #[test]
+    fn delayed_launch_registration_retains_the_child_until_rejection_settles() {
+        let (connection, mut peer) = UnixStream::pair().unwrap();
+        connection.set_read_timeout(Some(CLEANUP_WAIT)).unwrap();
+        peer.set_read_timeout(Some(CLEANUP_WAIT)).unwrap();
+        let owner = Owner::Remote(Arc::new(Guardian {
+            connection,
+            available: Mutex::new(true),
+        }));
+        let cwd = tempfile::tempdir().unwrap();
+        let launch = Launch {
+            program: "/bin/sh".into(),
+            args: ["-c", ": > started"].map(Into::into).into(),
+            env: Default::default(),
+            cwd: cwd.path().into(),
+            login: false,
+            rows: 24,
+            cols: 80,
+            label: "sh".into(),
+        };
+        let (done, result) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                done.send(spawn(launch, &owner).err()).unwrap();
+            });
+            let mut request = [0; 13];
+            peer.read_exact(&mut request).unwrap();
+            assert_eq!(request[0], REGISTER);
+            let pid = i32::from_ne_bytes(request[1..5].try_into().unwrap());
+            let birth = u64::from_ne_bytes(request[5..].try_into().unwrap());
+            assert!(matches!(
+                result.recv_timeout(Duration::from_millis(50)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ));
+            assert_eq!(identity(pid).unwrap().unwrap().identity.birth, birth);
+            assert!(!cwd.path().join("started").exists());
+            peer.write_all(&[1]).unwrap();
+            let error = result.recv_timeout(CLEANUP_WAIT).unwrap().unwrap();
+            assert_eq!(
+                error.to_string(),
+                "terminal guardian could not verify the session"
+            );
+            assert!(!identity(pid)
+                .unwrap()
+                .is_some_and(|process| process.identity.birth == birth));
+            assert!(!cwd.path().join("started").exists());
+        });
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn concurrent_rejected_launches_close_both_child_gates() {
