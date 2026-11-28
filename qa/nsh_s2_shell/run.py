@@ -111,6 +111,25 @@ def seed_nebula(aleph, dense):
     (own / 'nebula-oversize.md').write_text(oversized, encoding='utf-8')
 
 
+def seed_raw_memory(aleph):
+    rows = [('main__u-owner', f'Owner raw record {index:02d}', index) for index in range(21)]
+    rows += [('main', 'Organization raw fixture', 21), ('main__u-s5-foreign', 'Foreign raw fixture', 22)]
+    with sqlite3.connect(aleph / 'metadata.db') as db:
+        for partition, body, index in rows:
+            record_id = f's5-raw-{index:02d}'
+            file_id = f'81465d04-df46-46dc-9cd2-{index:012d}'
+            created_at = 1_700_000_000 + index
+            digest = hashlib.sha256(partition.encode()).hexdigest()
+            folder = aleph / 'raw' / 'memories' / digest
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f'{file_id.replace("-", "")}.md').write_text(
+                f'---\nid: {record_id}\nagent_id: {partition}\nsource: transcript\ncreated_at: {created_at}\n---\n{body}',
+                encoding='utf-8')
+            db.execute('''INSERT INTO raw_memory_index
+                (id, file_id, agent_id, source, is_processed, created_at) VALUES (?, ?, ?, 'transcript', 1, ?)''',
+                       (record_id, file_id, partition, created_at))
+
+
 def seed_project_directory(aleph, with_workspace):
     workspace = None
     if with_workspace:
@@ -443,7 +462,7 @@ def receipt(args):
         aleph.mkdir(mode=0o700)
         port = fixture_port()
         write_config(aleph, port, args.web,
-                     memory_enabled=args.dashboard or args.project_memory or args.nebula in ('normal', 'dense'),
+                     memory_enabled=args.dashboard or args.project_memory or args.memory_raw or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog,
                      cron_enabled=args.scheduled_jobs)
         if args.project_memory:
@@ -505,6 +524,9 @@ verified = true
                     report['desktop'] = 'not run (web-only)'
                 else:
                     key = desktop_phases(desktop, gateway, phases, report, args.nebula, args.native_view)
+
+                if args.memory_raw:
+                    seed_raw_memory(aleph)
 
                 with_projects = (args.projects or args.project_workspace or args.project_rename or args.project_archive
                                  or args.project_members or args.project_workspace_bind or args.project_channels
@@ -590,6 +612,7 @@ verified = true
                     'observe_tasks': args.observation,
                     'team_details': args.team_details,
                     'team_task_activity': args.team_task_activity,
+                    'memory_raw': args.memory_raw,
                 }
                 fixture_path = root / 'web-fixture.json'
                 fixture_path.write_text(json.dumps(fixture), encoding='utf-8')
@@ -840,6 +863,7 @@ def main():
     parser.add_argument('--agent-settings', action='store_true', help='save and verify Agent identity, model and admission settings')
     parser.add_argument('--agent-catalog', action='store_true', help='exercise Agent channel, team and skill configuration views')
     parser.add_argument('--agent-manage', action='store_true', help='create, rename, set default and delete a synthetic Agent')
+    parser.add_argument('--memory-raw', action='store_true', help='verify scoped raw memory list and search')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')
