@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use super::{ContainedTerminal, ExitEvidence, Launch, CLEANUP_WAIT};
 
 const POLL: Duration = Duration::from_millis(10);
+const CHILD_EXIT_POLL_MS: libc::c_int = 100;
+const LAUNCH_GATE_WAIT: Duration = Duration::from_secs(8);
 const CHANNEL_FD: i32 = 3;
 const REGISTER: u8 = 1;
 const REAP: u8 = 2;
@@ -39,7 +41,8 @@ impl Owner {
         connection.set_read_timeout(Some(CLEANUP_WAIT + Duration::from_secs(1)))?;
         connection.set_write_timeout(Some(CLEANUP_WAIT))?;
         Ok(Self::Remote(Arc::new(Guardian {
-            connection: Mutex::new(Some(connection)),
+            connection,
+            available: Mutex::new(true),
         })))
     }
 
@@ -50,8 +53,7 @@ impl Owner {
             Self::FailReapOnce(_) => register_leader(session),
             Self::Remote(guardian) => guardian.send(REGISTER, session),
             #[cfg(all(test, target_os = "linux"))]
-            Self::RejectAtGate(barrier, ready) => {
-                barrier.wait();
+            Self::RejectAtGate(_, ready) => {
                 ready.send(session.pid).unwrap();
                 Err(io::Error::other("rejected at launch gate"))
             }
@@ -81,21 +83,25 @@ impl Owner {
 }
 
 pub(crate) struct Guardian {
-    connection: Mutex<Option<UnixStream>>,
+    // Keep the descriptor reserved for the lifetime of the owner so a shell's
+    // pre_exec can close its inherited copy even after an exchange fails.
+    connection: UnixStream,
+    available: Mutex<bool>,
 }
 
 impl Guardian {
     fn send(&self, command: u8, session: Identity) -> io::Result<()> {
-        let mut slot = self
-            .connection
+        let mut available = self
+            .available
             .lock()
             .unwrap_or_else(|error| error.into_inner());
-        let mut connection = slot.take().ok_or_else(|| {
-            io::Error::new(
+        if !*available {
+            return Err(io::Error::new(
                 io::ErrorKind::BrokenPipe,
                 "terminal guardian connection lost",
-            )
-        })?;
+            ));
+        }
+        let mut connection = &self.connection;
         let mut message = [0; 13];
         message[0] = command;
         message[1..5].copy_from_slice(&session.pid.to_ne_bytes());
@@ -105,12 +111,11 @@ impl Guardian {
             .write_all(&message)
             .and_then(|()| connection.read_exact(&mut reply))
         {
-            // A timed-out or partial exchange destroys the framing. Shut down
-            // even if a pre-exec child still has an inherited descriptor.
+            // A timed-out or partial exchange destroys the framing.
+            *available = false;
             let _ = connection.shutdown(std::net::Shutdown::Both);
             return Err(error);
         }
-        *slot = Some(connection);
         if reply[0] == 0 {
             Ok(())
         } else {
@@ -147,16 +152,25 @@ pub fn supervise_stdio() -> io::Result<()> {
     let null = std::fs::OpenOptions::new().write(true).open("/dev/null")?;
     nonnegative(unsafe { libc::dup2(null.as_raw_fd(), libc::STDOUT_FILENO) })?;
     connection.set_read_timeout(Some(CLEANUP_WAIT))?;
+    connection.set_write_timeout(Some(CLEANUP_WAIT))?;
     let mut sessions = HashMap::new();
-    let result = guardian_loop(&mut connection, &mut sessions);
+    let result = guardian_loop(
+        &mut connection,
+        io::stdin().as_fd(),
+        &mut child,
+        &mut sessions,
+    );
     drop(connection);
     let cleanup = reap_registered(&mut sessions, &mut HashSet::new());
     // The execution child owns std::process::Child handles for its leaders.
     // Once it exits, the Linux subreaper can also wait its adopted jobs.
-    let status = child.wait()?;
+    let status = child.wait();
     #[cfg(target_os = "linux")]
-    reap_adopted()?;
+    let adopted = reap_adopted();
     result.and(cleanup)?;
+    let status = status?;
+    #[cfg(target_os = "linux")]
+    adopted?;
     if status.success() {
         Ok(())
     } else {
@@ -181,7 +195,9 @@ fn reap_registered(
                 "terminal guardian: session {} cleanup: {error}",
                 identity.pid
             );
-            result = Err(error);
+            if result.is_ok() {
+                result = Err(error);
+            }
             true
         }
     });
@@ -219,11 +235,18 @@ fn reap_adopted() -> io::Result<()> {
 
 fn guardian_loop(
     connection: &mut UnixStream,
+    core: BorrowedFd<'_>,
+    child: &mut Child,
     sessions: &mut HashMap<i32, Identity>,
 ) -> io::Result<()> {
     let mut core_open = true;
     let mut settled = HashSet::new();
     loop {
+        // try_wait observes our own child through the OS and caches its status
+        // for the final wait, independently of either transport descriptor.
+        if child.try_wait()?.is_some() {
+            return Ok(());
+        }
         let mut fds = [
             libc::pollfd {
                 fd: connection.as_raw_fd(),
@@ -231,12 +254,12 @@ fn guardian_loop(
                 revents: 0,
             },
             libc::pollfd {
-                fd: if core_open { libc::STDIN_FILENO } else { -1 },
+                fd: if core_open { core.as_raw_fd() } else { -1 },
                 events: 0,
                 revents: 0,
             },
         ];
-        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) } < 0 {
+        if unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, CHILD_EXIT_POLL_MS) } < 0 {
             let error = io::Error::last_os_error();
             if error.kind() == io::ErrorKind::Interrupted {
                 continue;
@@ -368,18 +391,28 @@ pub(super) fn spawn(launch: Launch, owner: &Owner) -> io::Result<ContainedTermin
     let reader = master.try_clone()?;
     let writer = master.try_clone()?;
 
-    // Darwin's socketpair sets FD_CLOEXEC after allocating the descriptors.
-    // Hold other terminal forks until these sockets are marked and this
-    // child reaches its gate. Registration can then proceed independently.
-    #[cfg(target_os = "macos")]
-    let gate_allocation = {
-        static LOCK: Mutex<()> = Mutex::new(());
-        LOCK.lock().unwrap_or_else(|error| error.into_inner())
-    };
+    #[cfg(all(test, target_os = "linux"))]
+    if let Owner::RejectAtGate(barrier, _) = owner {
+        barrier.wait();
+    }
+    // Even CLOEXEC descriptors are inherited until exec. Serialize native
+    // terminal launches until the gate endpoints and child handoff are settled.
+    static LAUNCH_LOCK: Mutex<()> = Mutex::new(());
+    let launch_lock = LAUNCH_LOCK
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
     let (mut ready, ready_to_parent) = UnixStream::pair()?;
     ready.set_read_timeout(Some(CLEANUP_WAIT))?;
+    ready_to_parent.set_write_timeout(Some(CLEANUP_WAIT))?;
     let (gate_from_parent, mut gate) = UnixStream::pair()?;
+    // The child must also leave the gate if registration doesn't finish.
+    gate_from_parent.set_read_timeout(Some(LAUNCH_GATE_WAIT))?;
+    gate.set_write_timeout(Some(CLEANUP_WAIT))?;
     let (parent_ready, parent_gate) = (ready.as_raw_fd(), gate.as_raw_fd());
+    let guardian_fd = match owner {
+        Owner::Remote(guardian) => Some(guardian.connection.as_raw_fd()),
+        _ => None,
+    };
     let mut command = Command::new(&launch.program);
     if launch.login {
         let name = launch
@@ -405,6 +438,9 @@ pub(super) fn spawn(launch: Launch, owner: &Owner) -> io::Result<ContainedTermin
         command.pre_exec(move || {
             libc::close(parent_ready);
             libc::close(parent_gate);
+            if let Some(fd) = guardian_fd {
+                libc::close(fd);
+            }
             nonnegative(libc::setsid())?;
             #[cfg(target_os = "linux")]
             let set_controlling_tty = libc::TIOCSCTTY;
@@ -430,41 +466,50 @@ pub(super) fn spawn(launch: Launch, owner: &Owner) -> io::Result<ContainedTermin
             Ok(())
         });
     }
-    #[cfg(all(test, target_os = "linux"))]
-    if let Owner::RejectAtGate(barrier, _) = owner {
-        barrier.wait();
-    }
     let (child, session) = std::thread::scope(|scope| {
         let spawn = std::thread::Builder::new().spawn_scoped(scope, move || command.spawn())?;
         let mut pid = [0; 4];
+        let received = ready.read_exact(&mut pid);
+        let closed_before_ready =
+            matches!(&received, Err(error) if error.kind() == io::ErrorKind::UnexpectedEof);
         let mut registered = None;
-        let launch_result = (|| {
-            let received = ready.read_exact(&mut pid);
-            #[cfg(target_os = "macos")]
-            drop(gate_allocation);
-            received?;
+        let launch_result = received.and_then(|()| {
             let session = identity(i32::from_ne_bytes(pid))?
                 .ok_or_else(|| io::Error::other("PTY launch gate lost its process"))?
                 .identity;
             owner.register(session)?;
             registered = Some(session);
             gate.write_all(&[1])?;
-            Ok::<_, io::Error>(session)
-        })();
-        // Closing the local descriptor is insufficient: another in-flight
-        // fork can have inherited the write end while its own gate is closed.
+            Ok(session)
+        });
+        // Wake the child while reserving both parent descriptor numbers until
+        // pre_exec has closed its inherited copies, even if readiness timed out.
         let _ = gate.shutdown(std::net::Shutdown::Write);
-        drop(gate);
         let child_result = spawn
             .join()
-            .map_err(|_| io::Error::other("PTY launch thread panicked"))?;
+            .map_err(|_| io::Error::other("PTY launch thread panicked"))
+            .and_then(|result| result);
+        drop(gate);
+        drop(ready);
+        drop(launch_lock);
         match (launch_result, child_result) {
             (Ok(session), Ok(child)) => Ok((child, session)),
             (gate_result, child_result) => {
                 if let Some(session) = registered {
-                    owner.reap(session)?;
+                    if let Err(error) = owner.reap(session) {
+                        eprintln!("terminal launch: session {} cleanup: {error}", session.pid);
+                    }
                 }
-                Err(child_result.err().or_else(|| gate_result.err()).unwrap())
+                let gate_error = gate_result.err();
+                let child_error = child_result.err();
+                // A pre-exec failure closes readiness without a message.
+                // Otherwise the first gate error precedes child cancellation.
+                let first_error = if closed_before_ready {
+                    child_error.or(gate_error)
+                } else {
+                    gate_error.or(child_error)
+                };
+                Err(first_error.unwrap())
             }
         }
     })?;
@@ -882,13 +927,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn guardian_observes_its_child_exit_with_both_peers_open() {
+        let (mut connection, peer) = UnixStream::pair().unwrap();
+        let (core, core_peer) = UnixStream::pair().unwrap();
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exit 23"])
+            .spawn()
+            .unwrap();
+        let (finished, receipt) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let mut sessions = HashMap::new();
+                guardian_loop(&mut connection, core.as_fd(), &mut child, &mut sessions).unwrap();
+                finished.send(child.wait().unwrap().code()).unwrap();
+            });
+            let status = receipt.recv_timeout(CLEANUP_WAIT);
+            drop((peer, core_peer));
+            assert_eq!(status, Ok(Some(23)));
+        });
+    }
+
+    #[test]
     fn timed_out_reap_cannot_release_a_different_launch_gate() {
         let (connection, mut peer) = UnixStream::pair().unwrap();
         connection
             .set_read_timeout(Some(Duration::from_millis(40)))
             .unwrap();
         let guardian = Guardian {
-            connection: Mutex::new(Some(connection)),
+            connection,
+            available: Mutex::new(true),
         };
         let first = Identity { pid: 101, birth: 1 };
         let second = Identity { pid: 102, birth: 2 };
