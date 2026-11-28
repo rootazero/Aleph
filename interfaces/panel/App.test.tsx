@@ -608,6 +608,34 @@ test("Project channels show Core bindings and clear the overview when access is 
   expect(rpcCalls(app, "projects.channel.list")).toBe(2);
 });
 
+test("Opening an empty project conversation reads and sends with the claimed room", async () => {
+  const project = { id: "p-room", name: "Release project", status: "active", workspace_path: null,
+    member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
+  const key = "agent:main:main:p-room";
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const { handlers } = chatGateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "projects.room_session": () => ({ id: project.id, session_key: key }),
+    "chat.history": () => ({ session_key: key, messages: [], active_run: null }),
+    "chat.send": () => ({ session_key: key, run_id: "r-1", streaming: true }),
+  });
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Projects");
+  await app.waitFor("label:Open project Release project");
+  await app.press("label:Open project Release project");
+  await app.waitFor("Open project chat");
+  await app.press("Open project chat");
+  await app.waitFor("label:Message");
+  await app.type("label:Message", "First project turn");
+  await app.press("Send");
+  expect(rpcParams(app, "projects.room_session")).toEqual([{ id: project.id }]);
+  expect(rpcParams(app, "chat.history")[0]).toMatchObject({ session_key: key, room_project_id: project.id });
+  expect(rpcParams(app, "chat.send")[0]).toMatchObject({ session_key: key, project_id: project.id, message: "First project turn" });
+});
+
 test("Creating a project waits for Core and refreshes the returned project", async () => {
   const project = { id: "p-created", name: "Release project", status: "active", workspace_path: null,
     member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };

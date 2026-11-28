@@ -557,6 +557,46 @@ async function verifyProjectChannels(page, frames, step, shot) {
   step('project_channels', { narrowWidth: 390, projectId });
 }
 
+async function verifyProjectChat(page, projects, chat, step, shot, reply) {
+  const projectId = 'p-s5-visible';
+  const prompt = 'S5 first project message';
+  await page.getByLabel('Open Projects', { exact: true }).click();
+  await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
+  await page.getByText('Open project chat', { exact: true }).click();
+  await page.getByText('No messages yet', { exact: true }).waitFor();
+  const claims = () => projects.filter(({ request }) => request.method === 'projects.room_session');
+  assert.equal(claims().length, 1);
+  const sessionKey = claims()[0].response.result.session_key;
+  assert.equal(claims()[0].response.result.id, projectId);
+  const history = () => chat.filter(({ request }) => request.method === 'chat.history');
+  assert.deepEqual(history()[0].response.result.messages, []);
+  assert.equal(history()[0].request.params.room_project_id, projectId);
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill(prompt);
+  await composer.press('Enter');
+  await page.getByText(reply, { exact: true }).first().waitFor();
+  const sends = chat.filter(({ request }) => request.method === 'chat.send');
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].request.params.project_id, projectId);
+  assert.equal(sends[0].request.params.session_key, sessionKey);
+  assert.equal(sends[0].response.result.session_key, sessionKey);
+  const beforeReopen = history().length;
+  await page.getByLabel('Open Projects', { exact: true }).click();
+  await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
+  await page.getByText('Open project chat', { exact: true }).click();
+  await page.getByText(reply, { exact: true }).waitFor();
+  assert.equal(claims().length, 2);
+  assert.equal(claims()[1].response.result.session_key, sessionKey);
+  const reopened = history().slice(beforeReopen).find(({ response }) =>
+    response?.result?.messages.some(({ content }) => content === reply));
+  assert.ok(reopened, 'Reopening the project did not read the reply from Core history');
+  assert.equal(reopened.request.params.room_project_id, projectId);
+  await page.screenshot({ path: shot('project-chat-narrow') });
+  step('project_chat', { narrowWidth: 390, projectId, sessionKey });
+  await page.getByLabel('Open Overview', { exact: true }).click();
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifyProjects(page, frames, step, shot, fixture) {
   const { project_workspace: withWorkspace, project_rename: rename, project_archive: archive } = fixture;
   const name = rename ? 'S5 shared project revised' : 'S5 shared project room';
@@ -704,6 +744,7 @@ async function run(fixturePath) {
     const logFrames = fixture.gateway_logs ? recordRpcFrames(page, 'daemon.logs') : [];
     const subagentFrames = fixture.subagents ? recordRpcFrames(page, 'subagent.') : [];
     const projectFrames = fixture.projects ? recordRpcFrames(page, 'projects.') : [];
+    const roomChatFrames = fixture.project_chat_reply ? recordRpcFrames(page, 'chat.') : [];
     const agentFrames = recordRpcFrames(page, 'agents.');
     const providerFrames = recordRpcFrames(page, 'providers.');
     const principalFrames = recordRpcFrames(page, 'users.');
@@ -749,6 +790,10 @@ async function run(fixturePath) {
     await page.getByLabel('Open Sessions').click();
     await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
     step('sessions_listed');
+    if (fixture.project_chat_reply) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await verifyProjectChat(page, projectFrames, roomChatFrames, step, shot, fixture.project_chat_reply);
+    }
     await page.getByLabel('Open Agents', { exact: true }).click();
     await page.getByText('Main Agent', { exact: true }).waitFor({ timeout: 15000 });
     await page.getByText('Default agent', { exact: true }).waitFor({ timeout: 15000 });
@@ -775,11 +820,15 @@ async function run(fixturePath) {
     await page.screenshot({ path: shot('agents-narrow') });
     step('agent_directory', { defaultAgent: 'main', reads: agentFrames.length, narrowWidth: 390 });
     await page.getByLabel('Open agent Main Agent', { exact: true }).click();
-    await page.getByText('Model · System default', { exact: true }).waitFor();
+    await page.getByText(/^Workspace files · \d+$/).waitFor();
     const details = agentFrames.filter(({ request }) => request.method === 'agents.get');
     assert.equal(details.length, 1);
     assert.deepEqual(details[0].request.params, { id: 'main' });
-    assert.equal(details[0].response.result.definition.id, 'main');
+    const definition = details[0].response.result.definition;
+    assert.equal(definition.id, 'main');
+    const model = typeof definition.model === 'string' ? definition.model
+      : definition.model ? `${definition.model.provider} / ${definition.model.model}` : 'System default';
+    await page.getByText(`Model · ${model}`, { exact: true }).waitFor();
     await page.screenshot({ path: shot('agent-overview-narrow') });
     if (fixture.agent_files) {
       await page.getByLabel('Agent workspace files', { exact: true }).click();

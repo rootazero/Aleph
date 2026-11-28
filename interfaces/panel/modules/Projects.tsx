@@ -89,6 +89,29 @@ export function Projects(props: { sdk: PanelSdk }) {
     }
   }
 
+  async function openRoom(project: Project) {
+    if (writing()) return;
+    const request = generation;
+    const current = () => request === generation && sdk.active();
+    writing.set(true);
+    notice.set(null);
+    error.set(null);
+    try {
+      const result = await sdk.invoke("projects.room_session", { id: project.id }) as { id: string; session_key: string };
+      if (!current()) return;
+      if (result.id !== project.id || !result.session_key ||
+          !sdk.navigate("aleph:chat", { session_key: result.session_key, room_project_id: project.id })) {
+        error.set("Unable to open the project conversation.");
+      }
+    } catch (failure) {
+      if (!current()) return;
+      if (failure instanceof RpcError && failure.code === -32009) projectUnavailable();
+      else error.set("Unable to open the project conversation.");
+    } finally {
+      if (current()) writing.set(false);
+    }
+  }
+
   async function change(project: Project, action: "rename" | "archive") {
     const name = renameDraft()?.trim();
     if (!project.manageable || writing()) return;
@@ -187,6 +210,7 @@ export function Projects(props: { sdk: PanelSdk }) {
                 <Text class="text-muted-foreground">Members · {project().member_ids.length}</Text>
                 <Text class="text-muted-foreground">{project().workspace_path ?? "No workspace bound"}</Text>
                 <View class="flex-row flex-wrap gap-2">
+                  <Button disabled={writing()} onPress={() => void openRoom(project())}><Text>Open project chat</Text></Button>
                   <Button disabled={writing()} onPress={() => section.set("workspace")}><Text>Open workspace</Text></Button>
                   <Button disabled={writing()} onPress={() => section.set("members")}><Text>Open project members</Text></Button>
                   <Button disabled={writing()} onPress={() => section.set("channels")}><Text>Open project channels</Text></Button>

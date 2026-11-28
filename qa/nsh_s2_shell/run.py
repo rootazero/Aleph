@@ -7,6 +7,7 @@ the Gateway, the shell and the browser all run against a temporary root.
 """
 
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -389,7 +390,9 @@ def receipt(args):
         'web_transport': 'tls_terminating_proxy' if args.reverse_proxy else 'native_tls',
         'web_index_sha256': sha256(args.web / 'index.html'),
     }
-    with tempfile.TemporaryDirectory(prefix='aleph-s2-', dir=None if args.web_only else '/tmp') as directory:
+    with ExitStack() as resources:
+        directory = resources.enter_context(tempfile.TemporaryDirectory(
+            prefix='aleph-s2-', dir=None if args.web_only else '/tmp'))
         root = Path(directory)
         home, aleph = root / 'home', root / 'aleph'
         home.mkdir(mode=0o700)
@@ -398,6 +401,13 @@ def receipt(args):
         write_config(aleph, port, args.web, memory_enabled=args.dashboard or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog,
                      cron_enabled=args.scheduled_jobs)
+        if args.project_chat:
+            sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
+            import fixture_provider
+            provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
+                                                root / 'web-release', out / 'provider.log')
+            resources.callback(provider.server_close)
+            resources.callback(provider.shutdown)
         cron_db = aleph / 'data' / 'cron-qa.db'
         scheduled_job = seed_scheduled_job(cron_db) if args.scheduled_jobs else None
         if args.agent_settings:
@@ -451,7 +461,7 @@ verified = true
 
                 with_projects = (args.projects or args.project_workspace or args.project_rename or args.project_archive
                                  or args.project_members or args.project_workspace_bind or args.project_channels
-                                 or args.project_create)
+                                 or args.project_create or args.project_chat)
                 project_folder = None
                 if with_projects:
                     require(gateway.stop() == 0, 'Gateway did not shut down for project fixture setup')
@@ -519,6 +529,7 @@ verified = true
                     'project_folder': str(project_folder) if project_folder else None,
                     'project_channels': args.project_channels,
                     'project_create': args.project_create,
+                    'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': seed_observation(aleph) if args.observation else None,
@@ -602,6 +613,12 @@ verified = true
                     require(workspace == (None,), 'Cleared workspace path did not persist')
                 web_report = json.loads((out / 'web-report.json').read_text(encoding='utf-8'))
                 web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
+                if args.project_chat:
+                    chat = next(step for step in web_report['steps'] if step['name'] == 'project_chat')
+                    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                        claimed = db.execute('SELECT current_session_key FROM projects WHERE id = ?',
+                                             (chat['projectId'],)).fetchone()
+                    require(claimed == (chat['sessionKey'],), 'Project conversation claim did not persist')
                 if desktop is not None:
                     report['subject_matches_desktop'] = web_key.rsplit(':', 1)[1] == key.rsplit(':', 1)[1]
                 print('PASS web: pairing, modules, layout restore, cookie loss', flush=True)
@@ -745,6 +762,7 @@ def main():
     parser.add_argument('--project-members', action='store_true', help='add and remove an isolated member and verify the roster')
     parser.add_argument('--project-workspace-bind', action='store_true', help='bind an isolated Gateway folder then verify unbinding')
     parser.add_argument('--project-channels', action='store_true', help='verify the selected project’s channel bindings')
+    parser.add_argument('--project-chat', action='store_true', help='verify the first turn and reopen the claimed project chat')
     parser.add_argument('--project-create', action='store_true', help='create an isolated project and verify its owner roster')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')

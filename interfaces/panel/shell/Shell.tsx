@@ -146,7 +146,9 @@ export function Shell() {
     rememberChat(sessionKey) {
       if (connection().state !== "connected") return false;
       if (sessionKey === null) intents.delete("aleph:chat");
-      else intents.set("aleph:chat", { session_key: sessionKey });
+      else if (intents.get("aleph:chat")?.session_key !== sessionKey) {
+        intents.set("aleph:chat", { session_key: sessionKey });
+      }
       if (observationPositions.get("aleph:chat")?.target !== sessionKey) observationPositions.delete("aleph:chat");
       return true;
     },

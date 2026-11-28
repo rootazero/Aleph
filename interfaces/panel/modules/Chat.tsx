@@ -74,7 +74,9 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   };
   cleanup(() => props.setReaderMode(false));
   const model = new ChatModel();
-  const sessionKey = signal<string | null>((sdk.intent()?.session_key as string | undefined) ?? null);
+  const intent = sdk.intent();
+  const sessionKey = signal<string | null>((intent?.session_key as string | undefined) ?? null);
+  const roomProjectId = signal(typeof intent?.room_project_id === "string" ? intent.room_project_id : null);
   const clarification = useClarification(sdk, sessionKey);
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
@@ -192,8 +194,10 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       historyFailed.set(false);
     }
     try {
+      const room = roomProjectId();
       const readHistory = async (cursor: string | null) => (await sdk.invoke("chat.history", {
         session_key: key, limit: HISTORY_LIMIT, scrollback: {},
+        ...(room ? { room_project_id: room } : {}),
         run_observation: cursor ? { cursor } : {},
       })) as History;
       const position = sdk.observationPosition();
@@ -246,8 +250,10 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     loadingOlder.set(true);
     olderFailed.set(false);
     try {
+      const room = roomProjectId();
       const history = (await sdk.invoke("chat.history", {
         session_key: key, limit: HISTORY_LIMIT, scrollback: { before },
+        ...(room ? { room_project_id: room } : {}),
       })) as History;
       if (!current() || before !== scrolling().nextBefore) return;
       if (history?.session_key !== key || !Array.isArray(history.messages)) throw new Error("Invalid history page");
@@ -312,6 +318,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(null);
+      roomProjectId.set(null);
       rows.clear();
       keys.set([]);
       loading.set(false);
@@ -336,6 +343,8 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       message: text, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
     if (key) params.session_key = key;
+    const room = roomProjectId();
+    if (room) params.project_id = room;
     ++historyRequest;
     loading.set(false);
     sending.set(true);
