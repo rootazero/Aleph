@@ -751,3 +751,5 @@ codegen-units = 1
 [patch.crates-io]
 whatsapp-rust-sqlite-storage = { path = "vendor/whatsapp-rust-sqlite-storage" }
 proc-macro-error2 = { path = "vendor/proc-macro-error2" }
+# Keep NSH 0.7.2 while backporting the post-release macOS AppView fix.
+nsh-platform-macos = { path = "vendor/nsh-platform-macos" }
