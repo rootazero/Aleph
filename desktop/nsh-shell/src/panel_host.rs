@@ -67,6 +67,8 @@ const LIVENESS_TICK: Duration = Duration::from_secs(1);
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Target {
     Local(PathBuf),
+    #[cfg(feature = "embedded-core")]
+    Bundled,
     Unavailable(&'static str),
 }
 
@@ -83,6 +85,9 @@ impl Target {
             return Target::Unavailable("Desktop IPC is unavailable on this platform");
         }
         let Some(path) = ipc.map(PathBuf::from) else {
+            #[cfg(feature = "embedded-core")]
+            return Target::Bundled;
+            #[cfg(not(feature = "embedded-core"))]
             return Target::Unavailable("ALEPH_SHELL_PANEL_IPC is not set");
         };
         if !path.is_absolute() || path.file_name().is_none() {
@@ -165,6 +170,8 @@ impl Handle {
             .build()?;
         let state = match target {
             Target::Local(_) => "connecting",
+            #[cfg(feature = "embedded-core")]
+            Target::Bundled => "connecting",
             Target::Unavailable(_) => "unavailable",
         };
         playback_admission.set_visible(visible);
@@ -317,10 +324,10 @@ impl Shared {
     }
 
     fn connect(self: &Arc<Self>) {
-        let Target::Local(path) = &self.target else {
+        if matches!(self.target, Target::Unavailable(_)) {
             self.publish();
             return;
-        };
+        }
         let attempt = {
             let mut link = self.link();
             let pending = link.state == "connecting" && link.attempt > 0;
@@ -335,9 +342,21 @@ impl Shared {
         };
         self.publish();
         let shared = self.clone();
-        let path = path.clone();
         self.runtime.spawn(async move {
-            let outcome = AlephClient::connect_local(&path, &hello()).await;
+            let endpoint = match &shared.target {
+                Target::Local(path) => Ok(path.clone()),
+                #[cfg(feature = "embedded-core")]
+                Target::Bundled => {
+                    aleph_desktop_host::local_server::bundled_desktop_endpoint().await
+                }
+                Target::Unavailable(reason) => Err((*reason).to_owned()),
+            };
+            let outcome = match endpoint {
+                Ok(path) => AlephClient::connect_local(&path, &hello())
+                    .await
+                    .map_err(|error| error.to_string()),
+                Err(error) => Err(error),
+            };
             let mut link = shared.link();
             if link.closed || link.attempt != attempt {
                 return;
@@ -662,6 +681,9 @@ mod tests {
             Target::resolve(true, Some(socket.clone().into())),
             Target::Unavailable(_)
         ));
+        #[cfg(feature = "embedded-core")]
+        assert_eq!(Target::resolve(false, None), Target::Bundled);
+        #[cfg(not(feature = "embedded-core"))]
         assert!(matches!(
             Target::resolve(false, None),
             Target::Unavailable(_)

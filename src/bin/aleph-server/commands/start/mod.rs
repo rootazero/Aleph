@@ -108,6 +108,18 @@ async fn start_server_body(
 ) -> Result<(), Box<dyn std::error::Error>> {
     use alephcore::gateway::server::GatewayConfig as ServerConfig;
 
+    #[cfg(unix)]
+    let private_ipc_dir = args
+        .desktop_ipc_auto
+        .then(|| {
+            use std::os::unix::fs::PermissionsExt;
+            tempfile::Builder::new()
+                .prefix("aleph-ipc-")
+                .permissions(std::fs::Permissions::from_mode(0o700))
+                .tempdir()
+        })
+        .transpose()?;
+
     // Mark process boot as early as possible so shutdown-forensics +
     // memory-monitor see a meaningful uptime reading.
     alephcore::gateway::shutdown_forensics::mark_boot();
@@ -4072,8 +4084,23 @@ async fn start_server_body(
             None
         }
     };
+    #[cfg(unix)]
+    let private_ipc =
+        private_ipc_dir
+            .as_ref()
+            .map(|dir| aleph_protocol::gateway_probe::DesktopIpcEndpoint {
+                instance_id: server.instance_id.clone(),
+                path: dir.path().join("gw.sock"),
+            });
+    #[cfg(not(unix))]
+    let private_ipc: Option<aleph_protocol::gateway_probe::DesktopIpcEndpoint> = None;
+    let desktop_ipc = args
+        .desktop_ipc
+        .as_deref()
+        .or_else(|| private_ipc.as_ref().map(|endpoint| endpoint.path.as_path()));
     if let Some(dir) = ipc_data_dir.as_deref() {
-        let endpoint = alephcore::cli::endpoint::IpcEndpoint::current(endpoint_url);
+        let mut endpoint = alephcore::cli::endpoint::IpcEndpoint::current(endpoint_url);
+        endpoint.desktop_ipc = private_ipc.clone();
         if let Err(e) = alephcore::cli::endpoint::write_endpoint(dir, &endpoint) {
             tracing::warn!(error = %e, "failed to write IPC endpoint discovery file");
         }
@@ -4096,9 +4123,7 @@ async fn start_server_body(
     );
 
     let shutdown_rx = setup_graceful_shutdown(args);
-    let run_result = server
-        .run_with_desktop_ipc(shutdown_rx, args.desktop_ipc.as_deref())
-        .await;
+    let run_result = server.run_with_desktop_ipc(shutdown_rx, desktop_ipc).await;
     if let Some(handle) = webchat_handle {
         handle.abort();
         if let Err(e) = handle.await {
