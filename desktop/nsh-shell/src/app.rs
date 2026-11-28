@@ -110,6 +110,17 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
         home: std::env::home_dir(),
         #[cfg(feature = "embedded-core")]
         service: LocalService::bundled(desktop_ipc),
+        #[cfg(feature = "embedded-core")]
+        start_bundled: {
+            #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+            {
+                !crate::panel_surface::registered() || desktop_ipc
+            }
+            #[cfg(not(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))))]
+            {
+                true
+            }
+        },
     };
     let window = current_window();
     #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
@@ -231,20 +242,6 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
             }
         });
     }
-    #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
-    if crate::panel_surface::registered() {
-        let native_panel = || {
-            nsh_core::prelude::native(crate::panel_surface::SURFACE)
-                .flex_1()
-                .into_element()
-        };
-        #[cfg(feature = "embedded-core")]
-        if desktop_ipc {
-            switch.service.start();
-            return local_panel(switch.service, switch.operation, native_panel);
-        }
-        return native_panel();
-    }
     // A QA run shows its isolated endpoint as it is: no probe, no form.
     if launch.qa.is_some() {
         return panel(&launch, bridge_window);
@@ -252,7 +249,7 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
     match switch.view.get_untracked() {
         View::Starting => {
             #[cfg(feature = "embedded-core")]
-            switch.service.start();
+            switch.start_local();
         }
         View::Checking => switch.probe_startup(launch.settings.target.clone()),
         _ => {}
@@ -532,14 +529,13 @@ fn local(switch: &Switch, window: WindowRef) -> AnyElement {
         rejected_address: None,
     };
     #[cfg(feature = "embedded-core")]
-    return local_panel(switch.service.clone(), switch.operation, move || {
-        panel(&launch, window.clone())
-    });
-    #[cfg(not(feature = "embedded-core"))]
-    {
-        let _ = switch;
-        panel(&launch, window)
+    if switch.start_bundled {
+        return local_panel(switch.service.clone(), switch.operation, move || {
+            panel(&launch, window.clone())
+        });
     }
+    let _ = switch;
+    panel(&launch, window)
 }
 
 fn status_screen() -> nsh_core::prelude::View {
@@ -614,9 +610,17 @@ fn local_status(phase: ServerPhase, service: &LocalService, operation: Signal<bo
         .into_element()
 }
 
-/// The canonical Panel in a web view, with the shell bridge and, in a QA
-/// run, the QA driver.
+/// Mounts the Panel for the current connection target.
 fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
+    #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+    if crate::panel_surface::registered() && launch.qa.is_none() {
+        let gateway = matches!(
+            launch.settings.target,
+            aleph_client::ConnectionTarget::Remote(_)
+        )
+        .then(|| launch.settings.gateway.clone());
+        return crate::panel_surface::render(gateway);
+    }
     let bridge_prefix = format!("aleph-shell-v1:{}:", uuid::Uuid::new_v4().simple());
     let script = injected_script(launch, &bridge_prefix);
     let nonce = launch.settings.qa_nonce.clone();

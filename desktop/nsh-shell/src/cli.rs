@@ -78,24 +78,33 @@ pub fn run() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let settings =
+    let panel_mode = std::env::var_os("ALEPH_SHELL_PANEL");
+    let (settings, rejected_address) = if args.is_empty()
+        && endpoint.is_none()
+        && nonce.is_none()
+        && cfg!(feature = "tsx-panel")
+        && panel_mode.as_deref().is_some_and(|mode| mode == "tsx")
+    {
+        let saved = launch::production(std::env::home_dir().as_deref());
+        (saved.settings, saved.rejected_address)
+    } else {
         match shell_host::HostSettings::from_launch(&args, endpoint.as_deref(), nonce.as_deref()) {
-            Ok(settings) => settings,
+            Ok(settings) => (settings, None),
             Err(error) => {
                 eprintln!("NSH host refused configuration: {error}");
                 return ExitCode::FAILURE;
             }
-        };
-    match std::env::var_os("ALEPH_SHELL_PANEL") {
+        }
+    };
+    match panel_mode {
         None => {}
         Some(value)
             if value == "tsx" && cfg!(feature = "tsx-panel") && settings.qa_nonce.is_none() =>
         {
             #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
-            crate::panel_surface::register(crate::panel_host::Target::resolve(
-                args.iter().any(|arg| arg == "--connect"),
-                std::env::var_os(crate::panel_host::IPC_ENV),
-            ));
+            {
+                crate::panel_surface::register(std::env::var_os(crate::panel_host::IPC_ENV));
+            }
         }
         Some(_) => {
             eprintln!("NSH host refused ALEPH_SHELL_PANEL: only \"tsx\", in a tsx-panel build, without QA");
@@ -117,7 +126,7 @@ pub fn run() -> ExitCode {
     launch::preset(Launch {
         settings,
         qa,
-        rejected_address: None,
+        rejected_address,
     });
     let root = Root::of::<App>().app_id(APP_ID).url_schemes(["aleph"]);
     #[cfg(all(target_os = "macos", debug_assertions))]

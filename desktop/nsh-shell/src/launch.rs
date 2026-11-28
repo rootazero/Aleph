@@ -55,7 +55,7 @@ fn current_in(cell: &OnceLock<Launch>, home: Option<&Path>) -> Launch {
 /// server. QA runs only through the command-line entry, which validates the
 /// QA environment and presets it, so QA variables here are not read at all
 /// rather than half-honored.
-fn production(home: Option<&Path>) -> Launch {
+pub(crate) fn production(home: Option<&Path>) -> Launch {
     let saved = home.map_or(ConnectionTarget::Local, crate::target_store::load_target);
     let (settings, rejected_address) = match HostSettings::for_target(saved.clone(), None) {
         Ok(settings) => (settings, None),
