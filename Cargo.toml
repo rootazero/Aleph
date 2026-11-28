@@ -303,6 +303,7 @@ sha3 = "0.12"
 bincode = "1.3"
 rpassword = "7"
 aleph-terminal-provider = { path = "crates/aleph-terminal-provider" }
+aleph-terminal-provider-ipc = { path = "crates/aleph-terminal-provider-ipc" }
 strip-ansi-escapes = "0.2"
 printpdf = "0.12"
 # Already in the dependency tree transitively via printpdf; pinned to the
