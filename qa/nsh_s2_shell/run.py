@@ -507,7 +507,7 @@ def receipt(args):
                      cron_enabled=args.scheduled_jobs)
         if args.project_memory:
             seed_project_notes(aleph)
-        if args.project_chat or args.chat_model or args.chat_reasoning:
+        if args.project_chat or args.chat_model or args.chat_reasoning or args.chat_approval:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
             provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
@@ -515,9 +515,12 @@ def receipt(args):
                                                 alternate_model='qa-s5-alternate' if args.chat_model else None)
             resources.callback(provider.server_close)
             resources.callback(provider.shutdown)
+        if args.chat_approval:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('\n[policies]\nexec_tier = "ask"\n')
         cron_db = aleph / 'data' / 'cron-qa.db'
         scheduled_job = seed_scheduled_job(cron_db) if args.scheduled_jobs else None
-        if args.provider_settings and (args.project_chat or args.chat_model or args.chat_reasoning):
+        if args.provider_settings and (args.project_chat or args.chat_model or args.chat_reasoning or args.chat_approval):
             raise RuntimeError('Provider settings and Chat require separate provider fixtures')
         if args.agent_settings or args.provider_settings:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
@@ -675,6 +678,7 @@ verified = true
                     'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
                     'chat_model_reply': fixture_provider.REPLY if args.chat_model else None,
                     'chat_reasoning_reply': fixture_provider.REPLY if args.chat_reasoning else None,
+                    'chat_approval_file': fixture_provider.APPROVAL_FILE if args.chat_approval else None,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': (seed_observation(aleph, args.team_task_activity)
@@ -786,6 +790,10 @@ verified = true
                     execution = config.get('execution', {})
                     require(execution.get('default_timeout_secs') == limits['timeout'],
                             'Execution timeout was not persisted')
+                if args.chat_approval:
+                    files = list(root.rglob(fixture_provider.APPROVAL_FILE))
+                    require(len(files) == 1 and files[0].read_text(encoding='utf-8') == fixture_provider.APPROVAL_CONTENT,
+                            'Approved fixture write did not reach the isolated workspace')
                 if args.chat_model:
                     requested = (out / 'provider.log').read_text(encoding='utf-8').splitlines()
                     require('model=qa-s5-alternate' in requested, 'Provider did not receive the selected model')
@@ -966,6 +974,7 @@ def main():
     parser.add_argument('--skill-settings', action='store_true', help='verify Core-backed Skill enablement and scope settings')
     parser.add_argument('--chat-model', action='store_true', help='verify the selected Chat model reaches the fixture provider')
     parser.add_argument('--chat-reasoning', action='store_true', help='verify first-turn and saved Chat reasoning depth')
+    parser.add_argument('--chat-approval', action='store_true', help='verify an isolated execution approval and its file effect')
     parser.add_argument('--memory-settings', action='store_true', help='verify persisted Gateway memory enablement')
     parser.add_argument('--session-history', action='store_true', help='verify scoped archived session summary pagination')
     parser.add_argument('--session-preview', action='store_true', help='also verify an archived transcript preview')

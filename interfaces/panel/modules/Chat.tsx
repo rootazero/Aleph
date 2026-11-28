@@ -8,6 +8,7 @@ import { TranscriptList } from "./chat/TranscriptList";
 import { ContextSheet } from "./chat/ContextSheet";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
+import { ExecutionApprovals } from "./chat/ExecutionApprovals";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
 import type { Change } from "./chat/Diff";
@@ -520,6 +521,9 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       </If>
       <If when={!fullscreen()}>
         <Questionnaire state={clarification} />
+        <If when={historyReady() && !waitingForAdmission() && sessionKey()}>
+          <ExecutionApprovals sdk={sdk} sessionKey={sessionKey()!} />
+        </If>
         <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
           disabled={sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
         <ReasoningPicker sdk={sdk} level={reasoning()} select={selectReasoning}
