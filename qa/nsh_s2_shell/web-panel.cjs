@@ -309,6 +309,37 @@ with sqlite3.connect(sys.argv[1]) as db:
   step('scoped_task_observation', { statuses, privateTeamVisible: false, narrowWidth: 390 });
 }
 
+async function verifyDashboard(page, system, memory, runtimes, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByText(/^Platform · /).waitFor();
+  await page.getByText(/^\d+ facts · \d+ memories$/).waitFor();
+  const info = system.find(({ request }) => request.method === 'system.info').response.result;
+  assert.ok(info.version);
+  assert.ok(info.cpu_count > 0);
+  await page.getByText(`Platform · ${info.platform}`, { exact: true }).waitFor();
+  const stats = memory[0].response.result;
+  assert.deepEqual(memory[0].request.params, { agent_id: 'main' });
+  assert.equal(typeof stats.totalFacts, 'number');
+  assert.equal(typeof stats.totalMemories, 'number');
+  await page.getByText(`${stats.totalFacts} facts · ${stats.totalMemories} memories`, { exact: true }).waitFor();
+  await page.getByText('Open runtimes', { exact: true }).click();
+  await page.getByText('Runtimes', { exact: true }).waitFor();
+  for (let attempt = 0; attempt < 100 && runtimes.length < 1; attempt++) await page.waitForTimeout(100);
+  assert.ok(runtimes[0].response.result.runtimes.length > 0);
+  await page.getByText('Rescan runtimes', { exact: true }).click();
+  for (let attempt = 0; attempt < 100 && runtimes.length < 2; attempt++) await page.waitForTimeout(100);
+  await page.getByText('Checking runtimes…', { exact: true }).waitFor({ state: 'hidden' });
+  assert.deepEqual(runtimes.map(({ request }) => request.method), ['runtimes.list', 'runtimes.refresh']);
+  const inventory = runtimes[1].response.result.runtimes;
+  assert.ok(inventory.length > 0);
+  await page.getByText(inventory[0].name, { exact: true }).first().waitFor();
+  await page.screenshot({ path: shot('dashboard-runtimes-narrow') });
+  await page.getByText('Back to Overview', { exact: true }).click();
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1100, height: 720 });
+  step('dashboard_overview_and_runtimes', { narrowWidth: 390, runtimes: inventory.length, platform: info.platform });
+}
+
 async function run(fixturePath) {
   const fixture = JSON.parse(await fs.readFile(fixturePath, 'utf8'));
   assert.equal(new URL(fixture.origin).hostname, '127.0.0.1');
@@ -323,6 +354,11 @@ async function run(fixturePath) {
   try {
     const context = await browser.newContext({ viewport: { width: 1100, height: 720 } });
     const page = await context.newPage();
+    const dashboardFrames = fixture.dashboard ? {
+      system: recordRpcFrames(page, 'system.'),
+      memory: recordRpcFrames(page, 'memory.stats'),
+      runtimes: recordRpcFrames(page, 'runtimes.'),
+    } : null;
     const agentFrames = recordRpcFrames(page, 'agents.');
     const providerFrames = recordRpcFrames(page, 'providers.');
     const principalFrames = recordRpcFrames(page, 'users.');
@@ -353,6 +389,9 @@ async function run(fixturePath) {
       name: cookie.name, httpOnly: cookie.httpOnly, secure: cookie.secure, sameSite: cookie.sameSite,
     }));
     step('paired_overview_healthy', { cookies });
+    if (dashboardFrames) {
+      await verifyDashboard(page, dashboardFrames.system, dashboardFrames.memory, dashboardFrames.runtimes, step, shot);
+    }
     await page.getByLabel('Open Sessions').click();
     await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
     step('sessions_listed');

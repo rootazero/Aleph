@@ -106,6 +106,10 @@ pub(super) mod web_v1;
 /// questionnaire resolver. Unmounted methods return `METHOD_NOT_FOUND`.
 pub(super) const V1_METHODS: &[&str] = &[
     "health",
+    "system.info",
+    "memory.stats",
+    "runtimes.list",
+    "runtimes.refresh",
     "sessions.list",
     "agents.list",
     "agents.get",

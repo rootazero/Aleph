@@ -343,7 +343,7 @@ def receipt(args):
         home.mkdir(mode=0o700)
         aleph.mkdir(mode=0o700)
         port = fixture_port()
-        write_config(aleph, port, args.web, memory_enabled=args.nebula in ('normal', 'dense'),
+        write_config(aleph, port, args.web, memory_enabled=args.dashboard or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog)
         if args.agent_settings:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
@@ -414,6 +414,7 @@ verified = true
                     'agent_file_edit': args.agent_file_edit,
                     'agent_catalog': args.agent_catalog,
                     'agent_manage': args.agent_manage,
+                    'dashboard': args.dashboard,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': seed_observation(aleph) if args.observation else None,
@@ -573,6 +574,7 @@ def main():
     parser.add_argument('--web-only', action='store_true', help='skip macOS desktop; run real Chromium Web v1')
     parser.add_argument('--reverse-proxy', action='store_true', help='terminate HTTPS at a local Go proxy')
     parser.add_argument('--observation', action='store_true', help='exercise task recovery with isolated SQLite writes')
+    parser.add_argument('--dashboard', action='store_true', help='verify Overview metrics and rescan the Core runtime inventory')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
     parser.add_argument('--agent-file-create', action='store_true', help='create an empty canonical identity file in the fixture')
