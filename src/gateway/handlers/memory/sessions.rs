@@ -562,42 +562,53 @@ mod tests {
         let gateway = test_store(&temp);
         let id = seed(gateway.clone(), "agent", "u-alice").await;
         archive.create_session(test_metadata(&id)).await.unwrap();
-        let folder = crate::memory::store::markdown::session_directory_key(&id);
+        let folder = temp
+            .path()
+            .join("raw/sessions")
+            .join(crate::memory::store::markdown::session_directory_key(&id));
         let body = "x".repeat(64 * 1024 - 1);
         tokio::fs::write(
-            temp.path()
-                .join("raw/sessions")
-                .join(folder)
-                .join("transcript.md"),
+            folder.join("transcript.md"),
             format!("{body}é beyond the preview"),
         )
         .await
         .unwrap();
-        for caller in ["u-alice", "u-bob"] {
-            let response = CALLER_USER
-                .scope(
-                    Some(caller.to_string()),
-                    handle_preview(
-                        JsonRpcRequest::new(
-                            "memory.sessions.preview",
-                            Some(json!({ "session_id": id })),
-                            Some(json!(1)),
+        tokio::fs::write(folder.join("tool_outputs.md"), "Synthetic tool output.\n")
+            .await
+            .unwrap();
+        for (params, expected) in [
+            (
+                json!({ "session_id": id }),
+                json!({ "session_id": id, "text": body, "truncated": true }),
+            ),
+            (
+                json!({ "session_id": id, "section": "tool_outputs" }),
+                json!({ "session_id": id, "text": "Synthetic tool output.\n", "truncated": false }),
+            ),
+        ] {
+            for caller in ["u-alice", "u-bob"] {
+                let response = CALLER_USER
+                    .scope(
+                        Some(caller.to_string()),
+                        handle_preview(
+                            JsonRpcRequest::new(
+                                "memory.sessions.preview",
+                                Some(params.clone()),
+                                Some(json!(1)),
+                            ),
+                            archive.clone(),
+                            gateway.clone(),
                         ),
-                        archive.clone(),
-                        gateway.clone(),
-                    ),
-                )
-                .await;
-            if caller == "u-alice" {
-                assert_eq!(
-                    response.result.unwrap(),
-                    json!({ "session_id": id, "text": body, "truncated": true })
-                );
-            } else {
-                assert_eq!(
-                    response.error.unwrap().code,
-                    crate::gateway::protocol::RESOURCE_NOT_FOUND
-                );
+                    )
+                    .await;
+                if caller == "u-alice" {
+                    assert_eq!(response.result.unwrap(), expected);
+                } else {
+                    assert_eq!(
+                        response.error.unwrap().code,
+                        crate::gateway::protocol::RESOURCE_NOT_FOUND
+                    );
+                }
             }
         }
     }
@@ -673,7 +684,22 @@ pub struct GetSessionResponse {
     pub attachments: Vec<crate::memory::store::session::AttachmentInfo>,
 }
 
-/// Return an authorized, bounded transcript preview without storage paths.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum ArchivePreviewSection {
+    #[default]
+    Transcript,
+    ToolOutputs,
+}
+
+#[derive(Deserialize)]
+struct ArchivePreviewParams {
+    session_id: String,
+    #[serde(default)]
+    section: ArchivePreviewSection,
+}
+
+/// Return an authorized, bounded archive preview without storage paths.
 pub async fn handle_preview(
     request: JsonRpcRequest,
     store: Arc<MarkdownSessionStore>,
@@ -681,9 +707,13 @@ pub async fn handle_preview(
 ) -> JsonRpcResponse {
     let Some(params) = request
         .params
-        .and_then(|value| serde_json::from_value::<GetSessionParams>(value).ok())
+        .and_then(|value| serde_json::from_value::<ArchivePreviewParams>(value).ok())
     else {
-        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Expected session_id");
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Invalid archive preview request",
+        );
     };
     if !session_id_is_safe(&params.session_id) {
         return visibility::not_found_response(request.id);
@@ -696,16 +726,22 @@ pub async fn handle_preview(
     {
         return visibility::not_found_response(request.id);
     }
-    match store.read_transcript_preview(&params.session_id).await {
+    let preview = match params.section {
+        ArchivePreviewSection::Transcript => {
+            store.read_transcript_preview(&params.session_id).await
+        }
+        ArchivePreviewSection::ToolOutputs => {
+            store.read_tool_outputs_preview(&params.session_id).await
+        }
+    };
+    match preview {
         Ok((text, truncated)) => JsonRpcResponse::success(
             request.id,
             json!({ "session_id": params.session_id, "text": text, "truncated": truncated }),
         ),
-        Err(_) => JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            "Session transcript is unavailable",
-        ),
+        Err(_) => {
+            JsonRpcResponse::error(request.id, INTERNAL_ERROR, "Archive preview is unavailable")
+        }
     }
 }
 

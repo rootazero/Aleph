@@ -961,7 +961,7 @@ async function verifyExecutionSettings(page, frames, step, shot) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifySessionHistory(page, frames, step, shot, withPreview) {
+async function verifySessionHistory(page, frames, step, shot, withPreview, withToolOutputs) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole('button', { name: 'Open session history', exact: true }).click();
   await page.getByText('21 sessions', { exact: true }).waitFor();
@@ -1034,6 +1034,20 @@ async function verifySessionHistory(page, frames, step, shot, withPreview) {
     await page.getByText('Synthetic archived transcript for the paired user.', { exact: true }).waitFor();
     assert.equal(frames.at(-1).request.method, 'memory.sessions.preview');
     step('session_history_search', { results: 1, session: key, narrowWidth: 390 });
+    if (withToolOutputs) {
+      await page.getByRole('button', { name: 'Tool outputs', exact: true }).click();
+      const body = 'Synthetic archived tool output.';
+      await page.getByText(body, { exact: true }).waitFor();
+      const output = frames.at(-1);
+      assert.equal(output.request.method, 'memory.sessions.preview');
+      assert.deepEqual(output.request.params, { session_id: key, section: 'tool_outputs' });
+      assert.deepEqual(output.response.result, { session_id: key, text: body + '\n', truncated: false });
+      await page.screenshot({ path: shot('session-tool-outputs-narrow') });
+      await page.getByRole('button', { name: 'Transcript', exact: true }).click();
+      await page.getByText(body, { exact: true }).waitFor({ state: 'hidden' });
+      await page.getByText('Synthetic archived transcript for the paired user.', { exact: true }).waitFor();
+      step('session_tool_outputs_preview', { session: key, narrowWidth: 390 });
+    }
   }
   await page.setViewportSize({ width: 1100, height: 720 });
 }
@@ -1360,7 +1374,9 @@ async function run(fixturePath) {
     if (behaviorFrames) await verifyGatewayBehavior(page, behaviorFrames, step, shot);
     if (providerSettingsFrames) await verifyProviderSettings(page, providerSettingsFrames, step, shot);
     if (executionSettingsFrames) await verifyExecutionSettings(page, executionSettingsFrames, step, shot);
-    if (sessionHistoryFrames) await verifySessionHistory(page, sessionHistoryFrames, step, shot, fixture.session_preview);
+    if (sessionHistoryFrames) {
+      await verifySessionHistory(page, sessionHistoryFrames, step, shot, fixture.session_preview, fixture.session_tool_outputs);
+    }
     const moveUp = page.getByLabel('Move Capabilities up');
     const menuSize = await page.getByRole('button', { name: /^Move .* up$/ }).count();
     // The first entry cannot move further; extra presses are harmless.

@@ -133,6 +133,7 @@ def seed_session_history(aleph, *, index, with_preview=False):
             folder = aleph / 'raw' / 'sessions' / hashlib.sha256(key.encode()).hexdigest()
             folder.mkdir(parents=True, exist_ok=True)
             (folder / 'transcript.md').write_text('Synthetic archived transcript for the paired user.\n', encoding='utf-8')
+            (folder / 'tool_outputs.md').write_text('Synthetic archived tool output.\n', encoding='utf-8')
             (folder / 'metadata.json').write_text(json.dumps({
                 'session_id': key, 'agent_id': 'main', 'started_at': 1700000000,
                 'transcript_path': 'private/transcript.md', 'tool_outputs_path': 'private/tools.jsonl',
@@ -655,6 +656,7 @@ verified = true
                     'execution_settings': args.execution_settings,
                     'session_history': args.session_history,
                     'session_preview': args.session_preview,
+                    'session_tool_outputs': args.session_tool_outputs,
                     'subagents': args.subagents,
                     'projects': with_projects,
                     'project_workspace': args.project_workspace,
@@ -948,6 +950,7 @@ def main():
     parser.add_argument('--memory-raw', action='store_true', help='verify scoped raw memory list and search')
     parser.add_argument('--session-history', action='store_true', help='verify scoped archived session summary pagination')
     parser.add_argument('--session-preview', action='store_true', help='also verify an archived transcript preview')
+    parser.add_argument('--session-tool-outputs', action='store_true', help='also verify an archived tool output preview')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')
@@ -964,6 +967,7 @@ def main():
     for name in ('server', 'shell', 'web', 'winlist', 'native_view', 'node_modules'):
         if path := getattr(args, name):
             setattr(args, name, path.resolve(strict=True))
+    args.session_preview = args.session_preview or args.session_tool_outputs
     if args.session_preview:
         args.session_history = True
     receipt(args)
