@@ -1,6 +1,7 @@
 import { List, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
+import { AgentFiles } from "./AgentFiles";
 
 type AgentSummary = {
   id: string;
@@ -35,10 +36,12 @@ export function Agents(props: { sdk: PanelSdk }) {
   const selected = signal<AgentSummary | null>(null);
   const detail = signal<AgentDetail | null>(null);
   const detailFailed = signal(false);
+  const showingFiles = signal(false);
   let detailRead = 0;
 
   async function open(agent: AgentSummary | null) {
     const read = ++detailRead;
+    showingFiles.set(false);
     selected.set(agent);
     detail.set(null);
     detailFailed.set(false);
@@ -122,22 +125,32 @@ export function Agents(props: { sdk: PanelSdk }) {
           {detail()?.definition.name || agent().name || agent().id}
         </Text>
       </View>
-      <If when={detailFailed()}>
-        <Text class="text-destructive">Agent details are unavailable.</Text>
-        <Button onPress={() => void open(agent())}><Text>Retry details</Text></Button>
-      </If>
-      <If when={detail() === null && !detailFailed()}>
-        <Text class="text-muted-foreground">Loading agent details…</Text>
-      </If>
-      <If when={detail()}>
-        {(record) => <View class="gap-2">
-          <Text class="text-muted-foreground">{record().definition.id}</Text>
-          <If when={record().definition.identity?.description}>
-            <Text class="text-foreground">{record().definition.identity?.description}</Text>
+      <View class="flex-row items-center gap-2">
+        <Button onPress={() => showingFiles.set(false)} accessibilityLabel="Agent overview"><Text>Overview</Text></Button>
+        <Button onPress={() => showingFiles.set(true)} accessibilityLabel="Agent workspace files"><Text>Files</Text></Button>
+      </View>
+      <If when={showingFiles()} else={
+        <View class="gap-2">
+          <If when={detailFailed()}>
+            <Text class="text-destructive">Agent details are unavailable.</Text>
+            <Button onPress={() => void open(agent())}><Text>Retry details</Text></Button>
           </If>
-          <Text class="text-foreground">Model · {modelLabel(record().definition.model)}</Text>
-          <Text class="text-foreground">Workspace files · {record().file_count}</Text>
-        </View>}
+          <If when={detail() === null && !detailFailed()}>
+            <Text class="text-muted-foreground">Loading agent details…</Text>
+          </If>
+          <If when={detail()}>
+            {(record) => <View class="gap-2">
+              <Text class="text-muted-foreground">{record().definition.id}</Text>
+              <If when={record().definition.identity?.description}>
+                <Text class="text-foreground">{record().definition.identity?.description}</Text>
+              </If>
+              <Text class="text-foreground">Model · {modelLabel(record().definition.model)}</Text>
+              <Text class="text-foreground">Workspace files · {record().file_count}</Text>
+            </View>}
+          </If>
+        </View>
+      }>
+        <AgentFiles sdk={sdk} agentId={agent().id} />
       </If>
     </View>}
   </If>;

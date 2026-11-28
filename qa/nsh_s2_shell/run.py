@@ -331,6 +331,10 @@ def receipt(args):
         port = fixture_port()
         write_config(aleph, port, args.web, memory_enabled=args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy)
+        if args.agent_files:
+            agent_files = aleph / 'agents' / 'main'
+            agent_files.mkdir(parents=True)
+            (agent_files / 'S5-QA.md').write_text('Synthetic S5 persona contents\n', encoding='utf-8')
         if args.nebula in ('normal', 'dense'):
             seed_nebula(aleph, args.nebula == 'dense')
         env = {
@@ -370,6 +374,7 @@ def receipt(args):
                     'ticket': pairing_ticket(args.server, root, env),
                     'out': str(out),
                     'nebula': args.nebula,
+                    'agent_files': args.agent_files,
                     'observation_db': seed_observation(aleph) if args.observation else None,
                 }
                 fixture_path = root / 'web-fixture.json'
@@ -511,6 +516,7 @@ def main():
     parser.add_argument('--web-only', action='store_true', help='skip macOS desktop; run real Chromium Web v1')
     parser.add_argument('--reverse-proxy', action='store_true', help='terminate HTTPS at a local Go proxy')
     parser.add_argument('--observation', action='store_true', help='exercise task recovery with isolated SQLite writes')
+    parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')

@@ -386,6 +386,18 @@ async function run(fixturePath) {
     assert.deepEqual(details[0].request.params, { id: 'main' });
     assert.equal(details[0].response.result.definition.id, 'main');
     await page.screenshot({ path: shot('agent-overview-narrow') });
+    if (fixture.agent_files) {
+      await page.getByLabel('Agent workspace files', { exact: true }).click();
+      await page.getByLabel('Open file S5-QA.md', { exact: true }).click();
+      await page.getByText('Synthetic S5 persona contents', { exact: true }).waitFor();
+      assert.deepEqual(agentFrames.filter(({ request }) => request.method.startsWith('agents.files.')).map(({ request }) =>
+        [request.method, request.params]), [
+        ['agents.files.list', { agent_id: 'main' }],
+        ['agents.files.get', { agent_id: 'main', filename: 'S5-QA.md' }],
+      ]);
+      await page.screenshot({ path: shot('agent-file-narrow') });
+      step('agent_file', { id: 'main', filename: 'S5-QA.md', narrowWidth: 390 });
+    }
     await page.setViewportSize({ width: 1100, height: 720 });
     await page.getByText('All agents', { exact: true }).click();
     await agentName.waitFor();

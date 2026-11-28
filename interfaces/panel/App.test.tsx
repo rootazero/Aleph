@@ -248,6 +248,8 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
       definition: { id: "review", model: { provider: "provider", model: "review-model" } },
       file_count: 3,
     } : null,
+    "agents.files.list": () => ({ files: [{ filename: "SOUL.md", size_bytes: 42 }] }),
+    "agents.files.get": () => ({ filename: "SOUL.md", content: "Synthetic persona file" }),
   }) } });
   await app.waitFor("label:Open Agents");
   await app.press("label:Open Agents");
@@ -259,6 +261,15 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.press("Retry details");
   await app.waitFor("Model · provider / review-model");
   expect(rpcParams(app, "agents.get")).toEqual([{ id: "review" }, { id: "review" }]);
+  await app.press("label:Agent workspace files");
+  await app.waitFor("label:Open file SOUL.md");
+  await app.press("label:Open file SOUL.md");
+  await app.waitFor("Synthetic persona file");
+  expect(rpcParams(app, "agents.files.list")).toEqual([{ agent_id: "review" }]);
+  expect(rpcParams(app, "agents.files.get")).toEqual([{ agent_id: "review", filename: "SOUL.md" }]);
+  await app.press("label:Agent overview");
+  await app.waitFor("Model · provider / review-model");
+  expect(app.texts()).not.toContain("Synthetic persona file");
   await app.press("All agents");
   await app.waitFor("label:Open agent Release reviewer");
   available = false;

@@ -109,6 +109,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "sessions.list",
     "agents.list",
     "agents.get",
+    "agents.files.list",
+    "agents.files.get",
     "teams.list",
     "teams.list_tasks",
     aleph_protocol::panel::PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
