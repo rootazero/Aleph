@@ -7,6 +7,7 @@ the Gateway, the shell and the browser all run against a temporary root.
 """
 
 import argparse
+import base64
 from contextlib import ExitStack
 import hashlib
 import json
@@ -507,6 +508,8 @@ def receipt(args):
                      cron_enabled=args.scheduled_jobs)
         if args.project_memory:
             seed_project_notes(aleph)
+        if args.conversation_files and not args.chat_attachments:
+            raise RuntimeError('Conversation files verification requires --chat-attachments')
         fixture_chat = args.project_chat or args.chat_model or args.chat_reasoning or args.chat_approval or args.chat_attachments
         if fixture_chat:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
@@ -681,7 +684,10 @@ verified = true
                     'chat_reasoning_reply': fixture_provider.REPLY if args.chat_reasoning else None,
                     'chat_approval_file': fixture_provider.APPROVAL_FILE if args.chat_approval else None,
                     'chat_attachment': {'name': fixture_provider.ATTACHMENT_FILE, 'text': fixture_provider.ATTACHMENT_CONTENT,
+                                        'image': fixture_provider.ATTACHMENT_IMAGE,
+                                        'image_base64': fixture_provider.ATTACHMENT_IMAGE_BASE64,
                                         'reply': fixture_provider.ATTACHMENT_REPLY} if args.chat_attachments else None,
+                    'conversation_files': args.conversation_files,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': (seed_observation(aleph, args.team_task_activity)
@@ -803,9 +809,13 @@ verified = true
                                  for path in (aleph / 'data' / 'artifacts').rglob('*.json')]
                     matches = [(path, record) for path, record in artifacts
                                if record.get('session_key') == attachment_step['sessionKey'] and record.get('origin') == 'inbound']
-                    require(len(matches) == 1 and matches[0][1].get('filename') == fixture_provider.ATTACHMENT_FILE and
-                            matches[0][0].with_suffix('.bin').read_bytes() == fixture_provider.ATTACHMENT_CONTENT.encode('utf-8'),
+                    saved = {record['filename']: path.with_suffix('.bin').read_bytes() for path, record in matches}
+                    expected = {fixture_provider.ATTACHMENT_FILE: fixture_provider.ATTACHMENT_CONTENT.encode('utf-8'),
+                                fixture_provider.ATTACHMENT_IMAGE: base64.b64decode(fixture_provider.ATTACHMENT_IMAGE_BASE64)}
+                    require(len(matches) == len(expected) and saved == expected,
                             'The Gateway did not archive exactly the selected attachment bytes for the conversation')
+                    require('attachment_image_received=True' in (out / 'provider.log').read_text(encoding='utf-8'),
+                            'The provider did not receive the selected PNG image')
                 if args.chat_model:
                     requested = (out / 'provider.log').read_text(encoding='utf-8').splitlines()
                     require('model=qa-s5-alternate' in requested, 'Provider did not receive the selected model')
@@ -987,7 +997,8 @@ def main():
     parser.add_argument('--chat-model', action='store_true', help='verify the selected Chat model reaches the fixture provider')
     parser.add_argument('--chat-reasoning', action='store_true', help='verify first-turn and saved Chat reasoning depth')
     parser.add_argument('--chat-approval', action='store_true', help='verify an isolated execution approval and its file effect')
-    parser.add_argument('--chat-attachments', action='store_true', help='verify the selected Chat file reaches the Gateway artifact store')
+    parser.add_argument('--chat-attachments', action='store_true', help='verify the selected Chat files reach the Gateway and image provider')
+    parser.add_argument('--conversation-files', action='store_true', help='verify the Chat conversation file list and text preview')
     parser.add_argument('--memory-settings', action='store_true', help='verify persisted Gateway memory enablement')
     parser.add_argument('--session-history', action='store_true', help='verify scoped archived session summary pagination')
     parser.add_argument('--session-preview', action='store_true', help='also verify an archived transcript preview')

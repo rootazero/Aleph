@@ -778,7 +778,7 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifyChatAttachments(page, chat, step, shot, fixture) {
+async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fixture) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Chat', { exact: true }).click();
   const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
@@ -792,6 +792,7 @@ async function verifyChatAttachments(page, chat, step, shot, fixture) {
   const bytes = Buffer.from(fixture.text, 'utf8');
   await pick([
     { name: fixture.name, mimeType: 'text/plain', buffer: bytes },
+    { name: fixture.image, mimeType: 'image/png', buffer: Buffer.from(fixture.image_base64, 'base64') },
     { name: 'remove-before-send.txt', mimeType: 'text/plain', buffer: Buffer.from('Remove me') },
   ]);
   const remove = page.getByRole('button', { name: 'Remove remove-before-send.txt', exact: true });
@@ -807,12 +808,32 @@ async function verifyChatAttachments(page, chat, step, shot, fixture) {
   const sends = chat.filter(({ request }) => request.method === 'chat.send' && request.params.message === 'Read the fixture attachment');
   assert.equal(sends.length, 1);
   const [frame] = sends;
-  assert.deepEqual(frame.request.params.attachments, [
+  assert.deepEqual(frame.request.params.attachments.toSorted((a, b) => a.name.localeCompare(b.name)), [
     { name: fixture.name, mime_type: 'text/plain', data: bytes.toString('base64') },
-  ]);
-  assert.ok(frame?.response?.result?.session_key);
+    { name: fixture.image, mime_type: 'image/png', data: fixture.image_base64 },
+  ].toSorted((a, b) => a.name.localeCompare(b.name)));
+  const sessionKey = frame.response?.result?.session_key;
+  assert.ok(sessionKey);
   await page.getByRole('button', { name: `Remove ${fixture.name}`, exact: true }).waitFor({ state: 'hidden' });
-  step('chat_attachments', { narrowWidth: 390, sessionKey: frame.response.result.session_key, filename: fixture.name, bytes: bytes.length });
+  step('chat_attachments', { narrowWidth: 390, sessionKey, filename: fixture.name, bytes: bytes.length });
+  if (artifactFrames) {
+    await page.getByRole('button', { name: 'Open conversation files', exact: true }).click();
+    await page.getByRole('button', { name: `Preview ${fixture.name}`, exact: true }).click();
+    await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor();
+    const list = artifactFrames.find(({ request }) => request.method === 'artifacts.summary');
+    assert.deepEqual(list?.request.params, { session_key: sessionKey });
+    const rows = list?.response?.result?.items;
+    assert.deepEqual(rows.map(({ filename }) => filename).sort(), [fixture.name, fixture.image].sort());
+    assert.ok(rows.every(row => !('url' in row)));
+    const row = rows.find(({ filename }) => filename === fixture.name);
+    const preview = artifactFrames.find(({ request }) => request.method === 'artifacts.read_text');
+    assert.deepEqual(preview?.request.params, { session_key: sessionKey, id: row.id });
+    assert.equal(preview?.response?.result?.content, fixture.text);
+    await page.screenshot({ path: shot('chat-conversation-file-preview') });
+    await page.getByRole('button', { name: 'Close conversation files', exact: true }).click();
+    await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor({ state: 'hidden' });
+    step('chat_conversation_files', { narrowWidth: 390, sessionKey, rows: rows.length });
+  }
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
 }
@@ -1296,11 +1317,13 @@ async function run(fixturePath) {
     const approvalChatFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'chat.') : null;
     const approvalFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'exec.approval') : [];
     const attachmentFrames = fixture.chat_attachment ? recordRpcFrames(page, 'chat.') : null;
+    const artifactFrames = fixture.conversation_files ? recordRpcFrames(page, 'artifacts.') : null;
     const reasoningChatFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'chat.') : null;
     const reasoningPresetFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'config.') : [];
     const reasoningSessionFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'sessions.') : [];
     const roomChatFrames = fixture.project_chat_reply ? recordRpcFrames(page, 'chat.') : [];
     const agentFrames = recordRpcFrames(page, 'agents.');
+    const sessionListFrames = recordRpcFrames(page, 'sessions.list');
     const providerFrames = recordRpcFrames(page, 'providers.');
     const principalFrames = recordRpcFrames(page, 'users.');
     const observationFrames = fixture.observation_db ? recordRpcFrames(page, 'teams.') : [];
@@ -1344,14 +1367,23 @@ async function run(fixturePath) {
     if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot);
     if (fixture.projects) await verifyProjects(page, projectFrames, step, shot, fixture);
     await page.getByLabel('Open Sessions').click();
+    for (let attempt = 0; attempt < 150 && !sessionListFrames.length; attempt++) {
+      await page.waitForTimeout(100);
+    }
+    const listedSessions = sessionListFrames.at(-1)?.response?.result?.sessions;
+    assert.ok(Array.isArray(listedSessions), 'expected the authorized session list');
     if (fixture.session_history) {
       await page.getByText('agent:main:main:s120', { exact: true }).waitFor({ timeout: 15000 });
+    } else if (listedSessions.length) {
+      const first = listedSessions[0];
+      await page.getByRole('button', { name: `Open chat ${first.label || first.topic || first.key}`, exact: true })
+        .first().waitFor({ timeout: 15000 });
     } else {
       await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
     }
-    step('sessions_listed');
+    step('sessions_listed', { count: listedSessions.length });
     if (approvalChatFrames) await verifyChatApproval(page, approvalChatFrames, approvalFrames, step, shot, fixture.chat_approval_file);
-    if (attachmentFrames) await verifyChatAttachments(page, attachmentFrames, step, shot, fixture.chat_attachment);
+    if (attachmentFrames) await verifyChatAttachments(page, attachmentFrames, artifactFrames, step, shot, fixture.chat_attachment);
     if (reasoningChatFrames) await verifyChatReasoning(page, reasoningChatFrames, reasoningPresetFrames,
       reasoningSessionFrames, step, shot, fixture.chat_reasoning_reply);
     if (modelChatFrames) await verifyChatModel(page, modelChatFrames, step, shot, fixture.chat_model_reply);

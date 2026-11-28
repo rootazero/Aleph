@@ -13,6 +13,8 @@ APPROVAL_CONTENT = 'Approved once by the fixture operator.\n'
 ATTACHMENT_FILE = 's5-attachment-fixture.txt'
 ATTACHMENT_CONTENT = 'NSH attachment fixture arrived as UTF-8: café\n'
 ATTACHMENT_REPLY = 'S5 attachment turn received'
+ATTACHMENT_IMAGE = 's5-attachment-image.png'
+ATTACHMENT_IMAGE_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQbN0NAAIsAWIjQg4GAAAAAElFTkSuQmCC'
 WEB_BEFORE = 'S3 Web before tool'
 WEB_AFTER = 'S3 Web after tool'
 REPLY = 'S3 scripted response'
@@ -80,6 +82,13 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             with log.open('a', encoding='utf-8') as stream:
                 print(f'request {request}: turn={fixture_turn!r}, tool={step[1] if step else None}, '
                       f'wait={release.name if release else None}', file=stream)
+                if fixture_turn == 'Read the fixture attachment':
+                    image_source = {'type': 'base64', 'media_type': 'image/png', 'data': ATTACHMENT_IMAGE_BASE64}
+                    received_image = any(isinstance(block, dict) and block.get('type') == 'image' and
+                                         block.get('source') == image_source
+                                         for message in messages if message.get('role') == 'user'
+                                         for block in message.get('content', []) if isinstance(message.get('content'), list))
+                    print(f'attachment_image_received={received_image}', file=stream)
                 if alternate_model is not None:
                     print(f'model={body.get("model")}', file=stream)
             self.send_response(200)
