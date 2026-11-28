@@ -749,9 +749,54 @@ async function verifyProjectMemory(page, frames, step, shot) {
   step('project_memory', { narrowWidth: 390, projectId, notes: notes.length });
 }
 
+async function verifyChatReasoning(page, chat, presets, sessions, step, shot, reply) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  await page.getByRole('button', { name: 'Choose reasoning depth', exact: true }).click();
+  await page.getByRole('button', { name: 'Reasoning High', exact: true }).click();
+  await page.getByText('Reasoning · High', { exact: true }).waitFor();
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill('Test first-turn reasoning');
+  await composer.press('Enter');
+  await page.getByText(reply, { exact: true }).first().waitFor();
+  const sends = chat.filter(({ request }) => request.method === 'chat.send');
+  assert.equal(sends.length, 1);
+  assert.equal(sends[0].request.params.thinking, 'high');
+  assert.equal(sessions.filter(({ request }) => request.method === 'sessions.patch').length, 0);
+  const key = sends[0].response.result.session_key;
+  await page.getByRole('button', { name: 'Choose reasoning depth', exact: true }).click();
+  assert.ok(chat.some(({ request, response }) => request.method === 'chat.history' &&
+    response?.result?.session_key === key && response.result.session?.think_level === 'high'));
+  await page.getByRole('button', { name: 'Reasoning Low', exact: true }).click();
+  await page.getByText('Reasoning · Low', { exact: true }).waitFor();
+  const patches = () => sessions.filter(({ request }) => request.method === 'sessions.patch');
+  assert.equal(patches().length, 1);
+  assert.deepEqual(patches()[0].request.params, { session_key: key, metadata: { think_level: 'low' } });
+  assert.equal(patches()[0].response.result.updated, true);
+  await page.getByLabel('Open Overview', { exact: true }).click();
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  await page.getByText('Reasoning · Low', { exact: true }).waitFor();
+  assert.ok(chat.some(({ request, response }) => request.method === 'chat.history' &&
+    response?.result?.session_key === key && response.result.session?.think_level === 'low'));
+  await page.screenshot({ path: shot('chat-reasoning-narrow') });
+  await page.getByRole('button', { name: 'Choose reasoning depth', exact: true }).click();
+  await page.getByRole('button', { name: 'Default reasoning', exact: true }).click();
+  await page.getByText('Reasoning · Default', { exact: true }).waitFor();
+  assert.equal(patches().length, 2);
+  assert.deepEqual(patches()[1].request.params, { session_key: key, metadata: { think_level: null } });
+  assert.ok(presets.some(({ request, response }) => request.method === 'config.get_tool_permissions' &&
+    response?.result?.think_levels?.some(({ id }) => id === 'high')));
+  step('chat_reasoning', { narrowWidth: 390, firstTurn: 'high', saved: 'low', cleared: true });
+  await page.getByLabel('Open Overview', { exact: true }).click();
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifyChatModel(page, chat, step, shot, reply) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Chat', { exact: true }).click();
+  const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
+  if (await newConversation.isVisible()) await newConversation.click();
+  const start = chat.length;
   await page.getByRole('button', { name: 'Choose chat model', exact: true }).click();
   await page.getByRole('button', { name: /Choose .*qa-s5-alternate$/i }).waitFor();
   const catalog = chat.find(({ request }) => request.method === 'chat.models.list');
@@ -762,7 +807,7 @@ async function verifyChatModel(page, chat, step, shot, reply) {
   await composer.fill('Test the selected Chat model');
   await composer.press('Enter');
   await page.getByText(reply, { exact: true }).first().waitFor();
-  const sends = chat.filter(({ request }) => request.method === 'chat.send');
+  const sends = chat.slice(start).filter(({ request }) => request.method === 'chat.send');
   assert.equal(sends.length, 1);
   assert.deepEqual(sends[0].request.params.model_override, {
     kind: 'qualified', provider: choice.provider, model: choice.model,
@@ -1177,6 +1222,9 @@ async function run(fixturePath) {
       teams: recordRpcFrames(page, 'teams.'),
     } : null;
     const modelChatFrames = fixture.chat_model_reply ? recordRpcFrames(page, 'chat.') : null;
+    const reasoningChatFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'chat.') : null;
+    const reasoningPresetFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'config.') : [];
+    const reasoningSessionFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'sessions.') : [];
     const roomChatFrames = fixture.project_chat_reply ? recordRpcFrames(page, 'chat.') : [];
     const agentFrames = recordRpcFrames(page, 'agents.');
     const providerFrames = recordRpcFrames(page, 'providers.');
@@ -1228,6 +1276,8 @@ async function run(fixturePath) {
       await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
     }
     step('sessions_listed');
+    if (reasoningChatFrames) await verifyChatReasoning(page, reasoningChatFrames, reasoningPresetFrames,
+      reasoningSessionFrames, step, shot, fixture.chat_reasoning_reply);
     if (modelChatFrames) await verifyChatModel(page, modelChatFrames, step, shot, fixture.chat_model_reply);
     if (fixture.project_chat_reply) {
       await page.setViewportSize({ width: 390, height: 844 });

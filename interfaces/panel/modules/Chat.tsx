@@ -7,6 +7,7 @@ import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, R
 import { TranscriptList } from "./chat/TranscriptList";
 import { ContextSheet } from "./chat/ContextSheet";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
+import { ReasoningPicker } from "./chat/ReasoningPicker";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
 import type { Change } from "./chat/Diff";
@@ -21,6 +22,7 @@ type History = {
   session_key: string;
   messages?: { run_id?: string }[];
   active_run?: string | null;
+  session?: { think_level?: string | null };
   run_observation?:
     | { status: "snapshot" | "changes"; cursor: string; markers: { phase: string; run_id: string }[] }
     | { status: "resync_required" | "unavailable" };
@@ -96,6 +98,9 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const notice = signal<string | null>(null);
   const draft = signal("");
   const selectedModel = signal<ChatModelChoice | null>(null);
+  const reasoning = signal<string | null>(null);
+  const savingReasoning = signal(false);
+  let hasSessionRecord = false;
   const sending = signal(false);
   let composing = false;
   const scrolling = signal(NO_SCROLLBACK);
@@ -149,7 +154,9 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const denyHistory = (key: string) => {
     sdk.rememberObservation(null);
     model.reset(key);
+    hasSessionRecord = false;
     batch(() => {
+      reasoning.set(null);
       waitingForAdmission.set(true);
       historyReady.set(false);
       resetWindowRequests();
@@ -218,6 +225,10 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       if (!snapshot) throw new Error("Unable to read conversation history.");
       sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
       if (snapshot.scrollbackReset) resetWindowRequests();
+      if (history.session && typeof history.session === "object") {
+        hasSessionRecord = true;
+        reasoning.set(history.session.think_level ?? null);
+      }
       batch(() => {
         historyReady.set(true);
         waitingForAdmission.set(false);
@@ -313,8 +324,9 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   void load();
 
   const startNewConversation = () => {
-    if (sending() || !sdk.rememberChat(null)) return;
+    if (sending() || savingReasoning() || !sdk.rememberChat(null)) return;
     ++historyRequest;
+    hasSessionRecord = false;
     model.reset("");
     batch(() => {
       resetWindowRequests();
@@ -333,14 +345,49 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       notice.set(null);
       draft.set("");
       selectedModel.set(null);
+      reasoning.set(null);
       showContext.set(false);
       setFullscreen(null);
     });
   };
 
+  const selectReasoning = async (level: string | null) => {
+    if (sending() || savingReasoning() || activeRun() || waitingForAdmission() || recovering()) return false;
+    const key = sessionKey();
+    if (!key || !hasSessionRecord) {
+      reasoning.set(level);
+      return true;
+    }
+    savingReasoning.set(true);
+    notice.set(null);
+    try {
+      const result = await sdk.invoke("sessions.patch", {
+        session_key: key, metadata: { think_level: level },
+      }) as { updated?: boolean; session_key?: string } | null;
+      if (!sdk.active() || key !== sessionKey()) return false;
+      if (result?.updated !== true || result.session_key !== key) throw new Error();
+      await load();
+      if (!sdk.active() || key !== sessionKey()) return false;
+      if (historyFailed() || reasoning() !== level) throw new Error();
+      return true;
+    } catch (failure) {
+      if (sdk.active() && key === sessionKey()) {
+        if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
+          ++historyRequest;
+          denyHistory(key);
+          historyFailed.set(true);
+        }
+        notice.set("Could not confirm the conversation’s reasoning depth.");
+      }
+      return false;
+    } finally {
+      savingReasoning.set(false);
+    }
+  };
+
   const send = async () => {
     const text = draft().trim();
-    if (!text || composing || sending() || activeRun() || waitingForAdmission() || recovering() || clarification.pending()) return;
+    if (!text || composing || sending() || savingReasoning() || activeRun() || waitingForAdmission() || recovering() || clarification.pending()) return;
     const key = sessionKey();
     const params: Record<string, unknown> = {
       message: text, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
@@ -350,6 +397,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     if (room) params.project_id = room;
     const selected = selectedModel();
     if (selected) params.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
+    if (!hasSessionRecord && reasoning() !== null) params.thinking = reasoning();
     ++historyRequest;
     loading.set(false);
     sending.set(true);
@@ -361,6 +409,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       if (!sdk.rememberChat(result.session_key)) return;
       ++historyRequest;
       sessionKey.set(result.session_key);
+      hasSessionRecord = true;
       apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
       if (recovering()) void load();
     } catch (failure) {
@@ -402,7 +451,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           <Text class="text-muted-foreground">{sessionKey() ?? "New conversation"}</Text>
           <If when={sessionKey()}>
             <View class="flex-row gap-2">
-              <Button accessibilityLabel="Start new conversation" disabled={sending()} onPress={startNewConversation}
+              <Button accessibilityLabel="Start new conversation" disabled={sending() || savingReasoning()} onPress={startNewConversation}
                 class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
                 <Text>New conversation</Text>
               </Button>
@@ -473,6 +522,8 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
         <Questionnaire state={clarification} />
         <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
           disabled={sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
+        <ReasoningPicker sdk={sdk} level={reasoning()} select={selectReasoning}
+          disabled={sending() || savingReasoning() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
       </If>
       <View class={fullscreen() ? "hidden" : "flex-row items-end gap-2"}>
         <Input
@@ -488,7 +539,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           class="flex-1 rounded-(--radius) border border-input px-3 py-2 text-foreground"
         />
         <If when={activeRun()} else={
-          <Button disabled={sending() || waitingForAdmission() || recovering() || !!clarification.pending() || !draft().trim()} onPress={() => void send()}
+          <Button disabled={sending() || savingReasoning() || waitingForAdmission() || recovering() || !!clarification.pending() || !draft().trim()} onPress={() => void send()}
             class="rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40">
             <Text class="text-primary-foreground">Send</Text>
           </Button>

@@ -507,7 +507,7 @@ def receipt(args):
                      cron_enabled=args.scheduled_jobs)
         if args.project_memory:
             seed_project_notes(aleph)
-        if args.project_chat or args.chat_model:
+        if args.project_chat or args.chat_model or args.chat_reasoning:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
             provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
@@ -517,7 +517,7 @@ def receipt(args):
             resources.callback(provider.shutdown)
         cron_db = aleph / 'data' / 'cron-qa.db'
         scheduled_job = seed_scheduled_job(cron_db) if args.scheduled_jobs else None
-        if args.provider_settings and (args.project_chat or args.chat_model):
+        if args.provider_settings and (args.project_chat or args.chat_model or args.chat_reasoning):
             raise RuntimeError('Provider settings and Chat require separate provider fixtures')
         if args.agent_settings or args.provider_settings:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
@@ -674,6 +674,7 @@ verified = true
                     'project_create': args.project_create,
                     'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
                     'chat_model_reply': fixture_provider.REPLY if args.chat_model else None,
+                    'chat_reasoning_reply': fixture_provider.REPLY if args.chat_reasoning else None,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': (seed_observation(aleph, args.team_task_activity)
@@ -964,6 +965,7 @@ def main():
     parser.add_argument('--memory-raw', action='store_true', help='verify scoped raw memory list and search')
     parser.add_argument('--skill-settings', action='store_true', help='verify Core-backed Skill enablement and scope settings')
     parser.add_argument('--chat-model', action='store_true', help='verify the selected Chat model reaches the fixture provider')
+    parser.add_argument('--chat-reasoning', action='store_true', help='verify first-turn and saved Chat reasoning depth')
     parser.add_argument('--memory-settings', action='store_true', help='verify persisted Gateway memory enablement')
     parser.add_argument('--session-history', action='store_true', help='verify scoped archived session summary pagination')
     parser.add_argument('--session-preview', action='store_true', help='also verify an archived transcript preview')
