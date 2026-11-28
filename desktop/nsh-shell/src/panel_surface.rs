@@ -53,6 +53,11 @@ pub(crate) fn registered() -> bool {
     TARGET.get().is_some()
 }
 
+#[cfg(feature = "embedded-core")]
+pub(crate) fn uses_bundled_gateway() -> bool {
+    matches!(TARGET.get(), Some(panel_host::Target::Bundled))
+}
+
 pub(crate) fn set_voice_visible(visible: bool) {
     if registered() {
         SURFACE_VISIBLE.set(visible);

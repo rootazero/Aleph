@@ -89,6 +89,17 @@ pub fn App() -> impl IntoElement {
 }
 
 fn window_content(launch: launch::Launch) -> impl IntoElement {
+    #[cfg(feature = "embedded-core")]
+    let desktop_ipc = {
+        #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+        {
+            crate::panel_surface::uses_bundled_gateway()
+        }
+        #[cfg(not(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))))]
+        {
+            false
+        }
+    };
     let switch = Switch {
         view: signal(connect_form::initial_view(
             &launch.settings.target,
@@ -98,7 +109,7 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
         operation: signal(false),
         home: std::env::home_dir(),
         #[cfg(feature = "embedded-core")]
-        service: LocalService::bundled(),
+        service: LocalService::bundled(desktop_ipc),
     };
     let window = current_window();
     #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
@@ -222,9 +233,17 @@ fn window_content(launch: launch::Launch) -> impl IntoElement {
     }
     #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
     if crate::panel_surface::registered() {
-        return nsh_core::prelude::native(crate::panel_surface::SURFACE)
-            .flex_1()
-            .into_element();
+        let native_panel = || {
+            nsh_core::prelude::native(crate::panel_surface::SURFACE)
+                .flex_1()
+                .into_element()
+        };
+        #[cfg(feature = "embedded-core")]
+        if desktop_ipc {
+            switch.service.start();
+            return local_panel(switch.service, switch.operation, native_panel);
+        }
+        return native_panel();
     }
     // A QA run shows its isolated endpoint as it is: no probe, no form.
     if launch.qa.is_some() {
@@ -513,7 +532,9 @@ fn local(switch: &Switch, window: WindowRef) -> AnyElement {
         rejected_address: None,
     };
     #[cfg(feature = "embedded-core")]
-    return local_panel(launch, switch.service.clone(), switch.operation, window);
+    return local_panel(switch.service.clone(), switch.operation, move || {
+        panel(&launch, window.clone())
+    });
     #[cfg(not(feature = "embedded-core"))]
     {
         let _ = switch;
@@ -539,10 +560,9 @@ fn muted(message: impl Into<String>) -> impl IntoElement {
 /// its failure with a retry.
 #[cfg(feature = "embedded-core")]
 fn local_panel(
-    launch: launch::Launch,
     service: LocalService,
     operation: Signal<bool>,
-    window: WindowRef,
+    ready: impl Fn() -> AnyElement + 'static,
 ) -> AnyElement {
     let phase = signal(service.phase());
     let mut changes = service.subscribe();
@@ -560,11 +580,7 @@ fn local_panel(
     view()
         .flex_1()
         .child(
-            when(
-                move || phase.get() == ServerPhase::Ready,
-                move || panel(&launch, window.clone()),
-            )
-            .otherwise(move || {
+            when(move || phase.get() == ServerPhase::Ready, ready).otherwise(move || {
                 let service = service.clone();
                 dynamic(move || local_status(phase.get(), &service, operation))
             }),
