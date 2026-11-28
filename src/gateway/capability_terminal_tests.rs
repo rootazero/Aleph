@@ -226,7 +226,7 @@ fn terminal_tool_domain_with_specials(
     terminal_tool_domain_with_config(constraints, config)
 }
 
-fn terminal_tool_domain_with_config(
+pub(super) fn terminal_tool_domain_with_config(
     constraints: CapabilityConstraintsConfig,
     config: Arc<RwLock<crate::Config>>,
 ) -> (
@@ -307,6 +307,217 @@ async fn execute_terminal_tool(
         ),
     )
     .await
+}
+
+#[tokio::test]
+#[serial_test::serial(pty_global_manager)]
+async fn terminal_source_owns_lifecycle_for_gateway_and_tools() {
+    use crate::config::types::policies::TerminalConfig;
+    use crate::gateway::handlers::pty::TERMINAL_DISABLED_HINT;
+    use crate::gateway::protocol::SERVICE_UNAVAILABLE;
+
+    const CHILD: &str = "ALEPH_TERMINAL_SOURCE_LIFECYCLE_CHILD";
+    const COMPLETED: &str = "terminal source lifecycle completed";
+    if std::env::var_os(CHILD).is_none() {
+        let output = run_pty_child(
+            "gateway::capability_terminal_tests::terminal_source_owns_lifecycle_for_gateway_and_tools",
+            CHILD,
+        );
+        pty_child_completed(output.status.success(), &output.stdout, COMPLETED).unwrap();
+        return;
+    }
+
+    let workspace = tempfile::tempdir().unwrap();
+    let mut config = crate::Config::default();
+    config.policies.terminal.enabled = true;
+    config.agents.defaults.workspace_root = Some(workspace.path().to_owned());
+    let config = Arc::new(RwLock::new(config));
+    let (facade, source, tools, _) =
+        terminal_tool_domain_with_config(BTreeMap::new(), config.clone());
+    let policy = facade.policy();
+    let service = canonical_tool_service(facade, tools);
+    let mut server = crate::gateway::GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    server.register_terminal_handlers(source.clone());
+    assert!(pty::try_manager().is_none());
+    let _router = server.build_router();
+    let manager = pty::try_manager().expect("enabled boot initializes the native manager");
+    let (provider, generation, occupied) = source.policy_snapshot().expect("enabled boot");
+    assert!(provider.same_instance(&manager.provider_handle()));
+    assert_eq!(occupied, 0);
+    assert!(Arc::ptr_eq(&manager.capability_source().unwrap(), &source));
+
+    let spawned = execute_terminal_tool(
+        &service,
+        "lifecycle-spawn",
+        json!({"operation":"spawn", "params":{"rows":12,"cols":43}}),
+    )
+    .await
+    .expect("spawn through the registered Tool");
+    let session_id = parse_tool_value(&spawned.value)["session_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let attached = server
+        .handlers()
+        .handle(&terminal_rpc(
+            "pty.attach",
+            json!({"session_id": session_id}),
+        ))
+        .await;
+    let snapshot = attached
+        .result
+        .expect("attach the Tool session through Gateway");
+    assert_eq!(snapshot["cols"], 43);
+    assert_eq!(snapshot["rows"], 12);
+    let (after, after_generation, occupied) = source.policy_snapshot().unwrap();
+    assert!(provider.same_instance(&after));
+    assert_eq!(generation, after_generation);
+    assert_eq!(occupied, 1);
+
+    let disabled = TerminalConfig {
+        enabled: false,
+        ..TerminalConfig::default()
+    };
+    config.write().await.policies.terminal = disabled.clone();
+    source
+        .apply_terminal_config(&disabled, server.event_bus().clone())
+        .await
+        .unwrap();
+    let stopped = manager.lifecycle_snapshot();
+    assert_eq!(
+        stopped.state,
+        crate::capability::provider::ProviderState::Stopped
+    );
+    let blocked = server
+        .handlers()
+        .handle(&terminal_rpc("pty.spawn", json!({})))
+        .await
+        .error
+        .unwrap();
+    assert_eq!(blocked.code, SERVICE_UNAVAILABLE);
+    assert_eq!(blocked.message, TERMINAL_DISABLED_HINT);
+    let blocked = execute_terminal_tool(
+        &service,
+        "lifecycle-disabled",
+        json!({"operation":"spawn", "params":{}}),
+    )
+    .await
+    .unwrap_err();
+    assert!(blocked.to_string().contains(TERMINAL_DISABLED_HINT));
+    source.shutdown_terminal().await.unwrap();
+    assert_eq!(manager.lifecycle_snapshot().generation, stopped.generation);
+    policy.stop_admission();
+    let enabled = TerminalConfig {
+        enabled: true,
+        ..disabled
+    };
+    config.write().await.policies.terminal = enabled.clone();
+    assert!(source
+        .apply_terminal_config(&enabled, server.event_bus().clone())
+        .await
+        .is_err());
+    assert_eq!(manager.lifecycle_snapshot().generation, stopped.generation);
+    assert_eq!(manager.lifecycle_snapshot().state, stopped.state);
+    println!("\n{COMPLETED}");
+}
+
+#[tokio::test]
+#[serial_test::serial(pty_global_manager)]
+async fn terminal_unknown_session_does_not_activate() {
+    const CHILD: &str = "ALEPH_TERMINAL_SOURCE_UNKNOWN_CHILD";
+    const COMPLETED: &str = "terminal unknown session regression completed";
+    if std::env::var_os(CHILD).is_none() {
+        let output = run_pty_child(
+            "gateway::capability_terminal_tests::terminal_unknown_session_does_not_activate",
+            CHILD,
+        );
+        pty_child_completed(output.status.success(), &output.stdout, COMPLETED).unwrap();
+        return;
+    }
+
+    let config = Arc::new(RwLock::new(crate::Config::default()));
+    config.write().await.policies.terminal.enabled = false;
+    let (facade, source, tools, _) =
+        terminal_tool_domain_with_config(BTreeMap::new(), config.clone());
+    let service = canonical_tool_service(facade, tools);
+    let mut server = crate::gateway::GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    server.register_terminal_handlers(source.clone());
+    let unknown = terminal_rpc("pty.attach", json!({"session_id":"not-a-terminal"}));
+    let unknown_tool = json!({"operation":"attach", "session_id":"not-a-terminal"});
+    let disabled_spawn = terminal_rpc("pty.spawn", json!({}));
+    let disabled_tool = json!({"operation":"spawn", "params":{}});
+    source.shutdown_terminal().await.unwrap();
+    assert!(server
+        .handlers()
+        .handle(&disabled_spawn)
+        .await
+        .error
+        .is_some());
+    assert!(
+        execute_terminal_tool(&service, "lifecycle-denied-cold", disabled_tool.clone())
+            .await
+            .is_err()
+    );
+    assert!(server.handlers().handle(&unknown).await.error.is_some());
+    assert!(
+        execute_terminal_tool(&service, "lifecycle-unknown-cold", unknown_tool.clone())
+            .await
+            .is_err()
+    );
+    assert!(
+        pty::try_manager().is_none(),
+        "addressed calls must leave the manager cold"
+    );
+
+    config.write().await.policies.terminal.enabled = true;
+    let _router = server.build_router();
+    let manager = pty::try_manager().unwrap();
+    let (driver, release) = pty::manager::hold_test_driver(manager);
+    {
+        use std::future::Future;
+        use std::task::Poll;
+        let mut stop = std::pin::pin!(source.shutdown_terminal());
+        std::future::poll_fn(|cx| {
+            assert!(stop.as_mut().poll(cx).is_pending());
+            assert_eq!(
+                manager.lifecycle_snapshot().state,
+                crate::capability::provider::ProviderState::Stopping
+            );
+            Poll::Ready(())
+        })
+        .await;
+    }
+    let stopping = manager.lifecycle_snapshot();
+    config.write().await.policies.terminal.enabled = false;
+    assert!(server
+        .handlers()
+        .handle(&disabled_spawn)
+        .await
+        .error
+        .is_some());
+    assert!(
+        execute_terminal_tool(&service, "lifecycle-denied-stopping", disabled_tool)
+            .await
+            .is_err()
+    );
+    assert!(server.handlers().handle(&unknown).await.error.is_some());
+    assert!(
+        execute_terminal_tool(&service, "lifecycle-unknown-stopping", unknown_tool)
+            .await
+            .is_err()
+    );
+    let after = manager.lifecycle_snapshot();
+    assert_eq!(after.generation, stopping.generation);
+    assert_eq!(after.state, stopping.state);
+    assert_eq!(pty::manager::test_driver_id(manager), Some(driver));
+    release.send(()).unwrap();
+    source.shutdown_terminal().await.unwrap();
+    assert_eq!(pty::manager::test_driver_id(manager), None);
+    println!("\n{COMPLETED}");
+}
+
+fn terminal_rpc(method: &str, params: serde_json::Value) -> JsonRpcRequest {
+    JsonRpcRequest::new(method, Some(params), Some(json!(1)))
 }
 
 #[tokio::test]

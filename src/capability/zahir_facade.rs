@@ -526,10 +526,11 @@ impl ZahirFacade {
     ) -> Result<Value, CapabilityInvocationError> {
         let session_id = params.session_id.clone();
         if let Some(captured) = &captured {
-            let manager =
-                crate::gateway::pty::try_manager().ok_or(CapabilityInvocationError::Unavailable)?;
-            let current_generation = manager.lifecycle_snapshot().generation;
-            if !captured.provider_matches(&manager.provider_handle(), current_generation) {
+            let (provider, current_generation) = self
+                .terminal_source()
+                .and_then(|source| source.native_provider_generation())
+                .ok_or(CapabilityInvocationError::Unavailable)?;
+            if !captured.provider_matches(&provider, current_generation) {
                 return Err(CapabilityInvocationError::Resolve(
                     ResolveError::StaleProvider,
                 ));

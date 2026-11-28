@@ -1,17 +1,19 @@
 //! Real write surfaces share one Terminal source and the existing Gateway bus.
-use super::{handle_patch_config, handle_reload_with_subsystems};
-use crate::builtin_tools::self_config::{SelfConfigArgs, SelfConfigTool};
+use super::handle_reload_with_subsystems;
+use crate::builtin_tools::self_config::SelfConfigArgs;
 use crate::capability::provider::ProviderState;
 use crate::config::backup::ConfigBackup;
 use crate::config::patcher::ConfigPatcher;
 use crate::config::Config;
+use crate::executor::builtin_registry::{BuiltinToolConfig, BuiltinToolRegistry};
+use crate::executor::ToolRegistry;
+use crate::gateway::capability_terminal_tests::terminal_tool_domain_with_config;
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::hot_reload::{ConfigWatcher, ConfigWatcherConfig};
 use crate::gateway::protocol::JsonRpcRequest;
 use crate::gateway::pty;
 use crate::gateway::security::{SecurityStore, SharedTokenManager};
 use crate::sync_primitives::Arc;
-use crate::tools::AlephTool;
 use serde_json::json;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
@@ -39,7 +41,8 @@ fn child_only(test: &str, marker: &str) -> bool {
         .output()
         .unwrap();
     assert!(
-        result.status.success(),
+        result.status.success()
+            && String::from_utf8_lossy(&result.stdout).contains(&format!("{marker}:completed")),
         "{}{}",
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
@@ -65,13 +68,14 @@ fn watcher() -> Arc<ConfigWatcher> {
     )
 }
 
-fn tool_update(enabled: bool) -> SelfConfigArgs {
-    SelfConfigArgs::UpdateConfig {
+fn tool_update(enabled: bool) -> serde_json::Value {
+    serde_json::to_value(SelfConfigArgs::UpdateConfig {
         config_path: "policies.terminal.enabled".into(),
         config_value: json!(enabled),
         dry_run: false,
         verify: false,
-    }
+    })
+    .unwrap()
 }
 
 #[tokio::test]
@@ -86,8 +90,10 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
     initial.save_to_file(&path).unwrap();
     let config = Arc::new(RwLock::new(initial));
     let mut server = crate::gateway::server::GatewayServer::new("127.0.0.1:0".parse().unwrap());
-    server.set_application_config(config.clone());
-    let _router = server.build_router();
+    let (_facade, source, _, _) =
+        terminal_tool_domain_with_config(Default::default(), config.clone());
+    server.register_terminal_handlers(source.clone());
+    server.register_config_reload_handler(watcher(), config.clone());
     let bus = server.event_bus().clone();
     let mut events = bus.subscribe();
     let patcher = Arc::new(
@@ -96,27 +102,36 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
             path.clone(),
             ConfigBackup::new(home.join("backups"), 10),
         )
-        .with_event_bus(bus.clone()),
+        .with_event_bus(bus.clone())
+        .with_terminal_capability_source(source.clone()),
     );
-    let tool = SelfConfigTool::new("terminal-fixture")
-        .unwrap()
-        .with_config(config.clone())
-        .with_patcher(patcher.clone());
-    assert!(
-        pty::try_manager().is_none(),
-        "wiring contexts must remain cold"
-    );
+    let tools = BuiltinToolRegistry::with_config(BuiltinToolConfig {
+        config: Some(config.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    tools.set_config_patcher(patcher.clone());
+    assert!(tools.get_tool("self_config").is_some());
     let vault = Arc::new(SharedTokenManager::new(
         Arc::new(SecurityStore::in_memory().unwrap()),
         home.join("test.vault"),
     ));
+    server.register_config_patch_handler(patcher.clone(), vault);
+    let _router = server.build_router();
+    assert!(
+        pty::try_manager().is_none(),
+        "disabled boot must remain cold"
+    );
     let mut patch = rpc("config.patch");
     patch.params = Some(json!({"path":"policies.terminal.enabled", "patch":true}));
-    let response = handle_patch_config(patch, patcher.clone(), bus.clone(), vault).await;
+    let response = server.handlers().handle(&patch).await;
     let result = response.result.unwrap();
     assert_eq!(result["success"], true);
     assert_eq!(result["reload_impact"]["kind"], "live");
-    let first = pty::manager().ready_generation().unwrap();
+    let (provider, first, _) = source.policy_snapshot().unwrap();
+    assert!(provider.same_instance(&pty::manager().provider_handle()));
+    let disabled_snapshot = patcher.list_backups().unwrap().pop().unwrap().timestamp;
     let _router = server.build_router();
     assert_eq!(pty::manager().ready_generation().unwrap(), first);
     let session = pty::manager()
@@ -151,12 +166,15 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
     let shell = pty::manager::test_session(pty::manager(), &session).unwrap();
     let (driver, release) = pty::manager::hold_test_driver(pty::manager());
     tokio::time::pause();
-    let disabled = AlephTool::call(&tool, tool_update(false)).await.unwrap();
+    let disabled = tools
+        .execute_tool("self_config", tool_update(false))
+        .await
+        .unwrap();
     assert!(
-        disabled.success,
+        disabled["success"] == true,
         "persistence succeeds independently of live apply"
     );
-    assert_eq!(disabled.data.unwrap()["reload_impact"]["kind"], "restart");
+    assert_eq!(disabled["data"]["reload_impact"]["kind"], "restart");
     assert!(
         !Config::load_from_file(&path)
             .unwrap()
@@ -180,35 +198,31 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
     let saved = std::fs::read(&path).unwrap();
     let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
     let backups = patcher.list_backups().unwrap().len();
-    let noop = AlephTool::call(&tool, tool_update(false)).await.unwrap();
-    assert!(noop.message.contains("no change applied"));
+    let noop = tools
+        .execute_tool("self_config", tool_update(false))
+        .await
+        .unwrap();
+    assert!(noop["message"]
+        .as_str()
+        .unwrap()
+        .contains("no change applied"));
     assert_eq!(pty::manager::test_driver_id(pty::manager()), Some(driver));
     assert_eq!(std::fs::read(&path).unwrap(), saved);
     assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
     assert_eq!(patcher.list_backups().unwrap().len(), backups);
-    let no_retry = patcher
-        .apply(crate::config::patcher::PatchRequest {
-            path: "policies.terminal.enabled".into(),
-            patch: json!(false),
-            dry_run: false,
-            health_check: false,
-        })
-        .await
-        .unwrap();
-    assert!(no_retry.diff.is_empty());
-    assert!(no_retry.live_applied.is_empty());
+    patch.params = Some(json!({"path":"policies.terminal.enabled", "patch":false}));
+    let no_retry = server.handlers().handle(&patch).await.result.unwrap();
+    assert_eq!(no_retry["diff"], json!([]));
+    assert!(no_retry.get("live_applied").is_none());
+    assert!(no_retry.get("reload_impact").is_none());
     assert_eq!(pty::manager::test_driver_id(pty::manager()), Some(driver));
     release.send(()).unwrap();
-    let watcher = watcher();
-    let recovered = handle_reload_with_subsystems(
-        rpc("config.reload"),
-        watcher.clone(),
-        config.clone(),
-        bus.clone(),
-    )
-    .await
-    .result
-    .unwrap();
+    let recovered = server
+        .handlers()
+        .handle(&rpc("config.reload"))
+        .await
+        .result
+        .unwrap();
     assert!(recovered["reloaded"]
         .as_array()
         .unwrap()
@@ -218,14 +232,17 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
         pty::manager().lifecycle_snapshot().state,
         ProviderState::Stopped
     );
-    let enabled = AlephTool::call(&tool, tool_update(true)).await.unwrap();
-    assert_eq!(enabled.data.unwrap()["reload_impact"]["kind"], "live");
+    let enabled = tools
+        .execute_tool("self_config", tool_update(true))
+        .await
+        .unwrap();
+    assert_eq!(enabled["data"]["reload_impact"]["kind"], "live");
     assert!(pty::manager().ready_generation().unwrap() > first);
     assert!(pty::manager().admit_generation(first).is_err());
     let (_, release) = pty::manager::hold_test_driver(pty::manager());
     // Cancellation after a real persisted disable must recover through the same RPC too.
     {
-        let mut stop = std::pin::pin!(AlephTool::call(&tool, tool_update(false)));
+        let mut stop = std::pin::pin!(tools.execute_tool("self_config", tool_update(false)));
         std::future::poll_fn(|cx| {
             assert!(stop.as_mut().poll(cx).is_pending());
             if pty::manager().lifecycle_snapshot().state == ProviderState::Stopping {
@@ -238,7 +255,9 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
     }
     assert!(pty::manager::test_driver_id(pty::manager()).is_some());
     release.send(()).unwrap();
-    let recovered = handle_reload_with_subsystems(rpc("config.reload"), watcher, config, bus)
+    let recovered = server
+        .handlers()
+        .handle(&rpc("config.reload"))
         .await
         .result
         .unwrap();
@@ -248,16 +267,42 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
         .contains(&json!("live:policies.terminal")));
     assert_eq!(pty::manager::test_driver_id(pty::manager()), None);
     // A cancelled persisted update must not poison the shared patcher's mtime fence.
-    let enabled = AlephTool::call(&tool, tool_update(true)).await.unwrap();
+    let enabled = tools
+        .execute_tool("self_config", tool_update(true))
+        .await
+        .unwrap();
     assert!(
-        enabled.success,
+        enabled["success"] == true,
         "a subsequent update must not conflict with its own cancelled write"
     );
-    assert_eq!(enabled.data.unwrap()["reload_impact"]["kind"], "live");
-    let disabled = AlephTool::call(&tool, tool_update(false)).await.unwrap();
-    assert!(disabled.success);
-    assert_eq!(disabled.data.unwrap()["reload_impact"]["kind"], "live");
+    assert_eq!(enabled["data"]["reload_impact"]["kind"], "live");
+    let (driver, release) = pty::manager::hold_test_driver(pty::manager());
+    let args = serde_json::to_value(SelfConfigArgs::RollbackConfig {
+        timestamp: Some(disabled_snapshot),
+        dry_run: false,
+    })
+    .unwrap();
+    let mut rollback = tools.execute_tool("self_config", args);
+    std::future::poll_fn(|cx| {
+        assert!(rollback.as_mut().poll(cx).is_pending());
+        if pty::manager().lifecycle_snapshot().state == ProviderState::Stopping {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
+    assert_eq!(pty::manager::test_driver_id(pty::manager()), Some(driver));
+    release.send(()).unwrap();
+    let rolled_back = rollback.await.unwrap();
+    assert_eq!(rolled_back["success"], true);
+    assert!(rolled_back["data"]["live_applied"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("policies.terminal")));
+    assert!(!config.read().await.policies.terminal.enabled);
     assert_eq!(pty::manager::test_driver_id(pty::manager()), None);
+    println!("ALEPH_TERMINAL_SURFACES_CHILD:completed");
 }
 
 #[tokio::test]
@@ -337,4 +382,5 @@ async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_inte
         .unwrap()
         .contains(&json!("live:policies.terminal")));
     assert_eq!(pty::manager::test_driver_id(pty::manager()), None);
+    println!("ALEPH_TERMINAL_RELOAD_ORDER_CHILD:completed");
 }

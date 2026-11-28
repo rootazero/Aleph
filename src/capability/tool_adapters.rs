@@ -11,6 +11,9 @@ use super::special::{
     CapabilityHandlerSourceSlot, CapabilityRegistryError, SpecialRegistration,
 };
 use super::special_dispatch::CapabilityInvocationError;
+use crate::config::types::policies::TerminalConfig;
+use crate::gateway::event_bus::GatewayEventBus;
+use crate::gateway::pty::{self, PtyManager, TerminalResidual};
 use crate::sync_primitives::Arc;
 use crate::tools::descriptor::{ReplayPolicy, ToolCapabilityDescriptor, ToolKind, ToolSource};
 use crate::tools::registry::{RegistrationHandle, ToolHandlerRegistry};
@@ -41,10 +44,11 @@ tokio::task_local! {
 /// second session table or descriptor map.
 pub struct TerminalCapabilitySource {
     specials: CapabilityHandlerRegistry,
-    _policy: Arc<crate::capability::policy::PolicyEngine>,
+    policy: Arc<crate::capability::policy::PolicyEngine>,
     facade: OnceLock<Weak<crate::capability::zahir_facade::ZahirFacade>>,
     config: Arc<RwLock<crate::Config>>,
     provider: OnceLock<ProviderHandle>,
+    lifecycle_gate: tokio::sync::Mutex<()>,
     #[cfg(test)]
     fail_after_binding: AtomicBool,
     #[cfg(test)]
@@ -63,10 +67,11 @@ impl TerminalCapabilitySource {
         let _ = facade_slot.set(facade);
         Self {
             specials,
-            _policy: policy,
+            policy,
             facade: facade_slot,
             config,
             provider: OnceLock::new(),
+            lifecycle_gate: tokio::sync::Mutex::new(()),
             #[cfg(test)]
             fail_after_binding: AtomicBool::new(false),
             #[cfg(test)]
@@ -76,6 +81,102 @@ impl TerminalCapabilitySource {
 
     fn facade(&self) -> Option<Arc<crate::capability::zahir_facade::ZahirFacade>> {
         self.facade.get().and_then(Weak::upgrade)
+    }
+
+    pub(crate) fn boot_terminal(&self, bus: Arc<GatewayEventBus>) -> Result<(), TerminalResidual> {
+        if let Ok(config) = self.config.try_read() {
+            if config.policies.terminal.enabled {
+                let _lifecycle = self
+                    .lifecycle_gate
+                    .try_lock()
+                    .map_err(|error| self.native_residual(error.to_string()))?;
+                self.activate_native_manager(bus)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Apply terminal intent while the caller keeps its shared config read guard.
+    pub async fn apply_terminal_config(
+        &self,
+        terminal: &TerminalConfig,
+        bus: Arc<GatewayEventBus>,
+    ) -> Result<(), TerminalResidual> {
+        if !terminal.enabled {
+            return self.shutdown_terminal().await;
+        }
+        let _lifecycle = self.lifecycle_gate.lock().await;
+        if let Some(manager) = self.native_manager() {
+            if manager.lifecycle_snapshot().state == super::provider::ProviderState::Stopping {
+                manager.deactivate().await?;
+            }
+        }
+        self.activate_native_manager(bus)
+    }
+
+    fn activate_native_manager(&self, bus: Arc<GatewayEventBus>) -> Result<(), TerminalResidual> {
+        // Daemon cleanup seals admission before taking the lifecycle gate. A
+        // publication already holding this gate finishes before cleanup stops it.
+        if !self.policy.admissions_open() {
+            return Err(self.native_residual("terminal runtime is shutting down".into()));
+        }
+        self.bind_native_manager()?.activate(bus)?;
+        Ok(())
+    }
+
+    fn native_residual(&self, detail: String) -> TerminalResidual {
+        TerminalResidual {
+            generation: self
+                .native_lifecycle_snapshot()
+                .map_or(0, |snapshot| snapshot.generation),
+            detail,
+        }
+    }
+
+    /// Stop and join the bound native driver, including cleanup retained by a prior caller.
+    pub async fn shutdown_terminal(&self) -> Result<(), TerminalResidual> {
+        let _lifecycle = self.lifecycle_gate.lock().await;
+        if let Some(manager) = self.native_manager() {
+            manager.deactivate().await?;
+        }
+        Ok(())
+    }
+
+    fn bind_native_manager(&self) -> Result<&'static PtyManager, TerminalResidual> {
+        // The facade already holds the canonical weak source for this runtime.
+        let source = self
+            .facade()
+            .and_then(|facade| facade.terminal_source())
+            .filter(|source| std::ptr::eq(self, source.as_ref()))
+            .ok_or_else(|| TerminalResidual {
+                generation: 0,
+                detail: "terminal lifecycle requires the mounted source".into(),
+            })?;
+        let manager = pty::manager();
+        manager
+            .bind_capability_source(Arc::downgrade(&source))
+            .map_err(|error| TerminalResidual {
+                generation: manager.lifecycle_snapshot().generation,
+                detail: error.to_string(),
+            })?;
+        Ok(manager)
+    }
+
+    fn native_manager(&self) -> Option<&'static PtyManager> {
+        let provider = self.provider.get()?;
+        pty::try_manager().filter(|manager| provider.same_instance(&manager.provider_handle()))
+    }
+
+    pub(crate) fn native_lifecycle_snapshot(&self) -> Option<pty::LifecycleSnapshot> {
+        self.native_manager().map(PtyManager::lifecycle_snapshot)
+    }
+
+    pub(crate) fn native_provider_generation(&self) -> Option<(ProviderHandle, u64)> {
+        let manager = self.native_manager()?;
+        Some((
+            manager.provider_handle(),
+            manager.lifecycle_snapshot().generation,
+        ))
     }
 
     pub(crate) fn bind_manager_handle(
@@ -103,22 +204,17 @@ impl TerminalCapabilitySource {
     pub(crate) fn policy_snapshot(
         &self,
     ) -> Result<(ProviderHandle, u64, usize), CapabilityDispatchError> {
-        let provider = self
-            .provider
-            .get()
+        let manager = self
+            .native_manager()
             .ok_or(CapabilityDispatchError::Unavailable)?;
-        let manager =
-            crate::gateway::pty::try_manager().ok_or(CapabilityDispatchError::Unavailable)?;
-        if !provider.same_instance(&manager.provider_handle()) {
-            return Err(CapabilityDispatchError::Unavailable);
-        }
+        let provider = manager.provider_handle();
         let generation = manager
             .ready_generation()
             .map_err(|_| CapabilityDispatchError::Unavailable)?;
         let occupied = manager
             .occupied_sessions_at(generation)
             .map_err(|_| CapabilityDispatchError::Unavailable)?;
-        Ok((provider.clone(), generation, occupied))
+        Ok((provider, generation, occupied))
     }
 
     pub fn bind_handler(self: &Arc<Self>) -> Result<(), CapabilityInvocationError> {
@@ -413,6 +509,10 @@ impl TerminalCapabilitySource {
                 }
             }
         }
+        if let PtyToolParams::Spawn { params } = &params {
+            Self::validate_spawn(params, &cancel)?;
+            Self::check_spawn_enabled(&self.config.read().await.policies.terminal)?;
+        }
         let facade = self
             .facade()
             .ok_or(CapabilityInvocationError::Unavailable)?;
@@ -497,26 +597,35 @@ impl TerminalCapabilitySource {
         }
     }
 
-    async fn invoke_spawn(
-        &self,
-        params: PtySpawnParams,
-        cancel: CancellationToken,
-    ) -> Result<Value, CapabilityDispatchError> {
+    fn validate_spawn(
+        params: &PtySpawnParams,
+        cancel: &CancellationToken,
+    ) -> Result<(), CapabilityDispatchError> {
         crate::gateway::handlers::pty::check_dimensions(params.rows, params.cols)
             .map_err(CapabilityDispatchError::InvalidInput)?;
         if cancel.is_cancelled() {
             return Err(CapabilityDispatchError::Cancelled);
         }
-        let cfg = self.config.read().await;
-        if !cfg.policies.terminal.enabled {
-            // Not the opaque `Unavailable`: the operator turned this off in
-            // `config.toml`, and the refusal has to name the switch back on.
-            // `gateway_response` maps this to SERVICE_UNAVAILABLE with the
-            // message intact, so the remedy survives to the caller.
+        Ok(())
+    }
+
+    fn check_spawn_enabled(terminal: &TerminalConfig) -> Result<(), CapabilityDispatchError> {
+        if !terminal.enabled {
             return Err(CapabilityDispatchError::UnavailableReason(
                 crate::gateway::handlers::pty::TERMINAL_DISABLED_HINT.to_string(),
             ));
         }
+        Ok(())
+    }
+
+    async fn invoke_spawn(
+        &self,
+        params: PtySpawnParams,
+        cancel: CancellationToken,
+    ) -> Result<Value, CapabilityDispatchError> {
+        Self::validate_spawn(&params, &cancel)?;
+        let cfg = self.config.read().await;
+        Self::check_spawn_enabled(&cfg.policies.terminal)?;
         let roots = crate::gateway::pty::workspace_roots(&cfg.agents.defaults);
         // Named-type binding, not field inference: `TerminalConfig` is the
         // handle by which the wiring audit

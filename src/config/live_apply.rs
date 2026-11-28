@@ -131,7 +131,22 @@ pub async fn apply_live_sections(
             // budget bounds async waiting, not synchronous native PTY work.
             "policies.terminal" => {
                 let apply = async {
-                    if cfg.policies.terminal.enabled {
+                    let terminal = &cfg.policies.terminal;
+                    if let Some(source) = terminal_source {
+                        return match event_bus {
+                            Some(bus) => source
+                                .apply_terminal_config(terminal, bus.clone())
+                                .await
+                                .map(|()| true),
+                            None if !terminal.enabled => {
+                                source.shutdown_terminal().await.map(|()| true)
+                            }
+                            None => Ok(false),
+                        };
+                    }
+
+                    // Standalone live apply has no mounted capability source.
+                    if terminal.enabled {
                         let Some(bus) = event_bus else {
                             return Ok(false);
                         };
@@ -143,18 +158,6 @@ pub async fn apply_live_sections(
                             }
                         }
                         crate::gateway::pty::attach_event_bus(bus.clone())?;
-                        if let (Some(manager), Some(source)) =
-                            (crate::gateway::pty::try_manager(), terminal_source)
-                        {
-                            manager
-                                .bind_capability_source(Arc::downgrade(source))
-                                .map_err(|error| {
-                                    crate::gateway::pty::manager::TerminalResidual {
-                                        generation: manager.lifecycle_snapshot().generation,
-                                        detail: error.to_string(),
-                                    }
-                                })?;
-                        }
                         return Ok(true);
                     }
                     match crate::gateway::pty::try_manager() {
@@ -162,12 +165,17 @@ pub async fn apply_live_sections(
                         None => Ok(true),
                     }
                 };
+                let snapshot = || match terminal_source {
+                    Some(source) => source.native_lifecycle_snapshot(),
+                    None => crate::gateway::pty::try_manager()
+                        .map(|manager| manager.lifecycle_snapshot()),
+                };
                 match tokio::time::timeout(std::time::Duration::from_secs(5), apply).await {
                     Ok(Ok(landed)) => landed,
                     Ok(Err(error)) => {
                         tracing::warn!(
                             %error,
-                            source = ?crate::gateway::pty::try_manager().map(|m| m.lifecycle_snapshot()),
+                            source = ?snapshot(),
                             "terminal live apply retained cleanup evidence"
                         );
                         false
@@ -175,7 +183,7 @@ pub async fn apply_live_sections(
                     Err(error) => {
                         tracing::warn!(
                             %error,
-                            source = ?crate::gateway::pty::try_manager().map(|m| m.lifecycle_snapshot()),
+                            source = ?snapshot(),
                             "terminal live apply exceeded its async wait budget"
                         );
                         false

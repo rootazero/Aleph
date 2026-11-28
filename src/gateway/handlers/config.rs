@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use tokio::sync::RwLock;
 use tracing::{debug, info};
 
+use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::config::patcher::{ConfigPatcher, PatchRequest};
 use crate::config::{generate_config_schema_json, Config, ConfigUiHints};
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
@@ -80,6 +81,16 @@ pub async fn handle_reload_with_subsystems(
     app_config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
 ) -> JsonRpcResponse {
+    reload_with_terminal_source(request, watcher, app_config, event_bus, None).await
+}
+
+pub(crate) async fn reload_with_terminal_source(
+    request: JsonRpcRequest,
+    watcher: Arc<ConfigWatcher>,
+    app_config: Arc<RwLock<Config>>,
+    event_bus: Arc<GatewayEventBus>,
+    terminal_source: Option<Arc<TerminalCapabilitySource>>,
+) -> JsonRpcResponse {
     debug!("Handling config.reload with subsystem refresh");
 
     let mut reloaded = Vec::new();
@@ -122,8 +133,6 @@ pub async fn handle_reload_with_subsystems(
                 // `policies.spend` captured handles at boot and would
                 // otherwise keep serving the pre-reload values while this
                 // response says "reloaded".
-                let terminal_source = crate::capability::projection_host::projection_host()
-                    .and_then(|host| host.facade().terminal_source());
                 crate::config::live_apply::apply_live_sections(
                     &config_guard,
                     &crate::config::reload_impact::live_targets(),

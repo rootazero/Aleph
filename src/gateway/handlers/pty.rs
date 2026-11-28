@@ -14,8 +14,7 @@
 //! which owns the live `Config` it was built with and reads
 //! `[policies.terminal]` (the session gate, and the scrollback/session-cap
 //! values) there; the handler is registered with that source rather than
-//! stateless — see `register_pty_handlers` in
-//! `src/bin/aleph-server/commands/start/builder/handlers/system.rs`.
+//! stateless — see [`GatewayServer::register_terminal_handlers`](crate::gateway::GatewayServer::register_terminal_handlers).
 //!
 //! ## Operator-only, on BOTH faces
 //!
@@ -322,13 +321,7 @@ pub struct AttachParams {
 /// the workspace-root jail, and the `scrollback_lines`/`max_sessions` values
 /// handed to the manager — is made in `TerminalCapabilitySource::invoke_spawn`,
 /// against the single live `Config` the `source` was built with. This handler
-/// is the transport edge only: it parses, binds the manager to the same
-/// source, and maps the typed refusal onto JSON-RPC. Two `Config` answers
-/// three lines apart (one live, one re-read from disk) would be exactly how a
-/// live-patched `enabled = false` and a stale on-disk workspace root could
-/// disagree within a single spawn; see `jail.rs`'s module doc on why a
-/// fallback that answers a different question than the one asked is a lie,
-/// not a default.
+/// parses the request and maps the source's typed response onto JSON-RPC.
 pub async fn handle_spawn_with_source(
     request: JsonRpcRequest,
     source: Arc<crate::capability::tool_adapters::TerminalCapabilitySource>,
@@ -347,11 +340,6 @@ pub async fn handle_spawn_with_source(
         },
         None => SpawnParams::default(),
     };
-    if let Some(manager) = pty::try_manager() {
-        if let Err(error) = manager.bind_capability_source(Arc::downgrade(&source)) {
-            return JsonRpcResponse::error(id, INVALID_PARAMS, error.to_string());
-        }
-    }
     gateway_response(
         id.clone(),
         source
