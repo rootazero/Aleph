@@ -695,10 +695,8 @@ impl PtyManager {
     /// boot can ask the OS about. The journal only records — it never kills
     /// a shell a previous daemon left behind (U5).
     ///
-    /// The row names the shell the session will actually run
-    /// ([`SpawnOptions::shell_label`] — the same derivation `PtySession::spawn`
-    /// stamps on `shell`), not a placeholder: the tombstone a later face
-    /// renders quotes this string, and a wrong label there reads as a fact.
+    /// The intent records the requested shell. The successful launch receipt
+    /// supplies the actual shell label before the session is published.
     pub fn spawn(&self, opts: &SpawnOptions) -> Result<SpawnResult, String> {
         self.spawn_at(self.ready_generation()?, opts)
     }
@@ -811,9 +809,12 @@ impl PtyManager {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = Some(Arc::clone(&session));
         }
-        if let Some(pid) = session.shell_pid() {
-            process_journal::record_pty_child(&id, pid);
-        }
+        process_journal::record_pty_launch(
+            &id,
+            session.shell_pid(),
+            &session.shell,
+            opts.cwd.as_deref().unwrap_or(""),
+        );
         let result = SpawnResult {
             session_id: session.id.clone(),
             shell: session.shell.clone(),

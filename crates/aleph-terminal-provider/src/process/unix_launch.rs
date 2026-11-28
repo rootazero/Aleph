@@ -1,6 +1,6 @@
 //! Fork-to-exec handoff. The parent owns all allocation and outcome decoding.
 
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
@@ -25,28 +25,32 @@ const SELECTED: u8 = 2;
 const FAILED: u8 = 3;
 const MISSING: u8 = 4;
 const NO_PROGRAM: i32 = -1;
-const ABSOLUTE_PATH_BYTES: usize = (libc::PATH_MAX as usize) * 2 + 2;
+const PATH_BYTES: usize = libc::PATH_MAX as usize;
 
-struct Candidate {
-    program: CString,
-    argv: Vec<*const libc::c_char>,
-    script_argv: Vec<*const libc::c_char>,
-    label: usize,
-    relative_arg0: Option<CString>,
-    _arg0: CString,
+struct PathScratch {
+    program: [u8; PATH_BYTES],
+    origin: [u8; PATH_BYTES],
+    login_arg0: [u8; PATH_BYTES + 1],
+}
+
+struct Shell<'a> {
+    name: std::borrow::Cow<'a, OsStr>,
+    search_path: bool,
 }
 
 struct Directory {
-    path: Option<CString>,
-    candidates: Vec<Candidate>,
-    relative_cwd: bool,
+    path: CString,
+    relative: Option<PathBuf>,
     home_fallback: bool,
 }
 
-pub(super) struct PreparedLaunch {
-    directories: Vec<Directory>,
+pub(super) struct PreparedLaunch<'a> {
+    directory: Option<Directory>,
+    path: Option<std::borrow::Cow<'a, [u8]>>,
+    shells: Vec<Shell<'a>>,
+    argv: Vec<*const libc::c_char>,
+    script_argv: Vec<*const libc::c_char>,
     envp: Vec<*const libc::c_char>,
-    labels: Vec<String>,
     login: bool,
     #[cfg(all(test, target_os = "linux"))]
     pub(super) pause: Option<LaunchPause>,
@@ -54,96 +58,64 @@ pub(super) struct PreparedLaunch {
     _env: Vec<CString>,
 }
 
-impl PreparedLaunch {
-    pub(super) fn new(options: &TerminalSpawn, account: Option<&OsStr>) -> io::Result<Self> {
+impl<'a> PreparedLaunch<'a> {
+    pub(super) fn new(options: &'a TerminalSpawn, account: Option<&'a OsStr>) -> io::Result<Self> {
+        use std::borrow::Cow;
+
         let params = &options.params;
         let mut env = baseline();
         let login = params.command.is_none();
-        let shell_names: Vec<_> = if let Some(name) = &params.command {
-            vec![OsStr::new(name).to_owned()]
+        let shell_names: Vec<Cow<'_, OsStr>> = if let Some(name) = &params.command {
+            vec![Cow::Borrowed(OsStr::new(name))]
         } else {
             default_shell_candidates(&env, account)
                 .flatten()
-                .map(OsStr::to_owned)
+                .map(|name| Cow::Owned(name.to_owned()))
                 .collect()
         };
-        let home = env.get(OsStr::new("HOME")).map(PathBuf::from);
-        let baseline_path = env.get(OsStr::new("PATH")).cloned();
-        apply_environment(&mut env, &params.env)?;
-        let path = if login {
-            baseline_path.as_ref()
-        } else {
-            env.get(OsStr::new("PATH"))
+        let shells = shell_names
+            .into_iter()
+            .map(|name| {
+                validate_path(name.as_bytes())?;
+                let search_path = !program_is_path(Path::new(&*name));
+                Ok(Shell { name, search_path })
+            })
+            .collect::<io::Result<_>>()?;
+        let path = match params.env.get("PATH").filter(|_| !login) {
+            Some(path) => Some(Cow::Borrowed(path.as_bytes())),
+            None => env
+                .get(OsStr::new("PATH"))
+                .map(|path| Cow::Owned(path.as_bytes().to_vec())),
         };
-        let path: Vec<_> = path.into_iter().flat_map(std::env::split_paths).collect();
-        let args = if login {
-            Ok(Vec::new())
+        let directory = params
+            .cwd
+            .as_deref()
+            .map(OsStr::new)
+            .or_else(|| env.get(OsStr::new("HOME")).map(OsString::as_os_str))
+            .map(|path| Directory::new(Path::new(path), params.cwd.is_none()))
+            .transpose()?;
+        apply_environment(&mut env, &params.env)?;
+        let args: Vec<_> = if login {
+            Vec::new()
         } else {
             params
                 .args
                 .iter()
                 .map(|arg| cstring(OsStr::new(arg)))
-                .collect()
-        }?;
-        let directories = match &params.cwd {
-            Some(cwd) if cwd.is_empty() => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    "empty terminal directory",
-                ));
-            }
-            Some(cwd) => vec![Some(PathBuf::from(cwd))],
-            None => home.into_iter().map(Some).chain([None]).collect(),
+                .collect::<io::Result<_>>()?
         };
-        let directories = directories
+        let arg_ptrs = args.iter().map(|arg| arg.as_ptr());
+        let argv = [ptr::null()]
             .into_iter()
-            .map(|directory| {
-                let mut candidates = Vec::new();
-                for (label, name) in shell_names.iter().enumerate() {
-                    cstring(name)?;
-                    let name = Path::new(name);
-                    let paths = if program_is_path(name) {
-                        vec![name.to_owned()]
-                    } else {
-                        path.iter().map(|entry| entry.join(name)).collect()
-                    };
-                    for program in paths {
-                        let program = match &directory {
-                            Some(directory) if directory.is_absolute() => directory.join(program),
-                            // The child already entered its selected directory.
-                            _ => program,
-                        };
-                        let relative_arg0 = (!login && program.is_relative()).then(|| {
-                            directory.as_ref().map_or_else(
-                                || program.clone(),
-                                |dir| {
-                                    dir.components()
-                                        .filter(|part| *part != std::path::Component::CurDir)
-                                        .collect::<PathBuf>()
-                                        .join(&program)
-                                },
-                            )
-                        });
-                        candidates.push(Candidate::new(
-                            &program,
-                            &args,
-                            label,
-                            login,
-                            relative_arg0.as_deref(),
-                        )?);
-                    }
-                }
-                Ok(Directory {
-                    path: directory
-                        .as_deref()
-                        .map(|path| cstring(path.as_os_str()))
-                        .transpose()?,
-                    relative_cwd: directory.as_ref().is_some_and(|path| path.is_relative()),
-                    home_fallback: params.cwd.is_none() && directory.is_some(),
-                    candidates,
-                })
-            })
-            .collect::<io::Result<_>>()?;
+            .chain(arg_ptrs.clone())
+            .chain([ptr::null()])
+            .collect();
+        // The former execvp path retries executable text with sh.
+        let script_argv = [c"/bin/sh".as_ptr(), ptr::null()]
+            .into_iter()
+            .chain(arg_ptrs)
+            .chain([ptr::null()])
+            .collect();
         let env = env
             .into_iter()
             .map(|(mut key, value)| {
@@ -158,12 +130,12 @@ impl PreparedLaunch {
             .chain([ptr::null()])
             .collect();
         Ok(Self {
-            directories,
+            directory,
+            path,
+            shells,
+            argv,
+            script_argv,
             envp,
-            labels: shell_names
-                .iter()
-                .map(|name| name.to_string_lossy().into_owned())
-                .collect(),
             login,
             #[cfg(all(test, target_os = "linux"))]
             pause: None,
@@ -172,10 +144,18 @@ impl PreparedLaunch {
         })
     }
 
-    pub(super) fn label(&self, index: u32) -> io::Result<&str> {
-        self.labels
+    fn path_entries(&self, enabled: bool) -> impl Iterator<Item = &[u8]> {
+        self.path
+            .as_deref()
+            .filter(move |_| enabled)
+            .into_iter()
+            .flat_map(|path| path.split(|byte| *byte == b':'))
+    }
+
+    pub(super) fn label(&self, index: u32) -> io::Result<std::borrow::Cow<'_, str>> {
+        self.shells
             .get(index as usize)
-            .map(String::as_str)
+            .map(|shell| shell.name.to_string_lossy())
             .ok_or_else(bad_outcome)
     }
 
@@ -183,49 +163,40 @@ impl PreparedLaunch {
         let message = if self.login {
             "no executable default shell".to_owned()
         } else {
-            format!("shell program {:?} was not found", self.labels[0])
+            format!("shell program {:?} was not found", self.shells[0].name)
         };
         io::Error::new(io::ErrorKind::NotFound, message)
     }
 }
 
-impl Candidate {
-    fn new(
-        program: &Path,
-        args: &[CString],
-        label: usize,
-        login: bool,
-        relative_arg0: Option<&Path>,
-    ) -> io::Result<Self> {
-        let mut arg0 = program.as_os_str().to_owned();
-        if login {
-            arg0 = "-".into();
-            arg0.push(program.file_name().unwrap_or(program.as_os_str()));
+impl Directory {
+    fn new(path: &Path, home_fallback: bool) -> io::Result<Self> {
+        if path.as_os_str().is_empty() && !home_fallback {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "empty terminal directory",
+            ));
         }
-        let arg0 = cstring(&arg0)?;
-        let program = cstring(program.as_os_str())?;
-        let arg_ptrs = args.iter().map(|arg| arg.as_ptr());
-        let argv = [arg0.as_ptr()]
-            .into_iter()
-            .chain(arg_ptrs.clone())
-            .chain([ptr::null()])
-            .collect();
-        // execvp, used by the former launch path, retries executable text with sh.
-        let script_argv = [c"/bin/sh".as_ptr(), program.as_ptr()]
-            .into_iter()
-            .chain(arg_ptrs)
-            .chain([ptr::null()])
-            .collect();
         Ok(Self {
-            program,
-            argv,
-            script_argv,
-            label,
-            relative_arg0: relative_arg0
-                .map(|path| cstring(path.as_os_str()))
-                .transpose()?,
-            _arg0: arg0,
+            path: cstring(path.as_os_str())?,
+            relative: path.is_relative().then(|| {
+                path.components()
+                    .filter(|part| *part != std::path::Component::CurDir)
+                    .collect()
+            }),
+            home_fallback,
         })
+    }
+}
+
+fn validate_path(bytes: &[u8]) -> io::Result<()> {
+    if bytes.contains(&0) {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "NUL in terminal launch data",
+        ))
+    } else {
+        Ok(())
     }
 }
 
@@ -327,12 +298,16 @@ pub(super) struct Handoff {
 }
 
 impl Handoff {
-    pub(super) fn fork(prepared: &mut PreparedLaunch, slave: &File) -> io::Result<Self> {
+    pub(super) fn fork(prepared: &mut PreparedLaunch<'_>, slave: &File) -> io::Result<Self> {
         let gate = Gate::new()?;
         let fd_limit = fd_limit()?;
         let signals = BlockedSignals::new()?;
         let parent = unsafe { libc::getpid() };
-        let mut absolute_path = [0; ABSOLUTE_PATH_BYTES];
+        let mut scratch = PathScratch {
+            program: [0; PATH_BYTES],
+            origin: [0; PATH_BYTES],
+            login_arg0: [0; PATH_BYTES + 1],
+        };
         // The only outcome writer in the parent is created and dropped under
         // this lock. A later terminal fork can inherit readers, never writers.
         static LAUNCH_LOCK: Mutex<()> = Mutex::new(());
@@ -346,7 +321,7 @@ impl Handoff {
         if pid == 0 {
             unsafe {
                 run_child(
-                    (prepared, &mut absolute_path),
+                    (prepared, &mut scratch),
                     slave.as_raw_fd(),
                     writer.as_raw_fd(),
                     &gate,
@@ -418,6 +393,9 @@ impl Handoff {
                     continue;
                 }
                 return Err(error);
+            }
+            if Instant::now() >= deadline {
+                return Err(launch_timeout());
             }
             match self.outcome.read(&mut message[consumed..]) {
                 Ok(0) if consumed == 0 => return Ok(None),
@@ -548,7 +526,7 @@ impl Drop for BlockedSignals {
 }
 
 unsafe fn run_child(
-    (prepared, absolute_path): (&mut PreparedLaunch, &mut [u8; ABSOLUTE_PATH_BYTES]),
+    (prepared, scratch): (&mut PreparedLaunch<'_>, &mut PathScratch),
     slave: RawFd,
     mut outcome: RawFd,
     gate: &Gate,
@@ -582,18 +560,26 @@ unsafe fn run_child(
             pause.0.set(libc::getpid() as usize);
             pause.0.wait(parent)?;
         }
-        let candidate = select(&mut prepared.directories, prepared.login, absolute_path)?;
+        let label = select(prepared, &mut scratch.program, &mut scratch.origin)?;
+        let program = scratch.program.as_ptr().cast();
+        prepared.argv[0] = if prepared.login {
+            let program = std::ffi::CStr::from_ptr(program);
+            let path = Path::new(OsStr::from_bytes(program.to_bytes()));
+            let basename = path.file_name().unwrap_or(path.as_os_str()).as_bytes();
+            scratch.login_arg0[0] = b'-';
+            scratch.login_arg0[1..1 + basename.len()].copy_from_slice(basename);
+            scratch.login_arg0.as_ptr().cast()
+        } else {
+            program
+        };
+        prepared.script_argv[1] = program;
         signals.reset_for_exec()?;
-        report(outcome, SELECTED, candidate.label as u32)?;
-        libc::execve(
-            candidate.program.as_ptr(),
-            candidate.argv.as_ptr(),
-            prepared.envp.as_ptr(),
-        );
+        report(outcome, SELECTED, label as u32)?;
+        libc::execve(program, prepared.argv.as_ptr(), prepared.envp.as_ptr());
         if errno() == libc::ENOEXEC {
             libc::execve(
                 c"/bin/sh".as_ptr(),
-                candidate.script_argv.as_ptr(),
+                prepared.script_argv.as_ptr(),
                 prepared.envp.as_ptr(),
             );
         }
@@ -619,60 +605,93 @@ unsafe fn close_inherited(limit: RawFd) {
     }
 }
 
-unsafe fn select<'a>(
-    directories: &'a mut [Directory],
-    login: bool,
-    absolute_path: &mut [u8; ABSOLUTE_PATH_BYTES],
-) -> Result<&'a Candidate, i32> {
-    for directory in directories {
-        // Save the launch origin for lexical argv[0] if a relative cwd is
-        // requested. Absolute candidates and login argv[0] need no prefix.
-        let origin = (directory.relative_cwd
-            && directory
-                .candidates
-                .iter()
-                .any(|candidate| candidate.relative_arg0.is_some()))
-        .then(|| current_directory(absolute_path));
-        if let Some(path) = &directory.path {
-            if directory.home_fallback && !has_file_type(path, libc::S_IFDIR) {
-                continue;
-            }
-            checked(libc::chdir(path.as_ptr()))?;
+unsafe fn select(
+    prepared: &PreparedLaunch<'_>,
+    scratch: &mut [u8; PATH_BYTES],
+    origin: &mut [u8; PATH_BYTES],
+) -> Result<usize, i32> {
+    let directory = prepared.directory.as_ref().filter(|directory| {
+        !directory.home_fallback || has_file_type(&directory.path, libc::S_IFDIR)
+    });
+    let can_use_relative = prepared.shells.iter().any(|shell| {
+        if shell.search_path {
+            prepared
+                .path_entries(true)
+                .any(|entry| entry.first() != Some(&b'/'))
+        } else {
+            shell.name.as_bytes().first() != Some(&b'/')
         }
-        let candidate = directory
-            .candidates
-            .iter_mut()
-            .find(|candidate| {
-                has_file_type(&candidate.program, libc::S_IFREG)
-                    && (!login
-                        || libc::faccessat(
-                            libc::AT_FDCWD,
-                            candidate.program.as_ptr(),
-                            libc::X_OK,
-                            libc::AT_EACCESS,
-                        ) == 0)
-            })
-            .ok_or(NO_PROGRAM)?;
-        if let Some(relative) = &candidate.relative_arg0 {
-            let prefix = origin.unwrap_or_else(|| current_directory(absolute_path))?;
-            let offset = if absolute_path[prefix - 1] == b'/' {
-                prefix
-            } else {
-                absolute_path[prefix] = b'/';
-                prefix + 1
-            };
-            let suffix = relative.as_bytes_with_nul();
-            absolute_path
-                .get_mut(offset..offset + suffix.len())
-                .ok_or(libc::ENAMETOOLONG)?
-                .copy_from_slice(suffix);
-            let absolute = absolute_path.as_ptr().cast();
-            candidate.argv[0] = absolute;
-            candidate.script_argv[1] = absolute;
+    });
+    let mut relative_cwd = &[][..];
+    let base = match directory {
+        Some(directory) if directory.relative.is_none() => Ok(directory.path.as_bytes()),
+        _ if can_use_relative => {
+            relative_cwd = directory
+                .and_then(|dir| dir.relative.as_ref())
+                .map_or(&[], |path| path.as_os_str().as_bytes());
+            current_directory(origin).map(|length| &origin[..length])
         }
-        return Ok(candidate);
+        _ => Ok(&[][..]),
+    };
+    if let Some(directory) = directory {
+        checked(libc::chdir(directory.path.as_ptr()))?;
     }
-    Err(libc::ENOENT)
+    for (label, shell) in prepared.shells.iter().enumerate() {
+        let name = shell.name.as_bytes();
+        let paths = prepared
+            .path_entries(shell.search_path)
+            .chain((!shell.search_path).then_some(&[][..]));
+        for entry in paths {
+            let parts = if name.first() == Some(&b'/') {
+                [&[][..], &[][..], &[][..], name]
+            } else if entry.first() == Some(&b'/') {
+                [&[][..], &[][..], entry, name]
+            } else {
+                [base?, relative_cwd, entry, name]
+            };
+            let Some(program) = assemble_path(scratch, parts) else {
+                continue;
+            };
+            if has_file_type(program, libc::S_IFREG)
+                && (!prepared.login
+                    || libc::faccessat(
+                        libc::AT_FDCWD,
+                        program.as_ptr(),
+                        libc::X_OK,
+                        libc::AT_EACCESS,
+                    ) == 0)
+            {
+                return Ok(label);
+            }
+        }
+    }
+    Err(NO_PROGRAM)
+}
+
+fn assemble_path<'a>(scratch: &'a mut [u8], parts: [&[u8]; 4]) -> Option<&'a std::ffi::CStr> {
+    // Check the full length before copying. Large inputs are examined once in
+    // the parent and never copied once per entry into the child scratch.
+    let mut length = 0;
+    let mut last = b'/';
+    for part in parts.iter().filter(|part| !part.is_empty()) {
+        length += part.len() + usize::from(last != b'/');
+        last = *part.last()?;
+    }
+    if length >= scratch.len() {
+        return None;
+    }
+    let mut offset = 0;
+    for part in parts.into_iter().filter(|part| !part.is_empty()) {
+        if offset > 0 && scratch[offset - 1] != b'/' {
+            scratch[offset] = b'/';
+            offset += 1;
+        }
+        scratch[offset..offset + part.len()].copy_from_slice(part);
+        offset += part.len();
+    }
+    scratch[offset] = 0;
+    // Shell names, PATH and cwd are NUL-free before fork.
+    Some(unsafe { std::ffi::CStr::from_bytes_with_nul_unchecked(&scratch[..=offset]) })
 }
 
 unsafe fn has_file_type(path: &std::ffi::CStr, mode: libc::mode_t) -> bool {
@@ -681,11 +700,11 @@ unsafe fn has_file_type(path: &std::ffi::CStr, mode: libc::mode_t) -> bool {
         && info.assume_init().st_mode & libc::S_IFMT == mode
 }
 
-unsafe fn current_directory(path: &mut [u8; ABSOLUTE_PATH_BYTES]) -> Result<usize, i32> {
+unsafe fn current_directory(path: &mut [u8; PATH_BYTES]) -> Result<usize, i32> {
     // Linux getcwd's libc fallback allocates for deep paths. Use the kernel
     // operation directly. Darwin's search-only open and F_GETPATH use no heap.
     #[cfg(target_os = "linux")]
-    if libc::syscall(libc::SYS_getcwd, path.as_mut_ptr(), libc::PATH_MAX as usize) < 0 {
+    if libc::syscall(libc::SYS_getcwd, path.as_mut_ptr(), PATH_BYTES) < 0 {
         return Err(errno());
     }
     #[cfg(target_os = "macos")]
@@ -699,8 +718,7 @@ unsafe fn current_directory(path: &mut [u8; ABSOLUTE_PATH_BYTES]) -> Result<usiz
     if path[0] != b'/' {
         return Err(libc::ENOENT);
     }
-    path[..libc::PATH_MAX as usize]
-        .iter()
+    path.iter()
         .position(|byte| *byte == 0)
         .ok_or(libc::ENAMETOOLONG)
 }
@@ -741,4 +759,61 @@ unsafe fn errno() -> i32 {
     #[cfg(target_os = "macos")]
     let location = libc::__error();
     *location
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aleph_protocol::capability::PtySpawnParams;
+
+    #[test]
+    fn prepared_argv_storage_is_independent_of_path_entry_count() {
+        let program = "program".repeat(24);
+        for (entries, arguments) in [(512, 1024), (2048, 1024), (2048, 4096)] {
+            let path = (0..entries)
+                .map(|index| format!("/opt/workspace/{index}/bin"))
+                .collect::<Vec<_>>()
+                .join(":");
+            let options = TerminalSpawn {
+                session_id: "prepared-launch".into(),
+                params: PtySpawnParams {
+                    cwd: Some("relative-dir".into()),
+                    command: Some(program.clone()),
+                    args: (0..arguments)
+                        .map(|index| format!("argument-{index}"))
+                        .collect(),
+                    env: [("PATH".into(), path)].into(),
+                    ..Default::default()
+                },
+                scrollback_lines: 10,
+            };
+            let prepared = PreparedLaunch::new(&options, None).unwrap();
+            let path = options.params.env.get("PATH").unwrap();
+            assert_eq!(prepared.path.as_deref().unwrap().as_ptr(), path.as_ptr());
+            assert_eq!(prepared.shells.len(), 1);
+            assert_eq!(
+                prepared.shells[0].name.as_bytes().as_ptr(),
+                options.params.command.as_ref().unwrap().as_ptr()
+            );
+            assert_eq!(prepared.path_entries(true).count(), entries);
+            assert_eq!(prepared._args.len(), arguments);
+            assert_eq!(prepared.argv.len(), arguments + 2);
+            assert_eq!(prepared.script_argv.len(), arguments + 3);
+            assert!(prepared.argv.capacity() <= 2 * (arguments + 2));
+            assert!(prepared.script_argv.capacity() <= 2 * (arguments + 3));
+            assert_eq!(
+                prepared.argv[1..arguments + 1],
+                prepared.script_argv[2..arguments + 2]
+            );
+            assert!(
+                prepared
+                    ._env
+                    .iter()
+                    .filter(|item| item.as_bytes().starts_with(b"PATH="))
+                    .count()
+                    == 1
+            );
+            eprintln!("linear launch storage receipt entries={entries} path_bytes={} args={arguments} argv={} script_argv={} shells=1 scratch_bytes={}", path.len(), prepared.argv.len(), prepared.script_argv.len(), size_of::<PathScratch>());
+        }
+    }
 }

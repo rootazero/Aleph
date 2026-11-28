@@ -26,7 +26,7 @@ const STARTUP_WAIT: Duration = Duration::from_secs(3);
 const REMOTE_SETTLEMENT_WAIT: Duration = CLEANUP_WAIT
     .saturating_mul(2)
     .saturating_add(Duration::from_secs(1));
-const CHILD_CAPACITY: usize = 256;
+const PENDING_CHILD_CAPACITY: usize = 256;
 const CHANNEL_FD: i32 = 3;
 const REGISTER: u8 = 1;
 const REAP: u8 = 2;
@@ -45,7 +45,8 @@ struct OwnerState {
 
 #[derive(Default)]
 struct Children {
-    occupied: usize,
+    pending: usize,
+    unsettled: usize,
     residuals: Vec<PendingChild>,
 }
 
@@ -172,14 +173,18 @@ impl Owner {
 
     fn reserve(&self) -> io::Result<ChildSlot> {
         let mut children = self.children();
-        if children.occupied == CHILD_CAPACITY {
+        if children.unsettled != 0 {
             return Err(io::Error::other(
-                "terminal child ownership capacity reached",
+                "terminal child settlement remains unconfirmed",
             ));
         }
-        children.occupied += 1;
+        if children.pending == PENDING_CHILD_CAPACITY {
+            return Err(io::Error::other("terminal launch capacity reached"));
+        }
+        children.pending += 1;
         Ok(ChildSlot {
             owner: self.clone(),
+            launching: true,
             pending: None,
         })
     }
@@ -201,7 +206,7 @@ impl Owner {
             }
         });
         let mut children = self.children();
-        children.occupied -= settled;
+        children.unsettled -= settled;
         children.residuals.extend(residuals);
         first_error.map_or(Ok(()), Err)
     }
@@ -582,15 +587,27 @@ impl Master {
 
 struct ChildSlot {
     owner: Owner,
+    launching: bool,
     pending: Option<PendingChild>,
+}
+
+impl ChildSlot {
+    fn activate(&mut self) {
+        // Live ownership moves with the terminal session and uses its quota.
+        self.owner.children().pending -= 1;
+        self.launching = false;
+    }
 }
 
 impl Drop for ChildSlot {
     fn drop(&mut self) {
-        if let Some(pending) = self.pending.take() {
-            self.owner.children().residuals.push(pending);
-        } else {
-            self.owner.children().occupied -= 1;
+        if self.launching || self.pending.is_some() {
+            let mut children = self.owner.children();
+            children.pending -= usize::from(self.launching);
+            if let Some(pending) = self.pending.take() {
+                children.unsettled += 1;
+                children.residuals.push(pending);
+            }
         }
     }
 }
@@ -755,6 +772,7 @@ pub(super) fn spawn(
     if matches!(owner.0.reaper, Reaper::Local) {
         let _ = owner.retry_residuals();
     }
+    let slot = owner.reserve().map_err(NativeError::Launch)?;
     let prepared =
         PreparedLaunch::new(options, owner.account_shell()).map_err(NativeError::Launch)?;
     #[cfg(all(test, target_os = "linux"))]
@@ -768,16 +786,16 @@ pub(super) fn spawn(
         prepared
     };
     let (rows, cols) = dimensions(options.params.rows, options.params.cols);
-    launch(prepared, rows, cols, owner)
+    launch(prepared, rows, cols, slot)
 }
 
 fn launch(
-    mut prepared: PreparedLaunch,
+    mut prepared: PreparedLaunch<'_>,
     rows: u16,
     cols: u16,
-    owner: &Owner,
+    mut slot: ChildSlot,
 ) -> Result<ContainedTerminal, NativeError> {
-    let mut slot = owner.reserve().map_err(NativeError::Launch)?;
+    let owner = slot.owner.clone();
     let (master, slave) = open_pty(rows, cols).map_err(NativeError::Launch)?;
     let reader = master.try_clone().map_err(NativeError::Launch)?;
     let writer = master.try_clone().map_err(NativeError::Launch)?;
@@ -811,14 +829,14 @@ fn launch(
                 "terminal child was signaled during the exec handoff",
             ));
         }
-        prepared.label(label).map(str::to_owned)
+        prepared.label(label).map(std::borrow::Cow::into_owned)
     })();
     let label = match outcome {
         Ok(label) => label,
         Err(first) => {
             handoff.cancel();
             child.first_failure = Some(first.to_string());
-            return match child.settle(owner, owner.settlement_deadline()) {
+            return match child.settle(&owner, owner.settlement_deadline()) {
                 Ok(_) => {
                     slot.pending = None;
                     Err(NativeError::Launch(first))
@@ -827,6 +845,7 @@ fn launch(
             };
         }
     };
+    slot.activate();
     Ok(ContainedTerminal {
         master: Master(Some(master)),
         reader: Box::new(reader),
@@ -1243,6 +1262,67 @@ fn identity(pid: i32) -> io::Result<Option<Process>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn healthy_children_use_session_quota_and_residuals_suspend_launches() {
+        use std::sync::atomic::{AtomicI32, Ordering};
+
+        let failed = Arc::new(AtomicI32::new(0));
+        let owner = Owner::fail_reap_once(failed.clone());
+        let healthy: Vec<_> = (0..300)
+            .map(|_| {
+                let mut slot = owner.reserve().unwrap();
+                slot.activate();
+                slot
+            })
+            .collect();
+        let launching: Vec<_> = (0..PENDING_CHILD_CAPACITY)
+            .map(|_| owner.reserve().unwrap())
+            .collect();
+        assert!(owner
+            .reserve()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("launch capacity"));
+        drop(launching);
+
+        let mut terminal = spawn(
+            &TerminalSpawn {
+                session_id: "capacity-retry".into(),
+                params: aleph_protocol::capability::PtySpawnParams {
+                    command: Some("/bin/sh".into()),
+                    args: vec!["-c".into(), "read -r line".into()],
+                    ..Default::default()
+                },
+                scrollback_lines: 10,
+            },
+            &owner,
+        )
+        .unwrap_or_else(|error| panic!("capacity fixture launch: {error}"));
+        let pid = terminal.child.pid() as i32;
+        let process = identity(pid).unwrap().unwrap();
+        failed.store(pid, Ordering::Release);
+        let error = terminal.stop().unwrap_err().to_string();
+        assert!(error.contains("injected cleanup failure"), "{error}");
+        assert_eq!(owner.children().unsettled, 1);
+        assert_eq!(owner.children().residuals[0].pid, pid);
+        assert_eq!(identity(pid).unwrap().unwrap().identity, process.identity);
+        assert!(owner
+            .reserve()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("settlement remains unconfirmed"));
+
+        owner.retry_residuals().unwrap();
+        assert!(identity(pid).unwrap().is_none());
+        assert_eq!(owner.children().unsettled, 0);
+        assert!(owner.reserve().is_ok());
+        let size = healthy.len();
+        eprintln!("capacity receipt healthy_logical={size} pending_cap={PENDING_CHILD_CAPACITY} residual_pid={pid} admission_suspended=true admission_after_retry=true");
+    }
 
     #[test]
     fn guardian_observes_its_child_exit_with_both_peers_open() {

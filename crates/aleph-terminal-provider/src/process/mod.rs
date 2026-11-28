@@ -3,7 +3,9 @@
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(windows)]
+use std::path::PathBuf;
 use std::time::Duration;
 
 use aleph_protocol::terminal_provider::TerminalSpawn;
@@ -132,22 +134,14 @@ pub(crate) fn dimensions(rows: u16, cols: u16) -> (u16, u16) {
     )
 }
 
+/// Journal intent before any native shell resolution.
 pub fn shell_label(command: Option<&str>) -> String {
-    command.map(str::to_owned).unwrap_or_else(|| {
-        let env = baseline();
-        #[cfg(windows)]
-        let (_, label, _) = default_shell(&env);
-        #[cfg(unix)]
-        let label = default_cwd(&env)
-            .and_then(|cwd| default_shell(&env, &cwd))
-            .map_or_else(|_| "/bin/sh".into(), |(_, label, _)| label);
-        label
-    })
+    command.unwrap_or("default shell").to_owned()
 }
 
+#[cfg(windows)]
 fn default_cwd(env: &BTreeMap<OsString, OsString>) -> io::Result<PathBuf> {
-    let home_key = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
-    env.get(OsStr::new(home_key))
+    env.get(OsStr::new("USERPROFILE"))
         .map(PathBuf::from)
         .filter(|path| path.is_dir())
         .map(Ok)
@@ -237,6 +231,7 @@ fn program_is_path(program: &Path) -> bool {
     program.is_absolute() || program.components().count() != 1 || program.as_os_str().is_empty()
 }
 
+#[cfg(windows)]
 fn find_program(
     program: &Path,
     cwd: &Path,
@@ -249,38 +244,6 @@ fn find_program(
     path.into_iter()
         .flat_map(std::env::split_paths)
         .find_map(|dir| check(cwd.join(dir).join(program)))
-}
-
-#[cfg(unix)]
-fn default_shell(
-    env: &BTreeMap<OsString, OsString>,
-    cwd: &Path,
-) -> io::Result<(PathBuf, String, Vec<OsString>)> {
-    use std::ffi::CString;
-    use std::os::unix::ffi::OsStrExt;
-
-    let cwd = std::path::absolute(cwd)?;
-    let path = env.get(OsStr::new("PATH"));
-    let resolve = |name: &OsStr| {
-        let program = find_program(Path::new(name), &cwd, path, |path| {
-            if !path.is_file() {
-                return None;
-            }
-            let name = CString::new(path.as_os_str().as_bytes()).ok()?;
-            let status = unsafe {
-                libc::faccessat(libc::AT_FDCWD, name.as_ptr(), libc::X_OK, libc::AT_EACCESS)
-            };
-            (status == 0).then_some(path)
-        })?;
-        Some((program, name.to_string_lossy().into_owned(), Vec::new()))
-    };
-
-    // Resolve each candidate once. Keep its original spelling for the label
-    // and hand the checked absolute path to the native login-shell launch.
-    default_shell_candidates(env, unix::Owner::local().account_shell())
-        .flatten()
-        .find_map(resolve)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no executable default shell"))
 }
 
 #[cfg(unix)]
