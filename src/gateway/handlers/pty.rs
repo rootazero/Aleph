@@ -1931,7 +1931,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         j::enable_for_test(tmp.path().to_path_buf());
         j::record_pty_spawn("t-2", "pwsh", "", Some("alice"));
-        j::record_pty_child("t-2", 778);
+        j::record_pty_launch("t-2", Some(778), "pwsh", "");
         j::disable_for_test();
         j::init_and_reconcile_with_probe(tmp.path().to_path_buf(), &|_, _| j::Liveness::Exited);
 

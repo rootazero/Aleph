@@ -198,6 +198,8 @@ async fn compiled_provider_spawns_default_shell() {
 #[cfg(unix)]
 #[tokio::test]
 async fn compiled_provider_preserves_absolute_explicit_argv0_for_relative_and_inherited_cwd() {
+    use std::os::unix::fs::PermissionsExt;
+
     use aleph_protocol::terminal_provider::{ProviderEvent, ProviderReply};
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
@@ -205,6 +207,15 @@ async fn compiled_provider_preserves_absolute_explicit_argv0_for_relative_and_in
     std::fs::create_dir_all(&bin).unwrap();
     let shell = bin.join("probe");
     std::fs::copy("/bin/bash", &shell).unwrap();
+    let script = bin.join("script");
+    std::fs::write(
+        &script,
+        "#!/bin/sh
+printf '%s' \"$0\" > argv0
+",
+    )
+    .unwrap();
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let generation = Generation(183);
     let mut provider = Provider::start_configured(
         generation,
@@ -214,10 +225,24 @@ async fn compiled_provider_preserves_absolute_explicit_argv0_for_relative_and_in
         |_| {},
     )
     .await;
-    for (id, cwd, command, marker) in [
-        (1, Some("child"), "bin/probe", "child/argv0"),
-        (2, None, "child/bin/probe", "argv0"),
+    for (id, cwd, command, executable, args, marker) in [
+        (1, Some("child"), "bin/probe", &shell, true, "child/argv0"),
+        (2, None, "child/bin/probe", &shell, true, "argv0"),
+        (
+            3,
+            Some("child"),
+            "bin/script",
+            &script,
+            false,
+            "child/argv0",
+        ),
+        (4, None, "child/bin/script", &script, false, "argv0"),
     ] {
+        let args = if args {
+            vec!["-c".into(), "printf '%s' \"$0\" > argv0".into()]
+        } else {
+            Vec::new()
+        };
         let name = format!("argv0-{id}");
         let reply = provider
             .request(
@@ -228,7 +253,7 @@ async fn compiled_provider_preserves_absolute_explicit_argv0_for_relative_and_in
                     PtySpawnParams {
                         cwd: cwd.map(str::to_owned),
                         command: Some(command.to_owned()),
-                        args: vec!["-c".into(), "printf '%s' \"$0\" > argv0".into()],
+                        args,
                         ..Default::default()
                     },
                 ),
@@ -257,7 +282,7 @@ async fn compiled_provider_preserves_absolute_explicit_argv0_for_relative_and_in
             }
         }
         let argv0 = std::fs::read_to_string(base.join(marker)).unwrap();
-        assert_eq!(argv0, shell.to_str().unwrap());
+        assert_eq!(argv0, executable.to_str().unwrap());
         eprintln!("explicit argv0 receipt cwd={cwd:?} label={command} pid={pid} argv0={argv0}");
     }
     provider.stop().await;
