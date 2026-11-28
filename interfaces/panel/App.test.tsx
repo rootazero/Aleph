@@ -1004,6 +1004,46 @@ function nebulaSnapshot(declarations: unknown[]) {
   return { revision: 4, declarations, project_context: { project_id: null, generation: 0 } };
 }
 
+test("Vault pages by Agent and opens the exact partition returned by Core", async () => {
+  const rows = Array.from({ length: 30 }, (_, index) => ({
+    id: `reference/note-${index}`, agent_id: "main__u-owner", content: `Vault note ${index}`, category: "reference",
+  }));
+  const last = { ...rows[0], id: "reference/last", content: "Last vault note" };
+  const app = await open("./App.tsx", { host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "agents.list": () => ({ agents: [
+      { id: "main", name: "Primary Agent", is_default: true },
+      { id: "other", name: "Other Agent", is_default: false },
+    ] }),
+    "memory.listFacts": (params) => {
+      const { agent_id, offset } = params as { agent_id: string; offset: number };
+      return agent_id === "main" ? { facts: offset ? [last] : rows, total: 31 } : { facts: [], total: 0 };
+    },
+    "graph.node_detail": () => ({
+      node: { ...last, name: last.content }, content: "Private vault body", backlinks: [], outgoing: [],
+    }),
+  }) } });
+  await app.waitFor("label:Open Memory Nebula");
+  await app.press("label:Open Memory Nebula");
+  await app.press("Browse notes");
+  await app.waitFor("1–30 of 31");
+  await app.press("Next notes");
+  await app.waitFor("31–31 of 31");
+  await app.press("Last vault note");
+  await app.waitFor("Private vault body");
+  expect(rpcParams(app, "graph.node_detail")).toEqual([{ agent_id: last.agent_id, node_id: last.id }]);
+  await app.press("Primary Agent");
+  await app.press("Other Agent");
+  await app.waitFor("0 notes");
+  expect(app.shows("Private vault body")).toBe(false);
+  expect(rpcParams(app, "memory.listFacts")).toEqual([
+    { agent_id: "main", offset: 0, limit: 30 },
+    { agent_id: "main", offset: 30, limit: 30 },
+    { agent_id: "other", offset: 0, limit: 30 },
+  ]);
+});
+
 test("Nebula opens exact search addresses without assuming graph membership", async () => {
   const inGraph = { id: "concept/same", path: "concept/same", tags: [], link_count: 0, agent_id: "org-a", name: "In graph", category: "concept" };
   const outside = { ...inGraph, agent_id: "org-b", name: "Search only" };

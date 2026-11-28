@@ -3,6 +3,7 @@ import { Button, Input } from "nsh/base";
 import { NebulaModel } from "aleph/panel";
 import { RpcError, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
+import { MemoryVault } from "./MemoryVault";
 import { NebulaCanvas } from "./NebulaCanvas";
 import type { Scene } from "./nebulaViewport";
 
@@ -44,6 +45,8 @@ function errorMessage(error: unknown): string {
 }
 
 export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean }) {
+  const vault = signal(false);
+  const vaultRevision = signal(0);
   const graph = signal<GraphView | null>(null);
   const graphLoading = signal(false);
   const graphError = signal<string | null>(null);
@@ -211,6 +214,13 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean })
       (pending.action !== "rename" || !!pending.value.trim());
   }
 
+  function clearSelection() {
+    detailRequest += 1;
+    selected.set(null);
+    detail.set(null);
+    detailError.set(null);
+  }
+
   async function submitDraft() {
     const pending = draft();
     if (!pending || !canSubmitDraft()) return;
@@ -231,15 +241,14 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean })
       }
       cancelDraft();
       resetSearch();
+      vaultRevision.set(vaultRevision() + 1);
       const deleted = result.status === "deleted";
       let focus = graph()?.focus;
       if (focus && addressKey(focus) === addressKey(pending.address)) {
         focus = deleted ? undefined : result.address;
       }
       if (deleted) {
-        detailRequest += 1;
-        selected.set(null);
-        detail.set(null);
+        clearSelection();
       } else {
         void select(result.address, selected()?.name ?? result.address.node_id);
       }
@@ -258,6 +267,7 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean })
         const failedSource = data?.failed_source;
         affected.set({ address: reported, failedSource: failedSource?.agent_id === reported.agent_id && failedSource.node_id ? failedSource : undefined });
         resetSearch();
+        vaultRevision.set(vaultRevision() + 1);
         void loadGraph();
       }
     } finally {
@@ -287,62 +297,70 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean })
 
   return (
     <View class="flex-1 min-h-0 gap-3 p-4">
-      <View class="flex-row items-center gap-2">
-        <Input
-          value={query()}
-          onChange={({ value }) => { query.set(value); resetSearch(); }}
-          onSubmit={() => void search()}
-          placeholder="Search notes"
-          class="flex-1 rounded-(--radius) border border-input px-3 py-2 text-foreground"
-        />
-        <Button onPress={() => void search()} disabled={!connected() || !query().trim() || searching()} class="px-3 py-2">
-          <Text class="text-foreground">Search</Text>
-        </Button>
-        <Button onPress={() => void loadGraph(graph()?.focus)} disabled={!connected() || graphLoading()} class="px-3 py-2">
-          <Text class="text-foreground">Refresh graph</Text>
-        </Button>
-        <If when={graph()?.focus}>
-          <Button onPress={() => void loadGraph()} disabled={!connected() || graphLoading()} class="px-3 py-2">
-            <Text class="text-foreground">Back to overview</Text>
-          </Button>
-        </If>
-      </View>
-      <If when={!connected()}><Text class="text-muted-foreground">Memory connection unavailable</Text></If>
-      <If when={graphError()}>
+      <Button class="self-start" disabled={!connected() || !!draft()} onPress={() => {
+        clearSelection();
+        vault.set(!vault());
+      }}>
+        <Text>{vault() ? "Show graph" : "Browse notes"}</Text>
+      </Button>
+      <If when={!vault()}>
         <View class="flex-row items-center gap-2">
-          <Text class="flex-1 text-destructive">{graphError()}</Text>
-          <Button onPress={() => void loadGraph(pendingGraphTarget, !!pendingGraphTarget)} disabled={!connected() || graphLoading()}>
-            <Text>Retry graph</Text>
+          <Input
+            value={query()}
+            onChange={({ value }) => { query.set(value); resetSearch(); }}
+            onSubmit={() => void search()}
+            placeholder="Search notes"
+            class="flex-1 rounded-(--radius) border border-input px-3 py-2 text-foreground"
+          />
+          <Button onPress={() => void search()} disabled={!connected() || !query().trim() || searching()} class="px-3 py-2">
+            <Text class="text-foreground">Search</Text>
           </Button>
+          <Button onPress={() => void loadGraph(graph()?.focus)} disabled={!connected() || graphLoading()} class="px-3 py-2">
+            <Text class="text-foreground">Refresh graph</Text>
+          </Button>
+          <If when={graph()?.focus}>
+            <Button onPress={() => void loadGraph()} disabled={!connected() || graphLoading()} class="px-3 py-2">
+              <Text class="text-foreground">Back to overview</Text>
+            </Button>
+          </If>
         </View>
-      </If>
-      <If when={searchError()}><Text class="text-destructive">{searchError()}</Text></If>
-      <If when={searching()}><Text class="text-muted-foreground">Searching…</Text></If>
-      <If when={connected() && graphLoading()}><Text class="text-muted-foreground">Loading graph…</Text></If>
-      <If when={graph()}>
-        {(view) => (
-          <View class="flex-1 min-h-0 gap-1">
-            <Text class="text-muted-foreground">{view().focus
-              ? `${view().nodes.length} notes in this neighborhood${view().truncated ? " (limited)" : ""}`
-              : `${view().nodes.length} of ${view().total ?? view().nodes.length} graph notes`}</Text>
-            <If when={view().nodes.length > 0}>
-              <NebulaCanvas
-                scene={view().scene}
-                windowKey={view().windowKey}
-                selected={selectedIndex}
-                labels={() => view().labels}
-                focusRequest={focusRequest}
-                onSelect={(index) => {
-                  const note = view().nodes[index];
-                  if (note) selectRow(note);
-                }}
-              />
-            </If>
+        <If when={!connected()}><Text class="text-muted-foreground">Memory connection unavailable</Text></If>
+        <If when={graphError()}>
+          <View class="flex-row items-center gap-2">
+            <Text class="flex-1 text-destructive">{graphError()}</Text>
+            <Button onPress={() => void loadGraph(pendingGraphTarget, !!pendingGraphTarget)} disabled={!connected() || graphLoading()}>
+              <Text>Retry graph</Text>
+            </Button>
           </View>
-        )}
+        </If>
+        <If when={searchError()}><Text class="text-destructive">{searchError()}</Text></If>
+        <If when={searching()}><Text class="text-muted-foreground">Searching…</Text></If>
+        <If when={connected() && graphLoading()}><Text class="text-muted-foreground">Loading graph…</Text></If>
+        <If when={graph()}>
+          {(view) => (
+            <View class="flex-1 min-h-0 gap-1">
+              <Text class="text-muted-foreground">{view().focus
+                ? `${view().nodes.length} notes in this neighborhood${view().truncated ? " (limited)" : ""}`
+                : `${view().nodes.length} of ${view().total ?? view().nodes.length} graph notes`}</Text>
+              <If when={view().nodes.length > 0}>
+                <NebulaCanvas
+                  scene={view().scene}
+                  windowKey={view().windowKey}
+                  selected={selectedIndex}
+                  labels={() => view().labels}
+                  focusRequest={focusRequest}
+                  onSelect={(index) => {
+                    const note = view().nodes[index];
+                    if (note) selectRow(note);
+                  }}
+                />
+              </If>
+            </View>
+          )}
+        </If>
       </If>
-      <View class="flex-1 min-h-0 flex-row gap-3">
-        <List
+      <View class={vault() ? "flex-1 min-h-0 flex-col gap-3" : "flex-1 min-h-0 flex-row gap-3"}>
+        <If when={vault()} else={<List
           each={hits() ?? graph()?.nodes ?? []}
           keyExtractor={noteKey}
           empty={<Text class="text-muted-foreground">{hits() ? "No matching notes" : graph() ? "No graph notes" : ""}</Text>}
@@ -356,22 +374,25 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean })
               </Button>
             </If>
           )}
-        </List>
+        </List>}>
+          <MemoryVault sdk={props.sdk} refreshGeneration={vaultRevision} editing={() => !!draft()}
+            onSelect={(target, name) => void select(target, name)} onChangePartition={clearSelection} />
+        </If>
         <If when={selected()}>
           {(note) => (
             <View class="flex-1 min-h-0 gap-1 border-l border-border pl-3">
               <View class="flex-row items-center gap-2">
                 <Text class="flex-1 text-foreground">{note().name}</Text>
-                <If when={selectedIndex() >= 0}>
+                <If when={!vault() && selectedIndex() >= 0}>
                   <Button onPress={centerSelected} disabled={!connected() || graphLoading()}><Text>Center note</Text></Button>
                 </If>
                 <If when={graph()?.focus?.agent_id !== note().address.agent_id || graph()?.focus?.node_id !== note().address.node_id}>
-                  <Button onPress={() => void loadGraph(note().address, true)} disabled={!connected() || graphLoading()}>
+                  <Button onPress={() => { vault.set(false); void loadGraph(note().address, true); }} disabled={!connected() || graphLoading()}>
                     <Text>Show neighborhood</Text>
                   </Button>
                 </If>
               </View>
-              <If when={selectedIndex() < 0}>
+              <If when={!vault() && selectedIndex() < 0}>
                 <Text class="text-muted-foreground">Not in the current graph</Text>
               </If>
               <If when={detailError()}>

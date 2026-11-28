@@ -108,6 +108,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "health",
     "system.info",
     "memory.stats",
+    "memory.listFacts",
     "runtimes.list",
     "runtimes.refresh",
     "cron.list",
