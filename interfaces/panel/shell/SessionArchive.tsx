@@ -1,6 +1,7 @@
 import { cleanup, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { SessionArchivePreview } from "./SessionArchivePreview";
+import { SessionArchiveSearch } from "./SessionArchiveSearch";
 import type { PanelSdk } from "./sdk";
 
 type SessionRow = {
@@ -35,6 +36,7 @@ export function SessionArchive(props: { sdk: PanelSdk }) {
   const opened = signal(false);
   const result = signal<Page | null>(null);
   const preview = signal<string | null>(null);
+  const search = signal(false);
   const offset = signal(0);
   const agent = signal("");
   const workspace = signal("");
@@ -99,6 +101,7 @@ export function SessionArchive(props: { sdk: PanelSdk }) {
     generation += 1;
     opened.set(false);
     preview.set(null);
+    search.set(false);
     result.set(null);
     busy.set(false);
     error.set(false);
@@ -119,9 +122,14 @@ export function SessionArchive(props: { sdk: PanelSdk }) {
       }>
         <View class="gap-2">
           <Button onPress={close}><Text>Close session history</Text></Button>
-          <If when={!preview()} else={
-            <SessionArchivePreview sdk={sdk} sessionId={preview() ?? ""} onClose={() => preview.set(null)} />
+          <If when={!preview() && !search()} else={
+            <If when={search()} else={
+              <SessionArchivePreview sdk={sdk} sessionId={preview() ?? ""} onClose={() => preview.set(null)} />
+            }>
+              <SessionArchiveSearch sdk={sdk} agentId={agent().trim()} onClose={() => search.set(false)} />
+            </If>
           }>
+            <Button onPress={() => search.set(true)}><Text>Search session history</Text></Button>
             <Input accessibilityLabel="Session history agent" placeholder="Agent ID" value={agent()} onChange={({ value }) => agent.set(value)} />
             <Input accessibilityLabel="Session history workspace" placeholder="Workspace ID" value={workspace()} onChange={({ value }) => workspace.set(value)} />
             <Input accessibilityLabel="Session history start date" placeholder="From YYYY-MM-DD (UTC)" value={startDate()} onChange={({ value }) => startDate.set(value)} />

@@ -192,6 +192,13 @@ pub(in crate::commands::start) fn register_session_management_handlers(
     );
     register_handler!(
         server,
+        "memory.sessions.search_summary",
+        sessions::handle_search_summary,
+        session_store,
+        gateway_store
+    );
+    register_handler!(
+        server,
         "memory.sessions.search",
         sessions::handle_search,
         session_store,
