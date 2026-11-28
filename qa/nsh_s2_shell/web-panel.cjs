@@ -404,6 +404,39 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   step('scheduled_job_and_run_history', { narrowWidth: 390, jobId, enabled: false, runCount: 1 });
 }
 
+async function verifyScheduledJobEditor(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByText('Open scheduled jobs', { exact: true }).click();
+  await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
+  await page.getByText('New scheduled job', { exact: true }).click();
+  await page.getByRole('textbox', { name: 'Job name', exact: true }).fill('S5 created reminder');
+  await page.getByRole('textbox', { name: 'Scheduled job prompt', exact: true }).fill('Synthetic schedule editor prompt');
+  await page.getByRole('radio', { name: 'One time', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Schedule value', exact: true }).fill('2030-01-01T01:00:00+01:00');
+  await page.getByRole('textbox', { name: 'Scheduled job tags', exact: true }).fill('qa, s5');
+  await page.getByText('Create scheduled job', { exact: true }).click();
+  await page.getByText('Scheduled job created.', { exact: true }).waitFor();
+  const createFrame = frames.find(({ request }) => request.method === 'cron.create');
+  assert.deepEqual(createFrame.request.params.schedule_kind, { kind: 'at', at: 1893456000000, delete_after_run: true });
+  const id = createFrame.response.result.job.id;
+  assert.ok(id);
+  await page.getByRole('button', { name: 'Open scheduled job S5 created reminder', exact: true }).click();
+  await page.getByText('No recorded runs.', { exact: true }).waitFor();
+  await page.getByText('Edit scheduled job', { exact: true }).click();
+  await page.getByRole('textbox', { name: 'Job name', exact: true }).fill('S5 created reminder revised');
+  await page.getByText('Save job changes', { exact: true }).click();
+  await page.getByText('Scheduled job updated.', { exact: true }).waitFor();
+  await page.getByText('S5 created reminder revised · Disabled', { exact: true }).waitFor();
+  const updateFrame = frames.find(({ request }) => request.method === 'cron.update');
+  assert.deepEqual(updateFrame.request.params, { job_id: id, name: 'S5 created reminder revised' });
+  assert.deepEqual(updateFrame.response.result.job.schedule_kind, createFrame.request.params.schedule_kind);
+  await page.screenshot({ path: shot('scheduled-job-edited-narrow') });
+  await page.getByText('Back to Overview', { exact: true }).click();
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.setViewportSize({ width: 1100, height: 720 });
+  step('scheduled_job_edited', { narrowWidth: 390, jobId: id });
+}
+
 async function verifyUsage(page, frames, step, shot) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByText('Open usage', { exact: true }).click();
@@ -516,6 +549,7 @@ async function run(fixturePath) {
       await verifyScheduledJobs(page, fixture.scheduled_job, cronFrames, step, shot,
         fixture.scheduled_job_toggle, fixture.scheduled_job_action);
     }
+    if (fixture.scheduled_job_editor) await verifyScheduledJobEditor(page, cronFrames, step, shot);
     if (fixture.usage) await verifyUsage(page, usageFrames, step, shot);
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, step, shot);
     await page.getByLabel('Open Sessions').click();

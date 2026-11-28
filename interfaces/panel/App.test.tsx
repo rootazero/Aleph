@@ -153,6 +153,42 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
   await app.waitFor("No scheduled jobs.");
 });
 
+test("Scheduled job editor preserves a single-time schedule when only the name changes", async () => {
+  const created = { id: "new-qa-job", parked: false } as Record<string, unknown>;
+  const app = await openPanel({ host: { handlers: gateway({
+    "cron.list": () => ({ jobs: "name" in created ? [created] : [] }),
+    "cron.create": (params) => {
+      const fields = params as Record<string, unknown>;
+      expect(fields.schedule_kind).toEqual({ kind: "at", at: Date.parse("2030-01-12T09:30:00Z"), delete_after_run: true });
+      expect(fields.enabled).toBe(false);
+      Object.assign(created, fields);
+      return { job: created };
+    },
+    "cron.runs": () => ({ runs: [] }),
+    "cron.update": (params) => {
+      expect(params).toEqual({ job_id: created.id, name: "One time QA revised" });
+      created.name = "One time QA revised";
+      return { job: created };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open scheduled jobs");
+  await app.waitFor("No scheduled jobs.");
+  await app.press("New scheduled job");
+  await app.type("label:Job name", "One time QA");
+  await app.press("label:One time");
+  await app.type("label:Schedule value", "2030-01-12T10:30:00+01:00");
+  await app.press("Create scheduled job");
+  await app.waitFor("Scheduled job created.");
+  await app.press("label:Open scheduled job One time QA");
+  await app.waitFor("No recorded runs.");
+  await app.press("Edit scheduled job");
+  await app.type("label:Job name", " revised");
+  await app.press("Save job changes");
+  await app.waitFor("Scheduled job updated.");
+  await app.waitFor("One time QA revised · Disabled");
+});
+
 test("Dashboard usage refreshes Core metrics and clears unavailable rows", async () => {
   let laneReads = 0;
   let runReads = 0;

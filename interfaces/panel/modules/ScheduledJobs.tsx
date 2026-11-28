@@ -1,13 +1,14 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
+import { ScheduledJobEditor } from "./ScheduledJobEditor";
 
-type Schedule =
-  | { kind: "cron"; expr: string }
-  | { kind: "every"; every_ms: number }
-  | { kind: "at"; at: number };
+export type Schedule =
+  | { kind: "cron"; expr: string; tz?: string | null; stagger_ms?: number | null }
+  | { kind: "every"; every_ms: number; anchor_ms?: number | null }
+  | { kind: "at"; at: number; delete_after_run?: boolean };
 
-type Job = {
+export type Job = {
   id: string;
   name: string;
   agent_id: string;
@@ -17,6 +18,7 @@ type Job = {
   timezone?: string | null;
   prompt: string;
   session_target: string;
+  tags?: string[];
   next_run_at?: number | null;
   last_run_at?: number | null;
   running_at_ms?: number | null;
@@ -57,6 +59,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
   const runs = signal<Run[] | null>(null);
   const loading = signal(false);
   const saving = signal(false);
+  const editor = signal<{ job: Job | null } | null>(null);
   const confirmingDelete = signal(false);
   const notice = signal<string | null>(null);
   const error = signal<string | null>(null);
@@ -161,7 +164,7 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
 
   void load(null);
   return (
-    <View class="flex-1 gap-3 p-4">
+    <If when={editor()} else={<View class="flex-1 gap-3 p-4">
       <View class="flex-row flex-wrap gap-2">
         <If when={selected()} else={<Button onPress={props.onClose}><Text>Back to Overview</Text></Button>}>
           <Button onPress={() => void load(null)} disabled={saving()}><Text>All scheduled jobs</Text></Button>
@@ -174,6 +177,9 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
       <Scroll class="flex-1" scrollbar>
         <If when={selected()} else={<View class="gap-2">
           <Text class="font-semibold text-foreground">Scheduled jobs</Text>
+          <If when={jobs() != null}>
+            <Button onPress={() => editor.set({ job: null })}><Text>New scheduled job</Text></Button>
+          </If>
           <If when={jobs()?.length === 0}><Text class="text-muted-foreground">No scheduled jobs.</Text></If>
           <Each of={jobs() ?? []} key={(job) => job.id}>
             {(job) => <Button onPress={() => void load(job())} accessibilityLabel={`Open scheduled job ${job().name}`}>
@@ -185,6 +191,9 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
             <Text class="font-semibold text-foreground">{job().name}</Text>
             <Text class="text-foreground">Job status · {job().parked ? "Parked" : job().enabled ? "Enabled" : "Disabled"}</Text>
             <View class="flex-row flex-wrap gap-2">
+              <Button onPress={() => editor.set({ job: job() })} disabled={loading() || saving() || confirmingDelete()}>
+                <Text>Edit scheduled job</Text>
+              </Button>
               <Button onPress={() => void changeJob(job(), { kind: "toggle", enabled: !job().enabled })} disabled={loading() || saving() || confirmingDelete()}>
                 <Text>{job().enabled ? "Disable scheduled job" : "Enable scheduled job"}</Text>
               </Button>
@@ -222,6 +231,28 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
           </View>}
         </If>
       </Scroll>
-    </View>
+    </View>}>
+      {(view) => <ScheduledJobEditor sdk={sdk} job={view().job} readJobs={readJobs}
+        onCancel={(reload) => {
+          editor.set(null);
+          if (reload) {
+            jobs.set(null);
+            void load(null);
+          }
+        }} onRefused={() => {
+          jobs.set(null);
+          selected.set(null);
+          runs.set(null);
+          error.set("Scheduled jobs require administrator permission.");
+          editor.set(null);
+        }} onSave={(inventory) => {
+          jobs.set(inventory);
+          selected.set(null);
+          runs.set(null);
+          notice.set(view().job ? "Scheduled job updated." : "Scheduled job created.");
+          error.set(null);
+          editor.set(null);
+        }} />}
+    </If>
   );
 }
