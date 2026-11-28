@@ -47,6 +47,12 @@ pub async fn handle_get(request: JsonRpcRequest, config: Arc<RwLock<Config>>) ->
     JsonRpcResponse::success(request.id, memory_config)
 }
 
+/// Project the memory controls used by the shared Panel.
+pub async fn handle_summary(request: JsonRpcRequest, config: Arc<RwLock<Config>>) -> JsonRpcResponse {
+    let enabled = config.read().await.memory.enabled;
+    JsonRpcResponse::success(request.id, json!({ "enabled": enabled }))
+}
+
 /// Handle `memory_config.update` request
 ///
 /// Uses JSON merge to update only the fields provided by the caller,

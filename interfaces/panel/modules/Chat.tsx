@@ -6,6 +6,7 @@ import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ContextSheet } from "./chat/ContextSheet";
+import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
 import type { Change } from "./chat/Diff";
@@ -94,6 +95,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const limited = signal(false);
   const notice = signal<string | null>(null);
   const draft = signal("");
+  const selectedModel = signal<ChatModelChoice | null>(null);
   const sending = signal(false);
   let composing = false;
   const scrolling = signal(NO_SCROLLBACK);
@@ -330,6 +332,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       limited.set(false);
       notice.set(null);
       draft.set("");
+      selectedModel.set(null);
       showContext.set(false);
       setFullscreen(null);
     });
@@ -345,6 +348,8 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     if (key) params.session_key = key;
     const room = roomProjectId();
     if (room) params.project_id = room;
+    const selected = selectedModel();
+    if (selected) params.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
     ++historyRequest;
     loading.set(false);
     sending.set(true);
@@ -464,7 +469,11 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           </Button>
         </View>
       </If>
-      <If when={!fullscreen()}><Questionnaire state={clarification} /></If>
+      <If when={!fullscreen()}>
+        <Questionnaire state={clarification} />
+        <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
+          disabled={sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
+      </If>
       <View class={fullscreen() ? "hidden" : "flex-row items-end gap-2"}>
         <Input
           value={draft()}
