@@ -538,6 +538,42 @@ test("Project membership uses the Core roster and clears it after revocation", a
   expect(app.shows("Open workspace")).toBe(false);
 });
 
+test("Project workspace settings keep Core authority and show the canonical path", async () => {
+  let project = { id: "p-qa", name: "Release project", status: "active", workspace_path: null as string | null,
+    member_ids: ["u-owner"], owner_user_id: "u-owner", manageable: true };
+  const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  let allowed = false;
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([tab]),
+    "projects.list": () => ({ projects: [project] }),
+    "projects.get": () => ({ project }),
+    "projects.bind_workspace": (params) => {
+      expect(params).toEqual({ id: project.id, path: "/fixture/workspace/." });
+      project = { ...project, workspace_path: "/fixture/workspace" };
+      return { project };
+    },
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async (call) => !allowed && call.method === "projects.bind_workspace"
+    ? { error: { code: -32008, message: "Folder choice refused" } } : rpc(call);
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Projects");
+  await app.waitFor("label:Open project Release project");
+  await app.press("label:Open project Release project");
+  await app.waitFor("Workspace settings");
+  await app.press("Workspace settings");
+  await app.type("label:Gateway folder path", "/fixture/workspace/.");
+  await app.press("Save workspace folder");
+  await app.waitFor("The Gateway refused the workspace change for this connection.");
+  expect(app.shows("Workspace folder saved.")).toBe(false);
+  allowed = true;
+  await app.press("Save workspace folder");
+  await app.waitFor("Workspace folder saved.");
+  await app.waitFor("/fixture/workspace");
+  expect(rpcCalls(app, "projects.bind_workspace")).toBe(2);
+});
+
 test("the shared Agent directory refreshes the Core roster and clears it on failure", async () => {
   let available = true;
   let detailAvailable = false;
