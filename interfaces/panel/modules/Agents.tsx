@@ -12,11 +12,45 @@ type AgentSummary = {
 
 type Roster = { agents: AgentSummary[] };
 
+type AgentDetail = {
+  definition: {
+    id: string;
+    name?: string;
+    identity?: { description?: string };
+    model?: string | { provider: string; model: string };
+  };
+  file_count: number;
+};
+
+function modelLabel(model: AgentDetail["definition"]["model"]) {
+  if (typeof model === "string") return model;
+  return model ? `${model.provider} / ${model.model}` : "System default";
+}
+
 export function Agents(props: { sdk: PanelSdk }) {
   const { sdk } = props;
   const agents = signal<AgentSummary[] | null>(null);
   const loading = signal(false);
   const failed = signal(false);
+  const selected = signal<AgentSummary | null>(null);
+  const detail = signal<AgentDetail | null>(null);
+  const detailFailed = signal(false);
+  let detailRead = 0;
+
+  async function open(agent: AgentSummary | null) {
+    const read = ++detailRead;
+    selected.set(agent);
+    detail.set(null);
+    detailFailed.set(false);
+    if (!agent) return;
+    try {
+      const response = (await sdk.invoke("agents.get", { id: agent.id })) as AgentDetail | null;
+      if (response?.definition.id !== agent.id) throw new Error("Missing agent details");
+      if (read === detailRead && sdk.active()) detail.set(response);
+    } catch {
+      if (read === detailRead && sdk.active()) detailFailed.set(true);
+    }
+  }
 
   async function refresh() {
     if (loading()) return;
@@ -36,7 +70,7 @@ export function Agents(props: { sdk: PanelSdk }) {
 
   void refresh();
 
-  return (
+  const directory = (
     <View class="flex-1 gap-3 p-4">
       <View class="flex-row items-center justify-between gap-2">
         <Text class="text-lg font-semibold text-foreground">Agents</Text>
@@ -60,7 +94,9 @@ export function Agents(props: { sdk: PanelSdk }) {
           >
             {(agent) => (
               <View class="gap-1 border-b border-border px-2 py-3">
-                <Text class="font-semibold text-foreground">{agent().name || agent().id}</Text>
+                <Button onPress={() => void open(agent())} accessibilityLabel={`Open agent ${agent().name || agent().id}`}>
+                  <Text class="font-semibold text-foreground">{agent().name || agent().id}</Text>
+                </Button>
                 <If when={agent().is_default}>
                   <Text class="text-muted-foreground">Default agent</Text>
                 </If>
@@ -77,4 +113,32 @@ export function Agents(props: { sdk: PanelSdk }) {
       </If>
     </View>
   );
+
+  return <If when={selected()} else={directory}>
+    {(agent) => <View class="flex-1 gap-3 p-4">
+      <View class="flex-row items-center gap-3">
+        <Button onPress={() => void open(null)}><Text>All agents</Text></Button>
+        <Text class="flex-1 text-lg font-semibold text-foreground">
+          {detail()?.definition.name || agent().name || agent().id}
+        </Text>
+      </View>
+      <If when={detailFailed()}>
+        <Text class="text-destructive">Agent details are unavailable.</Text>
+        <Button onPress={() => void open(agent())}><Text>Retry details</Text></Button>
+      </If>
+      <If when={detail() === null && !detailFailed()}>
+        <Text class="text-muted-foreground">Loading agent details…</Text>
+      </If>
+      <If when={detail()}>
+        {(record) => <View class="gap-2">
+          <Text class="text-muted-foreground">{record().definition.id}</Text>
+          <If when={record().definition.identity?.description}>
+            <Text class="text-foreground">{record().definition.identity?.description}</Text>
+          </If>
+          <Text class="text-foreground">Model · {modelLabel(record().definition.model)}</Text>
+          <Text class="text-foreground">Workspace files · {record().file_count}</Text>
+        </View>}
+      </If>
+    </View>}
+  </If>;
 }
