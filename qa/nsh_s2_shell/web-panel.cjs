@@ -92,7 +92,7 @@ async function sampleZoomFrames(page) {
   return { frames: deltas.length, p50Ms: percentile(0.50), p95Ms: percentile(0.95), maxMs: percentile(1), peakJsHeapBytes };
 }
 
-async function verifyNebula(page, fixture, frames, step, shot) {
+async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
   const openStarted = performance.now();
   await page.getByLabel('Open Memory Nebula').click();
   if (fixture.nebula === 'off') {
@@ -228,6 +228,30 @@ async function verifyNebula(page, fixture, frames, step, shot) {
     detailBytes: detail.bytes, oversizedReplyBytes: oversized[0].bytes });
 
   if (fixture.nebula === 'normal') {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByText('Browse notes', { exact: true }).click();
+    await page.getByText('1–30 of 102', { exact: true }).waitFor();
+    await page.getByText('Next notes', { exact: true }).click();
+    await page.getByText('31–60 of 102', { exact: true }).waitFor();
+    const pages = vaultFrames.filter(({ request }) => request.method === 'memory.listFacts');
+    assert.deepEqual(pages.map(({ request }) => request.params), [0, 30].map(offset => ({ agent_id: 'main', offset, limit: 30 })));
+    const notes = pages.flatMap(({ response }) => response.result.facts);
+    assert.equal(notes.length, 60);
+    assert.equal(new Set(notes.map(note => `${note.agent_id}/${note.id}`)).size, 60);
+    assert.ok(notes.every(note => ['main', 'main__u-owner'].includes(note.agent_id)));
+    const detailCount = frames.filter(({ request }) => request.method === 'graph.node_detail').length;
+    const note = pages[1].response.result.facts[0];
+    await page.getByRole('button').filter({ hasText: `${note.agent_id} · ${note.category}` })
+      .filter({ has: page.getByText(note.content, { exact: true }) }).click();
+    await page.waitForFunction(() => !document.body.innerText.includes('Loading note…'));
+    const details = frames.filter(({ request }) => request.method === 'graph.node_detail');
+    assert.equal(details.length, detailCount + 1);
+    assert.deepEqual(details.at(-1).request.params, { agent_id: note.agent_id, node_id: note.id });
+    assert.equal(details.at(-1).response.result.node.agent_id, note.agent_id);
+    await page.screenshot({ path: shot('memory-vault-narrow') });
+    step('memory_vault_pagination', { total: 102, pages: pages.length, narrowWidth: 390 });
+    await page.getByText('Show graph', { exact: true }).click();
+    await page.setViewportSize({ width: 1100, height: 720 });
     await input.fill('nebula-098');
     await search.click();
     await page.getByRole('button').filter({ hasText: 'nebula-098' }).click();
@@ -898,6 +922,7 @@ async function run(fixturePath) {
     const principalFrames = recordRpcFrames(page, 'users.');
     const observationFrames = fixture.observation_db ? recordRpcFrames(page, 'teams.') : [];
     const graphFrames = fixture.nebula ? recordRpcFrames(page, 'graph.') : [];
+    const vaultFrames = fixture.nebula === 'normal' ? recordRpcFrames(page, 'memory.') : [];
     page.on('console', (message) => {
       if (message.type() === 'error' || message.type() === 'warning') {
         report.console.push(`${message.type()}: ${message.text()}`);
@@ -1129,7 +1154,7 @@ async function run(fixturePath) {
     step('capabilities_open', { texts: (await page.locator('body').innerText()).split('\n').filter(Boolean) });
     if (fixture.nebula) {
       try {
-        await verifyNebula(page, fixture, graphFrames, step, shot);
+        await verifyNebula(page, fixture, graphFrames, vaultFrames, step, shot);
       } catch (error) {
         report.graphFrames = graphFrames.map(({ request, response, bytes }) => ({
           method: request.method, params: request.params, bytes,
