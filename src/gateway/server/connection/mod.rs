@@ -150,6 +150,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "projects.channel.bind",
     "projects.channel.unbind",
     "projects.room_session",
+    "projects.memory.list",
     "projects.create",
     "projects.workspace.list",
     "projects.workspace.read",

@@ -135,6 +135,16 @@ def seed_project_directory(aleph, with_workspace):
             db.execute('UPDATE projects SET workspace_path = ? WHERE id = ?', (str(workspace), 'p-s5-visible'))
 
 
+def seed_project_notes(aleph):
+    frontmatter = '---\ncategory: reference\ntags: [projectqa]\ncreated: 2026-04-01\nupdated: 2026-04-10\n---\n\n'
+    for partition, filename in [('main__p-s5-visible', 's5-room-note'),
+                                ('main__p-s5-private', 's5-foreign-note'),
+                                ('main', 's5-organization-note')]:
+        folder = aleph / 'memory' / 'note' / partition / 'reference'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f'{filename}.md').write_text(frontmatter + 'Synthetic note for project scope.\n', encoding='utf-8')
+
+
 def seed_agent_teams(aleph):
     with sqlite3.connect(aleph / 'data' / 'teams.db') as teams:
         teams.executemany('''INSERT INTO teams
@@ -398,9 +408,12 @@ def receipt(args):
         home.mkdir(mode=0o700)
         aleph.mkdir(mode=0o700)
         port = fixture_port()
-        write_config(aleph, port, args.web, memory_enabled=args.dashboard or args.nebula in ('normal', 'dense'),
+        write_config(aleph, port, args.web,
+                     memory_enabled=args.dashboard or args.project_memory or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog,
                      cron_enabled=args.scheduled_jobs)
+        if args.project_memory:
+            seed_project_notes(aleph)
         if args.project_chat:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
@@ -461,7 +474,7 @@ verified = true
 
                 with_projects = (args.projects or args.project_workspace or args.project_rename or args.project_archive
                                  or args.project_members or args.project_workspace_bind or args.project_channels
-                                 or args.project_channel_write or args.project_create or args.project_chat)
+                                 or args.project_channel_write or args.project_memory or args.project_create or args.project_chat)
                 project_folder = None
                 if with_projects:
                     require(gateway.stop() == 0, 'Gateway did not shut down for project fixture setup')
@@ -529,6 +542,7 @@ verified = true
                     'project_folder': str(project_folder) if project_folder else None,
                     'project_channels': args.project_channels or args.project_channel_write,
                     'project_channel_write': args.project_channel_write,
+                    'project_memory': args.project_memory,
                     'project_create': args.project_create,
                     'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
                     'agent_settings': args.agent_settings,
@@ -771,6 +785,8 @@ def main():
     parser.add_argument('--project-channels', action='store_true', help='verify the selected project’s channel bindings')
     parser.add_argument('--project-channel-write', action='store_true',
                         help='bind and unbind a synthetic conversation in the selected project')
+    parser.add_argument('--project-memory', action='store_true',
+                        help='verify that project notes exclude organization and other room notes')
     parser.add_argument('--project-chat', action='store_true', help='verify the first turn and reopen the claimed project chat')
     parser.add_argument('--project-create', action='store_true', help='create an isolated project and verify its owner roster')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')

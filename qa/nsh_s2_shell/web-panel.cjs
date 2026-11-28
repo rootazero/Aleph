@@ -589,6 +589,28 @@ async function verifyProjectChannels(page, frames, step, shot, write) {
   step('project_channels', { narrowWidth: 390, projectId });
 }
 
+async function verifyProjectMemory(page, frames, step, shot) {
+  const projectId = 'p-s5-visible';
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Open Projects', { exact: true }).click();
+  await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
+  await page.getByText('Open project memory', { exact: true }).click();
+  await page.getByText(/^(\d+ of \d+ notes|Could not load project notes\.)$/).waitFor();
+  const reads = frames.filter(({ request }) => request.method === 'projects.memory.list');
+  assert.equal(reads.length, 1);
+  assert.deepEqual(reads[0].request.params, { project_id: projectId, default_agent_id: 'main' });
+  assert.ok(reads[0].response?.result, JSON.stringify(reads[0].response));
+  const notes = reads[0].response.result.facts;
+  assert.deepEqual(notes.map(({ agent_id }) => agent_id), ['main__p-s5-visible']);
+  await page.getByText('1 of 1 notes', { exact: true }).waitFor();
+  assert.match(notes[0].path, /s5-room-note/);
+  await page.getByText(notes[0].content, { exact: true }).waitFor();
+  assert.equal(await page.getByText(/s5-foreign-note|s5-organization-note/).count(), 0);
+  await page.screenshot({ path: shot('project-notes-narrow') });
+  await page.setViewportSize({ width: 1100, height: 720 });
+  step('project_memory', { narrowWidth: 390, projectId, notes: notes.length });
+}
+
 async function verifyProjectChat(page, projects, chat, step, shot, reply) {
   const projectId = 'p-s5-visible';
   const prompt = 'S5 first project message';
@@ -634,7 +656,14 @@ async function verifyProjects(page, frames, step, shot, fixture) {
   const name = rename ? 'S5 shared project revised' : 'S5 shared project room';
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Projects', { exact: true }).click();
-  await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
+  const room = page.getByLabel('Open project S5 shared project room', { exact: true });
+  try {
+    await room.click();
+  } catch (error) {
+    await page.screenshot({ path: shot('project-directory-failure') });
+    const directory = frames.find(({ request }) => request.method === 'projects.list');
+    throw new Error(`Project directory did not render the fixture room. Reply: ${JSON.stringify(directory?.response)}`, { cause: error });
+  }
   if (!withWorkspace) await page.getByText('No workspace bound', { exact: true }).waitFor();
   await page.getByText('Members · 1', { exact: true }).waitFor();
   assert.deepEqual(frames.map(({ request }) => request.method), ['projects.list', 'projects.get']);
@@ -1005,6 +1034,7 @@ async function run(fixturePath) {
       await page.setViewportSize({ width: 1100, height: 720 });
       step('agent_management', { deletedAgent: 's5-qa-created', defaultAgent: 'main', narrowWidth: 390 });
     }
+    if (fixture.project_memory) await verifyProjectMemory(page, projectFrames, step, shot);
     await page.getByLabel('Open Capabilities').click();
     await page.getByText('enabled').first().waitFor({ timeout: 15000 });
     await page.screenshot({ path: shot('capabilities') });
