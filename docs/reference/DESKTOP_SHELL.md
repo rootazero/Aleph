@@ -23,7 +23,7 @@
 
 ## 构建与更新 / Build and update
 
-`just shell-dev` 启动本机 NSH 开发入口，`just shell-build` 构建 Panel 与 Core，再用官方 `nsh package` 生成本机整包。`scripts/nsh_package.sh` 加入随包服务；macOS 同时加入 Swift Bridge 并对最终 bundle 执行临时签名。/ The release matrix builds macOS arm64, Windows x64 and Linux x64 packages from the same source. The NSH macOS package requires macOS 14 or later.
+`just shell-dev` 启动本机 NSH 开发入口。`just shell-build` 构建 Panel、Core 与 Terminal Provider，再通过官方 `nsh package` 生成本机整包。`scripts/nsh_package.sh` 在服务旁放入带摘要的 Provider 版本及 `default-revision`。macOS 同时加入 Swift Bridge，先签名嵌套可执行文件，再签名并验证最终 bundle。 / The native release matrix builds macOS arm64, Windows x64 and Linux x64 packages. Local can start the bundled Core, which starts the provider on the first admitted Terminal spawn. Remote uses its connected Gateway's provider installation. The NSH macOS package retains the macOS 14 minimum. The Terminal provider fails closed when the native identity-bound cleanup API is unavailable. [Terminal lifecycle](TERMINAL_RUNTIME.md#provider-lifecycle--provider-生命周期)
 
 更新器在启动后延迟检查，托盘也可以手动检查。更新器先下载、校验签名和归档，再替换应用并重启。/ Packaged updates use the NSH manifest and detached signature. [Release assets and rollback](RELEASE.md) · [R7 cutover evidence](../superpowers/runs/2026-11-27-nsh-r7-cutover-receipt.md)
 

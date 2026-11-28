@@ -192,6 +192,11 @@ jobs:
                 ip addr add 192.0.2.23/32 dev lo
                 exec sudo -u "$1" -- "$2" qa/terminal/history_access.py --server "$3"
               ' bash "$USER" "$(command -v python)" "$install/aleph-server"
+              browser="$RUNNER_TEMP/aleph-panel-browser"
+              npm install --prefix "$browser" --no-audit --no-fund playwright@1.65.1
+              python qa/terminal/panel_live.py --server "$install/aleph-server" \
+                --dist interfaces/webchat/dist --playwright "$browser/node_modules/playwright/index.mjs" \
+                --chromium "$(command -v google-chrome)"
             fi
           fi
 

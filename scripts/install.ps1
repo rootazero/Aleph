@@ -33,7 +33,7 @@ function Assert-InstallEntry($Path, [bool]$Directory, [bool]$Ancestor = $false) 
     $mutation = 0x500D0150 # Generic all/write, delete, set owner/DACL, delete child, write attributes/EA.
     if (-not $Ancestor) { $mutation = $mutation -bor 6 } # Write data and add children.
     foreach ($ace in $security.DiscretionaryAcl) {
-        if ($ace.AceFlags -band [Security.AccessControl.AceFlags]::InheritOnly) { continue }
+        if ([int]$ace.AceFlags -band [int][Security.AccessControl.AceFlags]::InheritOnly) { continue }
         if ($ace.AceType -eq [Security.AccessControl.AceType]::AccessDenied) { continue }
         if ($ace.AceType -ne [Security.AccessControl.AceType]::AccessAllowed -or
             (($ace.AccessMask -band $mutation) -and $ace.SecurityIdentifier.Value -notin $trustedOwners)) {
