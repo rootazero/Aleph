@@ -44,7 +44,7 @@ pub struct RequestReservation<T> {
 /// Kept by the connection owner through settlement, even if the caller leaves.
 #[must_use]
 pub struct RequestAdmission {
-    _permit: OwnedSemaphorePermit,
+    permit: OwnedSemaphorePermit,
 }
 
 pub struct AdmittedRequest<T> {
@@ -66,7 +66,19 @@ pub struct RequestPermit {
     pub(crate) generation: Generation,
     pub(crate) id: RequestId,
     pub(crate) operation: ProviderOperation,
-    _admission: RequestAdmission,
+    admission: RequestAdmission,
+}
+
+impl RequestPermit {
+    pub(crate) fn belongs_to(&self, slots: &Arc<Semaphore>) -> bool {
+        Arc::ptr_eq(self.admission.permit.semaphore(), slots)
+    }
+}
+
+impl<T> RequestSender<T> {
+    pub(crate) fn slots(&self) -> &Arc<Semaphore> {
+        &self.slots
+    }
 }
 
 impl AdmittedRequest<HostFrame> {
@@ -88,7 +100,7 @@ impl AdmittedRequest<HostFrame> {
             generation,
             id,
             operation: request.operation(),
-            _admission: self.admission,
+            admission: self.admission,
         };
         Ok((request, permit))
     }
@@ -132,7 +144,7 @@ impl<T> RequestSender<T> {
     fn reservation(&self, permit: OwnedSemaphorePermit) -> RequestReservation<T> {
         RequestReservation {
             sender: self.sender.clone(),
-            admission: RequestAdmission { _permit: permit },
+            admission: RequestAdmission { permit },
         }
     }
 }

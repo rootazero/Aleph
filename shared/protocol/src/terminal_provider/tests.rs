@@ -34,9 +34,9 @@ fn terminal_provider_round_trips_all_requests_and_replies() {
             cols: 143,
         },
         ProviderRequest::Snapshot { session_id: sid() },
-        ProviderRequest::History(PtyHistoryRequest {
+        ProviderRequest::History(TerminalHistory {
             session_id: sid(),
-            before: Some("22".into()),
+            before: Some(22),
             limit: 5,
         }),
         ProviderRequest::Close { session_id: sid() },

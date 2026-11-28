@@ -14,8 +14,9 @@ use aleph_protocol::terminal_provider::{
     Generation, HostFrame, ProviderFrame, ProviderReply, ProviderRequest, RequestId,
 };
 use aleph_terminal_provider_ipc::{
-    provider_output, read_frame, request_channel, write_frame, MAX_MESSAGE_BYTES,
+    provider_connection, read_frame, write_frame, MAX_MESSAGE_BYTES,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::de::DeserializeOwned;
 use tokio::{io::AsyncWrite, time::timeout};
 
@@ -60,7 +61,7 @@ async fn assert_chunked_round_trip<T: DeserializeOwned + PartialEq>(
 #[tokio::test]
 async fn transports_a_64_mib_logical_stress_message() {
     // Generic codec stress. Capability input strings are capped at 65,536 bytes.
-    let payload: [String; 4] = std::array::from_fn(|_| "a".repeat(16 * 1024 * 1024));
+    let payload = vec!["a".repeat(16 * 1024); 4096];
     let mut wire = Vec::new();
     write_frame(&mut wire, &payload).await.unwrap();
     assert!(assert_chunked_round_trip(wire, payload).await >= 64 * 1024 * 1024);
@@ -102,8 +103,7 @@ fn dense_patch() -> PtyScreenPatch {
 
 #[tokio::test]
 async fn largest_snapshot_reserves_before_capture_and_round_trips_through_writer() {
-    let (sender, mut writer) = provider_output();
-    let (requests, mut worker) = request_channel();
+    let (requests, mut worker, sender, mut writer) = provider_connection();
     for id in [u64::MAX - 1, u64::MAX] {
         requests
             .try_reserve()
@@ -289,7 +289,7 @@ impl AsyncWrite for Gate {
 
 #[tokio::test]
 async fn screen_budget_counts_selected_frames_and_keeps_control_admitted() {
-    let (sender, mut writer) = provider_output();
+    let (_, _, sender, mut writer) = provider_connection();
     let generation = Generation(1);
     let large = sender.session(generation, "large".into()).unwrap();
     let next = sender.session(generation, "next".into()).unwrap();
@@ -345,4 +345,66 @@ async fn screen_budget_counts_selected_frames_and_keeps_control_admitted() {
         read_frame(&mut Cursor::new(wire)).await.unwrap(),
         Some(ProviderFrame::Stopped { generation })
     );
+}
+
+#[tokio::test]
+async fn rejects_oversized_type_mismatch_token_before_decoding_dense_collection() {
+    // The row and run collections are valid at the actual private limits.
+    let row = format!(
+        r#"{{"row":0,"runs":[{}{{"text":""}}]}}"#,
+        r#"{"text":""},"#.repeat(999)
+    );
+    let mut logical = format!(r#"{{"response":{{"generation":1,"id":2,"result":{{"Ok":{{"snapshot":{{"seq":1,"rows":1000,"cols":1000,"scrollback_len":0,"patch":{{"rows":[{}{row}],"cursor_visible":""#, format!("{row},").repeat(999)).into_bytes();
+    let string_start = logical.len();
+    let mut chunked = |chars: usize| {
+        logical.truncate(string_start);
+        logical.extend_from_slice("\u{80}".repeat(chars).as_bytes());
+        logical.extend_from_slice(b"\"}}}}}}");
+        let mut wire = physical(format!("{{\"chunked\":{}}}", logical.len()).as_bytes());
+        let raw_chunk = ((DEFAULT_MAX_PAYLOAD_BYTES as usize - 2) / 4) * 3;
+        for bytes in logical.chunks(raw_chunk) {
+            let encoded = STANDARD.encode(bytes);
+            wire.extend_from_slice(&physical(format!("\"{encoded}\"").as_bytes()));
+        }
+        Cursor::new(wire)
+    };
+    let bounded = read_frame::<ProviderFrame>(&mut chunked(9_000))
+        .await
+        .unwrap_err();
+    assert_eq!(bounded.kind(), io::ErrorKind::InvalidData);
+    let diagnostic = bounded.to_string();
+    let column = diagnostic
+        .strip_prefix("terminal provider JSON Data error at line 1 column ")
+        .and_then(|column| column.parse::<usize>().ok());
+    assert!(
+        column.is_some_and(|column| column >= string_start),
+        "{bounded}; token starts at {string_start}",
+    );
+    assert!(diagnostic.len() < 128);
+
+    // This distinct error can only originate from the lexical pass, which
+    // runs before the typed decoder or Serde's diagnostic formatter is called.
+    let oversized = read_frame::<ProviderFrame>(&mut chunked(12_000_000))
+        .await
+        .unwrap_err();
+    assert_eq!(oversized.kind(), io::ErrorKind::InvalidData);
+    assert_eq!(
+        oversized.to_string(),
+        "terminal provider JSON string token exceeds encoded limit"
+    );
+}
+
+#[tokio::test]
+async fn long_private_journal_retains_its_full_text_limit() {
+    use aleph_protocol::terminal_provider::MAX_TERMINAL_PROVIDER_STRING_BYTES;
+    let frame = ProviderFrame::Response {
+        generation: Generation(3),
+        id: RequestId(4),
+        result: Ok(ProviderReply::Close {
+            screen: "\0".repeat(MAX_TERMINAL_PROVIDER_STRING_BYTES),
+        }),
+    };
+    let mut wire = Vec::new();
+    write_frame(&mut wire, &frame).await.unwrap();
+    assert_chunked_round_trip(wire, frame).await;
 }

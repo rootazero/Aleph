@@ -10,7 +10,7 @@ use aleph_protocol::terminal_provider::{
     ProviderRequest, RequestId, TERMINAL_PROVIDER_PROTOCOL,
 };
 use aleph_terminal_provider_ipc::{
-    provider_output, read_frame, request_channel, write_frame, RequestPermit, RequestReceiver,
+    provider_connection, read_frame, request_channel, write_frame, RequestPermit, RequestReceiver,
     RequestSender, MAX_IN_FLIGHT, RELIABLE_CAPACITY,
 };
 use tokio::io::{AsyncRead, ReadBuf};
@@ -185,7 +185,7 @@ fn screen(session_id: &str, seq: u64) -> PtyScreenFrame {
 
 #[tokio::test]
 async fn control_transmission_survives_screen_pressure() {
-    let (sender, mut writer) = provider_output();
+    let (requests, mut worker, sender, mut writer) = provider_connection();
     let exited = sender.session(Generation(3), "gone".into()).unwrap();
     let active = sender.session(Generation(3), "active".into()).unwrap();
     for seq in 1..=1_000 {
@@ -198,7 +198,6 @@ async fn control_transmission_survives_screen_pressure() {
             .await
             .unwrap();
     }
-    let (requests, mut worker) = request_channel();
     let held: Vec<_> = (1..MAX_IN_FLIGHT)
         .map(|_| requests.try_reserve().unwrap())
         .collect();
@@ -274,7 +273,7 @@ async fn control_transmission_survives_screen_pressure() {
 
 #[tokio::test]
 async fn selected_screen_finishes_before_exit_and_queued_screen_is_discarded() {
-    let (sender, mut writer) = provider_output();
+    let (_, _, sender, mut writer) = provider_connection();
     let session = sender.session(Generation(3), "gone".into()).unwrap();
     let producer = sender.session(Generation(3), "gone".into()).unwrap();
     let (mut sink, mut source) = tokio::io::duplex(1);
@@ -334,8 +333,7 @@ async fn selected_screen_finishes_before_exit_and_queued_screen_is_discarded() {
 
 #[tokio::test]
 async fn dropping_output_receiver_releases_queued_request_credit_and_wakes_reliable_sender() {
-    let (sender, writer) = provider_output();
-    let (requests, mut worker) = request_channel();
+    let (requests, mut worker, sender, writer) = provider_connection();
     let held: Vec<_> = (1..MAX_IN_FLIGHT)
         .map(|_| requests.try_reserve().unwrap())
         .collect();
@@ -396,8 +394,7 @@ async fn admission_covers_reservation_queue_and_settlement() {
 
 #[tokio::test]
 async fn mismatched_reply_and_invalid_control_are_rejected_without_queueing() {
-    let (sender, mut writer) = provider_output();
-    let (requests, mut worker) = request_channel();
+    let (requests, mut worker, sender, mut writer) = provider_connection();
     let reservation = sender
         .reserve_response(input_permit(&requests, &mut worker, 17).await)
         .await
@@ -435,8 +432,7 @@ async fn mismatched_reply_and_invalid_control_are_rejected_without_queueing() {
 
 #[tokio::test]
 async fn cancel_or_close_response_reservations_release_all_permits() {
-    let (sender, writer) = provider_output();
-    let (requests, mut worker) = request_channel();
+    let (requests, mut worker, sender, writer) = provider_connection();
     let snapshot = || ProviderRequest::Snapshot {
         session_id: "active".into(),
     };
@@ -473,4 +469,134 @@ async fn cancel_or_close_response_reservations_release_all_permits() {
     );
     assert!(requests.try_reserve().is_ok());
     drop(held);
+}
+
+#[tokio::test]
+async fn foreign_permit_cannot_use_another_connections_output_even_with_matching_ids() {
+    let (requests, mut worker, output, mut writer) = provider_connection();
+    let (foreign_requests, mut foreign_worker, foreign_output, _) = provider_connection();
+    let local = input_permit(&requests, &mut worker, 7).await;
+    let foreign = input_permit(&foreign_requests, &mut foreign_worker, 7).await;
+    let error = output.reserve_response(foreign).await.err().unwrap();
+    assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    assert!(error.to_string().contains("another connection"));
+    assert_eq!(
+        (0..MAX_IN_FLIGHT)
+            .map(|_| foreign_requests.try_reserve().unwrap())
+            .collect::<Vec<_>>()
+            .len(),
+        MAX_IN_FLIGHT
+    );
+
+    output
+        .reserve_response(local)
+        .await
+        .unwrap()
+        .send_response(Ok(ProviderReply::Input))
+        .unwrap();
+    drop((output, foreign_output));
+    let mut wire = Vec::new();
+    assert!(writer.write_next(&mut wire).await.unwrap());
+    assert!(!writer.write_next(&mut wire).await.unwrap());
+    assert_eq!(
+        read_frame(&mut Cursor::new(wire)).await.unwrap(),
+        Some(response(7))
+    );
+}
+
+#[tokio::test]
+async fn public_history_cursor_with_leading_zeros_survives_private_wire() {
+    use aleph_protocol::pty::{PtyHistoryError, PtyHistoryRequest};
+    use aleph_protocol::terminal_provider::TerminalHistory;
+
+    let before = format!("{}{}", "0".repeat(4097), u64::MAX);
+    let public = serde_json::json!({"session_id":"active","before":before,"limit":64});
+    let request: PtyHistoryRequest = serde_json::from_value(public.clone()).unwrap();
+    assert_eq!(request.validate(), Ok(Some(u64::MAX)));
+    assert_eq!(serde_json::to_value(&request).unwrap(), public);
+    let history = TerminalHistory::try_from(request).unwrap();
+    let mut wire = Vec::new();
+    write_frame(
+        &mut wire,
+        &HostFrame::Request {
+            generation: Generation(3),
+            id: RequestId(4),
+            request: ProviderRequest::History(history),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(wire.len() < 256);
+    let Some(HostFrame::Request {
+        request: ProviderRequest::History(history),
+        ..
+    }) = read_frame(&mut Cursor::new(wire)).await.unwrap()
+    else {
+        panic!("expected history request");
+    };
+    let forwarded = PtyHistoryRequest::from(history);
+    assert_eq!(forwarded.before.as_deref(), Some("18446744073709551615"));
+    assert_eq!(forwarded.validate(), Ok(Some(u64::MAX)));
+    assert_eq!(forwarded.limit, 64);
+    let invalid = PtyHistoryRequest {
+        before: Some("18446744073709551616".into()),
+        ..forwarded
+    };
+    assert_eq!(
+        TerminalHistory::try_from(invalid),
+        Err(PtyHistoryError::InvalidCursor)
+    );
+}
+
+#[tokio::test]
+async fn private_long_fields_round_trip_across_utf8_boundaries() {
+    use aleph_protocol::capability::{PtySpawnParams, MAX_PTY_INPUT_BYTES};
+    use aleph_protocol::terminal_provider::TerminalSpawn;
+
+    let text = format!("{}{}", "a".repeat(4095), "𐐀".repeat(8192));
+    let mut input = text.clone();
+    input.extend(std::iter::repeat_n('z', MAX_PTY_INPUT_BYTES - input.len()));
+    for request in [
+        ProviderRequest::Input {
+            session_id: "active".into(),
+            data: input,
+            base64: false,
+        },
+        ProviderRequest::Spawn(TerminalSpawn {
+            session_id: "new".into(),
+            params: PtySpawnParams {
+                command: Some(text.clone()),
+                args: vec![text.clone(), String::new()],
+                cwd: Some(text.clone()),
+                env: [
+                    (text.clone(), text.clone()),
+                    ("empty".into(), String::new()),
+                ]
+                .into(),
+                ..Default::default()
+            },
+            scrollback_lines: 1000,
+        }),
+    ] {
+        let frame = HostFrame::Request {
+            generation: Generation(3),
+            id: RequestId(5),
+            request,
+        };
+        let mut wire = Vec::new();
+        write_frame(&mut wire, &frame).await.unwrap();
+        assert_eq!(
+            read_frame(&mut Cursor::new(wire)).await.unwrap(),
+            Some(frame)
+        );
+    }
+
+    let body = format!(r#"{{"chunked":{}}}"#, "9".repeat(129));
+    let error = read_frame::<ProviderFrame>(&mut Cursor::new(physical(body.as_bytes())))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "terminal provider JSON number token exceeds encoded limit"
+    );
 }

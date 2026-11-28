@@ -5,15 +5,15 @@ use std::sync::{Arc, Mutex, Weak};
 
 use aleph_protocol::pty::PtyScreenFrame;
 use aleph_protocol::terminal_provider::{
-    Generation, ProviderEvent, ProviderFailure, ProviderFrame, ProviderOperation, ProviderReply,
-    MAX_TERMINAL_PROVIDER_LABEL_BYTES, MAX_TERMINAL_PROVIDER_SESSION_ID_BYTES,
+    Generation, HostFrame, ProviderEvent, ProviderFailure, ProviderFrame, ProviderOperation,
+    ProviderReply, MAX_TERMINAL_PROVIDER_LABEL_BYTES, MAX_TERMINAL_PROVIDER_SESSION_ID_BYTES,
     MAX_TERMINAL_PROVIDER_STRING_BYTES,
 };
 use tokio::io::AsyncWrite;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
 use crate::framing::EncodedFrame;
-use crate::{RequestPermit, MAX_MESSAGE_BYTES};
+use crate::{request_channel, RequestPermit, RequestReceiver, RequestSender, MAX_MESSAGE_BYTES};
 
 pub const RELIABLE_CAPACITY: usize = 16;
 const SMALL_RELIABLE_BYTES: usize = 512 * 1024;
@@ -21,9 +21,17 @@ const SCREEN_BUDGET: usize = MAX_MESSAGE_BYTES;
 // Include room for the queue entry, key and queue growth, even for tiny frames.
 const SCREEN_ENTRY_BYTES: usize = 512;
 
-/// One connection's provider-to-host scheduler and its sole pipe writer.
-pub fn provider_output() -> (ProviderOutputSender, ProviderOutputReceiver) {
+/// Create the provider's paired request channel and output scheduler.
+/// The reader admits requests through this sender and one task owns the writer.
+pub fn provider_connection() -> (
+    RequestSender<HostFrame>,
+    RequestReceiver<HostFrame>,
+    ProviderOutputSender,
+    ProviderOutputReceiver,
+) {
+    let (requests, worker) = request_channel();
     let shared = Arc::new(Shared {
+        request_slots: Arc::clone(requests.slots()),
         queue: Mutex::new(Queue::default()),
         wake: Notify::new(),
         screen_space: Notify::new(),
@@ -34,7 +42,7 @@ pub fn provider_output() -> (ProviderOutputSender, ProviderOutputReceiver) {
     let sender = ProviderOutputSender(Arc::new(Producers {
         shared: Arc::clone(&shared),
     }));
-    (sender, ProviderOutputReceiver(shared))
+    (requests, worker, sender, ProviderOutputReceiver(shared))
 }
 
 #[derive(Clone)]
@@ -57,6 +65,7 @@ struct SessionKey {
 }
 
 struct Shared {
+    request_slots: Arc<Semaphore>,
     queue: Mutex<Queue>,
     wake: Notify,
     screen_space: Notify,
@@ -172,6 +181,11 @@ impl ProviderOutputSender {
         &self,
         request: RequestPermit,
     ) -> io::Result<ResponseReservation> {
+        if !request.belongs_to(&self.0.shared.request_slots) {
+            return Err(invalid(
+                "terminal provider request belongs to another connection",
+            ));
+        }
         let large = matches!(
             request.operation,
             ProviderOperation::Snapshot | ProviderOperation::Close

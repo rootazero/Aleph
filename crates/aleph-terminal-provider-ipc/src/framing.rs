@@ -1,15 +1,16 @@
+use std::fmt::{self, Write};
 use std::io;
 
 use aleph_protocol::framing::{
     decode_header, encode_header, DEFAULT_MAX_PAYLOAD_BYTES, HEADER_BYTES,
 };
-use aleph_protocol::terminal_provider::MAX_TERMINAL_PROVIDER_STRING_BYTES;
+use aleph_protocol::terminal_provider::MAX_TERMINAL_PROVIDER_JSON_STRING_BYTES;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Maximum serialized logical message, including envelope fields of the typed message.
-/// Fits a 1000 × 1000 one-run-per-cell snapshot and the 64 MiB legacy WebSocket ingress.
+/// Fits a 1000 × 1000 one-run-per-cell snapshot and the 64 MiB transport stress case.
 pub const MAX_MESSAGE_BYTES: usize = 80 * 1024 * 1024;
 
 const FRAME_LIMIT: usize = DEFAULT_MAX_PAYLOAD_BYTES as usize;
@@ -40,7 +41,7 @@ pub async fn read_frame<T: DeserializeOwned>(
     };
     let mut payload = vec![0; len];
     reader.read_exact(&mut payload).await?;
-    match serde_json::from_slice::<WireFrame<T>>(&payload).map_err(invalid_data)? {
+    match decode_json::<WireFrame<T>>(&payload)? {
         WireFrame::Message(message) => Ok(Some(message)),
         WireFrame::Chunked(total) => {
             if !(SINGLE_MESSAGE_LIMIT + 1..=MAX_MESSAGE_BYTES).contains(&total) {
@@ -50,39 +51,78 @@ pub async fn read_frame<T: DeserializeOwned>(
             }
             drop(payload);
             let payload = read_chunks(reader, total).await?;
-            validate_string_tokens(&payload).map_err(invalid_data)?;
-            serde_json::from_slice(&payload)
-                .map(Some)
-                .map_err(invalid_data)
+            decode_json(&payload).map(Some)
         }
     }
 }
 
-// serde_json can allocate scratch while unescaping before calling a string
-// visitor. Cap every token's encoded bytes first, including malformed tokens.
-fn validate_string_tokens(payload: &[u8]) -> Result<(), &'static str> {
-    const MAX_ENCODED: usize = 6 * MAX_TERMINAL_PROVIDER_STRING_BYTES;
-    if payload.len() <= MAX_ENCODED {
+fn decode_json<T: DeserializeOwned>(payload: &[u8]) -> io::Result<T> {
+    validate_tokens(payload).map_err(invalid_data)?;
+    serde_json::from_slice(payload).map_err(json_error)
+}
+
+fn json_error(error: serde_json::Error) -> io::Error {
+    // The lexical bound applies before Serde creates an input-derived message.
+    // Preserve short details and keep the final transport diagnostic compact.
+    struct Detail(String);
+
+    impl fmt::Write for Detail {
+        fn write_str(&mut self, value: &str) -> fmt::Result {
+            if value.len() > 256 - self.0.len() {
+                return Err(fmt::Error);
+            }
+            self.0.push_str(value);
+            Ok(())
+        }
+    }
+
+    let mut detail = Detail(String::new());
+    if write!(detail, "{error}").is_ok() {
+        invalid_data(detail.0)
+    } else {
+        invalid_data(format!(
+            "terminal provider JSON {:?} error at line {} column {}",
+            error.classify(),
+            error.line(),
+            error.column(),
+        ))
+    }
+}
+
+// Check tokens even in invalid fields or malformed JSON, before Serde can
+// unescape strings, collect numeric digits or interpolate a value into an error.
+fn validate_tokens(payload: &[u8]) -> Result<(), &'static str> {
+    const MAX_STRING: usize = MAX_TERMINAL_PROVIDER_JSON_STRING_BYTES;
+    const MAX_NUMBER: usize = 128;
+    if payload.len() <= MAX_NUMBER {
         return Ok(());
     }
     let mut start = None;
     let mut escaped = false;
+    let mut number_bytes = 0;
     for (i, &byte) in payload.iter().enumerate() {
         match start {
-            None if byte == b'"' => start = Some(i),
+            None if byte == b'"' => {
+                number_bytes = 0;
+                start = Some(i);
+            }
             Some(from) => {
-                if i - from > MAX_ENCODED + 1 {
+                if !escaped && byte == b'"' {
+                    start = None;
+                    continue;
+                }
+                if i - from > MAX_STRING {
                     return Err("terminal provider JSON string token exceeds encoded limit");
                 }
-                if escaped {
-                    escaped = false;
-                } else if byte == b'"' {
-                    start = None;
-                } else if byte == b'\\' {
-                    escaped = true;
+                escaped = !escaped && byte == b'\\';
+            }
+            None if matches!(byte, b'0'..=b'9' | b'.' | b'e' | b'E' | b'+' | b'-') => {
+                number_bytes += 1;
+                if number_bytes > MAX_NUMBER {
+                    return Err("terminal provider JSON number token exceeds encoded limit");
                 }
             }
-            None => {}
+            None => number_bytes = 0,
         }
     }
     Ok(())
@@ -111,7 +151,7 @@ impl EncodedFrame {
         };
         serde_json::to_writer(&mut payload, frame)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-        validate_string_tokens(&payload.bytes)
+        validate_tokens(&payload.bytes)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
         Ok(Self(payload.bytes))
     }
