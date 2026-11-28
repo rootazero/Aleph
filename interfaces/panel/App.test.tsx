@@ -94,6 +94,29 @@ test("Dashboard reads scoped metrics and rescans the Core runtime inventory", as
   await app.waitFor("Gateway: healthy");
 });
 
+test("Scheduled jobs shows the scoped Core history for the selected job", async () => {
+  const job = { id: "job-qa", name: "Release notes", enabled: false, parked: false,
+    schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main",
+    session_target: "isolated", prompt: "Release reminder" };
+  const app = await openPanel({ host: { handlers: gateway({
+    "cron.list": () => ({ jobs: [job] }),
+    "cron.runs": (params) => {
+      expect(params).toEqual({ job_id: job.id, limit: 20 });
+      return { runs: [{ id: "run-qa", status: "ok", started_at: 1700000000000, duration_ms: 23 }] };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open scheduled jobs");
+  await app.waitFor("Release notes · Disabled");
+  await app.press("label:Open scheduled job Release notes");
+  await app.waitFor("Schedule · Every 60 seconds");
+  await app.waitFor("23 ms");
+  expect(rpcCalls(app, "cron.runs")).toBe(1);
+  await app.press("All scheduled jobs");
+  await app.waitFor("Release notes · Disabled");
+  expect(app.shows("23 ms")).toBe(false);
+});
+
 test("layout round-trips through storage", async () => {
   const first = await openPanel({ host: { handlers: gateway() } });
   await first.waitFor("Gateway: healthy");

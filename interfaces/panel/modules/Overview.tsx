@@ -3,6 +3,7 @@ import { Button } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
 import { DashboardMetrics } from "./DashboardMetrics";
 import { Runtimes } from "./Runtimes";
+import { ScheduledJobs } from "./ScheduledJobs";
 
 type Health = { status?: string };
 
@@ -11,7 +12,8 @@ export function Overview(props: { sdk: PanelSdk }) {
   const health = signal<Health | null>(null);
   const latency = signal<number | null>(null);
   const unreachable = signal(false);
-  const runtimes = signal(false);
+  const section = signal<"overview" | "runtimes" | "jobs">("overview");
+  const closeSection = () => section.set("overview");
   let read = 0;
   cleanup(() => { read += 1; });
 
@@ -39,20 +41,25 @@ export function Overview(props: { sdk: PanelSdk }) {
   void refresh();
 
   return (
-    <If when={runtimes()} else={
-      <Scroll class="flex-1" scrollbar>
-        <View class="gap-3 p-4">
-          <View class="gap-1">
-            <Text class="text-foreground">Gateway: {health()?.status ?? (unreachable() ? "unreachable" : "checking…")}</Text>
-            <Text class="text-muted-foreground">{sdk.connection().endpoint}</Text>
-            <If when={latency() !== null}><Text class="text-muted-foreground">Gateway round trip · {latency()} ms</Text></If>
+    <View class="flex-1">
+      <If when={section() === "overview"}>
+        <Scroll class="flex-1" scrollbar>
+          <View class="gap-3 p-4">
+            <View class="gap-1">
+              <Text class="text-foreground">Gateway: {health()?.status ?? (unreachable() ? "unreachable" : "checking…")}</Text>
+              <Text class="text-muted-foreground">{sdk.connection().endpoint}</Text>
+              <If when={latency() !== null}><Text class="text-muted-foreground">Gateway round trip · {latency()} ms</Text></If>
+            </View>
+            <DashboardMetrics sdk={sdk} />
+            <View class="flex-row flex-wrap gap-2">
+              <Button onPress={() => section.set("runtimes")}><Text>Open runtimes</Text></Button>
+              <Button onPress={() => section.set("jobs")}><Text>Open scheduled jobs</Text></Button>
+            </View>
           </View>
-          <DashboardMetrics sdk={sdk} />
-          <Button onPress={() => runtimes.set(true)}><Text>Open runtimes</Text></Button>
-        </View>
-      </Scroll>
-    }>
-      <Runtimes sdk={sdk} onClose={() => runtimes.set(false)} />
-    </If>
+        </Scroll>
+      </If>
+      <If when={section() === "runtimes"}><Runtimes sdk={sdk} onClose={closeSection} /></If>
+      <If when={section() === "jobs"}><ScheduledJobs sdk={sdk} onClose={closeSection} /></If>
+    </View>
   );
 }
