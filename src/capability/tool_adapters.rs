@@ -375,12 +375,11 @@ impl TerminalCapabilitySource {
                     .try_with(|call| call.context().connection_id().map(str::to_owned))
                     .ok()
                     .flatten();
-                let (rows, cols) = manager.viewport(&session_id, connection, rows, cols);
-                ProviderRequest::Resize {
-                    session_id: session_id.clone(),
-                    rows,
-                    cols,
-                }
+                manager
+                    .resize(generation, session_id, connection, (rows, cols), cancel)
+                    .await
+                    .map_err(map_provider_error)?;
+                return Ok(json!({"ok": true}));
             }
             PtyOperation::Close => ProviderRequest::Close {
                 session_id: session_id.clone(),
