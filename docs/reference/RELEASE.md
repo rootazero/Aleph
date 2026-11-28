@@ -24,12 +24,14 @@
 2. `just verify-build` 可在 `origin/main` 运行三平台构建，上传产物供验收。 / The build-only run uploads artifacts without publishing.
 3. 从 `main` 运行 `just release YY.M.D`。命令核对版本与新标签，更新 `VERSION`、`Cargo.toml`、`Cargo.lock` 和 `desktop/nsh-shell/nsh.json`，提交后推送并触发同一个 workflow。 / Publishing requires a fresh tag and successful builds on all three platforms.
 
-| 平台 / Platform | 桌面整包 / Desktop archive | 独立服务 / Standalone server |
-| --- | --- | --- |
-| macOS 14+ arm64 | `Aleph-<version>-macos-aarch64.tar.gz` | `aleph-server-aarch64-apple-darwin` |
-| Windows x64 | `Aleph-<version>-windows-x86_64.zip` | `aleph-server-x86_64-pc-windows-msvc.exe` |
-| Linux x64 | `Aleph-<version>-linux-x86_64.tar.gz` | `aleph-server-x86_64-unknown-linux-gnu` |
+| 平台 / Platform | 桌面整包 / Desktop archive | 独立服务 / Standalone server | Terminal Provider |
+| --- | --- | --- | --- |
+| macOS 14+ arm64 | `Aleph-<version>-macos-aarch64.tar.gz` | `aleph-server-aarch64-apple-darwin` | `aleph-terminal-provider-aarch64-apple-darwin` |
+| Windows x64 | `Aleph-<version>-windows-x86_64.zip` | `aleph-server-x86_64-pc-windows-msvc.exe` | `aleph-terminal-provider-x86_64-pc-windows-msvc.exe` |
+| Linux x64 | `Aleph-<version>-linux-x86_64.tar.gz` | `aleph-server-x86_64-unknown-linux-gnu` | `aleph-terminal-provider-x86_64-unknown-linux-gnu` |
 
-如 Windows 构建生成 `Aleph-setup.exe`，发布 job 会先安装到 runner 的临时目录，核对安装后的服务与同次构建的独立服务摘要。 / When Windows Setup is available, the release job installs it into a temporary directory on the runner and matches the installed server against the standalone server from the same build.
+每个平台的 `aleph-checksums-<triple>.txt` 记录发行版本、私有协议版本以及同次构建的服务与 Provider SHA-256。安装器固定同一个 tag，校验两项下载，把 Provider 装入服务旁的 `aleph-providers/terminal/<revision>/`，保留已有版本，最后原子替换 `default-revision`。如果在替换 selector 前中断，先前默认版本仍有效。升级前会校验原默认版本的协议和摘要。 / Each platform checksum file pairs the release revision, protocol and two SHA-256 digests. The standalone installers download from the same tag, verify both artifacts, preserve installed revisions, and atomically select the new default after publishing the verified server. An interrupted installation before selector publication retains the previously verified, protocol-compatible default.
+
+桌面 job 校验已解包的服务与 Provider。若生成 Windows `Aleph-setup.exe`，job 还会在临时目录安装并核对两项摘要。macOS 按签名后的二进制生成摘要，并在最终 bundle 上验证签名。桌面应用维持 macOS 14 最低要求。Terminal 还要求系统提供可用的身份绑定进程清理 API。 / The desktop job verifies both binaries in the archive and in the Windows Setup installation when available. macOS uses the signed nested binaries for release digests and verifies the completed bundle. The desktop minimum stays at macOS 14. Terminal also requires the native identity-bound cleanup API. [Desktop build and updates](DESKTOP_SHELL.md#构建与更新--build-and-update)
 
 `aleph-app-release.yml` 使用固定 NSH 0.6.0。配置 `NSH_UPDATE_SECRET_KEY` 后，发布任务为最终归档生成 `aleph-update.json` 和 `latest.json.sig`。未配置密钥时发布手动下载包。 / The release also includes the standalone install scripts. Monitor platform jobs with `python3 scripts/poll_release_run.py`. [Build workflow](../../.github/workflows/aleph-app-release.yml)
