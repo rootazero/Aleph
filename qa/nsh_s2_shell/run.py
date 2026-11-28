@@ -507,7 +507,8 @@ def receipt(args):
                      cron_enabled=args.scheduled_jobs)
         if args.project_memory:
             seed_project_notes(aleph)
-        if args.project_chat or args.chat_model or args.chat_reasoning or args.chat_approval:
+        fixture_chat = args.project_chat or args.chat_model or args.chat_reasoning or args.chat_approval or args.chat_attachments
+        if fixture_chat:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
             provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
@@ -520,7 +521,7 @@ def receipt(args):
                 config.write('\n[policies]\nexec_tier = "ask"\n')
         cron_db = aleph / 'data' / 'cron-qa.db'
         scheduled_job = seed_scheduled_job(cron_db) if args.scheduled_jobs else None
-        if args.provider_settings and (args.project_chat or args.chat_model or args.chat_reasoning or args.chat_approval):
+        if args.provider_settings and fixture_chat:
             raise RuntimeError('Provider settings and Chat require separate provider fixtures')
         if args.agent_settings or args.provider_settings:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
@@ -679,6 +680,8 @@ verified = true
                     'chat_model_reply': fixture_provider.REPLY if args.chat_model else None,
                     'chat_reasoning_reply': fixture_provider.REPLY if args.chat_reasoning else None,
                     'chat_approval_file': fixture_provider.APPROVAL_FILE if args.chat_approval else None,
+                    'chat_attachment': {'name': fixture_provider.ATTACHMENT_FILE, 'text': fixture_provider.ATTACHMENT_CONTENT,
+                                        'reply': fixture_provider.ATTACHMENT_REPLY} if args.chat_attachments else None,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
                     'observation_db': (seed_observation(aleph, args.team_task_activity)
@@ -794,6 +797,15 @@ verified = true
                     files = list(root.rglob(fixture_provider.APPROVAL_FILE))
                     require(len(files) == 1 and files[0].read_text(encoding='utf-8') == fixture_provider.APPROVAL_CONTENT,
                             'Approved fixture write did not reach the isolated workspace')
+                if args.chat_attachments:
+                    attachment_step = next(step for step in web_report['steps'] if step['name'] == 'chat_attachments')
+                    artifacts = [(path, json.loads(path.read_text(encoding='utf-8')))
+                                 for path in (aleph / 'data' / 'artifacts').rglob('*.json')]
+                    matches = [(path, record) for path, record in artifacts
+                               if record.get('session_key') == attachment_step['sessionKey'] and record.get('origin') == 'inbound']
+                    require(len(matches) == 1 and matches[0][1].get('filename') == fixture_provider.ATTACHMENT_FILE and
+                            matches[0][0].with_suffix('.bin').read_bytes() == fixture_provider.ATTACHMENT_CONTENT.encode('utf-8'),
+                            'The Gateway did not archive exactly the selected attachment bytes for the conversation')
                 if args.chat_model:
                     requested = (out / 'provider.log').read_text(encoding='utf-8').splitlines()
                     require('model=qa-s5-alternate' in requested, 'Provider did not receive the selected model')
@@ -975,6 +987,7 @@ def main():
     parser.add_argument('--chat-model', action='store_true', help='verify the selected Chat model reaches the fixture provider')
     parser.add_argument('--chat-reasoning', action='store_true', help='verify first-turn and saved Chat reasoning depth')
     parser.add_argument('--chat-approval', action='store_true', help='verify an isolated execution approval and its file effect')
+    parser.add_argument('--chat-attachments', action='store_true', help='verify the selected Chat file reaches the Gateway artifact store')
     parser.add_argument('--memory-settings', action='store_true', help='verify persisted Gateway memory enablement')
     parser.add_argument('--session-history', action='store_true', help='verify scoped archived session summary pagination')
     parser.add_argument('--session-preview', action='store_true', help='also verify an archived transcript preview')

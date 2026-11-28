@@ -778,6 +778,45 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function verifyChatAttachments(page, chat, step, shot, fixture) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
+  if (await newConversation.isVisible()) await newConversation.click();
+  const attach = page.getByRole('button', { name: 'Attach files', exact: true });
+  async function pick(files) {
+    const chooser = page.waitForEvent('filechooser');
+    await attach.click();
+    await (await chooser).setFiles(files);
+  }
+  const bytes = Buffer.from(fixture.text, 'utf8');
+  await pick([
+    { name: fixture.name, mimeType: 'text/plain', buffer: bytes },
+    { name: 'remove-before-send.txt', mimeType: 'text/plain', buffer: Buffer.from('Remove me') },
+  ]);
+  const remove = page.getByRole('button', { name: 'Remove remove-before-send.txt', exact: true });
+  await remove.click();
+  await remove.waitFor({ state: 'hidden' });
+  await pick({ name: 'too-large.txt', mimeType: 'text/plain', buffer: Buffer.alloc(512 * 1024 + 1) });
+  await page.getByText('Some files exceed the limit of 10 attachments and 512 KiB per message.', { exact: true }).waitFor();
+  await page.screenshot({ path: shot('chat-attachment-narrow') });
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill('Read the fixture attachment');
+  await composer.press('Enter');
+  await page.getByText(fixture.reply, { exact: true }).first().waitFor();
+  const sends = chat.filter(({ request }) => request.method === 'chat.send' && request.params.message === 'Read the fixture attachment');
+  assert.equal(sends.length, 1);
+  const [frame] = sends;
+  assert.deepEqual(frame.request.params.attachments, [
+    { name: fixture.name, mime_type: 'text/plain', data: bytes.toString('base64') },
+  ]);
+  assert.ok(frame?.response?.result?.session_key);
+  await page.getByRole('button', { name: `Remove ${fixture.name}`, exact: true }).waitFor({ state: 'hidden' });
+  step('chat_attachments', { narrowWidth: 390, sessionKey: frame.response.result.session_key, filename: fixture.name, bytes: bytes.length });
+  await page.getByLabel('Open Overview', { exact: true }).click();
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifyChatReasoning(page, chat, presets, sessions, step, shot, reply) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Chat', { exact: true }).click();
@@ -1256,6 +1295,7 @@ async function run(fixturePath) {
     const modelChatFrames = fixture.chat_model_reply ? recordRpcFrames(page, 'chat.') : null;
     const approvalChatFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'chat.') : null;
     const approvalFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'exec.approval') : [];
+    const attachmentFrames = fixture.chat_attachment ? recordRpcFrames(page, 'chat.') : null;
     const reasoningChatFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'chat.') : null;
     const reasoningPresetFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'config.') : [];
     const reasoningSessionFrames = fixture.chat_reasoning_reply ? recordRpcFrames(page, 'sessions.') : [];
@@ -1311,6 +1351,7 @@ async function run(fixturePath) {
     }
     step('sessions_listed');
     if (approvalChatFrames) await verifyChatApproval(page, approvalChatFrames, approvalFrames, step, shot, fixture.chat_approval_file);
+    if (attachmentFrames) await verifyChatAttachments(page, attachmentFrames, step, shot, fixture.chat_attachment);
     if (reasoningChatFrames) await verifyChatReasoning(page, reasoningChatFrames, reasoningPresetFrames,
       reasoningSessionFrames, step, shot, fixture.chat_reasoning_reply);
     if (modelChatFrames) await verifyChatModel(page, modelChatFrames, step, shot, fixture.chat_model_reply);
