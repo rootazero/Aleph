@@ -572,7 +572,13 @@ async fn provider_death_reaps_jobs() {
             .await
             .unwrap()
             .unwrap();
-        assert!(!status.success(), "provider should surface the hard kill");
+        assert_eq!(
+            status.code(),
+            Some(i32::from(
+                aleph_protocol::terminal_provider::UNIX_GUARDIAN_RECLAIMED_EXECUTOR_CRASH
+            )),
+            "guardian should prove reclamation after the execution child is killed: {status}"
+        );
     }
     identities.iter().for_each(jobs::Identity::assert_reaped);
 }

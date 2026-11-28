@@ -1,5 +1,7 @@
 //! Owned, lazy Core-side connection to the terminal companion.
 
+#[cfg(unix)]
+use aleph_protocol::terminal_provider::UNIX_GUARDIAN_RECLAIMED_EXECUTOR_CRASH;
 use std::collections::HashMap;
 #[cfg(unix)]
 use std::io;
@@ -22,8 +24,13 @@ use tokio_util::sync::CancellationToken;
 
 use crate::capability::provider::{ProviderHandle, ProviderLifecycleError, ProviderState};
 
-use super::manager::TerminalResidual;
 use super::provider_install::resolve_terminal_provider;
+use super::TerminalResidual;
+
+#[cfg(windows)]
+mod windows_job;
+#[cfg(windows)]
+use windows_job::ManagedJob;
 
 const HELLO_WAIT: Duration = Duration::from_secs(3);
 const CONFIG_WAIT: Duration = Duration::from_secs(5);
@@ -75,6 +82,7 @@ pub(crate) enum CleanupEvidence {
     NoChild,
     PreReadyExit { status: ExitStatus },
     Stopped { status: ExitStatus },
+    ReclaimedCrash { status: ExitStatus },
     Unconfirmed(TerminalResidual),
 }
 
@@ -98,6 +106,10 @@ pub(crate) enum TerminalProviderNotification {
     },
     Revoked {
         generation: u64,
+    },
+    Settled {
+        generation: u64,
+        evidence: CleanupEvidence,
     },
 }
 
@@ -525,7 +537,12 @@ impl Instance {
         let server = self.inner.server.clone();
         let stop = self.stop.clone();
         let launch = tokio::task::spawn_blocking(move || launch(&server, &stop)).await;
-        let (mut child, revision) = match launch {
+        let Launched {
+            mut child,
+            revision,
+            #[cfg(windows)]
+            job,
+        } = match launch {
             Ok(Ok(launched)) => launched,
             error => {
                 let error = match error {
@@ -539,9 +556,29 @@ impl Instance {
                 return;
             }
         };
+        // The trusted Windows executable cannot receive any work before Hello.
+        // Assign and verify containment while both private pipes are still held.
+        #[cfg(windows)]
+        let containment = child
+            .raw_handle()
+            .ok_or_else(|| std::io::Error::other("child is missing its process handle"))
+            .and_then(|handle| job.assign(handle))
+            .and_then(|()| match job.active_processes()? {
+                1 => Ok(()),
+                count => Err(std::io::Error::other(format!(
+                    "unexpected initial Job process count {count}"
+                ))),
+            })
+            .map_err(|error| TerminalProviderError::Startup(error.to_string()));
+        #[cfg(unix)]
+        let containment: Result<(), TerminalProviderError> = Ok(());
         let mut admitted = false;
         let mut stop_received = false;
-        let error = if let (Some(mut input), Some(mut output)) =
+        let error = if let Err(error) = containment {
+            drop(child.stdin.take());
+            drop(child.stdout.take());
+            error
+        } else if let (Some(mut input), Some(mut output)) =
             (child.stdin.take(), child.stdout.take())
         {
             let generation = Generation(self.generation);
@@ -590,8 +627,51 @@ impl Instance {
                 .complete
                 .send(Err(TerminalProviderError::Unavailable(self.generation)));
         }
+        #[cfg(windows)]
+        if !stop_received {
+            self.terminate_job(&job);
+        }
         let status = self.wait_child(&mut child).await;
+        #[cfg(windows)]
+        self.wait_job(&job).await;
         self.settle_child(status, admitted, stop_received, &error);
+    }
+
+    #[cfg(windows)]
+    fn terminate_job(&self, job: &ManagedJob) {
+        if let Err(error) = job.terminate() {
+            self.finish(
+                CleanupEvidence::Unconfirmed(residual(self.generation, error)),
+                true,
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    async fn wait_job(&self, job: &ManagedJob) {
+        let mut deadline = Instant::now() + CHILD_WAIT;
+        loop {
+            let detail = match job.active_processes() {
+                Ok(0) => return,
+                Ok(count) if Instant::now() >= deadline => {
+                    format!("Core Job still contains {count} processes")
+                }
+                Err(error) => error.to_string(),
+                Ok(_) => {
+                    time::sleep(Duration::from_millis(20)).await;
+                    continue;
+                }
+            };
+            self.finish(
+                CleanupEvidence::Unconfirmed(residual(self.generation, detail)),
+                true,
+            );
+            self.terminate_job(job);
+            deadline = Instant::now() + CHILD_WAIT;
+            // Retain the job and check it again after termination even if the
+            // first disable caller has already timed out.
+            time::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     fn settle_child(
@@ -601,13 +681,20 @@ impl Instance {
         stop_received: bool,
         error: &TerminalProviderError,
     ) {
-        // On Unix the executor sends Stopped before the guardian settles it.
-        // Only a successful guardian exit confirms the rest of that cleanup.
-        let settled = cfg!(windows) || status.success();
-        let evidence = if stop_received && settled {
+        // The Windows caller already confirmed its outer Job became empty.
+        // The Unix guardian's dedicated result covers a signalled executor and
+        // its registered sessions without claiming a normal Stop receipt.
+        #[cfg(windows)]
+        let reclaimed_crash = admitted;
+        #[cfg(unix)]
+        let reclaimed_crash =
+            admitted && status.code() == Some(i32::from(UNIX_GUARDIAN_RECLAIMED_EXECUTOR_CRASH));
+        let evidence = if stop_received && status.success() {
             CleanupEvidence::Stopped { status }
-        } else if !admitted && settled {
+        } else if !admitted && (cfg!(windows) || status.success()) {
             CleanupEvidence::PreReadyExit { status }
+        } else if reclaimed_crash {
+            CleanupEvidence::ReclaimedCrash { status }
         } else {
             let detail = if stop_received {
                 format!("guardian exited unsuccessfully ({status}) after Stopped; managed cleanup is unconfirmed")
@@ -626,6 +713,10 @@ impl Instance {
             }
             _ => evidence,
         };
+        self.inner.notify(TerminalProviderNotification::Settled {
+            generation: self.generation,
+            evidence: evidence.clone(),
+        });
         self.inner
             .record_cleanup(self.generation, evidence.clone(), failed);
         self.finished.send_replace(Some(evidence));
@@ -670,10 +761,14 @@ impl Instance {
     }
 }
 
-fn launch(
-    server: &Path,
-    stop: &CancellationToken,
-) -> Result<(Child, String), TerminalProviderError> {
+struct Launched {
+    child: Child,
+    revision: String,
+    #[cfg(windows)]
+    job: ManagedJob,
+}
+
+fn launch(server: &Path, stop: &CancellationToken) -> Result<Launched, TerminalProviderError> {
     let installed = resolve_terminal_provider(server, None)
         .map_err(|error| TerminalProviderError::Startup(error.to_string()))?;
     let mut command = Command::new(&installed.executable);
@@ -696,10 +791,18 @@ fn launch(
             "launch cancelled before process creation".into(),
         ));
     }
+    #[cfg(windows)]
+    let job =
+        ManagedJob::new().map_err(|error| TerminalProviderError::Startup(error.to_string()))?;
     let child = command
         .spawn()
         .map_err(|error| TerminalProviderError::Startup(error.to_string()))?;
-    Ok((child, installed.revision))
+    Ok(Launched {
+        child,
+        revision: installed.revision,
+        #[cfg(windows)]
+        job,
+    })
 }
 
 // Keep credentials out of the environment from which both the native

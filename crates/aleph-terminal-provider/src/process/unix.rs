@@ -285,9 +285,14 @@ impl Guardian {
     }
 }
 
+pub enum GuardianOutcome {
+    Stopped,
+    ReclaimedExecutorCrash,
+}
+
 /// Supervise the executable's private execution child. Only that child can
 /// write protocol frames. It must register a shell before releasing the gate.
-pub fn supervise_stdio() -> io::Result<()> {
+pub fn supervise_stdio() -> io::Result<GuardianOutcome> {
     #[cfg(target_os = "linux")]
     nonnegative(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) })?;
     let (mut connection, inherited) = UnixStream::pair()?;
@@ -342,13 +347,17 @@ pub fn supervise_stdio() -> io::Result<()> {
     {
         eprintln!("terminal guardian: {error}");
     }
-    result.and(cleanup)?;
+    let initialized = result?;
+    cleanup?;
     let status = status?;
     retry?;
     #[cfg(target_os = "linux")]
     adopted?;
     if status.success() {
-        Ok(())
+        Ok(GuardianOutcome::Stopped)
+    } else if initialized && std::os::unix::process::ExitStatusExt::signal(&status).is_some() {
+        eprintln!("terminal guardian: reclaimed managed jobs after execution child {status}");
+        Ok(GuardianOutcome::ReclaimedExecutorCrash)
     } else {
         Err(io::Error::other(format!(
             "terminal execution child: {status}"
@@ -380,7 +389,7 @@ fn startup_timeout() -> io::Error {
     )
 }
 
-fn stop_uninitialized(child: &mut Child, failure: io::Error) -> io::Result<()> {
+fn stop_uninitialized<T>(child: &mut Child, failure: io::Error) -> io::Result<T> {
     if let Err(error) = child.kill() {
         eprintln!(
             "terminal guardian: execution child PID {} termination: {error}",
@@ -449,7 +458,7 @@ fn guardian_loop(
     child: &mut Child,
     sessions: &mut HashMap<i32, Identity>,
     startup_deadline: Instant,
-) -> io::Result<()> {
+) -> io::Result<bool> {
     let mut core_open = true;
     let mut initialized = false;
     let mut settled = HashSet::new();
@@ -457,7 +466,7 @@ fn guardian_loop(
         // try_wait observes our own child through the OS and caches its status
         // for the final wait, independently of either transport descriptor.
         if child.try_wait()?.is_some() {
-            return Ok(());
+            return Ok(initialized);
         }
         let poll_ms = if initialized {
             CHILD_EXIT_POLL_MS
@@ -500,7 +509,7 @@ fn guardian_loop(
             );
         }
         if fds[0].revents & lost != 0 {
-            return Ok(());
+            return Ok(initialized);
         }
         if fds[1].revents & lost != 0 {
             core_open = false;
@@ -529,7 +538,7 @@ fn guardian_loop(
                 };
                 return stop_uninitialized(child, error);
             }
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => return Ok(initialized),
             Err(error) => return Err(error),
         }
         let identity = Identity {

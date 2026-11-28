@@ -1,7 +1,14 @@
 fn main() -> std::process::ExitCode {
     #[cfg(unix)]
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--terminal-execution")) {
-        return exit(aleph_terminal_provider::process::unix::supervise_stdio());
+        use aleph_terminal_provider::process::unix::GuardianOutcome;
+        return match aleph_terminal_provider::process::unix::supervise_stdio() {
+            Ok(GuardianOutcome::Stopped) => std::process::ExitCode::SUCCESS,
+            Ok(GuardianOutcome::ReclaimedExecutorCrash) => std::process::ExitCode::from(
+                aleph_protocol::terminal_provider::UNIX_GUARDIAN_RECLAIMED_EXECUTOR_CRASH,
+            ),
+            Err(error) => exit(Err(error)),
+        };
     }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

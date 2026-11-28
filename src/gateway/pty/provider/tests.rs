@@ -506,8 +506,15 @@ async fn terminal_provider_runs_from_a_verified_native_install() {
     );
     let notifications = std::iter::from_fn(|| notifications.try_recv().ok()).collect::<Vec<_>>();
     assert!(matches!(
-        notifications.last(),
-        Some(TerminalProviderNotification::Revoked { generation: 1 })
+        notifications.as_slice(),
+        [
+            ..,
+            TerminalProviderNotification::Revoked { generation: 1 },
+            TerminalProviderNotification::Settled {
+                generation: 1,
+                evidence: CleanupEvidence::Stopped { .. }
+            }
+        ]
     ));
     assert_eq!(
         notifications

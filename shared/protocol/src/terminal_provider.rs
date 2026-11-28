@@ -17,6 +17,10 @@ mod spawn_text;
 
 pub const TERMINAL_PROVIDER_PROTOCOL: u16 = 1;
 
+/// The owned Unix guardian observed an executor signal and verified managed cleanup.
+/// Its ordinary failure code is reserved for unconfirmed cleanup and startup errors.
+pub const UNIX_GUARDIAN_RECLAIMED_EXECUTOR_CRASH: u8 = 72;
+
 /// Largest private JSON string value, before escaping. A journal can contain
 /// the whole visible grid and row separators.
 pub const MAX_TERMINAL_PROVIDER_STRING_BYTES: usize = JOURNAL_TEXT;
