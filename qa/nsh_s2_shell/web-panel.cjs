@@ -323,6 +323,7 @@ async function run(fixturePath) {
   try {
     const context = await browser.newContext({ viewport: { width: 1100, height: 720 } });
     const page = await context.newPage();
+    const agentFrames = recordRpcFrames(page, 'agents.');
     const observationFrames = fixture.observation_db ? recordRpcFrames(page, 'teams.') : [];
     const graphFrames = fixture.nebula ? recordRpcFrames(page, 'graph.') : [];
     page.on('console', (message) => {
@@ -353,6 +354,32 @@ async function run(fixturePath) {
     await page.getByLabel('Open Sessions').click();
     await page.getByText('No sessions yet').waitFor({ timeout: 15000 });
     step('sessions_listed');
+    await page.getByLabel('Open Agents', { exact: true }).click();
+    await page.getByText('Main Agent', { exact: true }).waitFor({ timeout: 15000 });
+    await page.getByText('Default agent', { exact: true }).waitFor({ timeout: 15000 });
+    await page.getByLabel('Refresh agents', { exact: true }).click();
+    for (let attempt = 0; attempt < 100 && agentFrames.length < 2; attempt++) {
+      await page.waitForTimeout(100);
+    }
+    assert.equal(agentFrames.length, 2);
+    for (const { request, response } of agentFrames) {
+      assert.equal(request.method, 'agents.list');
+      assert.equal(response.result.default_id, 'main');
+      assert.ok(response.result.agents.some((agent) => agent.id === 'main' && agent.is_default));
+    }
+    await page.screenshot({ path: shot('agents') });
+    await page.setViewportSize({ width: 390, height: 844 });
+    const agentName = page.getByText('Main Agent', { exact: true });
+    await agentName.waitFor({ timeout: 15000 });
+    // Give Chromium a paint after the viewport and the NSH layout have resized.
+    await page.evaluate(() => new Promise((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(resolve));
+    }));
+    assert.equal(await agentName.count(), 1);
+    assert.equal(await page.locator('#app > .nsh-root').count(), 1);
+    await page.screenshot({ path: shot('agents-narrow') });
+    await page.setViewportSize({ width: 1100, height: 720 });
+    step('agent_directory', { defaultAgent: 'main', reads: agentFrames.length, narrowWidth: 390 });
     await page.getByLabel('Open Capabilities').click();
     await page.getByText('enabled').first().waitFor({ timeout: 15000 });
     await page.screenshot({ path: shot('capabilities') });

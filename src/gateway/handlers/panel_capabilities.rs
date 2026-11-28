@@ -73,6 +73,12 @@ pub(crate) fn project_memory_nebula(result: &mut serde_json::Value, mutation_mou
     });
 }
 
+pub(crate) fn project_agents(result: &mut serde_json::Value) {
+    project_declaration(result, |snapshot| {
+        with_builtin_shell_tab(snapshot, "agents", "Agents", "bot", &[])
+    });
+}
+
 pub(crate) fn project_teams(result: &mut serde_json::Value) {
     project_declaration(result, |snapshot| {
         with_builtin_shell_tab(snapshot, "teams", "Teams", "users", &[])
@@ -230,6 +236,40 @@ mod tests {
     use super::snapshot_response;
 
     #[tokio::test]
+    async fn agent_directory_is_published_only_for_the_mounted_handler() {
+        use crate::gateway::handlers::HandlerRegistry;
+
+        let snapshot = JsonRpcRequest::with_id("panel.capabilities.snapshot", None, json!(42));
+        let list = JsonRpcRequest::with_id("agents.list", None, json!(43));
+        let mut registry = HandlerRegistry::new();
+        registry.register("panel.capabilities.snapshot", |request| async move {
+            JsonRpcResponse::success(request.id, json!({"revision": 19, "declarations": []}))
+        });
+        let fallback = registry.handle(&list).await;
+        assert_eq!(fallback.error.unwrap().code, super::INTERNAL_ERROR);
+        let unmounted = registry.handle(&snapshot).await.result.unwrap();
+        assert!(!unmounted["declarations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|value| { value["descriptor"]["key"]["tab_id"] == "agents" }));
+
+        registry.register("agents.list", |request| async move {
+            JsonRpcResponse::success(request.id, json!({"agents": [{"id": "main"}]}))
+        });
+        assert_eq!(
+            registry.handle(&list).await.result.unwrap()["agents"][0]["id"],
+            "main"
+        );
+        let mounted: PanelUiCapabilitySnapshot =
+            serde_json::from_value(registry.handle(&snapshot).await.result.unwrap()).unwrap();
+        assert!(mounted
+            .declarations
+            .iter()
+            .any(|value| { value.descriptor.key.qualified() == "aleph:agents" }));
+    }
+
+    #[tokio::test]
     async fn nebula_publication_tracks_mounted_reads() {
         use crate::gateway::handlers::HandlerRegistry;
 
@@ -243,8 +283,13 @@ mod tests {
                 JsonRpcResponse::success(request.id, json!({}))
             });
         }
-        let incomplete = registry.handle(&request).await.result.unwrap();
-        assert_eq!(incomplete, json!({"revision": 19, "declarations": []}));
+        let incomplete: PanelUiCapabilitySnapshot =
+            serde_json::from_value(registry.handle(&request).await.result.unwrap()).unwrap();
+        assert_eq!(incomplete.revision, 19);
+        assert!(!incomplete
+            .declarations
+            .iter()
+            .any(|value| value.descriptor.key.qualified() == "aleph:memory-nebula"));
 
         registry.register("graph.node_detail", |request| async move {
             JsonRpcResponse::success(request.id, json!({}))
@@ -252,14 +297,13 @@ mod tests {
         let mounted = registry.handle(&request).await.result.unwrap();
         assert_eq!(mounted["revision"], 19);
         let snapshot: PanelUiCapabilitySnapshot = serde_json::from_value(mounted).unwrap();
-        assert_eq!(snapshot.declarations.len(), 1);
         shared_ui_logic::panel::projection::PanelProjection::from_snapshot(snapshot.clone())
             .expect("the published declaration must be admissible by the Panel");
-        let declaration = &snapshot.declarations[0];
-        assert_eq!(
-            declaration.descriptor.key.qualified(),
-            "aleph:memory-nebula"
-        );
+        let declaration = snapshot
+            .declarations
+            .iter()
+            .find(|value| value.descriptor.key.qualified() == "aleph:memory-nebula")
+            .expect("the mounted graph handlers must publish Memory Nebula");
         assert_eq!(declaration.source_revision, 19);
         assert_eq!(
             declaration.descriptor.status,
@@ -278,7 +322,7 @@ mod tests {
         assert_eq!(contextual["project_context"], selection);
         assert_eq!(
             contextual["declarations"],
-            serde_json::to_value(snapshot.declarations).unwrap()
+            serde_json::to_value([declaration]).unwrap()
         );
     }
     use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse};

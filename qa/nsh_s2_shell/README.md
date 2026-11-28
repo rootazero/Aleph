@@ -11,7 +11,7 @@ One isolated Gateway (temporary `HOME`/`ALEPH_HOME`, random port, never 18790, T
 S2 外壳回执的复跑装置：一个隔离 Gateway 同时服务桌面嵌入面（Desktop IPC）与 Web 包（`/v1/panel/`），两者渲染同一份 TSX 源码。不触碰已安装服务、默认端口或用户主目录。
 
 - `run.py`: starts the Gateway, runs the shell phases (`unavailable` without an IPC target, `connected`, `sessions`, `restored` after a layout edit plus a Gateway restart on a fresh socket path), mints a pairing ticket and runs the Chrome driver. Writes `report.json`, logs and screenshots into `--out`.
-- `web-panel.cjs`: Playwright driver: CSP and `nosniff` on `/v1/panel/`, pairing form, real `health` / `sessions.list` / capability data, layout edit through the UI, reload restore, cookie loss back to pairing.
+- `web-panel.cjs`: Playwright driver: CSP and `nosniff` on `/v1/panel/`, pairing form, real `health`, `sessions.list` and capability data, the `agents.list` directory and manual refresh at desktop width with a 390 px rendering check, layout edit through the UI, reload restore, cookie loss back to pairing.
 - `winlist.swift`: JSON lines for a process's windows, so `screencapture -l` can capture the shell window.
 - `evidence/`: the run the receipt cites.
 
