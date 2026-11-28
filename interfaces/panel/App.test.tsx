@@ -232,6 +232,7 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   let available = true;
   let detailAvailable = false;
   let fileContent = "Synthetic persona file";
+  let skillBlacklist = ["unlisted-skill"];
   const app = await openPanel({ host: { handlers: gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([{
       ...NEBULA_TAB,
@@ -246,15 +247,22 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
       ? { agents: [{ id: "review", name: "Release reviewer", description: "Checks release notes", model: null, is_default: true }] }
       : null,
     "agents.get": () => detailAvailable ? {
-      definition: { id: "review", model: { provider: "provider", model: "review-model" } },
+      definition: { id: "review", model: { provider: "provider", model: "review-model" }, skills_blacklist: skillBlacklist },
       file_count: 3,
     } : null,
+    "agents.update": (params) => {
+      skillBlacklist = (params as { patch: { skills_blacklist: string[] } }).patch.skills_blacklist;
+      return { success: true };
+    },
+    "skills.status": () => ({ skills: [{ id: "release-check", name: "Release check", description: "Checks release notes" }] }),
     "agents.files.list": () => ({ files: [{ filename: "SOUL.md", size_bytes: 42 }] }),
     "agents.files.get": () => ({ filename: "SOUL.md", content: fileContent }),
     "agents.files.set": (params) => {
       fileContent = (params as { content: string }).content;
       return { success: true };
     },
+    "agents.bindings": () => ({ bindings: { review: ["release-channel"], other: ["another-channel"] } }),
+    "agents.teams": () => ({ teams: [{ id: "release", name: "Release team", status: "active", leader_id: "review", member_count: 2 }] }),
   }) } });
   await app.waitFor("label:Open Agents");
   await app.press("label:Open Agents");
@@ -284,6 +292,24 @@ test("the shared Agent directory refreshes the Core roster and clears it on fail
   await app.press("label:Agent overview");
   await app.waitFor("Model · provider / review-model");
   expect(app.texts()).not.toContain("Synthetic persona file revised");
+  await app.press("label:Agent channels");
+  await app.waitFor("release-channel");
+  expect(app.texts()).not.toContain("another-channel");
+  expect(rpcParams(app, "agents.bindings")).toEqual([{}]);
+  await app.press("label:Agent teams");
+  await app.waitFor("Release team");
+  expect(app.texts()).toContain("active · Leader review · 2 members");
+  expect(app.texts()).not.toContain("release-channel");
+  expect(rpcParams(app, "agents.teams")).toEqual([{ agent_id: "review" }]);
+  await app.press("label:Agent skills");
+  await app.waitFor("label:Disable Release check");
+  await app.press("label:Disable Release check");
+  await app.press("Save skills");
+  await app.waitFor("Agent skill configuration saved.");
+  await app.waitFor("label:Allow Release check");
+  expect(rpcParams(app, "agents.update")).toEqual([{
+    id: "review", patch: { skills_blacklist: ["unlisted-skill", "release-check"] },
+  }]);
   await app.press("All agents");
   await app.waitFor("label:Open agent Release reviewer");
   available = false;

@@ -413,6 +413,32 @@ async function run(fixturePath) {
         step('agent_file_edit', { id: 'main', filename: 'S5-QA.md', narrowWidth: 390 });
       }
     }
+    if (fixture.agent_catalog) {
+      await page.getByLabel('Agent channels', { exact: true }).click();
+      await page.getByText('No channels bound', { exact: true }).waitFor();
+      const channels = agentFrames.find(({ request }) => request.method === 'agents.bindings');
+      assert.ok(channels?.response?.result?.bindings);
+      await page.getByLabel('Agent teams', { exact: true }).click();
+      await page.getByText('S5 Agent team', { exact: true }).waitFor();
+      assert.equal(await page.getByText('S5 Private Agent team', { exact: true }).count(), 0);
+      const teams = agentFrames.find(({ request }) => request.method === 'agents.teams');
+      assert.deepEqual(teams.request.params, { agent_id: 'main' });
+      assert.deepEqual(teams.response.result.teams.map((team) => team.id), ['s5-agent-team']);
+      await page.getByLabel('Agent skills', { exact: true }).click();
+      const filter = page.getByLabel('Find Agent skills', { exact: true });
+      await filter.fill('s5-persona-check');
+      await page.getByLabel('Disable s5-persona-check', { exact: true }).click();
+      await page.getByText('Save skills', { exact: true }).click();
+      await page.getByText('Agent skill configuration saved.', { exact: true }).waitFor();
+      await page.getByLabel('Allow s5-persona-check', { exact: true }).waitFor();
+      const patch = agentFrames.find(({ request }) => request.method === 'agents.update');
+      assert.deepEqual(patch.request.params, { id: 'main', patch: { skills_blacklist: ['s5-persona-check'] } });
+      assert.equal(patch.response.result.success, true);
+      const reload = agentFrames.filter(({ request }) => request.method === 'agents.get').at(-1);
+      assert.deepEqual(reload.response.result.definition.skills_blacklist, ['s5-persona-check']);
+      await page.screenshot({ path: shot('agent-skills-narrow') });
+      step('agent_catalog', { id: 'main', skill: 's5-persona-check', narrowWidth: 390 });
+    }
     await page.setViewportSize({ width: 1100, height: 720 });
     await page.getByText('All agents', { exact: true }).click();
     await agentName.waitFor();
