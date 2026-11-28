@@ -63,7 +63,9 @@ struct ScopeFilterParams {
 /// `Value::Null` as "use the Default" for a struct type, so that case is
 /// handled explicitly rather than relying on it.
 #[allow(clippy::result_large_err)]
-fn parse_scope_filter(request: &JsonRpcRequest) -> Result<Option<String>, JsonRpcResponse> {
+pub(super) fn parse_scope_filter(
+    request: &JsonRpcRequest,
+) -> Result<Option<String>, JsonRpcResponse> {
     match &request.params {
         None | Some(serde_json::Value::Null) => Ok(None),
         Some(v) => serde_json::from_value::<ScopeFilterParams>(v.clone())
@@ -81,7 +83,7 @@ fn parse_scope_filter(request: &JsonRpcRequest) -> Result<Option<String>, JsonRp
 /// Whether `scope_id` (the QUERIED scope, not a row's own stamp) admits the
 /// current caller. `None` (no filter) is not routed here — see the module
 /// doc for that path.
-fn scope_query_visible(scope_id: &str) -> bool {
+pub(super) fn scope_query_visible(scope_id: &str) -> bool {
     matches!(ScopeId::parse(scope_id), Some(ScopeId::Project(p)) if visibility::project_visible(&p))
 }
 

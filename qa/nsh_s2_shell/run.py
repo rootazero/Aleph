@@ -145,6 +145,23 @@ def seed_project_notes(aleph):
         (folder / f'{filename}.md').write_text(frontmatter + 'Synthetic note for project scope.\n', encoding='utf-8')
 
 
+def seed_project_board(aleph):
+    data = aleph / 'data'
+    with sqlite3.connect(data / 'teams.db') as db:
+        db.executemany('''INSERT INTO teams
+            (id, name, leader_id, created_at, owner_user_id, scope_id) VALUES (?, ?, 'main', 1, ?, ?)''', [
+            ('s5-room-team', 'S5 Room team', 'u-owner', 'project:p-s5-visible'),
+            ('s5-foreign-team', 'S5 Foreign room team', 'u-s5-foreign', 'project:p-s5-private'),
+            ('s5-personal-team', 'S5 Personal team', 'u-owner', None),
+        ])
+    with sqlite3.connect(data / 'coord.db') as db:
+        db.executemany('''INSERT INTO coord_tasks
+            (id, team_id, subject, created_at) VALUES (?, ?, ?, 1)''', [
+            ('s5-room-task', 's5-room-team', 'S5 Room release notes'),
+            ('s5-foreign-task', 's5-foreign-team', 'S5 Foreign release notes'),
+        ])
+
+
 def seed_agent_teams(aleph):
     with sqlite3.connect(aleph / 'data' / 'teams.db') as teams:
         teams.executemany('''INSERT INTO teams
@@ -474,11 +491,14 @@ verified = true
 
                 with_projects = (args.projects or args.project_workspace or args.project_rename or args.project_archive
                                  or args.project_members or args.project_workspace_bind or args.project_channels
-                                 or args.project_channel_write or args.project_memory or args.project_create or args.project_chat)
+                                 or args.project_channel_write or args.project_memory or args.project_board
+                                 or args.project_create or args.project_chat)
                 project_folder = None
                 if with_projects:
                     require(gateway.stop() == 0, 'Gateway did not shut down for project fixture setup')
                     seed_project_directory(aleph, args.project_workspace)
+                    if args.project_board:
+                        seed_project_board(aleph)
                     if args.project_members:
                         with sqlite3.connect(aleph / 'data' / 'security.db') as db:
                             db.executemany('''INSERT INTO users (user_id, display_name, status, created_at)
@@ -543,6 +563,7 @@ verified = true
                     'project_channels': args.project_channels or args.project_channel_write,
                     'project_channel_write': args.project_channel_write,
                     'project_memory': args.project_memory,
+                    'project_board': args.project_board,
                     'project_create': args.project_create,
                     'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
                     'agent_settings': args.agent_settings,
@@ -788,6 +809,7 @@ def main():
     parser.add_argument('--project-memory', action='store_true',
                         help='verify that project notes exclude organization and other room notes')
     parser.add_argument('--project-chat', action='store_true', help='verify the first turn and reopen the claimed project chat')
+    parser.add_argument('--project-board', action='store_true', help='verify one project’s scoped board and team tasks')
     parser.add_argument('--project-create', action='store_true', help='create an isolated project and verify its owner roster')
     parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
     parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
