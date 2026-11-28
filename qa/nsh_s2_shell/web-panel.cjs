@@ -912,6 +912,34 @@ async function verifyGatewayBehavior(page, frames, step, shot) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function verifyProviderSettings(page, frames, step, shot) {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole('button', { name: 'Open model providers', exact: true }).click();
+  await page.getByText('anthropic · Default', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 's5-secondary', exact: true }).click();
+  await page.getByText('s5-secondary-model', { exact: true }).waitFor();
+  await page.getByText('API key configured', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Set default provider', exact: true }).click();
+  await page.getByText('Default provider saved.', { exact: true }).waitFor();
+  const inventory = frames.filter(({ request }) => request.method === 'providers.list');
+  const detail = frames.filter(({ request }) => request.method === 'providers.get');
+  const [write] = frames.filter(({ request }) => request.method === 'providers.setDefault');
+  assert.equal(inventory.length, 2);
+  assert.equal(detail.length, 2);
+  assert.equal(frames.filter(({ request }) => request.method !== 'providers.catalog').length, 5);
+  assert.deepEqual(write.request.params, { name: 's5-secondary' });
+  assert.equal(write.response.result.ok, true);
+  assert.equal(detail.at(-1).response.result.provider.is_default, true);
+  assert.deepEqual(inventory.at(-1).response.result.providers.filter(row => row.is_default).map(row => row.name), ['s5-secondary']);
+  for (const frame of [...inventory, ...detail]) {
+    const rows = frame.response.result.providers ?? [frame.response.result.provider];
+    assert.ok(rows.every(row => row.api_key === undefined));
+  }
+  await page.screenshot({ path: shot('provider-settings-narrow') });
+  step('provider_settings', { defaultProvider: 's5-secondary', narrowWidth: 390, credentialRedacted: true });
+  await page.setViewportSize({ width: 1100, height: 720 });
+}
+
 async function verifyGatewayLogs(page, frames, step, shot) {
   const info = 'qa INFO S5 synthetic info line';
   const warning = 'qa WARN S5 synthetic warning line';
@@ -960,6 +988,7 @@ async function run(fixturePath) {
     const usageFrames = fixture.usage ? recordRpcFrames(page, 'gateway.metrics.') : [];
     const logFrames = fixture.gateway_logs ? recordRpcFrames(page, 'daemon.logs') : [];
     const behaviorFrames = fixture.gateway_behavior ? recordRpcFrames(page, 'behavior_config.') : null;
+    const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
     const subagentFrames = fixture.subagents ? recordRpcFrames(page, 'subagent.') : [];
     const projectFrames = fixture.projects ? recordRpcFrames(page, 'projects.') : [];
     const projectBoardFrames = fixture.project_board ? {
@@ -1225,6 +1254,7 @@ async function run(fixturePath) {
     // 3. Settings → Menu: Capabilities first, Sessions hidden.
     await page.getByLabel('Settings', { exact: true }).first().click();
     if (behaviorFrames) await verifyGatewayBehavior(page, behaviorFrames, step, shot);
+    if (providerSettingsFrames) await verifyProviderSettings(page, providerSettingsFrames, step, shot);
     const moveUp = page.getByLabel('Move Capabilities up');
     const menuSize = await page.getByRole('button', { name: /^Move .* up$/ }).count();
     // The first entry cannot move further; extra presses are harmless.

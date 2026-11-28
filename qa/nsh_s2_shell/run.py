@@ -476,7 +476,9 @@ def receipt(args):
             resources.callback(provider.shutdown)
         cron_db = aleph / 'data' / 'cron-qa.db'
         scheduled_job = seed_scheduled_job(cron_db) if args.scheduled_jobs else None
-        if args.agent_settings:
+        if args.provider_settings and args.project_chat:
+            raise RuntimeError('Provider settings and project chat require separate provider fixtures')
+        if args.agent_settings or args.provider_settings:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('''
 [providers.anthropic]
@@ -484,6 +486,19 @@ protocol = "anthropic"
 base_url = "http://127.0.0.1:9"
 api_key = "s5-fixture-key"
 models = ["s5-settings-model"]
+enabled = true
+verified = true
+''')
+        if args.provider_settings:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('''
+[general]
+default_provider = "anthropic"
+[providers.s5-secondary]
+protocol = "anthropic"
+base_url = "http://127.0.0.1:9"
+api_key = "s5-secondary-fixture-key"
+models = ["s5-secondary-model"]
 enabled = true
 verified = true
 ''')
@@ -593,6 +608,7 @@ verified = true
                     'usage': args.usage,
                     'gateway_logs': args.gateway_logs,
                     'gateway_behavior': args.gateway_behavior,
+                    'provider_settings': args.provider_settings,
                     'subagents': args.subagents,
                     'projects': with_projects,
                     'project_workspace': args.project_workspace,
@@ -696,6 +712,11 @@ verified = true
                     config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
                     require(config.get('behavior', {}).get('output_mode') == 'instant',
                             'Gateway reply delivery mode was not persisted')
+
+                if args.provider_settings:
+                    config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
+                    require(config.get('general', {}).get('default_provider') == 's5-secondary',
+                            'Default provider was not persisted')
 
                 web_report = json.loads((out / 'web-report.json').read_text(encoding='utf-8'))
                 web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
@@ -847,6 +868,7 @@ def main():
     parser.add_argument('--usage', action='store_true', help='verify live Core lane and run-slot occupancy')
     parser.add_argument('--gateway-logs', action='store_true', help='verify filters on a synthetic log file in the fixture profile')
     parser.add_argument('--gateway-behavior', action='store_true', help='verify the Gateway reply mode through Settings and persisted TOML')
+    parser.add_argument('--provider-settings', action='store_true', help='verify redacted provider reads and a persisted default provider switch')
     parser.add_argument('--subagents', action='store_true', help='verify the scoped subagent tree with an idle Gateway')
     parser.add_argument('--projects', action='store_true', help='verify the scoped project directory and room overview')
     parser.add_argument('--project-workspace', action='store_true', help='verify the project directory and scoped workspace text preview')
