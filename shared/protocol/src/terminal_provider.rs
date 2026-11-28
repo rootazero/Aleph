@@ -5,12 +5,14 @@
 
 use crate::capability::{PtySpawnParams, MAX_PTY_INPUT_BYTES};
 use crate::pty::{
-    PtyAttachResponse, PtyHistoryRequest, PtyHistoryResponse, PtyScreenFrame, PtySpawnResponse,
+    default_history_limit, PtyAttachResponse, PtyHistoryError, PtyHistoryRequest,
+    PtyHistoryResponse, PtyScreenFrame, PtySpawnResponse,
 };
 use serde::{Deserialize, Serialize};
 
 mod bounded;
-use bounded::{text, ID, JOURNAL_TEXT, LABEL};
+use bounded::{text, Text, ID, JOURNAL_TEXT, LABEL};
+mod long_text;
 
 pub const TERMINAL_PROVIDER_PROTOCOL: u16 = 1;
 
@@ -19,6 +21,10 @@ pub const TERMINAL_PROVIDER_PROTOCOL: u16 = 1;
 pub const MAX_TERMINAL_PROVIDER_STRING_BYTES: usize = JOURNAL_TEXT;
 pub const MAX_TERMINAL_PROVIDER_SESSION_ID_BYTES: usize = ID;
 pub const MAX_TERMINAL_PROVIDER_LABEL_BYTES: usize = LABEL;
+
+/// Bound JSON parser scratch and errors, including values at the wrong field.
+/// Longer text fields use arrays of short strings on the private wire.
+pub const MAX_TERMINAL_PROVIDER_JSON_STRING_BYTES: usize = 6 * LABEL;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -91,7 +97,7 @@ pub enum ProviderRequest {
     Input {
         #[serde(deserialize_with = "text::<_, ID>")]
         session_id: String,
-        #[serde(deserialize_with = "text::<_, MAX_PTY_INPUT_BYTES>")]
+        #[serde(with = "long_text::Chunks::<MAX_PTY_INPUT_BYTES>")]
         data: String,
         base64: bool,
     },
@@ -105,7 +111,7 @@ pub enum ProviderRequest {
         #[serde(deserialize_with = "text::<_, ID>")]
         session_id: String,
     },
-    History(#[serde(deserialize_with = "bounded::HistoryRequest::deserialize")] PtyHistoryRequest),
+    History(TerminalHistory),
     Close {
         #[serde(deserialize_with = "text::<_, ID>")]
         session_id: String,
@@ -131,16 +137,50 @@ pub struct TerminalSpawn {
     /// Allocated by Core before submitting the request.
     #[serde(deserialize_with = "text::<_, ID>")]
     pub session_id: String,
-    #[serde(deserialize_with = "bounded::SpawnParams::deserialize")]
+    #[serde(with = "bounded::SpawnParams")]
     pub params: PtySpawnParams,
     pub scrollback_lines: u32,
+}
+
+/// History's private, numeric cursor preserves equivalent public decimal strings.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalHistory {
+    #[serde(deserialize_with = "text::<_, ID>")]
+    pub session_id: String,
+    pub before: Option<u64>,
+    #[serde(default = "default_history_limit")]
+    pub limit: u16,
+}
+
+impl TryFrom<PtyHistoryRequest> for TerminalHistory {
+    type Error = PtyHistoryError;
+
+    fn try_from(request: PtyHistoryRequest) -> Result<Self, Self::Error> {
+        let before = request.validate()?;
+        Ok(Self {
+            session_id: request.session_id,
+            before,
+            limit: request.limit,
+        })
+    }
+}
+
+impl From<TerminalHistory> for PtyHistoryRequest {
+    fn from(request: TerminalHistory) -> Self {
+        Self {
+            session_id: request.session_id,
+            before: request.before.map(|cursor| cursor.to_string()),
+            limit: request.limit,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProviderReply {
     Spawn {
-        #[serde(deserialize_with = "bounded::SpawnReply::deserialize")]
+        #[serde(with = "bounded::SpawnReply")]
         terminal: PtySpawnResponse,
         pid: Option<u32>,
     },
@@ -150,7 +190,7 @@ pub enum ProviderReply {
     History(#[serde(deserialize_with = "bounded::History::deserialize")] PtyHistoryResponse),
     Close {
         /// Visible text captured for Core's process journal.
-        #[serde(deserialize_with = "text::<_, JOURNAL_TEXT>")]
+        #[serde(with = "long_text::Chunks::<JOURNAL_TEXT>")]
         screen: String,
     },
 }
@@ -175,7 +215,7 @@ pub enum ProviderEvent {
     Exit {
         exit_code: Option<u32>,
         /// Visible text captured for Core's process journal.
-        #[serde(deserialize_with = "text::<_, JOURNAL_TEXT>")]
+        #[serde(with = "long_text::Chunks::<JOURNAL_TEXT>")]
         screen: String,
     },
 }

@@ -4,14 +4,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-use serde::de::{self, DeserializeSeed, MapAccess, SeqAccess, Visitor};
-use serde::{Deserialize, Deserializer};
+use serde::de::{self, DeserializeSeed, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use crate::capability::{PtySpawnParams, MAX_PTY_DIMENSION};
 use crate::pty::{
-    PtyAttachResponse, PtyAttrs, PtyColor, PtyHistoryRequest, PtyHistoryResponse, PtyHistoryRow,
-    PtyRowPatch, PtyScreenFrame, PtyScreenPatch, PtySpawnResponse, PtyStyleRun,
-    PTY_HISTORY_MAX_ROWS,
+    PtyAttachResponse, PtyAttrs, PtyColor, PtyHistoryResponse, PtyHistoryRow, PtyRowPatch,
+    PtyScreenFrame, PtyScreenPatch, PtySpawnResponse, PtyStyleRun, PTY_HISTORY_MAX_ROWS,
 };
 
 const CELLS: usize = MAX_PTY_DIMENSION as usize;
@@ -27,7 +26,7 @@ pub(super) fn text<'de, D: Deserializer<'de>, const MAX: usize>(d: D) -> Result<
     Text::<MAX>::deserialize(d).map(|text| text.0)
 }
 
-struct Text<const MAX: usize>(String);
+pub(super) struct Text<const MAX: usize>(pub(super) String);
 
 struct TextVisitor<const MAX: usize>;
 
@@ -188,27 +187,16 @@ pub(super) struct Snapshot {
     scrollback_len: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(remote = "PtySpawnResponse", deny_unknown_fields)]
 pub(super) struct SpawnReply {
     #[serde(deserialize_with = "text::<_, ID>")]
     session_id: String,
-    #[serde(deserialize_with = "text::<_, { 128 * 1024 }>")]
+    #[serde(with = "super::long_text::Chunks::<{ 128 * 1024 }>")]
     shell: String,
     seq: u64,
     rows: u16,
     cols: u16,
-}
-
-#[derive(Deserialize)]
-#[serde(remote = "PtyHistoryRequest", deny_unknown_fields)]
-pub(super) struct HistoryRequest {
-    #[serde(deserialize_with = "text::<_, ID>")]
-    session_id: String,
-    #[serde(default, deserialize_with = "optional_text::<_, LABEL>")]
-    before: Option<String>,
-    #[serde(default = "crate::pty::default_history_limit")]
-    limit: u16,
 }
 
 #[derive(Deserialize)]
@@ -238,16 +226,28 @@ pub(super) struct History {
     evicted: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(remote = "PtySpawnParams", deny_unknown_fields)]
 pub(super) struct SpawnParams {
-    #[serde(default, deserialize_with = "optional_text::<_, SPAWN_FIELD>")]
+    #[serde(
+        default,
+        serialize_with = "serialize_optional_spawn_text",
+        deserialize_with = "optional_spawn_text"
+    )]
     command: Option<String>,
-    #[serde(default, deserialize_with = "args")]
+    #[serde(default, serialize_with = "serialize_args", deserialize_with = "args")]
     args: Vec<String>,
-    #[serde(default, deserialize_with = "optional_text::<_, SPAWN_FIELD>")]
+    #[serde(
+        default,
+        serialize_with = "serialize_optional_spawn_text",
+        deserialize_with = "optional_spawn_text"
+    )]
     cwd: Option<String>,
-    #[serde(default, deserialize_with = "environment")]
+    #[serde(
+        default,
+        serialize_with = "serialize_environment",
+        deserialize_with = "environment"
+    )]
     env: HashMap<String, String>,
     #[serde(default)]
     rows: u16,
@@ -255,35 +255,69 @@ pub(super) struct SpawnParams {
     cols: u16,
 }
 
+type SpawnText<'a> = super::long_text::Borrowed<'a, SPAWN_FIELD>;
+type OwnedSpawnText = super::long_text::Owned<SPAWN_FIELD>;
+
+fn serialize_optional_spawn_text<S: Serializer>(
+    v: &Option<String>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    v.as_deref()
+        .map(super::long_text::Borrowed::<SPAWN_FIELD>)
+        .serialize(s)
+}
+
+fn optional_spawn_text<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Option::<OwnedSpawnText>::deserialize(d).map(|value| value.map(|v| v.0))
+}
+
+fn serialize_args<S: Serializer>(values: &[String], s: S) -> Result<S::Ok, S::Error> {
+    s.collect_seq(
+        values
+            .iter()
+            .map(|value| super::long_text::Borrowed::<SPAWN_FIELD>(value)),
+    )
+}
+
 fn args<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
-    sequence::<_, Text<SPAWN_FIELD>, SPAWN_ITEMS>(d, SPAWN_TEXT, |value| value.0.len())
+    sequence::<_, OwnedSpawnText, SPAWN_ITEMS>(d, SPAWN_TEXT, |value| value.0.len())
         .map(|values| values.into_iter().map(|value| value.0).collect())
+}
+
+fn serialize_environment<S: Serializer>(
+    values: &HashMap<String, String>,
+    s: S,
+) -> Result<S::Ok, S::Error> {
+    s.collect_seq(values.iter().map(|(key, value)| {
+        let pair: (SpawnText<'_>, SpawnText<'_>) = (
+            super::long_text::Borrowed(key),
+            super::long_text::Borrowed(value),
+        );
+        pair
+    }))
 }
 
 fn environment<'de, D: Deserializer<'de>>(d: D) -> Result<HashMap<String, String>, D::Error> {
     struct Environment;
+    type Entry = (OwnedSpawnText, OwnedSpawnText);
 
     impl<'de> Visitor<'de> for Environment {
         type Value = HashMap<String, String>;
 
         fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("a bounded terminal environment map")
+            f.write_str("a bounded sequence of terminal environment pairs")
         }
 
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut env = HashMap::new();
             let mut remaining = SPAWN_TEXT;
-            let mut count = 0;
-            while let Some(Text(key)) = map.next_key_seed(Item::<Text<SPAWN_FIELD>>(
-                count < SPAWN_ITEMS / 2,
-                PhantomData,
-            ))? {
-                let Text(value) = map.next_value::<Text<SPAWN_FIELD>>()?;
+            while let Some((key, value)) =
+                seq.next_element_seed(Item::<Entry>(env.len() < SPAWN_ITEMS / 2, PhantomData))?
+            {
                 remaining = remaining
-                    .checked_sub(key.len() + value.len())
+                    .checked_sub(key.0.len() + value.0.len())
                     .ok_or_else(|| de::Error::custom("terminal provider environment byte limit"))?;
-                count += 1;
-                if env.insert(key, value).is_some() {
+                if env.insert(key.0, value.0).is_some() {
                     return Err(de::Error::custom(
                         "duplicate terminal provider environment key",
                     ));
@@ -293,7 +327,7 @@ fn environment<'de, D: Deserializer<'de>>(d: D) -> Result<HashMap<String, String
         }
     }
 
-    d.deserialize_map(Environment)
+    d.deserialize_seq(Environment)
 }
 
 pub(super) fn operations<'de, D: Deserializer<'de>>(

@@ -6,7 +6,7 @@ mod request;
 
 pub use framing::{read_frame, write_frame, MAX_MESSAGE_BYTES};
 pub use output::{
-    provider_output, ProviderOutputReceiver, ProviderOutputSender, ResponseReservation,
+    provider_connection, ProviderOutputReceiver, ProviderOutputSender, ResponseReservation,
     SessionOutput, RELIABLE_CAPACITY,
 };
 pub use request::{
