@@ -1748,25 +1748,16 @@ pub enum GatewayError {
 mod tests {
     #[tokio::test]
     async fn registered_terminal_discovery_and_config_keep_the_provider_cold() {
-        use crate::capability::{ownership::OwnershipTree, projection_host::ProjectionHost};
         use crate::capability::provider::ProviderState;
+        use crate::gateway::capability_terminal_tests::terminal_tool_domain_with_config;
         use crate::gateway::protocol::JsonRpcRequest;
-        use crate::tools::ToolHandlerRegistry;
         use serde_json::json;
 
-        let tools = ToolHandlerRegistry::new();
-        let host = ProjectionHost::mount(tools.clone(), Arc::new(OwnershipTree::new()));
-        assert!(host.wait_until_ready().await);
-        host.register_special_tool_adapters_with_terminal_source(&tools, None).unwrap();
         let mut initial = crate::Config::default();
         initial.policies.terminal.enabled = false;
         let config = Arc::new(RwLock::new(initial));
-        let facade = host.facade();
-        let source = Arc::new(TerminalCapabilitySource::new(
-            host.specials(), facade.policy(), Arc::downgrade(&facade), config.clone(),
-        ));
-        facade.bind_terminal_source(Arc::downgrade(&source)).unwrap();
-        source.bind_handler().unwrap();
+        let (_facade, source, _, _) =
+            terminal_tool_domain_with_config(Default::default(), config.clone());
         let mut server = GatewayServer::new("127.0.0.1:0".parse().unwrap());
         server.register_terminal_handlers(source.clone());
         let _router = server.build_router();
@@ -1774,11 +1765,20 @@ mod tests {
         assert_eq!(initial.state, ProviderState::Disabled);
         assert!(initial.active_revision.is_none());
         let (provider, _) = source.native_provider_generation().unwrap();
-        let result = server.handlers().handle(&JsonRpcRequest::new("pty.list", None, Some(json!(1)))).await;
+        let result = server
+            .handlers()
+            .handle(&JsonRpcRequest::new("pty.list", None, Some(json!(1))))
+            .await;
+        assert!(result.error.is_none(), "registered list: {:?}", result.error);
         assert_eq!(result.result.unwrap()["sessions"], json!([]));
-        let result = server.handlers().handle(&JsonRpcRequest::new(
-            "pty.attach", Some(json!({"session_id": "unknown"})), Some(json!(2)),
-        )).await;
+        let result = server
+            .handlers()
+            .handle(&JsonRpcRequest::new(
+                "pty.attach",
+                Some(json!({"session_id": "unknown"})),
+                Some(json!(2)),
+            ))
+            .await;
         assert!(result.error.is_some());
         assert_eq!(source.native_lifecycle_snapshot().unwrap(), initial);
 
@@ -1786,8 +1786,13 @@ mod tests {
             config.write().await.policies.terminal.enabled = enabled;
             let current = config.read().await.clone();
             assert!(crate::config::live_apply::apply_live_sections(
-                &current, &["policies.terminal"], Some(server.event_bus()), Some(&source),
-            ).await.contains(&"policies.terminal"));
+                &current,
+                &["policies.terminal"],
+                Some(server.event_bus()),
+                Some(&source),
+            )
+            .await
+            .contains(&"policies.terminal"));
             let (current_provider, _) = source.native_provider_generation().unwrap();
             assert!(provider.same_instance(&current_provider));
             let snapshot = source.native_lifecycle_snapshot().unwrap();
@@ -1795,7 +1800,6 @@ mod tests {
             assert_ne!(snapshot.state, ProviderState::Ready);
             assert!(snapshot.active_revision.is_none());
         }
-        host.close_and_await().await;
     }
 
     use super::super::middleware::MiddlewareChain;
