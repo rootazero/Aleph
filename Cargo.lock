@@ -389,6 +389,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-terminal-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-protocol",
+ "aleph-terminal-provider-ipc",
+ "base64 0.23.1",
+ "libc",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "unicode-width",
+ "vte 0.15.0",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "aleph-terminal-provider-ipc"
 version = "26.9.1"
 dependencies = [
@@ -459,6 +476,7 @@ dependencies = [
  "aleph-logging",
  "aleph-protocol",
  "aleph-slot-api",
+ "aleph-terminal-provider",
  "anyhow",
  "arc-swap",
  "async-imap",
@@ -581,10 +599,8 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
- "unicode-width",
  "url",
  "uuid",
- "vte 0.15.0",
  "wacore",
  "walkdir",
  "whatsapp-rust",

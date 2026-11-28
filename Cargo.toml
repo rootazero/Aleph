@@ -27,6 +27,7 @@ members = [
     "crates/aleph-cdp",
     "crates/aleph-slot-api",
     "crates/aleph-terminal-provider-ipc",
+    "crates/aleph-terminal-provider",
 ]
 
 [workspace.package]
@@ -301,17 +302,8 @@ k256 = { version = "0.14", features = ["ecdsa", "schnorr"] }
 sha3 = "0.12"
 bincode = "1.3"
 rpassword = "7"
-portable-pty = "0.9"
+aleph-terminal-provider = { path = "crates/aleph-terminal-provider" }
 strip-ansi-escapes = "0.2"
-# VTE 0.15's default `std` feature makes the OSC accumulator an unbounded
-# Vec. Keep the ArrayVec-backed 1024-byte cap for untrusted terminal output;
-# the unterminated-title regression test verifies the effective bound.
-vte = { version = "0.15", default-features = false }
-# Already in the dependency tree transitively via pulldown-cmark and wast, but
-# a transitive dependency cannot be `use`d directly. Pinned to 0.2, the
-# version Cargo.lock already carries, so this resolves to the same copy, not
-# a second one — verify with `cargo tree -p alephcore -i unicode-width`.
-unicode-width = "0.2"
 printpdf = "0.12"
 # Already in the dependency tree transitively via printpdf; pinned to the
 # version Cargo.lock already carries (0.39) with the exact feature set
@@ -419,6 +411,7 @@ test = false
 bench = false
 
 [dev-dependencies]
+portable-pty = "0.9"
 # Task9 independent source import guard only. Never used by normal library code.
 syn = { version = "=3.0.9", default-features = false, features = ["full", "parsing", "printing", "visit"] }
 # Source evidence needs line/column locations; dev-only.

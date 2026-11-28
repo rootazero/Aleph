@@ -78,8 +78,8 @@ pub(crate) fn patch_rows(grid: &Grid, rows: impl IntoIterator<Item = u16>) -> Ve
 
 #[cfg(test)]
 mod tests {
-    use crate::gateway::pty::screen::grid::{Attrs, Color};
-    use crate::gateway::pty::screen::Screen;
+    use crate::screen::grid::{Attrs, Color};
+    use crate::screen::Screen;
 
     #[test]
     fn only_dirty_rows_are_emitted() {

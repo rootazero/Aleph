@@ -740,7 +740,8 @@ impl PtyManager {
         let inner = self.inner.clone();
         let admission = self.admission.clone();
         let capability_source = self.capability_source();
-        let sink = Arc::new(move |session: &PtySession, exit_code: Option<u32>| {
+        let sink: aleph_terminal_provider::session::ExitSink = Arc::new(move |session, exit| {
+            let exit_code = exit.exit_code;
             // Serialize verdicts with close, but never hold the registry lock over I/O.
             let _admission = admission.lock().unwrap_or_else(|e| e.into_inner());
             process_journal::record_pty_settled(
@@ -754,7 +755,7 @@ impl PtyManager {
             }
             {
                 if let Some(bus) = &bus {
-                    if let Some(frame) = flush_session(session) {
+                    if let Some(frame) = session.feed_and_take_frame() {
                         if let Ok(mut data) = serde_json::to_value(frame) {
                             data["provider_generation"] = generation.into();
                             let _ = bus.publish_json(&TopicEvent::new(
