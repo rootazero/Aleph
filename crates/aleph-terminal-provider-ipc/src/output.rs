@@ -5,21 +5,31 @@ use std::sync::{Arc, Mutex, Weak};
 
 use aleph_protocol::pty::PtyScreenFrame;
 use aleph_protocol::terminal_provider::{
-    Generation, ProviderEvent, ProviderFailure, ProviderFrame, ProviderReply, RequestId,
+    Generation, ProviderEvent, ProviderFailure, ProviderFrame, ProviderOperation, ProviderReply,
+    MAX_TERMINAL_PROVIDER_LABEL_BYTES, MAX_TERMINAL_PROVIDER_SESSION_ID_BYTES,
+    MAX_TERMINAL_PROVIDER_STRING_BYTES,
 };
 use tokio::io::AsyncWrite;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore};
 
-use crate::{write_frame, RequestAdmission};
+use crate::framing::EncodedFrame;
+use crate::{RequestPermit, MAX_MESSAGE_BYTES};
 
 pub const RELIABLE_CAPACITY: usize = 16;
+const SMALL_RELIABLE_BYTES: usize = 512 * 1024;
+const SCREEN_BUDGET: usize = MAX_MESSAGE_BYTES;
+// Include room for the queue entry, key and queue growth, even for tiny frames.
+const SCREEN_ENTRY_BYTES: usize = 512;
 
 /// One connection's provider-to-host scheduler and its sole pipe writer.
 pub fn provider_output() -> (ProviderOutputSender, ProviderOutputReceiver) {
     let shared = Arc::new(Shared {
         queue: Mutex::new(Queue::default()),
         wake: Notify::new(),
+        screen_space: Notify::new(),
+        screen_builder: Arc::new(Semaphore::new(1)),
         reliable_slots: Arc::new(Semaphore::new(RELIABLE_CAPACITY)),
+        large_reliable: Arc::new(Semaphore::new(1)),
     });
     let sender = ProviderOutputSender(Arc::new(Producers {
         shared: Arc::clone(&shared),
@@ -41,7 +51,7 @@ pub struct SessionOutput {
 
 struct SessionKey {
     generation: Generation,
-    id: String,
+    id: Box<str>,
     // Checked and set under the output queue lock, together with screen removal.
     exited: AtomicBool,
 }
@@ -49,7 +59,10 @@ struct SessionKey {
 struct Shared {
     queue: Mutex<Queue>,
     wake: Notify,
+    screen_space: Notify,
+    screen_builder: Arc<Semaphore>,
     reliable_slots: Arc<Semaphore>,
+    large_reliable: Arc<Semaphore>,
 }
 
 struct Producers {
@@ -59,143 +72,270 @@ struct Producers {
 #[derive(Default)]
 struct Queue {
     reliable: VecDeque<ReliableFrame>,
-    screens: VecDeque<(Arc<SessionKey>, PtyScreenFrame)>,
+    screens: VecDeque<(Arc<SessionKey>, EncodedFrame)>,
+    screen_writing: usize,
     sessions: Vec<Weak<SessionKey>>,
     producers_gone: bool,
     receiver_gone: bool,
 }
 
+struct ReliableCredits {
+    _slot: OwnedSemaphorePermit,
+    large: Option<OwnedSemaphorePermit>,
+}
+
 struct ReliableFrame {
-    frame: ProviderFrame,
-    capacity: OwnedSemaphorePermit,
-    admission: Option<RequestAdmission>,
+    frame: EncodedFrame,
+    _credits: ReliableCredits,
+    _request: Option<RequestPermit>,
+}
+
+/// Capacity to construct and send one matching response. Build the reply only
+/// after reservation, including snapshot capture and journal text construction.
+#[must_use]
+pub struct ResponseReservation {
+    sender: ProviderOutputSender,
+    credits: ReliableCredits,
+    request: RequestPermit,
 }
 
 impl ProviderOutputSender {
     /// Bind a fresh Core-assigned session ID and share clones with its producers.
-    /// Handles for the same live key share the same screen slot and exit state.
-    /// Core never reuses an ID within a generation. Queue the spawn response
-    /// before allowing the handle's events to reach the writer.
-    pub fn session(&self, generation: Generation, session_id: String) -> SessionOutput {
+    /// Handles for the same live key share the screen slot and exit state. Core
+    /// never reuses an ID within a generation. Enqueue the spawn reply first.
+    pub fn session(&self, generation: Generation, session_id: String) -> io::Result<SessionOutput> {
+        if session_id.len() > MAX_TERMINAL_PROVIDER_SESSION_ID_BYTES {
+            return Err(invalid("terminal provider session ID exceeds byte limit"));
+        }
         let mut queue = self.0.shared.queue.lock().unwrap();
+        if queue.receiver_gone {
+            return Err(closed());
+        }
         queue.sessions.retain(|key| key.strong_count() != 0);
         let key = queue
             .sessions
             .iter()
             .filter_map(Weak::upgrade)
-            .find(|key| key.generation == generation && key.id == session_id)
+            .find(|key| key.generation == generation && key.id.as_ref() == session_id)
             .unwrap_or_else(|| {
                 let key = Arc::new(SessionKey {
                     generation,
-                    id: session_id,
+                    id: session_id.into_boxed_str(),
                     exited: AtomicBool::new(false),
                 });
                 queue.sessions.push(Arc::downgrade(&key));
                 key
             });
-        SessionOutput {
+        Ok(SessionOutput {
             sender: self.clone(),
             key,
-        }
+        })
     }
 
-    /// Queue a hello, response, or stopped acknowledgement in the reliable FIFO.
-    /// After this returns, the writer owns the frame and its capacity credit.
-    pub async fn send_reliable(&self, frame: ProviderFrame) -> io::Result<()> {
-        if matches!(frame, ProviderFrame::Event { .. }) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "use the session output handle for events",
-            ));
-        }
-        self.0.shared.send_reliable(frame, None, None).await
-    }
-
-    /// Queue an admitted response and give its request credit to the pipe writer.
-    /// Both credits are held until delivery or destroyed on connection failure.
-    pub async fn send_response(
+    pub async fn send_hello(
         &self,
+        protocol: u16,
         generation: Generation,
-        id: RequestId,
-        result: Result<ProviderReply, ProviderFailure>,
-        admission: RequestAdmission,
+        nonce: [u8; 16],
+        revision: &str,
+        operations: &[ProviderOperation],
     ) -> io::Result<()> {
-        self.0
-            .shared
-            .send_reliable(
-                ProviderFrame::Response {
-                    generation,
-                    id,
-                    result,
-                },
-                None,
-                Some(admission),
-            )
-            .await
+        if revision.len() > MAX_TERMINAL_PROVIDER_LABEL_BYTES || operations.len() > 6 {
+            return Err(invalid("terminal provider hello exceeds field limit"));
+        }
+        let shared = &self.0.shared;
+        let credits = shared.reserve_reliable(false).await?;
+        shared.enqueue_reliable(
+            ProviderFrame::Hello {
+                protocol,
+                generation,
+                nonce,
+                revision: revision.into(),
+                operations: operations.into(),
+            },
+            credits,
+            None,
+            None,
+        )
+    }
+
+    pub async fn send_stopped(&self, generation: Generation) -> io::Result<()> {
+        let shared = &self.0.shared;
+        let credits = shared.reserve_reliable(false).await?;
+        shared.enqueue_reliable(ProviderFrame::Stopped { generation }, credits, None, None)
+    }
+
+    /// Wait before building a response. Cancellation drops the supplied request
+    /// credit. The connection owner drives an admitted request to delivery or
+    /// closes the connection if settlement is abandoned.
+    pub async fn reserve_response(
+        &self,
+        request: RequestPermit,
+    ) -> io::Result<ResponseReservation> {
+        let large = matches!(
+            request.operation,
+            ProviderOperation::Snapshot | ProviderOperation::Close
+        );
+        let credits = self.0.shared.reserve_reliable(large).await?;
+        Ok(ResponseReservation {
+            sender: self.clone(),
+            credits,
+            request,
+        })
+    }
+}
+
+impl ResponseReservation {
+    /// Encode and enqueue the one response identified by this reservation.
+    /// The writer retains both credits through successful flush or teardown.
+    pub fn send_response(self, result: Result<ProviderReply, ProviderFailure>) -> io::Result<()> {
+        if let Ok(reply) = &result {
+            if reply.operation() != self.request.operation {
+                return Err(invalid(
+                    "terminal provider reply does not match request operation",
+                ));
+            }
+            if let ProviderReply::Close { screen } = reply {
+                check_journal(screen)?;
+            }
+        }
+        self.sender.0.shared.enqueue_reliable(
+            ProviderFrame::Response {
+                generation: self.request.generation,
+                id: self.request.id,
+                result,
+            },
+            self.credits,
+            Some(self.request),
+            None,
+        )
     }
 }
 
 impl SessionOutput {
-    /// Queue or replace one pending screen. Publish in sequence order from the
-    /// session's VT event source. Replacements preserve the public sequence gap
-    /// so subscribers can resynchronize with a Snapshot request.
-    pub fn publish_screen(&self, frame: PtyScreenFrame) -> io::Result<()> {
-        if frame.session_id != self.key.id {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "screen belongs to a different terminal session",
-            ));
-        }
+    /// Reserve the sole staging buffer before building a screen. Enqueue waits
+    /// if other sessions occupy the byte budget, including a selected write.
+    /// Same-session replacement preserves the source sequence for gap recovery.
+    /// Capture inside the closure in sequence order. Return `None` for a quiet
+    /// session. If a capture is abandoned, the next publication keeps the gap.
+    pub async fn publish_screen(
+        &self,
+        capture: impl FnOnce() -> Option<PtyScreenFrame>,
+    ) -> io::Result<()> {
         let shared = &self.sender.0.shared;
-        let mut queue = shared.queue.lock().unwrap();
+        let _builder = acquire(&shared.screen_builder).await?;
+        {
+            let queue = shared.queue.lock().unwrap();
+            self.check_open(&queue)?;
+        }
+        let Some(screen) = capture() else {
+            return Ok(());
+        };
+        if screen.session_id != self.key.id.as_ref() {
+            return Err(invalid("screen belongs to a different terminal session"));
+        }
+        let frame = EncodedFrame::new(
+            &ProviderFrame::Event {
+                generation: self.key.generation,
+                session_id: self.key.id.to_string(),
+                event: ProviderEvent::Screen(screen),
+            },
+            SCREEN_BUDGET - SCREEN_ENTRY_BYTES,
+        )?;
+        let cost = screen_cost(&frame);
+        loop {
+            {
+                let mut queue = shared.queue.lock().unwrap();
+                self.check_open(&queue)?;
+                let mut pending = None;
+                let mut used = queue.screen_writing;
+                for (index, (key, encoded)) in queue.screens.iter().enumerate() {
+                    if Arc::ptr_eq(key, &self.key) {
+                        pending = Some(index);
+                    } else {
+                        used += screen_cost(encoded);
+                    }
+                }
+                if cost <= SCREEN_BUDGET - used {
+                    if let Some(index) = pending {
+                        queue.screens[index].1 = frame;
+                    } else {
+                        queue.screens.push_back((Arc::clone(&self.key), frame));
+                    }
+                    drop(queue);
+                    shared.wake.notify_one();
+                    return Ok(());
+                }
+            }
+            // Only the staging owner can wait for space. notify_one retains a
+            // wake between the budget check and registering this wait.
+            shared.screen_space.notified().await;
+        }
+    }
+
+    fn check_open(&self, queue: &Queue) -> io::Result<()> {
         if queue.receiver_gone {
             return Err(closed());
         }
         if self.key.exited.load(Ordering::Relaxed) {
             return Err(session_exited());
         }
-        if let Some((_, pending)) = queue
-            .screens
-            .iter_mut()
-            .find(|(key, _)| Arc::ptr_eq(key, &self.key))
-        {
-            *pending = frame;
-        } else {
-            queue.screens.push_back((Arc::clone(&self.key), frame));
-        }
-        drop(queue);
-        shared.wake.notify_one();
         Ok(())
     }
 
-    /// Queue the reliable exit and seal this session's screen lane atomically.
-    /// While waiting for capacity the exit owner must retain this future or close
-    /// the connection. Once queued, late screens are rejected by every clone.
-    pub async fn send_exit(&self, exit_code: Option<u32>, screen: String) -> io::Result<()> {
-        let frame = ProviderFrame::Event {
-            generation: self.key.generation,
-            session_id: self.key.id.clone(),
-            event: ProviderEvent::Exit { exit_code, screen },
-        };
-        self.sender
-            .0
-            .shared
-            .send_reliable(frame, Some(&self.key), None)
-            .await
+    /// Reserve before capturing the journal text. Exit atomically seals the
+    /// session and removes its pending screen when it enters the reliable FIFO.
+    pub async fn send_exit(
+        &self,
+        exit_code: Option<u32>,
+        capture: impl FnOnce() -> String,
+    ) -> io::Result<()> {
+        let shared = &self.sender.0.shared;
+        let credits = shared.reserve_reliable(true).await?;
+        {
+            let queue = shared.queue.lock().unwrap();
+            self.check_open(&queue)?;
+        }
+        let screen = capture();
+        check_journal(&screen)?;
+        shared.enqueue_reliable(
+            ProviderFrame::Event {
+                generation: self.key.generation,
+                session_id: self.key.id.to_string(),
+                event: ProviderEvent::Exit { exit_code, screen },
+            },
+            credits,
+            None,
+            Some(&self.key),
+        )
     }
 }
 
 impl Shared {
-    async fn send_reliable(
+    async fn reserve_reliable(&self, large: bool) -> io::Result<ReliableCredits> {
+        let large = if large {
+            Some(acquire(&self.large_reliable).await?)
+        } else {
+            None
+        };
+        let slot = acquire(&self.reliable_slots).await?;
+        Ok(ReliableCredits { _slot: slot, large })
+    }
+
+    fn enqueue_reliable(
         &self,
         frame: ProviderFrame,
+        credits: ReliableCredits,
+        request: Option<RequestPermit>,
         exit: Option<&Arc<SessionKey>>,
-        admission: Option<RequestAdmission>,
     ) -> io::Result<()> {
-        let capacity = Arc::clone(&self.reliable_slots)
-            .acquire_owned()
-            .await
-            .map_err(|_| closed())?;
+        let max_bytes = if credits.large.is_some() {
+            MAX_MESSAGE_BYTES
+        } else {
+            SMALL_RELIABLE_BYTES
+        };
+        let encoded = EncodedFrame::new(&frame, max_bytes)?;
+        drop(frame);
         let mut queue = self.queue.lock().unwrap();
         if queue.receiver_gone {
             return Err(closed());
@@ -207,11 +347,12 @@ impl Shared {
             queue
                 .screens
                 .retain(|(pending, _)| !Arc::ptr_eq(pending, key));
+            self.screen_space.notify_one();
         }
         queue.reliable.push_back(ReliableFrame {
-            frame,
-            capacity,
-            admission,
+            frame: encoded,
+            _credits: credits,
+            _request: request,
         });
         drop(queue);
         self.wake.notify_one();
@@ -219,42 +360,58 @@ impl Shared {
     }
 }
 
+struct ScreenDelivery<'a> {
+    frame: EncodedFrame,
+    _charge: ScreenCharge<'a>,
+}
+
+struct ScreenCharge<'a>(&'a Shared);
+
+impl Drop for ScreenCharge<'_> {
+    fn drop(&mut self) {
+        self.0.queue.lock().unwrap().screen_writing = 0;
+        self.0.screen_space.notify_one();
+    }
+}
+
+enum Delivery<'a> {
+    Reliable(ReliableFrame),
+    Screen(ScreenDelivery<'a>),
+}
+
 impl ProviderOutputReceiver {
     /// Write and flush the next frame. Reliable frames are selected in enqueue
-    /// order ahead of screens. A screen already selected finishes before a later
-    /// exit; exit enqueue purges any pending screen for that session.
+    /// order ahead of screens. A selected screen finishes before a later exit.
     ///
-    /// Returns `false` after all senders have dropped and their queues are drained.
-    /// The delivery credit stays held until the write and flush finish. On write
-    /// error or cancellation, discard both this receiver and its pipe. A selected
-    /// frame may have been partially sent.
+    /// Returns `false` after all senders have dropped and queues have drained.
+    /// On write error or cancellation, discard this receiver and its pipe. A
+    /// selected message may have been partially sent.
     pub async fn write_next(&mut self, writer: &mut (impl AsyncWrite + Unpin)) -> io::Result<bool> {
-        let (frame, _capacity, _admission) = loop {
+        let delivery = loop {
             {
                 let mut queue = self.0.queue.lock().unwrap();
-                if let Some(delivery) = queue.reliable.pop_front() {
-                    break (delivery.frame, Some(delivery.capacity), delivery.admission);
+                if let Some(frame) = queue.reliable.pop_front() {
+                    break Delivery::Reliable(frame);
                 }
-                if let Some((key, frame)) = queue.screens.pop_front() {
-                    break (
-                        ProviderFrame::Event {
-                            generation: key.generation,
-                            session_id: key.id.clone(),
-                            event: ProviderEvent::Screen(frame),
-                        },
-                        None,
-                        None,
-                    );
+                if let Some((_, frame)) = queue.screens.pop_front() {
+                    queue.screen_writing = screen_cost(&frame);
+                    break Delivery::Screen(ScreenDelivery {
+                        frame,
+                        _charge: ScreenCharge(&self.0),
+                    });
                 }
                 if queue.producers_gone {
                     return Ok(false);
                 }
             }
-            // There is one consumer. notify_one retains a wake issued between
-            // the empty-queue check and registering this wait.
+            // The sole consumer cannot miss a wake issued before it waits.
             self.0.wake.notified().await;
         };
-        write_frame(writer, &frame).await?;
+        let frame = match &delivery {
+            Delivery::Reliable(delivery) => &delivery.frame,
+            Delivery::Screen(delivery) => &delivery.frame,
+        };
+        frame.write_to(writer).await?;
         Ok(true)
     }
 }
@@ -268,13 +425,38 @@ impl Drop for Producers {
 
 impl Drop for ProviderOutputReceiver {
     fn drop(&mut self) {
-        self.0.reliable_slots.close();
         let mut queue = self.0.queue.lock().unwrap();
         queue.receiver_gone = true;
         queue.reliable.clear();
         queue.screens.clear();
         queue.sessions.clear();
+        self.0.reliable_slots.close();
+        self.0.large_reliable.close();
+        self.0.screen_builder.close();
+        self.0.screen_space.notify_one();
     }
+}
+
+async fn acquire(slots: &Arc<Semaphore>) -> io::Result<OwnedSemaphorePermit> {
+    Arc::clone(slots)
+        .acquire_owned()
+        .await
+        .map_err(|_| closed())
+}
+
+fn screen_cost(frame: &EncodedFrame) -> usize {
+    frame.retained_bytes() + SCREEN_ENTRY_BYTES
+}
+
+fn check_journal(screen: &str) -> io::Result<()> {
+    if screen.len() > MAX_TERMINAL_PROVIDER_STRING_BYTES {
+        return Err(invalid("terminal provider journal exceeds text limit"));
+    }
+    Ok(())
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
 }
 
 fn closed() -> io::Error {
@@ -285,5 +467,8 @@ fn closed() -> io::Error {
 }
 
 fn session_exited() -> io::Error {
-    io::Error::new(io::ErrorKind::BrokenPipe, "terminal session already exited")
+    io::Error::new(
+        io::ErrorKind::BrokenPipe,
+        "terminal provider output session exited",
+    )
 }

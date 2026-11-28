@@ -3,9 +3,9 @@ use std::io;
 use aleph_protocol::framing::{
     decode_header, encode_header, DEFAULT_MAX_PAYLOAD_BYTES, HEADER_BYTES,
 };
+use aleph_protocol::terminal_provider::MAX_TERMINAL_PROVIDER_STRING_BYTES;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::value::RawValue;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 /// Maximum serialized logical message, including envelope fields of the typed message.
@@ -21,9 +21,8 @@ const CHUNK_BYTES: usize = ((FRAME_LIMIT - 2) / 4) * 3;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
-enum WireFrame<'a> {
-    #[serde(borrow)]
-    Message(&'a RawValue),
+enum WireFrame<T> {
+    Message(T),
     Chunked(usize),
 }
 
@@ -41,10 +40,8 @@ pub async fn read_frame<T: DeserializeOwned>(
     };
     let mut payload = vec![0; len];
     reader.read_exact(&mut payload).await?;
-    match serde_json::from_slice(&payload).map_err(invalid_data)? {
-        WireFrame::Message(message) => serde_json::from_str(message.get())
-            .map(Some)
-            .map_err(invalid_data),
+    match serde_json::from_slice::<WireFrame<T>>(&payload).map_err(invalid_data)? {
+        WireFrame::Message(message) => Ok(Some(message)),
         WireFrame::Chunked(total) => {
             if !(SINGLE_MESSAGE_LIMIT + 1..=MAX_MESSAGE_BYTES).contains(&total) {
                 return Err(invalid_data(
@@ -53,11 +50,42 @@ pub async fn read_frame<T: DeserializeOwned>(
             }
             drop(payload);
             let payload = read_chunks(reader, total).await?;
+            validate_string_tokens(&payload).map_err(invalid_data)?;
             serde_json::from_slice(&payload)
                 .map(Some)
                 .map_err(invalid_data)
         }
     }
+}
+
+// serde_json can allocate scratch while unescaping before calling a string
+// visitor. Cap every token's encoded bytes first, including malformed tokens.
+fn validate_string_tokens(payload: &[u8]) -> Result<(), &'static str> {
+    const MAX_ENCODED: usize = 6 * MAX_TERMINAL_PROVIDER_STRING_BYTES;
+    if payload.len() <= MAX_ENCODED {
+        return Ok(());
+    }
+    let mut start = None;
+    let mut escaped = false;
+    for (i, &byte) in payload.iter().enumerate() {
+        match start {
+            None if byte == b'"' => start = Some(i),
+            Some(from) => {
+                if i - from > MAX_ENCODED + 1 {
+                    return Err("terminal provider JSON string token exceeds encoded limit");
+                }
+                if escaped {
+                    escaped = false;
+                } else if byte == b'"' {
+                    start = None;
+                } else if byte == b'\\' {
+                    escaped = true;
+                }
+            }
+            None => {}
+        }
+    }
+    Ok(())
 }
 
 /// Write and flush one logical frame. A chunked message occupies consecutive
@@ -67,29 +95,53 @@ pub async fn write_frame<T: Serialize>(
     writer: &mut (impl AsyncWrite + Unpin),
     frame: &T,
 ) -> io::Result<()> {
-    let mut payload = MessageBytes(Vec::new());
-    serde_json::to_writer(&mut payload, frame)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
-    let payload = payload.0;
-    if payload.len() <= SINGLE_MESSAGE_LIMIT {
-        let len = MESSAGE_PREFIX.len() + payload.len() + MESSAGE_SUFFIX.len();
-        write_header(writer, len).await?;
-        writer.write_all(MESSAGE_PREFIX).await?;
-        writer.write_all(&payload).await?;
-        writer.write_all(MESSAGE_SUFFIX).await?;
-    } else {
-        let prelude = format!("{{\"chunked\":{}}}", payload.len());
-        write_header(writer, prelude.len()).await?;
-        writer.write_all(prelude.as_bytes()).await?;
-        for chunk in payload.chunks(CHUNK_BYTES) {
-            let base64 = STANDARD.encode(chunk);
-            write_header(writer, base64.len() + 2).await?;
-            writer.write_all(b"\"").await?;
-            writer.write_all(base64.as_bytes()).await?;
-            writer.write_all(b"\"").await?;
-        }
+    let payload = EncodedFrame::new(frame, MAX_MESSAGE_BYTES)?;
+    payload.write_to(writer).await
+}
+
+/// A logical frame owns only serialized bytes. The scheduler charges its
+/// capacity before enqueue and retains that charge through flush.
+pub(crate) struct EncodedFrame(Vec<u8>);
+
+impl EncodedFrame {
+    pub(crate) fn new(frame: &impl Serialize, limit: usize) -> io::Result<Self> {
+        let mut payload = MessageBytes {
+            bytes: Vec::new(),
+            limit,
+        };
+        serde_json::to_writer(&mut payload, frame)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        validate_string_tokens(&payload.bytes)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))?;
+        Ok(Self(payload.bytes))
     }
-    writer.flush().await
+
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.0.capacity()
+    }
+
+    pub(crate) async fn write_to(&self, writer: &mut (impl AsyncWrite + Unpin)) -> io::Result<()> {
+        let payload = &self.0;
+        if payload.len() <= SINGLE_MESSAGE_LIMIT {
+            let len = MESSAGE_PREFIX.len() + payload.len() + MESSAGE_SUFFIX.len();
+            write_header(writer, len).await?;
+            writer.write_all(MESSAGE_PREFIX).await?;
+            writer.write_all(payload).await?;
+            writer.write_all(MESSAGE_SUFFIX).await?;
+        } else {
+            let prelude = format!("{{\"chunked\":{}}}", payload.len());
+            write_header(writer, prelude.len()).await?;
+            writer.write_all(prelude.as_bytes()).await?;
+            for chunk in payload.chunks(CHUNK_BYTES) {
+                let base64 = STANDARD.encode(chunk);
+                write_header(writer, base64.len() + 2).await?;
+                writer.write_all(b"\"").await?;
+                writer.write_all(base64.as_bytes()).await?;
+                writer.write_all(b"\"").await?;
+            }
+        }
+        writer.flush().await
+    }
 }
 
 async fn read_frame_len(reader: &mut (impl AsyncRead + Unpin)) -> io::Result<Option<usize>> {
@@ -120,16 +172,16 @@ async fn read_chunks(reader: &mut (impl AsyncRead + Unpin), total: usize) -> io:
         }
         payload.resize(len, 0);
         reader.read_exact(&mut payload).await?;
-        let encoded: &str = serde_json::from_slice(&payload).map_err(invalid_data)?;
-        if encoded.len() != expected - 2 {
-            return Err(invalid_data(
-                "invalid terminal provider chunk encoding length",
-            ));
-        }
+        let encoded = payload
+            .strip_prefix(b"\"")
+            .and_then(|body| body.strip_suffix(b"\""))
+            .ok_or_else(|| invalid_data("terminal provider chunk must be a JSON string"))?;
         let before = decoded.len();
-        // Reserve exact bytes to keep reassembly within the declared aggregate
-        // (base64's output estimate can require two additional scratch bytes).
-        decoded.reserve_exact(chunk_len + 2);
+        // Allocate once, after validating the first continuation. Base64's
+        // output estimate can need two extra bytes for the final chunk.
+        if decoded.capacity() == 0 {
+            decoded.reserve_exact(total + 2);
+        }
         STANDARD
             .decode_vec(encoded, &mut decoded)
             .map_err(invalid_data)?;
@@ -156,17 +208,25 @@ fn invalid_data(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> i
     io::Error::new(io::ErrorKind::InvalidData, error)
 }
 
-struct MessageBytes(Vec<u8>);
+struct MessageBytes {
+    bytes: Vec<u8>,
+    limit: usize,
+}
 
 impl io::Write for MessageBytes {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if bytes.len() > MAX_MESSAGE_BYTES - self.0.len() {
+        let required = self.bytes.len() + bytes.len();
+        if required > self.limit {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "terminal provider message exceeds aggregate limit",
+                "terminal provider message exceeds encoded byte budget",
             ));
         }
-        self.0.extend_from_slice(bytes);
+        if required > self.bytes.capacity() {
+            let target = required.max(self.bytes.capacity() * 2).min(self.limit);
+            self.bytes.reserve_exact(target - self.bytes.len());
+        }
+        self.bytes.extend_from_slice(bytes);
         Ok(bytes.len())
     }
 
