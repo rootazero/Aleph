@@ -1216,6 +1216,8 @@ async fn concurrent_terminal_starts_keep_independent_exit_receipts() {
 #[tokio::test]
 async fn default_command_uses_valid_shell_or_falls_back_to_account_login_shell() {
     use std::ffi::CStr;
+    use std::os::unix::fs::symlink;
+    use std::path::Path;
     let mut account = std::mem::MaybeUninit::<libc::passwd>::uninit();
     let mut result = std::ptr::null_mut();
     let mut buffer = [0; 16_384];
@@ -1232,7 +1234,7 @@ async fn default_command_uses_valid_shell_or_falls_back_to_account_login_shell()
     assert!(!result.is_null());
     let shell_path = unsafe { (*result).pw_shell };
     let shell = unsafe { CStr::from_ptr(shell_path) }.to_string_lossy();
-    let expected = if std::path::Path::new(shell.as_ref()).is_file()
+    let expected = if Path::new(shell.as_ref()).is_file()
         && unsafe { libc::access(shell_path, libc::X_OK) } == 0
     {
         shell.as_ref()
@@ -1240,38 +1242,57 @@ async fn default_command_uses_valid_shell_or_falls_back_to_account_login_shell()
         "/bin/sh"
     };
     let dir = tempfile::tempdir().unwrap();
+    let provider_cwd = dir.path().join("provider");
+    let terminal_cwd = dir.path().join("terminal");
+    std::fs::create_dir_all(provider_cwd.join("bin")).unwrap();
+    std::fs::create_dir_all(terminal_cwd.join("bin")).unwrap();
+    std::fs::create_dir_all(terminal_cwd.join("local")).unwrap();
+    symlink("/bin/sh", provider_cwd.join("bin/sh")).unwrap();
+    symlink("/bin/sh", terminal_cwd.join("local/sh")).unwrap();
+    std::fs::write(terminal_cwd.join("bin/sh"), "Ordinary non-executable file").unwrap();
     let missing = dir.path().join("missing");
-    let nonexecutable = dir.path().join("readme");
-    std::fs::write(&nonexecutable, "Ordinary non-executable file").unwrap();
-    for (candidate, expected) in [
-        (None, expected),
-        (Some(missing.as_path()), expected),
-        (Some(nonexecutable.as_path()), expected),
-        (Some(dir.path()), expected),
-        (Some(std::path::Path::new("/bin/sh")), "/bin/sh"),
+    let nonexecutable = terminal_cwd.join("bin/sh");
+    for (candidate, path, expected) in [
+        (None, "bin", expected),
+        (Some(missing.as_path()), "bin", expected),
+        (Some(nonexecutable.as_path()), "bin", expected),
+        (Some(dir.path()), "bin", expected),
+        (Some(Path::new("/bin/sh")), "bin", "/bin/sh"),
+        (Some(Path::new("./local/sh")), "bin", "./local/sh"),
+        (Some(Path::new("./bin/sh")), "bin", expected),
+        (Some(Path::new("sh")), "bin:local", "sh"),
+        (Some(Path::new("sh")), "bin", expected),
     ] {
         let generation = Generation(77);
         let mut provider = Provider::start_configured(
             generation,
-            |command| match candidate {
-                Some(shell) => {
-                    command.env("SHELL", shell);
-                }
-                None => {
-                    command.env_remove("SHELL");
-                }
+            |command| {
+                command.current_dir(&provider_cwd).env("PATH", path);
+                match candidate {
+                    Some(shell) => command.env("SHELL", shell),
+                    None => command.env_remove("SHELL"),
+                };
             },
             |_| {},
         )
         .await;
+        let params = PtySpawnParams {
+            cwd: Some(terminal_cwd.to_str().unwrap().into()),
+            env: [
+                ("PATH".into(), "local".into()),
+                ("SHELL".into(), "missing".into()),
+            ]
+            .into(),
+            ..Default::default()
+        };
         let reply = provider
-            .request(generation, 1, spawn("account", PtySpawnParams::default()))
+            .request(generation, 1, spawn("account", params))
             .await
             .unwrap();
         let aleph_protocol::terminal_provider::ProviderReply::Spawn { terminal, .. } = reply else {
             panic!("{reply:?}")
         };
         provider.stop().await;
-        assert_eq!(terminal.shell, expected, "SHELL={candidate:?}");
+        assert_eq!(terminal.shell, expected, "SHELL={candidate:?} PATH={path}");
     }
 }
