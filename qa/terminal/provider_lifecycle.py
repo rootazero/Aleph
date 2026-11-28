@@ -88,10 +88,16 @@ def installed(root, server, companion, revision):
         subprocess.run(['icacls.exe', str(root), '/inheritance:r', '/remove', '*S-1-3-4'],
                        capture_output=True, check=True)
     providers = install / 'aleph-providers' / 'terminal'
+    executable = stage_revision(providers, companion, revision)
+    shutil.copy2(server, install / server.name)
+    select_default(providers, revision)
+    return install / server.name, executable
+
+
+def stage_revision(providers, companion, revision):
     version = providers / revision
     version.mkdir(parents=True)
-    shutil.copy2(server, install / server.name)
-    executable = version / companion.name
+    executable = version / ('aleph-terminal-provider.exe' if os.name == 'nt' else 'aleph-terminal-provider')
     shutil.copy2(companion, executable)
     arch = {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(platform.machine().lower(),
                                                      platform.machine().lower())
@@ -99,8 +105,13 @@ def installed(root, server, companion, revision):
         'revision': revision, 'platform': f'{platform.system().lower()}-{arch}',
         'protocol': 1, 'sha256': hashlib.sha256(executable.read_bytes()).hexdigest(),
     }), encoding='utf-8')
-    (providers / 'default-revision').write_text(revision + '\n', encoding='utf-8')
-    return install / server.name, executable
+    return executable
+
+
+def select_default(providers, revision):
+    staging = providers / 'default-revision.staged'
+    staging.write_text(revision + '\n', encoding='utf-8')
+    staging.replace(providers / 'default-revision')
 
 
 def process_table():
@@ -402,10 +413,103 @@ async def paired_device(owner, port, role):
     })
 
 
+async def replacement(args, root, server, incumbent):
+    providers = incumbent.parent.parent
+    candidate = stage_revision(providers, args.replacement, args.replacement_revision)
+    incompatible = stage_revision(providers, args.incompatible, 'qa-incompatible')
+    pending = stage_revision(providers, args.incompatible, 'qa-pending')
+    async with gateway(root / 'cold-selection', server) as (core, port, workspace):
+        async with connected('127.0.0.1', port, {'client_type': 'cli'}) as owner:
+            cold = await owner.result('config.reload')
+            assert 'live:policies.terminal' in cold['reloaded'], cold
+            assert cold['terminal_provider']['state'] == 'Cold', cold
+            assert cold['terminal_provider']['desired_revision'] == args.revision, cold
+            assert cold['terminal_provider']['active_revision'] is None, cold
+            table = process_table()
+            assert not (provider_processes(table, core.pid, incumbent) |
+                        provider_processes(table, core.pid, candidate))
+            select_default(providers, args.replacement_revision)
+            sid = (await owner.result('pty.spawn', spawn_params(workspace)))['session_id']
+            new_provider, _, jobs = await running_pids(root / 'cold-selection', {sid}, core.pid, candidate)
+            assert await owner.result('pty.attach', {'session_id': sid})
+            disabled = await patch_enabled(owner, False)
+            assert disabled['reload_impact']['kind'] == 'live', disabled
+            assert confirm_settled(new_provider | jobs)
+            select_default(providers, args.revision)
+            print('Passed cold validation without spawn and first call selected the current trusted default.', flush=True)
+    async with gateway(root / 'replacement', server) as (core, port, workspace):
+        async with connected('127.0.0.1', port, {'client_type': 'cli'}) as owner:
+            data = root / 'replacement'
+            sid = (await owner.result('pty.spawn', spawn_params(workspace)))['session_id']
+            old, _, jobs = await running_pids(data, {sid}, core.pid, incumbent)
+            select_default(providers, 'qa-incompatible')
+            rejected = await owner.result('config.reload')
+            assert 'live:policies.terminal' not in rejected['reloaded'] and not rejected['ok'], rejected
+            assert rejected['terminal_provider']['desired_revision'] == 'qa-incompatible', rejected
+            assert rejected['terminal_provider']['active_revision'] == args.revision, rejected
+            assert any(failure['subsystem'] == 'policies.terminal' and 'hello' in failure['error']
+                       for failure in rejected['failed']), rejected
+            assert await owner.result('pty.attach', {'session_id': sid})
+            table = await asyncio.to_thread(process_table)
+            assert provider_processes(table, core.pid, incumbent) == old
+            assert not provider_processes(table, core.pid, incompatible), table
+
+            select_default(providers, args.replacement_revision)
+            unrelated = await owner.result('config.patch', {
+                'path': 'policies.terminal.scrollback_lines', 'patch': 750,
+            })
+            assert unrelated['reload_impact']['kind'] == 'live', unrelated
+            assert await owner.result('pty.attach', {'session_id': sid})
+            table = await asyncio.to_thread(process_table)
+            assert provider_processes(table, core.pid, incumbent) == old
+            assert not provider_processes(table, core.pid, candidate), table
+            accepted = await owner.result('config.reload')
+            assert 'live:policies.terminal' in accepted['reloaded'], accepted
+            assert accepted['terminal_provider']['active_revision'] == args.replacement_revision, accepted
+            assert confirm_settled(old | jobs), (old, jobs)
+            assert 'error' in await owner.call('pty.attach', {'session_id': sid})
+            new = (await owner.result('pty.spawn', spawn_params(workspace)))['session_id']
+            new_provider, _, new_jobs = await running_pids(data, {new}, core.pid, candidate)
+            patch = await owner.result('config.patch', {
+                'path': 'policies.terminal.provider_revision', 'patch': args.revision,
+            })
+            assert patch['reload_impact']['kind'] == 'live', patch
+            assert confirm_settled(new_provider | new_jobs)
+            sid = (await owner.result('pty.spawn', spawn_params(workspace)))['session_id']
+            old, _, jobs = await running_pids(data, {sid}, core.pid, incumbent)
+
+            select_default(providers, args.revision)
+            patch = await owner.result('config.patch', {
+                'path': 'policies.terminal.provider_revision', 'patch': None,
+            })
+            assert patch['reload_impact']['kind'] == 'live', patch
+            select_default(providers, 'qa-pending')
+            async with connected('127.0.0.1', port, {'client_type': 'cli'}) as reloader:
+                async with asyncio.TaskGroup() as group:
+                    reload = group.create_task(reloader.result('config.reload'))
+                    private = await eventually(
+                        lambda: provider_processes(process_table(), core.pid, pending),
+                        'pending private candidate did not start', timeout=5,
+                    )
+                    assert await owner.result('pty.attach', {'session_id': sid})
+                    disabled = await patch_enabled(owner, False)
+            assert disabled['reload_impact']['kind'] == 'live', disabled
+            superseded = reload.result()
+            assert 'live:policies.terminal' not in superseded['reloaded'], superseded
+            assert any('superseded' in failure['error'] for failure in superseded['failed']), superseded
+            assert confirm_settled(old | jobs | private), (old, jobs, private)
+            print(f'Passed explicit default reload, incompatible Hello, verified replacement, '
+                  f'explicit revision pin and disable of {len(old)} incumbent and {len(private)} private processes.',
+                  flush=True)
+
+
 async def run(args):
     root = Path(tempfile.mkdtemp(prefix='aleph-terminal-provider-')).resolve()
     print(f'Terminal lifecycle evidence: {root}', flush=True)
     server, companion = installed(root, args.server, args.companion, args.revision)
+    if args.replacement is not None:
+        await replacement(args, root, server, companion)
+        return
     async with gateway(root, server) as (core, port, workspace):
         async with connected('127.0.0.1', port, {'client_type': 'cli'}) as owner:
             async with await paired_device(owner, port, 'member') as member:
@@ -434,7 +538,15 @@ if __name__ == '__main__':
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--companion', type=Path)
     parser.add_argument('--revision')
+    parser.add_argument('--replacement', type=Path)
+    parser.add_argument('--replacement-revision')
+    parser.add_argument('--incompatible', type=Path)
     args = parser.parse_args()
+    if any((args.replacement, args.replacement_revision, args.incompatible)):
+        if not all((args.replacement, args.replacement_revision, args.incompatible)):
+            parser.error('replacement QA requires --replacement, --replacement-revision and --incompatible')
+        args.replacement = args.replacement.resolve(strict=True)
+        args.incompatible = args.incompatible.resolve(strict=True)
     args.server = args.server.resolve(strict=True)
     if args.companion is None:
         provider_root = args.server.parent / 'aleph-providers' / 'terminal'

@@ -34,10 +34,42 @@
 use super::reload_impact::{
     dotted_prefix_matches, live_target_for, ReloadImpact, LIVE_SECTIONS, LIVE_SUBSECTIONS,
 };
-use super::Config;
+use super::{Config, TerminalConfig};
+use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::gateway::event_bus::GatewayEventBus;
+use crate::gateway::pty::provider::TerminalConfigReceipt;
+use crate::gateway::pty::TerminalResidual;
 use crate::sync_primitives::Arc;
 
+pub(crate) const TERMINAL_TARGET: &str = "policies.terminal";
+
+pub(crate) struct TerminalLiveApply(
+    Result<Option<TerminalConfigReceipt>, TerminalResidual>,
+    bool,
+);
+
+impl TerminalLiveApply {
+    pub(crate) async fn wait(self) -> Result<bool, TerminalResidual> {
+        match self.0? {
+            Some(receipt) => receipt.wait().await.map(|()| true),
+            None => Ok(self.1),
+        }
+    }
+}
+
+pub(crate) fn submit_terminal_live(
+    terminal: &TerminalConfig,
+    event_bus: Option<&Arc<GatewayEventBus>>,
+    source: Option<&Arc<TerminalCapabilitySource>>,
+    explicit_reload: bool,
+) -> TerminalLiveApply {
+    let receipt = match (source, event_bus) {
+        (Some(source), Some(_)) => source.submit_terminal_config(terminal, explicit_reload),
+        (Some(source), None) if !terminal.enabled => source.submit_terminal_shutdown(),
+        _ => Ok(None),
+    };
+    TerminalLiveApply(receipt, !terminal.enabled)
+}
 
 /// Hot-apply the sections of `cfg` named by `top_sections` onto the running
 /// runtime, returning the sections that actually landed.
@@ -55,7 +87,39 @@ pub async fn apply_live_sections(
     cfg: &Config,
     top_sections: &[&str],
     event_bus: Option<&Arc<GatewayEventBus>>,
-    terminal_source: Option<&Arc<crate::capability::tool_adapters::TerminalCapabilitySource>>,
+    terminal_source: Option<&Arc<TerminalCapabilitySource>>,
+) -> Vec<&'static str> {
+    let mut applied = apply_live_sections_without_terminal(cfg, top_sections);
+    let requested = top_sections
+        .iter()
+        .any(|section| dotted_prefix_matches(section, TERMINAL_TARGET));
+    if requested
+        && terminal_landed(submit_terminal_live(
+            &cfg.policies.terminal,
+            event_bus,
+            terminal_source,
+            false,
+        ))
+        .await
+    {
+        applied.push(TERMINAL_TARGET);
+    }
+    applied
+}
+
+pub(crate) async fn terminal_landed(apply: TerminalLiveApply) -> bool {
+    match apply.wait().await {
+        Ok(landed) => landed,
+        Err(error) => {
+            tracing::warn!(%error, "terminal live application did not complete");
+            false
+        }
+    }
+}
+
+pub(crate) fn apply_live_sections_without_terminal(
+    cfg: &Config,
+    top_sections: &[&str],
 ) -> Vec<&'static str> {
     let mut applied = Vec::new();
 
@@ -125,47 +189,7 @@ pub async fn apply_live_sections(
             // this function's return value (see `reload_impact::classify`'s
             // doc on the bare "policies" path).
             "policies.spend" => crate::spend::update_policy(cfg.policies.spend.clone()),
-            // The source retains the driver across cancellation/timeout. This
-            // budget bounds async waiting, not synchronous native PTY work.
-            "policies.terminal" => {
-                let apply = async {
-                    let terminal = &cfg.policies.terminal;
-                    if let Some(source) = terminal_source {
-                        return match event_bus {
-                            Some(bus) => source
-                                .apply_terminal_config(terminal, bus.clone())
-                                .await
-                                .map(|()| true),
-                            None if !terminal.enabled => {
-                                source.shutdown_terminal().await.map(|()| true)
-                            }
-                            None => Ok(false),
-                        };
-                    }
-
-                    Ok(!terminal.enabled)
-                };
-                let snapshot = || terminal_source.and_then(|source| source.native_lifecycle_snapshot());
-                match tokio::time::timeout(std::time::Duration::from_secs(5), apply).await {
-                    Ok(Ok(landed)) => landed,
-                    Ok(Err(error)) => {
-                        tracing::warn!(
-                            %error,
-                            source = ?snapshot(),
-                            "terminal live apply retained cleanup evidence"
-                        );
-                        false
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            source = ?snapshot(),
-                            "terminal live apply exceeded its async wait budget"
-                        );
-                        false
-                    }
-                }
-            }
+            "policies.terminal" => continue,
             // `[search]`'s handle is a boot-installed `SearchHandle`: an
             // `ArcSwap` over the whole `SearchRegistry` plus the vault handle
             // the rebuild needs, because `SearchBackendConfig::api_key` is

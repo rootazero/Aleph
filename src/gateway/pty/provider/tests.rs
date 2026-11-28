@@ -27,7 +27,10 @@ async fn terminal_provider_cold_enable_and_waiters_share_the_existing_handle() {
     let provider = handle();
     let runtime = TerminalProviderRuntime::new(
         provider.clone(),
-        false,
+        &TerminalConfig {
+            enabled: false,
+            ..TerminalConfig::default()
+        },
         install.path().join("missing-server"),
         |_| {},
     )
@@ -58,9 +61,13 @@ async fn terminal_provider_cold_enable_and_waiters_share_the_existing_handle() {
 async fn terminal_provider_disable_revokes_inflight_start_before_ready_commit() {
     let install = tempfile::tempdir().unwrap();
     let provider = handle();
-    let runtime =
-        TerminalProviderRuntime::new(provider.clone(), true, install.path().to_owned(), |_| {})
-            .unwrap();
+    let runtime = TerminalProviderRuntime::new(
+        provider.clone(),
+        &TerminalConfig::default(),
+        install.path().to_owned(),
+        |_| {},
+    )
+    .unwrap();
     let start = runtime.ensure_ready();
     tokio::pin!(start);
     std::future::poll_fn(|cx| {
@@ -76,7 +83,7 @@ async fn terminal_provider_disable_revokes_inflight_start_before_ready_commit() 
         std::task::Poll::Ready(())
     })
     .await;
-    assert!(!runtime.inner.publish_ready(1, "prepared".into()));
+    assert!(!runtime.inner.publish_ready(1, "prepared".into(), [0; 32]));
     assert_eq!(provider.snapshot(), (ProviderState::Stopping, 1));
     drop(start);
     disable.await.unwrap();
@@ -148,9 +155,14 @@ impl Connection {
     fn new() -> Self {
         let provider = handle();
         let (sink, notifications) = mpsc::unbounded_channel();
-        let runtime = TerminalProviderRuntime::new(provider, true, PathBuf::new(), move |event| {
-            let _ = sink.send(event);
-        })
+        let runtime = TerminalProviderRuntime::new(
+            provider,
+            &TerminalConfig::default(),
+            PathBuf::new(),
+            move |event| {
+                let _ = sink.send(event);
+            },
+        )
         .unwrap();
         let peer = TestPeer::attach(&runtime);
         Self {
@@ -183,7 +195,9 @@ impl TestPeer {
             .transition(ProviderState::Starting)
             .unwrap()
             .generation;
-        assert!(runtime.inner.publish_ready(generation, "fixture".into()));
+        assert!(runtime
+            .inner
+            .publish_ready(generation, "fixture".into(), [0; 32]));
         let (requests, mut receiver) = mpsc::channel(MAX_IN_FLIGHT);
         let stop = CancellationToken::new();
         let engine_stop = stop.clone();
@@ -204,6 +218,7 @@ impl TestPeer {
         });
         let capacity = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
         runtime.inner.state().active = Some(Active {
+            identity: Arc::new(()),
             generation,
             requests,
             stop: stop.clone(),
@@ -420,9 +435,15 @@ async fn terminal_provider_stopped_receipt_requires_successful_guardian_exit() {
             ..
         } = Connection::new();
         let (finished, cleanup) = watch::channel(None);
-        runtime.inner.state().active.as_mut().unwrap().finished = cleanup;
+        let identity = {
+            let mut state = runtime.inner.state();
+            let active = state.active.as_mut().unwrap();
+            active.finished = cleanup;
+            active.identity.clone()
+        };
         let instance = Instance {
             inner: runtime.inner.clone(),
+            identity,
             generation,
             requests: mpsc::channel(1).1,
             stop,
@@ -494,9 +515,14 @@ async fn terminal_provider_runs_from_a_verified_native_install() {
         super::super::provider_install::tests::stage(fixture.path(), revision, &companion);
     let provider = handle();
     let (sink, mut notifications) = mpsc::unbounded_channel();
-    let runtime = TerminalProviderRuntime::new(provider.clone(), true, server, move |event| {
-        let _ = sink.send(event);
-    })
+    let runtime = TerminalProviderRuntime::new(
+        provider.clone(),
+        &TerminalConfig::default(),
+        server,
+        move |event| {
+            let _ = sink.send(event);
+        },
+    )
     .unwrap();
     assert_eq!(provider.snapshot(), (ProviderState::Cold, 0));
     let (first, second) = tokio::join!(runtime.ensure_ready(), runtime.ensure_ready());

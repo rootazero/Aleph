@@ -11,6 +11,7 @@ use crate::gateway::capability_terminal_tests::terminal_tool_domain_with_config;
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::hot_reload::{ConfigWatcher, ConfigWatcherConfig};
 use crate::gateway::protocol::JsonRpcRequest;
+use crate::gateway::pty::provider_install::tests::{install_metadata, stage_revision};
 use crate::gateway::security::{SecurityStore, SharedTokenManager};
 use crate::sync_primitives::Arc;
 use serde_json::json;
@@ -200,7 +201,8 @@ async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_inte
     let bus = Arc::new(GatewayEventBus::new());
     let (_facade, source, _, _) =
         terminal_tool_domain_with_config(Default::default(), config.clone());
-    source.boot_terminal(bus.clone()).unwrap();
+    let (_installation, server, _) = install_metadata();
+    source.mount_terminal(server, bus.clone()).unwrap();
     let (provider, generation) = source.native_provider_generation().unwrap();
     let held_read = config.read().await;
     let mut reload = std::pin::pin!(reload_with_terminal_source(
@@ -250,6 +252,8 @@ async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_inte
         .unwrap()
         .contains(&json!("live:policies.terminal")));
     assert!(config.read().await.policies.terminal.enabled);
+    assert_eq!(result["terminal_provider"]["desired_revision"], "26.9.1");
+    assert!(result["terminal_provider"]["active_revision"].is_null());
     assert_eq!(provider.snapshot(), (ProviderState::Cold, generation));
     disk.policies.terminal.enabled = false;
     disk.save_to_file(&path).unwrap();
@@ -269,4 +273,118 @@ async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_inte
         .contains(&json!("live:policies.terminal")));
     assert_eq!(provider.snapshot(), (ProviderState::Disabled, generation));
     println!("ALEPH_TERMINAL_RELOAD_ORDER_CHILD:completed");
+}
+
+#[tokio::test]
+#[ignore = "set ALEPH_TASK4A_COMPANION and ALEPH_TASK5A_REPLACEMENT to built companions"]
+#[serial_test::serial(spend_global_policy, search_live_handle, subagent_concurrency_cap)]
+async fn terminal_provider_registered_revision_patch_and_rollback_replace_the_active_generation() {
+    use crate::gateway::pty::provider_install::tests::{install_companion, select_default};
+
+    let (installed, executable) = install_companion();
+    let replacement = std::env::var_os("ALEPH_TASK5A_REPLACEMENT").unwrap();
+    let alternate_revision = format!("{}-alt", env!("CARGO_PKG_VERSION"));
+    stage_revision(
+        installed.path(),
+        &alternate_revision,
+        std::path::Path::new(&replacement),
+    );
+    let mut initial = Config::default();
+    initial.policies.terminal.enabled = true;
+    initial.agents.defaults.workspace_root = Some(installed.path().join("workspace"));
+    let path = installed.path().join("config.toml");
+    initial.save_to_file(&path).unwrap();
+    let config = Arc::new(RwLock::new(initial));
+    let mut server = crate::gateway::server::GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    let (_facade, source, _, _) =
+        terminal_tool_domain_with_config(Default::default(), config.clone());
+    let bus = server.event_bus().clone();
+    source.mount_terminal(executable, bus.clone()).unwrap();
+    server.register_terminal_handlers(source.clone());
+    let patcher = Arc::new(
+        ConfigPatcher::new(
+            config.clone(),
+            path.clone(),
+            ConfigBackup::new(installed.path().join("backups"), 10),
+        )
+        .with_event_bus(bus)
+        .with_terminal_capability_source(source.clone()),
+    );
+    let vault = Arc::new(SharedTokenManager::new(
+        Arc::new(SecurityStore::in_memory().unwrap()),
+        installed.path().join("test.vault"),
+    ));
+    server.register_config_patch_handler(patcher.clone(), vault);
+    let _router = server.build_router();
+    let cold = config.read().await.policies.terminal.clone();
+    source
+        .submit_terminal_config(&cold, true)
+        .unwrap()
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let cold = source.native_lifecycle_snapshot().unwrap();
+    assert_eq!(cold.state, ProviderState::Cold);
+    assert_eq!(cold.generation, 0);
+    assert_eq!(
+        cold.desired_revision.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(cold.active_revision, None);
+    select_default(installed.path(), &alternate_revision);
+    let response = server.handlers().handle(&rpc("pty.spawn")).await;
+    assert!(response.result.is_some(), "{:?}", response.error);
+    let (handle, first) = source.native_provider_generation().unwrap();
+    let active = source.native_lifecycle_snapshot().unwrap();
+    assert_eq!(active.state, ProviderState::Ready);
+    assert_eq!(
+        active.active_revision.as_deref(),
+        Some(alternate_revision.as_str())
+    );
+    assert_eq!(active.desired_revision, active.active_revision);
+    let mut patch = rpc("config.patch");
+    patch.params = Some(
+        json!({"path":"policies.terminal.provider_revision", "patch":env!("CARGO_PKG_VERSION")}),
+    );
+    let response = server.handlers().handle(&patch).await;
+    let patched = response
+        .result
+        .unwrap_or_else(|| panic!("{:?}", response.error));
+    assert_eq!(patched["reload_impact"]["kind"], "live", "{patched}");
+    let active = source.native_lifecycle_snapshot().unwrap();
+    assert_eq!(active.state, ProviderState::Ready);
+    assert_eq!(active.generation, first + 1);
+    assert_eq!(
+        active.active_revision.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    let backup = patcher.list_backups().unwrap().pop().unwrap();
+    let result = patcher
+        .rollback(Some(&backup.timestamp), false)
+        .await
+        .unwrap();
+    assert!(result.live_applied.contains(&"policies.terminal"));
+    assert_eq!(
+        config.read().await.policies.terminal.provider_revision,
+        None
+    );
+    assert_eq!(
+        Config::load_from_file(&path)
+            .unwrap()
+            .policies
+            .terminal
+            .provider_revision,
+        None
+    );
+    let active = source.native_lifecycle_snapshot().unwrap();
+    assert_eq!(active.state, ProviderState::Ready);
+    assert_eq!(active.generation, first + 2);
+    assert_eq!(
+        active.desired_revision.as_deref(),
+        Some(alternate_revision.as_str())
+    );
+    assert_eq!(active.active_revision, active.desired_revision);
+    assert!(handle.same_instance(&source.native_provider_generation().unwrap().0));
+    source.shutdown_terminal().await.unwrap();
 }

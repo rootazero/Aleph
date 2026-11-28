@@ -9,8 +9,12 @@
 //! - Atomic backup + save
 
 use crate::config::backup::ConfigBackup;
+use crate::config::live_apply::{
+    apply_live_sections_without_terminal, submit_terminal_live, terminal_landed, TERMINAL_TARGET,
+};
+use crate::config::reload_impact::dotted_prefix_matches;
 use crate::config::schema::generate_config_schema;
-use crate::config::Config;
+use crate::config::{Config, TerminalConfig};
 use crate::error::{AlephError, Result};
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::providers::model_catalog::discovery_authority;
@@ -274,6 +278,17 @@ impl ConfigPatcher {
     /// 15. Return `PatchResult`
     pub async fn apply(&self, request: PatchRequest) -> Result<PatchResult> {
         let mut warnings: Vec<String> = Vec::new();
+        let terminal_patch = match request.path.as_str() {
+            "policies.terminal.enabled" | "policies.terminal.provider_revision" => true,
+            TERMINAL_TARGET => {
+                request.patch.get("enabled").is_some()
+                    || request.patch.get("provider_revision").is_some()
+            }
+            "policies" => request.patch.get("terminal").is_some_and(|terminal| {
+                terminal.get("enabled").is_some() || terminal.get("provider_revision").is_some()
+            }),
+            _ => false,
+        };
 
         // 0. Validate path format
         if request.path.is_empty()
@@ -352,15 +367,31 @@ impl ConfigPatcher {
                 None
             };
             debug!(path = %request.path, "Config patch is a no-op (empty diff); skipping write");
-            // Nothing changed, so nothing to push onto the runtime —
-            // reporting a hot-apply here would tell the caller a no-op had
-            // an effect, hence `live_applied` stays empty.
-            return Ok(early_patch_result(
-                top_section,
-                diff,
-                health_check,
-                warnings,
-            ));
+            let mut result = early_patch_result(top_section, diff, health_check, warnings);
+            // Retry an unapplied terminal lifecycle intent without rewriting disk.
+            if terminal_patch {
+                let apply = {
+                    let cfg = self.config.read().await;
+                    let terminal = &cfg.policies.terminal;
+                    self.terminal_source
+                        .as_ref()
+                        .filter(|source| source.terminal_config_pending(terminal))
+                        .map(|source| {
+                            submit_terminal_live(
+                                terminal,
+                                self.event_bus.as_ref(),
+                                Some(source),
+                                false,
+                            )
+                        })
+                };
+                if let Some(apply) = apply {
+                    if terminal_landed(apply).await {
+                        result.live_applied.push(TERMINAL_TARGET);
+                    }
+                }
+            }
+            return Ok(result);
         }
 
         // 10. Check conflict (mtime) — hard error if file was modified externally
@@ -380,7 +411,7 @@ impl ConfigPatcher {
         // sections (e.g. embedding providers). By re-applying the patch on the
         // latest config, we only mutate the targeted section and preserve
         // concurrent changes to other sections.
-        self.commit_patch(&request, &top_section).await?;
+        let terminal_changed = self.commit_patch(&request, &top_section).await?;
 
         // Record our persisted write before the cancellable lifecycle wait,
         // so a cancelled caller does not later conflict with its own write.
@@ -395,16 +426,36 @@ impl ConfigPatcher {
         // restart needed" hint to its response) did none of them. Every
         // present and future consumer of the patcher now gets the behaviour
         // its own response already promises.
-        let live_applied = {
-            let cfg = self.config.read().await.clone();
-            crate::config::live_apply::apply_live_sections(
-                &cfg,
-                &[top_section.as_str()],
-                self.event_bus.as_ref(),
-                self.terminal_source.as_ref(),
-            )
-            .await
+        let terminal_path = dotted_prefix_matches(TERMINAL_TARGET, &request.path);
+        let (mut live_applied, terminal) = {
+            let cfg = self.config.read().await;
+            let current = &cfg.policies.terminal;
+            let pending = terminal_patch
+                && self
+                    .terminal_source
+                    .as_ref()
+                    .is_some_and(|source| source.terminal_config_pending(current));
+            let terminal = (pending || terminal_changed).then(|| {
+                submit_terminal_live(
+                    current,
+                    self.event_bus.as_ref(),
+                    self.terminal_source.as_ref(),
+                    false,
+                )
+            });
+            let mut applied = apply_live_sections_without_terminal(&cfg, &[top_section.as_str()]);
+            // Other terminal settings are read from the committed config. They
+            // do not request a new process or resolution of the on-disk selector.
+            if terminal.is_none() && terminal_path && self.terminal_settings_available(current) {
+                applied.push(TERMINAL_TARGET);
+            }
+            (applied, terminal)
         };
+        if let Some(apply) = terminal {
+            if terminal_landed(apply).await {
+                live_applied.push(TERMINAL_TARGET);
+            }
+        }
 
         // 14. Optional post-patch verification — probe the affected provider(s)
         // so a credential/endpoint change can be confirmed reachable in the same
@@ -452,7 +503,7 @@ impl ConfigPatcher {
 
     /// Commit stage of `apply`: under the write lock, re-apply the patch onto
     /// the latest config, re-validate, persist, and swap in-memory.
-    async fn commit_patch(&self, request: &PatchRequest, top_section: &str) -> Result<()> {
+    async fn commit_patch(&self, request: &PatchRequest, top_section: &str) -> Result<bool> {
         let mut config = self.config.write().await;
 
         // Re-check mtime now that we hold the write lock. The earlier
@@ -480,7 +531,19 @@ impl ConfigPatcher {
             return Err(e);
         }
         discovery_authority::config_replaced(&previous, &config);
-        Ok(())
+        Ok(terminal_intent_changed(
+            &previous.policies.terminal,
+            &config.policies.terminal,
+        ))
+    }
+
+    fn terminal_settings_available(&self, terminal: &TerminalConfig) -> bool {
+        !terminal.enabled
+            || (self.event_bus.is_some()
+                && self
+                    .terminal_source
+                    .as_ref()
+                    .is_some_and(|source| source.manager().is_some()))
     }
 
     /// Probe the provider(s) touched by a `providers.*` patch to confirm the
@@ -679,7 +742,7 @@ impl ConfigPatcher {
         // 7. Commit to disk first; swap in-memory only on success. The
         //    boot-only offline installation remains disk-owned at save; an
         //    operator's edit does not change the running adapter.
-        {
+        let (terminal_changed, terminal_settings_changed) = {
             let mut config = self.config.write().await;
             self.check_conflict().await?;
             restored.desktop.offline_stt = config.desktop.offline_stt.clone();
@@ -690,7 +753,10 @@ impl ConfigPatcher {
                 return Err(e);
             }
             discovery_authority::config_replaced(&previous, &config);
-        }
+            let before = &previous.policies.terminal;
+            let after = &config.policies.terminal;
+            (terminal_intent_changed(before, after), before != after)
+        };
 
         // The restored file is ours even if live application is cancelled.
         self.record_mtime().await;
@@ -704,15 +770,34 @@ impl ConfigPatcher {
         // `live_targets()`, which also carries `LIVE_SUBSECTIONS`) would
         // reintroduce the same gap for `policies.spend` today.
         let live_applied = {
-            let cfg = self.config.read().await.clone();
-            let live_targets = crate::config::reload_impact::live_targets();
-            let live_applied = crate::config::live_apply::apply_live_sections(
-                &cfg,
-                &live_targets,
-                self.event_bus.as_ref(),
-                self.terminal_source.as_ref(),
-            )
-            .await;
+            let mut live_targets = crate::config::reload_impact::live_targets();
+            if !terminal_settings_changed {
+                live_targets.retain(|target| *target != TERMINAL_TARGET);
+            }
+            let (mut live_applied, terminal) = {
+                let cfg = self.config.read().await;
+                let terminal = terminal_changed.then(|| {
+                    submit_terminal_live(
+                        &cfg.policies.terminal,
+                        self.event_bus.as_ref(),
+                        self.terminal_source.as_ref(),
+                        false,
+                    )
+                });
+                let mut applied = apply_live_sections_without_terminal(&cfg, &live_targets);
+                if terminal.is_none()
+                    && terminal_settings_changed
+                    && self.terminal_settings_available(&cfg.policies.terminal)
+                {
+                    applied.push(TERMINAL_TARGET);
+                }
+                (applied, terminal)
+            };
+            if let Some(apply) = terminal {
+                if terminal_landed(apply).await {
+                    live_applied.push(TERMINAL_TARGET);
+                }
+            }
             let complete = live_targets
                 .iter()
                 .all(|target| live_applied.contains(target));
@@ -898,6 +983,10 @@ pub(crate) fn deep_merge(target: &mut serde_json::Value, source: &serde_json::Va
 
 /// Build the `PatchResult` for the early-return paths of `apply` (dry-run
 /// and no-op): nothing was persisted, so `live_applied` stays empty.
+fn terminal_intent_changed(before: &TerminalConfig, after: &TerminalConfig) -> bool {
+    before.enabled != after.enabled || before.provider_revision != after.provider_revision
+}
+
 fn early_patch_result(
     top_section: String,
     diff: Vec<FieldDiff>,

@@ -131,7 +131,7 @@ pub struct PtyManager {
 impl PtyManager {
     pub(crate) fn new(
         source: Weak<TerminalCapabilitySource>,
-        enabled: bool,
+        terminal: &crate::config::TerminalConfig,
         server: PathBuf,
         bus: Arc<GatewayEventBus>,
     ) -> Arc<Self> {
@@ -142,7 +142,7 @@ impl PtyManager {
         Arc::new_cyclic(|weak: &Weak<Self>| {
             let weak = weak.clone();
             let runtime =
-                TerminalProviderRuntime::new(provider.clone(), enabled, server, move |notice| {
+                TerminalProviderRuntime::new(provider.clone(), terminal, server, move |notice| {
                     if let Some(manager) = weak.upgrade() {
                         manager.receive(notice);
                     }
@@ -174,15 +174,22 @@ impl PtyManager {
         self.runtime.snapshot()
     }
 
-    pub(crate) fn enable(&self) -> Result<(), TerminalResidual> {
-        self.runtime.enable().map_err(|error| TerminalResidual {
-            generation: self.provider.generation(),
-            detail: error.to_string(),
-        })
+    pub(crate) fn config_pending(&self, terminal: &crate::config::TerminalConfig) -> bool {
+        self.runtime.config_pending(terminal)
     }
 
-    pub(crate) async fn disable(&self) -> Result<(), TerminalResidual> {
-        self.runtime.disable().await
+    pub(crate) fn submit_config(
+        &self,
+        terminal: &crate::config::TerminalConfig,
+        explicit_reload: bool,
+    ) -> Result<super::provider::TerminalConfigReceipt, TerminalResidual> {
+        self.runtime.submit_config(terminal, explicit_reload)
+    }
+
+    pub(crate) fn submit_disable(
+        &self,
+    ) -> Result<super::provider::TerminalConfigReceipt, TerminalResidual> {
+        self.runtime.submit_disable()
     }
 
     pub(crate) fn occupied(&self) -> usize {
