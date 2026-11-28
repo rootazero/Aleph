@@ -5,7 +5,7 @@
 
 use super::osc::OSC_PAYLOAD_MAX_CHARS;
 use super::*;
-use crate::gateway::pty::screen::grid::{Attrs, Cell, Color};
+use crate::screen::grid::{Attrs, Cell, Color};
 
 #[test]
 fn plain_text_and_newlines_land_on_the_grid() {
@@ -1912,7 +1912,7 @@ fn attach_snapshot_carries_the_current_mode_bits() {
     assert_eq!(snapshot.bracketed_paste, Some(true));
     assert_eq!(snapshot.cwd.as_deref(), Some("/srv"));
 
-    let wire = crate::gateway::pty::screen::convert::patch(&snapshot);
+    let wire = crate::screen::convert::patch(&snapshot);
     assert_eq!(wire.cursor_visible, Some(false));
     assert_eq!(wire.bracketed_paste, Some(true));
     assert_eq!(wire.cwd.as_deref(), Some("/srv"));
@@ -2112,7 +2112,7 @@ fn a_title_cleared_by_ris_reaches_the_wire_as_an_empty_string() {
         "and the patch says so with a value, not with an absence"
     );
 
-    let wire = crate::gateway::pty::screen::convert::patch(&after);
+    let wire = crate::screen::convert::patch(&after);
     let json = serde_json::to_value(&wire).expect("the patch is serialisable");
     assert_eq!(
         json.get("title").and_then(serde_json::Value::as_str),

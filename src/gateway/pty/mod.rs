@@ -19,7 +19,7 @@
 
 pub mod jail;
 pub mod manager;
-pub mod screen;
+pub use aleph_terminal_provider::screen;
 pub mod session;
 
 pub(crate) use manager::no_such_session;
