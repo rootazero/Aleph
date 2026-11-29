@@ -37,4 +37,6 @@
 
 继续细化时，每个迁移切片记录精确的旧路由和生产渲染位置、Core 方法与授权、替代渲染位置、真实效果测试及剩余消费者。回退判据沿用迁移设计中的三平台发行、浏览器部署和无旧消费者证据。 / Each slice records the exact production route and renderer, Core methods and admission, candidate renderer, runtime effects and remaining consumers. Cutover follows the design's three-platform distribution and browser deployment gates.
 
+正式 URL 的旧 Router、链接生成位置和候选片段见 [S6 源码台账 / S6 source inventory](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)。手机 Dashboard 菜单、Memory `note`、会话历史和配对查询参数需各自复验。 / Check the phone Dashboard menu, Memory note query, session history and pairing query independently in the production URL matrix.
+
 `v26.9.1` 三平台旧整包的 SHA-256 与 Tauri 更新签名已复验。macOS 旧归档标记为 ad hoc，系统校验失败。三平台实装、升级、整包及 SQLite 回退仍待验收。 / All three legacy package hashes and Tauri update signatures were independently reverified. The macOS archive is ad hoc signed and failed OS assessment. Installation, upgrade, whole-package and SQLite rollback remain open. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md)

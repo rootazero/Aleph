@@ -57,7 +57,8 @@
 
 ### Task 4 — 在隔离候选证明正式 Web 入口 / Prove production URLs in staging
 
-- [ ] 从旧 Router 与台账提取实际 URL 清单，逐一固定到 NSH 正式入口。保留查询、子路径与返回历史的业务语义，含 `/more`、`/more/alerts`、Dashboard 子路由及 `/dashboard/memory` 重定向、Settings、会话、项目、配对深链和独立消费者 URL。对现存布局恢复、旧有效身份及撤销身份写针对性回归。 / Build a testable legacy URL map from the real router and ledger. Preserve query, redirects, history, layout restore and identity behavior.
+- [x] 逐项核对生产 Router、旧书签生成位置和候选片段，记录各路由的验收范围。 / Audited the production router, legacy link producers and candidate fragment handling. [源码台账 / Source inventory](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
+- [ ] 按源码台账逐一接入 NSH 正式入口。保留查询、子路径与返回历史的业务语义，含 `/more`、`/more/alerts`、Dashboard 子路由及 `/dashboard/memory` 重定向、Settings、会话、项目、配对深链和独立消费者 URL。对现存布局恢复、旧有效身份及撤销身份写针对性回归。 / Build a testable legacy URL map from the real router and ledger. Preserve query, redirects, history, layout restore and identity behavior.
 - [ ] 使用隔离 Gateway、原生 TLS 与可信终止 TLS 反代各跑同一构建。在 390 px 和宽屏从正式 URL 验收直达、刷新、前进后退、实际 RPC 与授权结果、资源 MIME 和 `nsh.wasm` 加载。核对错误来源和未受信转发的拒绝。 / Run the same candidate over both TLS paths at phone and wide widths. Verify actual rendered content, scoped effects, assets and origin/trust checks.
 
 ### Task 5 — 同版本签名包与整包回退 / Verify signed packages and whole-package rollback
