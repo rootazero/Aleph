@@ -11,12 +11,14 @@ use crate::update::{self, InstallStep, Updater};
 use crate::{autostart, credentials, launch, menu, panel_bridge};
 use aleph_client::ConnectionTarget;
 use nsh_base::theme;
-use nsh_core::desktop::Shortcut;
+use nsh_core::desktop::{Shortcut, WindowAttributes};
 #[cfg(target_os = "macos")]
 use nsh_core::element::desktop::set_application_menu;
 use nsh_core::element::desktop::{
-    main_window, quit, register_global_shortcut, restart, set_tray, tray, WindowRef,
+    current_window, on_reopen, quit, register_global_shortcut, restart, set_tray, tray,
+    window as app_window, WindowRef,
 };
+use nsh_core::geometry::Size;
 use nsh_core::notifications::Notification;
 use nsh_core::prelude::{
     background, blocking, cleanup, component, dynamic, element_ref, next_notification_press,
@@ -70,6 +72,34 @@ fn injected_script(launch: &launch::Launch, bridge_prefix: &str) -> String {
 #[component]
 pub fn App() -> impl IntoElement {
     let launch = launch::current();
+    let restore_bounds = launch
+        .qa
+        .as_ref()
+        .is_none_or(|qa| qa.window_data_dir.is_some());
+    let mut attributes = WindowAttributes::default();
+    // Route the close button through hide so the mounted Panel keeps its session.
+    attributes.close_on_press = Some(false);
+    app_window()
+        .id("main")
+        .title("Aleph")
+        .default_size(Size::new(px(1180.0), px(800.0)))
+        .restore_bounds(restore_bounds)
+        .attributes(attributes)
+        .content(move || window_content(launch.clone()))
+}
+
+fn window_content(launch: launch::Launch) -> impl IntoElement {
+    #[cfg(feature = "embedded-core")]
+    let desktop_ipc = {
+        #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+        {
+            crate::panel_surface::uses_bundled_gateway()
+        }
+        #[cfg(not(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))))]
+        {
+            false
+        }
+    };
     let switch = Switch {
         view: signal(connect_form::initial_view(
             &launch.settings.target,
@@ -79,14 +109,25 @@ pub fn App() -> impl IntoElement {
         operation: signal(false),
         home: std::env::home_dir(),
         #[cfg(feature = "embedded-core")]
-        service: LocalService::bundled(),
+        service: LocalService::bundled(desktop_ipc),
+        #[cfg(feature = "embedded-core")]
+        start_bundled: {
+            #[cfg(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos")))]
+            {
+                !crate::panel_surface::registered() || desktop_ipc
+            }
+            #[cfg(not(all(feature = "tsx-panel", any(target_os = "linux", target_os = "macos"))))]
+            {
+                true
+            }
+        },
     };
-    let window = main_window();
-    #[cfg(all(feature = "tsx-panel", target_os = "macos"))]
+    let window = current_window();
+    #[cfg(feature = "tsx-panel")]
     if crate::panel_surface::registered() {
         let observed_window = window.clone();
         let last_visible = Cell::new(None);
-        // The Dock can reopen the window without using the shell's show action.
+        // Native window visibility can also change outside the shell's show action.
         nsh_core::element::effect(move || {
             if let Some(state) = observed_window.state() {
                 let visible = Some(state.visible);
@@ -98,7 +139,7 @@ pub fn App() -> impl IntoElement {
     }
     let hide_window = window.clone();
     let hide = move || {
-        #[cfg(all(feature = "tsx-panel", target_os = "macos"))]
+        #[cfg(feature = "tsx-panel")]
         crate::panel_surface::set_voice_visible(false);
         hide_window.hide();
     };
@@ -107,11 +148,13 @@ pub fn App() -> impl IntoElement {
     let shortcut_window = window.clone();
     let bridge_window = window.clone();
     let show = move || {
-        #[cfg(all(feature = "tsx-panel", target_os = "macos"))]
+        #[cfg(feature = "tsx-panel")]
         crate::panel_surface::set_voice_visible(true);
         window.show();
         window.focus();
     };
+    let reopen = show.clone();
+    on_reopen(reopen);
     let connect = {
         let switch = switch.clone();
         let show = show.clone();
@@ -199,12 +242,6 @@ pub fn App() -> impl IntoElement {
             }
         });
     }
-    #[cfg(feature = "tsx-panel")]
-    if crate::panel_surface::registered() {
-        return nsh_core::prelude::native(crate::panel_surface::SURFACE)
-            .flex_1()
-            .into_element();
-    }
     // A QA run shows its isolated endpoint as it is: no probe, no form.
     if launch.qa.is_some() {
         return panel(&launch, bridge_window);
@@ -212,7 +249,7 @@ pub fn App() -> impl IntoElement {
     match switch.view.get_untracked() {
         View::Starting => {
             #[cfg(feature = "embedded-core")]
-            switch.service.start();
+            switch.start_local();
         }
         View::Checking => switch.probe_startup(launch.settings.target.clone()),
         _ => {}
@@ -267,7 +304,7 @@ fn quit_and_stop(switch: &Switch, qa: bool) {
             return;
         }
         let _ = (switch, qa);
-        #[cfg(all(feature = "tsx-panel", target_os = "macos"))]
+        #[cfg(feature = "tsx-panel")]
         crate::panel_surface::set_voice_visible(false);
         quit();
     });
@@ -492,12 +529,13 @@ fn local(switch: &Switch, window: WindowRef) -> AnyElement {
         rejected_address: None,
     };
     #[cfg(feature = "embedded-core")]
-    return local_panel(launch, switch.service.clone(), switch.operation, window);
-    #[cfg(not(feature = "embedded-core"))]
-    {
-        let _ = switch;
-        panel(&launch, window)
+    if switch.start_bundled {
+        return local_panel(switch.service.clone(), switch.operation, move || {
+            panel(&launch, window.clone())
+        });
     }
+    let _ = switch;
+    panel(&launch, window)
 }
 
 fn status_screen() -> nsh_core::prelude::View {
@@ -518,10 +556,9 @@ fn muted(message: impl Into<String>) -> impl IntoElement {
 /// its failure with a retry.
 #[cfg(feature = "embedded-core")]
 fn local_panel(
-    launch: launch::Launch,
     service: LocalService,
     operation: Signal<bool>,
-    window: WindowRef,
+    ready: impl Fn() -> AnyElement + 'static,
 ) -> AnyElement {
     let phase = signal(service.phase());
     let mut changes = service.subscribe();
@@ -539,11 +576,7 @@ fn local_panel(
     view()
         .flex_1()
         .child(
-            when(
-                move || phase.get() == ServerPhase::Ready,
-                move || panel(&launch, window.clone()),
-            )
-            .otherwise(move || {
+            when(move || phase.get() == ServerPhase::Ready, ready).otherwise(move || {
                 let service = service.clone();
                 dynamic(move || local_status(phase.get(), &service, operation))
             }),
@@ -577,9 +610,23 @@ fn local_status(phase: ServerPhase, service: &LocalService, operation: Signal<bo
         .into_element()
 }
 
-/// The canonical Panel in a web view, with the shell bridge and, in a QA
-/// run, the QA driver.
+/// Mounts the Panel for the current connection target.
 fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
+    #[cfg(all(
+        feature = "tsx-panel",
+        any(target_os = "linux", target_os = "macos", target_os = "windows")
+    ))]
+    if crate::panel_surface::registered() && launch.qa.is_none() {
+        let gateway = matches!(
+            launch.settings.target,
+            aleph_client::ConnectionTarget::Remote(_)
+        )
+        .then(|| launch.settings.gateway.clone());
+        // Bundled Local on Windows still uses its production WebView transport.
+        if !cfg!(windows) || gateway.is_some() {
+            return crate::panel_surface::render(gateway);
+        }
+    }
     let bridge_prefix = format!("aleph-shell-v1:{}:", uuid::Uuid::new_v4().simple());
     let script = injected_script(launch, &bridge_prefix);
     let nonce = launch.settings.qa_nonce.clone();

@@ -411,15 +411,11 @@ pub async fn handle_bind(
 ///
 /// Operator-only; see the module doc.
 ///
-/// # It deliberately does NOT check room visibility, unlike `bind`
+/// # Conversation-only requests omit room visibility
 ///
-/// [`handle_bind`] runs `gate_project`; this does not, and cannot: it is
-/// addressed by CONVERSATION (`channel_id`, `peer_kind`, `peer_id`) and carries
-/// no project id for a gate to gate on. The only way to add one would be to
-/// resolve the owning room and refuse on it. Read cold, the asymmetry looks
-/// like an oversight, and "symmetrizing" it is a one-line change that would
-/// pass review — so the three reasons live here, where the next reader is
-/// standing, and not only in a report:
+/// A project screen supplies `expected_project_id`. Core gates that room and
+/// deletes only a binding that still belongs to it. Older conversation-only
+/// requests carry no room id and deliberately do not resolve a room to gate:
 ///
 /// 1. **It runs in the safe direction.** `bind` creates an outward exposure;
 ///    `unbind` removes one. "Anyone who may call this can always stop it" is
@@ -490,32 +486,39 @@ pub async fn handle_unbind(
         Ok(p) => p,
         Err(e) => return e,
     };
-    // Read the owning room BEFORE the delete so the audit line and the
-    // `projects.changed` frame can name it: answering "whose binding was that"
-    // must not depend on whether the delete kept a record.
-    //
-    // A store error here is NOT folded into "unbound" — it only costs the
-    // audit line its subject, so it is logged and the unbind proceeds.
-    let owner =
-        match store.project_for_conversation(&params.channel_id, params.peer_kind, &params.peer_id)
-        {
-            Ok(o) => o,
-            Err(e) => {
+    let expected = params.expected_project_id.as_deref();
+    if let Some(project_id) = expected {
+        if let Err(denial) = gate_project(&store, request.id.clone(), project_id) {
+            return denial;
+        }
+    }
+    // Scope a UI action to the confirmed room. Legacy requests still inspect
+    // the current owner for audit and notification before unbinding.
+    let owner = if let Some(project_id) = expected {
+        Some(project_id.to_owned())
+    } else {
+        match store.project_for_conversation(&params.channel_id, params.peer_kind, &params.peer_id) {
+            Ok(owner) => owner,
+            Err(error) => {
                 tracing::warn!(
-                    error = %e,
+                    %error,
                     channel_id = %params.channel_id,
                     peer_id = %params.peer_id,
-                    "projects.channel.unbind: could not read the owning room before unbinding; \
-                     the audit record and the projects.changed frame will not name it"
+                    "projects.channel.unbind: could not read the owning room before unbinding"
                 );
                 None
             }
-        };
-    let unbound =
-        match store.unbind_conversation(&params.channel_id, params.peer_kind, &params.peer_id) {
-            Ok(v) => v,
-            Err(e) => return project_error_response(request.id, e),
-        };
+        }
+    };
+    let unbound = match store.unbind_conversation_from(
+        &params.channel_id,
+        params.peer_kind,
+        &params.peer_id,
+        expected,
+    ) {
+        Ok(unbound) => unbound,
+        Err(error) => return project_error_response(request.id, error),
+    };
     if unbound {
         if let Some(log) = crate::security::audit::global() {
             log.log(crate::security::audit::AuditEntry::authority_change(

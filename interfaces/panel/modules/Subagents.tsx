@@ -1,0 +1,107 @@
+import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { PanelModel } from "aleph/panel";
+import { type PanelSdk, RpcError } from "../shell/sdk";
+
+type Node = {
+  node_id: string;
+  task: string;
+  model: string | null;
+  lifecycle: string;
+  tool_count: number;
+  last_tool: string | null;
+};
+
+type Branch = { node: Node; children: Branch[] };
+type Tree = { session: string; roots: Branch[] };
+
+function SubagentBranch(props: { branch(): Branch }) {
+  const node = () => props.branch().node;
+  return (
+    <View class="gap-2 rounded-md border border-border p-3">
+      <Text class="font-semibold text-foreground">{node().task}</Text>
+      <Text class="text-muted-foreground">{node().lifecycle.replaceAll("_", " ")} · {node().tool_count} tool calls</Text>
+      <If when={node().model}>{(model) => <Text class="text-muted-foreground">{model()}</Text>}</If>
+      <If when={node().last_tool}>{(tool) => <Text class="text-muted-foreground">Latest tool · {tool()}</Text>}</If>
+      <Each of={props.branch().children} key={(child) => child.node.node_id}>
+        {(child) => <SubagentBranch branch={child} />}
+      </Each>
+    </View>
+  );
+}
+
+export function Subagents(props: { sdk: PanelSdk; onClose(): void }) {
+  const { sdk } = props;
+  const snapshot = signal<Tree[] | null>(null);
+  const error = signal<string | null>(null);
+  const loading = signal(false);
+  let disposed = false;
+  let pending = false;
+
+  async function refresh() {
+    if (disposed || !sdk.active()) return;
+    if (loading()) {
+      pending = true;
+      return;
+    }
+    loading.set(true);
+    try {
+      const result = await sdk.invoke("subagent.tree") as { nodes: unknown[] };
+      if (disposed || !sdk.active()) return;
+      const trees = PanelModel.subagentTrees(result.nodes) as Tree[] | null;
+      if (!trees) throw new Error("Invalid subagent snapshot");
+      snapshot.set(trees);
+      error.set(null);
+    } catch (failure) {
+      if (disposed || !sdk.active()) return;
+      snapshot.set(null);
+      error.set(failure instanceof RpcError && failure.code === -32000
+        ? "Subagents are unavailable for this account."
+        : "Subagents could not be loaded.");
+    } finally {
+      if (!disposed) {
+        loading.set(false);
+        if (pending) {
+          pending = false;
+          void refresh();
+        }
+      }
+    }
+  }
+
+  const stopTree = sdk.on("run.subagent_tree", () => void refresh());
+  const stopGaps = sdk.on("connection.", ({ topic }) => {
+    if (topic === "connection.warning" || topic === "connection.stale") void refresh();
+  });
+  cleanup(() => {
+    disposed = true;
+    stopTree();
+    stopGaps();
+  });
+  void refresh();
+
+  return (
+    <View class="flex-1 gap-3 p-4">
+      <View class="flex-row flex-wrap gap-2">
+        <Button onPress={props.onClose}><Text>Back to Overview</Text></Button>
+        <Button onPress={() => void refresh()}><Text>Refresh subagents</Text></Button>
+      </View>
+      <Text class="font-semibold text-foreground">Subagents</Text>
+      <If when={loading()}><Text class="text-muted-foreground">Loading subagents…</Text></If>
+      <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+      <Scroll class="flex-1" scrollbar>
+        <View class="gap-3">
+          <If when={snapshot()?.length === 0}><Text class="text-muted-foreground">No subagents in visible sessions.</Text></If>
+          <Each of={snapshot() ?? []} key={(tree) => tree.session}>
+            {(tree) => <View class="gap-2">
+              <Text class="font-semibold text-foreground">{tree().session}</Text>
+              <Each of={tree().roots} key={(root) => root.node.node_id}>
+                {(root) => <SubagentBranch branch={root} />}
+              </Each>
+            </View>}
+          </Each>
+        </View>
+      </Scroll>
+    </View>
+  );
+}

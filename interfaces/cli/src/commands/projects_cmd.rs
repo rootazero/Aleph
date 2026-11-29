@@ -262,6 +262,7 @@ pub async fn channel_unbind(
         channel_id: channel_id.to_string(),
         peer_kind: parse_peer_kind(peer_kind)?,
         peer_id: peer_id.to_string(),
+        expected_project_id: None,
     };
 
     let (client, _events) = AlephClient::connect(server_url, config).await?;
@@ -525,6 +526,7 @@ mod tests {
             channel_id: "telegram".into(),
             peer_kind: BindingPeerKind::Thread,
             peer_id: "c1".into(),
+            expected_project_id: None,
         })
         .unwrap();
         assert_eq!(

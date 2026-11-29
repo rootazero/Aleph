@@ -518,6 +518,87 @@ pub(super) async fn gate_test_agent(
     Arc::new(AgentInstance::new(config, sm).unwrap())
 }
 
+pub(crate) async fn assert_exact_chat_worker_origin(expect_paired: bool) {
+    use crate::gateway::agent_instance::AgentRegistry;
+    use crate::gateway::busy_queue::{
+        paired_shell_owners_for_run, spawn_queued_chat_run, BusyQueueConfig, PanelShellOwners,
+    };
+    use crate::gateway::event_bus::GatewayEventBus;
+    use crate::gateway::handlers::agent::AgentRunManager;
+    use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
+
+    struct OriginEmitter {
+        request: RunRequest,
+        observed: tokio::sync::mpsc::UnboundedSender<bool>,
+        events: TestEmitter,
+    }
+
+    #[async_trait]
+    impl EventEmitter for OriginEmitter {
+        async fn emit(&self, event: StreamEvent) -> Result<(), EventEmitError> {
+            if let StreamEvent::RunAccepted { .. } = &event {
+                let origin = paired_shell_owners_for_run(&self.request);
+                let mut other = self.request.clone();
+                other.run_id.push_str("-nested");
+                assert!(paired_shell_owners_for_run(&other).is_none());
+                other.run_id.clone_from(&self.request.run_id);
+                other.session_key = SessionKey::main("exact-chat-other");
+                assert!(paired_shell_owners_for_run(&other).is_none());
+                self.observed.send(origin.is_some()).unwrap();
+            }
+            self.events.emit(event).await
+        }
+
+        fn next_seq(&self) -> u64 {
+            self.events.next_seq()
+        }
+    }
+
+    let temp = tempfile::tempdir().unwrap();
+    let agent_id = format!("exact-chat-{}", uuid::Uuid::new_v4());
+    let agent = gate_test_agent(&temp, &agent_id).await;
+    let request = gate_test_request(&SessionKey::main(&agent_id), "exact-chat");
+    let agents = Arc::new(AgentRegistry::new());
+    let manager = AgentRunManager::new(
+        Arc::new(crate::gateway::router::AgentRouter::new()),
+        Arc::new(GatewayEventBus::new()),
+        agents.clone(),
+        Arc::new(SimpleExecutionEngine::new(ExecutionEngineConfig::default())),
+    );
+    let owners = PanelShellOwners {
+        config: Arc::new(tokio::sync::RwLock::new(crate::Config::default())),
+        agents,
+        agent_manager: Arc::new(crate::AgentManager::new(
+            temp.path().join("aleph.toml"),
+            temp.path().join("workspaces"),
+            temp.path().join("agents"),
+            temp.path().join("trash"),
+        )),
+        sessions: Arc::new(FileSessionStore::new(FileSessionStoreConfig {
+            base_dir: temp.path().join("sessions"),
+            ..Default::default()
+        }).unwrap()),
+        sandbox: Arc::new(crate::sandbox::NoopSandbox),
+    };
+    let (observed, mut observations) = tokio::sync::mpsc::unbounded_channel();
+    spawn_queued_chat_run(
+        Arc::new(test_engine()),
+        request.clone(),
+        agent,
+        Arc::new(OriginEmitter { request, observed, events: TestEmitter::new() }),
+        BusyQueueConfig::default(),
+        Locale::En,
+        "Exact chat provenance test",
+        &manager,
+        Some(owners),
+    )
+    .await;
+    let origin = tokio::time::timeout(std::time::Duration::from_secs(5), observations.recv())
+        .await
+        .expect("the exact Chat worker reached the engine");
+    assert_eq!(origin, Some(expect_paired), "exact Chat worker provenance");
+}
+
 /// Task 6 regression: the OLD gate (`agent.try_start_run`, flipping a single
 /// `AgentState` flag shared by the whole `AgentInstance`) rejected a second
 /// run of the SAME agent even on a completely different session — the two
@@ -2556,7 +2637,7 @@ async fn goal_continuation_inherits_the_originating_runs_project_root() {
     // what stamps the pending wake the fire-time gate checks.
     let now = 1_000u64;
     store
-        .put(
+        .put_without_origin(
             &Goal::new(&session_str, "keep going", 0, now)
                 .with_pursuit(PursuitMode::Active { max_iterations: 5 }),
         )
@@ -2723,7 +2804,7 @@ async fn a_goal_hook_continuation_acts_for_the_stored_author_not_the_last_speake
     let session = SessionKey::main("r11-hook-author");
     let session_str = session.to_key_string();
     store
-        .put(
+        .put_without_origin(
             &Goal::new(&session_str, "keep going", 0, 0)
                 .with_pursuit(PursuitMode::Active { max_iterations: 5 })
                 .with_author(Some("u-bob".into())),
@@ -2883,7 +2964,7 @@ async fn a_refused_goal_continuation_blocks_the_goal_with_the_reason() {
     let store = goal_store_global();
     let session = "agent:main:fire-authority-refused-goal";
     store
-        .put(
+        .put_without_origin(
             &crate::goal::Goal::new(session, "obj", 0, 0)
                 .with_pursuit(crate::goal::PursuitMode::Active { max_iterations: 5 }),
         )
@@ -2954,7 +3035,7 @@ async fn a_transiently_parked_goal_is_actually_woken() {
     // `now_ms()`, so the row has to live in that coordinate system.
     let now = super::goal_continuation::now_ms();
     store
-        .put(
+        .put_without_origin(
             &Goal::new(&session_str, "keep going", 0, now)
                 .with_pursuit(PursuitMode::Active { max_iterations: 5 }),
         )
@@ -3060,7 +3141,7 @@ async fn a_spend_exhausted_failure_blocks_the_goal_instead_of_parking_it() {
     let session_str = session.to_key_string();
     let now = super::goal_continuation::now_ms();
     store
-        .put(
+        .put_without_origin(
             &Goal::new(&session_str, "keep going", 0, now)
                 .with_pursuit(PursuitMode::Active { max_iterations: 5 }),
         )
@@ -3128,7 +3209,7 @@ async fn a_fired_timer_wake_leaves_nothing_for_the_sweep_to_claim() {
     // the claim below arms it while it is still in the future (the claim's lazy
     // self-clear only drops an already-elapsed barrier).
     store
-        .put(
+        .put_without_origin(
             &Goal::new(&session_str, "keep going", 0, now)
                 .with_pursuit(PursuitMode::Active { max_iterations: 5 })
                 .with_wait_until(now + 1_000, Some("cooldown".into()), now),

@@ -1,7 +1,7 @@
 //! CRUD methods for `SqliteCoordTaskStore` (create/get/update/list/delete).
 //! Free functions delegated to by the thin `impl CoordTaskStore` in `mod.rs`.
 
-use rusqlite::{params, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::helpers::{db_err, now_epoch};
 use super::row_decode::{load_task, read_task_row};
@@ -276,7 +276,15 @@ pub(super) async fn list_tasks(
     filter: CoordTaskFilter,
 ) -> crate::error::Result<Vec<CoordTask>> {
     let conn = store.conn.lock().await;
+    let (tasks, _) = list_tasks_at(&conn, filter, TASK_LIST_ROW_CAP)?;
+    Ok(tasks)
+}
 
+pub(super) fn list_tasks_at(
+    conn: &Connection,
+    filter: CoordTaskFilter,
+    row_cap: usize,
+) -> crate::error::Result<(Vec<CoordTask>, bool)> {
     let mut where_clauses: Vec<String> = Vec::new();
     let mut values: Vec<Box<dyn rusqlite::types::ToSql>> = Vec::new();
     let mut idx = 1usize;
@@ -346,7 +354,7 @@ pub(super) async fn list_tasks(
     };
 
     // Row cap, bound as a parameter (never interpolated into the SQL).
-    values.push(Box::new(TASK_LIST_ROW_CAP as i64));
+    values.push(Box::new(row_cap as i64));
     let limit_idx = idx;
 
     // Single pass: tasks + unresolved-parent count + a CSV of dependency ids.
@@ -460,9 +468,9 @@ pub(super) async fn list_tasks(
 
     // Truncation is never silent: a full window means the SQL LIMIT cut
     // the result set, so callers that need every task must be told.
-    if window_rows >= TASK_LIST_ROW_CAP {
+    if window_rows >= row_cap && row_cap == TASK_LIST_ROW_CAP {
         tracing::warn!(
-            cap = TASK_LIST_ROW_CAP,
+            cap = row_cap,
             team_id = filter.team_id.as_deref().unwrap_or("<all teams>"),
             status = filter.status.as_ref().map(|s| s.as_str()),
             returned = tasks.len(),
@@ -470,7 +478,7 @@ pub(super) async fn list_tasks(
         );
     }
 
-    Ok(tasks)
+    Ok((tasks, window_rows >= row_cap))
 }
 
 pub(super) async fn delete_team_tasks(

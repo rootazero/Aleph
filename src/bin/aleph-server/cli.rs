@@ -58,6 +58,15 @@ pub struct Args {
     #[arg(long, value_name = "ENDPOINT")]
     pub desktop_ipc: Option<PathBuf>,
 
+    /// Let the bundled Gateway own its private Desktop IPC endpoint.
+    #[arg(
+        long,
+        hide = true,
+        requires = "desktop_shutdown_stdin",
+        conflicts_with = "desktop_ipc"
+    )]
+    pub desktop_ipc_auto: bool,
+
     /// Force start even if port appears to be in use
     #[arg(long)]
     pub force: bool,
@@ -635,7 +644,9 @@ mod tests {
 
     #[test]
     fn desktop_ipc_is_explicitly_opt_in() {
-        assert!(parse(&["aleph-server", "start"]).desktop_ipc.is_none());
+        let normal = parse(&["aleph-server", "start"]);
+        assert!(normal.desktop_ipc.is_none());
+        assert!(!normal.desktop_ipc_auto);
         let args = parse(&[
             "aleph-server",
             "--desktop-ipc",
@@ -643,6 +654,34 @@ mod tests {
             "start",
         ]);
         assert_eq!(args.desktop_ipc, Some(PathBuf::from("/tmp/gateway.sock")));
+        assert!(!args.desktop_ipc_auto);
+    }
+
+    #[test]
+    fn managed_ipc_requires_bundled_shutdown_and_no_explicit_socket() {
+        assert!(
+            parse(&[
+                "aleph-server",
+                "--desktop-shutdown-stdin",
+                "--desktop-ipc-auto",
+                "start",
+            ])
+            .desktop_ipc_auto
+        );
+        for flags in [
+            &["--desktop-ipc-auto"][..],
+            &[
+                "--desktop-shutdown-stdin",
+                "--desktop-ipc-auto",
+                "--desktop-ipc",
+                "/tmp/gw.sock",
+            ],
+        ] {
+            let argv = std::iter::once("aleph-server")
+                .chain(flags.iter().copied())
+                .chain(std::iter::once("start"));
+            assert!(Args::try_parse_from(argv).is_err());
+        }
     }
 
     #[test]

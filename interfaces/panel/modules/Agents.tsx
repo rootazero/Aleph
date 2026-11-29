@@ -1,0 +1,166 @@
+import { List, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import type { PanelSdk } from "../shell/sdk";
+import { AgentFiles } from "./AgentFiles";
+import { AgentLinks } from "./AgentLinks";
+import { AgentManage } from "./AgentManage";
+import { type AgentDefinition, AgentSettings } from "./AgentSettings";
+import { AgentSkills } from "./AgentSkills";
+
+type AgentSummary = {
+  id: string;
+  name: string | null;
+  description: string | null;
+  model: string | null;
+  is_default: boolean;
+};
+
+type Roster = { agents: AgentSummary[] };
+
+type AgentDetail = { definition: AgentDefinition; file_count: number };
+
+function modelLabel(model: AgentDetail["definition"]["model"]) {
+  if (typeof model === "string") return model;
+  return model ? `${model.provider} / ${model.model}` : "System default";
+}
+
+export function Agents(props: { sdk: PanelSdk }) {
+  const { sdk } = props;
+  const agents = signal<AgentSummary[] | null>(null);
+  const loading = signal(false);
+  const failed = signal(false);
+  const selected = signal<AgentSummary | null>(null);
+  const detail = signal<AgentDetail | null>(null);
+  const detailFailed = signal(false);
+  const page = signal<"overview" | "settings" | "files" | "skills" | "channels" | "teams">("overview");
+  let detailRead = 0;
+  let rosterRead = 0;
+
+  async function open(agent: AgentSummary | null) {
+    const read = ++detailRead;
+    page.set("overview");
+    selected.set(agent);
+    detail.set(null);
+    detailFailed.set(false);
+    if (!agent) return;
+    try {
+      const response = (await sdk.invoke("agents.get", { id: agent.id })) as AgentDetail | null;
+      if (response?.definition.id !== agent.id) throw new Error("Missing agent details");
+      if (read === detailRead && sdk.active()) detail.set(response);
+    } catch {
+      if (read === detailRead && sdk.active()) detailFailed.set(true);
+    }
+  }
+
+  async function refresh() {
+    const read = ++rosterRead;
+    loading.set(true);
+    failed.set(false);
+    try {
+      const roster = (await sdk.invoke("agents.list")) as Roster;
+      if (!Array.isArray(roster.agents)) throw new Error("Invalid Agent roster");
+      if (read === rosterRead && sdk.active()) agents.set(roster.agents);
+    } catch {
+      if (read !== rosterRead || !sdk.active()) return;
+      agents.set(null);
+      failed.set(true);
+    } finally {
+      if (read === rosterRead && sdk.active()) loading.set(false);
+    }
+  }
+
+  void refresh();
+
+  const directory = (
+    <View class="flex-1 gap-3 p-4">
+      <View class="flex-row items-center justify-between gap-2">
+        <Text class="text-lg font-semibold text-foreground">Agents</Text>
+        <Button onPress={refresh} disabled={loading()} accessibilityLabel="Refresh agents">
+          <Text>Refresh</Text>
+        </Button>
+      </View>
+      <AgentManage sdk={sdk} onChanged={() => void refresh()} />
+      <If when={failed()}>
+        <Text class="text-destructive">Agent directory is unavailable.</Text>
+      </If>
+      <If when={loading() && agents() === null}>
+        <Text class="text-muted-foreground">Loading agents…</Text>
+      </If>
+      <If when={agents()}>
+        {(rows) => (
+          <List
+            each={rows()}
+            keyExtractor={(agent) => agent.id}
+            empty={<Text class="text-muted-foreground">No agents</Text>}
+            class="flex-1"
+          >
+            {(agent) => (
+              <View class="gap-1 border-b border-border px-2 py-3">
+                <Button onPress={() => void open(agent())} accessibilityLabel={`Open agent ${agent().name || agent().id}`}>
+                  <Text class="font-semibold text-foreground">{agent().name || agent().id}</Text>
+                </Button>
+                <If when={agent().is_default}>
+                  <Text class="text-muted-foreground">Default agent</Text>
+                </If>
+                <If when={agent().description}>
+                  <Text class="text-foreground">{agent().description}</Text>
+                </If>
+                <If when={agent().model}>
+                  <Text class="text-muted-foreground">{agent().model}</Text>
+                </If>
+              </View>
+            )}
+          </List>
+        )}
+      </If>
+    </View>
+  );
+
+  return <If when={selected()} else={directory}>
+    {(agent) => <View class="flex-1 gap-3 p-4">
+      <View class="flex-row items-center gap-3">
+        <Button onPress={() => void open(null)}><Text>All agents</Text></Button>
+        <Text class="flex-1 text-lg font-semibold text-foreground">
+          {detail()?.definition.name || agent().name || agent().id}
+        </Text>
+      </View>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Button onPress={() => page.set("overview")} accessibilityLabel="Agent overview"><Text>Overview</Text></Button>
+        <Button onPress={() => page.set("files")} accessibilityLabel="Agent workspace files"><Text>Files</Text></Button>
+        <Button onPress={() => page.set("skills")} accessibilityLabel="Agent skills"><Text>Skills</Text></Button>
+        <Button onPress={() => page.set("channels")} accessibilityLabel="Agent channels"><Text>Channels</Text></Button>
+        <Button onPress={() => page.set("teams")} accessibilityLabel="Agent teams"><Text>Teams</Text></Button>
+      </View>
+      <If when={page() === "overview"}>
+        <View class="gap-2">
+          <AgentManage sdk={sdk} agent={agent()} onChanged={() => { void open(null); void refresh(); }} />
+          <If when={detailFailed()}>
+            <Text class="text-destructive">Agent details are unavailable.</Text>
+            <Button onPress={() => void open(agent())}><Text>Retry details</Text></Button>
+          </If>
+          <If when={detail() === null && !detailFailed()}>
+            <Text class="text-muted-foreground">Loading agent details…</Text>
+          </If>
+          <If when={detail()}>
+            {(record) => <View class="gap-2">
+              <Text class="text-muted-foreground">{record().definition.id}</Text>
+              <If when={record().definition.identity?.description}>
+                <Text class="text-foreground">{record().definition.identity?.description}</Text>
+              </If>
+              <Text class="text-foreground">Model · {modelLabel(record().definition.model)}</Text>
+              <Text class="text-foreground">Workspace files · {record().file_count}</Text>
+              <Button onPress={() => page.set("settings")}><Text>Edit Agent settings</Text></Button>
+            </View>}
+          </If>
+        </View>
+      </If>
+      <If when={page() === "settings" ? detail() : null}>
+        {(record) => <AgentSettings sdk={sdk} definition={record().definition} onClose={() => { void open(agent()); void refresh(); }} />}
+      </If>
+      <If when={page() === "files"}><AgentFiles sdk={sdk} agentId={agent().id} /></If>
+      <If when={page() === "skills"}><AgentSkills sdk={sdk} agentId={agent().id} /></If>
+      <If when={page() === "channels"}><AgentLinks sdk={sdk} agentId={agent().id} page="channels" /></If>
+      <If when={page() === "teams"}><AgentLinks sdk={sdk} agentId={agent().id} page="teams" /></If>
+    </View>}
+  </If>;
+}

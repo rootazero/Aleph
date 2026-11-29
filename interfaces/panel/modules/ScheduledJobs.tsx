@@ -1,0 +1,258 @@
+import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import { type PanelSdk, RpcError } from "../shell/sdk";
+import { ScheduledJobEditor } from "./ScheduledJobEditor";
+
+export type Schedule =
+  | { kind: "cron"; expr: string; tz?: string | null; stagger_ms?: number | null }
+  | { kind: "every"; every_ms: number; anchor_ms?: number | null }
+  | { kind: "at"; at: number; delete_after_run?: boolean };
+
+export type Job = {
+  id: string;
+  name: string;
+  agent_id: string;
+  enabled: boolean;
+  parked: boolean;
+  schedule_kind: Schedule | null;
+  timezone?: string | null;
+  prompt: string;
+  session_target: string;
+  tags?: string[];
+  next_run_at?: number | null;
+  last_run_at?: number | null;
+  running_at_ms?: number | null;
+};
+
+type JobChange = { kind: "toggle"; enabled: boolean } | { kind: "run" } | { kind: "delete" };
+
+type Run = {
+  id: string;
+  status: string;
+  started_at: number;
+  duration_ms?: number | null;
+  delivery_status?: string | null;
+  error?: string | null;
+};
+
+function dateLabel(value: number): string {
+  return new Date(value).toLocaleString();
+}
+
+function scheduleLabel(value: Schedule | null): string {
+  if (value?.kind === "cron") return value.expr;
+  if (value?.kind === "every") return `Every ${value.every_ms / 1000} seconds`;
+  if (value?.kind === "at") return `Once · ${dateLabel(value.at)}`;
+  return "Schedule unavailable";
+}
+
+function loadMessage(error: unknown, fallback: string): string {
+  if (error instanceof RpcError && error.code === -32000) return "Scheduled jobs require administrator permission.";
+  if (error instanceof RpcError && error.code === -32601) return "Scheduled jobs are unavailable on this Gateway.";
+  return fallback;
+}
+
+export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
+  const { sdk } = props;
+  const jobs = signal<Job[] | null>(null);
+  const selected = signal<Job | null>(null);
+  const runs = signal<Run[] | null>(null);
+  const loading = signal(false);
+  const saving = signal(false);
+  const editor = signal<{ job: Job | null } | null>(null);
+  const confirmingDelete = signal(false);
+  const notice = signal<string | null>(null);
+  const error = signal<string | null>(null);
+  let version = 0;
+  cleanup(() => { version += 1; });
+
+  async function readJobs() {
+    const result = await sdk.invoke("cron.list") as { jobs?: Job[] } | null;
+    if (!Array.isArray(result?.jobs)) throw new Error("Missing scheduled job inventory");
+    return result.jobs;
+  }
+
+  async function load(job: Job | null) {
+    if (saving()) return;
+    const request = ++version;
+    const current = () => request === version && sdk.active();
+    selected.set(job);
+    confirmingDelete.set(false);
+    notice.set(null);
+    loading.set(true);
+    error.set(null);
+    runs.set(null);
+    try {
+      if (job) {
+        const result = await sdk.invoke("cron.runs", { job_id: job.id, limit: 20 }) as { runs?: Run[] } | null;
+        if (!current()) return;
+        if (!Array.isArray(result?.runs)) throw new Error("Missing scheduled job history");
+        runs.set(result.runs);
+      } else {
+        const inventory = await readJobs();
+        if (!current()) return;
+        jobs.set(inventory);
+      }
+    } catch (failure) {
+      if (!current()) return;
+      if (!job || (failure instanceof RpcError && failure.code === -32000)) {
+        jobs.set(null);
+        selected.set(null);
+      }
+      error.set(loadMessage(failure, job ? "Could not load run history." : "Could not load scheduled jobs."));
+    } finally {
+      if (current()) loading.set(false);
+    }
+  }
+
+  async function changeJob(job: Job, change: JobChange) {
+    if (saving() || loading() || !sdk.active() || selected()?.id !== job.id) return;
+    const request = ++version;
+    const current = () => request === version && sdk.active();
+    const params = change.kind === "toggle"
+      ? { job_id: job.id, enabled: change.enabled } : { job_id: job.id };
+    confirmingDelete.set(false);
+    notice.set(null);
+    saving.set(true);
+    error.set(null);
+    try {
+      const result = await sdk.invoke(`cron.${change.kind}`, params) as {
+        job_id?: string;
+        enabled?: boolean;
+        triggered?: string;
+        status?: string;
+        deleted?: string;
+      } | null;
+      if (!current()) return;
+      const inventory = await readJobs();
+      if (!current()) return;
+      const updated = inventory.find((row) => row.id === job.id) ?? null;
+      jobs.set(inventory);
+      selected.set(updated);
+      if (!updated) runs.set(null);
+      switch (change.kind) {
+        case "toggle":
+          if (result?.job_id !== job.id || result.enabled !== change.enabled || updated?.enabled !== change.enabled) {
+            error.set("The requested job status could not be confirmed.");
+          }
+          break;
+        case "run":
+          if (result?.triggered === job.id && result.status === "queued") {
+            notice.set("Run queued. Check Recent runs for its result.");
+          } else {
+            error.set("The run request could not be confirmed.");
+          }
+          break;
+        case "delete":
+          if (result?.deleted === job.id && !updated) {
+            notice.set("Scheduled job deleted.");
+          } else {
+            error.set("Job deletion could not be confirmed.");
+          }
+          break;
+      }
+    } catch (failure) {
+      if (!current()) return;
+      jobs.set(null);
+      selected.set(null);
+      runs.set(null);
+      error.set(loadMessage(failure, "The operation could not be confirmed. Refresh the list before trying again."));
+    } finally {
+      if (current()) saving.set(false);
+    }
+  }
+
+  void load(null);
+  return (
+    <If when={editor()} else={<View class="flex-1 gap-3 p-4">
+      <View class="flex-row flex-wrap gap-2">
+        <If when={selected()} else={<Button onPress={props.onClose}><Text>Back to Overview</Text></Button>}>
+          <Button onPress={() => void load(null)} disabled={saving()}><Text>All scheduled jobs</Text></Button>
+        </If>
+        <Button onPress={() => void load(selected())} disabled={loading() || saving()}><Text>Refresh scheduled jobs</Text></Button>
+      </View>
+      <If when={loading()}><Text class="text-muted-foreground">Checking scheduled jobs…</Text></If>
+      <If when={error()}><Text class="text-destructive">{error()}</Text></If>
+      <If when={notice()}><Text class="text-foreground">{notice()}</Text></If>
+      <Scroll class="flex-1" scrollbar>
+        <If when={selected()} else={<View class="gap-2">
+          <Text class="font-semibold text-foreground">Scheduled jobs</Text>
+          <If when={jobs() != null}>
+            <Button onPress={() => editor.set({ job: null })}><Text>New scheduled job</Text></Button>
+          </If>
+          <If when={jobs()?.length === 0}><Text class="text-muted-foreground">No scheduled jobs.</Text></If>
+          <Each of={jobs() ?? []} key={(job) => job.id}>
+            {(job) => <Button onPress={() => void load(job())} accessibilityLabel={`Open scheduled job ${job().name}`}>
+              <Text>{job().name} · {job().parked ? "Parked" : job().enabled ? "Enabled" : "Disabled"}</Text>
+            </Button>}
+          </Each>
+        </View>}>
+          {(job) => <View class="gap-2">
+            <Text class="font-semibold text-foreground">{job().name}</Text>
+            <Text class="text-foreground">Job status · {job().parked ? "Parked" : job().enabled ? "Enabled" : "Disabled"}</Text>
+            <View class="flex-row flex-wrap gap-2">
+              <Button onPress={() => editor.set({ job: job() })} disabled={loading() || saving() || confirmingDelete()}>
+                <Text>Edit scheduled job</Text>
+              </Button>
+              <Button onPress={() => void changeJob(job(), { kind: "toggle", enabled: !job().enabled })} disabled={loading() || saving() || confirmingDelete()}>
+                <Text>{job().enabled ? "Disable scheduled job" : "Enable scheduled job"}</Text>
+              </Button>
+              <Button onPress={() => void changeJob(job(), { kind: "run" })} disabled={!job().enabled || job().running_at_ms != null || loading() || saving() || confirmingDelete()}>
+                <Text>Run scheduled job now</Text>
+              </Button>
+              <Button onPress={() => confirmingDelete.set(true)} disabled={loading() || saving() || confirmingDelete()}>
+                <Text>Delete scheduled job</Text>
+              </Button>
+            </View>
+            <If when={confirmingDelete()}>
+              <Text class="text-foreground">Delete {job().name}?</Text>
+              <View class="flex-row flex-wrap gap-2">
+                <Button onPress={() => confirmingDelete.set(false)}><Text>Cancel deletion</Text></Button>
+                <Button onPress={() => void changeJob(job(), { kind: "delete" })}><Text>Confirm job deletion</Text></Button>
+              </View>
+            </If>
+            <Text class="text-foreground">Schedule · {scheduleLabel(job().schedule_kind)} {job().timezone ?? ""}</Text>
+            <Text class="text-foreground">Agent · {job().agent_id}</Text>
+            <Text class="text-foreground">Session · {job().session_target}</Text>
+            <If when={job().next_run_at}>{(value) => <Text class="text-foreground">Next run · {dateLabel(value())}</Text>}</If>
+            <If when={job().last_run_at}>{(value) => <Text class="text-foreground">Last run · {dateLabel(value())}</Text>}</If>
+            <If when={job().running_at_ms}><Text class="text-foreground">Running</Text></If>
+            <Text class="text-muted-foreground">{job().prompt}</Text>
+            <Text class="font-semibold text-foreground">Recent runs</Text>
+            <If when={runs()?.length === 0}><Text class="text-muted-foreground">No recorded runs.</Text></If>
+            <Each of={runs() ?? []} key={(run) => run.id}>
+              {(run) => <View class="gap-1 rounded-md border border-border p-3">
+                <Text class="text-foreground">{dateLabel(run().started_at)} · {run().status}</Text>
+                <If when={run().duration_ms != null}><Text class="text-muted-foreground">{run().duration_ms} ms</Text></If>
+                <If when={run().delivery_status}><Text class="text-muted-foreground">Delivery · {run().delivery_status}</Text></If>
+                <If when={run().error}><Text class="text-destructive">{run().error}</Text></If>
+              </View>}
+            </Each>
+          </View>}
+        </If>
+      </Scroll>
+    </View>}>
+      {(view) => <ScheduledJobEditor sdk={sdk} job={view().job} readJobs={readJobs}
+        onCancel={(reload) => {
+          editor.set(null);
+          if (reload) {
+            jobs.set(null);
+            void load(null);
+          }
+        }} onRefused={() => {
+          jobs.set(null);
+          selected.set(null);
+          runs.set(null);
+          error.set("Scheduled jobs require administrator permission.");
+          editor.set(null);
+        }} onSave={(inventory) => {
+          jobs.set(inventory);
+          selected.set(null);
+          runs.set(null);
+          notice.set(view().job ? "Scheduled job updated." : "Scheduled job created.");
+          error.set(null);
+          editor.set(null);
+        }} />}
+    </If>
+  );
+}

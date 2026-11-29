@@ -24,6 +24,13 @@ pub struct Health {
     pub uptime_secs: i64,
 }
 
+/// Same-account endpoint advertised by the live bundled Gateway status command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesktopIpcEndpoint {
+    pub instance_id: String,
+    pub path: std::path::PathBuf,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReadinessPhase {

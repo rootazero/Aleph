@@ -7,16 +7,16 @@ use tokio_util::sync::CancellationToken;
 use crate::capability::backend::TOOL_NAMESPACE;
 use crate::capability::descriptor::CapabilityId;
 use crate::capability::facade::{BackendLease, Reference, Zahir};
-use crate::capability::ownership::{OwnerRef, RunId, VisibilityScope};
+use crate::capability::ownership::VisibilityScope;
 use crate::capability::policy_runtime::{
     CapabilityCallContext, PolicyAttachment, ResourceUse, RunningCapabilityCall,
 };
-use crate::extension::HookEvent;
 use crate::extension::hooks::{
-    HookContext, HookExecutor, PermissionDecision, budget_hook_contexts,
+    budget_hook_contexts, HookContext, HookExecutor, PermissionDecision,
 };
+use crate::extension::HookEvent;
 use crate::sandbox::exec_approval::gate::{ApprovalOutcome, ApprovalRequester};
-use crate::sandbox::exec_approval::{ApprovalAction, Grant, GrantScope, denial_ledger, grants};
+use crate::sandbox::exec_approval::{denial_ledger, grants, ApprovalAction, Grant, GrantScope};
 use crate::session::events::ToolOutput;
 use crate::sync_primitives::Arc;
 use crate::tools::descriptor::{ReplayPolicy, ToolCallIdentity, ToolCapabilityDescriptor};
@@ -24,9 +24,9 @@ use crate::tools::registry::{CanonicalEntryLease, RegistryEntry, ToolHandlerRegi
 use crate::tools::runtime::LoopTool;
 use crate::tools::service::{RefusedBy, ToolError};
 
-use super::ScopedToolService;
 use super::gate_chain::GateRule;
 use super::ledger::ApprovalRecord;
+use super::ScopedToolService;
 
 /// Result size (per [`crate::tool_output::ingress::size_hint`]) at which the
 /// ingress clean moves off the async executor onto a blocking worker. Below it
@@ -1689,8 +1689,15 @@ impl ScopedToolService {
                 }
                 _ => None,
             };
-            // carry restores the original turn, call identity and tier; the
-            // desktop context adds only the held invocation's authority.
+            let remote_clarification = self.remote_clarification.clone().filter(|_| {
+                entry.descriptor.name == "ask_user"
+                    && matches!(
+                        entry.descriptor.source,
+                        crate::tools::service::ToolSource::Builtin
+                    )
+            });
+            // The canonical owner carries the admitted invocation's turn and
+            // its optional desktop or A2A authority through settlement.
             let owned = crate::memory::runtime::carry(async move {
                 let _running_call = running_call;
                 let result = crate::tools::dispatch_verdict::with_gate_admission(
@@ -1706,6 +1713,8 @@ impl ScopedToolService {
                             recovery,
                             crate::builtin_tools::desktop::operator_approval::scope_desktop_approval(
                                 desktop_approval,
+                                settlement_cancel.clone(),
+                                tokio::time::Instant::from_std(deadline),
                                 crate::tools::adapters::mcp_adapter::invoke_handler_to_settlement(
                                     &entry.handler,
                                     &entry.descriptor,
@@ -1714,6 +1723,14 @@ impl ScopedToolService {
                                 ),
                             ),
                         );
+                        let invocation = async move {
+                            match remote_clarification {
+                                Some(run) => crate::builtin_tools::ask_user::REMOTE_CLARIFICATION
+                                    .scope(run, invocation)
+                                    .await,
+                                None => invocation.await,
+                            }
+                        };
                         let result = match domain_call {
                             Some(call) => {
                                 crate::capability::special_dispatch::DOMAIN_TOOL_CALL
@@ -1841,22 +1858,7 @@ impl ScopedToolService {
     }
 
     fn capability_call_context(call_id: &str) -> CapabilityCallContext {
-        let turn = crate::tools::turn_context::current_turn_context();
-        // Routing sessions and agent actors never stand in for human identity.
-        let actor = turn
-            .as_ref()
-            .filter(|turn| !turn.run_id.is_empty())
-            .map_or(OwnerRef::Runtime, |turn| {
-                OwnerRef::Run(RunId(turn.run_id.clone()))
-            });
-        CapabilityCallContext::from_trusted_parts(
-            actor,
-            crate::gateway::visibility::ambient_principal(),
-            turn.as_ref().map(|turn| turn.session_key.to_key_string()),
-            None,
-            crate::gateway::caller_identity::current_caller_conn_id(),
-            call_id.into(),
-        )
+        CapabilityCallContext::for_current_turn(call_id)
     }
 
     fn validate_plugin_capture(
@@ -2367,7 +2369,7 @@ impl ScopedToolService {
         rule: Option<&str>,
         decision: ApprovalRecord<'_>,
     ) {
-        use crate::session::events::{SessionEvent, now_ms};
+        use crate::session::events::{now_ms, SessionEvent};
 
         let Some(turn) = self.turn_context.as_ref() else {
             return;
@@ -3062,7 +3064,7 @@ impl ScopedToolService {
     /// pipeline, so without reaching back in, a panic body would be the one
     /// error text the model sees unbounded and unfenced.
     pub(super) fn sanitize_tool_error(name: &str, err: ToolError) -> ToolError {
-        use crate::security::content_sanitizer::{ContentSource, wrap_external_content};
+        use crate::security::content_sanitizer::{wrap_external_content, ContentSource};
         // Preserve the original variant so callers can keep matching on
         // `Timeout` / `Transport` / `Execution`; only the `cause` /
         // message string is bounded and sanitized.
