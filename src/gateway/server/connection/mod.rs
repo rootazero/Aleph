@@ -111,6 +111,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "memory_config.summary",
     "memory_config.update",
     "memory.listFacts",
+    "memory.curated.list",
     "memory.trace",
     "memory.sessions.summary",
     "memory.sessions.preview",

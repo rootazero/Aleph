@@ -1687,6 +1687,33 @@ test("Memory opens the scoped write ledger on demand and clears it before anothe
   expect(app.shows("Budget fixture")).toBe(false);
 });
 
+test("Memory reads the Curated budget from the active Core snapshot", async () => {
+  let empty = false;
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "memory.curated.list": () => empty
+      ? { entries: [], usage_chars: 0, usage_pct: 0, limit: 200, legacy: false }
+      : { entries: [{ text: "偏好", chars: 2 }], usage_chars: 2, usage_pct: 1, limit: 200, legacy: true },
+  }) } });
+  await app.waitFor("label:Open Memory Nebula");
+  await app.press("label:Open Memory Nebula");
+  await app.waitFor("Curated memory");
+  expect(rpcCalls(app, "memory.curated.list")).toBe(0);
+  await app.press("Curated memory");
+  await app.waitFor("偏好");
+  expect(app.texts()).toContain("2 / 200 characters · 1%");
+  expect(app.texts()).toContain("2 characters");
+  expect(app.texts()).toContain("Legacy memory format");
+  expect(rpcParams(app, "memory.curated.list")).toEqual([{ agent_id: "main" }]);
+  await app.press("label:Close curated memory");
+  expect(app.shows("偏好")).toBe(false);
+  empty = true;
+  await app.press("Curated memory");
+  await app.waitFor("No curated entries.");
+  expect(app.shows("偏好")).toBe(false);
+});
+
 test("Nebula opens exact search addresses without assuming graph membership", async () => {
   const inGraph = { id: "concept/same", path: "concept/same", tags: [], link_count: 0, agent_id: "org-a", name: "In graph", category: "concept" };
   const outside = { ...inGraph, agent_id: "org-b", name: "Search only" };
