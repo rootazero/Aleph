@@ -26,10 +26,15 @@ export type Job = {
   failure_alert?: FailureAlert | null;
 };
 
-type FailureAlert = {
+export type FailureAlertTarget =
+  | { kind: "Gateway"; channel: string; chat_id: string; format?: string | null }
+  | { kind: "Webhook"; url: string; method?: string | null; headers?: Record<string, string> | null }
+  | { kind: "Memory"; tags?: string[]; importance?: number | null };
+
+export type FailureAlert = {
   after: number;
   cooldown_ms: number;
-  target: { kind: string };
+  target: FailureAlertTarget;
 };
 
 type JobChange = { kind: "toggle"; enabled: boolean } | { kind: "run" } | { kind: "delete" };

@@ -720,13 +720,24 @@ async function verifyScheduledJobEditor(page, frames, step, shot) {
   await page.getByRole('radio', { name: 'One time', exact: true }).click();
   await page.getByRole('textbox', { name: 'Schedule value', exact: true }).fill('2030-01-01T01:00:00+01:00');
   await page.getByRole('textbox', { name: 'Scheduled job tags', exact: true }).fill('qa, s5');
+  await page.getByRole('checkbox', { name: 'Enable failure alert', exact: true }).click();
+  await page.getByRole('textbox', { name: 'Failure threshold', exact: true }).fill('3');
+  await page.getByRole('textbox', { name: 'Failure alert cooldown', exact: true }).fill('90000');
+  await page.getByRole('textbox', { name: 'Failure alert channel', exact: true }).fill('qa-channel');
+  await page.getByRole('textbox', { name: 'Failure alert conversation', exact: true }).fill('qa-conversation');
   await page.getByText('Create scheduled job', { exact: true }).click();
   await page.getByText('Scheduled job created.', { exact: true }).waitFor();
   const createFrame = frames.find(({ request }) => request.method === 'cron.create');
   assert.deepEqual(createFrame.request.params.schedule_kind, { kind: 'at', at: 1893456000000, delete_after_run: true });
+  const alert = createFrame.request.params.failure_alert;
+  assert.deepEqual(alert, { after: 3, cooldown_ms: 90000,
+    target: { kind: 'Gateway', channel: 'qa-channel', chat_id: 'qa-conversation' } });
+  const savedAlert = createFrame.response.result.job.failure_alert;
+  assert.deepEqual(savedAlert, { ...alert, target: { ...alert.target, format: null } });
   const id = createFrame.response.result.job.id;
   assert.ok(id);
   await page.getByRole('button', { name: 'Open scheduled job S5 created reminder', exact: true }).click();
+  await page.getByText('Failure alert · After 3 consecutive failures', { exact: true }).waitFor();
   await page.getByText('No recorded runs.', { exact: true }).waitFor();
   await page.getByText('Edit scheduled job', { exact: true }).click();
   await page.getByRole('textbox', { name: 'Job name', exact: true }).fill('S5 created reminder revised');
@@ -736,11 +747,25 @@ async function verifyScheduledJobEditor(page, frames, step, shot) {
   const updateFrame = frames.find(({ request }) => request.method === 'cron.update');
   assert.deepEqual(updateFrame.request.params, { job_id: id, name: 'S5 created reminder revised' });
   assert.deepEqual(updateFrame.response.result.job.schedule_kind, createFrame.request.params.schedule_kind);
+  assert.deepEqual(updateFrame.response.result.job.failure_alert, savedAlert);
   await page.screenshot({ path: shot('scheduled-job-edited-narrow') });
+  const beforeClear = frames.length;
+  await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
+  await page.getByText('Edit scheduled job', { exact: true }).click();
+  await page.getByRole('checkbox', { name: 'Enable failure alert', exact: true }).click();
+  await page.getByText('Save job changes', { exact: true }).click();
+  await page.getByText('Scheduled job updated.', { exact: true }).waitFor();
+  const clearFrame = frames.slice(beforeClear).find(({ request }) => request.method === 'cron.update');
+  assert.deepEqual(clearFrame.request.params, { job_id: id, failure_alert: null });
+  assert.equal(clearFrame.response.result.job.failure_alert ?? null, null);
+  await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
+  await page.getByText('No recorded runs.', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Failure alert · After 3 consecutive failures', { exact: true }).count(), 0);
+  await page.getByText('All scheduled jobs', { exact: true }).click();
   await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('scheduled_job_edited', { narrowWidth: 390, jobId: id });
+  step('scheduled_job_edited', { narrowWidth: 390, jobId: id, failureAlert: { added: true, preserved: true, cleared: true } });
 }
 
 async function verifyUsage(page, frames, step, shot) {

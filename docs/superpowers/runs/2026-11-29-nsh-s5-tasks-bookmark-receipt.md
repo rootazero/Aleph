@@ -24,3 +24,14 @@
 | Web `index.html` | `81218152fe2eb723ddb14cbd4d2c42d59b465be8518c3cb571eb047d6af0812d` |
 | `/tmp/aleph-s5-cron-delivery-direct/web-report.json` | `10f07c0265a3719c263b2cf20633d9981002deb60f402cac4ea01cca47148e94` |
 | `/tmp/aleph-s5-cron-delivery-proxy/web-report.json` | `468e47f7a25e0418c397a063436571ada6aaab5370b8c14368f25242ac2fd7b3` |
+
+## 编辑失败告警 / Edit failure alerts
+
+两条 390 px TLS 路径通过同一套任务编辑流程。创建停用的一次性任务时保存 Gateway 告警，阈值为三次连续失败，冷却为 90 秒。随后只改任务名称，确认请求省略 `failure_alert`，返回的任务保留原告警和计划。关闭告警时，确认请求发送 `failure_alert: null`，详情移除告警，SQLite 读回无告警并保留原计划、提示词和标签。编辑器还支持选择 Webhook 和 Memory，这次浏览器验收覆盖 Gateway 配置，实际通知投递单独验收。/ Both 390 px TLS paths saved a Gateway failure alert on a disabled one-shot job, preserved it on a name-only edit, and cleared it through an explicit null. The real Core replies, rendered details and final SQLite record agreed. The editor also offers Webhook and Memory. This browser run covered Gateway configuration, with actual alert delivery tracked separately.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core `aleph-server` | `9add6ae506549dc83b9ae2e0864b5c55196bb1a969a426bdb33364bca51aa756` |
+| Web `index.html` | `9a5493cc2d1dbf0a243e89ca676f673f72129fbb68364c2057bdb228fc53a7f8` |
+| `/tmp/aleph-s5-alert-edit-direct-final/web-report.json` | `3066e1e6fdfca1f692059408f6ad50ab8c2178dd75e3b1f9db7224230e41de99` |
+| `/tmp/aleph-s5-alert-edit-proxy-final/web-report.json` | `d3a6ee69cbedeb6539e7db68b6e55e4467803e1cb2caf9cf6f0187a063523ec3` |
