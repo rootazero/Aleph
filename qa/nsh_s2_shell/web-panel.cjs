@@ -749,6 +749,30 @@ async function verifyScheduledJobEditor(page, frames, step, shot) {
   assert.deepEqual(updateFrame.response.result.job.schedule_kind, createFrame.request.params.schedule_kind);
   assert.deepEqual(updateFrame.response.result.job.failure_alert, savedAlert);
   await page.screenshot({ path: shot('scheduled-job-edited-narrow') });
+  for (const target of [
+    { kind: 'Memory', saved: { kind: 'Memory', tags: [], importance: null } },
+    { kind: 'Webhook', url: 'https://cron-alert.invalid/s5',
+      saved: { kind: 'Webhook', url: 'https://cron-alert.invalid/s5', method: null, headers: null } },
+  ]) {
+    const firstFrame = frames.length;
+    await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
+    await page.getByText('Edit scheduled job', { exact: true }).click();
+    await page.getByRole('radio', { name: `Alert via ${target.kind}`, exact: true }).click();
+    if (target.url) await page.getByRole('textbox', { name: 'Failure alert webhook URL', exact: true }).fill(target.url);
+    await page.getByText('Save job changes', { exact: true }).click();
+    await page.getByText('Scheduled job updated.', { exact: true }).waitFor();
+    const update = frames.slice(firstFrame).find(({ request }) => request.method === 'cron.update');
+    const requestedTarget = target.url ? { kind: target.kind, url: target.url } : { kind: target.kind };
+    assert.deepEqual(update.request.params, { job_id: id, failure_alert: { ...alert, target: requestedTarget } });
+    assert.deepEqual(update.response.result.job.failure_alert, { ...alert, target: target.saved });
+    const readback = frames.slice(firstFrame).filter(({ request }) => request.method === 'cron.list').at(-1);
+    const found = readback.response.result.jobs.find((job) => job.id === id);
+    assert.equal(found.enabled, false);
+    assert.deepEqual(found.failure_alert, update.response.result.job.failure_alert);
+    await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
+    await page.getByText(`Alert target · ${target.kind}`, { exact: true }).waitFor();
+    await page.getByText('All scheduled jobs', { exact: true }).click();
+  }
   const beforeClear = frames.length;
   await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
   await page.getByText('Edit scheduled job', { exact: true }).click();
@@ -765,7 +789,8 @@ async function verifyScheduledJobEditor(page, frames, step, shot) {
   await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('scheduled_job_edited', { narrowWidth: 390, jobId: id, failureAlert: { added: true, preserved: true, cleared: true } });
+  step('scheduled_job_edited', { narrowWidth: 390, jobId: id,
+    failureAlert: { targets: ['Gateway', 'Memory', 'Webhook'], added: true, preserved: true, cleared: true } });
 }
 
 async function verifyUsage(page, frames, step, shot) {
