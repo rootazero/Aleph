@@ -2234,6 +2234,34 @@ test("assistant Markdown uses callouts and bounded Mermaid with source fallback"
   expect(app.texts()).toContain("<!--aleph-mermaid:0-->");
 });
 
+test("conversation file previews render Markdown and preserve literal text", async () => {
+  const content = "# Release notes\n\n**Ready for review.**";
+  const files = [
+    { id: "notes", filename: "release.md", mime_type: "text/markdown; charset=utf-8" },
+    { id: "plain", filename: "literal.txt", mime_type: "text/plain" },
+  ];
+  const { handlers } = chatGateway({
+    "artifacts.summary": () => ({ session_key: "s-1", items: files.map((file) => ({ ...file, size: content.length, text_preview: true })) }),
+    "artifacts.read_text": (params) => {
+      const { id } = params as { id: string };
+      return { ...files.find((file) => file.id === id), content, truncated: id === "notes" };
+    },
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Open conversation files");
+  await app.press("label:Preview release.md");
+  await app.waitFor("Release notes");
+  await app.waitFor("Ready for review.");
+  expect(app.shows("Preview truncated.")).toBe(true);
+  await app.press("Back to files");
+  await app.press("label:Preview literal.txt");
+  await app.waitFor("text:" + content);
+  expect(app.shows("Preview truncated.")).toBe(false);
+  expect(rpcParams(app, "artifacts.read_text")).toEqual([
+    { session_key: "s-1", id: "notes" }, { session_key: "s-1", id: "plain" },
+  ]);
+});
+
 test("an open live Mermaid fence remains readable code", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);
