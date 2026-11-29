@@ -203,12 +203,38 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
     && request.params.node_id === 'reference/nebula-000' && response.result);
   assert.equal(detail?.request.params.agent_id, 'main__u-owner');
   assert.equal(detail?.response.result.node.agent_id, 'main__u-owner');
+  const provenance = () => vaultFrames.filter(({ request }) => request.method === 'memory.trace');
+  const viewport = page.viewportSize();
+  if (fixture.nebula === 'normal') {
+    assert.equal(provenance().length, 0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.getByText('Show sources', { exact: true }).click();
+    await page.getByText('reference/nebula-001', { exact: true }).waitFor();
+    await page.getByText('reference/nebula-000 · Available', { exact: true }).waitFor();
+  }
   await orgNote.click();
   await page.getByText('Organization twin.', { exact: false }).waitFor();
   await page.getByText('Not in the current graph').waitFor();
   const orgDetail = frames.find(({ request, response }) => request.method === 'graph.node_detail'
     && request.params.node_id === 'reference/nebula-000' && request.params.agent_id === 'main' && response.result);
   assert.equal(orgDetail?.response.result.node.agent_id, 'main');
+  if (fixture.nebula === 'normal') {
+    assert.equal(await page.getByText('reference/nebula-000 · Available', { exact: true }).count(), 0);
+    await page.getByText('Show sources', { exact: true }).click();
+    await page.getByText('reference/organization-source', { exact: true }).waitFor();
+    await page.getByText('Some recorded sources are unavailable.', { exact: true }).waitFor();
+    assert.equal(await page.getByText('reference/foreign-source', { exact: true }).count(), 0);
+    assert.deepEqual(provenance().map(({ request }) => request.params), ['main__u-owner', 'main'].map(agent_id => ({
+      agent_id, target: 'reference/nebula-000', kind: 'note', max_results: 20, exact_partition: true,
+    })));
+    const sources = provenance().map(({ response }) => response.result.note_sources);
+    assert.deepEqual(sources.map(rows => rows.map(({ source_path, status }) => [source_path, status])), [
+      [['reference/nebula-001', 'available']], [['reference/organization-source', 'unavailable']],
+    ]);
+    await page.screenshot({ path: shot('memory-note-sources-narrow') });
+    step('memory_note_sources', { width: 390, partitions: ['main__u-owner', 'main'], statuses: ['available', 'unavailable'] });
+    await page.setViewportSize(viewport);
+  }
 
   if (fixture.nebula === 'dense') {
     await ownNote.click();

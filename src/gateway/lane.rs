@@ -170,6 +170,8 @@ impl Lane {
             // `require_idempotency_key = true` gets `IDEMPOTENCY_KEY_REQUIRED`
             // for opening a text file.
             "fs.read_file" | "artifacts.read_text" => Some(Self::Query),
+            // The note provenance drawer reads recorded evidence.
+            "memory.trace" => Some(Self::Query),
             // tools.in_flight is the read-only twin of tools.cancel_call: it
             // lists what is currently running and mutates nothing. `.in_flight`
             // matches no Query token, so the same deployment that made opening

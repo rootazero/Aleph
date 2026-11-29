@@ -1568,6 +1568,13 @@ test("Vault pages by Agent and opens the exact partition returned by Core", asyn
     "graph.node_detail": () => ({
       node: { ...last, name: last.content }, content: "Private vault body", backlinks: [], outgoing: [],
     }),
+    "memory.trace": () => ({
+      target: last.id, notes: [last.id],
+      note_sources: [{ note_path: last.id, source_path: "reference/source-note", status: "available" }],
+      evidence: [{ raw_id: "raw-1", content: "Scoped evidence excerpt" }],
+      facts: [{ note_path: last.id, fact_idx: 0, text: "Recorded fact", origin: "inferred", inferred: true }],
+      incomplete: true,
+    }),
   }) } });
   await app.waitFor("label:Open Memory Nebula");
   await app.press("label:Open Memory Nebula");
@@ -1578,10 +1585,20 @@ test("Vault pages by Agent and opens the exact partition returned by Core", asyn
   await app.press("Last vault note");
   await app.waitFor("Private vault body");
   expect(rpcParams(app, "graph.node_detail")).toEqual([{ agent_id: last.agent_id, node_id: last.id }]);
+  expect(rpcCalls(app, "memory.trace")).toBe(0);
+  await app.press("Show sources");
+  await app.waitFor("reference/source-note");
+  await app.waitFor("Scoped evidence excerpt");
+  await app.waitFor("Recorded fact");
+  await app.waitFor("Some recorded sources are unavailable.");
+  expect(rpcParams(app, "memory.trace")).toEqual([
+    { agent_id: last.agent_id, target: last.id, kind: "note", max_results: 20, exact_partition: true },
+  ]);
   await app.press("Primary Agent");
   await app.press("Other Agent");
   await app.waitFor("0 notes");
   expect(app.shows("Private vault body")).toBe(false);
+  expect(app.shows("Scoped evidence excerpt")).toBe(false);
   expect(rpcParams(app, "memory.listFacts")).toEqual([
     { agent_id: "main", offset: 0, limit: 30 },
     { agent_id: "main", offset: 30, limit: 30 },

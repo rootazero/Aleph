@@ -105,9 +105,14 @@ def seed_nebula(aleph, dense):
             targets = list(range(1, size)) if source == 0 else [target for target in targets if target != 0]
         links = ' '.join(f'[[reference/nebula-{target:03d}]]' for target in targets)
         body = 'Personal note fixture only.\n' if source == 0 else ''
-        (own / f'nebula-{source:03d}.md').write_text(frontmatter + body + links, encoding='utf-8')
-    for partition, body in [('main', 'Organization twin.'), ('main__u-nebula-foreign', 'Foreign twin.')]:
-        (root / partition / 'reference/nebula-000.md').write_text(frontmatter + body, encoding='utf-8')
+        header = frontmatter.replace('\n---\n\n', '\nsource_notes: [reference/nebula-001]\n---\n\n') if source == 0 else frontmatter
+        (own / f'nebula-{source:03d}.md').write_text(header + body + links, encoding='utf-8')
+    for partition, body, source in [
+        ('main', 'Organization twin.', 'reference/organization-source'),
+        ('main__u-nebula-foreign', 'Foreign twin.', 'reference/foreign-source'),
+    ]:
+        header = frontmatter.replace('\n---\n\n', f'\nsource_notes: [{source}]\n---\n\n')
+        (root / partition / 'reference/nebula-000.md').write_text(header + body, encoding='utf-8')
     oversized = frontmatter + ('星云 "\\" ' * 160_000)
     (own / 'nebula-oversize.md').write_text(oversized, encoding='utf-8')
 
