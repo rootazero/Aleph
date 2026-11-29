@@ -1,8 +1,10 @@
 import { cleanup, Overlay, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
-import type { PanelSdk } from "../shell/sdk";
+import { Button, Input } from "nsh/base";
+import { RpcError, type PanelSdk } from "../shell/sdk";
+import { newIdempotencyKey } from "./chatIdempotency";
 
 type CuratedEntry = { text: string; chars: number };
+type EntryAction = { kind: "edit" | "remove"; index: number; entry: CuratedEntry };
 type CuratedSnapshot = {
   entries: CuratedEntry[];
   usage_chars: number;
@@ -28,8 +30,47 @@ function readSnapshot(value: unknown): CuratedSnapshot {
 export function CuratedMemory(props: { sdk: PanelSdk; close: () => void }) {
   const snapshot = signal<CuratedSnapshot | null>(null);
   const failed = signal(false);
+  const action = signal<EntryAction | null>(null);
+  const draft = signal("");
+  const saving = signal(false);
+  const writeError = signal<string | null>(null);
+  let attempt: { content: string; key: string } | null = null;
   let mounted = true;
   cleanup(() => { mounted = false; });
+  const current = () => mounted && props.sdk.active();
+
+  function select(next: EntryAction | null) {
+    if (saving()) return;
+    attempt = null;
+    writeError.set(null);
+    draft.set(next?.kind === "edit" ? next.entry.text : "");
+    action.set(next);
+  }
+
+  async function save() {
+    const selected = action();
+    if (!selected || saving() || !current()) return;
+    const content = draft();
+    if (selected.kind === "edit" && (!content.trim() || content === selected.entry.text)) return;
+    if (attempt?.content !== content) attempt = { content, key: newIdempotencyKey() };
+    const params = { agent_id: "main", old_text: selected.entry.text, idempotency_key: attempt.key };
+    saving.set(true);
+    writeError.set(null);
+    try {
+      const reply = selected.kind === "edit"
+        ? await props.sdk.invoke("memory.curated.replace", { ...params, content })
+        : await props.sdk.invoke("memory.curated.remove", params);
+      if (!current()) return;
+      snapshot.set(readSnapshot(reply));
+      action.set(null);
+      draft.set("");
+      attempt = null;
+    } catch (error) {
+      if (current()) writeError.set(error instanceof RpcError ? error.message : "Unable to update curated memory.");
+    } finally {
+      if (current()) saving.set(false);
+    }
+  }
 
   async function load() {
     try {
@@ -56,9 +97,29 @@ export function CuratedMemory(props: { sdk: PanelSdk; close: () => void }) {
         <Scroll class="max-h-80" scrollbar>
           <View class="gap-2">
             <If when={!data().entries.length}><Text class="text-muted-foreground">No curated entries.</Text></If>
-            <Each of={data().entries.map((entry, index) => ({ entry, index }))} key={(row) => row.index}>{(row) => <View>
+            <Each of={data().entries.map((entry, index) => ({ entry, index }))} key={(row) => row.index}>{(row) => <View class="gap-1">
               <Text>{row().entry.text}</Text>
               <Text class="text-muted-foreground">{`${row().entry.chars} characters`}</Text>
+              <If when={action()?.index !== row().index}>
+                <View class="flex-row flex-wrap gap-2">
+                  <Button disabled={saving()} onPress={() => select({ kind: "edit", ...row() })}><Text>Edit entry</Text></Button>
+                  <Button disabled={saving()} onPress={() => select({ kind: "remove", ...row() })}><Text>Remove entry</Text></Button>
+                </View>
+              </If>
+              <If when={action()?.index === row().index}>
+                <If when={action()?.kind === "edit"}>
+                  <Input accessibilityLabel="Curated entry text" multiline value={draft()}
+                    onChange={({ value }) => draft.set(value)} disabled={saving()} />
+                  <Button disabled={saving() || !draft().trim() || draft() === row().entry.text}
+                    onPress={() => void save()}><Text>Save entry</Text></Button>
+                </If>
+                <If when={action()?.kind === "remove"}>
+                  <Text>Remove this entry from curated memory?</Text>
+                  <Button disabled={saving()} onPress={() => void save()}><Text>Confirm removal</Text></Button>
+                </If>
+                <Button disabled={saving()} onPress={() => select(null)}><Text>Cancel</Text></Button>
+                <If when={writeError()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
+              </If>
             </View>}</Each>
           </View>
         </Scroll>
