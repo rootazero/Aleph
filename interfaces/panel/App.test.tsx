@@ -1656,6 +1656,37 @@ test("Vault searches raw records on submit and resets the page to the filtered c
   expect(app.shows("reference/reuses-final-record")).toBe(false);
 });
 
+test("Memory opens the scoped write ledger on demand and clears it before another read", async () => {
+  let denied = false;
+  const base = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "memory.trace": () => ({ target: "", write_decisions: [
+      { action: "add", reason: "over_budget", subject: "Budget fixture", created_at: 1700000000 },
+    ] }),
+  });
+  const app = await openPanel({ host: { handlers: { ...base,
+    "aleph.rpc": (call: { method: string; params: unknown }) => call.method === "memory.trace" && denied
+      ? { error: { code: -32000, message: "Access denied." } } : base["aleph.rpc"](call),
+  } } });
+  await app.waitFor("label:Open Memory Nebula");
+  await app.press("label:Open Memory Nebula");
+  await app.waitFor("Show write decisions");
+  expect(rpcCalls(app, "memory.trace")).toBe(0);
+  await app.press("Show write decisions");
+  await app.waitFor("Budget fixture");
+  expect(app.texts()).toContain("add · over_budget");
+  expect(rpcParams(app, "memory.trace")).toEqual([
+    { agent_id: "main", target: "", kind: "write_decision", max_results: 20 },
+  ]);
+  await app.press("Hide write decisions");
+  expect(app.shows("Budget fixture")).toBe(false);
+  denied = true;
+  await app.press("Show write decisions");
+  await app.waitFor("Unable to read write decisions.");
+  expect(app.shows("Budget fixture")).toBe(false);
+});
+
 test("Nebula opens exact search addresses without assuming graph membership", async () => {
   const inGraph = { id: "concept/same", path: "concept/same", tags: [], link_count: 0, agent_id: "org-a", name: "In graph", category: "concept" };
   const outside = { ...inGraph, agent_id: "org-b", name: "Search only" };

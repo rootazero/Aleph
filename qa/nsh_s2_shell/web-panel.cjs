@@ -233,6 +233,21 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
     ]);
     await page.screenshot({ path: shot('memory-note-sources-narrow') });
     step('memory_note_sources', { width: 390, partitions: ['main__u-owner', 'main'], statuses: ['available', 'unavailable'] });
+    const decisions = () => provenance().filter(({ request }) => request.params.kind === 'write_decision');
+    assert.equal(decisions().length, 0);
+    await page.getByText('Show write decisions', { exact: true }).click();
+    await page.getByText('S5 refused preference', { exact: true }).waitFor();
+    await page.getByText('S5 accepted preference', { exact: true }).waitFor();
+    assert.equal(await page.getByText('S5 foreign preference', { exact: true }).count(), 0);
+    assert.equal(decisions().length, 1);
+    assert.deepEqual(decisions()[0].request.params, { agent_id: 'main', target: '', kind: 'write_decision', max_results: 20 });
+    assert.deepEqual(decisions()[0].response.result.write_decisions.map(({ subject, reason }) => [subject, reason]), [
+      ['S5 refused preference', 'over_budget'], ['S5 accepted preference', 'written'],
+    ]);
+    await page.screenshot({ path: shot('memory-write-decisions-narrow') });
+    await page.getByText('Hide write decisions', { exact: true }).click();
+    assert.equal(await page.getByText('S5 refused preference', { exact: true }).count(), 0);
+    step('memory_write_decisions', { width: 390, ownRows: 2, foreignRows: 0 });
     await page.setViewportSize(viewport);
   }
 
