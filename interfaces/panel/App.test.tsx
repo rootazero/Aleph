@@ -2906,6 +2906,17 @@ test("an ended composition does not block sending", async () => {
   expect(rpcParams(app, "chat.send")[0].message).toBe("你");
 });
 
+test("GTK can submit committed text after a missing composition-end event", async () => {
+  const { handlers } = chatGateway();
+  const app = await openChat(handlers, { platform: "linux" });
+  await app.type("label:Message", "中国");
+  await app.compose("label:Message", "zhongguo");
+  expect(rpcParams(app, "chat.send").length).toBe(0);
+  await app.submit("label:Message");
+  await app.waitUntil(() => rpcParams(app, "chat.send").length === 1);
+  expect(rpcParams(app, "chat.send")[0].message).toBe("中国");
+});
+
 test("an interrupted live feed refetches the transcript", async () => {
   const { handlers, complete } = chatGateway();
   const app = await openChat(handlers);

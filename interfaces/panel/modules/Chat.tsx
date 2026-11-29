@@ -1,6 +1,6 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, signal, type Signal, Text, View } from "nsh";
+import { batch, cleanup, platform, signal, type Signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
@@ -585,7 +585,12 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           value={draft()}
           onChange={({ value }) => draft.set(value)}
           onCompositionChange={({ composing: active }) => { composing = active; }}
-          onSubmit={() => void send()}
+          onSubmit={() => {
+            // GTK submits only after its input method declines Enter. IBus
+            // can commit the text without reporting the end of preedit to JS.
+            if (platform.os === "linux") composing = false;
+            void send();
+          }}
           multiline
           submitBehavior="submit"
           placeholder="Message Aleph"

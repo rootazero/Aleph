@@ -90,7 +90,7 @@ def read_run_observation(endpoint, session=None, cursor=None):
             return session, history['run_observation']
 
 
-def exercise(pid, root, ready, release, observation_endpoint=None, attachment=None):
+def exercise(pid, root, ready, release, observation_endpoint=None, attachment=None, ime=False):
     observe(pid, lambda item: item.name == 'Connection: Connected', 'connected')
     window = one_window(pid)
     window_decimal = str(int(window, 16))
@@ -132,6 +132,9 @@ def exercise(pid, root, ready, release, observation_endpoint=None, attachment=No
         s2.require(action.nActions > 0 and action.doAction(0), 'could not send the attachment')
         observe(pid, lambda item: fixture_provider.ATTACHMENT_REPLY in (item.name or ''),
                 'attachment reply', 20)
+        return window
+    if ime:
+        exercise_ime(pid, root)
         return window
     xdotool('type', '--clearmodifiers', 'desktophello')
     xdotool('key', 'Return')
@@ -194,6 +197,47 @@ def exercise_observation(pid, aleph):
     state('paused')
     state('S4 publish notes')
     print('PASS native GTK task board after observation retention expired', flush=True)
+
+
+def exercise_ime(pid, root):
+    text = '中国'
+    provider_log = root / 'provider.log'
+    database = root / 'aleph' / 'data' / 'sessions.db'
+
+    def user_messages():
+        with sqlite3.connect(f'{database.as_uri()}?mode=ro', uri=True) as connection:
+            rows = connection.execute(
+                "SELECT payload_json FROM session_events WHERE event_type = 'user_message'"
+            )
+            return [json.loads(payload)['content']['text'] for (payload,) in rows]
+
+    def draft_is(expected):
+        def matches(item):
+            if item.name != 'Message' and item.getRoleName() != 'text':
+                return False
+            try:
+                actual = item.queryText().getText(0, -1)
+            except (NotImplementedError, RuntimeError):
+                return False
+            return actual == expected
+        return matches
+
+    def require_unsent():
+        s2.require(not user_messages(), 'Committing preedit sent a Core message')
+        s2.require(not provider_log.exists() or not provider_log.stat().st_size,
+                   'Committing preedit reached the fixture provider')
+
+    engine = subprocess.check_output(['ibus', 'engine'], text=True, timeout=5).strip()
+    s2.require(engine == 'libpinyin', f'expected the isolated IBus Pinyin engine, got {engine}')
+    pinyin = ('z', 'h', 'o', 'n', 'g', 'g', 'u', 'o')
+    xdotool('key', '--delay', '100', *pinyin, '1')
+    observe(pid, draft_is(text), 'committed Chinese text in the composer', 8)
+    require_unsent()
+    xdotool('key', 'Return')
+    observe(pid, lambda item: fixture_provider.REPLY in (item.name or ''), 'provider reply', 12)
+    s2.require(user_messages() == [text], 'Core did not persist exactly one committed message')
+    s2.require(provider_log.stat().st_size > 0, 'the committed message did not reach the provider')
+    print('PASS native GTK Pinyin candidate selection and single persisted Chat message', flush=True)
 
 
 def activate(pid, name):
@@ -294,10 +338,13 @@ def main():
     parser.add_argument('--observation', action='store_true', help='also verify native task recovery')
     parser.add_argument('--agent-file', action='store_true', help='also verify an Agent workspace edit on disk')
     parser.add_argument('--attachment', action='store_true', help='also verify GTK file selection and the Core archive')
+    parser.add_argument('--ime', action='store_true', help='verify Pinyin input through an isolated IBus session')
     parser.add_argument('--project-workspace', action='store_true', help='also verify a scoped project workspace')
     args = parser.parse_args()
     if args.attachment and args.observation:
         parser.error('--attachment cannot be combined with the held-reply --observation fixture')
+    if args.ime and (args.attachment or args.observation):
+        parser.error('--ime cannot be combined with attachment or held-reply observation')
     server_path, shell_path = args.server.resolve(strict=True), args.shell.resolve(strict=True)
     root = Path(tempfile.mkdtemp(prefix='aleph-linux-chat-'))
     print('Evidence directory:', root, flush=True)
@@ -347,10 +394,11 @@ def main():
                     'ALEPH_SHELL_PANEL': 'tsx',
                     'ALEPH_SHELL_PANEL_IPC': endpoint,
                     'ALEPH_SHELL_HOTKEY': 'disabled',
+                    **({'GTK_IM_MODULE': 'ibus', 'XMODIFIERS': '@im=ibus'} if args.ime else {}),
                 }, stdout=panel_log, stderr=panel_log)
                 window = exercise(shell.pid, root, ready, release,
                                   observation_endpoint=endpoint if args.observation else None,
-                                  attachment=attachment)
+                                  attachment=attachment, ime=args.ime)
                 if attachment is not None:
                     evidence = fixture_provider.verify_archived_attachment(aleph, attachment)
                     print('PASS GTK attachment:', json.dumps(evidence), flush=True)
