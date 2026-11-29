@@ -1,0 +1,87 @@
+# NSH Panel S6 实施计划 / NSH Panel S6 Implementation Plan
+
+> 执行时使用 `superpowers:executing-plans` 和 `superpowers:verification-before-completion`。按任务验收和记录提交。 / Execute task by task with `superpowers:executing-plans` and `superpowers:verification-before-completion`.
+
+**目标 / Goal** — 完成 S5 未结项与发布验收后，将 Aleph 桌面与正式浏览器入口切到共享 NSH Panel，并按消费者证据逐步退役旧入口。 / Close the S5 and release gates, switch the desktop and production browser entry points to the shared NSH Panel, and retire legacy entry points as consumer evidence permits.
+
+**架构 / Architecture** — NSH 0.7.2 原生 AppView 与 Gateway 托管的 NSH Web 由 `interfaces/panel` 构建。Rust Core 继续决定身份、授权和业务效果。先在正式 URL 和发行包形态下验证候选，再分别提交桌面、Web 默认值与退役改动。过渡期需要维护两套可复验的包和入口映射。 / Build native AppView and Gateway-hosted Web from `interfaces/panel`. Keep identity, policy and effects in Rust Core. Verify release-shaped candidates and production URLs before separate desktop, Web and retirement changes. Budget for two verifiable package sets and route mappings during transition.
+
+**技术栈 / Tech stack** — 锁定 Rust/Cargo、NSH 0.7.2、SQLite、Web v1 TLS、Playwright、GTK/WebKitGTK、Windows MSVC。 / Locked Rust/Cargo, NSH 0.7.2, SQLite, Web v1 TLS, Playwright, GTK/WebKitGTK and Windows MSVC.
+
+**依据 / Specs** — [迁移设计 / Migration design](../specs/2026-11-28-nsh-panel-full-migration-design.md) · [S5 计划 / S5 plan](2026-11-29-nsh-panel-s5-continuation.md) · [生产入口台账 / Entry ledger](2026-11-28-nsh-panel-production-entry-ledger.md) · [发布契约 / Release](../../reference/RELEASE.md)
+
+## 约束 / Global constraints
+
+- 交接基线 `13dd805eb5f9ca9af18d515752557de49ae6ef31` 已在本地 `main`。从当前 `main` HEAD 起步，验证该提交仍可达。 / Start at the current local `main` HEAD and check that the handoff baseline is reachable.
+- 桌面延续原 Aleph Tauri TokenWall。本机 loopback 无需 Token，LAN/Remote 输入 Token 或配对票据，客户端不依赖 Keychain。Core Token 与配对记录继续存储在 SQLite。Web 保留同源 `/v1/session`、`/v1/ws`、现有 Cookie、来源与可信反代规则。 / Preserve the Aleph Tauri TokenWall contract, credential-free loopback and token or ticket on LAN/Remote. Keep Core token and pairing records in SQLite and retain the same-origin Web session and trusted proxy rules.
+- S6 默认值提交以 S5、Windows 两道门槛、三平台签名发行、正式 URL 兼容和实装回退为前置依赖。发布、推送和真实生产部署走用户已授权的发版流程。 / Gate default changes on S5, both Windows gates, signed distribution on three platforms, production URL compatibility and an installed rollback rehearsal. Use the authorized release flow for publishing, pushing and production deployment.
+
+## 容易漏验的行为 / Review focus
+
+| 场景 / Case | 归属和验收 / Owner and check |
+|---|---|
+| Windows SSH 构建已有证据，可见 Remote 窗口待验证 / SSH build verified and visible Remote desktop pending | Task 2，标准账户桌面现场检查 / Standard-user interactive evidence |
+| Windows 第二个账户仍能碰到同一 pipe / Another account reaches the same pipe | Task 2，独立账户真实拒绝与句柄清理 / Independent-account denial and handle cleanup |
+| 已配对用户打开旧 Bookmark 或受反代转发 / Paired user opens a legacy bookmark behind a proxy | Tasks 3–4，刷新、历史和 scoped RPC，以及错误来源拒绝 / Reload, history, scoped RPC and origin rejection |
+| 升级或回退后身份、数据库或更新信任不一致 / Identity, data or update trust drifts after upgrade or rollback | Task 5，整包签名、版本、SQLite 和重新启动实证 / Whole-package signatures, version, SQLite and relaunch |
+| 旧 WASM 加载链仍被 Terminal、Viewer 或 DOM 扩展使用 / A consumer still loads legacy WASM | Task 7，逐入口运行和网络资源验收 / Per-entry runtime and resource evidence |
+
+## 文件与职责 / File map
+
+| 路径 / Path | 职责 / Responsibility |
+|---|---|
+| `docs/superpowers/plans/2026-11-29-nsh-panel-s5-continuation.md`, `docs/superpowers/plans/2026-11-28-nsh-panel-production-entry-ledger.md` | 逐项记录入口、Core 权限、替代路径、平台证据和门槛 / Track entries, policy, replacements, platform evidence and gates |
+| `qa/nsh_desktop_ipc_windows.py`, `qa/nsh_s3_chat/`, `qa/nsh_s2_shell/` | Windows IPC、原生交互及双 TLS 浏览器验收 / Windows IPC, native interaction and dual-TLS browser verification |
+| `desktop/nsh-shell/Cargo.toml`, `desktop/nsh-shell/src/`, `scripts/nsh_package.sh`, `justfile`, `.github/workflows/aleph-app-release.yml` | 桌面运行入口及生产包构建，按实际调用链改动 / Desktop selection and release packaging along the actual call chain |
+| `src/gateway/server/connection/web_v1.rs`, `src/gateway/server/`, `interfaces/panel/web/host.js` | 同源 Web 接入、正式 URL 与旧链接兼容 / Same-origin Web, production URLs and bookmark compatibility |
+| `interfaces/webchat/`, `docs/reference/DESKTOP_SHELL.md`, `docs/reference/RELEASE.md`, `AGENTS.md` 与 `CLAUDE.md` | 消费者退役和架构、发布文档同步 / Consumer retirement and synchronized architecture/release documentation |
+
+### Task 1 — 转移编译与测试环境 / Move build and QA to PVE
+
+- [ ] 验证 `git status --short --branch`、`git worktree list` 和 `git merge-base --is-ancestor 13dd805eb main`。在 SSH 两端使用 `BatchMode=yes`、`StrictHostKeyChecking=yes` 并验证实际工作主机、目标架构和可用空间。 / Verify the local checkout and SSH host identities, architectures and capacity.
+- [ ] 在两台测试机各建有磁盘空间的独立工作目录，复制当前提交及锁定的 submodule，记录 commit、Git tree 和包哈希。通过现有 SSH 或可达 Git 远端传输。先确认远端含所选 commit，交接时的本地 `main` 含未推送提交。 / Stage the selected commit and its pinned submodules in an isolated disk-backed checkout. Record source and transfer identities. The local branch has unpublished commits, so verify the remote can actually resolve the selected commit.
+- [ ] Windows 用 `.github/workflows/aleph-app-release.yml` 的 x64 MSVC 环境，验证 `rustc -vV` 为 `x86_64-pc-windows-msvc`，`link.exe`、NSH 0.7.2、Protobuf 以及构建需要的 clang 可用。通过 `PowerShell -NoProfile -NonInteractive` 启动构建脚本并归档退出码。 / Bring up the workflow-compatible Windows MSVC toolchain and capture build exit status. The outer SSH default shell may still load its profile.
+- [ ] Debian 安装工作流对应的 GTK4/WebKitGTK、编译依赖和 `qa/nsh_s3_chat/README.md` 对应的 Xvfb、D-Bus、AT-SPI、窗口管理器和 IBus/Pinyin 依赖。验证 `x86_64-unknown-linux-gnu`。产物与 Cargo 工作目录放在磁盘，`/tmp` 用于短期小夹具。按实际内存控制并行度。 / Provision compatible Linux and GUI dependencies; keep Cargo targets and artifacts on disk. Bound concurrency to available memory.
+- [ ] 从同一提交运行 `just panel-tsx-test`、`just panel-tsx-web`、`just panel-tsx-bundle`，并编译 `cargo build --locked --release -p alephcore --bin aleph-server` 和 `cargo build --locked --release -p aleph-nsh-shell --features tsx-panel`。登记目标架构、工具版本、资产哈希与构建结果。Ubuntu 24.04 工作流仍是 Linux 正式构建基线，Debian 用同一发行包做安装/交互复验并记录兼容差异。 / Build and record hashes and tools. Keep Ubuntu 24.04 as the Linux release build baseline and exercise the same release package on Debian.
+
+### Task 2 — 收齐原生平台证据 / Close native platform gates
+
+- [ ] Windows 在 PVE 跑 `python qa/nsh_desktop_ipc_windows.py baseline <server.exe> <host.exe>`，核对生产守卫下两端拒绝、无 pipe/profile/lock 残留。以获授权的标准账户，在已登录且可前台交互的桌面运行 Remote 验收。确认真实窗口、TokenWall 配对、Chat 和真实 IME、保存目标、重启回连与关闭。记录身份类别、交互会话和可见证据。 / Run the guarded baseline, then verify the visible Remote lifecycle in an authorized standard-user desktop session.
+- [ ] 根据 [Named Pipe 诊断回执](../runs/2026-11-23-nsh-panel-s1b-windows-named-pipe-verification.md) 使用专用诊断构建和隔离数据运行 `smoke`，验证同账户往返、第二个获授权账户拒绝、并发、退出与 EOF/清理。若会话或账户未获授权，记录阻塞并保留 Windows Local 生产守卫。 / Run the diagnostic smoke with authorized distinct identities. Record missing access as a blocked gate and preserve the production guard.
+- [ ] Debian 通过 SSH 用 `dbus-run-session`、`xvfb-run` 和 AT-SPI 运行 `qa/nsh_s3_chat/run_linux.py` 与 `run_remote_linux.py`，覆盖 Local/Remote、真实 IBus Pinyin、附件文件字节、代表性的 Teams/Workspace 写入和重启。macOS 保留本机可见桌面，按台账补齐当前包缺失证据。 / Run GTK Local/Remote and representative native round trips under virtual X11; use an active macOS desktop for missing evidence.
+
+### Task 3 — 结清 S5 台账 / Close S5 parity
+
+- [ ] 对照台账逐条核对剩余功能与旧入口。优先独立处理系统和 Telecom Alerts/未读、Dashboard Trace/Heartbeat 及受众、Chat Canvas/Workspace 和原生保存、第三方扩展安装/更新/卸载。每条先定位实际旧渲染点和 Core 策略，再验证真实页面、拒绝与效果。对无生产事实源或尚未支持的表面记录实证及保留路径或获批处置。 / Verify actual legacy behavior, Core audience and outcomes for open rows. Document and approve dispositions for surfaces without a live source or replacement.
+- [ ] Terminal、Standalone Viewer、DOM 已发布扩展分别记录当前入口、资源、准入、撤销/退出及生命周期。复用已提交回执，按当前候选包补变更影响的场景。 / Reuse existing evidence and retest affected lifecycle and access paths against the selected candidate.
+
+### Task 4 — 在隔离候选证明正式 Web 入口 / Prove production URLs in staging
+
+- [ ] 从旧 Router 与台账提取实际 URL 清单，逐一固定到 NSH 正式入口。保留查询、子路径与返回历史的业务语义，含 `/more`、`/more/alerts`、Dashboard 子路由及 `/dashboard/memory` 重定向、Settings、会话、项目、配对深链和独立消费者 URL。对现存布局恢复、旧有效身份及撤销身份写针对性回归。 / Build a testable legacy URL map from the real router and ledger. Preserve query, redirects, history, layout restore and identity behavior.
+- [ ] 使用隔离 Gateway、原生 TLS 与可信终止 TLS 反代各跑同一构建。在 390 px 和宽屏从正式 URL 验收直达、刷新、前进后退、实际 RPC 与授权结果、资源 MIME 和 `nsh.wasm` 加载。核对错误来源和未受信转发的拒绝。 / Run the same candidate over both TLS paths at phone and wide widths. Verify actual rendered content, scoped effects, assets and origin/trust checks.
+
+### Task 5 — 同版本签名包与整包回退 / Verify signed packages and whole-package rollback
+
+- [ ] 使用正式脚本构建同一候选提交的 macOS arm64、Linux x86_64、Windows x64 完整包和所需安装器、更新清单。核对包内实际 NSH 主入口、同版 Core 及各自 SHA-256。按发布契约区分更新签名与适用的 OS 签名/公证。 / Build the release matrix from one source revision and verify payload identity, update signatures and applicable OS signatures.
+- [ ] 对每个平台从已验签的上一版整包安装到隔离测试配置，再通过实际支持的更新路径升级，验证启动、版本、既有设备身份/目标和 SQLite 业务数据，演练恢复同一套旧包和资料。记录验签输出、迁移/回退兼容及重启结果。签名或回退证据缺失时保留门槛。 / Rehearse signed upgrade and rollback on each platform with representative existing state. Verify restored app, Core, trust and data.
+
+### Task 6 — 分别提交桌面和 Web 默认值 / Switch desktop and Web defaults
+
+- [ ] 所有前置门槛满足后，先提交正式桌面入口及对应打包接线，实装验证三平台 Local/Remote、批准的 Windows 约束和进程生命周期。 / Commit and verify desktop selection and packaging with the accepted Windows restrictions.
+- [ ] 独立提交 Gateway 正式浏览器入口切换，执行 Task 4 正式 URL 矩阵，并在切换后的实际整包复演 Task 5。每个提交附包和验证回执，保留可回退入口和整包。 / Commit the browser default separately and rerun the production URL and rollback matrices against the packaged result.
+
+### Task 7 — 依证据退役旧入口 / Retire legacy entry points by evidence
+
+- [ ] 从运行入口和资产加载逐项确定可移除的 Leptos 主 Panel 路由、构建与嵌入资产。保留仍有实证消费者的受控兼容能力。按可独立还原的改动提交，每步重跑剩余 URL、Terminal、Viewer、DOM、同源授权与发行检查。 / Retire routes, builds and embedded assets in reversible slices while proving each remaining consumer and release path.
+- [ ] 同步架构、发布、台账、最终回执及 `AGENTS.md` / `CLAUDE.md` 中受影响的入口描述。 / Synchronize the architecture, release docs, ledger, final receipt and affected project entry descriptions.
+
+## PVE 只读预检 / PVE read-only preflight
+
+2026-11-30 从开发机使用已知 SSH 主机密钥完成连接。 / Both hosts accepted SSH with existing known host keys on 2026-11-30.
+
+| SSH 主机 / Alias | 实测 / Observed | 执行条件 / Execution condition |
+|---|---|---|
+| `Windows-test` | Windows 11 Pro build 28000 x64，4 逻辑 CPU、约 12 GiB RAM、C: 空闲约 135 GiB。x64 MSVC 组件已发现，Python 和 NSH 命令可见。/ x64 MSVC, Python and NSH detected. | 当前 SSH PATH 未找到 Rust、clang、Node。确认版本及开发环境，交互用户可用性和测试账户权限单独核验。 / Verify tools and authorized interactive/test accounts independently. |
+| `Debian-test` | Debian 13 x86_64，4 vCPU、约 11 GiB RAM、home 所在盘空闲约 62 GiB；`/tmp` 为 5.9 GiB tmpfs。 / Debian 13 x86_64 with a 5.9 GiB tmpfs at `/tmp`. | D-Bus runner 可用。预检未找到 Rust、NSH、Xvfb、GTK/WebKitGTK 开发包和 AT-SPI Python 模块。 / D-Bus runner detected; provision the missing toolchain and GUI dependencies. |
+
+两台 PVE 的架构比此前 Lima Ubuntu ARM64 和 Parallels Windows ARM64 更贴近正式 x86_64 发行矩阵。Linux 的发行版、库版本、虚拟显示会话与 IBus 环境需记录。Windows 的 SSH 与已登录桌面需分别验收。构建性能将在首次同提交构建时测量。 / The PVE guests align more closely with the x86_64 release targets. Record distro, library and display/IME differences on Linux, and check Windows SSH and the interactive desktop separately. Measure build performance on the first same-revision build.
