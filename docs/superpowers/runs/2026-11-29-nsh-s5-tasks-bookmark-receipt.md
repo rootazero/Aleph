@@ -42,3 +42,12 @@
 | --- | --- |
 | `/tmp/aleph-s5-alert-targets-direct/web-report.json` | `73dcf7d88a1a290706d4465616afd03a69c22299d059c91451954179f22890c3` |
 | `/tmp/aleph-s5-alert-targets-proxy/web-report.json` | `2c3d62ce5ab167087b650df3a3d411af9c611a618e883adbee8e7b3f5a0097c2` |
+
+## Memory 告警实际投递 / Live Memory alert delivery
+
+隔离 Core 的真实定时器执行了一项归属已不存在成员的测试任务。执行时授权拒绝、任务停用，SQLite 记录一次永久失败及告警时间，实际 Memory 路径写入一份带同一任务标识的 Markdown 告警。此处覆盖永久失败到 Memory 的投递，连续失败阈值、冷却期和其他投递目标仍分开验收。/ The isolated Core timer ran a seeded job whose principal no longer existed. The Core refused execution, disabled the job and recorded one permanent failure and an alert timestamp in SQLite. The Memory destination persisted exactly one Markdown alert for that job. This covers permanent failure delivery to Memory. Threshold and cooldown behavior and other destinations are tracked separately.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| `/tmp/aleph-s5-cron-memory-delivery-final/report.json` | `9f541c54df5295ae02cc1bb95f46c94d4a63539b12fdce70777d9d37f1acbbef` |
+| Memory Markdown | `77c26341a8ec542499e6207a75bd32e2c0b028d1ba7a60b2bc3731221ed40786` |
