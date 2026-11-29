@@ -1,5 +1,5 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
-import { Button } from "nsh/base";
+import { Button, TextView } from "nsh/base";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 
 type Artifact = {
@@ -11,9 +11,15 @@ type Artifact = {
 
 type Preview = {
   id: string;
+  mime_type?: string;
   content: string;
   truncated: boolean;
 };
+
+function isMarkdown(mime: string | undefined) {
+  const mediaType = mime?.split(";", 1)[0]?.trim().toLowerCase();
+  return mediaType === "text/markdown" || mediaType === "text/x-markdown";
+}
 
 export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; close: () => void }) {
   const rows = signal<Artifact[] | null>(null);
@@ -124,7 +130,9 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
             <If when={preview()} else={<Text>Loading preview…</Text>}>
               {(text) => (
                 <Scroll class="flex-1" scrollbar>
-                  <Text class="whitespace-pre-wrap font-mono">{text().content}</Text>
+                  <If when={isMarkdown(text().mime_type)} else={<Text class="font-mono">{text().content}</Text>}>
+                    <TextView markdown={text().content} options={{ html: false, mdx: false }} links="report" selectable />
+                  </If>
                   <If when={text().truncated}><Text class="text-muted-foreground">Preview truncated.</Text></If>
                 </Scroll>
               )}

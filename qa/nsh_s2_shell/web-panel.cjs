@@ -877,11 +877,14 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     await (await chooser).setFiles(files);
   }
   const bytes = Buffer.from(fixture.text, 'utf8');
-  await pick([
+  const attachments = [
     { name: fixture.name, mimeType: 'text/plain', buffer: bytes },
     { name: fixture.image, mimeType: 'image/png', buffer: Buffer.from(fixture.image_base64, 'base64') },
-    { name: 'remove-before-send.txt', mimeType: 'text/plain', buffer: Buffer.from('Remove me') },
-  ]);
+  ];
+  if (fixture.markdown) {
+    attachments.push({ name: fixture.markdown.name, mimeType: 'text/markdown', buffer: Buffer.from(fixture.markdown.text) });
+  }
+  await pick([...attachments, { name: 'remove-before-send.txt', mimeType: 'text/plain', buffer: Buffer.from('Remove me') }]);
   const remove = page.getByRole('button', { name: 'Remove remove-before-send.txt', exact: true });
   await remove.click();
   await remove.waitFor({ state: 'hidden' });
@@ -895,10 +898,9 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
   const sends = chat.filter(({ request }) => request.method === 'chat.send' && request.params.message === 'Read the fixture attachment');
   assert.equal(sends.length, 1);
   const [frame] = sends;
-  assert.deepEqual(frame.request.params.attachments.toSorted((a, b) => a.name.localeCompare(b.name)), [
-    { name: fixture.name, mime_type: 'text/plain', data: bytes.toString('base64') },
-    { name: fixture.image, mime_type: 'image/png', data: fixture.image_base64 },
-  ].toSorted((a, b) => a.name.localeCompare(b.name)));
+  assert.deepEqual(frame.request.params.attachments.toSorted((a, b) => a.name.localeCompare(b.name)),
+    attachments.map(({ name, mimeType, buffer }) => ({ name, mime_type: mimeType, data: buffer.toString('base64') }))
+      .toSorted((a, b) => a.name.localeCompare(b.name)));
   const sessionKey = frame.response?.result?.session_key;
   assert.ok(sessionKey);
   await page.getByRole('button', { name: `Remove ${fixture.name}`, exact: true }).waitFor({ state: 'hidden' });
@@ -910,16 +912,27 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     const list = artifactFrames.find(({ request }) => request.method === 'artifacts.summary');
     assert.deepEqual(list?.request.params, { session_key: sessionKey });
     const rows = list?.response?.result?.items;
-    assert.deepEqual(rows.map(({ filename }) => filename).sort(), [fixture.name, fixture.image].sort());
+    assert.deepEqual(rows.map(({ filename }) => filename).sort(), attachments.map(({ name }) => name).sort());
     assert.ok(rows.every(row => !('url' in row)));
     const row = rows.find(({ filename }) => filename === fixture.name);
     const preview = artifactFrames.find(({ request }) => request.method === 'artifacts.read_text');
     assert.deepEqual(preview?.request.params, { session_key: sessionKey, id: row.id });
     assert.equal(preview?.response?.result?.content, fixture.text);
     await page.screenshot({ path: shot('chat-conversation-file-preview') });
+    await page.getByText('Back to files', { exact: true }).click();
+    await page.getByRole('button', { name: `Preview ${fixture.markdown.name}`, exact: true }).click();
+    const heading = page.getByText('Review notes', { exact: true });
+    await heading.waitFor();
+    await page.getByText('Approved for the fixture.', { exact: true }).waitFor();
+    const markdownRow = rows.find(({ filename }) => filename === fixture.markdown.name);
+    const markdown = artifactFrames.find(({ request }) => request.method === 'artifacts.read_text' && request.params.id === markdownRow.id);
+    assert.deepEqual(markdown?.request.params, { session_key: sessionKey, id: markdownRow.id });
+    assert.equal(markdown?.response?.result?.mime_type, 'text/markdown');
+    assert.equal(markdown?.response?.result?.content, fixture.markdown.text);
+    await page.screenshot({ path: shot('chat-conversation-markdown-preview') });
     await page.getByRole('button', { name: 'Close conversation files', exact: true }).click();
-    await page.getByText(fixture.text.trim(), { exact: true }).first().waitFor({ state: 'hidden' });
-    step('chat_conversation_files', { narrowWidth: 390, sessionKey, rows: rows.length });
+    await heading.waitFor({ state: 'hidden' });
+    step('chat_conversation_files', { narrowWidth: 390, sessionKey, rows: rows.length, markdownPreview: fixture.markdown.name });
   }
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });

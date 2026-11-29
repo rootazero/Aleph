@@ -723,7 +723,10 @@ verified = true'''), encoding='utf-8')
                     'chat_attachment': {'name': fixture_provider.ATTACHMENT_FILE, 'text': fixture_provider.ATTACHMENT_CONTENT,
                                         'image': fixture_provider.ATTACHMENT_IMAGE,
                                         'image_base64': fixture_provider.ATTACHMENT_IMAGE_BASE64,
-                                        'reply': fixture_provider.ATTACHMENT_REPLY} if args.chat_attachments else None,
+                                        'reply': fixture_provider.ATTACHMENT_REPLY,
+                                        'markdown': {'name': 's5-attachment-notes.md',
+                                                     'text': '# Review notes\n\n**Approved for the fixture.**\n'}
+                                        if args.conversation_files else None} if args.chat_attachments else None,
                     'conversation_files': args.conversation_files,
                     'agent_settings': args.agent_settings,
                     'agent_file_create': args.agent_file_create,
@@ -853,6 +856,9 @@ verified = true'''), encoding='utf-8')
                     saved = {record['filename']: path.with_suffix('.bin').read_bytes() for path, record in matches}
                     expected = {fixture_provider.ATTACHMENT_FILE: fixture_provider.ATTACHMENT_CONTENT.encode('utf-8'),
                                 fixture_provider.ATTACHMENT_IMAGE: base64.b64decode(fixture_provider.ATTACHMENT_IMAGE_BASE64)}
+                    markdown = fixture['chat_attachment']['markdown']
+                    if markdown:
+                        expected[markdown['name']] = markdown['text'].encode('utf-8')
                     require(len(matches) == len(expected) and saved == expected,
                             'The Gateway did not archive exactly the selected attachment bytes for the conversation')
                     require('attachment_image_received=True' in (out / 'provider.log').read_text(encoding='utf-8'),
