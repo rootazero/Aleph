@@ -447,9 +447,9 @@ def tabs(*tab_ids):
     return [{'plugin_id': 'aleph', 'tab_id': tab_id} for tab_id in tab_ids]
 
 
-def pairing_ticket(server, root, env):
+def pairing_ticket(server, root, env, user='u-owner'):
     result = subprocess.run(
-        [str(server), 'pair', '--user', 'u-owner'], cwd=root, env=env,
+        [str(server), 'pair', '--user', user], cwd=root, env=env,
         capture_output=True, text=True, timeout=60,
     )
     match = re.search(r'aleph-bt-[0-9a-f-]{36}', result.stdout)
@@ -652,11 +652,19 @@ verified = true'''), encoding='utf-8')
                         proxy, web_port, certificate = start_reverse_proxy(root, port, proxy_log)
                 if scheduled_job:
                     seed_scheduled_run(cron_db, scheduled_job)
+                log_member_ticket = None
                 if args.gateway_logs:
                     log_dir = aleph / 'logs'
                     log_dir.mkdir(exist_ok=True)
-                    (log_dir / 'aleph-qa-fixture.log').write_text(
-                        'qa INFO S5 synthetic info line\nqa WARN S5 synthetic warning line\n', encoding='utf-8')
+                    log_path = log_dir / 'aleph-qa-fixture.log'
+                    log_path.write_text('qa INFO S5 synthetic info line\nqa WARN S5 synthetic warning line\n', encoding='utf-8')
+                    # Core selects the newest file while the Gateway keeps writing its own log.
+                    fixture_mtime = time.time() + 3600
+                    os.utime(log_path, (fixture_mtime, fixture_mtime))
+                    with sqlite3.connect(aleph / 'data' / 'security.db') as db:
+                        db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
+                                   "VALUES ('u-s5-log-member', 'S5 log reader fixture', 'member', 'active', 1700000000)")
+                    log_member_ticket = pairing_ticket(args.server, root, env, 'u-s5-log-member')
                 # Web: the same TSX source from /v1/panel/ in Chrome.
                 if args.agent_catalog:
                     seed_agent_teams(aleph)
@@ -680,6 +688,7 @@ verified = true'''), encoding='utf-8')
                     'scheduled_job_editor': args.scheduled_job_editor,
                     'usage': args.usage,
                     'gateway_logs': args.gateway_logs,
+                    'log_member_ticket': log_member_ticket,
                     'gateway_behavior': args.gateway_behavior,
                     'provider_settings': args.provider_settings,
                     'embedding_settings': args.embedding_settings,

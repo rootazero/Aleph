@@ -15,7 +15,8 @@ export function Overview(props: { sdk: PanelSdk }) {
   const health = signal<Health | null>(null);
   const latency = signal<number | null>(null);
   const unreachable = signal(false);
-  const section = signal<"overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents">("overview");
+  const initialSection = sdk.intent()?.section === "logs" ? "logs" : "overview";
+  const section = signal<"overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents">(initialSection);
   const closeSection = () => section.set("overview");
   let read = 0;
   cleanup(() => { read += 1; });

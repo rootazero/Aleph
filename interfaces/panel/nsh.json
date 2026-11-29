@@ -7,7 +7,7 @@
   "capabilities": {
     "picker": true,
     "host": [
-      "aleph.rpc", "aleph.pair", "aleph.connect", "aleph.connection", "aleph.fontScale",
+      "aleph.rpc", "aleph.pair", "aleph.connect", "aleph.connection", "aleph.initialRoute", "aleph.fontScale",
       "aleph.voice.availability", "aleph.voice.capture", "aleph.voice.finish", "aleph.voice.cancel",
       "aleph.voice.vadReply", "aleph.voice.play", "aleph.voice.stop"
     ],

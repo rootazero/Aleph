@@ -27,6 +27,7 @@ import { Sidebar } from "./Sidebar";
 import type { PanelTab, PanelView, Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
+const OVERVIEW = "aleph:overview";
 
 const rpc = createPanelRpc((topic, envelope) => host.call(topic, envelope,
   envelope.voice_binding !== undefined && envelope.method === "voice.turn.capture"
@@ -68,6 +69,10 @@ export function Shell() {
   // The snapshot and storage key the current view was made from.
   let snapshot: unknown = null;
   let storageKey: string | null = null;
+  let initialRoute = platform.os === "web" && host.available()
+    ? host.call("aleph.initialRoute", null).then((route) => (route as { section?: unknown } | null)?.section === "logs"
+      ? { section: "logs" } : null, () => null)
+    : null;
 
   const load = async (loading: number) => {
     let next: unknown = null;
@@ -82,14 +87,18 @@ export function Shell() {
     const key = PanelModel.layoutKey(state.endpoint, state.subject);
     const stored = await Storage.getItem(key);
     if (loading !== generation()) return;
+    const route = identity && initialRoute ? await initialRoute : null;
+    if (loading !== generation()) return;
+    if (identity) initialRoute = null;
     const made = PanelModel.view(next, stored) as PanelView;
     snapshot = next;
     storageKey = key;
-    batch(() => {
+    const navigated = batch(() => {
       view.set(made);
       notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
+      return route !== null && next !== null && !made.projectionError && access.navigate(OVERVIEW, route);
     });
-    if (made.stored !== stored) await Storage.setItem(key, made.stored);
+    if (!navigated && made.stored !== stored) await Storage.setItem(key, made.stored);
   };
 
   const applyConnection = (state: unknown) => {
@@ -142,7 +151,13 @@ export function Shell() {
       void Storage.setItem(storageKey, stored);
       return true;
     },
-    intent: (key) => connection().state === "connected" ? intents.get(key) ?? null : null,
+    intent(key) {
+      if (connection().state !== "connected") return null;
+      const intent = intents.get(key) ?? null;
+      // Overview consumes its initial section once. Chat retains its session target.
+      if (key === OVERVIEW) intents.delete(key);
+      return intent;
+    },
     rememberChat(sessionKey) {
       if (connection().state !== "connected") return false;
       if (sessionKey === null) intents.delete("aleph:chat");
@@ -401,7 +416,7 @@ function ModuleSlot(props: {
     return <Unavailable title={tab?.label ?? slot.key} detail="This tab needs the classic Panel; it does not run in this renderer yet." />;
   }
   switch (slot.key) {
-    case "aleph:overview":
+    case OVERVIEW:
       return <Overview sdk={sdk} />;
     case "aleph:sessions":
       return <Sessions sdk={sdk} />;
