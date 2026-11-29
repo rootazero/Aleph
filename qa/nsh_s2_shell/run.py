@@ -777,6 +777,9 @@ verified = true'''), encoding='utf-8')
                                         'image': fixture_provider.ATTACHMENT_IMAGE,
                                         'image_base64': fixture_provider.ATTACHMENT_IMAGE_BASE64,
                                         'reply': fixture_provider.ATTACHMENT_REPLY,
+                                        'jpeg': {'name': 's5-attachment-image.jpg',
+                                                 'data': '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q=='}
+                                        if args.conversation_files else None,
                                         'markdown': {'name': 's5-attachment-notes.md',
                                                      'text': '# Review notes\n\n**Approved for the fixture.**\n'}
                                         if args.conversation_files else None} if args.chat_attachments else None,
@@ -913,6 +916,9 @@ verified = true'''), encoding='utf-8')
                     markdown = fixture['chat_attachment']['markdown']
                     if markdown:
                         expected[markdown['name']] = markdown['text'].encode('utf-8')
+                    jpeg = fixture['chat_attachment']['jpeg']
+                    if jpeg:
+                        expected[jpeg['name']] = base64.b64decode(jpeg['data'])
                     require(len(matches) == len(expected) and saved == expected,
                             'The Gateway did not archive exactly the selected attachment bytes for the conversation')
                     require('attachment_image_received=True' in (out / 'provider.log').read_text(encoding='utf-8'),
@@ -1101,7 +1107,7 @@ def main():
     parser.add_argument('--chat-approval', action='store_true', help='verify an isolated execution approval and its file effect')
     parser.add_argument('--phone-alerts', action='store_true', help='resolve the isolated approval from Phone More → Alerts')
     parser.add_argument('--chat-attachments', action='store_true', help='verify the selected Chat files reach the Gateway and image provider')
-    parser.add_argument('--conversation-files', action='store_true', help='verify the scoped file list and text, Markdown and PNG previews')
+    parser.add_argument('--conversation-files', action='store_true', help='verify the scoped file list and text, Markdown, PNG and JPEG previews')
     parser.add_argument('--memory-settings', action='store_true', help='verify persisted Gateway memory enablement')
     parser.add_argument('--session-history', action='store_true', help='verify scoped archived session summary pagination')
     parser.add_argument('--session-preview', action='store_true', help='also verify an archived transcript preview')

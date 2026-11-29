@@ -1119,6 +1119,9 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
   if (fixture.markdown) {
     attachments.push({ name: fixture.markdown.name, mimeType: 'text/markdown', buffer: Buffer.from(fixture.markdown.text) });
   }
+  if (fixture.jpeg) {
+    attachments.push({ name: fixture.jpeg.name, mimeType: 'image/jpeg', buffer: Buffer.from(fixture.jpeg.data, 'base64') });
+  }
   await pick([...attachments, { name: 'remove-before-send.txt', mimeType: 'text/plain', buffer: Buffer.from('Remove me') }]);
   const remove = page.getByRole('button', { name: 'Remove remove-before-send.txt', exact: true });
   await remove.click();
@@ -1166,23 +1169,33 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     assert.equal(markdown?.response?.result?.content, fixture.markdown.text);
     await page.screenshot({ path: shot('chat-conversation-markdown-preview') });
     await page.getByText('Back to files', { exact: true }).click();
-    const imageRow = rows.find(({ filename }) => filename === fixture.image);
-    assert.equal(imageRow.image_preview, true);
-    await page.getByRole('button', { name: `Preview ${fixture.image}`, exact: true }).click();
-    const image = page.getByLabel(`Image preview for ${fixture.image}`, { exact: true }).locator('img');
-    await image.waitFor();
-    await image.evaluate(element => element.decode());
-    assert.equal(await image.evaluate(element => element.naturalWidth), 1);
-    const raster = artifactFrames.find(({ request }) => request.method === 'artifacts.read_image');
-    assert.deepEqual(raster?.request.params, { session_key: sessionKey, id: imageRow.id });
-    assert.equal(raster?.response?.result?.mime_type, 'image/png');
-    assert.equal(raster?.response?.result?.data, fixture.image_base64);
-    assert.equal('url' in raster.response.result, false);
+    async function verifyRaster(name, mime, data) {
+      const row = rows.find(({ filename }) => filename === name);
+      assert.equal(row.image_preview, true);
+      await page.getByRole('button', { name: `Preview ${name}`, exact: true }).click();
+      const image = page.getByLabel(`Image preview for ${name}`, { exact: true }).locator('img');
+      await image.waitFor();
+      assert.deepEqual(await image.evaluate(async element => {
+        await element.decode();
+        return [element.naturalWidth, element.naturalHeight];
+      }), [1, 1]);
+      const raster = artifactFrames.find(({ request }) => request.method === 'artifacts.read_image' && request.params.id === row.id);
+      assert.deepEqual(raster?.request.params, { session_key: sessionKey, id: row.id });
+      assert.equal(raster?.response?.result?.mime_type, mime);
+      assert.equal(raster?.response?.result?.data, data);
+      assert.equal('url' in raster.response.result, false);
+      return image;
+    }
+    const png = await verifyRaster(fixture.image, 'image/png', fixture.image_base64);
     await page.screenshot({ path: shot('chat-conversation-image-preview') });
+    await page.getByText('Back to files', { exact: true }).click();
+    await png.waitFor({ state: 'hidden' });
+    const jpeg = await verifyRaster(fixture.jpeg.name, 'image/jpeg', fixture.jpeg.data);
+    await page.screenshot({ path: shot('chat-conversation-jpeg-preview') });
     await page.getByRole('button', { name: 'Close conversation files', exact: true }).click();
-    await image.waitFor({ state: 'hidden' });
+    await jpeg.waitFor({ state: 'hidden' });
     step('chat_conversation_files', { narrowWidth: 390, sessionKey, rows: rows.length,
-      markdownPreview: fixture.markdown.name, imagePreview: fixture.image });
+      markdownPreview: fixture.markdown.name, imagePreviews: [fixture.image, fixture.jpeg.name] });
   }
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
