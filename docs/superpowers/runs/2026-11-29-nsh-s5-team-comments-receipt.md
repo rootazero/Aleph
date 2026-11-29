@@ -25,3 +25,15 @@ NSH [创建表单](../../../interfaces/panel/modules/TeamTaskCreate.tsx) 复用�
   - 反代 / Trusted proxy `/tmp/aleph-s5-team-create-proxy/web-report.json` · SHA-256 `9f16a57f4e03ddc88ebb01ce0efa8d3d63abdd7c42ef0f8ecf3fc9ae6e406731`.
 
 原生包输入、负责人指派、团队管理和其余任务写操作继续在 S5 验收。/ Native package input, assignment, team management and the remaining task writes stay on the S5 checklist.
+
+## 暂停与恢复任务 / Pause and resume tasks
+
+[Teams 任务详情](../../../interfaces/panel/modules/Teams.tsx) 挂载现有 `teams.task.pause` 和 `teams.task.resume`。按钮按 [Core 工作流规则](../../../src/gateway/handlers/teams/workflow.rs) 出现。每次操作发送选中任务 ID 与幂等键，处理后重新从任务板读取状态。/ The task drawer uses the existing pause and resume handlers and follows their admitted states. Each action sends the selected task ID and an idempotency key, then reloads the board.
+
+- 172 项 NSH 测试、类型检查、46 项 Web Host 测试、Web 打包和 Core 构建通过。/ The NSH suite, type check, Web host suite and both builds passed.
+- Core SHA-256 `ebf277048c520fb0048fdf876590e9fc01034d6fb17e42e4e8d1b706933221e8`，Web 入口 SHA-256 `08bdfe72e7bfbdb9a5e2beb37ca189a46518fcb1cf99105db729013b4c1f3d11`。/ Both runs used these exact artifacts.
+- Chromium 390 × 844 直连与受信反代分别验证了同一未指派任务 `pending → paused → pending`，每步核对 Core RPC、任务板读取、按钮状态和 SQLite。/ Both TLS paths verified the transition on the same unassigned task through the RPC, board readback, controls and database.
+  - 直连 / Direct `/tmp/aleph-s5-team-lifecycle-direct/web-report.json` · SHA-256 `1cb4b31c6a0cbf518c9d4ab120e60958c8fe397278c85aa3d41a72c26f6dbbe0`.
+  - 反代 / Trusted proxy `/tmp/aleph-s5-team-lifecycle-proxy/web-report.json` · SHA-256 `abadb0600f60228dc7d2641c6a1aa32a8e18417ace945fbb217ab2009ae38139`.
+
+原生输入、已指派任务的调度以及审核状态恢复仍待实际验收。/ Native input, dispatch of assigned tasks and restoration to review remain open.
