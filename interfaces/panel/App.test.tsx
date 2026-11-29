@@ -294,8 +294,16 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
     },
     "cron.runs": () => ({ runs: [] }),
     "cron.update": (params) => {
-      expect(params).toEqual({ job_id: created.id, name: "One time QA revised" });
-      created.name = "One time QA revised";
+      const fields = params as Record<string, unknown>;
+      if ("failure_alert" in fields) {
+        expect(params).toEqual({ job_id: created.id, failure_alert: {
+          after: 2, cooldown_ms: 3600000, target: { kind: "Gateway", channel: "fixture", chat_id: "room" },
+        } });
+        created.failure_alert = fields.failure_alert;
+      } else {
+        expect(params).toEqual({ job_id: created.id, name: "One time QA revised" });
+        created.name = "One time QA revised";
+      }
       return { job: created };
     },
   }) } });
@@ -315,6 +323,15 @@ test("Scheduled job editor preserves a single-time schedule when only the name c
   await app.press("Save job changes");
   await app.waitFor("Scheduled job updated.");
   await app.waitFor("One time QA revised · Disabled");
+  await app.press("label:Open scheduled job One time QA revised");
+  await app.press("Edit scheduled job");
+  await app.press("label:Enable failure alert");
+  await app.type("label:Failure alert channel", "fixture");
+  await app.type("label:Failure alert conversation", "room");
+  await app.press("Save job changes");
+  await app.waitFor("Scheduled job updated.");
+  await app.press("label:Open scheduled job One time QA revised");
+  await app.waitFor("Failure alert · After 2 consecutive failures");
 });
 
 test("Dashboard subagents refreshes the scoped tree after an event or live gap", async () => {

@@ -823,6 +823,7 @@ verified = true'''), encoding='utf-8')
                             'Scheduled date changed during metadata edit')
                     require(data['prompt'] == 'Synthetic schedule editor prompt' and data['tags'] == ['qa', 's5'],
                             'Scheduled job content did not persist')
+                    require(data.get('failure_alert') is None, 'Cleared failure alert still exists in SQLite')
                 if args.agent_file_edit:
                     edited_file = aleph / 'agents' / 'main' / 'S5-QA.md'
                     require(edited_file.read_text(encoding='utf-8') == 'Updated S5 persona contents\nSecond line',

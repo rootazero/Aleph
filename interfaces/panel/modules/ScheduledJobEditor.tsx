@@ -1,7 +1,7 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button, Checkbox, Input, Radio, RadioGroup } from "nsh/base";
 import { type PanelSdk, RpcError } from "../shell/sdk";
-import type { Job, Schedule } from "./ScheduledJobs";
+import type { FailureAlert, FailureAlertTarget, Job, Schedule } from "./ScheduledJobs";
 
 const SCHEDULES = [
   { kind: "cron", label: "Cron expression" },
@@ -10,7 +10,29 @@ const SCHEDULES = [
 ] as const;
 
 type ScheduleKind = Schedule["kind"];
-type Fields = Partial<Pick<Job, "name" | "agent_id" | "prompt" | "enabled" | "tags" | "session_target" | "schedule_kind">>;
+type Fields = Partial<Pick<Job, "name" | "agent_id" | "prompt" | "enabled" | "tags" | "session_target" | "schedule_kind" | "failure_alert">>;
+
+function sameFailureAlert(first: FailureAlert | null, second: FailureAlert | null): boolean {
+  if (!first || !second) return first === second;
+  if (first.after !== second.after || first.cooldown_ms !== second.cooldown_ms) return false;
+  const saved = first.target;
+  const expected = second.target;
+  if (saved.kind === "Gateway" && expected.kind === "Gateway") {
+    return saved.channel === expected.channel && saved.chat_id === expected.chat_id &&
+      (saved.format ?? null) === (expected.format ?? null);
+  }
+  if (saved.kind === "Webhook" && expected.kind === "Webhook") {
+    const headers = Object.entries(saved.headers ?? {});
+    return saved.url === expected.url && (saved.method ?? null) === (expected.method ?? null) &&
+      headers.length === Object.keys(expected.headers ?? {}).length &&
+      headers.every(([name, value]) => Object.hasOwn(expected.headers ?? {}, name) && expected.headers?.[name] === value);
+  }
+  if (saved.kind === "Memory" && expected.kind === "Memory") {
+    return (saved.importance ?? null) === (expected.importance ?? null) &&
+      JSON.stringify(saved.tags ?? []) === JSON.stringify(expected.tags ?? []);
+  }
+  return false;
+}
 
 function milliseconds(value: string, minimum: number): number {
   const number = Number(value);
@@ -78,6 +100,15 @@ export function ScheduledJobEditor(props: {
   const anchor = signal(schedule?.kind === "every" && schedule.anchor_ms != null ? String(schedule.anchor_ms) : "");
   const deleteAfterRun = signal(schedule?.kind === "at" ? schedule.delete_after_run ?? false : true);
   const scheduleEdited = signal(false);
+  const originalAlert = job?.failure_alert ?? null;
+  const alertEnabled = signal(originalAlert !== null);
+  const alertKind = signal<FailureAlertTarget["kind"]>(originalAlert?.target.kind ?? "Gateway");
+  const alertThreshold = signal(String(originalAlert?.after ?? 2));
+  const alertCooldown = signal(String(originalAlert?.cooldown_ms ?? 3600000));
+  const alertChannel = signal(originalAlert?.target.kind === "Gateway" ? originalAlert.target.channel : "");
+  const alertConversation = signal(originalAlert?.target.kind === "Gateway" ? originalAlert.target.chat_id : "");
+  const alertUrl = signal(originalAlert?.target.kind === "Webhook" ? originalAlert.target.url : "");
+  const alertEdited = signal(false);
   const saving = signal(false);
   const uncertain = signal(false);
   const error = signal<string | null>(null);
@@ -102,6 +133,46 @@ export function ScheduledJobEditor(props: {
     }
   }
 
+  function updateAlert(change: () => void) {
+    change();
+    alertEdited.set(true);
+  }
+
+  function buildAlert(): FailureAlert | null {
+    if (!alertEnabled()) return null;
+    const after = Number(alertThreshold());
+    const cooldown = Number(alertCooldown());
+    if (!/^\d+$/.test(alertThreshold()) || !Number.isInteger(after) || after < 1 || after > 0xffffffff) {
+      throw new Error("Enter a positive whole number for the failure threshold.");
+    }
+    if (!/^\d+$/.test(alertCooldown()) || !Number.isSafeInteger(cooldown)) {
+      throw new Error("Enter the cooldown in whole milliseconds.");
+    }
+    let target: FailureAlertTarget;
+    const previous = originalAlert?.target;
+    switch (alertKind()) {
+      case "Gateway": {
+        const channel = alertChannel().trim();
+        const chatId = alertConversation().trim();
+        if (!channel || !chatId) throw new Error("Enter the alert channel and conversation.");
+        target = { ...(previous?.kind === "Gateway" ? previous : {}), kind: "Gateway", channel, chat_id: chatId };
+        break;
+      }
+      case "Webhook": {
+        const url = alertUrl().trim();
+        if (!url) throw new Error("Enter the alert webhook URL.");
+        target = previous?.kind === "Webhook" && previous.url === url
+          ? previous
+          : { kind: "Webhook", url };
+        break;
+      }
+      case "Memory":
+        target = previous?.kind === "Memory" ? previous : { kind: "Memory" };
+        break;
+    }
+    return { after, cooldown_ms: cooldown, target };
+  }
+
   async function save() {
     if (locked() || !sdk.active()) return;
     error.set(null);
@@ -115,6 +186,10 @@ export function ScheduledJobEditor(props: {
       if (!job || sessionTarget() !== job.session_target) fields.session_target = sessionTarget();
       if (!job || tags() !== (job.tags?.join(", ") ?? "")) fields.tags = tags().split(",").map((tag) => tag.trim()).filter(Boolean);
       if (!job || scheduleEdited()) fields.schedule_kind = buildSchedule();
+      if (alertEdited()) {
+        const alert = buildAlert();
+        if (!sameFailureAlert(originalAlert, alert)) fields.failure_alert = alert;
+      }
     } catch (failure) {
       if (failure instanceof Error) error.set(failure.message);
       return;
@@ -139,6 +214,7 @@ export function ScheduledJobEditor(props: {
             const field = key as keyof Fields;
             if (field === "schedule_kind") return !sameSchedule(saved.schedule_kind, fields.schedule_kind ?? null);
             if (field === "tags") return JSON.stringify(saved.tags ?? []) !== JSON.stringify(fields.tags);
+            if (field === "failure_alert") return !sameFailureAlert(saved.failure_alert ?? null, fields.failure_alert ?? null);
             return saved[field] !== fields[field];
           })) {
         uncertain.set(true);
@@ -208,6 +284,35 @@ export function ScheduledJobEditor(props: {
         <Text class="text-foreground">Tags, separated by commas</Text>
         <Input accessibilityLabel="Scheduled job tags" value={tags()} onChange={({ value }) => tags.set(value)} disabled={locked()} />
         <Checkbox checked={enabled()} onChange={({ checked }) => enabled.set(checked)} disabled={locked()}><Text>Enabled</Text></Checkbox>
+        <Checkbox accessibilityLabel="Enable failure alert" checked={alertEnabled()} disabled={locked()}
+          onChange={({ checked }) => updateAlert(() => alertEnabled.set(checked))}><Text>Enable failure alert</Text></Checkbox>
+        <If when={alertEnabled()}>
+          <Text class="text-foreground">Consecutive failures</Text>
+          <Input accessibilityLabel="Failure threshold" value={alertThreshold()} disabled={locked()}
+            onChange={({ value }) => updateAlert(() => alertThreshold.set(value))} />
+          <Text class="text-foreground">Cooldown in milliseconds</Text>
+          <Input accessibilityLabel="Failure alert cooldown" value={alertCooldown()} disabled={locked()}
+            onChange={({ value }) => updateAlert(() => alertCooldown.set(value))} />
+          <RadioGroup accessibilityLabel="Failure alert target" class="flex-row flex-wrap gap-2">
+            <Each of={["Gateway", "Webhook", "Memory"] as const} key={(target) => target}>
+              {(target) => <Radio accessibilityLabel={`Alert via ${target()}`} checked={alertKind() === target()} disabled={locked()}
+                onChange={({ checked }) => { if (checked) updateAlert(() => alertKind.set(target())); }}><Text>{target()}</Text></Radio>}
+            </Each>
+          </RadioGroup>
+          <If when={alertKind() === "Gateway"}>
+            <Text class="text-foreground">Channel</Text>
+            <Input accessibilityLabel="Failure alert channel" value={alertChannel()} disabled={locked()}
+              onChange={({ value }) => updateAlert(() => alertChannel.set(value))} />
+            <Text class="text-foreground">Conversation</Text>
+            <Input accessibilityLabel="Failure alert conversation" value={alertConversation()} disabled={locked()}
+              onChange={({ value }) => updateAlert(() => alertConversation.set(value))} />
+          </If>
+          <If when={alertKind() === "Webhook"}>
+            <Text class="text-foreground">Webhook URL</Text>
+            <Input accessibilityLabel="Failure alert webhook URL" value={alertUrl()} disabled={locked()}
+              onChange={({ value }) => updateAlert(() => alertUrl.set(value))} />
+          </If>
+        </If>
         <If when={error()}><Text class="text-destructive">{error()}</Text></If>
         <View class="flex-row flex-wrap gap-2">
           <Button onPress={() => props.onCancel(uncertain())} disabled={saving()}><Text>Return to scheduled jobs</Text></Button>
