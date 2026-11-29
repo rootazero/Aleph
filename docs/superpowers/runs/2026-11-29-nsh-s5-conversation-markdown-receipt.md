@@ -20,4 +20,9 @@ Core `artifacts.read_image` 在读取前复用会话可见性检查，单次最�
 - 受信反代 / Trusted proxy `/tmp/aleph-s5-conversation-image-proxy/web-report.json` · SHA-256 `015cdafd41e46290853be1b7b78ee83bed4f5489da7cf2e2c86f02641f210ccc`.
 - Core SHA-256 `552b57cad82c760ba2cbde65b29eb68851e53557bac7e3f1d0dd77d61623a50c` · Web index SHA-256 `bed39818405e8321355175b644afdd211cf5a7878928d196509a8cf6c743175d`.
 
-JPEG 浏览器解码、下载和图片预览的原生包验收仍待完成。/ JPEG browser decoding, downloads and native-package image preview evidence remain open.
+第二轮双路径验收沿用同一 Core 和 Web 包，核对四个文件的归档字节、PNG 与 JPEG 各自的文件 ID 和 MIME、浏览器解码为 1 × 1，以及返回列表或关闭后清理。/ On the same build, both paths also checked the four archived files byte for byte, each raster response’s ID and MIME type, 1 × 1 browser decoding and teardown.
+
+- 直连 / Direct `/tmp/aleph-s5-conversation-jpeg-direct/web-report.json` · SHA-256 `5b36d44a3c2ab6374ccc57158d4133e543f99ec0953cf25379ffdabd4dbb87dc`.
+- 受信反代 / Trusted proxy `/tmp/aleph-s5-conversation-jpeg-proxy/web-report.json` · SHA-256 `62c5598d78d9d2ecf4b0f6fb1fc6d94c613eaf69bcf7475a846c8b4437f01636`.
+
+下载和图片预览的原生包验收仍待完成。/ Downloads and native-package image preview evidence remain open.
