@@ -17,7 +17,7 @@
 
 ## 投递与告警详情 / Delivery and failure alert details
 
-任务详情展示 Core 返回的上次投递状态、各次运行的投递状态、失败告警阈值、冷却时间及目标类型。两条 390 px TLS 路径均读回上次投递成功、运行投递成功及三次失败后向 Memory 告警的配置，冷却为 90 秒。测试数据从 SQLite 加载，经真实 Core 读取。此结果覆盖配置与状态的显示，实际通知投递和配置编辑仍待验收。/ Both 390 px paths verified the job and run delivery status and the configured Memory alert threshold and cooldown using seeded SQLite records and the real Core. Sending alerts and editing their configuration remain open.
+任务详情展示 Core 返回的上次投递状态、各次运行的投递状态、失败告警阈值、冷却时间及目标类型。两条 390 px TLS 路径均读回上次投递成功、运行投递成功及三次失败后向 Memory 告警的配置，冷却为 90 秒。测试数据从 SQLite 加载，经真实 Core 读取。失效通知的实际投递另行验收。/ Notification delivery is tracked separately from configuration editing.
 
 | 证据 / Evidence | SHA-256 |
 | --- | --- |
@@ -35,3 +35,10 @@
 | Web `index.html` | `9a5493cc2d1dbf0a243e89ca676f673f72129fbb68364c2057bdb228fc53a7f8` |
 | `/tmp/aleph-s5-alert-edit-direct-final/web-report.json` | `3066e1e6fdfca1f692059408f6ad50ab8c2178dd75e3b1f9db7224230e41de99` |
 | `/tmp/aleph-s5-alert-edit-proxy-final/web-report.json` | `d3a6ee69cbedeb6539e7db68b6e55e4467803e1cb2caf9cf6f0187a063523ec3` |
+
+同一 Web 包的追加验收将停用任务的目标从 Gateway 依次改为 Memory、Webhook，再清除告警。两条路径均核对 `cron.update`、随后的 `cron.list`、详情页的目标类型及最终 SQLite 状态。/ A second run with the same Web package changed the disabled job from Gateway to Memory to Webhook before clearing the alert. Both paths verified the update, subsequent list read, rendered target and final SQLite state.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| `/tmp/aleph-s5-alert-targets-direct/web-report.json` | `73dcf7d88a1a290706d4465616afd03a69c22299d059c91451954179f22890c3` |
+| `/tmp/aleph-s5-alert-targets-proxy/web-report.json` | `2c3d62ce5ab167087b650df3a3d411af9c611a618e883adbee8e7b3f5a0097c2` |
