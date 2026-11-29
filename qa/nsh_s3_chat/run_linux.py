@@ -90,7 +90,7 @@ def read_run_observation(endpoint, session=None, cursor=None):
             return session, history['run_observation']
 
 
-def exercise(pid, root, ready, release, observation_endpoint=None):
+def exercise(pid, root, ready, release, observation_endpoint=None, attachment=None):
     observe(pid, lambda item: item.name == 'Connection: Connected', 'connected')
     window = one_window(pid)
     window_decimal = str(int(window, 16))
@@ -98,11 +98,41 @@ def exercise(pid, root, ready, release, observation_endpoint=None):
     tab = observe(pid, lambda item: item.name == 'Open Chat', 'Chat tab')
     action = tab.queryAction()
     s2.require(action.nActions > 0 and action.doAction(0), 'could not activate the Chat tab')
+    if attachment is not None:
+        attach = observe(pid, lambda item: item.name == 'Attach files', 'attachment button')
+        action = attach.queryAction()
+        s2.require(action.nActions > 0 and action.doAction(0), 'could not open the native picker')
+        observe(pid, lambda item: item.name == 'Open' and item.getRoleName() == 'push button', 'native Open panel')
+        xdotool('key', 'ctrl+l')
+        xdotool('type', '--clearmodifiers', str(attachment.parent) + '/')
+        xdotool('key', 'Return')
+        row = observe(pid, lambda item: item.name and item.name.startswith(attachment.name)
+                      and item.getRoleName() == 'table row', 'fixture in native picker')
+        bounds = row.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+        s2.require(bounds.width > 0 and bounds.height > 0, f'invalid picker row bounds: {bounds}')
+        xdotool('mousemove', str(bounds.x + min(60, bounds.width // 2)), str(bounds.y + bounds.height // 2),
+                'click', '1')
+        open_button = observe(pid, lambda item: item.name == 'Open' and item.getRoleName() == 'push button'
+                              and item.getState().contains(pyatspi.STATE_SENSITIVE), 'open selected file')
+        action = open_button.queryAction()
+        s2.require(action.nActions > 0 and action.doAction(0), 'could not confirm the selected file')
+        observe(pid, lambda item: item.name == attachment.name and item.getRoleName() == 'label'
+                and item.parent.getRoleName() != 'table cell', 'attachment draft')
+        xdotool('windowactivate', '--sync', window_decimal)
     composer = observe(pid, lambda item: item.name == 'Message', 'composer')
     bounds = composer.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
     s2.require(bounds.width > 0 and bounds.height > 0, f'invalid composer bounds: {bounds}')
     xdotool('mousemove', '--window', window_decimal,
             str(bounds.x + bounds.width // 2), str(bounds.y + bounds.height // 2), 'click', '1')
+    if attachment is not None:
+        xdotool('type', '--clearmodifiers', 'Read the fixture attachment')
+        send = observe(pid, lambda item: item.name == 'Send' and item.getRoleName() == 'push button'
+                       and item.getState().contains(pyatspi.STATE_SENSITIVE), 'send attachment', 8)
+        action = send.queryAction()
+        s2.require(action.nActions > 0 and action.doAction(0), 'could not send the attachment')
+        observe(pid, lambda item: fixture_provider.ATTACHMENT_REPLY in (item.name or ''),
+                'attachment reply', 20)
+        return window
     xdotool('type', '--clearmodifiers', 'desktophello')
     xdotool('key', 'Return')
     deadline = time.monotonic() + 22
@@ -214,7 +244,10 @@ def main():
     parser.add_argument('--shell', required=True, type=Path)
     parser.add_argument('--observation', action='store_true', help='also verify native task recovery')
     parser.add_argument('--agent-file', action='store_true', help='also verify an Agent workspace edit on disk')
+    parser.add_argument('--attachment', action='store_true', help='also verify GTK file selection and the Core archive')
     args = parser.parse_args()
+    if args.attachment and args.observation:
+        parser.error('--attachment cannot be combined with the held-reply --observation fixture')
     server_path, shell_path = args.server.resolve(strict=True), args.shell.resolve(strict=True)
     root = Path(tempfile.mkdtemp(prefix='aleph-linux-chat-'))
     print('Evidence directory:', root, flush=True)
@@ -227,6 +260,11 @@ def main():
     if args.agent_file:
         workspace_file.parent.mkdir(parents=True)
         workspace_file.write_text('Synthetic native persona', encoding='utf-8')
+    attachment = None
+    if args.attachment:
+        attachment = root / 'picker' / 'native-fixture.txt'
+        attachment.parent.mkdir()
+        attachment.write_bytes(b'NSH desktop attachment QA\n')
     ready, release = root / 'reply-ready', root / 'reply-release'
     provider = fixture_provider.install(aleph, ready, release, root / 'unused-web-release',
                                        root / 'provider.log')
@@ -257,7 +295,11 @@ def main():
                     'ALEPH_SHELL_HOTKEY': 'disabled',
                 }, stdout=panel_log, stderr=panel_log)
                 window = exercise(shell.pid, root, ready, release,
-                                  observation_endpoint=endpoint if args.observation else None)
+                                  observation_endpoint=endpoint if args.observation else None,
+                                  attachment=attachment)
+                if attachment is not None:
+                    evidence = fixture_provider.verify_archived_attachment(aleph, attachment)
+                    print('PASS GTK attachment:', json.dumps(evidence), flush=True)
                 if args.observation:
                     exercise_observation(shell.pid, aleph)
                 if args.agent_file:

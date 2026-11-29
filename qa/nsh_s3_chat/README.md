@@ -74,6 +74,8 @@ The runner prints the isolated evidence directory. It verifies one titled Aleph 
 
 加 `--agent-file` 后，运行器打开 Agent 目录与详情，编辑隔离 Agent 的测试文件，并核对界面回读与磁盘内容。/ Add `--agent-file` to open the Agent directory and detail, edit a fixture file, and compare the Panel readback with the contents on disk.
 
+也可加 `--attachment`，在 GTK 原生 Open 面板选择文件、确认草稿并核对 Core 的单份归档与原始字节。这个模式使用附件专用回执。/ Add `--attachment` to select a file through the native GTK Open panel, confirm the draft, and verify a single byte-identical Core archive. This mode uses a dedicated attachment reply.
+
 ## Linux GTK Remote Chat / Linux GTK 远程会话
 
 In an isolated Ubuntu X11 session with `python3-pyatspi`, Openbox, Xvfb, `xdotool`, `wmctrl`, and OpenSSL, run:
