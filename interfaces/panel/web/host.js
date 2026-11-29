@@ -123,7 +123,7 @@ export async function createHost(player, env = globalThis) {
     if (location.hash === "#/more/alerts") return { overlay: "alerts" };
     const settings = SETTINGS_ROUTES.get(location.hash);
     if (settings) return { settings };
-    const section = DASHBOARD_ROUTES.get(location.hash);
+    const section = location.hash === "#/dashboard/tasks" ? "jobs" : DASHBOARD_ROUTES.get(location.hash);
     if (section) return { section };
     const moduleRoute = MODULE_ROUTES.get(location.hash);
     if (moduleRoute) return moduleRoute;

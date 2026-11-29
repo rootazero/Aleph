@@ -274,9 +274,14 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   assert.equal(env.location.hash, "#/dashboard/runtimes");
   assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "runtimes" });
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "runtimes" } });
-  env.location.hash = "#/dashboard/cron";
-  listeners.get("popstate")();
-  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "jobs" } });
+  for (const hash of ["#/dashboard/cron", "#/dashboard/tasks"]) {
+    env.location.hash = hash;
+    listeners.get("popstate")();
+    assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "jobs" });
+    assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "jobs" } });
+  }
+  assert.deepEqual(await host.call("aleph.navigate", { section: "jobs" }), { result: null });
+  assert.equal(env.location.hash, "#/dashboard/cron");
   env.location.hash = "#/dashboard/subagents";
   listeners.get("popstate")();
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "subagents" } });
@@ -322,7 +327,7 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   env.location.hash = "";
   const ordinary = await createHost(player, env);
   assert.equal(await ordinary.call("aleph.initialRoute", null), null);
-  for (const hash of ["#/unknown", "#/settings/security", "#/settings/appearance/", "#/dashboard/tasks", "#/dashboard/trace", "#/dashboard/logs?lines=500", "#/dashboard/logs/", "#/dashboard/%6cogs", "#%2Fdashboard%2Flogs"]) {
+  for (const hash of ["#/unknown", "#/settings/security", "#/settings/appearance/", "#/dashboard/trace", "#/dashboard/logs?lines=500", "#/dashboard/logs/", "#/dashboard/%6cogs", "#%2Fdashboard%2Flogs"]) {
     env.location.hash = hash;
     const other = await createHost(player, env);
     assert.deepEqual(await other.call("aleph.initialRoute", null), { section: "overview" }, hash);
