@@ -327,6 +327,12 @@ def seed_observation(aleph, task_activity=False):
             tasks.execute('''INSERT INTO coord_task_comments
                 (id, task_id, author, body, created_at)
                 VALUES ('s5-comment', 's4-visible-task', 's5-reviewer', 'Ready for the release review', 2)''')
+            tasks.executemany('''INSERT INTO coord_task_journals
+                (task_id, agent_id, summary, decisions, artifacts_ref, next_steps, confidence, created_at)
+                VALUES (?, 's5-reviewer', ?, '["Keep the checklist"]', '["release.md"]', '["Publish the notes"]', 80, 2)''', [
+                ('s4-visible-task', 'Recorded the release decision'),
+                ('s4-other-task', 'Private exit journal'),
+            ])
     return str(coord)
 
 
