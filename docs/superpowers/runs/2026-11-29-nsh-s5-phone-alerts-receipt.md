@@ -18,6 +18,13 @@
 - 受信反代 / Trusted proxy `/tmp/aleph-s5-phone-count-proxy2/web-report.json` · SHA-256 `d0fc239a361b50b01577677684c070393b68a9bad6216ece3bb1dd8339b89293`.
 - Web index SHA-256 `91afb1dca580eb08ce001a2537bbc59fd6b04736489a43c2764b2af795f3c083`.
 
+## 键盘验收 / Keyboard verification
+
+- 390 × 844 候选 Web 上，焦点移到 More 和 Alerts 按钮后用 Enter 打开。Escape 关闭对应画面并清除 URL 片段。两条 TLS 路径均继续验证历史导航、待审批数量 `1 → 0`、Core 回执和精确文件内容。/ On both 390 × 844 TLS paths, Enter opened the focused More and Alerts controls, and Escape closed the overlay and cleared the URL fragment. Browser history, the pending count, the Core reply, and exact file contents also passed.
+- Core SHA-256 `9520af9710df1a65e6abafa7c494f48980322a7f476f1d709755bfdad28ed9fd`，Web 入口 / entry SHA-256 `e8699f619707f095517cd16dc8cbeb1855e9488dc6a532829fb840fa4814f11a`。
+- 直连 / Direct `/tmp/aleph-s5-compact-keyboard-direct/web-report.json` · SHA-256 `6aa9cd26443c8fcada2cdd40c80197c99071f7647968b3b1a3c3db634e42d254`。
+- 反代 / Trusted proxy `/tmp/aleph-s5-compact-keyboard-proxy/web-report.json` · SHA-256 `ecc3a4145d9b474c1641f7b80a09ce5c9010a72445c466866518bd7caf08bdb5`。
+
 ## 现有生产入口复验 / Retained production routes
 
 真实 Core 通过 `--webchat-dir` 挂载无 spike 的 Leptos 构建。Chromium 158 使用 390 × 664 手机 viewport，从 `/more` 打开 `/more/alerts`，刷新并验证前进后退。两条路径的文档响应均为 200，页面已完成可交互渲染，Gateway 正常退出。/ The real Core served the non-spike Leptos build. Chromium opened Alerts from More, reloaded the leaf, and exercised browser history. Both document requests returned 200 and the Gateway exited cleanly.
