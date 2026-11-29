@@ -43,6 +43,10 @@ Disable and shutdown fence admission before awaiting process cleanup. Windows us
 
 禁用和关闭先撤销请求，再等待进程收尾。Windows 使用 Job Object。Linux 使用守护进程和 pidfd 信号约束所管理的进程。macOS 使用守护进程和绑定进程身份的信号。如果原生信号 API 不可用，Terminal 激活会拒绝。NSH 应用维持 macOS 14 最低要求。独立安装器保留已装版本，管理员可选回上一兼容版本。Remote 使用所连接 Gateway 上的 Provider 安装。 [整包与独立服务交付](RELEASE.md)
 
+On macOS, the guardian runs with the Provider's existing OS privileges. The OS may deny inspection or signaling of a session member that runs under a different effective user, including a process running as root. The guardian retries permission-denied observations within the existing cleanup deadline. It continues cleanup of members whose identities and session leader it can verify. A successful session cleanup still requires two consecutive scans confirming that no live or unresolved members remain. A persistent denial yields a cleanup failure with settlement unconfirmed.
+
+在 macOS 上，守护进程使用 Provider 已有的操作系统权限。会话成员以不同的有效用户运行时（包括以 root 身份运行的进程），系统可能拒绝读取其身份或向其发送信号。守护进程在原有清理时限内重查权限拒绝，并继续清理身份和会话首进程均可验证的成员。只有连续两次扫描都确认没有存活或未核实的成员，才报告会话清理成功。权限持续被拒时，清理失败并报告收束未确认。
+
 ## Panel module lifecycle / Panel 模块生命周期
 
 The standalone terminal entry owns only its UI resources: the SDK polling task, the two DOM roots, the Leptos `Owner`, PTY event subscriptions, resize/observer callbacks, animation frames, and the loaded module handle. `mount` creates the local executor before the SDK adapter starts its connection polling, then creates one sidebar surface and one Canvas surface. `unmount` is idempotent and releases those resources; it clears both roots and never calls `pty.close`.
