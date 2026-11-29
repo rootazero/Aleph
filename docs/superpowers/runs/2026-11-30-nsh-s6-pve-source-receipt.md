@@ -17,4 +17,15 @@
 | `plugins` | `b35ad47fe8eec3196b2dee70e51eadeacf3a620c` | `c79721f2ecfa5c8a0f83ae7d478ee80dcc8d9448` |
 | `skills` | `6c90f1b707378788e62db94ee00732f7b7feaa37` | `5e43b663a22c576e20b03a9caafc31acf195dc67` |
 
-Windows 的构建、守卫及交互验收，Debian 的构建、GUI 和正式包复验各需运行回执。 / Windows build, guard and interactive checks and Debian build, GUI and release-package checks each require runtime evidence.
+## Windows x64 工具链与 Panel 测试 / Windows x64 toolchain and Panel tests
+
+在 Windows-test 管理员 SSH Session 0 中，独立脚本通过 `powershell.exe -NoLogo -NoProfile -NonInteractive -File` 运行，读取 Visual Studio x64 环境并直接调用实际 Protobuf 二进制。Rust 1.99.1 (`58cf8f9c3`) 与 clang 23.1.6 均报告 `x86_64-pc-windows-msvc`，`link.exe` 来自 MSVC 14.50.35717 的 `HostX64\x64`。实测 NSH 0.7.2 (`0c29b5e`)、libprotoc 36.2、wasm-bindgen 0.2.129、Node 26.13.1。SSH 默认外层 PowerShell 输出了 PSReadLine 和 fnm shim 警告，内层脚本完成了该阶段。 / The isolated Windows build script ran under a no-profile PowerShell in administrator SSH Session 0. It verified the x64 MSVC compiler and linker, loaded the required toolchain and completed the Panel checks despite warnings from the outer SSH shell.
+
+源码为本回执登记的 `89c6435e4ce66f094abb80a0253ad2d18acf728c`。NSH 的 173 项测试和 Node Web host 的 46 项测试全部通过，`nsh check` 和 Panel Rust 模块构建也通过。 / All 173 NSH tests and all 46 Node Web host tests passed on the pinned revision. NSH check and the Panel Rust module build also passed.
+
+| 文件 / File | SHA-256 |
+| --- | --- |
+| `build-windows.ps1` | `aaa8d3505599a43e037915a14a9be06c38ad8f0ddd3802874fe875fdb2acd8ce` |
+| `windows-panel-tests.log` | `67a32fdb1aab006c4545aca62fe630e10595875a3efc9a7adac0fd1dd5fa1079` |
+
+Windows 完整打包、原生 Core 和 Shell 编译、CLI 与守卫基线、交互会话验收仍需各自的运行结果。Debian 的构建、GUI 和正式包复验也需运行回执。 / The Windows package, native binaries, CLI and production guard, and interactive session remain open, along with Debian build, GUI and release-package checks.
