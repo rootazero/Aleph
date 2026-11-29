@@ -248,6 +248,23 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
     await page.getByText('Hide write decisions', { exact: true }).click();
     assert.equal(await page.getByText('S5 refused preference', { exact: true }).count(), 0);
     step('memory_write_decisions', { width: 390, ownRows: 2, foreignRows: 0 });
+    const curated = () => vaultFrames.filter(({ request }) => request.method === 'memory.curated.list');
+    assert.equal(curated().length, 0);
+    await page.getByText('Curated memory', { exact: true }).click();
+    await page.getByText('偏好记录', { exact: true }).waitFor();
+    assert.equal(curated().length, 1);
+    assert.deepEqual(curated()[0].request.params, { agent_id: 'main' });
+    const snapshot = curated()[0].response.result;
+    assert.deepEqual(snapshot.entries, [{ text: '偏好记录', chars: 4 }]);
+    assert.equal(snapshot.usage_chars, 7);
+    assert.equal(snapshot.legacy, false);
+    await page.getByText(`7 / ${snapshot.limit} characters · ${snapshot.usage_pct}%`, { exact: true }).waitFor();
+    await page.getByText('4 characters', { exact: true }).waitFor();
+    assert.equal(await page.getByText('S5 foreign curated entry', { exact: true }).count(), 0);
+    await page.screenshot({ path: shot('memory-curated-narrow') });
+    await page.getByRole('button', { name: 'Close curated memory' }).click();
+    assert.equal(await page.getByText('偏好记录', { exact: true }).count(), 0);
+    step('memory_curated', { width: 390, entries: snapshot.entries.length, usageChars: snapshot.usage_chars });
     await page.setViewportSize(viewport);
   }
 

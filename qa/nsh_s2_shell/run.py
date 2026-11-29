@@ -187,6 +187,16 @@ def seed_write_decisions(aleph):
             (id, agent_id, action, reason, subject, created_at) VALUES (?, ?, ?, ?, ?, ?)''', rows)
 
 
+def seed_curated_memory(aleph):
+    for partition, body in (
+        ('main__u-owner', '偏好记录\n§\n'),
+        ('main__u-s5-foreign', 'S5 foreign curated entry\n§\n'),
+    ):
+        agent = aleph / 'agents' / partition
+        agent.mkdir(parents=True, exist_ok=True)
+        (agent / 'MEMORY.md').write_text(body, encoding='utf-8')
+
+
 def seed_project_directory(aleph, with_workspace):
     workspace = None
     if with_workspace:
@@ -527,6 +537,8 @@ def receipt(args):
                      memory_enabled=args.dashboard or args.project_memory or args.memory_raw or args.session_history or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
                      cron_enabled=args.scheduled_jobs)
+        if args.nebula == 'normal':
+            seed_curated_memory(aleph)
         if args.project_memory:
             seed_project_notes(aleph)
         if args.conversation_files and not args.chat_attachments:

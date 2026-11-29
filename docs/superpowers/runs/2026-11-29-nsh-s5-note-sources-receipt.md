@@ -40,4 +40,17 @@ NSH Memory Nebula 的 **Show write decisions** 打开只读列表，复用旧 Cu
 | `/tmp/aleph-s5-write-ledger-direct/web-report.json` | `9128d5db078acf587d5a16c8cd5f3599bdfba8ac6915d6951ea7f7530723979b` |
 | `/tmp/aleph-s5-write-ledger-proxy/web-report.json` | `d3b4793604a1f79712a0400f6d6191dc2b22c344bd5e0633e344364034ddab5b` |
 
+## Curated Memory 条目和预算 / Curated Memory entries and budget
+
+Memory Nebula 的 **Curated memory** 按需读取 `memory.curated.list`。Web v1 接入已有的只读方法，Core 仍按调用者分区解析 `agent_id: "main"`。列表直接显示 Core 给出的字符数、配额和旧格式状态。/ The candidate reads the existing Core snapshot on demand. The Gateway selects the caller's partition and provides the entry counts, budget and legacy-format flag.
+
+166 项 NSH 测试、45 项 Web host 测试、类型检查和 Web 打包通过。390 px 直连 TLS 和受信反代从真实 Core 读回一个 4 字符的中文条目，Core 返回含分隔符的占用 7 字符。两条路径均验证外部分区条目隔离、关闭后内容消失。/ Both real browser transports verified the four-character entry, seven billed characters including the separator, foreign-partition isolation and cleanup on dismissal.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core | `8e9c81035ff04c6ccc127d1ec7a10c7988579c97cf43484e782e17e8091bca5f` |
+| Web `index.html` | `7be005e7926bcdb18adf6654ec4ff16a69a6114ff829f995b84fa5bf47667d08` |
+| `/tmp/aleph-s5-curated-direct/web-report.json` | `65e9e423614daa8d5a9d421e0227208ce50022764ffed487a6209c14bfdc21be` |
+| `/tmp/aleph-s5-curated-proxy/web-report.json` | `9722d3cc53de6cf5b2cc46ddb44817d40215178689f697d2008244ae5c946110` |
+
 Profile 来源、Curated 条目编辑和原生桌面输入仍待验收。/ Profile sources, curated entry editing and native input remain open.
