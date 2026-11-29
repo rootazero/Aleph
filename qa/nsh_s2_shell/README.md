@@ -59,6 +59,8 @@ Add `--observation` to exercise the actual Teams board through Chromium. The fix
 
 `--gateway-behavior` 在 390 px 验证外观与回复模式书签、浏览器前进后退和刷新，再检查管理员提交的 Core 写入、即时读回及隔离配置内的 `behavior.output_mode`。/ At 390 px, `--gateway-behavior` checks the Appearance and Behavior bookmarks, browser history and reload, then verifies the administrator’s write, Core readback and persisted `behavior.output_mode`.
 
+`--provider-settings --embedding-settings --execution-settings --skill-settings --session-tool-outputs` 验证五个子页书签和浏览器返回与前进，并刷新模型供应商子页。另起夹具运行 `--memory-settings`，从禁用的记忆配置验证记忆子页书签和持久化写入。/ These flags cover five Settings bookmarks and back and forward navigation, including a reload on model providers. Run `--memory-settings` in a separate fixture so it can test the Memory bookmark and persist the toggle from an initially disabled configuration.
+
 Add `--provider-settings` to switch the default between two synthetic model providers. The fixture verifies both Core reads, the persisted default, and omission of credential fields at 390 px.
 
 Add `--execution-settings` to change only the execution timeout, compare the confirmed Core configuration field by field, and verify the timeout on disk. The browser also records the Core reload verdict.

@@ -1504,9 +1504,28 @@ async function verifyGatewayBehavior(page, frames, step, shot) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifyEmbeddingSettings(page, frames, step, shot) {
+async function openSettingsBookmark(page, section, action, { reload = false } = {}) {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: 'Open embedding providers', exact: true }).click();
+  const entry = new URL('/v1/panel/#/settings', page.url());
+  const bookmark = new URL(`#/settings/${section}`, entry);
+  const button = page.getByRole('button', { name: action, exact: true });
+  const menu = page.getByLabel('Move Capabilities up', { exact: true });
+  await page.goto(bookmark.href);
+  await button.waitFor();
+  assert.equal(await menu.count(), 0, `${section} also rendered the Settings landing page`);
+  await page.goBack();
+  await page.waitForURL(entry.href);
+  await menu.waitFor();
+  await page.goForward();
+  await page.waitForURL(bookmark.href);
+  if (reload) await page.reload();
+  await button.click();
+  assert.equal(new URL(page.url()).hash, bookmark.hash);
+  return bookmark.hash;
+}
+
+async function verifyEmbeddingSettings(page, frames, step, shot) {
+  const route = await openSettingsBookmark(page, 'embedding-providers', 'Open embedding providers');
   await page.getByText('Primary fixture embedder', { exact: true }).waitFor();
   await page.getByText('s5-secondary-embedding · 8 dimensions', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Set Secondary fixture embedder as active embedding provider' }).click();
@@ -1521,12 +1540,11 @@ async function verifyEmbeddingSettings(page, frames, step, shot) {
   assert.deepEqual(frames[2].response.result.filter(row => row.is_active).map(row => row.id),
     ['s5-embed-secondary']);
   await page.screenshot({ path: shot('embedding-settings-narrow') });
-  step('embedding_settings', { active: 's5-embed-secondary', narrowWidth: 390, credentialRedacted: true });
+  step('embedding_settings', { active: 's5-embed-secondary', narrowWidth: 390, credentialRedacted: true, route });
 }
 
 async function verifyProviderSettings(page, frames, step, shot) {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: 'Open model providers', exact: true }).click();
+  const route = await openSettingsBookmark(page, 'providers', 'Open model providers', { reload: true });
   await page.getByText('anthropic · Default', { exact: true }).waitFor();
   await page.getByRole('button', { name: 's5-secondary', exact: true }).click();
   await page.getByText('s5-secondary-model', { exact: true }).waitFor();
@@ -1548,13 +1566,12 @@ async function verifyProviderSettings(page, frames, step, shot) {
     assert.ok(rows.every(row => row.api_key === undefined));
   }
   await page.screenshot({ path: shot('provider-settings-narrow') });
-  step('provider_settings', { defaultProvider: 's5-secondary', narrowWidth: 390, credentialRedacted: true });
+  step('provider_settings', { defaultProvider: 's5-secondary', narrowWidth: 390, credentialRedacted: true, route, reloaded: true });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
 async function verifyExecutionSettings(page, frames, step, shot) {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: 'Configure execution limits', exact: true }).click();
+  const route = await openSettingsBookmark(page, 'execution', 'Configure execution limits');
   const field = page.getByRole('textbox', { name: 'Timeout in seconds', exact: true });
   await field.waitFor();
   const before = frames[0].response.result;
@@ -1569,13 +1586,12 @@ async function verifyExecutionSettings(page, frames, step, shot) {
   assert.equal(frames[1].response.result.success, true);
   assert.deepEqual(frames[2].response.result, { ...before, default_timeout_secs: timeout });
   await page.screenshot({ path: shot('execution-settings-narrow') });
-  step('execution_settings', { timeout, narrowWidth: 390, impact: frames[1].response.result.reload_impact.kind });
+  step('execution_settings', { timeout, narrowWidth: 390, impact: frames[1].response.result.reload_impact.kind, route });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
 async function verifySessionHistory(page, frames, step, shot, withPreview, withToolOutputs) {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: 'Open session history', exact: true }).click();
+  const route = await openSettingsBookmark(page, 'sessions', 'Open session history');
   await page.getByText('21 sessions', { exact: true }).waitFor();
   assert.equal(frames[0].response.result.sessions.length, 20);
   await page.getByRole('button', { name: 'Next session history page', exact: true }).click();
@@ -1595,7 +1611,7 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     && !Object.hasOwn(row, 'transcript_path') && !Object.hasOwn(row, 'tool_outputs_path')));
   assert.deepEqual(frames[2].response.result.sessions.map((row) => row.session_id), ['agent:main:main:s100']);
   await page.screenshot({ path: shot('session-history-narrow') });
-  step('session_history', { visibleSessions: rows.length, archivedSessions: 1, narrowWidth: 390 });
+  step('session_history', { visibleSessions: rows.length, archivedSessions: 1, narrowWidth: 390, route });
   if (withPreview) {
     const key = 'agent:main:main:s100';
     const body = 'Synthetic archived transcript for the paired user.';
@@ -1665,8 +1681,7 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
 }
 
 async function verifySkillSettings(page, frames, step, shot) {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: 'Open skill settings', exact: true }).click();
+  const route = await openSettingsBookmark(page, 'skills', 'Open skill settings');
   await page.getByRole('button', { name: 'Open skill s5-persona-check', exact: true }).click();
   await page.getByRole('button', { name: 'Disable skill', exact: true }).click();
   await page.getByRole('button', { name: 'Enable skill', exact: true }).waitFor();
@@ -1682,13 +1697,12 @@ async function verifySkillSettings(page, frames, step, shot) {
   assert.equal(saved.disabled, true);
   assert.equal(saved.scope, 'standalone');
   await page.screenshot({ path: shot('skill-settings-narrow') });
-  step('skill_settings', { skill: saved.id, disabled: saved.disabled, scope: saved.scope, narrowWidth: 390 });
+  step('skill_settings', { skill: saved.id, disabled: saved.disabled, scope: saved.scope, narrowWidth: 390, route });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
 async function verifyMemorySettings(page, frames, step, shot) {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole('button', { name: 'Open Gateway memory settings', exact: true }).click();
+  const route = await openSettingsBookmark(page, 'memory', 'Open Gateway memory settings');
   await page.getByText('Memory is configured off.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Turn memory on', exact: true }).click();
   await page.getByText('Memory configuration saved. Restart the Gateway to apply it.', { exact: true }).waitFor();
@@ -1700,7 +1714,7 @@ async function verifyMemorySettings(page, frames, step, shot) {
   assert.deepEqual(frames[1].request.params, { enabled: true });
   assert.deepEqual(frames[2].response.result, { enabled: true });
   await page.screenshot({ path: shot('memory-settings-narrow') });
-  step('memory_settings', { savedEnabled: true, narrowWidth: 390 });
+  step('memory_settings', { savedEnabled: true, narrowWidth: 390, route });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
@@ -2073,14 +2087,29 @@ async function run(fixturePath) {
 
     // 3. Settings → Menu: Capabilities first, Sessions hidden.
     if (behaviorFrames) await verifyGatewayBehavior(page, behaviorFrames, step, shot);
+    const settingsLanding = new URL('/v1/panel/#/settings', page.url()).href;
+    const waitForSettingsLanding = async () => {
+      await page.waitForURL(settingsLanding);
+      await page.getByLabel('Move Capabilities up', { exact: true }).waitFor();
+    };
     await page.getByLabel('Settings', { exact: true }).first().click();
-    if (providerSettingsFrames) await verifyProviderSettings(page, providerSettingsFrames, step, shot);
-    if (embeddingSettingsFrames) await verifyEmbeddingSettings(page, embeddingSettingsFrames, step, shot);
-    if (executionSettingsFrames) await verifyExecutionSettings(page, executionSettingsFrames, step, shot);
-    if (skillSettingsFrames) await verifySkillSettings(page, skillSettingsFrames, step, shot);
-    if (memorySettingsFrames) await verifyMemorySettings(page, memorySettingsFrames, step, shot);
+    await waitForSettingsLanding();
+    for (const [frames, verify] of [
+      [providerSettingsFrames, verifyProviderSettings],
+      [embeddingSettingsFrames, verifyEmbeddingSettings],
+      [executionSettingsFrames, verifyExecutionSettings],
+      [skillSettingsFrames, verifySkillSettings],
+      [memorySettingsFrames, verifyMemorySettings],
+    ]) {
+      if (!frames) continue;
+      await verify(page, frames, step, shot);
+      await page.goto(settingsLanding);
+      await waitForSettingsLanding();
+    }
     if (sessionHistoryFrames) {
       await verifySessionHistory(page, sessionHistoryFrames, step, shot, fixture.session_preview, fixture.session_tool_outputs);
+      await page.goto(settingsLanding);
+      await waitForSettingsLanding();
     }
     const moveUp = page.getByLabel('Move Capabilities up');
     const menuSize = await page.getByRole('button', { name: /^Move .* up$/ }).count();
