@@ -258,7 +258,7 @@ async fn compiled_provider_tries_absolute_shells_after_inherited_cwd_is_removed(
 #[cfg(unix)]
 #[tokio::test]
 async fn compiled_provider_preserves_absolute_explicit_argv0_for_relative_and_inherited_cwd() {
-    use std::os::unix::fs::PermissionsExt;
+    use std::os::unix::fs::{symlink, PermissionsExt};
 
     use aleph_protocol::terminal_provider::{ProviderEvent, ProviderReply};
     let dir = tempfile::tempdir().unwrap();
@@ -266,7 +266,7 @@ async fn compiled_provider_preserves_absolute_explicit_argv0_for_relative_and_in
     let bin = base.join("child/bin");
     std::fs::create_dir_all(&bin).unwrap();
     let shell = bin.join("probe");
-    std::fs::copy("/bin/bash", &shell).unwrap();
+    symlink("/bin/bash", &shell).unwrap();
     let script = bin.join("script");
     std::fs::write(
         &script,
