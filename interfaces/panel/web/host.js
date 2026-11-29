@@ -150,6 +150,45 @@ export async function createHost(player, env = globalThis) {
   let pageHidden = false;
   const isVisible = () => !pageHidden && env.document?.visibilityState !== "hidden";
   const voice = createVoiceIo(player, env, () => state.state === "connected" && isVisible());
+  async function downloadArtifact(data) {
+    const boundSocket = socket;
+    const current = () => state.state === "connected" && socket === boundSocket && isVisible();
+    if (!current() || !data || typeof data.session_key !== "string" || typeof data.id !== "string" ||
+        !Number.isSafeInteger(data.size) || data.size < 0 || !env.document?.body) {
+      return failure(HOST_UNAVAILABLE, "conversation download unavailable");
+    }
+    try {
+      const response = await env.fetch("/v1/artifacts/download", {
+        method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_key: data.session_key, id: data.id }),
+      });
+      const disposition = response.headers.get("content-disposition");
+      const encodedName = /^attachment;.*; filename\*=UTF-8''([^;]+)$/.exec(disposition ?? "")?.[1];
+      if (!current() || !response.ok || !encodedName || response.headers.get("content-length") !== String(data.size)) {
+        await response.body?.cancel();
+        return failure(HOST_UNAVAILABLE, "conversation download unavailable");
+      }
+      const filename = decodeURIComponent(encodedName);
+      const blob = await response.blob();
+      if (!current() || blob.size !== data.size) return failure(HOST_UNAVAILABLE, "conversation download unavailable");
+      const url = env.URL.createObjectURL(blob);
+      const link = env.document.createElement("a");
+      try {
+        link.href = url;
+        link.download = filename;
+        env.document.body.append(link);
+        link.click();
+      } finally {
+        link.remove();
+        env.setTimeout(() => env.URL.revokeObjectURL(url), 1_000);
+      }
+      return { ok: true };
+    } catch {
+      return failure(HOST_UNAVAILABLE, "conversation download unavailable");
+    }
+  }
+
   const publishVisibility = (reason) => {
     const visible = isVisible();
     if (!visible) {
@@ -508,6 +547,8 @@ export async function createHost(player, env = globalThis) {
         }
         case "aleph.fontScale":
           return setFontScale(data);
+        case "aleph.downloadArtifact":
+          return downloadArtifact(data);
         case "aleph.voice.availability":
         case "aleph.voice.capture":
         case "aleph.voice.finish":

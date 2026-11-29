@@ -716,6 +716,12 @@ verified = true'''), encoding='utf-8')
                         db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
                                    "VALUES ('u-s5-log-member', 'S5 log reader fixture', 'member', 'active', 1700000000)")
                     log_member_ticket = pairing_ticket(args.server, root, env, 'u-s5-log-member')
+                download_member_ticket = None
+                if args.conversation_files:
+                    with sqlite3.connect(aleph / 'data' / 'security.db') as db:
+                        db.execute("INSERT INTO users (user_id, display_name, role, status, created_at) "
+                                   "VALUES ('u-s5-download-member', 'S5 download reader fixture', 'member', 'active', 1700000000)")
+                    download_member_ticket = pairing_ticket(args.server, root, env, 'u-s5-download-member')
                 # Web: the same TSX source from /v1/panel/ in Chrome.
                 if args.agent_catalog:
                     seed_agent_teams(aleph)
@@ -742,6 +748,7 @@ verified = true'''), encoding='utf-8')
                     'usage': args.usage,
                     'gateway_logs': args.gateway_logs,
                     'log_member_ticket': log_member_ticket,
+                    'download_member_ticket': download_member_ticket,
                     'gateway_behavior': args.gateway_behavior,
                     'provider_settings': args.provider_settings,
                     'embedding_settings': args.embedding_settings,

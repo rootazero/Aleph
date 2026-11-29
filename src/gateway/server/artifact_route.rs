@@ -276,9 +276,15 @@ fn content_disposition(record: &ArtifactRecord) -> String {
     let inline =
         base.starts_with("image/") || (is_aleph_rendered(record.origin) && base == "text/html");
     let kind = if inline { "inline" } else { "attachment" };
+    named_content_disposition(kind, &record.filename)
+}
 
-    let ascii: String = record
-        .filename
+pub(super) fn download_disposition(filename: &str) -> String {
+    named_content_disposition("attachment", filename)
+}
+
+fn named_content_disposition(kind: &str, filename: &str) -> String {
+    let ascii: String = filename
         .chars()
         .map(|c| {
             if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' {
@@ -288,7 +294,7 @@ fn content_disposition(record: &ArtifactRecord) -> String {
             }
         })
         .collect();
-    let encoded = utf8_percent_encode(&record.filename, ATTR_CHAR_ESCAPE_SET);
+    let encoded = utf8_percent_encode(filename, ATTR_CHAR_ESCAPE_SET);
 
     format!("{kind}; filename=\"{ascii}\"; filename*=UTF-8''{encoded}")
 }
