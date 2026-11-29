@@ -22,6 +22,14 @@ export type Job = {
   next_run_at?: number | null;
   last_run_at?: number | null;
   running_at_ms?: number | null;
+  last_delivery_status?: string | null;
+  failure_alert?: FailureAlert | null;
+};
+
+type FailureAlert = {
+  after: number;
+  cooldown_ms: number;
+  target: { kind: string };
 };
 
 type JobChange = { kind: "toggle"; enabled: boolean } | { kind: "run" } | { kind: "delete" };
@@ -44,6 +52,20 @@ function scheduleLabel(value: Schedule | null): string {
   if (value?.kind === "every") return `Every ${value.every_ms / 1000} seconds`;
   if (value?.kind === "at") return `Once · ${dateLabel(value.at)}`;
   return "Schedule unavailable";
+}
+
+function deliveryLabel(status: string): string {
+  switch (status) {
+    case "delivered":
+    case "Delivered": return "Delivered";
+    case "not_delivered":
+    case "notdelivered":
+    case "NotDelivered": return "Not delivered";
+    case "not_requested":
+    case "notrequested":
+    case "NotRequested": return "Not requested";
+    default: return status;
+  }
 }
 
 function loadMessage(error: unknown, fallback: string): string {
@@ -217,6 +239,14 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
             <If when={job().next_run_at}>{(value) => <Text class="text-foreground">Next run · {dateLabel(value())}</Text>}</If>
             <If when={job().last_run_at}>{(value) => <Text class="text-foreground">Last run · {dateLabel(value())}</Text>}</If>
             <If when={job().running_at_ms}><Text class="text-foreground">Running</Text></If>
+            <If when={job().last_delivery_status}>{(status) =>
+              <Text class="text-foreground">Last delivery · {deliveryLabel(status())}</Text>}
+            </If>
+            <If when={job().failure_alert}>{(alert) => <View class="gap-1">
+              <Text class="text-foreground">Failure alert · After {alert().after} consecutive {alert().after === 1 ? "failure" : "failures"}</Text>
+              <Text class="text-muted-foreground">Cooldown · {alert().cooldown_ms / 1000} seconds</Text>
+              <Text class="text-muted-foreground">Alert target · {alert().target.kind}</Text>
+            </View>}</If>
             <Text class="text-muted-foreground">{job().prompt}</Text>
             <Text class="font-semibold text-foreground">Recent runs</Text>
             <If when={runs()?.length === 0}><Text class="text-muted-foreground">No recorded runs.</Text></If>
@@ -224,7 +254,9 @@ export function ScheduledJobs(props: { sdk: PanelSdk; onClose: () => void }) {
               {(run) => <View class="gap-1 rounded-md border border-border p-3">
                 <Text class="text-foreground">{dateLabel(run().started_at)} · {run().status}</Text>
                 <If when={run().duration_ms != null}><Text class="text-muted-foreground">{run().duration_ms} ms</Text></If>
-                <If when={run().delivery_status}><Text class="text-muted-foreground">Delivery · {run().delivery_status}</Text></If>
+                <If when={run().delivery_status}>{(status) =>
+                  <Text class="text-muted-foreground">Delivery · {deliveryLabel(status())}</Text>}
+                </If>
                 <If when={run().error}><Text class="text-destructive">{run().error}</Text></If>
               </View>}
             </Each>
