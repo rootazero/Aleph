@@ -22,3 +22,5 @@ On both TLS paths, the fixture used project Chat to execute the real Core `goal`
 - 日志 / Log `/tmp/aleph-s5-gtk-workspace-final.log` · SHA-256 `4fdf6ba73ef3f46cff68ba9b1b7947f3b61ce85f18988654c0d212e6e5bd8f87`
 - Core SHA-256 `77cc5b184e7adcfd4bab2ad443dbf59b59aed340e11d693fe947aadab9a68d20`
 - GTK 宿主 / Shell SHA-256 `5c00bceb66ec25881ce63858accbd8919293bce8bf2004f9f2d59e9847d5c47e`
+
+同一 GTK 夹具随后绑定另一个临时目录，提交的 `/.` 路径经 Core 规范化后写入 SQLite。取消解绑保留原绑定，确认解绑后界面显示 `No workspace bound`，同一 SQLite 行变为 `NULL`。/ The follow-up bound a second fixture directory through the native UI. Core stored the canonical form of the submitted `/.` path. Cancel preserved it, and confirming unbind cleared both the UI and the SQLite row. 日志 / Log `/tmp/aleph-s5-gtk-workspace-bind.log` · SHA-256 `23a443a7064eff4b228ace64806b1f785121bf54ff981eb9e9804dba7ebb132a`
