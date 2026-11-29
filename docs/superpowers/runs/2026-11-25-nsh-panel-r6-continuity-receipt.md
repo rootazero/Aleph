@@ -42,6 +42,12 @@ Both `--continuity` and `--rich` passed on those artifact hashes; the final Gate
 - GTK host SHA-256 `b69f939afd1b16fe0f2eef34c2cef0fa0bf6b83107d19a682e34590a0648d5f2`，使用当前候选 Panel 重建 / rebuilt with the current candidate Panel
 - Core SHA-256 `77cc5b184e7adcfd4bab2ad443dbf59b59aed340e11d693fe947aadab9a68d20`，复用 TokenWall 验收的 Core 构建 / reused the Core from the TokenWall run
 
+## S5 GTK Agent 工作区文件 / S5 GTK Agent workspace files
+
+在同一专用 Ubuntu arm64 客体与重建的 GTK 宿主运行 `qa/nsh_s3_chat/run_linux.py --agent-file`。验证器通过原生窗口打开 Agents、进入 Main Agent、打开夹具工作区文件、键入并保存，再核对界面回读和磁盘精确字节。此前的 Local Chat 流式回复和关窗断言也通过。/ The same guest and rebuilt GTK host ran the Agent workspace fixture. The native window opened the directory, Main Agent and its fixture file, then edited and saved the file. The runner verified the visible reread and exact disk bytes along with Local Chat streaming and closing the window.
+
+- `/tmp/aleph-s5-gtk-agent-file-current.log` SHA-256 `54f25513802c5e84f813fa6f7844f1ee2ae55f5acf5d73692cf2df9fc183f0fd`
+
 ## Automated checks / 自动验证
 
 - `just panel-tsx-test`: 67 NSH tests, TSX typecheck, and 14 Node web-host tests passed. Native bundle, Web WASM package, and `aleph-nsh-shell --features tsx-panel` built successfully.
