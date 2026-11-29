@@ -29,6 +29,7 @@ export function Sidebar(props: {
   density: () => Density;
   onOpen: (key: string) => void;
   onSettings: () => void;
+  onMore: () => void;
 }) {
   const label = (key: string) => props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key;
   // Compact width keeps a rail of initials; the accessibility label stays full.
@@ -61,6 +62,11 @@ export function Sidebar(props: {
           </Each>
         </View>
       </Scroll>
+      <If when={props.compact() && props.view()?.slots.some((slot) => slot.state === "live")}>
+        <Button onPress={props.onMore} accessibilityLabel="More" class={row()}>
+          <Text class="text-sidebar-foreground">{shown("More")}</Text>
+        </Button>
+      </If>
       <View
         class={`flex-row items-center gap-2 ${row()}`}
         accessibilityLabel={`Connection: ${CONNECTION_LABELS[props.connection().state]}`}

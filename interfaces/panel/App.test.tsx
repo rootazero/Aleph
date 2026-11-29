@@ -823,6 +823,25 @@ const TEAMS_TAB = {
   },
 };
 
+test("Phone More opens secondary modules and closes after navigation", async () => {
+  const projectTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const app = await openPanel({ width: 390, height: 844, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB, projectTab]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "projects.list": () => ({ projects: [] }),
+  }) } });
+  await app.press("label:More");
+  await app.waitFor("text:More modules");
+  await app.press("label:More: Memory Nebula");
+  await app.waitFor("Browse notes");
+  expect(app.shows("text:More modules")).toBe(false);
+  await app.press("label:More");
+  await app.press("label:More: Projects");
+  await app.waitFor("No visible projects.");
+  expect(app.shows("text:More modules")).toBe(false);
+});
+
 test("Web Memory and Project routes reuse modules and clear stale fragments", async () => {
   const project = { id: "p-qa", name: "Release project", status: "active", workspace_path: null, member_ids: ["u-owner"] };
   const projectTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,

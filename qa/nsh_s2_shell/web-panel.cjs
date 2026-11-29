@@ -787,7 +787,19 @@ async function verifyProjectMemory(page, frames, step, shot) {
   await page.screenshot({ path: shot('project-notes-narrow') });
   await page.getByText('Project overview', { exact: true }).click();
   await page.getByText('All projects', { exact: true }).click();
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByText('More modules', { exact: true }).waitFor();
+  await page.screenshot({ path: shot('phone-more') });
+  await page.getByRole('button', { name: 'More: Memory Nebula', exact: true }).click();
+  await page.getByText('Browse notes', { exact: true }).waitFor();
+  await page.getByText('More modules', { exact: true }).waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  await page.getByRole('button', { name: 'More: Projects', exact: true }).click();
+  await page.getByLabel('Open project S5 shared project room', { exact: true }).waitFor();
+  await page.getByText('More modules', { exact: true }).waitFor({ state: 'hidden' });
   await page.setViewportSize({ width: 1100, height: 720 });
+  await page.getByRole('button', { name: 'More', exact: true }).waitFor({ state: 'hidden' });
+  step('phone_more', { narrowWidth: 390, opened: ['Memory Nebula', 'Projects'] });
   step('project_memory', { narrowWidth: 390, projectId, notes: notes.length });
 }
 
