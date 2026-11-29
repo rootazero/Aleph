@@ -13,8 +13,7 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
-  NSH_VERSION: v0.6.0
-  NSH_INSTALLER_BASE: https://raw.githubusercontent.com/longbridge/nsh/v0.6.0/website/public
+  NSH_VERSION: v0.7.2
 
 jobs:
   panel-dist-check:
@@ -86,7 +85,8 @@ jobs:
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          curl -fsSL "$NSH_INSTALLER_BASE/install.sh" -o "$RUNNER_TEMP/install-nsh.sh"
+          curl -fsSL "https://raw.githubusercontent.com/longbridge/nsh/$NSH_VERSION/website/public/install.sh" \
+            -o "$RUNNER_TEMP/install-nsh.sh"
           bash "$RUNNER_TEMP/install-nsh.sh"
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
 
@@ -95,7 +95,7 @@ jobs:
         shell: pwsh
         run: |
           $installer = Join-Path $env:RUNNER_TEMP 'install-nsh.ps1'
-          Invoke-WebRequest "$env:NSH_INSTALLER_BASE/install.ps1" -OutFile $installer
+          Invoke-WebRequest "https://raw.githubusercontent.com/longbridge/nsh/$env:NSH_VERSION/website/public/install.ps1" -OutFile $installer
           & $installer
           (Join-Path $env:LOCALAPPDATA 'nsh\bin') >> $env:GITHUB_PATH
 
@@ -111,7 +111,8 @@ jobs:
           SUFFIX: ${{ matrix.suffix }}
         run: |
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$TRIPLE"
-          nsh --version | grep -E '^nsh 0\.6\.0( |$)'
+          read -r _ nsh_version _ <<< "$(nsh --version)"
+          test "$nsh_version" = "${NSH_VERSION#v}"
           source scripts/install.sh
           version=$(tr -d '[:space:]' < VERSION)
           protocol=$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' shared/protocol/src/terminal_provider.rs)
@@ -223,7 +224,8 @@ jobs:
 
       - name: Install NSH
         run: |
-          curl -fsSL "$NSH_INSTALLER_BASE/install.sh" -o "$RUNNER_TEMP/install-nsh.sh"
+          curl -fsSL "https://raw.githubusercontent.com/longbridge/nsh/$NSH_VERSION/website/public/install.sh" \
+            -o "$RUNNER_TEMP/install-nsh.sh"
           bash "$RUNNER_TEMP/install-nsh.sh"
           echo "$HOME/.nsh/bin" >> "$GITHUB_PATH"
 

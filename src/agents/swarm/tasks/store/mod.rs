@@ -23,6 +23,7 @@ mod deps;
 mod helpers;
 mod journal;
 mod locks;
+mod observation;
 mod row_decode;
 mod runs;
 mod schema;
@@ -38,7 +39,8 @@ use tokio::sync::Mutex;
 
 use super::{
     CoordTask, CoordTaskComment, CoordTaskFilter, CoordTaskId, CoordTaskRun, CoordTaskStore,
-    CoordTaskUpdate, NewCoordTask, ReviewVerdict, ReviewerKind, TaskRunStatus,
+    CoordTaskUpdate, NewCoordTask, ReviewVerdict, ReviewerKind, TaskObservation,
+    TaskObservationCut, TaskRunStatus,
 };
 
 use helpers::{now_epoch, summarize};
@@ -197,7 +199,8 @@ impl SqliteCoordTaskStore {
     /// `tokio::sync::Mutex` lock.
     pub async fn migrate(&self) -> crate::error::Result<()> {
         let conn = self.conn.lock().await;
-        schema::migrate(&conn)
+        schema::migrate(&conn)?;
+        observation::migrate(&conn)
     }
 }
 
@@ -227,6 +230,18 @@ impl CoordTaskStore for SqliteCoordTaskStore {
 
     async fn list_tasks(&self, filter: CoordTaskFilter) -> crate::error::Result<Vec<CoordTask>> {
         crud::list_tasks(self, filter).await
+    }
+
+    async fn read_task_observation(
+        &self,
+        team_id: &str,
+        after: Option<TaskObservationCut>,
+    ) -> crate::error::Result<TaskObservation> {
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction().map_err(helpers::db_err)?;
+        let observed = observation::read(&tx, team_id, after)?;
+        tx.commit().map_err(helpers::db_err)?;
+        Ok(observed)
     }
 
     // --- DAG queries ---

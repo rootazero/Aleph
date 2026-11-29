@@ -11,7 +11,7 @@ One isolated Gateway (temporary `HOME`/`ALEPH_HOME`, random port, never 18790, T
 S2 外壳回执的复跑装置：一个隔离 Gateway 同时服务桌面嵌入面（Desktop IPC）与 Web 包（`/v1/panel/`），两者渲染同一份 TSX 源码。不触碰已安装服务、默认端口或用户主目录。
 
 - `run.py`: starts the Gateway, runs the shell phases (`unavailable` without an IPC target, `connected`, `sessions`, `restored` after a layout edit plus a Gateway restart on a fresh socket path), mints a pairing ticket and runs the Chrome driver. Writes `report.json`, logs and screenshots into `--out`.
-- `web-panel.cjs`: Playwright driver: CSP and `nosniff` on `/v1/panel/`, pairing form, real `health` / `sessions.list` / capability data, layout edit through the UI, reload restore, cookie loss back to pairing.
+- `web-panel.cjs`: Playwright driver: CSP and `nosniff` on `/v1/panel/`, pairing form, real `health`, `sessions.list` and capability data, the `agents.list` directory and manual refresh at desktop width with a 390 px rendering check, layout edit through the UI, reload restore, cookie loss back to pairing.
 - `winlist.swift`: JSON lines for a process's windows, so `screencapture -l` can capture the shell window.
 - `evidence/`: the run the receipt cites.
 
@@ -35,9 +35,39 @@ terminal, and `screencapture` needs Screen Recording permission.
 
 桌面阶段会依次打开并前置 Aleph 窗口数秒；终端需要“辅助功能”与“屏幕录制”权限。
 
+For the TLS-terminating reverse proxy path, add `--web-only --reverse-proxy` and use a fresh `--out`. The runner uses Go and OpenSSL to start a loopback HTTPS proxy in front of its plaintext Gateway, then runs the same Chrome assertions.
+
+验证 TLS 终止反代时加 `--web-only --reverse-proxy`，使用新的输出目录。本地夹具依赖 Go 和 OpenSSL，同一组 Chromium 断言覆盖配对、模块、布局及 Cookie 丢失。
+
+## Agent workspace files / Agent 工作区文件
+
+Add `--web-only --agent-files` to browse a synthetic persona file, or use `--agent-file-edit` to save it. The driver checks the `agents.files` requests, rereads the saved text, and verifies the exact UTF-8 bytes in the isolated Gateway home. Both paths use a 390 px viewport.
+
+加 `--web-only --agent-files` 浏览合成的 persona 文件。使用 `--agent-file-edit` 保存后，驱动验证 `agents.files` 请求、Core 回读和隔离 Gateway 的 UTF-8 文件内容。两条路径都使用 390 像素视口。
+
+## Task observation / 任务观察
+
+Add `--observation` to exercise the actual Teams board through Chromium. The fixture writes into the isolated Gateway databases, checks the displayed scoped task and its refresh, exhausts the observation window, and verifies the `resync_required` exchange and cursor-free snapshot at 390 px. / 加 `--observation` 在 Chromium 验证真实任务板、可见范围、游标过期后的重取快照及 390 px 视口。写入仅发生在隔离 Gateway 的夹具数据库。
+
 ## Memory Nebula fixtures / 记忆星云夹具
 
-Append `--nebula normal` to the replay above. Use fresh output directories with `--nebula dense` and `--nebula off` to check dense links and a mounted-but-unavailable runtime. For native interaction, compile `swiftc -O qa/nsh_s3_chat/native-view.swift -o /tmp/native-view` and pass `--native-view /tmp/native-view`. The runner then selects the exact personal note and opens its 500-note neighborhood in the dense case. `--web-only` omits the `--shell` and `--winlist` requirements and runs real Gateway + Chrome on hosts without the macOS embedding. Use `ALEPH_BROWSER_LIVE_CHROME_PATH` to name the installed Chrome and pass the package directory containing `index.html` to `--web`.
+Add `--gateway-behavior` to verify the administrator's reply delivery setting at 390 px. The fixture checks the real Core write, immediate readback, and the persisted `behavior.output_mode` in its isolated configuration.
+
+Add `--provider-settings` to switch the default between two synthetic model providers. The fixture verifies both Core reads, the persisted default, and omission of credential fields at 390 px.
+
+Add `--execution-settings` to change only the execution timeout, compare the confirmed Core configuration field by field, and verify the timeout on disk. The browser also records the Core reload verdict.
+
+Add `--memory-raw` to exercise the scoped raw-record list and search against isolated Markdown records and the real Gateway index. Chromium at 390 px verifies two nonoverlapping pages, exclusion of another user's partition, and an exact result after an explicit search.
+
+Add `--session-history` to verify Settings against an isolated Gateway session store and archive index. Chromium at 390 px checks 21 visible records across two pages, the archived-status filter, omission of storage paths and exclusion of a foreign session. Use `--session-preview` to verify an inclusive UTC date range, search two indexed transcripts while excluding the foreign match, and open the allowed result in the same bounded Markdown preview. `--session-tool-outputs` also checks the tool output preview and clearing the output when switching back to the transcript.
+
+`--skill-settings --memory-settings` checks saved Gateway settings against Core readback and fixture TOML. `--chat-model` runs a separate local provider fixture and verifies that the model selected in the 390 px Chat UI reaches the provider in its request. `--chat-reasoning` checks the first send, a saved reasoning depth after reopening the conversation, and clearing that override. `--chat-approval` verifies one authorized approval for the selected conversation and checks the exact file written in the isolated workspace after Allow once. `--chat-attachments` uses Chromium’s file chooser at 390 px, removes a selected file, rejects an oversized file, and checks the exact retained text and PNG bytes and the fixture provider's image input. Add `--conversation-files` to verify that the scoped list omits download URLs and that the selected text is rendered from the Core preview response.
+
+`--chat-attachments` 验证浏览器文件选择、移除和大小限制，并比对 Gateway 留存的原始字节及测试模型收到的 PNG。加上 `--conversation-files` 可验证会话文件列表和 Core 文本预览。
+
+`--embedding-settings` checks the active choice in Core and in the fixture TOML, with credentials omitted from both directory responses. / `--embedding-settings` 比对 Core 和测试 TOML 中的活动嵌入供应商，并检查两次目录响应均省略凭据。
+
+Append `--nebula normal` to the replay above. It also verifies two distinct Vault pages at 390 px, excludes the foreign partition, and opens a note using the exact address from the list. Use fresh output directories with `--nebula dense` and `--nebula off` to check dense links and a mounted-but-unavailable runtime. For native interaction, compile `swiftc -O qa/nsh_s3_chat/native-view.swift -o /tmp/native-view` and pass `--native-view /tmp/native-view`. The runner then selects the exact personal note and opens its 500-note neighborhood in the dense case. `--web-only` omits the `--shell` and `--winlist` requirements and runs real Gateway + Chrome on hosts without the macOS embedding. Use `ALEPH_BROWSER_LIVE_CHROME_PATH` to name the installed Chrome and pass the package directory containing `index.html` to `--web`.
 
 Normal and dense fixtures put same-path notes in separate partitions. The driver checks painted pixels in the 100-note overview, samples Chrome animation-frame intervals over 12 zoom-in/out cycles, opens an actual painted node, resolves the exact personal note, verifies foreign notes are absent, and records framed graph/detail byte counts. The dense fixture also checks a painted 500-note neighborhood. The normal fixture edits the selected note, renames it, then confirms deletion through the UI. The oversized detail must return one bounded error. Animation-frame intervals include idle and vsync time. The runner uses an isolated Gateway, pairing state and note corpus.
 

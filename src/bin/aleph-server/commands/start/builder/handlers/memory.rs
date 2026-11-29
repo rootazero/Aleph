@@ -49,6 +49,14 @@ pub(in crate::commands::start) fn register_memory_handlers(
     );
     register_handler!(
         server,
+        "projects.memory.list",
+        memory_handlers::runtime::handle_memory,
+        memory_runtime,
+        app_config,
+        event_bus
+    );
+    register_handler!(
+        server,
         "memory.list_corrections",
         memory_handlers::runtime::handle_memory,
         memory_runtime,
@@ -163,8 +171,29 @@ pub(in crate::commands::start) fn register_session_management_handlers(
     );
     register_handler!(
         server,
+        "memory.sessions.summary",
+        sessions::handle_summary,
+        session_store,
+        gateway_store
+    );
+    register_handler!(
+        server,
+        "memory.sessions.preview",
+        sessions::handle_preview,
+        session_store,
+        gateway_store
+    );
+    register_handler!(
+        server,
         "memory.sessions.get",
         sessions::handle_get,
+        session_store,
+        gateway_store
+    );
+    register_handler!(
+        server,
+        "memory.sessions.search_summary",
+        sessions::handle_search_summary,
         session_store,
         gateway_store
     );

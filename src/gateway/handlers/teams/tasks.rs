@@ -25,6 +25,8 @@ pub struct ListTasksParams {
     pub status: Option<String>,
     #[serde(default)]
     pub owner: Option<String>,
+    #[serde(default)]
+    observation: Option<super::super::observation::ObservationRequest>,
 }
 
 /// Handle `teams.list_tasks` — list all `CoordTasks` for a team with optional status/owner filter
@@ -41,6 +43,22 @@ pub async fn handle_list_tasks(
     };
     if let Err(resp) = gate_team(request.id.clone(), &store, &params.team_id).await {
         return resp;
+    }
+    if let Some(observation) = params.observation {
+        if params.status.is_some() || params.owner.is_some() {
+            return JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                "Task observation requires an unfiltered team board",
+            );
+        }
+        let observation = super::super::observation::observe_tasks(
+            coord_store.as_ref(),
+            &params.team_id,
+            observation,
+        )
+        .await;
+        return JsonRpcResponse::success(request.id, json!({ "observation": observation }));
     }
 
     use crate::agents::swarm::tasks::CoordTaskStatus;
@@ -441,6 +459,13 @@ pub async fn handle_list_task_comments(
 // teams.list_task_events — read team_events filtered to one task_id
 // =============================================================================
 
+#[derive(Debug, Deserialize)]
+struct TaskEventParams {
+    task_id: String,
+    #[serde(default)]
+    recent_only: bool,
+}
+
 /// Handle `teams.list_task_events` — return team events whose payload references
 /// `task_id`. Walks the team's event log and filters in-memory; cheap for the
 /// kanban-scale event volumes in practice (Aleph's logger isn't a firehose).
@@ -455,36 +480,28 @@ pub async fn handle_list_task_events(
 ) -> JsonRpcResponse {
     debug!("Handling teams.list_task_events request");
 
-    let params: TaskIdParams = match parse_params(&request) {
+    let params: TaskEventParams = match parse_params(&request) {
         Ok(p) => p,
         Err(resp) => return resp,
     };
-    if let Err(resp) = gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
-        return resp;
-    }
-
-    // Look up the task to discover its team_id; without one, no team_events
-    // can reference it (team_events.team_id is NOT NULL).
-    let task = match coord_store.get_task(&params.task_id).await {
-        Ok(Some(t)) => t,
-        Ok(None) => {
-            return JsonRpcResponse::error(
-                request.id,
-                RESOURCE_NOT_FOUND,
-                format!("Task '{}' not found", params.task_id),
-            )
-        }
-        Err(e) => {
-            return JsonRpcResponse::error(
-                request.id,
-                INTERNAL_ERROR,
-                format!("Failed to load task '{}': {}", params.task_id, e),
-            )
-        }
+    let task = match gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
+        Ok(task) => task,
+        Err(resp) => return resp,
     };
     let Some(team_id) = task.team_id else {
         return JsonRpcResponse::success(request.id, json!({ "events": [] }));
     };
+
+    if params.recent_only {
+        return match event_store.recent_task_events(&team_id, &params.task_id).await {
+            Ok(events) => JsonRpcResponse::success(request.id, json!({ "events": events })),
+            Err(e) => JsonRpcResponse::error(
+                request.id,
+                INTERNAL_ERROR,
+                format!("Failed to load task events: {e}"),
+            ),
+        };
+    }
 
     let events = match event_store.get_events(&team_id, None, None).await {
         Ok(e) => e,

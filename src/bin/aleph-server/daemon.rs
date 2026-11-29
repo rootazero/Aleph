@@ -379,6 +379,8 @@ pub struct StatusReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub uptime_seconds: Option<u64>,
     pub version: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_ipc: Option<aleph_protocol::gateway_probe::DesktopIpcEndpoint>,
 }
 
 /// Merge the PID-file and endpoint-file signals into a single report.
@@ -429,6 +431,7 @@ fn resolve_status(
         started_at,
         uptime_seconds,
         version: env!("ALEPH_VERSION"),
+        desktop_ipc: None,
     }
 }
 
@@ -464,12 +467,15 @@ fn print_status_human(report: &StatusReport) {
 pub fn handle_status(pid_file: &str, json: bool) -> Result<(), Box<dyn std::error::Error>> {
     let pid_file_pid = read_pid_file(pid_file);
     let endpoint = read_endpoint_best_effort();
-    let report = resolve_status(
+    let mut report = resolve_status(
         pid_file_pid,
         endpoint.as_ref(),
         chrono::Utc::now(),
         is_process_running,
     );
+    if let Some(endpoint) = endpoint.filter(IpcEndpoint::writer_is_live) {
+        report.desktop_ipc = endpoint.desktop_ipc;
+    }
 
     if json {
         println!("{}", serde_json::to_string_pretty(&report)?);
@@ -941,6 +947,7 @@ mod status_tests {
             pid,
             started_at: started_at.to_string(),
             start_time: Some(1_700_000_000),
+            desktop_ipc: None,
         }
     }
 
@@ -1031,6 +1038,7 @@ mod stop_identity_tests {
             pid: 4321,
             started_at: "2026-06-17T00:00:00Z".to_string(),
             start_time,
+            desktop_ipc: None,
         }
     }
 

@@ -50,7 +50,7 @@
 
 ## 🛠 Tech Stack & Do NOT introduce
 
-**核心栈 / Core stack**: Rust Core (tokio + serde) · 记忆 SQLite + sqlite-vec · 接口 JSON Schema (schemars) · Leptos/WASM Panel · NSH 0.6.0 桌面宿主。TSX Panel 是显式启用的开发入口。/ The production Panel runs in the browser and in the NSH WebView. [Panel migration](docs/reference/DESKTOP_SHELL.md#nsh-panel-migration--panel-迁移)
+**核心栈 / Core stack**: Rust Core (tokio + serde) · 记忆 SQLite + sqlite-vec · 接口 JSON Schema (schemars) · Leptos/WASM Panel · NSH 0.7.2 桌面宿主。TSX Panel 是显式启用的开发入口。/ The production Panel runs in the browser and in the NSH WebView. [Panel migration](docs/reference/DESKTOP_SHELL.md#nsh-panel-migration--panel-迁移)
 
 **Do NOT introduce**（基于 R1/R3/R7 推导，违者不得合入）→ [REDLINES.md](docs/reference/REDLINES.md)
 

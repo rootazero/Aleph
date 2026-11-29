@@ -6,6 +6,11 @@ import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ContextSheet } from "./chat/ContextSheet";
+import { ConversationFiles } from "./chat/ConversationFiles";
+import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
+import { ReasoningPicker } from "./chat/ReasoningPicker";
+import { ExecutionApprovals } from "./chat/ExecutionApprovals";
+import { createDraftAttachments } from "./chat/draftAttachments";
 import { Questionnaire } from "./chat/Questionnaire";
 import { useClarification } from "./chat/clarification";
 import type { Change } from "./chat/Diff";
@@ -20,6 +25,10 @@ type History = {
   session_key: string;
   messages?: { run_id?: string }[];
   active_run?: string | null;
+  session?: { think_level?: string | null };
+  run_observation?:
+    | { status: "snapshot" | "changes"; cursor: string; markers: { phase: string; run_id: string }[] }
+    | { status: "resync_required" | "unavailable" };
 };
 
 type TextRow = { kind: "text"; key: string; role: string; text: string; streaming: boolean };
@@ -64,6 +73,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const { sdk } = props;
   const fullscreen = signal<string | null>(null);
   const showContext = signal(false);
+  const showFiles = signal(false);
   const setFullscreen = (key: string | null) => {
     if (key) showContext.set(false);
     fullscreen.set(key);
@@ -71,7 +81,9 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   };
   cleanup(() => props.setReaderMode(false));
   const model = new ChatModel();
-  const sessionKey = signal<string | null>((sdk.intent()?.session_key as string | undefined) ?? null);
+  const intent = sdk.intent();
+  const sessionKey = signal<string | null>((intent?.session_key as string | undefined) ?? null);
+  const roomProjectId = signal(typeof intent?.room_project_id === "string" ? intent.room_project_id : null);
   const clarification = useClarification(sdk, sessionKey);
   model.reset(sessionKey() ?? "");
   const keys = signal<string[]>([]);
@@ -80,6 +92,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const historyReady = signal(sessionKey() === null);
   const waitingForAdmission = signal(sessionKey() !== null);
   const historyFailed = signal(false);
+  const recovering = signal(false);
   const activeRun = signal<string | null>(null);
   const missingPrefix = signal(false);
   const unconfirmed = signal(false);
@@ -88,6 +101,11 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const limited = signal(false);
   const notice = signal<string | null>(null);
   const draft = signal("");
+  const attachments = createDraftAttachments(sdk.active);
+  const selectedModel = signal<ChatModelChoice | null>(null);
+  const reasoning = signal<string | null>(null);
+  const savingReasoning = signal(false);
+  let hasSessionRecord = false;
   const sending = signal(false);
   let composing = false;
   const scrolling = signal(NO_SCROLLBACK);
@@ -138,6 +156,25 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     const error = failure as Error;
     if (error.message !== "disposed") notice.set(error.message);
   };
+  const denyHistory = (key: string) => {
+    sdk.rememberObservation(null);
+    model.reset(key);
+    hasSessionRecord = false;
+    batch(() => {
+      reasoning.set(null);
+      waitingForAdmission.set(true);
+      historyReady.set(false);
+      resetWindowRequests();
+      rows.clear();
+      keys.set([]);
+      scrolling.set(NO_SCROLLBACK);
+      runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
+      limited.set(false);
+      showContext.set(false);
+      showFiles.set(false);
+      setFullscreen(null);
+    });
+  };
 
   const loadDetails = async (key: string, messages: NonNullable<History["messages"]>, fromTail: boolean) => {
     const runIds = [...new Set([...messages].reverse().map((message) => message.run_id)
@@ -167,27 +204,54 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     const request = ++historyRequest;
     const revision = liveRevision;
     const current = () => sdk.active() && request === historyRequest && key === sessionKey();
+    if (recovering() && historyFailed()) {
+      notice.set(null);
+      historyFailed.set(false);
+    }
     try {
-      const history = (await sdk.invoke("chat.history", { session_key: key, limit: HISTORY_LIMIT, scrollback: {} })) as History;
+      const room = roomProjectId();
+      const readHistory = async (cursor: string | null) => (await sdk.invoke("chat.history", {
+        session_key: key, limit: HISTORY_LIMIT, scrollback: {},
+        ...(room ? { room_project_id: room } : {}),
+        run_observation: cursor ? { cursor } : {},
+      })) as History;
+      const position = sdk.observationPosition();
+      const cursor = position?.target === key ? position.cursor : null;
+      let history = await readHistory(cursor);
       if (!current()) return;
+      if (cursor && history?.run_observation?.status === "resync_required") {
+        sdk.rememberObservation(null);
+        history = await readHistory(null);
+        if (!current()) return;
+      }
       if (history?.session_key !== key || !Array.isArray(history.messages)) throw new Error("Unable to read conversation history.");
+      const observation = history.run_observation;
+      const observed = observation?.status === "snapshot" || observation?.status === "changes" ? observation : undefined;
       const snapshot = model.replaceHistory({ ...history, live_status_stale: liveRevision !== revision }, null) as Snapshot | null;
       if (!snapshot) throw new Error("Unable to read conversation history.");
+      sdk.rememberObservation(typeof observed?.cursor === "string" ? { target: key, cursor: observed.cursor } : null);
       if (snapshot.scrollbackReset) resetWindowRequests();
+      if (history.session && typeof history.session === "object") {
+        hasSessionRecord = true;
+        reasoning.set(history.session.think_level ?? null);
+      }
       batch(() => {
         historyReady.set(true);
         waitingForAdmission.set(false);
         historyFailed.set(false);
+        recovering.set(false);
         replace(snapshot);
       });
       void loadDetails(key, history.messages, true);
-      // Completion can reach the feed before Core stamps the projected history row.
-      if (terminalRun && snapshot.unconfirmedRuns.includes(terminalRun)) {
+      // A live terminal or a committed finish marker can arrive before the projected row.
+      if ((terminalRun && snapshot.unconfirmedRuns.includes(terminalRun)) ||
+          (observed?.status === "changes" && Array.isArray(observed.markers) && observed.markers.some((marker) =>
+            marker?.phase === "finished" && snapshot.unconfirmedRuns.includes(marker.run_id)))) {
         setTimeout(() => { if (current()) void load(); }, COMMIT_REREAD_MS);
       }
     } catch (failure) {
       if (current()) {
-        if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) waitingForAdmission.set(true);
+        if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) denyHistory(key);
         historyFailed.set(true);
         report(failure);
       }
@@ -205,8 +269,10 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     loadingOlder.set(true);
     olderFailed.set(false);
     try {
+      const room = roomProjectId();
       const history = (await sdk.invoke("chat.history", {
         session_key: key, limit: HISTORY_LIMIT, scrollback: { before },
+        ...(room ? { room_project_id: room } : {}),
       })) as History;
       if (!current() || before !== scrolling().nextBefore) return;
       if (history?.session_key !== key || !Array.isArray(history.messages)) throw new Error("Invalid history page");
@@ -218,7 +284,8 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       if (!current() || before !== scrolling().nextBefore) return;
       olderFailed.set(true);
       if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
-        waitingForAdmission.set(true);
+        ++historyRequest;
+        denyHistory(key);
         historyFailed.set(true);
         report(failure);
       }
@@ -254,8 +321,8 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   };
   sdk.on("stream.", onStream);
   sdk.on("connection.", (event) => {
-    if (event.topic === "connection.warning" || event.topic === "connection.stale") {
-      notice.set("Live updates were interrupted; reloaded from Aleph.");
+    if (sessionKey() && (event.topic === "connection.warning" || event.topic === "connection.stale")) {
+      recovering.set(true);
       apply(model.interrupt() as Patch);
       void load();
     }
@@ -263,59 +330,122 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   void load();
 
   const startNewConversation = () => {
-    if (sending() || !sdk.rememberChat(null)) return;
+    if (sending() || savingReasoning() || !sdk.rememberChat(null)) return;
+    attachments.clear();
+    showFiles.set(false);
     ++historyRequest;
+    hasSessionRecord = false;
     model.reset("");
     batch(() => {
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(null);
+      roomProjectId.set(null);
       rows.clear();
       keys.set([]);
       loading.set(false);
       historyReady.set(true);
       waitingForAdmission.set(false);
       historyFailed.set(false);
+      recovering.set(false);
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
       limited.set(false);
       notice.set(null);
       draft.set("");
+      selectedModel.set(null);
+      reasoning.set(null);
       showContext.set(false);
       setFullscreen(null);
     });
   };
 
+  const selectReasoning = async (level: string | null) => {
+    if (sending() || savingReasoning() || activeRun() || waitingForAdmission() || recovering()) return false;
+    const key = sessionKey();
+    if (!key || !hasSessionRecord) {
+      reasoning.set(level);
+      return true;
+    }
+    savingReasoning.set(true);
+    notice.set(null);
+    try {
+      const result = await sdk.invoke("sessions.patch", {
+        session_key: key, metadata: { think_level: level },
+      }) as { updated?: boolean; session_key?: string } | null;
+      if (!sdk.active() || key !== sessionKey()) return false;
+      if (result?.updated !== true || result.session_key !== key) throw new Error();
+      await load();
+      if (!sdk.active() || key !== sessionKey()) return false;
+      if (historyFailed() || reasoning() !== level) throw new Error();
+      return true;
+    } catch (failure) {
+      if (sdk.active() && key === sessionKey()) {
+        if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
+          ++historyRequest;
+          denyHistory(key);
+          historyFailed.set(true);
+        }
+        notice.set("Could not confirm the conversation’s reasoning depth.");
+      }
+      return false;
+    } finally {
+      savingReasoning.set(false);
+    }
+  };
+
   const send = async () => {
     const text = draft().trim();
-    if (!text || composing || sending() || activeRun() || waitingForAdmission() || clarification.pending()) return;
+    if (!text || composing || sending() || savingReasoning() || attachments.picking() || activeRun() || waitingForAdmission() || recovering() || clarification.pending()) return;
     const key = sessionKey();
     const params: Record<string, unknown> = {
       message: text, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
     };
     if (key) params.session_key = key;
-    ++historyRequest;
-    loading.set(false);
+    const room = roomProjectId();
+    if (room) params.project_id = room;
+    const selected = selectedModel();
+    if (selected) params.model_override = { kind: "qualified", provider: selected.provider, model: selected.model };
+    if (!hasSessionRecord && reasoning() !== null) params.thinking = reasoning();
     sending.set(true);
     notice.set(null);
+    if (attachments.files().length) {
+      try {
+        params.attachments = await attachments.payload();
+        if (!attachments.active()) return;
+      } catch {
+        if (attachments.active()) {
+          notice.set("Could not read the selected attachments.");
+          sending.set(false);
+        }
+        return;
+      }
+    }
+    ++historyRequest;
+    loading.set(false);
     apply(model.beginSend(text, Date.now()) as Patch);
     draft.set("");
     try {
       const result = await sdk.sendChat(params);
       if (!sdk.rememberChat(result.session_key)) return;
+      attachments.clear();
       ++historyRequest;
       sessionKey.set(result.session_key);
+      hasSessionRecord = true;
       apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
+      if (recovering()) void load();
     } catch (failure) {
       if (!sdk.active()) return;
       apply(model.resolveSend(key ?? "", null, Date.now()) as Patch);
       if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) {
         if (failure.code === RESOURCE_NOT_FOUND && key) {
-          waitingForAdmission.set(true);
+          ++historyRequest;
+          denyHistory(key);
           historyFailed.set(true);
         }
         draft.set(text);
         notice.set(failure.message);
       } else if (sdk.chatSendUnknown()) {
+        attachments.clear();
         void load();
       } else {
         report(failure);
@@ -339,17 +469,21 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   return (
     <View class="flex-1 gap-2 p-4">
       <If when={!fullscreen()}>
-        <View class="flex-row items-center justify-between">
+        <View class="gap-1">
           <Text class="text-muted-foreground">{sessionKey() ?? "New conversation"}</Text>
           <If when={sessionKey()}>
             <View class="flex-row gap-2">
-              <Button accessibilityLabel="Start new conversation" disabled={sending()} onPress={startNewConversation}
+              <Button accessibilityLabel="Start new conversation" disabled={sending() || savingReasoning()} onPress={startNewConversation}
                 class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
                 <Text>New conversation</Text>
               </Button>
-              <If when={!waitingForAdmission() && !showContext()}>
+              <If when={historyReady() && !waitingForAdmission() && !showContext() && !showFiles()}>
                 <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showContext.set(true)}>
                   <Text>Context</Text>
+                </Button>
+                <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showFiles.set(true)}
+                  accessibilityLabel="Open conversation files">
+                  <Text>Files</Text>
                 </Button>
               </If>
             </View>
@@ -360,7 +494,10 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
         <ContextSheet session={sessionKey} sdk={sdk} project={(raw) => model.contextView(raw)} close={() => showContext.set(false)} />
       </If>
       <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
-      <If when={!loading() && historyReady()}>
+      <If when={showFiles() ? sessionKey() : null}>
+        {(key) => <ConversationFiles sessionKey={key()} sdk={sdk} close={() => showFiles.set(false)} />}
+      </If>
+      <If when={!loading() && historyReady() && !showFiles()}>
         <TranscriptList keys={keys} row={(key) => rows.get(key)!} sdk={sdk} session={sessionKey}
           fullscreen={fullscreen} setFullscreen={setFullscreen}
           scrollback={scrolling} loadingOlder={loadingOlder} olderFailed={olderFailed}
@@ -395,6 +532,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       </If>
       <If when={droppedUnconfirmed()}><Text class="text-muted-foreground">The oldest unconfirmed turn exceeded the preview limit.</Text></If>
       <If when={limited()}><Text class="text-muted-foreground">Some earlier tool details are unavailable.</Text></If>
+      <If when={recovering() && !historyFailed()}><Text class="text-muted-foreground">Resyncing conversation…</Text></If>
       <If when={notice()}><Text class="text-destructive">{notice()}</Text></If>
       <If when={!fullscreen() && historyFailed()}>
         <Button onPress={() => { notice.set(null); void load(); }} class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
@@ -409,8 +547,40 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           </Button>
         </View>
       </If>
-      <If when={!fullscreen()}><Questionnaire state={clarification} /></If>
-      <View class={fullscreen() ? "hidden" : "flex-row items-end gap-2"}>
+      <If when={!fullscreen() && !showFiles()}>
+        <Questionnaire state={clarification} />
+        <If when={historyReady() && !waitingForAdmission() && sessionKey()}>
+          <ExecutionApprovals sdk={sdk} sessionKey={sessionKey()!} />
+        </If>
+        <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
+          disabled={sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
+        <ReasoningPicker sdk={sdk} level={reasoning()} select={selectReasoning}
+          disabled={sending() || savingReasoning() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
+        <View class="gap-1">
+          <View class="flex-row items-center gap-2">
+            <Button disabled={sending() || waitingForAdmission() || attachments.picking() || !attachments.available()}
+              onPress={() => void attachments.choose()}>
+              <Text>Attach files</Text>
+            </Button>
+            <If when={attachments.files().length > 0}>
+              <Text class="text-muted-foreground">512 KiB per message</Text>
+            </If>
+          </View>
+          <Each of={attachments.files()} key={(entry) => entry.id}>
+            {(entry) => (
+              <View class="flex-row items-center gap-2">
+                <Text class="flex-1">{entry().file.name}</Text>
+                <Button disabled={sending() || attachments.picking()} accessibilityLabel={`Remove ${entry().file.name}`}
+                  onPress={() => attachments.remove(entry().id)}>
+                  <Text>Remove</Text>
+                </Button>
+              </View>
+            )}
+          </Each>
+          <If when={attachments.error()}><Text class="text-destructive">{attachments.error()}</Text></If>
+        </View>
+      </If>
+      <View class={fullscreen() || showFiles() ? "hidden" : "flex-row items-end gap-2"}>
         <Input
           value={draft()}
           onChange={({ value }) => draft.set(value)}
@@ -424,7 +594,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           class="flex-1 rounded-(--radius) border border-input px-3 py-2 text-foreground"
         />
         <If when={activeRun()} else={
-          <Button disabled={sending() || waitingForAdmission() || !!clarification.pending() || !draft().trim()} onPress={() => void send()}
+          <Button disabled={sending() || savingReasoning() || attachments.picking() || waitingForAdmission() || recovering() || !!clarification.pending() || !draft().trim()} onPress={() => void send()}
             class="rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40">
             <Text class="text-primary-foreground">Send</Text>
           </Button>

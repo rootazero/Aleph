@@ -28,6 +28,12 @@ fn notify_team_changed(event_bus: &Arc<GatewayEventBus>, team_id: &str, change: 
 }
 
 #[derive(Debug, Deserialize)]
+struct TeamDetailParams {
+    team_id: String,
+    include_tasks: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct TeamIdParams {
     pub team_id: String,
 }
@@ -45,8 +51,29 @@ pub struct AgentIdParams {
 pub async fn handle_list(request: JsonRpcRequest, store: Arc<dyn TeamStore>) -> JsonRpcResponse {
     debug!("Handling teams.list request");
 
+    let scope_id = match &request.params {
+        Some(params) if params.get("scope_id").is_some() => {
+            match super::super::kanban::parse_scope_filter(&request) {
+                Ok(scope_id) => scope_id,
+                Err(response) => return response,
+            }
+        }
+        _ => None,
+    };
+    if scope_id
+        .as_deref()
+        .is_some_and(|scope| !super::super::kanban::scope_query_visible(scope))
+    {
+        return crate::gateway::visibility::not_found_response(request.id);
+    }
+
     match store.list_teams().await {
-        Ok(teams) => JsonRpcResponse::success(request.id, json!({ "teams": teams })),
+        Ok(mut teams) => {
+            if let Some(scope) = scope_id.as_deref() {
+                teams.retain(|team| team.scope_id.as_deref() == Some(scope));
+            }
+            JsonRpcResponse::success(request.id, json!({ "teams": teams }))
+        }
         Err(e) => JsonRpcResponse::error(
             request.id,
             INTERNAL_ERROR,
@@ -63,7 +90,7 @@ pub async fn handle_get(
 ) -> JsonRpcResponse {
     debug!("Handling teams.get request");
 
-    let params: TeamIdParams = match parse_params(&request) {
+    let params: TeamDetailParams = match parse_params(&request) {
         Ok(p) => p,
         Err(resp) => return resp,
     };
@@ -83,6 +110,10 @@ pub async fn handle_get(
             )
         }
     };
+
+    if params.include_tasks == Some(false) {
+        return JsonRpcResponse::success(request.id, json!({ "team": team, "members": members }));
+    }
 
     let tasks = match coord_store
         .list_tasks(CoordTaskFilter {

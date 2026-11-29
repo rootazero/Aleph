@@ -70,14 +70,7 @@ pub(super) async fn ensure(
 }
 
 async fn read_admission(client: &Client, port: u16) -> Option<Admission> {
-    let (health_status, _, health) = document::<Health>(client, port, "/health").await?;
-    if health_status != StatusCode::OK
-        || health.version.trim().is_empty()
-        || health.instance_id.trim().is_empty()
-        || health.uptime_secs < 0
-    {
-        return None;
-    }
+    let health = read_health(client, port).await?;
     let (status, supports_panel, readiness) = document::<Readiness>(client, port, "/ready").await?;
     if readiness.version != health.version {
         return None;
@@ -93,6 +86,24 @@ async fn read_admission(client: &Client, port: u16) -> Option<Admission> {
         }
         _ => None,
     }
+}
+
+#[cfg(unix)]
+pub(super) async fn current_instance() -> Result<String, String> {
+    let client = loopback_client().map_err(|_| "could not initialize local Gateway probe")?;
+    read_health(&client, super::DAEMON_PORT)
+        .await
+        .map(|health| health.instance_id)
+        .ok_or_else(|| INCOMPATIBLE.to_owned())
+}
+
+async fn read_health(client: &Client, port: u16) -> Option<Health> {
+    let (status, _, health) = document::<Health>(client, port, "/health").await?;
+    (status == StatusCode::OK
+        && !health.version.trim().is_empty()
+        && !health.instance_id.trim().is_empty()
+        && health.uptime_secs >= 0)
+        .then_some(health)
 }
 
 async fn document<T: DeserializeOwned>(

@@ -102,6 +102,7 @@ pub mod memory_config;
 pub mod memory_curated;
 pub mod memory_scope;
 pub mod oauth;
+mod observation;
 pub mod pairing;
 pub mod panel_capabilities;
 pub mod plugins;
@@ -204,15 +205,15 @@ pub use config::{handle_get_full_config, handle_patch_config};
 pub use identity::{IdentityHandlerContext, SharedIdentityCtx};
 
 use crate::gateway::event_bus::GatewayEventBus;
-use crate::gateway::security::SharedTokenManager;
 use crate::gateway::security::store::SecurityStore;
+use crate::gateway::security::SharedTokenManager;
 use crate::sync_primitives::{Arc, AsyncRwLock};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
 use super::protocol::{
-    INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse, METHOD_NOT_FOUND,
+    JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND,
     SERVICE_UNAVAILABLE,
 };
 
@@ -230,8 +231,8 @@ fn service_unavailable(req: JsonRpcRequest, reason: &'static str) -> JsonRpcResp
 /// Each call loads (or creates) the ledger from `~/.aleph/runtimes/ledger.json`.
 /// This avoids threading shared state through the registry while remaining correct —
 /// the ledger is persisted on disk, so concurrent callers see the same data.
-pub fn make_runtime_ledger()
--> Result<Arc<AsyncRwLock<crate::runtimes::ledger::CapabilityLedger>>, String> {
+pub fn make_runtime_ledger(
+) -> Result<Arc<AsyncRwLock<crate::runtimes::ledger::CapabilityLedger>>, String> {
     let dir = crate::runtimes::get_runtimes_dir().map_err(|e| format!("runtimes dir: {e}"))?;
     let ledger = crate::runtimes::ledger::CapabilityLedger::load_or_create(dir.join("ledger.json"));
     Ok(Arc::new(AsyncRwLock::new(ledger)))
@@ -317,6 +318,7 @@ type VoiceHandlerFn = Arc<
 enum RegisteredHandler {
     Plain(HandlerFn),
     Voice(VoiceHandlerFn),
+    Fallback(&'static str),
 }
 
 /// Registry for JSON-RPC method handlers
@@ -1114,13 +1116,12 @@ impl HandlerRegistry {
         });
 
         // Agent management handlers (placeholders — actual handlers wired with AgentManager)
-        registry.register("agents.list", |req| async move {
-            JsonRpcResponse::error(
-                req.id,
-                INTERNAL_ERROR,
-                "agents.list requires AgentManager — wire in Gateway startup".to_string(),
-            )
-        });
+        registry.handlers.insert(
+            "agents.list".into(),
+            RegisteredHandler::Fallback(
+                "agents.list requires AgentManager — wire in Gateway startup",
+            ),
+        );
         registry.register("agents.get", |req| async move {
             JsonRpcResponse::error(
                 req.id,
@@ -1308,6 +1309,9 @@ impl HandlerRegistry {
             Some(RegisteredHandler::Voice(handler)) => {
                 handler(request.clone(), voice_context.unwrap_or_default()).await
             }
+            Some(RegisteredHandler::Fallback(message)) => {
+                JsonRpcResponse::error(request.id.clone(), INTERNAL_ERROR, *message)
+            }
             None => {
                 return JsonRpcResponse::error(
                     request.id.clone(),
@@ -1354,6 +1358,20 @@ impl HandlerRegistry {
                     result,
                     self.has_method(aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD),
                 );
+            }
+            if self.has_method("teams.list") && self.has_method("teams.list_tasks") {
+                panel_capabilities::project_teams(result);
+            }
+            if ["projects.list", "projects.get"].iter().all(|method| {
+                matches!(self.handlers.get(*method), Some(RegisteredHandler::Plain(_)))
+            }) {
+                panel_capabilities::project_projects(result);
+            }
+            if matches!(
+                self.handlers.get("agents.list"),
+                Some(RegisteredHandler::Plain(_))
+            ) {
+                panel_capabilities::project_agents(result);
             }
             if voice_events_live
                 && [

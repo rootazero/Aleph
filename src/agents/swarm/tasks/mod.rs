@@ -248,6 +248,26 @@ pub struct CoordTask {
 // Input / update / filter types
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskObservationCut {
+    pub epoch: [u8; 16],
+    pub revision: i64,
+}
+
+#[derive(Debug)]
+pub enum TaskObservation {
+    Snapshot {
+        cut: TaskObservationCut,
+        tasks: Vec<CoordTask>,
+        truncated: bool,
+        changed_task_ids: Vec<CoordTaskId>,
+    },
+    Unchanged {
+        cut: TaskObservationCut,
+    },
+    ResyncRequired,
+}
+
 #[derive(Debug, Clone)]
 pub struct NewCoordTask {
     pub team_id: Option<String>,
@@ -671,6 +691,15 @@ pub trait CoordTaskStore: Send + Sync {
         update: CoordTaskUpdate,
     ) -> crate::error::Result<CoordTask>;
     async fn list_tasks(&self, filter: CoordTaskFilter) -> crate::error::Result<Vec<CoordTask>>;
+
+    /// Read the team task board and its revision from one database snapshot.
+    async fn read_task_observation(
+        &self,
+        _team_id: &str,
+        _after: Option<TaskObservationCut>,
+    ) -> crate::error::Result<TaskObservation> {
+        Ok(TaskObservation::ResyncRequired)
+    }
 
     // --- DAG queries (read-only — dependency edges are immutable after creation) ---
 

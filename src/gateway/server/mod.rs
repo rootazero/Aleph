@@ -1422,17 +1422,22 @@ impl GatewayServer {
         Ok(())
     }
 
-    fn native_tls_router(
+    fn network_router(
         &self,
         state: Arc<GatewaySharedState>,
         stop: tokio_util::sync::CancellationToken,
+        native_tls: bool,
     ) -> Router {
-        let router = self
-            .router_from_shared(state.clone())
-            .merge(connection::web_v1::routes(state, stop));
-        match &self.config.panel_web_dir {
-            Some(dir) => router.merge(connection::web_v1::panel_routes(dir)),
-            None => router,
+        let router = self.router_from_shared(state.clone());
+        if native_tls || (state.trusted_proxy_enabled && self.config.panel_web_dir.is_some()) {
+            router.merge(connection::web_v1::routes(
+                state,
+                stop,
+                native_tls,
+                self.config.panel_web_dir.as_deref(),
+            ))
+        } else {
+            router
         }
     }
 
@@ -1472,7 +1477,7 @@ impl GatewayServer {
                 .map_err(|e| GatewayError::ConnectionError(format!("rustls config: {e}")))?;
             let stop = tokio_util::sync::CancellationToken::new();
             let _stop_on_drop = stop.clone().drop_guard();
-            let router = self.native_tls_router(self.build_shared_state(), stop);
+            let router = self.network_router(self.build_shared_state(), stop, true);
             axum_server::bind_rustls(self.addr, tls)
                 .serve(router.into_make_service_with_connect_info::<SocketAddr>())
                 .await
@@ -1487,7 +1492,9 @@ impl GatewayServer {
                 source: e,
             })?;
         info!("Aleph listening on http://{}", self.addr);
-        let router = self.build_router();
+        let stop = tokio_util::sync::CancellationToken::new();
+        let _stop_on_drop = stop.clone().drop_guard();
+        let router = self.network_router(self.build_shared_state(), stop, false);
         axum::serve(
             listener,
             router.into_make_service_with_connect_info::<SocketAddr>(),
@@ -1603,7 +1610,7 @@ impl GatewayServer {
                 .map_err(|e| GatewayError::ConnectionError(format!("rustls config: {e}")))?;
             let stop = tokio_util::sync::CancellationToken::new();
             let _stop_on_drop = stop.clone().drop_guard();
-            let router = self.native_tls_router(state, stop.clone());
+            let router = self.network_router(state, stop.clone(), true);
             let handle = axum_server::Handle::new();
             let shutdown_handle = handle.clone();
             tokio::spawn(async move {
@@ -1628,7 +1635,9 @@ impl GatewayServer {
         info!("Aleph listening on http://{}", self.addr);
         info!("  WebSocket: ws://{}/ws", self.addr);
         info!("  Panel UI:  http://{}/", self.addr);
-        let router = self.router_from_shared(state);
+        let stop = tokio_util::sync::CancellationToken::new();
+        let _stop_on_drop = stop.clone().drop_guard();
+        let router = self.network_router(state, stop.clone(), false);
         let handle = axum_server::Handle::new();
         let serve = axum_server::Server::<SocketAddr>::from_listener(listener)
             .handle(handle.clone())
@@ -1637,6 +1646,7 @@ impl GatewayServer {
         let result = tokio::select! {
             result = &mut serve => result,
             _ = shutdown => {
+                stop.cancel();
                 handle.graceful_shutdown(Some(NETWORK_DRAIN_TIMEOUT));
                 serve.await
             }

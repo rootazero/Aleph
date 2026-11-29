@@ -41,6 +41,8 @@ function standIn() {
     navigate: () => true,
     intent: () => null,
     rememberChat: () => true,
+    observationPosition: () => null,
+    rememberObservation: () => {},
     beginChatSend() {
       if (pendingSend) return null;
       const finish = (unknown: boolean) => {

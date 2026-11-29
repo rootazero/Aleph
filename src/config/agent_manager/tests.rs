@@ -447,6 +447,30 @@ fn test_workspace_file_operations() {
 }
 
 #[test]
+fn test_workspace_creates_missing_identity_files_without_replacement() {
+    let (_dir, mgr) = setup(base_config());
+    assert!(mgr
+        .missing_identity_files("main")
+        .unwrap()
+        .contains(&"SOUL.md"));
+    mgr.create_identity_file("main", "SOUL.md").unwrap();
+    assert_eq!(mgr.read_file("main", "SOUL.md").unwrap(), "");
+    mgr.write_file("main", "SOUL.md", "existing content")
+        .unwrap();
+    assert!(mgr.create_identity_file("main", "SOUL.md").is_err());
+    assert_eq!(
+        mgr.read_file("main", "SOUL.md").unwrap(),
+        "existing content"
+    );
+    assert!(!mgr
+        .missing_identity_files("main")
+        .unwrap()
+        .contains(&"SOUL.md"));
+    assert!(mgr.create_identity_file("main", "MEMORY.md").is_err());
+    assert!(mgr.create_identity_file("main", "../SOUL.md").is_err());
+}
+
+#[test]
 fn test_workspace_bootstrap_file_detection() {
     let (_dir, mgr) = setup(base_config());
 

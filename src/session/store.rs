@@ -52,6 +52,9 @@ use crate::session::events::{
 };
 use crate::session::service::{SessionError, SessionId};
 
+mod observation;
+pub use observation::{RunObservation, RunObservationCut};
+
 #[async_trait]
 pub trait SessionEventStore: Send + Sync + 'static {
     /// Append `events` at consecutive seqs starting from `first_seq`, in ONE
@@ -116,6 +119,15 @@ pub trait SessionEventStore: Send + Sync + 'static {
         from: Option<EventSeq>,
         to: Option<EventSeq>,
     ) -> Result<Vec<SessionEventRecord>, SessionError>;
+
+    /// Read the run marker window and its position from a single session cut.
+    async fn read_run_observation(
+        &self,
+        _session_id: &SessionId,
+        _after: Option<RunObservationCut>,
+    ) -> Result<RunObservation, SessionError> {
+        Ok(RunObservation::ResyncRequired)
+    }
 
     /// Discover and read a fold under a single session-scoped read snapshot.
     /// The synchronous visitor cannot outlive the snapshot or await while it
@@ -1638,6 +1650,19 @@ impl SessionEventStore for SqliteEventStore {
             .map_err(SessionError::UndecodableRecord)
     }
 
+    async fn read_run_observation(
+        &self,
+        session_id: &SessionId,
+        after: Option<RunObservationCut>,
+    ) -> Result<RunObservation, SessionError> {
+        let session_key = session_id_to_string(session_id)?;
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction().map_err(recovery_sql_error)?;
+        let observation = observation::read(&tx, &session_key, after)?;
+        tx.commit().map_err(recovery_sql_error)?;
+        Ok(observation)
+    }
+
     async fn with_fold_recovery(
         &self,
         session_id: &SessionId,
@@ -1696,24 +1721,8 @@ impl SessionEventStore for SqliteEventStore {
 
     async fn load_head_seq(&self, session_id: &SessionId) -> Result<EventSeq, SessionError> {
         let session_key = session_id_to_string(session_id)?;
-
         let conn = self.conn.lock().await;
-        let max_seq: Option<i64> = conn
-            .query_row(
-                "SELECT MAX(seq) FROM session_events WHERE session_id = ?1",
-                params![session_key],
-                |row| row.get::<_, Option<i64>>(0),
-            )
-            .optional()
-            .map_err(|e| SessionError::Storage(e.to_string()))?
-            .flatten();
-
-        let head = match max_seq {
-            Some(v) if v >= 0 => v as u64,
-            Some(v) => return Err(SessionError::Storage(format!("stored seq {v} is negative"))),
-            None => 0,
-        };
-        Ok(head)
+        observation::head_seq(&conn, &session_key)
     }
 
     async fn load_retire_generation(
@@ -1722,23 +1731,7 @@ impl SessionEventStore for SqliteEventStore {
     ) -> Result<RetireGeneration, SessionError> {
         let session_key = session_id_to_string(session_id)?;
         let conn = self.conn.lock().await;
-        let generation: Option<i64> = conn
-            .query_row(
-                "SELECT generation FROM session_retire_generations WHERE session_id = ?1",
-                params![session_key],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(|e| SessionError::Storage(e.to_string()))?;
-        match generation {
-            Some(v) if v >= 0 => u64::try_from(v).map_err(|_| {
-                SessionError::Storage(format!("stored retire generation {v} is invalid"))
-            }),
-            Some(v) => Err(SessionError::Storage(format!(
-                "stored retire generation {v} is negative"
-            ))),
-            None => Ok(0),
-        }
+        observation::retire_generation(&conn, &session_key)
     }
 
     async fn load_tool_call_effective_input(
@@ -2998,6 +2991,91 @@ mod tests {
             }),
             at,
         }
+    }
+
+    #[tokio::test]
+    async fn run_observation_tracks_one_prefix_and_rejects_retired_or_missing_records() {
+        let store = make_store();
+        let sid = sample_session_id();
+        let at = now_ms();
+        store
+            .append(&sid, 1, &run_started("run-1", at), at)
+            .await
+            .unwrap();
+        let RunObservation::Snapshot {
+            cut,
+            markers,
+            truncated,
+        } = store.read_run_observation(&sid, None).await.unwrap()
+        else {
+            panic!("expected an initial run observation");
+        };
+        assert!(!truncated);
+        assert_eq!(cut.head, 1);
+        assert_eq!(
+            markers.iter().map(|marker| marker.seq).collect::<Vec<_>>(),
+            [1]
+        );
+
+        store
+            .append_batch(
+                &sid,
+                2,
+                &[
+                    (turn_started(uuid::Uuid::new_v4(), at), at),
+                    (run_finished("run-1", at), at),
+                ],
+                None,
+                Durability::Barrier,
+            )
+            .await
+            .unwrap();
+        let RunObservation::Changes { cut: next, markers } =
+            store.read_run_observation(&sid, Some(cut)).await.unwrap()
+        else {
+            panic!("expected changes from the previous cut");
+        };
+        assert_eq!(next.head, 3);
+        assert_eq!(
+            markers.iter().map(|marker| marker.seq).collect::<Vec<_>>(),
+            [3]
+        );
+        assert!(matches!(
+            store.read_run_observation(&sid, Some(next)).await.unwrap(),
+            RunObservation::Changes { cut, markers } if cut == next && markers.is_empty()
+        ));
+
+        assert!(store.retire_record(&sid, 1).await.unwrap());
+        assert!(matches!(
+            store.read_run_observation(&sid, Some(next)).await.unwrap(),
+            RunObservation::ResyncRequired
+        ));
+        let RunObservation::Snapshot {
+            cut: refreshed,
+            markers,
+            ..
+        } = store.read_run_observation(&sid, None).await.unwrap()
+        else {
+            panic!("expected a fresh snapshot after retirement");
+        };
+        assert_eq!(refreshed.head, next.head);
+        assert_ne!(refreshed.retire_generation, next.retire_generation);
+        assert_eq!(
+            markers.iter().map(|marker| marker.seq).collect::<Vec<_>>(),
+            [3]
+        );
+
+        store
+            .append(&sid, 5, &run_started("run-2", at), at)
+            .await
+            .unwrap();
+        assert!(matches!(
+            store
+                .read_run_observation(&sid, Some(refreshed))
+                .await
+                .unwrap(),
+            RunObservation::ResyncRequired
+        ));
     }
 
     #[tokio::test]

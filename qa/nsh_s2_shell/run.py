@@ -7,6 +7,8 @@ the Gateway, the shell and the browser all run against a temporary root.
 """
 
 import argparse
+import base64
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -14,10 +16,12 @@ from pathlib import Path
 import re
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 
 HERE = Path(__file__).resolve().parent
 PANEL_APP_ID = 'com.aleph.panel'
@@ -43,13 +47,17 @@ def fixture_port():
             return port
 
 
-def write_config(aleph, port, panel_web_dir, memory_enabled=False):
+def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False, skills_enabled=False,
+                 cron_enabled=False):
     (aleph / 'config.toml').write_text(f'''[gateway]
 host = "127.0.0.1"
 port = {port}
 panel_web_dir = {json.dumps(str(panel_web_dir))}
 [gateway.tls]
-enabled = true
+enabled = {'false' if reverse_proxy else 'true'}
+[gateway.trusted_proxy]
+enabled = {'true' if reverse_proxy else 'false'}
+trusted_ips = ["127.0.0.1"]
 [agents]
 [[agents.list]]
 id = "main"
@@ -65,7 +73,8 @@ enabled = false
 providers = []
 active_provider_id = ""
 [cron]
-enabled = false
+enabled = {'true' if cron_enabled else 'false'}
+db_path = {json.dumps(str(aleph / 'data' / 'cron-qa.db'))}
 [heartbeat]
 enabled = false
 [mcp]
@@ -75,7 +84,7 @@ enabled = false
 [evolution]
 enabled = false
 [skills]
-enabled = false
+enabled = {'true' if skills_enabled else 'false'}
 ''', encoding='utf-8')
 
 
@@ -101,6 +110,190 @@ def seed_nebula(aleph, dense):
         (root / partition / 'reference/nebula-000.md').write_text(frontmatter + body, encoding='utf-8')
     oversized = frontmatter + ('星云 "\\" ' * 160_000)
     (own / 'nebula-oversize.md').write_text(oversized, encoding='utf-8')
+
+
+def seed_session_history(aleph, *, index, with_preview=False):
+    rows = [(f'agent:main:main:s{100 + number}', number) for number in range(22)]
+    if index:
+        with sqlite3.connect(aleph / 'metadata.db') as db:
+            db.executemany('''INSERT INTO sessions
+                (session_id, agent_id, started_at, transcript_path, tool_outputs_path,
+                 message_count, tool_call_count, compression_status, created_at, updated_at)
+                VALUES (?, 'main', ?, 'private/transcript.md', 'private/tools.jsonl', 2, 1, ?, ?, ?)''', [
+                    (key, 1700000000 + number, 'archived' if number in (0, 21) else 'pending',
+                     1700000000 + number, 1700000000 + number)
+                    for key, number in rows
+                ])
+            if with_preview:
+                db.executemany('INSERT INTO session_transcripts_fts (session_id, content) VALUES (?, ?)', [
+                    (rows[0][0], 'Synthetic archived transcript for the paired user.'),
+                    (rows[-1][0], 'Synthetic archived transcript with a foreign-only marker.'),
+                ])
+        if with_preview:
+            key, _number = rows[0]
+            folder = aleph / 'raw' / 'sessions' / hashlib.sha256(key.encode()).hexdigest()
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / 'transcript.md').write_text('Synthetic archived transcript for the paired user.\n', encoding='utf-8')
+            (folder / 'tool_outputs.md').write_text('Synthetic archived tool output.\n', encoding='utf-8')
+            (folder / 'metadata.json').write_text(json.dumps({
+                'session_id': key, 'agent_id': 'main', 'started_at': 1700000000,
+                'transcript_path': 'private/transcript.md', 'tool_outputs_path': 'private/tools.jsonl',
+                'message_count': 2, 'tool_call_count': 1, 'compression_status': 'archived', 'tags': [],
+            }), encoding='utf-8')
+        return
+    for key, number in rows:
+        session = aleph / 'data' / 'sessions' / (key.replace(':', '_') if os.name == 'nt' else key)
+        session.mkdir(parents=True)
+        (session / 'metadata.json').write_text(json.dumps({
+            'key': key, 'agent_id': 'main', 'session_type': 'main',
+            'created_at': 1700000000 + number, 'last_active_at': 1700000000 + number,
+            'message_count': 2, 'total_tokens': 10,
+            'owner_user_id': 'u-s5-foreign' if number == 21 else 'u-owner',
+        }), encoding='utf-8')
+
+
+def seed_raw_memory(aleph):
+    rows = [('main__u-owner', f'Owner raw record {index:02d}', index) for index in range(21)]
+    rows += [('main', 'Organization raw fixture', 21), ('main__u-s5-foreign', 'Foreign raw fixture', 22)]
+    with sqlite3.connect(aleph / 'metadata.db') as db:
+        for partition, body, index in rows:
+            record_id = f's5-raw-{index:02d}'
+            file_id = f'81465d04-df46-46dc-9cd2-{index:012d}'
+            created_at = 1_700_000_000 + index
+            digest = hashlib.sha256(partition.encode()).hexdigest()
+            folder = aleph / 'raw' / 'memories' / digest
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f'{file_id.replace("-", "")}.md').write_text(
+                f'---\nid: {record_id}\nagent_id: {partition}\nsource: transcript\ncreated_at: {created_at}\n---\n{body}',
+                encoding='utf-8')
+            db.execute('''INSERT INTO raw_memory_index
+                (id, file_id, agent_id, source, is_processed, created_at) VALUES (?, ?, ?, 'transcript', 1, ?)''',
+                       (record_id, file_id, partition, created_at))
+
+
+def seed_project_directory(aleph, with_workspace):
+    workspace = None
+    if with_workspace:
+        workspace = (aleph.parent / 'project-fixture').resolve()
+        (workspace / 'docs').mkdir(parents=True)
+        (workspace / 'empty').mkdir()
+        (workspace / 'docs' / 'sample.txt').write_text('S5 scoped workspace preview\n', encoding='utf-8')
+        (workspace / '.env').write_text('FIXTURE_ONLY=excluded\n', encoding='utf-8')
+        with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+            config.write('\n[sandbox]\ndeny_read_globs = ["**/.env"]\n')
+    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+        for project_id, name, owner in (
+            ('p-s5-visible', 'S5 shared project room', 'u-owner'),
+            ('p-s5-private', 'S5 foreign project room', 'u-s5-foreign'),
+        ):
+            db.execute('''INSERT INTO projects
+                (id, name, owner_user_id, created_at, updated_at, last_used_at)
+                VALUES (?, ?, ?, 1700000000, 1700000000, 1700000000)''', (project_id, name, owner))
+            db.execute('INSERT INTO project_members (project_id, user_id, added_at) VALUES (?, ?, 1700000000)',
+                       (project_id, owner))
+        if workspace:
+            db.execute('UPDATE projects SET workspace_path = ? WHERE id = ?', (str(workspace), 'p-s5-visible'))
+
+
+def seed_project_notes(aleph):
+    frontmatter = '---\ncategory: reference\ntags: [projectqa]\ncreated: 2026-04-01\nupdated: 2026-04-10\n---\n\n'
+    for partition, filename in [('main__p-s5-visible', 's5-room-note'),
+                                ('main__p-s5-private', 's5-foreign-note'),
+                                ('main', 's5-organization-note')]:
+        folder = aleph / 'memory' / 'note' / partition / 'reference'
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f'{filename}.md').write_text(frontmatter + 'Synthetic note for project scope.\n', encoding='utf-8')
+
+
+def seed_project_board(aleph):
+    data = aleph / 'data'
+    with sqlite3.connect(data / 'teams.db') as db:
+        db.executemany('''INSERT INTO teams
+            (id, name, leader_id, created_at, owner_user_id, scope_id) VALUES (?, ?, 'main', 1, ?, ?)''', [
+            ('s5-room-team', 'S5 Room team', 'u-owner', 'project:p-s5-visible'),
+            ('s5-foreign-team', 'S5 Foreign room team', 'u-s5-foreign', 'project:p-s5-private'),
+            ('s5-personal-team', 'S5 Personal team', 'u-owner', None),
+        ])
+    with sqlite3.connect(data / 'coord.db') as db:
+        db.executemany('''INSERT INTO coord_tasks
+            (id, team_id, subject, created_at) VALUES (?, ?, ?, 1)''', [
+            ('s5-room-task', 's5-room-team', 'S5 Room release notes'),
+            ('s5-foreign-task', 's5-foreign-team', 'S5 Foreign release notes'),
+        ])
+
+
+def seed_agent_teams(aleph):
+    with sqlite3.connect(aleph / 'data' / 'teams.db') as teams:
+        teams.executemany('''INSERT INTO teams
+            (id, name, leader_id, created_at, owner_user_id) VALUES (?, ?, 'main', 1, ?)''', [
+            ('s5-agent-team', 'S5 Agent team', 'u-owner'),
+            ('s5-private-team', 'S5 Private Agent team', 'u-s5-other'),
+        ])
+        teams.executemany('''INSERT INTO team_members
+            (team_id, agent_id, role, joined_at) VALUES (?, 'main', 'leader', 1)''', [
+            ('s5-agent-team',), ('s5-private-team',),
+        ])
+
+
+def seed_scheduled_job(database):
+    database.parent.mkdir(exist_ok=True)
+    job = {
+        'id': 's5-disabled-job', 'name': 'S5 release reminder', 'agent_id': 'main',
+        'prompt': 'Synthetic reminder used for read-only QA', 'enabled': False,
+        'schedule_kind': {'kind': 'at', 'at': 1893456000000}, 'session_target': 'isolated',
+    }
+    # Seed the disabled job before CronService loads its in-memory job index.
+    with sqlite3.connect(database) as db:
+        db.execute('''CREATE TABLE cron_jobs (
+            id TEXT PRIMARY KEY, name TEXT NOT NULL, agent_id TEXT NOT NULL DEFAULT 'main',
+            enabled INTEGER NOT NULL DEFAULT 1, data TEXT NOT NULL)''')
+        db.execute('INSERT INTO cron_jobs VALUES (?, ?, ?, 0, ?)',
+                   (job['id'], job['name'], job['agent_id'], json.dumps(job)))
+    return job['id']
+
+
+def seed_scheduled_run(database, job_id):
+    started_at = time.time_ns() // 1_000_000 - 1000
+    with sqlite3.connect(database) as db:
+        db.execute('''INSERT INTO cron_job_runs
+            (id, job_id, trigger_source, status, started_at, ended_at, duration_ms, created_at)
+            VALUES ('s5-fixture-run', ?, 'manual', 'ok', ?, ?, 23, ?)''',
+                   (job_id, started_at, started_at + 23, started_at))
+
+
+def seed_observation(aleph, task_activity=False):
+    data = aleph / 'data'
+    with sqlite3.connect(data / 'teams.db') as teams:
+        teams.executemany('''INSERT INTO teams
+            (id, name, leader_id, created_at, owner_user_id) VALUES (?, ?, 'main', 1, ?)''', [
+            ('s4-owned', 'S4 Release', 'u-owner'),
+            ('s4-foreign', 'S4 Private', 'u-s4-other'),
+        ])
+        teams.execute("UPDATE teams SET description = 'Coordinate the release fixture' WHERE id = 's4-owned'")
+        teams.execute("INSERT INTO team_members (team_id, agent_id, role, joined_at) VALUES ('s4-owned', 's5-reviewer', 'reviewer', 1)")
+        if task_activity:
+            teams.executemany('''INSERT INTO team_events
+                (id, team_id, event_type, agent_id, payload, timestamp)
+                VALUES (?, ?, 'task_completed', 's5-reviewer', ?, '2026-11-28T00:00:00Z')''', [
+                ('s5-visible-task-event', 's4-owned', json.dumps({'task_id': 's4-visible-task'})),
+                ('s5-other-task-event', 's4-owned', json.dumps({'task_id': 's4-other-task'})),
+                ('s5-foreign-task-event', 's4-foreign', json.dumps({'task_id': 's4-visible-task'})),
+            ])
+    coord = data / 'coord.db'
+    with sqlite3.connect(coord) as tasks:
+        tasks.executemany('''INSERT INTO coord_tasks
+            (id, team_id, subject, created_at) VALUES (?, ?, ?, 1)''', [
+            ('s4-visible-task', 's4-owned', 'S4 publish notes'),
+            ('s4-other-task', 's4-foreign', 'S4 private task'),
+        ])
+        if task_activity:
+            tasks.execute('''INSERT INTO coord_task_runs
+                (id, task_id, agent_id, started_at, ended_at, status, summary)
+                VALUES ('s5-run', 's4-visible-task', 's5-reviewer', 1, 2, 'completed', 'Checked the release fixture')''')
+            tasks.execute('''INSERT INTO coord_task_comments
+                (id, task_id, author, body, created_at)
+                VALUES ('s5-comment', 's4-visible-task', 's5-reviewer', 'Ready for the release review', 2)''')
+    return str(coord)
 
 
 def stop(child, timeout=15):
@@ -264,6 +457,32 @@ def pairing_ticket(server, root, env):
     return match.group(0)
 
 
+def start_reverse_proxy(root, upstream, log):
+    cert, key, binary = root / 'proxy-cert.pem', root / 'proxy-key.pem', root / 'reverse-proxy'
+    subprocess.run(
+        ['openssl', 'req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
+         '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-out', str(cert), '-keyout', str(key)],
+        check=True, stdout=log, stderr=log, timeout=15,
+    )
+    subprocess.run(['go', 'build', '-o', str(binary), str(HERE / 'reverse_proxy.go')],
+                   check=True, stdout=log, stderr=log, timeout=90)
+    port = fixture_port()
+    child = subprocess.Popen([binary, '-port', str(port), '-upstream', str(upstream),
+                              '-cert', cert, '-key', key], stdout=log, stderr=log)
+    try:
+        deadline = time.monotonic() + 10
+        while child.poll() is None and time.monotonic() < deadline:
+            try:
+                with socket.create_connection(('127.0.0.1', port), timeout=0.5):
+                    return child, port, cert
+            except OSError:
+                time.sleep(0.1)
+        raise RuntimeError('TLS proxy failed to start; see proxy.log')
+    except BaseException:
+        stop(child)
+        raise
+
+
 def receipt(args):
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -272,17 +491,100 @@ def receipt(args):
         'server_sha256': sha256(args.server),
         'shell_sha256': sha256(args.shell) if args.shell else None,
         'nebula_fixture': args.nebula,
+        'web_transport': 'tls_terminating_proxy' if args.reverse_proxy else 'native_tls',
         'web_index_sha256': sha256(args.web / 'index.html'),
     }
-    with tempfile.TemporaryDirectory(prefix='aleph-s2-', dir=None if args.web_only else '/tmp') as directory:
+    with ExitStack() as resources:
+        directory = resources.enter_context(tempfile.TemporaryDirectory(
+            prefix='aleph-s2-', dir=None if args.web_only else '/tmp'))
         root = Path(directory)
         home, aleph = root / 'home', root / 'aleph'
         home.mkdir(mode=0o700)
         aleph.mkdir(mode=0o700)
         port = fixture_port()
-        write_config(aleph, port, args.web, memory_enabled=args.nebula in ('normal', 'dense'))
+        write_config(aleph, port, args.web,
+                     memory_enabled=args.dashboard or args.project_memory or args.memory_raw or args.session_history or args.nebula in ('normal', 'dense'),
+                     reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
+                     cron_enabled=args.scheduled_jobs)
+        if args.project_memory:
+            seed_project_notes(aleph)
+        if args.conversation_files and not args.chat_attachments:
+            raise RuntimeError('Conversation files verification requires --chat-attachments')
+        fixture_chat = args.project_chat or args.chat_model or args.chat_reasoning or args.chat_approval or args.chat_attachments
+        if fixture_chat:
+            sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
+            import fixture_provider
+            provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
+                                                root / 'web-release', out / 'provider.log',
+                                                alternate_model='qa-s5-alternate' if args.chat_model else None)
+            resources.callback(provider.server_close)
+            resources.callback(provider.shutdown)
+        if args.chat_approval:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('\n[policies]\nexec_tier = "ask"\n')
+        cron_db = aleph / 'data' / 'cron-qa.db'
+        scheduled_job = seed_scheduled_job(cron_db) if args.scheduled_jobs else None
+        if args.provider_settings and fixture_chat:
+            raise RuntimeError('Provider settings and Chat require separate provider fixtures')
+        if args.agent_settings or args.provider_settings:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('''
+[providers.anthropic]
+protocol = "anthropic"
+base_url = "http://127.0.0.1:9"
+api_key = "s5-fixture-key"
+models = ["s5-settings-model"]
+enabled = true
+verified = true
+''')
+        if args.provider_settings:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('''
+[general]
+default_provider = "anthropic"
+[providers.s5-secondary]
+protocol = "anthropic"
+base_url = "http://127.0.0.1:9"
+api_key = "s5-secondary-fixture-key"
+models = ["s5-secondary-model"]
+enabled = true
+verified = true
+''')
+        if args.embedding_settings:
+            config_path = aleph / 'config.toml'
+            config_text = config_path.read_text(encoding='utf-8')
+            config_path.write_text(config_text.replace('providers = []\nactive_provider_id = ""', '''active_provider_id = "s5-embed-primary"
+[[memory.embedding.providers]]
+id = "s5-embed-primary"
+name = "Primary fixture embedder"
+preset = "custom"
+api_base = "http://127.0.0.1:9/v1"
+api_key = "s5-embedding-synthetic"
+models = ["s5-primary-embedding"]
+dimensions = 4
+verified = true
+[[memory.embedding.providers]]
+id = "s5-embed-secondary"
+name = "Secondary fixture embedder"
+preset = "custom"
+api_base = "http://127.0.0.1:9/v1"
+models = ["s5-secondary-embedding"]
+dimensions = 8
+verified = true'''), encoding='utf-8')
+        if args.agent_catalog or args.skill_settings:
+            skill = aleph / 'skills' / 's5-persona-check'
+            skill.mkdir(parents=True)
+            (skill / 'SKILL.md').write_text(
+                '---\nname: s5-persona-check\ndescription: Isolated QA skill\n---\n\nRead the synthetic persona.\n',
+                encoding='utf-8')
+        if args.agent_files:
+            agent_files = aleph / 'agents' / 'main'
+            agent_files.mkdir(parents=True)
+            (agent_files / 'S5-QA.md').write_text('Synthetic S5 persona contents\n', encoding='utf-8')
         if args.nebula in ('normal', 'dense'):
             seed_nebula(aleph, args.nebula == 'dense')
+        if args.session_history:
+            seed_session_history(aleph, index=False)
         env = {
             'PATH': os.environ['PATH'],
             'HOME': str(home),
@@ -301,6 +603,7 @@ def receipt(args):
         with (out / 'gateway.log').open('w', encoding='utf-8') as log:
             gateway = Gateway(args.server, root, env, port, log)
             phases = []
+            proxy = None
             try:
                 if desktop is None:
                     gateway.start()
@@ -308,13 +611,113 @@ def receipt(args):
                 else:
                     key = desktop_phases(desktop, gateway, phases, report, args.nebula, args.native_view)
 
+                if args.memory_raw:
+                    seed_raw_memory(aleph)
+                if args.session_history:
+                    seed_session_history(aleph, index=True, with_preview=args.session_preview)
+
+                with_projects = (args.projects or args.project_workspace or args.project_rename or args.project_archive
+                                 or args.project_members or args.project_workspace_bind or args.project_channels
+                                 or args.project_channel_write or args.project_memory or args.project_board
+                                 or args.project_create or args.project_chat)
+                project_folder = None
+                if with_projects:
+                    require(gateway.stop() == 0, 'Gateway did not shut down for project fixture setup')
+                    seed_project_directory(aleph, args.project_workspace)
+                    if args.project_board:
+                        seed_project_board(aleph)
+                    if args.project_members:
+                        with sqlite3.connect(aleph / 'data' / 'security.db') as db:
+                            db.executemany('''INSERT INTO users (user_id, display_name, status, created_at)
+                                VALUES (?, ?, ?, 1700000000)''', [
+                                ('u-s5-active', 'S5 active colleague', 'active'),
+                                ('u-s5-inactive', 'S5 inactive colleague', 'deactivated'),
+                            ])
+                    if args.project_workspace_bind:
+                        project_folder = (root / 'project-bind-fixture').resolve()
+                        project_folder.mkdir()
+                    if args.project_channels or args.project_channel_write:
+                        with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                            db.executemany('''INSERT INTO project_channel_bindings
+                                (project_id, channel_id, peer_kind, peer_id, bound_by, bound_at, label)
+                                VALUES (?, 's5-channel-fixture', 'group', ?, ?, 1700000000, ?)''', [
+                                ('p-s5-visible', 'C-S5-ROOM', 'u-owner', 'S5 release channel'),
+                                ('p-s5-private', 'C-S5-PRIVATE', 'u-s5-private', 'S5 private channel'),
+                            ])
+                    gateway.start()
+
+                web_port, certificate = port, aleph / 'data/tls/cert.pem'
+                if args.reverse_proxy:
+                    with (out / 'proxy.log').open('w', encoding='utf-8') as proxy_log:
+                        proxy, web_port, certificate = start_reverse_proxy(root, port, proxy_log)
+                if scheduled_job:
+                    seed_scheduled_run(cron_db, scheduled_job)
+                if args.gateway_logs:
+                    log_dir = aleph / 'logs'
+                    log_dir.mkdir(exist_ok=True)
+                    (log_dir / 'aleph-qa-fixture.log').write_text(
+                        'qa INFO S5 synthetic info line\nqa WARN S5 synthetic warning line\n', encoding='utf-8')
                 # Web: the same TSX source from /v1/panel/ in Chrome.
+                if args.agent_catalog:
+                    seed_agent_teams(aleph)
+                identity_file = aleph / 'agents' / 'main' / 'IDENTITY.md'
+                if args.agent_file_create and identity_file.exists():
+                    identity_file.rename(root / 'generated-identity.md')
                 fixture = {
-                    'origin': f'https://127.0.0.1:{port}',
-                    'certificate': (aleph / 'data/tls/cert.pem').read_text(encoding='utf-8'),
+                    'origin': f'https://127.0.0.1:{web_port}',
+                    'certificate': certificate.read_text(encoding='utf-8'),
                     'ticket': pairing_ticket(args.server, root, env),
                     'out': str(out),
                     'nebula': args.nebula,
+                    'agent_files': args.agent_files,
+                    'agent_file_edit': args.agent_file_edit,
+                    'agent_catalog': args.agent_catalog,
+                    'agent_manage': args.agent_manage,
+                    'dashboard': args.dashboard,
+                    'scheduled_job': scheduled_job,
+                    'scheduled_job_toggle': args.scheduled_job_toggle,
+                    'scheduled_job_action': args.scheduled_job_action,
+                    'scheduled_job_editor': args.scheduled_job_editor,
+                    'usage': args.usage,
+                    'gateway_logs': args.gateway_logs,
+                    'gateway_behavior': args.gateway_behavior,
+                    'provider_settings': args.provider_settings,
+                    'embedding_settings': args.embedding_settings,
+                    'execution_settings': args.execution_settings,
+                    'skill_settings': args.skill_settings,
+                    'memory_settings': args.memory_settings,
+                    'session_history': args.session_history,
+                    'session_preview': args.session_preview,
+                    'session_tool_outputs': args.session_tool_outputs,
+                    'subagents': args.subagents,
+                    'projects': with_projects,
+                    'project_workspace': args.project_workspace,
+                    'project_rename': args.project_rename,
+                    'project_archive': args.project_archive,
+                    'project_members': args.project_members,
+                    'project_folder': str(project_folder) if project_folder else None,
+                    'project_channels': args.project_channels or args.project_channel_write,
+                    'project_channel_write': args.project_channel_write,
+                    'project_memory': args.project_memory,
+                    'project_board': args.project_board,
+                    'project_create': args.project_create,
+                    'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
+                    'chat_model_reply': fixture_provider.REPLY if args.chat_model else None,
+                    'chat_reasoning_reply': fixture_provider.REPLY if args.chat_reasoning else None,
+                    'chat_approval_file': fixture_provider.APPROVAL_FILE if args.chat_approval else None,
+                    'chat_attachment': {'name': fixture_provider.ATTACHMENT_FILE, 'text': fixture_provider.ATTACHMENT_CONTENT,
+                                        'image': fixture_provider.ATTACHMENT_IMAGE,
+                                        'image_base64': fixture_provider.ATTACHMENT_IMAGE_BASE64,
+                                        'reply': fixture_provider.ATTACHMENT_REPLY} if args.chat_attachments else None,
+                    'conversation_files': args.conversation_files,
+                    'agent_settings': args.agent_settings,
+                    'agent_file_create': args.agent_file_create,
+                    'observation_db': (seed_observation(aleph, args.team_task_activity)
+                                       if args.observation or args.team_details or args.team_task_activity else None),
+                    'observe_tasks': args.observation,
+                    'team_details': args.team_details,
+                    'team_task_activity': args.team_task_activity,
+                    'memory_raw': args.memory_raw,
                 }
                 fixture_path = root / 'web-fixture.json'
                 fixture_path.write_text(json.dumps(fixture), encoding='utf-8')
@@ -325,12 +728,141 @@ def receipt(args):
                 )
                 (out / 'web.log').write_text(web.stdout + web.stderr, encoding='utf-8')
                 require(web.returncode == 0, 'web driver failed; see web.log')
+                if args.scheduled_job_toggle or args.scheduled_job_action:
+                    with sqlite3.connect(cron_db) as db:
+                        row = db.execute('SELECT enabled, data FROM cron_jobs WHERE id = ?',
+                                         (scheduled_job,)).fetchone()
+                    if args.scheduled_job_action == 'delete':
+                        require(row is None, 'Deleted scheduled job still exists in SQLite')
+                    else:
+                        require(row is not None and row[0] == 1 and json.loads(row[1])['enabled'] is True,
+                                'Enabled scheduled job did not persist in the Cron store')
+                        if args.scheduled_job_action == 'run':
+                            state = json.loads(row[1])['state']
+                            require(state['manual_trigger_pending'] and state['next_run_at_ms'] > 0,
+                                    'Manual run was not persisted as pending')
+                if args.scheduled_job_editor:
+                    with sqlite3.connect(cron_db) as db:
+                        row = db.execute('SELECT name, enabled, data FROM cron_jobs WHERE id <> ?',
+                                         (scheduled_job,)).fetchone()
+                    require(row is not None and row[0] == 'S5 created reminder revised' and row[1] == 0,
+                            'Scheduled job name and disabled state did not persist')
+                    data = json.loads(row[2])
+                    require(data['schedule_kind'] == {'kind': 'at', 'at': 1893456000000, 'delete_after_run': True},
+                            'Scheduled date changed during metadata edit')
+                    require(data['prompt'] == 'Synthetic schedule editor prompt' and data['tags'] == ['qa', 's5'],
+                            'Scheduled job content did not persist')
+                if args.agent_file_edit:
+                    edited_file = aleph / 'agents' / 'main' / 'S5-QA.md'
+                    require(edited_file.read_text(encoding='utf-8') == 'Updated S5 persona contents\nSecond line',
+                            'Agent file edit did not persist on disk')
+                if args.agent_file_create:
+                    require(identity_file.read_bytes() == b'', 'Expected an empty canonical identity file')
+                if args.agent_settings:
+                    config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
+                    agent = next(row for row in config['agents']['list'] if row['id'] == 'main')
+                    require(agent['identity']['description'] == 'S5 settings description', 'Agent description did not persist')
+                    require(agent['model'] == {'provider': 'anthropic', 'model': 's5-settings-model'}, 'Agent model did not persist')
+                    require(agent['allowed_users'] == ['u-owner'], 'Agent admission did not persist')
+                if args.agent_manage:
+                    require(not (aleph / 'agents' / 's5-qa-created').exists(), 'Deleted Agent persona directory remains live')
+                    require('s5-qa-created' not in (aleph / 'config.toml').read_text(encoding='utf-8'),
+                            'Deleted Agent remains in the persisted configuration')
+                if args.project_rename:
+                    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                        row = db.execute('SELECT name FROM projects WHERE id = ?', ('p-s5-visible',)).fetchone()
+                    require(row == ('S5 shared project revised',), 'Project rename did not persist')
+                if args.project_archive:
+                    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                        status = db.execute('SELECT status FROM projects WHERE id = ?', ('p-s5-visible',)).fetchone()
+                        roster = db.execute('SELECT user_id FROM project_members WHERE project_id = ?',
+                                            ('p-s5-visible',)).fetchall()
+                    require(status == ('archived',), 'Project archive did not persist')
+                    require(roster == [('u-owner',)], 'Archived project roster changed')
+                if args.project_members:
+                    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                        roster = db.execute('SELECT user_id FROM project_members WHERE project_id = ?',
+                                            ('p-s5-visible',)).fetchall()
+                    require(roster == [('u-owner',)], 'Final project roster did not persist')
+                if args.project_create:
+                    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                        rows = db.execute('''SELECT p.owner_user_id, p.workspace_path, p.status, m.user_id
+                            FROM projects p JOIN project_members m ON p.id = m.project_id
+                            WHERE p.name = ?''', ('S5 new project fixture',)).fetchall()
+                    require(rows == [('u-owner', None, 'active', 'u-owner')],
+                            'created project and owner membership did not persist together')
+                if args.project_workspace_bind:
+                    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                        workspace = db.execute('SELECT workspace_path FROM projects WHERE id = ?',
+                                               ('p-s5-visible',)).fetchone()
+                    require(workspace == (None,), 'Cleared workspace path did not persist')
+                if args.gateway_behavior:
+                    config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
+                    require(config.get('behavior', {}).get('output_mode') == 'instant',
+                            'Gateway reply delivery mode was not persisted')
+
+                if args.memory_settings:
+                    saved_config = tomllib.loads((aleph / 'config.toml').read_text())
+                    assert saved_config['memory']['enabled'] is True, saved_config['memory']['enabled']
+                if args.skill_settings:
+                    skill_config = tomllib.loads((aleph / 'data' / 'skills.toml').read_text())
+                    saved = skill_config['entries']['s5-persona-check']
+                    assert saved == {'enabled': False, 'scope_override': 'standalone'}, saved
+                if args.embedding_settings:
+                    saved = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
+                    require(saved['memory']['embedding']['active_provider_id'] == 's5-embed-secondary',
+                            'The Gateway did not persist the selected embedding provider')
+                if args.provider_settings:
+                    config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
+                    require(config.get('general', {}).get('default_provider') == 's5-secondary',
+                            'Default provider was not persisted')
+
                 web_report = json.loads((out / 'web-report.json').read_text(encoding='utf-8'))
                 web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
+                if args.execution_settings:
+                    limits = next(step for step in web_report['steps'] if step['name'] == 'execution_settings')
+                    config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
+                    execution = config.get('execution', {})
+                    require(execution.get('default_timeout_secs') == limits['timeout'],
+                            'Execution timeout was not persisted')
+                if args.chat_approval:
+                    files = list(root.rglob(fixture_provider.APPROVAL_FILE))
+                    require(len(files) == 1 and files[0].read_text(encoding='utf-8') == fixture_provider.APPROVAL_CONTENT,
+                            'Approved fixture write did not reach the isolated workspace')
+                if args.chat_attachments:
+                    attachment_step = next(step for step in web_report['steps'] if step['name'] == 'chat_attachments')
+                    artifacts = [(path, json.loads(path.read_text(encoding='utf-8')))
+                                 for path in (aleph / 'data' / 'artifacts').rglob('*.json')]
+                    matches = [(path, record) for path, record in artifacts
+                               if record.get('session_key') == attachment_step['sessionKey'] and record.get('origin') == 'inbound']
+                    saved = {record['filename']: path.with_suffix('.bin').read_bytes() for path, record in matches}
+                    expected = {fixture_provider.ATTACHMENT_FILE: fixture_provider.ATTACHMENT_CONTENT.encode('utf-8'),
+                                fixture_provider.ATTACHMENT_IMAGE: base64.b64decode(fixture_provider.ATTACHMENT_IMAGE_BASE64)}
+                    require(len(matches) == len(expected) and saved == expected,
+                            'The Gateway did not archive exactly the selected attachment bytes for the conversation')
+                    require('attachment_image_received=True' in (out / 'provider.log').read_text(encoding='utf-8'),
+                            'The provider did not receive the selected PNG image')
+                if args.chat_model:
+                    requested = (out / 'provider.log').read_text(encoding='utf-8').splitlines()
+                    require('model=qa-s5-alternate' in requested, 'Provider did not receive the selected model')
+                if args.project_chat:
+                    chat = next(step for step in web_report['steps'] if step['name'] == 'project_chat')
+                    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                        claimed = db.execute('SELECT current_session_key FROM projects WHERE id = ?',
+                                             (chat['projectId'],)).fetchone()
+                    require(claimed == (chat['sessionKey'],), 'Project conversation claim did not persist')
+                if args.project_channel_write:
+                    with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+                        bindings = db.execute('''SELECT project_id, peer_id FROM project_channel_bindings
+                            WHERE channel_id = 's5-channel-fixture' ORDER BY project_id''').fetchall()
+                    require(bindings == [('p-s5-private', 'C-S5-PRIVATE'), ('p-s5-visible', 'C-S5-ROOM')],
+                            'Unbinding did not preserve the two independent fixture conversations')
                 if desktop is not None:
                     report['subject_matches_desktop'] = web_key.rsplit(':', 1)[1] == key.rsplit(':', 1)[1]
                 print('PASS web: pairing, modules, layout restore, cookie loss', flush=True)
             finally:
+                if proxy is not None:
+                    report['proxy_exit'] = stop(proxy)
                 if gateway.child is not None:
                     report['gateway_exit'] = gateway.stop()
     (out / 'report.json').write_text(f'{json.dumps(report, indent=2)}\n', encoding='utf-8')
@@ -451,6 +983,53 @@ def main():
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--shell', type=Path, help='aleph-nsh-shell built with --features tsx-panel')
     parser.add_argument('--web-only', action='store_true', help='skip macOS desktop; run real Chromium Web v1')
+    parser.add_argument('--reverse-proxy', action='store_true', help='terminate HTTPS at a local Go proxy')
+    parser.add_argument('--observation', action='store_true', help='exercise task recovery with isolated SQLite writes')
+    parser.add_argument('--dashboard', action='store_true', help='verify Overview metrics and rescan the Core runtime inventory')
+    parser.add_argument('--scheduled-jobs', action='store_true', help='verify a disabled Core job and its scoped run history')
+    parser.add_argument('--scheduled-job-toggle', action='store_true', help='enable the isolated fixture job and verify persistence')
+    parser.add_argument('--scheduled-job-action', choices=('run', 'delete'), help='verify a manual queue or confirmed deletion in SQLite')
+    parser.add_argument('--scheduled-job-editor', action='store_true', help='create and edit an isolated one-shot job')
+    parser.add_argument('--usage', action='store_true', help='verify live Core lane and run-slot occupancy')
+    parser.add_argument('--gateway-logs', action='store_true', help='verify filters on a synthetic log file in the fixture profile')
+    parser.add_argument('--gateway-behavior', action='store_true', help='verify the Gateway reply mode through Settings and persisted TOML')
+    parser.add_argument('--execution-settings', action='store_true', help='verify an execution timeout patch and persisted TOML')
+    parser.add_argument('--provider-settings', action='store_true', help='verify redacted provider reads and a persisted default provider switch')
+    parser.add_argument('--embedding-settings', action='store_true', help='verify the redacted embedding directory and persisted active selection')
+    parser.add_argument('--subagents', action='store_true', help='verify the scoped subagent tree with an idle Gateway')
+    parser.add_argument('--projects', action='store_true', help='verify the scoped project directory and room overview')
+    parser.add_argument('--project-workspace', action='store_true', help='verify the project directory and scoped workspace text preview')
+    parser.add_argument('--project-rename', action='store_true', help='verify the project directory and persist a new fixture room name')
+    parser.add_argument('--project-archive', action='store_true', help='archive an isolated project and verify its record and roster')
+    parser.add_argument('--project-members', action='store_true', help='add and remove an isolated member and verify the roster')
+    parser.add_argument('--project-workspace-bind', action='store_true', help='bind an isolated Gateway folder then verify unbinding')
+    parser.add_argument('--project-channels', action='store_true', help='verify the selected project’s channel bindings')
+    parser.add_argument('--project-channel-write', action='store_true',
+                        help='bind and unbind a synthetic conversation in the selected project')
+    parser.add_argument('--project-memory', action='store_true',
+                        help='verify that project notes exclude organization and other room notes')
+    parser.add_argument('--project-chat', action='store_true', help='verify the first turn and reopen the claimed project chat')
+    parser.add_argument('--team-details', action='store_true', help='verify the admitted team roster and separate task read')
+    parser.add_argument('--team-task-activity', action='store_true', help='verify scoped task runs, comments, and events')
+    parser.add_argument('--project-board', action='store_true', help='verify one project’s scoped board and team tasks')
+    parser.add_argument('--project-create', action='store_true', help='create an isolated project and verify its owner roster')
+    parser.add_argument('--agent-files', action='store_true', help='exercise Agent file browsing with a synthetic persona file')
+    parser.add_argument('--agent-file-edit', action='store_true', help='save and verify an edit to the synthetic persona file')
+    parser.add_argument('--agent-file-create', action='store_true', help='create an empty canonical identity file in the fixture')
+    parser.add_argument('--agent-settings', action='store_true', help='save and verify Agent identity, model and admission settings')
+    parser.add_argument('--agent-catalog', action='store_true', help='exercise Agent channel, team and skill configuration views')
+    parser.add_argument('--agent-manage', action='store_true', help='create, rename, set default and delete a synthetic Agent')
+    parser.add_argument('--memory-raw', action='store_true', help='verify scoped raw memory list and search')
+    parser.add_argument('--skill-settings', action='store_true', help='verify Core-backed Skill enablement and scope settings')
+    parser.add_argument('--chat-model', action='store_true', help='verify the selected Chat model reaches the fixture provider')
+    parser.add_argument('--chat-reasoning', action='store_true', help='verify first-turn and saved Chat reasoning depth')
+    parser.add_argument('--chat-approval', action='store_true', help='verify an isolated execution approval and its file effect')
+    parser.add_argument('--chat-attachments', action='store_true', help='verify the selected Chat files reach the Gateway and image provider')
+    parser.add_argument('--conversation-files', action='store_true', help='verify the Chat conversation file list and text preview')
+    parser.add_argument('--memory-settings', action='store_true', help='verify persisted Gateway memory enablement')
+    parser.add_argument('--session-history', action='store_true', help='verify scoped archived session summary pagination')
+    parser.add_argument('--session-preview', action='store_true', help='also verify an archived transcript preview')
+    parser.add_argument('--session-tool-outputs', action='store_true', help='also verify an archived tool output preview')
     parser.add_argument('--nebula', choices=('normal', 'dense', 'off'), help='exercise Memory Nebula with isolated files')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--winlist', type=Path, help='compiled winlist.swift')
@@ -458,11 +1037,18 @@ def main():
     parser.add_argument('--node-modules', type=Path, required=True, help='node_modules holding playwright')
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     args = parser.parse_args()
+    args.agent_files = args.agent_files or args.agent_file_edit or args.agent_file_create
+    args.scheduled_job_toggle = args.scheduled_job_toggle or args.scheduled_job_action == 'run'
+    args.scheduled_jobs = (args.scheduled_jobs or args.scheduled_job_toggle
+                           or args.scheduled_job_action is not None or args.scheduled_job_editor)
     if not args.web_only and (sys.platform != 'darwin' or not (args.shell and args.winlist)):
         parser.error('desktop QA requires macOS, --shell and --winlist; use --web-only otherwise')
     for name in ('server', 'shell', 'web', 'winlist', 'native_view', 'node_modules'):
         if path := getattr(args, name):
             setattr(args, name, path.resolve(strict=True))
+    args.session_preview = args.session_preview or args.session_tool_outputs
+    if args.session_preview:
+        args.session_history = True
     receipt(args)
 
 

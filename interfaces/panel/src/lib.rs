@@ -247,7 +247,7 @@ const SHELL_PUBLIC_BASE: &str = "shell/";
 fn is_shell_module(key: &PanelTabKey) -> bool {
     key.plugin_id == BUILTIN_NAMESPACE
         && (key.tab_id == aleph_protocol::memory_graph::NEBULA_TAB_ID
-            || key.tab_id == "voice"
+            || matches!(key.tab_id.as_str(), "voice" | "teams" | "agents" | "projects")
             || SHELL_MODULES
                 .iter()
                 .any(|module| module.tab_id == key.tab_id))
@@ -393,6 +393,35 @@ pub struct PanelModel;
 
 #[module]
 impl PanelModel {
+    /// Explain the Gateway policy for transcripts after an unbind.
+    pub fn project_channel_unbind_notice() -> String {
+        aleph_protocol::projects::UNBIND_KEEPS_TRANSCRIPT_NOTICE.to_owned()
+    }
+
+    /// Resolve a project's scope using the same encoding as the Gateway.
+    pub fn project_scope_id(project_id: String) -> String {
+        aleph_protocol::scope::project_scope_id(&project_id)
+    }
+
+    /// Arrange an admitted subagent snapshot using the shared tree projection.
+    pub fn subagent_trees(nodes: JsonValue) -> JsonValue {
+        use aleph_protocol::subagent_tree::{SubagentNode, build_tree};
+        use std::collections::BTreeMap;
+
+        let Ok(nodes) = serde_json::from_value::<Vec<SubagentNode>>(nodes) else {
+            return JsonValue::Null;
+        };
+        let mut sessions: BTreeMap<String, Vec<SubagentNode>> = BTreeMap::new();
+        for node in nodes {
+            sessions.entry(node.root_session.clone()).or_default().push(node);
+        }
+        JsonValue::Array(
+            sessions.into_iter()
+                .map(|(session, nodes)| json!({ "session": session, "roots": build_tree(&nodes) }))
+                .collect(),
+        )
+    }
+
     /// The shell's whole view model for one snapshot and one stored layout:
     /// `{ revision, tabs, slots, layout, stored, repair, projectionError }`.
     /// `stored` is what the shell writes back to storage.
