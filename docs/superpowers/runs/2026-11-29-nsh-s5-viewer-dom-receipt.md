@@ -36,4 +36,4 @@ Gateway 测试与浏览器脚本均通过。构建脚本的出处清单采用共
 | Fresh no-spike Leptos WASM | `3f7863865ecc64c183e1aa90fcf550446ff391c5e5119545b98925c9dda3a8bb` |
 | `/tmp/aleph-s5-real-dom/control-v3/browser-report.json` | `8c699c190f5a1a95da4314357f258df5ae4d30bebc30888f4249d9da8c1cb074` |
 
-面向用户的第三方扩展管理、安装和卸载仍待验收。保留独立 Viewer 资源和 Leptos DOM loader。/ User-facing third-party extension management, installation and removal remain open. Retain the standalone Viewer assets and Leptos DOM loader.
+面向用户的第三方扩展管理、安装和卸载仍待验收。生产台账记录了 `/extensions` 与 `/settings/plugins` 各自的用户入口、Core 方法和需观察的效果。保留独立 Viewer 资源和 Leptos DOM loader。/ User-facing third-party management, install and removal remain open. The production ledger traces the user actions, Core calls and effects for `/extensions` and `/settings/plugins`. Retain the standalone Viewer assets and Leptos DOM loader. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
