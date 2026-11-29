@@ -103,7 +103,7 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
   await page.getByText('Show graph', { exact: true }).waitFor();
   assert.equal(new URL(page.url()).hash, '#/memory?view=table');
   if (fixture.nebula !== 'off') {
-    const total = (fixture.nebula === 'dense' ? 502 : 102) + (fixture.project_memory ? 1 : 0);
+    const total = (fixture.nebula === 'dense' ? 502 : 102) + Number(Boolean(fixture.project_memory)) + Number(Boolean(fixture.memory_raw));
     await page.getByText(`1–30 of ${total}`, { exact: true }).waitFor();
   }
   step('memory_table_route', { hash: new URL(page.url()).hash });
@@ -268,7 +268,7 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
     detailBytes: detail.bytes, oversizedReplyBytes: oversized[0].bytes });
 
   if (fixture.nebula === 'normal') {
-    const total = 102 + (fixture.project_memory ? 1 : 0);
+    const total = 102 + Number(Boolean(fixture.project_memory)) + Number(Boolean(fixture.memory_raw));
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByText('Browse notes', { exact: true }).click();
     await page.getByText(`1–30 of ${total}`, { exact: true }).waitFor();
@@ -359,6 +359,29 @@ async function verifyRawMemory(page, frames, step, shot) {
   assert.equal(reads.at(-1).response.result.memories[0].content, 'Organization raw fixture');
   await page.screenshot({ path: shot('memory-raw-narrow') });
   step('memory_raw_search', { visibleRecords: rows.length, filteredRecords: 1, narrowWidth: 390 });
+
+  const traces = () => frames.filter(({ request }) => request.method === 'memory.trace' && request.params.kind === 'raw');
+  assert.equal(traces().length, 0);
+  await page.getByText('Show provenance', { exact: true }).click();
+  await page.getByText('Citing notes', { exact: true }).waitFor();
+  await page.getByText('reference/s5-raw-citation', { exact: true }).first().waitFor();
+  assert.equal(await page.getByText('reference/s5-foreign-citation', { exact: true }).count(), 0);
+  assert.deepEqual(traces()[0]?.request.params, { agent_id: 'main', target: 's5-raw-21', kind: 'raw', max_results: 20, exact_partition: true });
+  assert.deepEqual(traces()[0].response.result.notes, ['reference/s5-raw-citation']);
+  assert.ok(traces()[0].response.result.evidence.some(row => row.raw_id === 's5-raw-21' && row.content === 'Organization raw fixture'));
+  await page.screenshot({ path: shot('memory-raw-provenance-narrow') });
+
+  await query.fill('Owner raw record 00');
+  await page.getByText('Search records', { exact: true }).click();
+  await page.getByRole('button').filter({ hasText: 'Owner raw record 00' }).click();
+  assert.equal(await page.getByText('reference/s5-raw-citation', { exact: true }).count(), 0);
+  await page.getByText('Show provenance', { exact: true }).click();
+  await page.getByText('s5-raw-00', { exact: true }).waitFor();
+  assert.equal(traces().length, 2);
+  assert.deepEqual(traces()[1].request.params, { agent_id: 'main__u-owner', target: 's5-raw-00', kind: 'raw', max_results: 20, exact_partition: true });
+  assert.deepEqual(traces()[1].response.result.notes, []);
+  assert.ok(traces()[1].response.result.evidence.some(row => row.raw_id === 's5-raw-00' && row.content === 'Owner raw record 00'));
+  step('memory_raw_provenance', { width: 390, partitions: ['main', 'main__u-owner'], citingNotes: [1, 0] });
   await page.getByText('Show graph', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
 }

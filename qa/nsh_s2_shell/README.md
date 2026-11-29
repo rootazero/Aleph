@@ -63,7 +63,7 @@ Add `--provider-settings` to switch the default between two synthetic model prov
 
 Add `--execution-settings` to change only the execution timeout, compare the confirmed Core configuration field by field, and verify the timeout on disk. The browser also records the Core reload verdict.
 
-Add `--memory-raw` to exercise the scoped raw-record list and search against isolated Markdown records and the real Gateway index. Chromium at 390 px verifies two nonoverlapping pages, exclusion of another user's partition, and an exact result after an explicit search.
+Add `--memory-raw` to exercise the scoped raw-record list, search and provenance against isolated Markdown records and the real Gateway index. Chromium at 390 px verifies two nonoverlapping pages, a submitted search, and exact-partition traces with and without citing notes. The fixture also checks that a citation from a foreign partition stays hidden and that switching records removes the old citation. / 加 `--memory-raw` 验证 390 px 原始记录分页、搜索、精确分区的反向追溯、外部分区引用隔离和切换后的清理。
 
 Add `--session-history` to verify Settings against an isolated Gateway session store and archive index. Chromium at 390 px checks 21 visible records across two pages, the archived-status filter, omission of storage paths and exclusion of a foreign session. Use `--session-preview` to verify an inclusive UTC date range, search two indexed transcripts while excluding the foreign match, and open the allowed result in the same bounded Markdown preview. `--session-tool-outputs` also checks the tool output preview and clearing the output when switching back to the transcript.
 

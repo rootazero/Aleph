@@ -593,6 +593,13 @@ verified = true'''), encoding='utf-8')
             (agent_files / 'S5-QA.md').write_text('Synthetic S5 persona contents\n', encoding='utf-8')
         if args.nebula in ('normal', 'dense'):
             seed_nebula(aleph, args.nebula == 'dense')
+        if args.memory_raw:
+            for partition, filename in [('main', 's5-raw-citation'), ('main__u-s5-foreign', 's5-foreign-citation')]:
+                folder = aleph / 'memory' / 'note' / partition / 'reference'
+                folder.mkdir(parents=True, exist_ok=True)
+                (folder / f'{filename}.md').write_text(
+                    '---\ncategory: reference\ncreated: 2026-04-01\nupdated: 2026-04-10\n'
+                    'source_notes: [s5-raw-21]\n---\n\nSynthetic note that cites the organization record.\n', encoding='utf-8')
         if args.session_history:
             seed_session_history(aleph, index=False)
         env = {

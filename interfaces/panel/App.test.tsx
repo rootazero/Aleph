@@ -1621,6 +1621,10 @@ test("Vault searches raw records on submit and resets the page to the filtered c
       if (query) return { memories: [last], total: 1 };
       return { memories: offset ? [last] : records, total: 21 };
     },
+    "memory.trace": () => ({
+      target: last.id, notes: ["reference/reuses-final-record"],
+      evidence: [{ raw_id: last.id, content: "Final provenance excerpt", pruned: false }],
+    }),
   }) } });
   await app.press("label:Open Memory Nebula");
   await app.press("Browse notes");
@@ -1638,9 +1642,18 @@ test("Vault searches raw records on submit and resets the page to the filtered c
     { agent_id: "main", offset: 20, limit: 20, query: "" },
     { agent_id: "main", offset: 0, limit: 20, query: "Final" },
   ]);
+  expect(rpcCalls(app, "memory.trace")).toBe(0);
+  await app.press("Final record");
+  await app.press("Show provenance");
+  await app.waitFor("reference/reuses-final-record");
+  await app.waitFor("Final provenance excerpt");
+  expect(rpcParams(app, "memory.trace")).toEqual([
+    { agent_id: last.agent_id, target: last.id, kind: "raw", max_results: 20, exact_partition: true },
+  ]);
   await app.press("Knowledge notes");
   await app.waitFor("0 notes");
   expect(app.shows("Final record")).toBe(false);
+  expect(app.shows("reference/reuses-final-record")).toBe(false);
 });
 
 test("Nebula opens exact search addresses without assuming graph membership", async () => {
