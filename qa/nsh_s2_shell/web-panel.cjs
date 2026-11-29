@@ -99,8 +99,16 @@ async function sampleZoomFrames(page) {
 }
 
 async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
+  await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/dashboard/memory`);
+  await page.getByText('Show graph', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#/memory?view=table');
+  if (fixture.nebula !== 'off') {
+    const total = (fixture.nebula === 'dense' ? 502 : 102) + (fixture.project_memory ? 1 : 0);
+    await page.getByText(`1–30 of ${total}`, { exact: true }).waitFor();
+  }
+  step('memory_table_route', { hash: new URL(page.url()).hash });
+  await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/memory`);
   const openStarted = performance.now();
-  await page.getByLabel('Open Memory Nebula').click();
   if (fixture.nebula === 'off') {
     await page.getByText('memory_unavailable').waitFor();
     assert.equal(frames.filter(({ request }) => request.method === 'graph.query').length, 1);
@@ -234,19 +242,21 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
     detailBytes: detail.bytes, oversizedReplyBytes: oversized[0].bytes });
 
   if (fixture.nebula === 'normal') {
+    const total = 102 + (fixture.project_memory ? 1 : 0);
     await page.setViewportSize({ width: 390, height: 844 });
     await page.getByText('Browse notes', { exact: true }).click();
-    await page.getByText('1–30 of 102', { exact: true }).waitFor();
+    await page.getByText(`1–30 of ${total}`, { exact: true }).waitFor();
     await page.getByText('Next notes', { exact: true }).click();
-    await page.getByText('31–60 of 102', { exact: true }).waitFor();
+    await page.getByText(`31–60 of ${total}`, { exact: true }).waitFor();
     const pages = vaultFrames.filter(({ request }) => request.method === 'memory.listFacts');
-    assert.deepEqual(pages.map(({ request }) => request.params), [0, 30].map(offset => ({ agent_id: 'main', offset, limit: 30 })));
+    assert.deepEqual(pages.map(({ request }) => request.params), [0, 0, 30].map(offset => ({ agent_id: 'main', offset, limit: 30 })));
     const notes = pages.flatMap(({ response }) => response.result.facts);
-    assert.equal(notes.length, 60);
+    assert.equal(notes.length, 90);
     assert.equal(new Set(notes.map(note => `${note.agent_id}/${note.id}`)).size, 60);
     assert.ok(notes.every(note => ['main', 'main__u-owner'].includes(note.agent_id)));
     const detailCount = frames.filter(({ request }) => request.method === 'graph.node_detail').length;
-    const note = pages[1].response.result.facts[0];
+    const note = pages.at(-1).response.result.facts.find((fact) => fact.id.startsWith('reference/nebula-'));
+    assert.ok(note, 'expected a Nebula fixture note on the second Vault page');
     await page.getByRole('button').filter({ hasText: `${note.agent_id} · ${note.category}` })
       .filter({ has: page.getByText(note.content, { exact: true }) }).click();
     await page.waitForFunction(() => !document.body.innerText.includes('Loading note…'));
@@ -255,7 +265,7 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
     assert.deepEqual(details.at(-1).request.params, { agent_id: note.agent_id, node_id: note.id });
     assert.equal(details.at(-1).response.result.node.agent_id, note.agent_id);
     await page.screenshot({ path: shot('memory-vault-narrow') });
-    step('memory_vault_pagination', { total: 102, pages: pages.length, narrowWidth: 390 });
+    step('memory_vault_pagination', { total, pages: pages.length, narrowWidth: 390 });
     await page.getByText('Show graph', { exact: true }).click();
     await page.setViewportSize({ width: 1100, height: 720 });
     await input.fill('nebula-098');
@@ -758,8 +768,10 @@ async function verifyProjectBoard(page, frames, step, shot) {
 async function verifyProjectMemory(page, frames, step, shot) {
   const projectId = 'p-s5-visible';
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByLabel('Open Projects', { exact: true }).click();
+  await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/projects`);
+  await page.getByLabel('Open project S5 shared project room', { exact: true }).waitFor();
   await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
+  step('project_route', { hash: new URL(page.url()).hash, projectId });
   await page.getByText('Open project memory', { exact: true }).click();
   await page.getByText(/^(\d+ of \d+ notes|Could not load project notes\.)$/).waitFor();
   const reads = frames.filter(({ request }) => request.method === 'projects.memory.list');

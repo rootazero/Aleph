@@ -15,7 +15,7 @@
 
 ## 自动验证 / Automated verification
 
-- `just panel-tsx-test`：Rust model、158 个 JS 测试、`nsh check`、45 个 Web host 测试通过。/ All passed.
+- `just panel-tsx-test`：Rust model、159 个 JS 测试、`nsh check`、45 个 Web host 测试通过。/ All passed.
 - `just panel-tsx-web`：opt-in Web bundle 构建通过。/ Passed.
 - `cargo test -p aleph-client original_tauri`：shared token 与不带 device ID 的 device token 完成真实 WebSocket handshake，覆盖 wire 字段和服务端身份绑定。/ Passed.
 - `cargo test -p aleph-nsh-shell --features tsx-panel`：97 个单元、8 个 Remote、2 个 CLI 测试通过，包含 localhost、IPv4 与 IPv6 loopback 判定。/ Passed, including loopback URL handling.
@@ -28,6 +28,13 @@
 - Shell SHA-256：`5c00bceb66ec25881ce63858accbd8919293bce8bf2004f9f2d59e9847d5c47e`。
 - Server SHA-256：`77cc5b184e7adcfd4bab2ad443dbf59b59aed340e11d693fe947aadab9a68d20`。
 - 证据 / Evidence：`/tmp/aleph-s5-linux-tokenwall-final`；运行日志 `/tmp/aleph-s5-linux-tokenwall-final.log`。
+
+## macOS 原生 Remote 实测 / macOS native Remote verification
+
+macOS 27.2.1 arm64 的真实 NSH 窗口通过 Ticket TokenWall、流式 Chat、Ticket 自动重连、Shared TokenWall、Shared Token 自动重连及空存储 loopback 免 token 连接。TLS 只临时信任唯一 Subject CN 的 QA 证书并在 `finally` 精确删除；授权 token 只写 NSH Storage。Core SQLite 最终为 1 个设备、1 个 64 位小写十六进制 token 哈希、0 个非法哈希。/ The real macOS window passed ticket/shared TokenWall, Chat, both automatic reconnects and credential-free loopback. Only the unique QA TLS certificate used temporary login-keychain trust; authorization tokens never used Keychain. Core SQLite still holds one hashed device token.
+
+- 证据 / Evidence：`/tmp/aleph-s5-macos-tokenwall-final-2`；日志 `/tmp/aleph-s5-macos-tokenwall-final3.log`。
+- 复现 / Reproduce：先 `swiftc qa/nsh_s2_shell/winlist.swift -o /tmp/aleph-s5-winlist`，再运行 `python3 qa/nsh_s3_chat/run_remote_macos.py --server target/release/aleph-server --shell target/release/aleph-nsh-shell --winlist /tmp/aleph-s5-winlist --out <new-output-dir>`。
 
 ## 390 px 浏览器实测 / 390 px browser verification
 
@@ -65,8 +72,19 @@ python3 qa/nsh_s2_shell/run.py \
 - `/tmp/aleph-s5-subagent-routes-proxy-retry`
 - Web `index.html` SHA-256: `80766cae0d535b2b1b6f36fd365cb1ff703cf5b707bfd3caaa294d9c7452e0db`
 
+## Memory 与 Projects 深链接 / Memory and Projects deep links
+
+`#/dashboard/memory` 通过 History 规范化到 `#/memory?view=table`，`#/memory` 复用图谱，`#/projects` 复用项目目录。普通空 hash 仍恢复已保存布局，离开模块会清除旧 fragment，不会把用户重新拉回 Overview。/ Legacy Memory routes canonicalize to the shared Vault, graph and project routes reuse existing modules, and stale fragments are cleared on ordinary navigation.
+
+390 px Chromium 直连与受信反代均通过真实 Core fixture：Memory 重定向、103 条 Vault 记录的三次请求（冷启动、重开、下一页）、图谱读写、项目目录与项目房间记忆。/ Both TLS paths passed the real Memory redirect, Vault pagination, graph and project-room checks.
+
+- `/tmp/aleph-s5-module-routes-direct-final7`
+- `/tmp/aleph-s5-module-routes-proxy-final7`
+- Web `index.html` SHA-256：`bc45602db2ff16bdfc0c8ebd6180661538e76204e94affe336112c6c86d2645c`
+- 运行日志：`/tmp/aleph-s5-module-routes-{direct,proxy}-final7.log`。
+
 ## 尚未完成 / Not completed
 
-- macOS 原生 Remote TokenWall、Windows 标准账户交互和 Named Pipe 异账户门槛尚未完成。/ macOS native Remote TokenWall, the Windows standard-account interaction and cross-account Named Pipe gate remain open.
-- `/dashboard/memory` 重定向、项目深链接、Phone More、Alerts 和未读仍属后续 S5 工作。/ Memory redirect, project deep links and phone surfaces remain open.
+- Windows 标准账户交互和 Named Pipe 异账户门槛尚未完成。专用测试 VM 已准备 Rust 1.99.1 和校验过的源码，VC++ ARM64 构建工具与候选构建尚需完成；这不构成标准账户验收。/ The Windows standard-account and cross-account Named Pipe gates remain open. Rust and verified source are present in the dedicated VM; the VC++ toolchain and candidate build are still being completed.
+- Phone More、Alerts、未读、原生键盘/IME、文件下载与独立消费者仍属后续 S5 工作。/ Phone surfaces, unread state, native IME, downloads and standalone consumers remain open.
 - S6 默认入口切换、签名发行与回退验收未执行。/ No S6 cutover, signed-release or rollback verification was performed.

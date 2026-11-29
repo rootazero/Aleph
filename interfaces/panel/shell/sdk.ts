@@ -45,6 +45,9 @@ export type PanelEvent = { topic: string; data: unknown };
 /** What a module that navigated here handed over, e.g. `{ session_key }`. */
 export type Intent = Record<string, unknown>;
 export type DashboardSection = "overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents";
+export type PanelRoute =
+  | { section: DashboardSection }
+  | { module: "aleph:memory-nebula" | "aleph:projects"; view?: "table" };
 
 /**
  * A command in the palette, with an optional default key. Module commands

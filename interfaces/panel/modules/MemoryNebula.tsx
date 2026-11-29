@@ -1,7 +1,7 @@
-import { cleanup, List, signal, Text, View } from "nsh";
+import { cleanup, effect, List, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { NebulaModel } from "aleph/panel";
-import { RpcError, type PanelSdk } from "../shell/sdk";
+import { RpcError, type PanelRoute, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 import { MemoryVault } from "./MemoryVault";
 import { NebulaCanvas } from "./NebulaCanvas";
@@ -44,8 +44,13 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean }) {
+export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; route?: () => PanelRoute | null }) {
   const vault = signal(false);
+  effect(() => {
+    if (!props.route) return;
+    const route = props.route();
+    vault.set(!!route && "module" in route && route.module === "aleph:memory-nebula" && route.view === "table");
+  });
   const vaultRevision = signal(0);
   const graph = signal<GraphView | null>(null);
   const graphLoading = signal(false);
