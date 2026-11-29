@@ -639,14 +639,22 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   assert.equal(new URL(page.url()).hash, '#/dashboard/tasks');
   await page.getByRole('button', { name: 'Open scheduled job S5 release reminder' }).click();
   await page.getByText(/^Schedule · Once · /).waitFor();
+  await page.getByText('Last delivery · Delivered', { exact: true }).waitFor();
+  await page.getByText('Failure alert · After 3 consecutive failures', { exact: true }).waitFor();
+  await page.getByText('Cooldown · 90 seconds', { exact: true }).waitFor();
+  await page.getByText('Alert target · Memory', { exact: true }).waitFor();
+  await page.getByText('Delivery · Delivered', { exact: true }).waitFor();
   await page.getByText('23 ms', { exact: true }).waitFor();
   assert.deepEqual(frames.map(({ request }) => request.method), ['cron.list', 'cron.list', 'cron.runs']);
   const job = frames[0].response.result.jobs.find(({ id }) => id === jobId);
   assert.deepEqual(job.schedule_kind, { kind: 'at', at: 1893456000000, delete_after_run: false });
   assert.equal(job.enabled, false);
+  assert.equal(job.last_delivery_status, 'delivered');
+  assert.deepEqual(job.failure_alert, { after: 3, cooldown_ms: 90000,
+    target: { kind: 'Memory', tags: [], importance: null } });
   assert.deepEqual(frames[2].request.params, { job_id: jobId, limit: 20 });
-  assert.deepEqual(frames[2].response.result.runs.map(({ id, status }) => [id, status]),
-    [['s5-fixture-run', 'ok']]);
+  assert.deepEqual(frames[2].response.result.runs.map(({ id, status, delivery_status }) => [id, status, delivery_status]),
+    [['s5-fixture-run', 'ok', 'Delivered']]);
   await page.screenshot({ path: shot('scheduled-job-narrow') });
   if (toggle) {
     const before = frames.length;
@@ -697,7 +705,9 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
   step('scheduled_job_and_run_history', { narrowWidth: 390, jobId, enabled: false, runCount: 1,
-    bookmark: '#/dashboard/tasks' });
+    bookmark: '#/dashboard/tasks', lastDelivery: job.last_delivery_status,
+    failureAlert: { after: job.failure_alert.after, cooldownMs: job.failure_alert.cooldown_ms,
+      target: job.failure_alert.target.kind } });
 }
 
 async function verifyScheduledJobEditor(page, frames, step, shot) {

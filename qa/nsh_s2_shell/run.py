@@ -273,6 +273,8 @@ def seed_scheduled_job(database):
         'id': 's5-disabled-job', 'name': 'S5 release reminder', 'agent_id': 'main',
         'prompt': 'Synthetic reminder used for read-only QA', 'enabled': False,
         'schedule_kind': {'kind': 'at', 'at': 1893456000000}, 'session_target': 'isolated',
+        'state': {'last_delivery_status': 'delivered'},
+        'failure_alert': {'after': 3, 'cooldown_ms': 90000, 'target': {'kind': 'Memory'}},
     }
     # Seed the disabled job before CronService loads its in-memory job index.
     with sqlite3.connect(database) as db:
@@ -288,8 +290,8 @@ def seed_scheduled_run(database, job_id):
     started_at = time.time_ns() // 1_000_000 - 1000
     with sqlite3.connect(database) as db:
         db.execute('''INSERT INTO cron_job_runs
-            (id, job_id, trigger_source, status, started_at, ended_at, duration_ms, created_at)
-            VALUES ('s5-fixture-run', ?, 'manual', 'ok', ?, ?, 23, ?)''',
+            (id, job_id, trigger_source, status, started_at, ended_at, duration_ms, created_at, delivery_status)
+            VALUES ('s5-fixture-run', ?, 'manual', 'ok', ?, ?, 23, ?, 'Delivered')''',
                    (job_id, started_at, started_at + 23, started_at))
 
 

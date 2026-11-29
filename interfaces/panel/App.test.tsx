@@ -217,7 +217,8 @@ test("Dashboard reads scoped metrics and rescans the Core runtime inventory", as
 test("Scheduled jobs shows scoped history and confirms status changes through Core", async () => {
   const job = { id: "job-qa", name: "Release notes", enabled: false, parked: false,
     schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main",
-    session_target: "isolated", prompt: "Release reminder" };
+    session_target: "isolated", prompt: "Release reminder", last_delivery_status: "not_delivered",
+    failure_alert: { after: 3, cooldown_ms: 90000, target: { kind: "Webhook", url: "https://example.test/private" } } };
   const changes: unknown[] = [];
   let deleted = false;
   const app = await openPanel({ host: { handlers: gateway({
@@ -239,7 +240,8 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
     },
     "cron.runs": (params) => {
       expect(params).toEqual({ job_id: job.id, limit: 20 });
-      return { runs: [{ id: "run-qa", status: "ok", started_at: 1700000000000, duration_ms: 23 }] };
+      return { runs: [{ id: "run-qa", status: "ok", started_at: 1700000000000, duration_ms: 23,
+        delivery_status: "NotRequested" }] };
     },
   }) } });
   await app.waitFor("Gateway: healthy");
@@ -247,6 +249,12 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
   await app.waitFor("Release notes · Disabled");
   await app.press("label:Open scheduled job Release notes");
   await app.waitFor("Schedule · Every 60 seconds");
+  await app.waitFor("Last delivery · Not delivered");
+  await app.waitFor("Failure alert · After 3 consecutive failures");
+  await app.waitFor("Cooldown · 90 seconds");
+  await app.waitFor("Alert target · Webhook");
+  expect(app.shows("text:https://example.test/private")).toBe(false);
+  await app.waitFor("Delivery · Not requested");
   await app.waitFor("23 ms");
   expect(rpcCalls(app, "cron.runs")).toBe(1);
   await app.press("Enable scheduled job");
