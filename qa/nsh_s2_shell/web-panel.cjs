@@ -360,7 +360,7 @@ async function verifyTeamDetails(page, frames, step, shot) {
   step('team_details', { teamId: 's4-owned', members: 1, narrowWidth: 390 });
 }
 
-async function verifyTeamTaskActivity(page, frames, step, shot) {
+async function verifyTeamTaskActivity(page, fixture, frames, step, shot) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Teams', { exact: true }).click();
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
@@ -380,12 +380,40 @@ async function verifyTeamTaskActivity(page, frames, step, shot) {
     });
     assert.deepEqual(reads[0].response.result[kind].map((row) => row.id), [id]);
   }
+  const body = 'Ready to publish from the NSH task drawer';
+  await page.getByLabel('Task comment', { exact: true }).fill(`  ${body}  `);
+  await page.getByText('Post comment', { exact: true }).click();
+  const commentWrites = () => frames.filter(({ request }) => request.method === 'teams.add_task_comment');
+  const deadline = Date.now() + 5000;
+  while (commentWrites().length === 0 && Date.now() < deadline) await page.waitForTimeout(50);
+  const writes = commentWrites();
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].response.error, undefined, JSON.stringify(writes[0].response.error));
+  await page.getByText(body, { exact: true }).waitFor();
+  const { idempotency_key: key, ...params } = writes[0].request.params;
+  assert.match(key, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(params, { task_id: 's4-visible-task', author: 'panel', body });
+  const { id: commentId } = writes[0].response.result.comment;
+  assert.ok(commentId);
+  await page.getByText('Refresh task activity', { exact: true }).click();
+  await page.getByText(body, { exact: true }).waitFor();
+  assert.equal(await page.getByText(body, { exact: true }).count(), 1);
+  const commentReads = frames.filter(({ request }) => request.method === 'teams.list_task_comments');
+  assert.equal(commentReads.length, 2);
+  assert.equal(commentReads[1].response.result.comments.find((comment) => comment.id === commentId)?.body, body);
+  const rows = JSON.parse(execFileSync('python3', ['-c', `
+import json, sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    print(json.dumps(db.execute('SELECT author, body FROM coord_task_comments WHERE task_id = ? AND id = ?',
+                                ('s4-visible-task', sys.argv[2])).fetchall()))
+`, fixture.observation_db, commentId], { encoding: 'utf8' }));
+  assert.deepEqual(rows, [['panel', body]]);
   await page.screenshot({ path: shot('team-task-activity-narrow') });
   await page.getByText('Back to tasks', { exact: true }).click();
   await page.getByLabel('Open task S4 publish notes', { exact: true }).waitFor();
   await page.getByText('All teams', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('team_task_activity', { taskId: 's4-visible-task', reads: activity.length, narrowWidth: 390 });
+  step('team_task_activity', { taskId: 's4-visible-task', reads: activity.length, commentId, commentPersisted: true, narrowWidth: 390 });
 }
 
 async function verifyObservation(page, fixture, frames, step, shot) {
@@ -1750,7 +1778,7 @@ async function run(fixturePath) {
     if (fixture.memory_raw) await verifyRawMemory(page, vaultFrames, step, shot);
     if (fixture.observe_tasks) await verifyObservation(page, fixture, observationFrames, step, shot);
     if (fixture.team_details) await verifyTeamDetails(page, observationFrames, step, shot);
-    if (fixture.team_task_activity) await verifyTeamTaskActivity(page, observationFrames, step, shot);
+    if (fixture.team_task_activity) await verifyTeamTaskActivity(page, fixture, observationFrames, step, shot);
 
     // 3. Settings → Menu: Capabilities first, Sessions hidden.
     if (behaviorFrames) await verifyGatewayBehavior(page, behaviorFrames, step, shot);

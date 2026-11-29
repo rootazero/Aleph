@@ -1485,8 +1485,11 @@ test("Team details display the admitted roster and clear the board on denial", a
   expect(app.shows("Ship notes")).toBe(false);
 });
 
-test("Task activity reads one task and discards prior details on denial", async () => {
+test("Task activity reuses a comment submission key and discards prior details on denial", async () => {
   let admitted = true;
+  let stored = false;
+  const original = { id: "comment-1", author: "main", body: "Check release notes" };
+  const submitted = { id: "comment-2", author: "panel", body: "Ready to publish" };
   const handlers = gateway({
     "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
     "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
@@ -1495,7 +1498,8 @@ test("Task activity reads one task and discards prior details on denial", async 
       tasks: [{ id: "task-1", subject: "Ship notes", status: "pending" }],
     } }),
     "teams.list_task_runs": () => ({ runs: [{ id: "run-1", agent_id: "main", status: "failed", error: "Build timed out" }] }),
-    "teams.list_task_comments": () => ({ comments: [{ id: "comment-1", author: "main", body: "Check release notes" }] }),
+    "teams.list_task_comments": () => ({ comments: stored ? [original, submitted] : [original] }),
+    "teams.add_task_comment": () => ({ comment: submitted }),
     "teams.list_task_events": () => ({ events: [
       { id: "event-1", event_type: "task_failed", agent_id: "main", timestamp: "2026-11-28T00:00:00Z" },
     ] }),
@@ -1503,6 +1507,10 @@ test("Task activity reads one task and discards prior details on denial", async 
   const rpc = handlers["aleph.rpc"];
   handlers["aleph.rpc"] = async (call) => {
     if (!admitted && call.method === "teams.list_task_events") return { error: { code: -32009, message: "Unavailable" } };
+    if (!stored && call.method === "teams.add_task_comment") {
+      stored = true;
+      return { error: { code: -32603, message: "Reply lost" } };
+    }
     return rpc(call);
   };
   const app = await openPanel({ width: 390, host: { handlers } });
@@ -1515,10 +1523,23 @@ test("Task activity reads one task and discards prior details on denial", async 
   expect(rpcParams(app, "teams.list_task_runs")).toEqual([{ task_id: "task-1" }]);
   expect(rpcParams(app, "teams.list_task_comments")).toEqual([{ task_id: "task-1" }]);
   expect(rpcParams(app, "teams.list_task_events")).toEqual([{ task_id: "task-1", recent_only: true }]);
+  await app.type("label:Task comment", "  Ready to publish  ");
+  await app.press("Post comment");
+  await app.waitFor("Unable to confirm the comment. Refresh task activity before posting again.");
+  expect(app.shows("text:panel")).toBe(false);
+  await app.press("Refresh task activity");
+  await app.waitFor("text:panel");
+  await app.press("Post comment");
+  const writes = rpcParams(app, "teams.add_task_comment") as Array<{ idempotency_key: string }>;
+  expect(writes).toHaveLength(2);
+  expect(writes[0].idempotency_key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(writes[0]).toEqual({ task_id: "task-1", author: "panel", body: "Ready to publish", idempotency_key: writes[0].idempotency_key });
+  expect(writes[1]).toEqual(writes[0]);
   admitted = false;
   await app.press("Refresh task activity");
   await app.waitFor("This task is no longer available.");
   expect(app.shows("Check release notes")).toBe(false);
+  expect(app.shows("Ready to publish")).toBe(false);
   expect(app.shows("Build timed out")).toBe(false);
   await app.press("Back to tasks");
   await app.waitFor("label:Open task Ship notes");
