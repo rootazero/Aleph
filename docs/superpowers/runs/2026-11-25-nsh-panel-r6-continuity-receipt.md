@@ -20,6 +20,18 @@ macOS 27.2.1, Chrome 158.0.8127.37; source and harness at `f9de16c7d`. Artifact 
 
 Both `--continuity` and `--rich` passed on those artifact hashes; the final Gateway exited with status 0 in each run. Each output directory contains its own `report.json` and screenshots.
 
+## S5 候选复验 / S5 candidate rerun
+
+在 `67bc2af94` 重新构建候选桌面包，以 macOS 27.2.1 arm64 调试宿主和真实隔离 Core 运行 `qa/nsh_s3_chat/run.py --continuity`。原生 Chat 在启用简体中文输入法时通过键盘提交，Chromium 从 Core 历史读回恰好一条对应消息。原生窗口从 Settings 返回同一会话，前插历史时锚点保持在 194.74 pt，最早一条随后进入窗口。Chromium 另验证合成输入期间按 Return 暂缓发送，以及 Gateway 重启复配后恢复会话。运行器和隔离 Core 均退出 0。/ The macOS arm64 debug host was rebuilt at `67bc2af94`. The native composer sent once with a Simplified Chinese input source selected, and Chromium found the committed message once in Core history. The selected conversation survived a Settings round trip. Native history prepending kept its anchor at 194.74 pt and the oldest row became visible. Chromium separately checked Return during composition and session restoration after re-pairing. The runner and isolated Gateway exited successfully.
+
+- `/tmp/aleph-s5-current-continuity/report.json` SHA-256 `23a6109f62b93e893d0bfe2d223a636b765beb3427d180d50a725ca4c21c47cd`
+- `/tmp/aleph-s5-current-continuity/web-report.json` SHA-256 `a23e3a5d4d00d9ad42cb319fc99424e906541ca894eef133c28e37e619c8c71a`
+- Core SHA-256 `421ea429bccaf7d00c59ca3056c45db841e8728dcd403e5e2651b94ded557429`
+- NSH host SHA-256 `fbec7e2bf5cd072984137a9e852fdc6195c87f511e59c51b4b0392f7da81a6a4`
+- Web `index.html` SHA-256 `1219837ed0d14535f8fbeca33c5b9433e10fc382eed8706207f6528636ccbca2`
+
+原生断言覆盖实际键盘提交和唯一历史消息。首次 Return 是否提交还需原生组合事件证据。/ The native assertions cover keyboard input and exactly one committed row. Native first-Return behavior still needs composition-event evidence.
+
 ## Automated checks / 自动验证
 
 - `just panel-tsx-test`: 67 NSH tests, TSX typecheck, and 14 Node web-host tests passed. Native bundle, Web WASM package, and `aleph-nsh-shell --features tsx-panel` built successfully.
