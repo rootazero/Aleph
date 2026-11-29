@@ -262,9 +262,46 @@ async function verifyNebula(page, fixture, frames, vaultFrames, step, shot) {
     await page.getByText('4 characters', { exact: true }).waitFor();
     assert.equal(await page.getByText('S5 foreign curated entry', { exact: true }).count(), 0);
     await page.screenshot({ path: shot('memory-curated-narrow') });
+
+    const originalFile = await fs.readFile(fixture.curated_memory_file, 'utf8');
+    const foreignFile = path.resolve(path.dirname(fixture.curated_memory_file), '../main__u-s5-foreign/MEMORY.md');
+    const originalForeignFile = await fs.readFile(foreignFile, 'utf8');
+    const mutations = (verb) => vaultFrames.filter(({ request }) => request.method === `memory.curated.${verb}`);
+    const editor = page.getByRole('textbox', { name: 'Curated entry text' });
+    await page.getByRole('button', { name: 'Edit entry', exact: true }).click();
+    await editor.fill('超'.repeat(snapshot.limit + 1));
+    await page.getByRole('button', { name: 'Save entry' }).click();
+    await page.getByText(/^over budget:/).waitFor();
+    const overBudget = mutations('replace')[0];
+    assert.equal(overBudget.response.error.code, -32602);
+    await page.getByText(overBudget.response.error.message, { exact: true }).waitFor();
+    assert.equal(await fs.readFile(fixture.curated_memory_file, 'utf8'), originalFile);
+    await editor.fill('偏好已更新');
+    await page.getByRole('button', { name: 'Save entry' }).click();
+    await page.getByText('偏好已更新', { exact: true }).waitFor();
+    const [rejected, replaced] = mutations('replace');
+    assert.notEqual(rejected.request.params.idempotency_key, replaced.request.params.idempotency_key);
+    const { idempotency_key: replaceKey, ...replace } = replaced.request.params;
+    assert.ok(replaceKey);
+    assert.deepEqual(replace, { agent_id: 'main', old_text: '偏好记录', content: '偏好已更新' });
+    assert.deepEqual(replaced.response.result.entries, [{ text: '偏好已更新', chars: 5 }]);
+    assert.equal(await fs.readFile(fixture.curated_memory_file, 'utf8'), '偏好已更新\n§\n');
+
+    await page.getByRole('button', { name: 'Remove entry', exact: true }).click();
+    assert.equal(mutations('remove').length, 0);
+    await page.getByRole('button', { name: 'Confirm removal' }).click();
+    await page.getByText('No curated entries.', { exact: true }).waitFor();
+    const [removed] = mutations('remove');
+    const { idempotency_key: removeKey, ...remove } = removed.request.params;
+    assert.ok(removeKey && removeKey !== replaceKey);
+    assert.deepEqual(remove, { agent_id: 'main', old_text: '偏好已更新' });
+    assert.deepEqual(removed.response.result.entries, []);
+    assert.equal(await fs.readFile(fixture.curated_memory_file, 'utf8'), '');
+    assert.equal(await fs.readFile(foreignFile, 'utf8'), originalForeignFile);
     await page.getByRole('button', { name: 'Close curated memory' }).click();
-    assert.equal(await page.getByText('偏好记录', { exact: true }).count(), 0);
+    assert.equal(await page.getByText('No curated entries.', { exact: true }).count(), 0);
     step('memory_curated', { width: 390, entries: snapshot.entries.length, usageChars: snapshot.usage_chars });
+    step('memory_curated_mutations', { width: 390, overBudget: -32602, replaced: 1, removed: 1 });
     await page.setViewportSize(viewport);
   }
 

@@ -719,6 +719,8 @@ verified = true'''), encoding='utf-8')
                     'ticket': pairing_ticket(args.server, root, env),
                     'out': str(out),
                     'nebula': args.nebula,
+                    'curated_memory_file': str(aleph / 'agents' / 'main__u-owner' / 'MEMORY.md')
+                    if args.nebula == 'normal' else None,
                     'agent_files': args.agent_files,
                     'agent_file_edit': args.agent_file_edit,
                     'agent_catalog': args.agent_catalog,

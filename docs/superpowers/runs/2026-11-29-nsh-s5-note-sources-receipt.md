@@ -53,4 +53,17 @@ Memory Nebula 的 **Curated memory** 按需读取 `memory.curated.list`。Web v1
 | `/tmp/aleph-s5-curated-direct/web-report.json` | `65e9e423614daa8d5a9d421e0227208ce50022764ffed487a6209c14bfdc21be` |
 | `/tmp/aleph-s5-curated-proxy/web-report.json` | `9722d3cc53de6cf5b2cc46ddb44817d40215178689f697d2008244ae5c946110` |
 
-Profile 来源、Curated 条目编辑和原生桌面输入仍待验收。/ Profile sources, curated entry editing and native input remain open.
+## Curated Memory 编辑和删除 / Curated Memory editing and removal
+
+NSH Panel 复用原 Panel 的 `memory.curated.replace` 与 `memory.curated.remove`。每次提交都带选中条目的原文，删除需要确认。Core 负责分区权限、匹配和预算判定，Panel 用 Core 回执更新列表。/ The candidate uses the existing replacement and removal methods with the selected entry's original text. Removal requires confirmation. Core resolves partition access, entry matching and budget, and its reply updates the list.
+
+167 项 NSH 测试、45 项 Web host 测试、类型检查和 Web 打包通过。390 px 直连 TLS 与受信反代均验证超预算返回 `-32602` 且文件保持原样，正常替换后 `MEMORY.md` 内容与分隔符完全匹配，确认删除后文件为空。外部分区文件字节保持一致。/ Both 390 px TLS transports verified a rejected over-budget write, the exact replacement bytes and separator, an empty file after confirmed removal, and unchanged bytes in the foreign partition.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core | `9add6ae506549dc83b9ae2e0864b5c55196bb1a969a426bdb33364bca51aa756` |
+| Web `index.html` | `13eaa7d6d9aed32c7920a775cef31e16cb8976f03df7291267bd92d9e7d90e56` |
+| `/tmp/aleph-s5-curated-mutation-direct/web-report.json` | `c6134f89bb11a87a723748dc97449190be1982c40994af13da845df9098173a7` |
+| `/tmp/aleph-s5-curated-mutation-proxy/web-report.json` | `63b2c8d677e5c0b7f3fdc4b10997f9abf60371f5f968a02e62fb83e4e2c19984` |
+
+Profile 来源与原生桌面输入仍待验收。/ Profile sources and native input remain open.

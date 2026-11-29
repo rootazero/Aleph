@@ -1687,6 +1687,37 @@ test("Memory opens the scoped write ledger on demand and clears it before anothe
   expect(app.shows("Budget fixture")).toBe(false);
 });
 
+test("Curated Memory saves the Core snapshot and confirms removal", async () => {
+  const app = await openPanel({ host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB]),
+    "graph.query": () => ({ nodes: [], edges: [] }),
+    "memory.curated.list": () => ({ entries: [{ text: "Original entry", chars: 14 }], usage_chars: 17, usage_pct: 8, limit: 200, legacy: false }),
+    "memory.curated.replace": () => ({ entries: [{ text: "Original entry revised", chars: 22 }], usage_chars: 25, usage_pct: 12, limit: 200, legacy: false }),
+    "memory.curated.remove": () => ({ entries: [], usage_chars: 0, usage_pct: 0, limit: 200, legacy: false }),
+  }) } });
+  await app.waitFor("label:Open Memory Nebula");
+  await app.press("label:Open Memory Nebula");
+  await app.press("Curated memory");
+  await app.waitFor("Original entry");
+  await app.press("Edit entry");
+  await app.type("label:Curated entry text", " revised");
+  await app.press("Save entry");
+  await app.waitFor("Original entry revised");
+  const [replace] = rpcParams(app, "memory.curated.replace");
+  const { idempotency_key: replaceKey, ...replaceParams } = replace;
+  expect(typeof replaceKey).toBe("string");
+  expect(replaceParams).toEqual({ agent_id: "main", old_text: "Original entry", content: "Original entry revised" });
+  await app.press("Remove entry");
+  expect(rpcCalls(app, "memory.curated.remove")).toBe(0);
+  await app.press("Confirm removal");
+  await app.waitFor("No curated entries.");
+  const [remove] = rpcParams(app, "memory.curated.remove");
+  const { idempotency_key: removeKey, ...removeParams } = remove;
+  expect(typeof removeKey).toBe("string");
+  expect(removeKey === replaceKey).toBe(false);
+  expect(removeParams).toEqual({ agent_id: "main", old_text: "Original entry revised" });
+});
+
 test("Memory reads the Curated budget from the active Core snapshot", async () => {
   let empty = false;
   const app = await openPanel({ host: { handlers: gateway({
