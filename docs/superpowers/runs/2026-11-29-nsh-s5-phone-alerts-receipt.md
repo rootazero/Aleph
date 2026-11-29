@@ -18,4 +18,11 @@
 - 受信反代 / Trusted proxy `/tmp/aleph-s5-phone-count-proxy2/web-report.json` · SHA-256 `d0fc239a361b50b01577677684c070393b68a9bad6216ece3bb1dd8339b89293`.
 - Web index SHA-256 `91afb1dca580eb08ce001a2537bbc59fd6b04736489a43c2764b2af795f3c083`.
 
-生产 URL、系统告警、Telecom 审批、未读和原生键盘仍是独立验收项。/ Production URLs, system alerts, Telecom approvals, unread state and native keyboard evidence remain separate acceptance items.
+## 现有生产入口复验 / Retained production routes
+
+真实 Core 通过 `--webchat-dir` 挂载无 spike 的 Leptos 构建。Chromium 158 使用 390 × 664 手机 viewport，从 `/more` 打开 `/more/alerts`，刷新并验证前进后退。两条路径的文档响应均为 200，页面已完成可交互渲染，Gateway 正常退出。/ The real Core served the non-spike Leptos build. Chromium opened Alerts from More, reloaded the leaf, and exercised browser history. Both document requests returned 200 and the Gateway exited cleanly.
+
+- 报告 / Report `/tmp/aleph-s5-legacy-phone-tls-proof/report.json` · SHA-256 `882c617bbd85c6211bb1f35e94c22cc902556953286ab1237b0635dc9244e98b`.
+- Leptos WASM SHA-256 `3f7863865ecc64c183e1aa90fcf550446ff391c5e5119545b98925c9dda3a8bb` · Core SHA-256 `49a34407d885dec62365da69d751e2969be6d8f103ff66791c80bab832ffc1f2`.
+
+切换后的 URL 兼容、系统告警、Telecom 审批、未读和原生键盘仍是独立验收项。/ Post-cutover URL compatibility, system alerts, Telecom approvals, unread state and native keyboard evidence remain separate acceptance items.
