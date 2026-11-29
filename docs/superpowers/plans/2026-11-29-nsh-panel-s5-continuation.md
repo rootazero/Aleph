@@ -47,6 +47,7 @@
 
 - [ ] **路由与手机 / Routes and phone** — 由首个深链接扩展到宽屏 Dashboard 子路由及历史导航、`/dashboard/memory` 重定向、项目和子代理深链接、Phone More、Alerts 和未读。证明直达、刷新、前进后退、390 px 和原生键盘/IME。/ Verify deep links, redirects, history, phone navigation and unread state.
   - [x] Dashboard overview/runtimes/cron/subagents/logs/usage 候选 hash 已在 390 px 直连 TLS 与受信反代验证冷启动、刷新和前进后退；空 hash 恢复已保存布局，未知非空 hash 回退 Overview。/ Exact Dashboard hashes passed both browser transports, including history, ordinary layout restore and safe unknown-route fallback. [回执 / Receipt](../runs/2026-11-29-nsh-tauri-tokenwall-dashboard-routes-receipt.md)
+  - [x] 子代理树复用 Leptos 筛选和排序，390 px 双 TLS 验证空态与刷新，非空夹具检查分支和顺序。/ Subagents uses the Leptos filters and sorts. Both 390 px TLS paths verified the idle Gateway, and a populated fixture checked branches and ordering. [回执 / Receipt](../runs/2026-11-29-nsh-s5-subagent-filters-receipt.md)
   - [x] `/dashboard/memory` 规范化到 `#/memory?view=table`，`#/memory` 与 `#/projects` 复用共享模块；直连 TLS 与受信反代均验证真实 Vault、图谱和项目房间。/ Legacy Memory redirects canonically, Memory/Projects deep links reuse shared modules, and both TLS paths passed real UI verification.
   - [x] Phone More 候选入口在 390 px 双 TLS 路径中打开两个共享模块、切换后收起、宽屏隐藏。/ Both 390 px TLS paths passed the candidate More entry, module selection, dismissal and wide-screen hiding.
   - [x] 候选 `#/more` 直达、刷新、前进和后退在 390 px 双 TLS 路径通过。/ The candidate More fragment passed cold entry, reload and browser history over both TLS paths at 390 px.
