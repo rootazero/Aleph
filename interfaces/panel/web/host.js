@@ -8,6 +8,7 @@
 //   "aleph.pair"       { bootstrap_ticket } | { device_token } -> { result: null } | { error }
 //   "aleph.connect"    null -> opens a new socket (after a drop)
 //   "aleph.connection" null -> the current connection state
+//   "aleph.initialRoute" null -> the initial Web navigation intent, if recognized
 // Host events:
 //   "aleph.connection" { state, endpoint, subject, pairing, voice_binding? }
 //   "aleph.voice.visibility" { visible }
@@ -90,6 +91,9 @@ export async function createHost(player, env = globalThis) {
   // browser) the host loads, reports "unavailable" and never connects.
   const supported = typeof env.WebSocket === "function" && typeof env.location?.origin === "string";
   const endpoint = supported ? env.location.origin : "";
+  const location = env.location;
+  const opensLogs = location?.pathname === "/v1/panel/" && !location.search
+    && location.hash === "#/dashboard/logs";
   const url = `${endpoint.replace(/^http/, "ws")}/v1/ws`;
 
   let socket = null;
@@ -436,6 +440,8 @@ export async function createHost(player, env = globalThis) {
           return Promise.resolve(null);
         case "aleph.connection":
           return Promise.resolve(state);
+        case "aleph.initialRoute":
+          return Promise.resolve(opensLogs ? { section: "logs" } : null);
         case "aleph.fontScale":
           return setFontScale(data);
         case "aleph.voice.availability":

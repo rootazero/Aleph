@@ -8,6 +8,10 @@ const path = require('node:path');
 const { chromium } = require('playwright');
 
 const LAYOUT_PREFIX = 'aleph.panel.layout.v1';
+const PANEL_PATH = '/v1/panel/';
+const LOG_BOOKMARK = `${PANEL_PATH}#/dashboard/logs`;
+const LOG_INFO = 'qa INFO S5 synthetic info line';
+const LOG_WARNING = 'qa WARN S5 synthetic warning line';
 
 async function layoutEntries(page) {
   return page.evaluate((prefix) => {
@@ -20,7 +24,7 @@ async function layoutEntries(page) {
   }, LAYOUT_PREFIX);
 }
 
-function recordRpcFrames(page, prefix) {
+function recordRpcFrames(page, prefix, requests) {
   const frames = [];
   page.on('websocket', (socket) => {
     if (new URL(socket.url()).pathname !== '/v1/ws') return;
@@ -32,7 +36,9 @@ function recordRpcFrames(page, prefix) {
     };
     socket.on('framesent', ({ payload }) => {
       const request = decode(payload);
-      if (request.method.startsWith(prefix)) pending.set(request.id, request);
+      if (!request.method.startsWith(prefix)) return;
+      requests?.push(request);
+      pending.set(request.id, request);
     });
     socket.on('framereceived', ({ payload }) => {
       const response = decode(payload);
@@ -1274,11 +1280,9 @@ async function verifyMemorySettings(page, frames, step, shot) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifyGatewayLogs(page, frames, step, shot) {
-  const info = 'qa INFO S5 synthetic info line';
-  const warning = 'qa WARN S5 synthetic warning line';
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByText('Open Gateway logs', { exact: true }).click();
+async function verifyGatewayLogs(page, frames, requests, step, shot) {
+  const info = LOG_INFO;
+  const warning = LOG_WARNING;
   await page.getByText(info, { exact: true }).waitFor();
   await page.getByText(warning, { exact: true }).waitFor();
   await page.getByRole('radio', { name: 'Warn level', exact: true }).click();
@@ -1293,10 +1297,27 @@ async function verifyGatewayLogs(page, frames, step, shot) {
   assert.ok(frames.every(({ response }) => response.result.file.endsWith('/aleph-qa-fixture.log')));
   assert.deepEqual(frames.at(-1).response.result.logs, [warning]);
   await page.screenshot({ path: shot('gateway-logs-narrow') });
-  await page.getByText('Back to Overview', { exact: true }).click();
+
+  await page.reload();
+  try {
+    await page.getByText(info, { exact: true }).waitFor();
+  } catch (error) {
+    await page.screenshot({ path: shot('gateway-logs-reload-failure') });
+    throw new Error(`Gateway Logs reload at ${page.url()} saw ${requests.length} log requests and ${frames.length} responses`, { cause: error });
+  }
+  await page.getByText(warning, { exact: true }).waitFor();
+  assert.equal(requests.length, 4);
+  assert.deepEqual(frames[3].request.params, { lines: 100 });
+  assert.deepEqual(frames[3].response.result.logs, [info, warning]);
+  step('dashboard_gateway_logs', { narrowWidth: 390, level: 'warn', lines: 50, reopenedOnReload: true });
+
+  await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/unknown`);
+  await page.reload();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  assert.equal(await page.getByText(info, { exact: true }).count(), 0);
+  assert.equal(requests.length, 4);
+  step('gateway_logs_unknown_fragment', { requests: 0 });
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('dashboard_gateway_logs', { narrowWidth: 390, level: 'warn', lines: 50 });
 }
 
 async function run(fixturePath) {
@@ -1308,10 +1329,13 @@ async function run(fixturePath) {
     executablePath: process.env.ALEPH_BROWSER_LIVE_CHROME_PATH || undefined,
     args: [`--ignore-certificate-errors-spki-list=${spki}`],
   });
+  const logRequests = [];
+  let logFrames = [];
   const report = { console: [], steps: [] };
   const shot = (name) => path.join(fixture.out, `web-${name}.png`);
   try {
-    const context = await browser.newContext({ viewport: { width: 1100, height: 720 } });
+    const width = fixture.gateway_logs ? 390 : 1100;
+    const context = await browser.newContext({ viewport: { width, height: fixture.gateway_logs ? 844 : 720 } });
     const page = await context.newPage();
     const dashboardFrames = fixture.dashboard ? {
       system: recordRpcFrames(page, 'system.'),
@@ -1320,7 +1344,8 @@ async function run(fixturePath) {
     } : null;
     const cronFrames = fixture.scheduled_job ? recordRpcFrames(page, 'cron.') : [];
     const usageFrames = fixture.usage ? recordRpcFrames(page, 'gateway.metrics.') : [];
-    const logFrames = fixture.gateway_logs ? recordRpcFrames(page, 'daemon.logs') : [];
+    if (fixture.gateway_logs) logFrames = recordRpcFrames(page, 'daemon.logs', logRequests);
+    const logHelloFrames = fixture.gateway_logs ? recordRpcFrames(page, 'system.hello') : [];
     const behaviorFrames = fixture.gateway_behavior ? recordRpcFrames(page, 'behavior_config.') : null;
     const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
     const embeddingSettingsFrames = fixture.embedding_settings ? recordRpcFrames(page, 'embedding_providers.') : null;
@@ -1358,18 +1383,20 @@ async function run(fixturePath) {
     const step = (name, detail = {}) => report.steps.push({ name, ...detail });
 
     // 1. Served under /v1/panel/ with the CSP the package needs; no cookie yet.
-    const response = await page.goto(`${fixture.origin}/v1/panel/`);
+    const response = await page.goto(`${fixture.origin}${fixture.gateway_logs ? LOG_BOOKMARK : PANEL_PATH}`);
     const csp = response.headers()['content-security-policy'] || '';
     assert.equal(response.status(), 200);
     assert.match(csp, /script-src 'self' 'wasm-unsafe-eval'/);
     await page.getByText('Pair this browser with Aleph').waitFor({ timeout: 30000 });
+    assert.equal(logRequests.length, 0);
     await page.screenshot({ path: shot('pairing') });
     step('served_and_unpaired', { status: response.status(), csp, nosniff: response.headers()['x-content-type-options'] });
 
     // 2. Pair with a real ticket, then the three shell modules show real data.
     await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.ticket);
     await page.getByText('Pair with ticket').click();
-    await page.getByText('Gateway: healthy').waitFor({ timeout: 30000 });
+    await page.getByText(fixture.gateway_logs ? LOG_INFO : 'Gateway: healthy').waitFor({ timeout: 30000 });
+    if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, logRequests, step, shot);
     await page.screenshot({ path: shot('overview') });
     const cookies = (await context.cookies()).map((cookie) => ({
       name: cookie.name, httpOnly: cookie.httpOnly, secure: cookie.secure, sameSite: cookie.sameSite,
@@ -1384,7 +1411,6 @@ async function run(fixturePath) {
     }
     if (fixture.scheduled_job_editor) await verifyScheduledJobEditor(page, cronFrames, step, shot);
     if (fixture.usage) await verifyUsage(page, usageFrames, step, shot);
-    if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, step, shot);
     if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot);
     if (fixture.projects) await verifyProjects(page, projectFrames, step, shot, fixture);
     await page.getByLabel('Open Sessions').click();
@@ -1662,13 +1688,47 @@ async function run(fixturePath) {
     step('reload_restores_layout', { tabOrder });
 
     // 5. Without the cookie (as after expiry) the shell falls back to pairing.
+    const previousLogSubject = logHelloFrames.at(-1)?.response.result?.subject;
     await context.clearCookies();
+    if (fixture.gateway_logs) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(`${fixture.origin}${LOG_BOOKMARK}`);
+    }
     await page.reload();
     await page.getByText('Pair this browser with Aleph').waitFor({ timeout: 30000 });
     await page.screenshot({ path: shot('cookie-cleared') });
     step('cookie_cleared_shows_pairing');
+    if (fixture.gateway_logs) {
+      const requestsBefore = logRequests.length;
+      assert.equal(requestsBefore, 4);
+      await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.log_member_ticket);
+      await page.getByText('Pair with ticket').click();
+      await page.getByText('Gateway logs require administrator permission.', { exact: true }).waitFor();
+      assert.equal(logRequests.length, requestsBefore + 1);
+      assert.deepEqual(logFrames.at(-1).request.params, { lines: 100 });
+      assert.equal(logFrames.at(-1).response.error.code, -32000);
+      assert.equal(logFrames.at(-1).response.result, undefined);
+      const memberSubject = logHelloFrames.at(-1).response.result.subject;
+      assert.ok(previousLogSubject && memberSubject && previousLogSubject !== memberSubject);
+      assert.equal(await page.getByText(LOG_INFO, { exact: true }).count(), 0);
+      assert.equal(await page.getByText(LOG_WARNING, { exact: true }).count(), 0);
+      await page.screenshot({ path: shot('gateway-logs-denied') });
+      step('gateway_logs_member_denied', { narrowWidth: 390, changedSubject: true, code: -32000 });
+    }
     report.ok = true;
   } finally {
+    if (fixture.gateway_logs) {
+      report.gatewayLogs = {
+        requests: logRequests.map(({ params }) => params),
+        responses: logFrames.map(({ response }) => ({
+          code: response.error?.code,
+          file: response.result?.file ? path.basename(response.result.file) : null,
+          lines: response.result?.logs?.length,
+          includesInfo: response.result?.logs?.includes(LOG_INFO),
+          includesWarning: response.result?.logs?.includes(LOG_WARNING),
+        })),
+      };
+    }
     await browser.close();
     await fs.writeFile(path.join(fixture.out, 'web-report.json'), `${JSON.stringify(report, null, 2)}\n`);
   }

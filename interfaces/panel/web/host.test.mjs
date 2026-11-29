@@ -253,6 +253,30 @@ test("pairing_exchanges_the_credential_then_reconnects", async () => {
   });
 });
 
+test("initial route recognizes only the exact Gateway logs bookmark", async () => {
+  const { player, env } = harness();
+  env.location.pathname = "/v1/panel/";
+  env.location.hash = "#/dashboard/logs";
+  const host = await createHost(player, env);
+  assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "logs" });
+  env.location.hash = "#/unknown";
+  assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "logs" });
+
+  for (const hash of ["", "#/unknown", "#/dashboard/logs?lines=500", "#/dashboard/logs/", "#/dashboard/%6cogs", "#%2Fdashboard%2Flogs"]) {
+    env.location.hash = hash;
+    const other = await createHost(player, env);
+    assert.equal(await other.call("aleph.initialRoute", null), null, hash);
+  }
+  env.location.hash = "#/dashboard/logs";
+  env.location.search = "?lines=500";
+  const withQuery = await createHost(player, env);
+  assert.equal(await withQuery.call("aleph.initialRoute", null), null);
+  env.location.search = "";
+  env.location.pathname = "/other/";
+  const otherPath = await createHost(player, env);
+  assert.equal(await otherPath.call("aleph.initialRoute", null), null);
+});
+
 test("unknown_host_functions_throw", async () => {
   const { player, env } = harness();
   const host = await createHost(player, env);

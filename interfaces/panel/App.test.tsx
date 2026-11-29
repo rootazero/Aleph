@@ -67,6 +67,93 @@ test("opens the overview with the gateway's health", async () => {
   expect(app.texts()).toContain("Sessions");
 });
 
+test("Gateway logs bookmark waits for pairing and clears old logs across identities", async () => {
+  let response = 0;
+  let finishOldLog!: () => void;
+  const held = new Promise<void>((resolve) => { finishOldLog = resolve; });
+  const handlers = {
+    ...gateway({ "daemon.logs": async (params) => {
+      expect(params).toEqual({ lines: 100 });
+      response += 1;
+      if (response === 1) return { logs: ["First identity log"] };
+      await held;
+      return { logs: ["Late first identity log"] };
+    } }),
+    "aleph.connection": () => ({ state: "unavailable", endpoint: ENDPOINT, subject: null, pairing: true }),
+    "aleph.initialRoute": () => ({ section: "logs" }),
+  };
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers } });
+  await app.waitFor("Pair this browser with Aleph");
+  expect(rpcCalls(app, "daemon.logs")).toBe(0);
+  await app.host.send("aleph.connection", CONNECTED);
+  await app.waitFor("First identity log");
+  expect(rpcCalls(app, "daemon.logs")).toBe(1);
+
+  const refresh = app.press("Refresh Gateway logs");
+  try {
+    await app.waitUntil(() => rpcCalls(app, "daemon.logs") === 2);
+    await app.host.send("aleph.connection", { ...CONNECTED, subject: "different" });
+  } finally {
+    finishOldLog();
+    await refresh;
+  }
+  await app.waitFor("Gateway: healthy");
+  expect(app.shows("First identity log")).toBe(false);
+  expect(app.shows("Late first identity log")).toBe(false);
+  expect(rpcCalls(app, "daemon.logs")).toBe(2);
+});
+
+test("Gateway logs bookmark uses the live Overview slot and preserves normal navigation on denial", async () => {
+  const base = gateway();
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...base,
+    "aleph.initialRoute": () => ({ section: "logs" }),
+    "aleph.rpc": (call: { method: string; params: unknown }) => call.method === "daemon.logs"
+      ? { error: { code: -32000, message: "Permission denied" } }
+      : base["aleph.rpc"](call),
+  } } });
+  await app.waitFor("Gateway logs require administrator permission.");
+  expect(rpcCalls(app, "daemon.logs")).toBe(1);
+  await app.press("label:Open Sessions");
+  await app.waitFor("Release notes");
+  await app.press("label:Open Overview");
+  await app.waitFor("Gateway: healthy");
+  expect(rpcCalls(app, "daemon.logs")).toBe(1);
+});
+
+test("Gateway logs bookmark falls back when the Core capability snapshot is unavailable", async () => {
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({ "panel.capabilities.snapshot": () => null }),
+    "aleph.initialRoute": () => ({ section: "logs" }),
+  } } });
+  await app.waitFor("Gateway: healthy");
+  expect(rpcCalls(app, "daemon.logs")).toBe(0);
+});
+
+test("Gateway logs bookmark falls back when Core disables the Overview capability", async () => {
+  const overview = {
+    ...COMMUNITY_TAB,
+    descriptor: {
+      ...COMMUNITY_TAB.descriptor,
+      key: { plugin_id: "aleph", tab_id: "overview" },
+      label: "Overview",
+      entry: "shell/overview",
+      trust: "verified",
+      status: "disabled",
+    },
+    origin: "builtin",
+    asset_integrity: null,
+    public_base: "shell/",
+  };
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({ "panel.capabilities.snapshot": () => ({ revision: 4, declarations: [overview] }) }),
+    "aleph.initialRoute": () => ({ section: "logs" }),
+  } } });
+  await app.waitFor("Release notes");
+  expect(app.count("label:Open Overview")).toBe(0);
+  expect(rpcCalls(app, "daemon.logs")).toBe(0);
+});
+
 test("Dashboard reads scoped metrics and rescans the Core runtime inventory", async () => {
   const runtime = { name: "fixture-runtime", status: "missing", deps: [], supported_on_current_os: true };
   const app = await openPanel({ width: 390, host: { handlers: gateway({

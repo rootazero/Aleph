@@ -39,6 +39,12 @@ For the TLS-terminating reverse proxy path, add `--web-only --reverse-proxy` and
 
 验证 TLS 终止反代时加 `--web-only --reverse-proxy`，使用新的输出目录。本地夹具依赖 Go 和 OpenSSL，同一组 Chromium 断言覆盖配对、模块、布局及 Cookie 丢失。
 
+## Gateway Logs bookmark / Gateway 日志书签
+
+Add `--web-only --gateway-logs` to open `/v1/panel/#/dashboard/logs` in a fresh 390 px viewport. The driver checks zero log requests before pairing, the administrator's `daemon.logs` responses and rendered lines, level and line-count filters, reload, and fallback for an unknown fragment. It then pairs the same browser profile as an isolated Gateway member, checks the changed subject and Core error `-32000`, and confirms that the old log lines are absent. Repeat with `--reverse-proxy` in a fresh output directory.
+
+加 `--web-only --gateway-logs` 从 390 px 的全新浏览器配置打开 `/v1/panel/#/dashboard/logs`。夹具校验配对前无日志请求、管理员的 `daemon.logs` 回包与页面内容、级别与行数筛选、刷新和未知片段回退，再用同一浏览器配置配对为隔离 Gateway 的普通成员，校验主体变化、Core 返回 `-32000`，以及旧日志消失。使用新的输出目录加 `--reverse-proxy` 复跑。
+
 ## Agent workspace files / Agent 工作区文件
 
 Add `--web-only --agent-files` to browse a synthetic persona file, or use `--agent-file-edit` to save it. The driver checks the `agents.files` requests, rereads the saved text, and verifies the exact UTF-8 bytes in the isolated Gateway home. Both paths use a 390 px viewport.
