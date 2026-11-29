@@ -530,6 +530,39 @@ with sqlite3.connect(sys.argv[1]) as db:
   await page.screenshot({ path: shot('team-task-activity-narrow') });
   await page.getByText('Back to tasks', { exact: true }).click();
   await page.getByLabel('Open task S4 publish notes', { exact: true }).waitFor();
+  const subject = 'S5 manual release task';
+  const description = 'Review the candidate before release.';
+  const beforeCreate = frames.length;
+  await page.getByRole('button', { name: 'New task', exact: true }).click();
+  await page.getByLabel('Task title', { exact: true }).fill(`  ${subject}  `);
+  await page.getByLabel('Task description', { exact: true }).fill(description);
+  await page.getByRole('radio', { name: 'High', exact: true }).click();
+  await page.getByRole('button', { name: 'Create task', exact: true }).click();
+  await page.getByLabel(`Open task ${subject}`, { exact: true }).waitFor();
+  const creation = frames.slice(beforeCreate);
+  const creates = creation.filter(({ request }) => request.method === 'teams.create_task');
+  assert.equal(creates.length, 1);
+  const { idempotency_key: createKey, ...createParams } = creates[0].request.params;
+  assert.match(createKey, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(createParams, { team_id: 's4-owned', subject, description, priority: 'high' });
+  const { response } = creates[0];
+  assert.equal(response.error, undefined, JSON.stringify(response.error));
+  const { task } = response.result;
+  assert.ok(task.id);
+  assert.deepEqual([task.team_id, task.subject, task.description, task.status, task.owner, task.priority],
+    ['s4-owned', subject, description, 'pending', null, 'high']);
+  assert.ok(creation.some(({ request, response: reply }) => request.method === 'teams.list_tasks'
+    && request.params.team_id === 's4-owned'
+    && reply.result?.observation?.tasks?.some((row) => row.id === task.id)));
+  const taskRows = JSON.parse(execFileSync('python3', ['-c', `
+import json, sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    print(json.dumps(db.execute('SELECT id, team_id, description, status, owner, priority FROM coord_tasks WHERE subject = ?',
+                                (sys.argv[2],)).fetchall()))
+`, fixture.observation_db, subject], { encoding: 'utf8' }));
+  assert.deepEqual(taskRows, [[task.id, 's4-owned', description, 'pending', null, 'high']]);
+  await page.screenshot({ path: shot('team-task-create-narrow') });
+  step('team_task_create', { taskId: task.id, teamId: task.team_id, narrowWidth: 390, persisted: true, owner: task.owner });
   await page.getByText('All teams', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
   step('team_task_activity', { taskId: 's4-visible-task', reads: activity.length, commentId, commentPersisted: true, narrowWidth: 390 });

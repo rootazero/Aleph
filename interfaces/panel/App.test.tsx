@@ -1485,6 +1485,46 @@ test("Teams refreshes a scoped board on live invalidation and renews a cursor at
   ]);
 });
 
+test("Teams creates an unassigned task with a stable submission key", async () => {
+  let submitted = 0;
+  let tasks: { id: string; subject: string; status: string }[] = [];
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: `cut-${submitted}`, truncated: false, tasks } }),
+    "teams.create_task": (params) => {
+      expect(params).toMatchObject({ team_id: "team-1", subject: "Ship notes", description: "Review before release", priority: "high" });
+      expect((params as { owner?: unknown }).owner).toBeUndefined();
+      tasks = [{ id: "task-1", subject: "Ship notes", status: "pending" }];
+      return { task: { ...tasks[0], team_id: "team-1" } };
+    },
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async (call) => {
+    if (call.method === "teams.create_task" && submitted++ === 0) {
+      await rpc(call);
+      throw new Error("Connection lost before reply");
+    }
+    return rpc(call);
+  };
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.waitFor("No tasks");
+  await app.press("New task");
+  await app.type("label:Task title", "  Ship notes  ");
+  await app.type("label:Task description", "Review before release");
+  await app.press("High");
+  await app.press("Create task");
+  await app.waitFor("Task creation could not be confirmed.");
+  await app.press("Retry task creation");
+  await app.waitFor("label:Open task Ship notes");
+  const writes = rpcParams(app, "teams.create_task");
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
+  expect(writes[0].idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
+});
+
 test("Team details display the admitted roster and clear the board on denial", async () => {
   const team = { id: "team-1", name: "Release", description: "Coordinate releases", status: "active", leader_id: "main" };
   let admitted = true;

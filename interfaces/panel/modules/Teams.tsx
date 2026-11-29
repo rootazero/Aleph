@@ -3,6 +3,7 @@ import { Button } from "nsh/base";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
 import { TeamTaskActivity } from "./TeamTaskActivity";
+import { TeamTaskCreate } from "./TeamTaskCreate";
 
 const BOARD_CHECK_MS = 10_000;
 
@@ -13,10 +14,12 @@ type Observation =
   | { status: "unchanged"; cursor: string }
   | { status: "resync_required" | "unavailable" };
 
-export function Teams({ sdk }: { sdk: PanelSdk }) {
+export function Teams(props: { sdk: PanelSdk }) {
+  const sdk = props.sdk;
   const teams = signal<Team[] | null>(null);
   const selected = signal<Team | null>(null);
   const showingDetails = signal(false);
+  const creatingTask = signal(false);
   const activeTask = signal<Task | null>(null);
   const tasks = signal<Task[] | null>(null);
   const truncated = signal(false);
@@ -31,6 +34,7 @@ export function Teams({ sdk }: { sdk: PanelSdk }) {
     batch(() => {
       selected.set(team);
       showingDetails.set(false);
+      creatingTask.set(false);
       activeTask.set(null);
       tasks.set(null);
       truncated.set(false);
@@ -164,41 +168,51 @@ export function Teams({ sdk }: { sdk: PanelSdk }) {
         </View>
       }>
         {(team) => <View class="flex-1 gap-3">
-          <View class="flex-row flex-wrap items-center gap-2">
-            <Button onPress={() => { open(null); void loadTeams(); }}><Text>All teams</Text></Button>
-            <Text class="flex-1 text-foreground">{team().name}</Text>
-            <Button onPress={() => {
-              activeTask.set(null);
-              showingDetails.set(!showingDetails());
-            }}>
-              <Text>{showingDetails() ? "Show tasks" : "Team details"}</Text>
-            </Button>
-            <If when={!showingDetails() && !activeTask()}>
-              <Button onPress={() => void loadBoard()}><Text>Refresh tasks</Text></Button>
-            </If>
-          </View>
-          <If when={showingDetails()} else={
-            <If when={activeTask()} else={<View class="flex-1 gap-2">
-              <If when={truncated()}><Text class="text-muted-foreground">Showing a limited task list.</Text></If>
-              <List each={tasks() ?? []} keyExtractor={(task) => task.id} class="flex-1"
-                empty={<Text class="text-muted-foreground">{tasks() ? "No tasks" : error() ?? "Loading tasks…"}</Text>}>
-                {(task) => <Button class="justify-between gap-3" onPress={() => activeTask.set(task())}
-                  accessibilityLabel={`Open task ${task().subject}`}>
-                  <Text class="flex-1 text-foreground">{task().subject}</Text>
-                  <Text class="text-muted-foreground">{task().status.replaceAll("_", " ")}</Text>
-                </Button>}
-              </List>
-            </View>}>
-              {(task) => <View class="flex-1 gap-2">
-                <View class="flex-row flex-wrap items-center gap-2">
-                  <Button onPress={() => activeTask.set(null)}><Text>Back to tasks</Text></Button>
-                  <Text class="flex-1 text-foreground">{task().subject}</Text>
-                </View>
-                <TeamTaskActivity sdk={sdk} taskId={task().id} />
-              </View>}
-            </If>
+          <If when={creatingTask()} else={
+            <View class="flex-1 gap-3">
+              <View class="flex-row flex-wrap items-center gap-2">
+                <Button onPress={() => { open(null); void loadTeams(); }}><Text>All teams</Text></Button>
+                <Text class="flex-1 text-foreground">{team().name}</Text>
+                <Button onPress={() => {
+                  activeTask.set(null);
+                  showingDetails.set(!showingDetails());
+                }}>
+                  <Text>{showingDetails() ? "Show tasks" : "Team details"}</Text>
+                </Button>
+                <If when={!showingDetails() && !activeTask()}>
+                  <Button onPress={() => void loadBoard()}><Text>Refresh tasks</Text></Button>
+                  <If when={tasks() !== null}>
+                    <Button onPress={() => creatingTask.set(true)}><Text>New task</Text></Button>
+                  </If>
+                </If>
+              </View>
+              <If when={showingDetails()} else={
+                <If when={activeTask()} else={<View class="flex-1 gap-2">
+                  <If when={truncated()}><Text class="text-muted-foreground">Showing a limited task list.</Text></If>
+                  <List each={tasks() ?? []} keyExtractor={(task) => task.id} class="flex-1"
+                    empty={<Text class="text-muted-foreground">{tasks() ? "No tasks" : error() ?? "Loading tasks…"}</Text>}>
+                    {(task) => <Button class="justify-between gap-3" onPress={() => activeTask.set(task())}
+                      accessibilityLabel={`Open task ${task().subject}`}>
+                      <Text class="flex-1 text-foreground">{task().subject}</Text>
+                      <Text class="text-muted-foreground">{task().status.replaceAll("_", " ")}</Text>
+                    </Button>}
+                  </List>
+                </View>}>
+                  {(task) => <View class="flex-1 gap-2">
+                    <View class="flex-row flex-wrap items-center gap-2">
+                      <Button onPress={() => activeTask.set(null)}><Text>Back to tasks</Text></Button>
+                      <Text class="flex-1 text-foreground">{task().subject}</Text>
+                    </View>
+                    <TeamTaskActivity sdk={sdk} taskId={task().id} />
+                  </View>}
+                </If>
+              }>
+                <TeamDetails sdk={sdk} teamId={team().id} onUnavailable={unavailable} />
+              </If>
+            </View>
           }>
-            <TeamDetails sdk={sdk} teamId={team().id} onUnavailable={unavailable} />
+            <TeamTaskCreate sdk={sdk} teamId={team().id} onUnavailable={unavailable}
+              onClose={() => { creatingTask.set(false); void loadBoard(); }} />
           </If>
         </View>}
       </If>
