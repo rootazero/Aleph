@@ -22,6 +22,8 @@
 
 正式旧 URL 矩阵另行验收。macOS Remote 夹具的 `security add-trusted-cert` 超过等待时间，按 SHA-256 精确清理测试证书后复核已不存在。当前 macOS 原生 Remote 与签名安装升级门槛仍待验收。 / The formal URL matrix remains open. The native Remote run stopped at certificate trust approval and the test certificate was removed by fingerprint. Remote and signed install/upgrade still require evidence.
 
+测试夹具现会在信任命令超时后检查并删除已导入的唯一测试证书。对证书先导入、确认再超时的路径注入测试，验证清理完成且原始超时继续报告。 / The runner now removes its uniquely named certificate if import took effect before trust approval timed out. A fault-injection run verified removal and propagation of the original timeout.
+
 ## Gateway Logs 复验 / Gateway Logs retest
 
 最初两次 390 px 日志试跑在删除 Cookie 后仍通过旧页面关联的 socket 发出一条 `daemon.logs`。修正浏览器夹具，访问书签前先关闭旧文档及其连接。双 TLS 重跑均通过，实际断言 Warn 筛选、50 行限制、重载与未知片段、未配对零读取、换为成员身份后只发起一次读取并收到 Core `-32000`，页面不显示受限日志。 / The first two phone runs sent one extra request over the previous document's socket after cookie removal. The test now ends that document before opening the bookmark. Both TLS runs then verified filters, reload, unknown-fragment handling, zero reads before pairing and denial after switching to a member subject.
