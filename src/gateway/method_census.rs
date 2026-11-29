@@ -449,6 +449,7 @@ pub(crate) mod tests {
         ("teams.snapshot.get", Class::Open),
         ("teams.snapshot.list", Class::Open),
         ("teams.snapshot.restore", Class::Open),
+        ("teams.task.get", Class::Open),
         ("teams.task.journal.get", Class::Open),
         ("teams.task.journal.list", Class::Open),
         ("teams.task.pause", Class::Open),

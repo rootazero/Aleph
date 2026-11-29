@@ -59,4 +59,15 @@ Teams 详情沿用旧 Panel 的 `teams.rename` 和 Core 范围检查，保存后
 - 反代 / Trusted proxy `/tmp/aleph-s5-team-rename-proxy-final/web-report.json` · SHA-256 `104fe41adc73eeb0cb204595c1c76f4a13f2bd1434be3858ad2224f034a8bcf1`。
 - 本次验收覆盖 Chromium；该操作的原生宿主验收仍待补齐。/ This run covers Chromium. Native host verification of this action remains open.
 
+## 任务详情 / Task details
+
+NSH 选中任务后发送 `teams.task.get`。Core 用现有 `gate_task` 认证范围，返回任务归属、负责人、优先级、描述、结果、依赖数和时间。页面核对任务与团队 ID 后渲染。旧 Gateway 返回 `-32601` 时，任务活动仍可用。/ NSH reads details after selection. The existing Core gate authorizes the task, and NSH matches the task and team IDs before rendering. Older Gateways can omit the new read while preserving task activity.
+
+- 173 项 NSH 测试、类型检查、46 项 Web Host 测试、Core 构建和 Web 打包通过。/ All 173 NSH tests, type checking, 46 Web Host tests, the Core build, and Web packaging passed.
+- 390 × 844 两条 TLS 路径均确认顶部任务板无详情请求，打开后读回准确字段，换到另一任务时清除旧结果。同一身份直接请求其他团队任务返回 `-32009` 且无结果。/ Both 390 × 844 paths verified lazy reads, the rendered fields, and cleanup on selection change. The same identity received `-32009` with no result for a task in another team.
+- Core SHA-256 `9520af9710df1a65e6abafa7c494f48980322a7f476f1d709755bfdad28ed9fd`，Web 入口 / entry SHA-256 `6eac2f343e7ba48714424297e6b7c346868461af66c298f1e71b350159d704dc`。
+- 直连 / Direct `/tmp/aleph-s5-task-detail-direct/web-report.json` · SHA-256 `838558f542934e8c42020b7977b7791051063aaa6b6c53f95a48527ddf421864`。
+- 反代 / Trusted proxy `/tmp/aleph-s5-task-detail-proxy/web-report.json` · SHA-256 `b5e798a5738b86e21cf17900dabaae5270686bdd633be53b68411cc4fd0bf30b`。
+- 原生宿主仍待验收。/ Native host verification remains open.
+
 完整时间线重放和原生包仍待验收。/ Full timeline replay and native package verification remain open.

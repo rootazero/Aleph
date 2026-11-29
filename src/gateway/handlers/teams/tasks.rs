@@ -319,6 +319,34 @@ pub struct TaskIdParams {
     pub task_id: String,
 }
 
+/// Read display fields for one visible task without loading its activity.
+pub async fn handle_get_task_details(
+    request: JsonRpcRequest,
+    store: Arc<dyn crate::teams::TeamStore>,
+    coord_store: Arc<dyn CoordTaskStore>,
+) -> JsonRpcResponse {
+    let params: TaskIdParams = match parse_params(&request) {
+        Ok(params) => params,
+        Err(response) => return response,
+    };
+    let task = match gate_task(request.id.clone(), &store, &coord_store, &params.task_id).await {
+        Ok(task) => task,
+        Err(response) => return response,
+    };
+    JsonRpcResponse::success(request.id, json!({ "task": {
+        "id": task.id,
+        "team_id": task.team_id,
+        "owner": task.owner,
+        "priority": task.priority,
+        "description": task.description,
+        "result": task.result,
+        "dependency_count": task.dependencies.len(),
+        "created_at": task.created_at,
+        "started_at": task.started_at,
+        "completed_at": task.completed_at,
+    }}))
+}
+
 /// Handle `teams.list_task_runs` — return all run records for a task, oldest
 /// first. The drawer renders this as the "Runs" timeline.
 pub async fn handle_list_task_runs(

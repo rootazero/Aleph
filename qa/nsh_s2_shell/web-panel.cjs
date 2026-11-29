@@ -483,7 +483,60 @@ async function verifyTeamTaskActivity(page, fixture, frames, step, shot) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Teams', { exact: true }).click();
   await page.getByLabel('Open team S4 Release', { exact: true }).click();
+  await page.getByLabel('Open task S4 publish notes', { exact: true }).waitFor();
+  const detailReads = () => frames.filter(({ request }) => request.method === 'teams.task.get');
+  assert.equal(detailReads().length, 0);
   await page.getByLabel('Open task S4 publish notes', { exact: true }).click();
+  for (const detail of ['Publish the reviewed release checklist', 'Owner · s5-reviewer', 'Priority · high', 'Release checklist approved']) {
+    await page.getByText(detail, { exact: true }).waitFor();
+  }
+  assert.equal(detailReads().length, 1);
+  assert.deepEqual(detailReads()[0].request.params, { task_id: 's4-visible-task' });
+  assert.deepEqual(detailReads()[0].response.result, { task: {
+    id: 's4-visible-task', team_id: 's4-owned', description: 'Publish the reviewed release checklist',
+    owner: 's5-reviewer', priority: 'high', result: 'Release checklist approved', dependency_count: 0,
+    created_at: 1, started_at: null, completed_at: null,
+  } });
+  assert.equal(await page.getByText('Private task description', { exact: true }).count(), 0);
+  const denied = await page.evaluate(() => new Promise((resolve, reject) => {
+    const socket = new WebSocket(`${location.origin.replace(/^http/, 'ws')}/v1/ws`, 'aleph.protocol.v1');
+    socket.binaryType = 'arraybuffer';
+    const timer = setTimeout(() => finish(new Error('Task detail authorization check timed out')), 5000);
+    const responses = [];
+    function finish(error) {
+      clearTimeout(timer);
+      socket.close();
+      if (error) reject(error);
+      else resolve(responses);
+    }
+    function send(id, method, params) {
+      const payload = new TextEncoder().encode(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+      const frame = new Uint8Array(payload.length + 4);
+      new DataView(frame.buffer).setUint32(0, payload.length);
+      frame.set(payload, 4);
+      socket.send(frame);
+    }
+    socket.onerror = () => finish(new Error('Task detail authorization socket failed'));
+    socket.onopen = () => send(1, 'system.hello', {
+      protocol: { major: 1, minor: 0 },
+      client: { name: 'aleph-panel', version: '0.1.0', platform: 'web', ui_runtime: 'nsh' },
+      features: [],
+    });
+    socket.onmessage = ({ data }) => {
+      const response = JSON.parse(new TextDecoder().decode(new Uint8Array(data).subarray(4)));
+      if (response.id === 1) {
+        if (response.error) return finish(new Error('Task detail authorization handshake failed'));
+        send(2, 'teams.task.get', { task_id: 's4-other-task' });
+        return;
+      }
+      if (response.id !== 2) return;
+      responses.push(response);
+      finish();
+    };
+  }));
+  assert.equal(denied[0].error?.code, -32009);
+  assert.equal(denied[0].result, undefined);
+  assert.equal(JSON.stringify(denied[0]).includes('Private task description'), false);
   await page.getByText('Checked the release fixture', { exact: true }).waitFor();
   await page.getByText('Ready for the release review', { exact: true }).waitFor();
   await page.getByText('task completed · s5-reviewer', { exact: true }).waitFor();
@@ -583,6 +636,13 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.deepEqual(journalReads().at(-1).request.params, { task_id: task.id });
   assert.deepEqual(journalReads().at(-1).response.result, { journal: null });
   assert.equal(await page.getByText('Exit journal', { exact: true }).count(), 0);
+  const ownedDetailReads = () => detailReads().filter(({ request }) => request.params.task_id !== 's4-other-task');
+  assert.deepEqual(ownedDetailReads().at(-1).request.params, { task_id: task.id });
+  assert.equal(ownedDetailReads().at(-1).response.result.task.description, description);
+  await page.getByText(description, { exact: true }).waitFor();
+  await page.getByText('Owner · Unassigned', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Release checklist approved', { exact: true }).count(), 0);
+  step('team_task_details', { taskIds: ['s4-visible-task', task.id], narrowWidth: 390, lazyRead: true, removedOnSwitch: true, foreignDenied: true });
   const transitions = [];
   for (const [verb, status, nextAction] of [['Pause', 'paused', 'Resume'], ['Resume', 'pending', 'Pause']]) {
     const method = `teams.task.${verb.toLowerCase()}`;

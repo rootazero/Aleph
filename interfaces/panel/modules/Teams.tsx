@@ -278,7 +278,7 @@ export function Teams(props: { sdk: PanelSdk }) {
                       </If>
                     </View>
                     <If when={taskError()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
-                    <TeamTaskActivity sdk={sdk} taskId={task().id} />
+                    <TeamTaskActivity sdk={sdk} teamId={team().id} taskId={task().id} />
                   </View>}
                 </If>
               }>
