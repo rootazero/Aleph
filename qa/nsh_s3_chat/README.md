@@ -39,6 +39,10 @@ Use `--rich` to execute a real Desktop IPC Write/Edit and reopen its durable car
 
 `--rich` 不联网调用模型，不读写真实工作区。Desktop IPC 驱动真实写入/编辑，在终态前截图。Chrome 重开历史验证变更、悬停、全屏退出与焦点归还、Markdown、Context 和跳到末尾，并单独发起一次真实写入，在完成前断言正文 → 工具 → 正文顺序。可用环境变量指定本机 Chrome。
 
+## macOS native attachment / macOS 原生附件
+
+`--attachment` 运行独立的原生夹具。通过系统 Open 面板选择临时文件，提交后检查 Core 恰好归档一次，并比较原始字节。沿用上面的 `--server`、`--shell`、`--web`、`--winlist` 和 `--out` 参数，运行时保持桌面会话和屏幕可用。/ `--attachment` runs a native-only fixture. It selects a temporary file in the system Open panel, submits it, and verifies a single Core archive with byte-for-byte equality. Supply `--server`, `--shell`, `--web`, `--winlist` and `--out` as above, and keep the desktop session and display active.
+
 ## macOS native Remote TokenWall / macOS 原生远程授权
 
 Build the current release Core and `aleph-nsh-shell --features tsx-panel`, then compile the window enumerator and run the isolated non-loopback Gateway fixture in a new output directory. The terminal needs Accessibility and Screen Recording. / 构建当前 release Core 与 TSX NSH shell，编译窗口枚举器，再用全新输出目录运行隔离的非 loopback Gateway 夹具；终端需要辅助功能与屏幕录制权限。

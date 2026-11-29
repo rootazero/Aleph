@@ -49,3 +49,12 @@ GTK 与 Windows 原生图片预览和签名安装包验收仍待完成。/ Nativ
 - `just panel-tsx-test` 通过 169 项 Panel 测试、类型检查和 46 项 Web 宿主测试。`just panel-tsx-web` 与 `cargo build --locked --bin aleph-server` 通过。/ Both builds passed, and the Panel suite passed 169 tests, the type check and 46 Web host tests.
 
 桌面端文件另存为仍待接入。/ A native Save As workflow remains open.
+
+## macOS 原生附件 / macOS native attachment
+
+macOS 27.2.1（26B131）arm64 的调试宿主通过系统 Open 面板选择 `native-fixture.txt`。QA 从窗口确认文件出现在发送草稿中，提交后在隔离 Core 的 `agent:main:main:s1` 会话中找到恰好一份 inbound 归档，26 字节与源文件完全相同。Gateway 正常退出。/ The macOS arm64 debug host selected `native-fixture.txt` in the system Open panel. QA verified the draft in the native window, submitted it, and matched the 26 source bytes against a single inbound archive in the isolated Core session `agent:main:main:s1`. The Gateway exited cleanly.
+
+- `qa/nsh_s3_chat/run.py --attachment` · 报告 / Report `/tmp/aleph-s5-native-attachment-proof5/report.json` · SHA-256 `97c88b11b501fd7c82c625232503c0edb709fc6a535c69cd8b657fe940143fac`
+- 文件 / File SHA-256 `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5`
+- 宿主 / Shell SHA-256 `fbec7e2bf5cd072984137a9e852fdc6195c87f511e59c51b4b0392f7da81a6a4`
+- Core SHA-256 `421ea429bccaf7d00c59ca3056c45db841e8728dcd403e5e2651b94ded557429`

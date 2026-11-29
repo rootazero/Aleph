@@ -46,20 +46,29 @@ def native_text(desktop, pid, shot, expected, timeout=15):
     """Wait for text actually rendered in the owned native window."""
     path = desktop.out / f'{shot}.png'
     deadline = time.monotonic() + timeout
+    rows = []
+    capture_error = None
     while True:
         window = desktop.main_window(pid)
-        subprocess.run(['screencapture', '-x', '-o', f'-l{window["id"]}', str(path)],
-                       check=True, timeout=20)
-        # Vision may cold-start its text model while the fixture is building.
-        scan = subprocess.check_output([str(desktop.native_view), 'read', str(path)], timeout=45)
-        rows = json.loads(scan)
-        match = next((row for row in rows if expected.search(row['text'])), None)
-        if match:
-            return match
+        if window and window['onscreen']:
+            try:
+                subprocess.run(['screencapture', '-x', '-o', f'-l{window["id"]}', str(path)],
+                               check=True, capture_output=True, timeout=20)
+            except subprocess.CalledProcessError as error:
+                capture_error = error
+            else:
+                # Vision may cold-start its text model while the fixture is building.
+                scan = subprocess.check_output([str(desktop.native_view), 'read', str(path)], timeout=45)
+                rows = json.loads(scan)
+                match = next((row for row in rows if expected.search(row['text'])), None)
+                if match:
+                    return match
+        elif timeout:
+            desktop.bring_to_front(pid)
         if time.monotonic() >= deadline:
             if timeout == 0:
                 return None
-            raise RuntimeError(f'{shot}: {expected.pattern} not found in {[row["text"] for row in rows]}')
+            raise RuntimeError(f'{shot}: {expected.pattern} not found in {[row["text"] for row in rows]}') from capture_error
         time.sleep(0.25)
 
 
@@ -129,7 +138,35 @@ def native_scrollback(desktop, key, first_tail_marker, evidence):
     return action
 
 
-def type_and_send(desktop, text, live_capture=None, continuity=None):
+def pick_attachment(desktop, pid, path):
+    attach = native_text(desktop, pid, 'desktop-attachment-button', re.compile(r'Attach files', re.I))
+    native_input(desktop, pid, 'click', attach)
+    keys(pid, '''
+      repeat 30 times
+        if exists sheet 1 of window 1 then exit repeat
+        delay 0.2
+      end repeat
+      if not (exists sheet 1 of window 1) then error "Open panel did not appear"
+      delay 0.5
+      key code 5 using {command down, shift down}
+    ''')
+    time.sleep(0.3)
+    keys(pid, f'''
+      set focusedField to value of attribute "AXFocusedUIElement"
+      if role of focusedField is not "AXTextField" and role of focusedField is not "AXComboBox" then error "Folder path field is not focused"
+      set value of focusedField to {json.dumps(str(path.parent))}
+      key code 36
+    ''')
+    choice = native_text(desktop, pid, 'desktop-attachment-choice', re.compile(re.escape(path.name), re.I))
+    native_input(desktop, pid, 'click', choice)
+    button = native_text(desktop, pid, 'desktop-attachment-open', re.compile(r'^Open$'))
+    native_input(desktop, pid, 'click', button)
+    native_text(desktop, pid, 'desktop-attachment-draft', re.compile(re.escape(path.name), re.I))
+    composer = native_text(desktop, pid, 'desktop-attachment-composer', re.compile(r'Message Aleph', re.I))
+    native_input(desktop, pid, 'click', composer)
+
+
+def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=None):
     """Keystrokes into the frontmost shell window (the Chat composer has
     focus). Under an input method the first Return commits the composition
     and must not send; the second sends. With a plain layout the first Return
@@ -137,6 +174,8 @@ def type_and_send(desktop, text, live_capture=None, continuity=None):
     asserts the message reached Core exactly once."""
 
     def action(pid):
+        if attachment is not None:
+            pick_attachment(desktop, pid, attachment)
         keys(pid, f'  keystroke {json.dumps(text)}')
         time.sleep(1)
         keys(pid, '  key code 36')
@@ -257,7 +296,9 @@ def receipt(args):
         web_release = root / 'release-web-reply'
         provider = fixture_provider.install(
             aleph, desktop_ready, desktop_release, web_release, out / 'provider.log',
-        ) if args.rich else None
+        ) if args.rich or args.attachment else None
+        if args.attachment:
+            desktop_release.touch()
         env = {
             'PATH': os.environ['PATH'],
             'HOME': str(home),
@@ -266,8 +307,12 @@ def receipt(args):
             'NO_PROXY': '127.0.0.1,localhost',
         }
         shell_env = {**env, 'ALEPH_SHELL_PANEL': 'tsx', 'ALEPH_SHELL_HOTKEY': 'disabled'}
+        attachment = None
+        if args.attachment:
+            attachment = root / 'native-fixture.txt'
+            attachment.write_bytes(b'NSH desktop attachment QA\n')
         desktop = s2.Desktop(args.shell, args.winlist, root, shell_env, out)
-        if args.continuity:
+        if args.continuity or attachment is not None:
             desktop.native_view = root / 'native-view'
             subprocess.run(['swiftc', str(HERE / 'native-view.swift'), '-o', str(desktop.native_view)],
                            check=True, timeout=90)
@@ -286,9 +331,23 @@ def receipt(args):
                 desktop.write_layout(key, {**first, 'active': s2.tabs('chat')[0]})
                 capture = (desktop_ready, desktop_release) if args.rich else None
                 continuity = {} if args.continuity else None
-                action = type_and_send(desktop, DESKTOP_MESSAGE, capture, continuity)
+                action = type_and_send(desktop, DESKTOP_MESSAGE, capture, continuity, attachment)
                 phases.append(desktop.run('chat-sent', ipc, settle=6, action=action))
                 report['desktop'] = {'phases': phases, 'layout_key': key}
+                if attachment is not None:
+                    matches = []
+                    for path in (aleph / 'data' / 'artifacts').rglob('*.json'):
+                        record = json.loads(path.read_text(encoding='utf-8'))
+                        if record.get('origin') == 'inbound' and record.get('filename') == attachment.name:
+                            matches.append((path, record))
+                    s2.require(len(matches) == 1, 'expected one archived native attachment')
+                    path, record = matches[0]
+                    s2.require(path.with_suffix('.bin').read_bytes() == attachment.read_bytes(),
+                               'archived native attachment bytes differ')
+                    report['desktop']['attachment'] = {
+                        'name': attachment.name, 'size': attachment.stat().st_size,
+                        'session_key': record['session_key'], 'sha256': s2.sha256(attachment),
+                    }
                 print('PASS desktop: Chat opened, message typed and sent over Desktop IPC', flush=True)
                 if args.rich:
                     files = list(root.rglob(fixture_provider.FILE))
@@ -307,20 +366,24 @@ def receipt(args):
                                               action=native_scrollback(desktop, session_key, first_tail_marker, continuity)))
                     report['desktop']['continuity'] = continuity
 
-                web = web_phase(args, gateway, root, env, port, aleph, out, web_release, first_tail_marker)
-                report['web'] = web
-                if args.rich:
-                    files = list(root.rglob(fixture_provider.WEB_FILE))
-                    s2.require(len(files) == 1 and files[0].read_text(encoding='utf-8') == 's3 web line\n',
-                               f'real Web Write did not produce the expected fixture file: {files}')
-                    report['web']['updated_fixture'] = str(files[0].relative_to(root))
-                print('PASS web: cross-surface history, IME hold, live stream, Gateway restart', flush=True)
+                if attachment is None:
+                    web = web_phase(args, gateway, root, env, port, aleph, out, web_release, first_tail_marker)
+                    report['web'] = web
+                    if args.rich:
+                        files = list(root.rglob(fixture_provider.WEB_FILE))
+                        s2.require(len(files) == 1 and files[0].read_text(encoding='utf-8') == 's3 web line\n',
+                                   f'real Web Write did not produce the expected fixture file: {files}')
+                        report['web']['updated_fixture'] = str(files[0].relative_to(root))
+                    print('PASS web: cross-surface history, IME hold, live stream, Gateway restart', flush=True)
             finally:
                 if gateway.child is not None:
                     report['gateway_exit'] = gateway.stop()
                 if provider is not None:
                     provider.shutdown()
                     provider.server_close()
+    if args.attachment:
+        s2.require(report.get('gateway_exit') == 0, 'Gateway did not stop cleanly after attachment QA')
+        print('PASS desktop attachment: native picker and exact Core archive bytes', flush=True)
     (out / 'report.json').write_text(f'{json.dumps(report, indent=2, ensure_ascii=False)}\n', encoding='utf-8')
     print(json.dumps(report, ensure_ascii=False), flush=True)
 
@@ -331,15 +394,22 @@ def main():
     parser.add_argument('--shell', type=Path, required=True, help='aleph-nsh-shell built with --features tsx-panel')
     parser.add_argument('--web', type=Path, required=True, help='interfaces/panel/out-web/Aleph Panel')
     parser.add_argument('--winlist', type=Path, required=True, help='compiled qa/nsh_s2_shell/winlist.swift')
-    parser.add_argument('--node-modules', type=Path, required=True, help='node_modules holding playwright')
+    parser.add_argument('--node-modules', type=Path, help='node_modules holding playwright, required for Web QA')
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     parser.add_argument('--rich', action='store_true', help='exercise actual Write/Edit via a loopback scripted provider')
     parser.add_argument('--continuity', action='store_true', help='verify Chat survives reconnect and preserves the selected session without a send')
+    parser.add_argument('--attachment', action='store_true', help='run native picker and Core archive QA only')
     args = parser.parse_args()
+    if args.attachment and (args.rich or args.continuity):
+        parser.error('--attachment has its own fixture and cannot be combined with --rich or --continuity')
+    if not args.attachment and args.node_modules is None:
+        parser.error('--node-modules is required for Web QA')
     if sys.platform != 'darwin':
         parser.error('the desktop surface is macOS-only')
     for name in ('server', 'shell', 'web', 'winlist', 'node_modules'):
-        setattr(args, name, getattr(args, name).resolve(strict=True))
+        path = getattr(args, name)
+        if path is not None:
+            setattr(args, name, path.resolve(strict=True))
     receipt(args)
 
 
