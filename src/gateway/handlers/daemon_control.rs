@@ -28,10 +28,11 @@ pub async fn handle_status(request: JsonRpcRequest, start_time: Instant) -> Json
 
 /// Handle daemon.shutdown — initiate graceful shutdown via SIGTERM to self.
 ///
-/// Sends the response first, then schedules a SIGTERM after a brief delay
-/// to allow the response to be flushed to the client. This mirrors the
-/// approach used by the daemon IPC server.
-pub async fn handle_shutdown(request: JsonRpcRequest) -> JsonRpcResponse {
+/// Sends the response first, then signals the daemon's owned cleanup path.
+pub async fn handle_shutdown(
+    request: JsonRpcRequest,
+    shutdown: crate::sync_primitives::Arc<tokio::sync::Notify>,
+) -> JsonRpcResponse {
     tracing::info!("Graceful shutdown requested via RPC");
 
     // A daemon shutdown ends every connected session and drops in-flight
@@ -45,13 +46,10 @@ pub async fn handle_shutdown(request: JsonRpcRequest) -> JsonRpcResponse {
         .await;
     }
 
-    // Schedule shutdown after response is sent. We use process exit directly
-    // rather than libc::kill/SIGTERM so the gateway core stays platform-neutral
-    // (architecture redline R1). The binary's own SIGTERM handler does the same.
+    // Give the response time to flush before the daemon closes Gateway I/O.
     tokio::spawn(async move {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        tracing::info!("Initiating graceful shutdown");
-        std::process::exit(0);
+        shutdown.notify_one();
     });
 
     JsonRpcResponse::success(request.id, json!({ "status": "shutting_down" }))

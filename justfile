@@ -55,9 +55,9 @@ swift-bridge:
         || { echo "✗ Swift bridge: {{release_dir}}/aleph-bridge is missing or dangling"; exit 1; }
     echo "✓ Swift bridge: desktop/macos/bridge/$bridge"
 
-# Build server (release)
+# Build server and its terminal companion (release)
 build: wasm swift-bridge
-    cargo build -p alephcore --bin {{server_bin}} --release
+    ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release -p alephcore -p aleph-terminal-provider --bin {{server_bin}} --bin aleph-terminal-provider
     @echo "✓ Server: {{release_dir}}/{{server_bin}}"
 
 # Build server (debug, faster compile)
@@ -68,7 +68,7 @@ build-debug: wasm
 # ─── Desktop App (NSH host, packaged by the nsh toolchain) ───
 
 # Package the desktop app with `nsh package`, then add the release
-# aleph-server (and AlephBridge on macOS): <out>/Aleph.app or <out>/Aleph/,
+# aleph-server and its terminal companion (and AlephBridge on macOS): <out>/Aleph.app or <out>/Aleph/,
 # and <out>/Aleph-<version>-<os>-<arch>.{tar.gz|zip}.
 nsh-package target=os() out="target/nsh-out":
     bash scripts/nsh_package.sh --target {{target}} --out {{out}}
@@ -85,7 +85,15 @@ nsh-dev: build-debug
     cd desktop/nsh-shell && PATH="$target_dir/debug:$PATH" nsh run
 
 # Build the server and package the desktop app
-shell-build: build nsh-package
+shell-build server="" provider="" out="target/nsh-out":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [[ -n "{{server}}" || -n "{{provider}}" ]]; then
+        bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --server "{{server}}" --provider "{{provider}}"
+    else
+        just wasm swift-bridge
+        bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}"
+    fi
 
 # Run the desktop app against a freshly built debug server
 shell-dev: nsh-dev

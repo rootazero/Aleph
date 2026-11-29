@@ -17,7 +17,7 @@ pub(in crate::commands::start) struct StartupResources {
     policy: Option<Arc<alephcore::capability::policy::PolicyEngine>>,
     events: Option<Arc<alephcore::capability::events::InMemoryEventStream>>,
     bridge: Option<alephcore::gateway::capability_events::CapabilityEventBridge>,
-    pty: Option<&'static alephcore::gateway::pty::PtyManager>,
+    terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
     a2a_workers: Vec<tokio::task::JoinHandle<()>>,
     cleanup_called: AtomicBool,
@@ -36,7 +36,7 @@ impl StartupResources {
             policy: None,
             events: None,
             bridge: None,
-            pty: None,
+            terminal_source: None,
             a2a_registry: None,
             a2a_workers: Vec::new(),
             cleanup_called: AtomicBool::new(false),
@@ -81,11 +81,56 @@ impl StartupResources {
         self.bridge = Some(bridge);
     }
 
-    pub(in crate::commands::start) fn install_pty(
+    pub(in crate::commands::start) fn install_terminal_source(
         &mut self,
-        manager: &'static alephcore::gateway::pty::PtyManager,
+        source: Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>,
     ) {
-        self.pty = Some(manager);
+        self.terminal_source = Some(source);
+    }
+
+    fn policy(&self) -> Option<Arc<alephcore::capability::policy::PolicyEngine>> {
+        self.policy.clone().or_else(|| {
+            self.projection_host
+                .as_ref()
+                .map(|host| host.facade().policy())
+        })
+    }
+
+    async fn shutdown_terminal(&mut self) -> Result<(), AlephError> {
+        if let Some(source) = &self.terminal_source {
+            if let Err(error) = source.shutdown_terminal().await {
+                return Err(AlephError::other(format!(
+                    "terminal source cleanup failed: {error}"
+                )));
+            }
+            self.terminal_source = None;
+        }
+        Ok(())
+    }
+
+    pub(in crate::commands::start) async fn run_gateway(
+        &mut self,
+        server: &alephcore::gateway::GatewayServer,
+        shutdown: tokio::sync::oneshot::Receiver<()>,
+        desktop_ipc: Option<&std::path::Path>,
+    ) -> Result<(), alephcore::gateway::server::GatewayError> {
+        let (stop, gateway_shutdown) = tokio::sync::oneshot::channel();
+        let gateway = server.run_with_desktop_ipc(gateway_shutdown, desktop_ipc);
+        tokio::pin!(gateway);
+        tokio::select! {
+            result = &mut gateway => result,
+            _ = shutdown => {
+                if let Some(policy) = self.policy() {
+                    policy.stop_admission();
+                }
+                let _ = stop.send(());
+                let (result, terminal) = tokio::join!(gateway, self.shutdown_terminal());
+                if let Err(error) = terminal {
+                    tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
+                }
+                result
+            }
+        }
     }
 
     pub(in crate::commands::start) fn install_a2a_registry(
@@ -108,11 +153,7 @@ impl StartupResources {
         }
         // STOP linearizes with both no-rule admissions and source publication.
         // UI waits must be released before waiting on their operation guards.
-        let policy = self.policy.clone().or_else(|| {
-            self.projection_host
-                .as_ref()
-                .map(|host| host.facade().policy())
-        });
+        let policy = self.policy();
         if let Some(policy) = &policy {
             policy.stop_admission();
         }
@@ -152,11 +193,8 @@ impl StartupResources {
                 observation_failure = Some(AlephError::other("UI source cleanup failed"));
             }
         }
-        if let Some(manager) = self.pty {
-            if manager.deactivate().await.is_err() && observation_failure.is_none() {
-                observation_failure = Some(AlephError::other("terminal source cleanup failed"));
-            }
-        }
+        let terminal_failure = self.shutdown_terminal().await.err();
+        observation_failure = observation_failure.or(terminal_failure);
         let failure = match &self.memory {
             Some(memory) => memory.stop().await.err(),
             None => None,

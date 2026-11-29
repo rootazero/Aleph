@@ -347,7 +347,7 @@ pub(in crate::commands::start) fn register_config_handlers(
 ) -> Arc<alephcore::ConfigPatcher> {
     use alephcore::gateway::handlers::behavior_config;
     use alephcore::gateway::handlers::browser_config;
-    use alephcore::gateway::handlers::config::{handle_get_full_config, handle_patch_config};
+    use alephcore::gateway::handlers::config::handle_get_full_config;
     use alephcore::gateway::handlers::diagnostics;
     use alephcore::gateway::handlers::embedding_providers;
     use alephcore::gateway::handlers::execution_config;
@@ -371,14 +371,7 @@ pub(in crate::commands::start) fn register_config_handlers(
         config,
         shared_token_mgr
     );
-    register_handler!(
-        server,
-        "config.patch",
-        handle_patch_config,
-        config_patcher,
-        event_bus,
-        shared_token_mgr
-    );
+    server.register_config_patch_handler(config_patcher.clone(), shared_token_mgr.clone());
 
     // Unified self-diagnosis engine over RPC — the daemon-side battery the
     // `aleph doctor` CLI and the Panel consume instead of duplicating checks

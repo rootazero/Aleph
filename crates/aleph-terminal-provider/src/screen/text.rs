@@ -20,7 +20,7 @@ impl Screen {
 
 #[cfg(test)]
 mod tests {
-    use crate::gateway::pty::screen::Screen;
+    use crate::screen::Screen;
 
     /// 取的是「当前可视区」，不是一个魔数行数。resize 之后
     /// 范围必须跟着变——边界与它比较的东西共用同一处派生（判据 §12）。

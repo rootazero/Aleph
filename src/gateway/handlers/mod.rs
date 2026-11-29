@@ -425,25 +425,12 @@ impl HandlerRegistry {
         registry.register("services.list", services::handle_list);
         registry.register("services.status", services::handle_status);
 
-        // Embedded PTY terminal handlers — operator-only on both faces via the
-        // "pty." prefix (see `gateway::handlers::pty` module doc for why both
-        // faces matter). Stateless: they reach the process-global
-        // `pty::manager()` accessor; the event bus is attached once in
-        // `GatewayServer::build_router`, so no boot-time wiring is required here.
-        //
-        // `pty.spawn` is NOT registered here — it needs the
-        // `TerminalCapabilitySource` (the owner of the live `Config` behind
-        // `[policies.terminal]`: the session gate, and the
-        // scrollback/session-cap values), which this stateless registry has no
-        // handle to. It is registered instead by `register_pty_handlers` in
-        // `src/bin/aleph-server/commands/start/builder/handlers/system.rs`,
-        // via `register_handler!`, alongside the rest of the server's
-        // source-carrying handlers.
-        registry.register("pty.input", pty::handle_input);
-        registry.register("pty.resize", pty::handle_resize);
-        registry.register("pty.close", pty::handle_close);
-        registry.register("pty.list", pty::handle_list);
-        registry.register("pty.attach", pty::handle_attach);
+        // Mounted terminal handlers replace these static registrations.
+        for method in ["pty.input", "pty.resize", "pty.close", "pty.list", "pty.attach"] {
+            registry.register(method, |request| async move {
+                JsonRpcResponse::error(request.id, INTERNAL_ERROR, "terminal source unavailable".to_owned())
+            });
+        }
 
         // Heartbeat handlers — real handlers wired with HeartbeatService in Gateway startup.
 

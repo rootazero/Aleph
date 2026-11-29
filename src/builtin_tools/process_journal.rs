@@ -360,6 +360,8 @@ pub(crate) enum Verdict {
     /// when the code is `None` — never "exited 0". Never written for a bash
     /// job, whose natural end is `Completed`.
     Exited,
+    /// The owning terminal instance could not prove the submitted outcome.
+    Unknown,
 }
 
 impl Verdict {
@@ -368,6 +370,7 @@ impl Verdict {
             Self::Completed => "completed",
             Self::Killed => "killed",
             Self::Exited => "exited",
+            Self::Unknown => "settled_unknown",
         }
     }
 }
@@ -1382,11 +1385,7 @@ pub(crate) fn record_pty_spawn(session_id: &str, shell: &str, cwd: &str, created
         // bash command line, same store. An empty cwd is "inherited the
         // server's" (`SessionInfo::cwd`), not a directory called nothing —
         // the tombstone quotes this string, so it is not spelled `(cwd )`.
-        command: mask_block(&if cwd.is_empty() {
-            shell.to_string()
-        } else {
-            format!("{shell} (cwd {cwd})")
-        }),
+        command: pty_command(shell, cwd),
         started_ms: now_ms(),
         phase: JobPhase::Running,
         ended_ms: None,
@@ -1408,15 +1407,27 @@ pub(crate) fn record_pty_spawn(session_id: &str, shell: &str, cwd: &str, created
     pty_index_lock().insert(session_id.to_string(), record);
 }
 
-/// The PTY twin of [`record_child`]: `portable-pty` has reported the shell's
-/// pid, and the intent row gains it and its creation time — through the
-/// same [`stamp_child`], so the two kinds of row carry one derivation. The
-/// same no-ops: no intent row, or a row that already settled.
-pub(crate) fn record_pty_child(session_id: &str, pid: u32) {
+fn pty_command(shell: &str, cwd: &str) -> String {
+    if cwd.is_empty() {
+        mask_block(shell)
+    } else {
+        mask_block(&format!("{shell} (cwd {cwd})"))
+    }
+}
+
+/// Amend the intent with the shell selected at launch and its process identity.
+pub(crate) fn record_pty_launch(session_id: &str, pid: Option<u32>, shell: &str, cwd: &str) {
     let Some(dir) = store_dir() else { return };
-    let created = creation_time_ms(pid);
+    let created = pid.and_then(creation_time_ms);
     amend_row(&dir, &mut pty_index_lock(), &session_id.to_string(), |r| {
-        stamp_child(r, pid, created)
+        if r.phase != JobPhase::Running {
+            return false;
+        }
+        if let Some(pid) = pid {
+            stamp_child(r, pid, created);
+        }
+        r.command = pty_command(shell, cwd);
+        true
     });
 }
 
@@ -2164,7 +2175,7 @@ mod tests {
         // The PTY twin answers the same way.
         record_pty_spawn("u-12", "pwsh", "", Some("alice"));
         record_pty_settled("u-12", Verdict::Exited, Some(0), "");
-        record_pty_child("u-12", me);
+        record_pty_launch("u-12", Some(me), "cmd", "");
         let on_disk: JobRecord = serde_json::from_slice(
             &std::fs::read(tmp.path().join("pty-u-12").join(STATE_FILE)).unwrap(),
         )
@@ -2188,10 +2199,15 @@ mod tests {
         let _g = gate();
         let tmp = tempfile::tempdir().unwrap();
         enable_for_test(tmp.path().to_path_buf());
-        record_pty_spawn("u-1", "pwsh", "C:/w", Some("alice"));
+        record_pty_spawn("u-1", "default shell", "C:/w", Some("alice"));
+        assert_eq!(
+            lookup_pty("u-1").unwrap().record.command,
+            "default shell (cwd C:/w)"
+        );
         record_pty_spawn("u-2", "pwsh", "C:/w", None); // unowned: refused, like bash
-        record_pty_child("u-1", std::process::id());
+        record_pty_launch("u-1", Some(std::process::id()), "powershell", "C:/w");
         let r = lookup_pty("u-1").expect("pty row").record;
+        assert_eq!(r.command, "powershell (cwd C:/w)");
         assert_eq!(
             (r.kind, r.id, r.pty_session_id.as_deref(), r.pid),
             (JournalKind::Pty, 0, Some("u-1"), Some(std::process::id()))
@@ -2233,7 +2249,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         enable_for_test(tmp.path().to_path_buf());
         record_pty_spawn("u-3", "pwsh", "", Some("alice"));
-        record_pty_child("u-3", std::process::id());
+        record_pty_launch("u-3", Some(std::process::id()), "pwsh", "");
         disable_for_test();
         init_and_reconcile_with_probe(tmp.path().to_path_buf(), &|_, _| Liveness::StillRunning);
         let row = lookup_pty("u-3").unwrap().record;
@@ -2842,7 +2858,7 @@ mod tests {
         record_settled(99, Verdict::Completed, Some(0), "hi\n", "");
         record_announced(99);
         record_pty_spawn("u-99", "pwsh", "", Some(OWNER));
-        record_pty_child("u-99", std::process::id());
+        record_pty_launch("u-99", Some(std::process::id()), "pwsh", "");
         record_pty_settled("u-99", Verdict::Exited, Some(0), "screen");
         assert!(lookup(99, Some(OWNER)).is_none());
         assert!(list_for_scope(Some(OWNER), &[]).is_empty());
