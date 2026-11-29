@@ -41,6 +41,8 @@ PVE 两端已校验同一份 `89c6435e4` 的源码、子模块与传输哈希。
 
 macOS arm64 Core、TSX 宿主、Web 包与 Local Chat 已按当前生产源码构建并验证。`/v1/panel/` 在 390 px、1100 px 双 TLS 四组均验证浏览器实际下载的 Wasm 类型与哈希。原生 Remote 在测试证书信任确认处阻塞，正式 URL 和签名安装升级仍需独立证据。 / The arm64 build, Local Chat and four staged Web/Wasm runs passed. Native Remote stopped at temporary certificate trust approval. Formal URLs and signed upgrade remain separate gates. [macOS 回执 / macOS receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
 
+在 390 px 的两条 TLS 路径复验 Gateway Logs 书签。切换到成员主体后 Core 拒绝日志读取，浏览器未渲染前一个主体的日志。 / Both TLS runs verified the compact Gateway Logs bookmark and Core denial for a different member subject. [日志回执 / Logs receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#gateway-logs-复验--gateway-logs-retest)
+
 正式 URL 的旧 Router、链接生成位置和候选片段见 [S6 源码台账 / S6 source inventory](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)。手机 Dashboard 菜单、Memory `note`、会话历史和配对查询参数需各自复验。 / Check the phone Dashboard menu, Memory note query, session history and pairing query independently in the production URL matrix.
 
 `v26.9.1` 三平台旧整包的 SHA-256 与 Tauri 更新签名已复验。macOS 旧归档标记为 ad hoc，系统校验失败。三平台实装、升级、整包及 SQLite 回退仍待验收。 / All three legacy package hashes and Tauri update signatures were independently reverified. The macOS archive is ad hoc signed and failed OS assessment. Installation, upgrade, whole-package and SQLite rollback remain open. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md)

@@ -2383,10 +2383,13 @@ async function run(fixturePath) {
     const previousLogSubject = logHelloFrames.at(-1)?.response.result?.subject;
     await context.clearCookies();
     if (fixture.gateway_logs) {
+      // End the existing authenticated socket before revisiting the bookmark.
+      await page.goto('about:blank');
       await page.setViewportSize({ width: 390, height: 844 });
       await page.goto(`${fixture.origin}${LOG_BOOKMARK}`);
+    } else {
+      await page.reload();
     }
-    await page.reload();
     await page.getByText('Pair this browser with Aleph').waitFor({ timeout: 30000 });
     await page.screenshot({ path: shot('cookie-cleared') });
     step('cookie_cleared_shows_pairing');
