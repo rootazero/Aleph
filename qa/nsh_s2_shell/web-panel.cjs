@@ -449,6 +449,7 @@ async function verifyDashboard(page, system, memory, runtimes, step, shot) {
   assert.deepEqual(runtimes.map(({ request }) => request.method), ['runtimes.list', 'runtimes.list', 'runtimes.refresh']);
   const inventory = runtimes[2].response.result.runtimes;
   assert.ok(inventory.length > 0);
+  await page.screenshot({ path: shot('dashboard-runtimes-refreshed') });
   await page.getByText(inventory[0].name, { exact: true }).first().waitFor();
   await page.screenshot({ path: shot('dashboard-runtimes-narrow') });
   await page.getByText('Back to Overview', { exact: true }).click();
@@ -461,9 +462,18 @@ async function verifyDashboard(page, system, memory, runtimes, step, shot) {
   await page.getByText('Runtimes', { exact: true }).waitFor();
   await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  const origin = new URL(page.url()).origin;
+  await page.goto(`${origin}${PANEL_PATH}#/dashboard/subagents`);
+  await page.getByText('No subagents in visible sessions.', { exact: true }).waitFor();
+  for (const unimplemented of ['tasks', 'trace']) {
+    await page.goto(`${origin}${PANEL_PATH}#/dashboard/${unimplemented}`);
+    await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+    assert.equal(await page.getByText('No subagents in visible sessions.', { exact: true }).count(), 0);
+  }
   await page.setViewportSize({ width: 1100, height: 720 });
   step('dashboard_overview_and_runtimes', { narrowWidth: 390, runtimes: inventory.length, platform: info.platform,
-    coldRoute: true, history: true, routeReload: true });
+    coldRoute: true, history: true, routeReload: true, subagentDeepLink: true,
+    unimplementedRoutesFallBack: ['tasks', 'trace'] });
 }
 
 async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action) {

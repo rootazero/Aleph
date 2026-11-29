@@ -28,9 +28,8 @@ const DASHBOARD_ROUTES = new Map([
   ["#/dashboard/overview", "overview"],
   ["#/dashboard/runtimes", "runtimes"],
   ["#/dashboard/cron", "jobs"],
-  ["#/dashboard/tasks", "subagents"],
+  ["#/dashboard/subagents", "subagents"],
   ["#/dashboard/logs", "logs"],
-  ["#/dashboard/trace", "usage"],
   ["#/dashboard/usage", "usage"],
 ]);
 const SECTION_ROUTES = new Map([...DASHBOARD_ROUTES].map(([path, section]) => [section, path]));
