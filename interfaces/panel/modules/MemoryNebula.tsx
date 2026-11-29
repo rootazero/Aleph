@@ -6,6 +6,7 @@ import { newIdempotencyKey } from "./chatIdempotency";
 import { MemoryVault } from "./MemoryVault";
 import { NebulaCanvas } from "./NebulaCanvas";
 import { MemoryProvenance } from "./MemoryProvenance";
+import { MemoryWriteLedger } from "./MemoryWriteLedger";
 import type { Scene } from "./nebulaViewport";
 
 type NoteAddress = { agent_id: string; node_id: string };
@@ -47,6 +48,7 @@ function errorMessage(error: unknown): string {
 
 export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; route?: () => PanelRoute | null }) {
   const vault = signal(false);
+  const writeLedger = signal(false);
   effect(() => {
     if (!props.route) return;
     const route = props.route();
@@ -76,6 +78,7 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
   let disposed = false;
   cleanup(() => { disposed = true; });
   const connected = () => props.sdk.connection().state === "connected";
+  effect(() => { if (!connected()) writeLedger.set(false); });
   const current = () => !disposed && props.sdk.active() && connected();
   const selectedIndex = () => {
     const note = selected();
@@ -303,12 +306,18 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
 
   return (
     <View class="flex-1 min-h-0 gap-3 p-4">
-      <Button class="self-start" disabled={!connected() || !!draft()} onPress={() => {
-        clearSelection();
-        vault.set(!vault());
-      }}>
-        <Text>{vault() ? "Show graph" : "Browse notes"}</Text>
-      </Button>
+      <View class="flex-row gap-2">
+        <Button disabled={!connected() || !!draft()} onPress={() => {
+          clearSelection();
+          vault.set(!vault());
+        }}>
+          <Text>{vault() ? "Show graph" : "Browse notes"}</Text>
+        </Button>
+        <Button disabled={!connected()} onPress={() => writeLedger.set(true)}><Text>Show write decisions</Text></Button>
+      </View>
+      <If when={writeLedger() && connected()}>
+        <MemoryWriteLedger sdk={props.sdk} close={() => writeLedger.set(false)} />
+      </If>
       <If when={!vault()}>
         <View class="flex-row items-center gap-2">
           <Input

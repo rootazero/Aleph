@@ -176,6 +176,17 @@ def seed_raw_memory(aleph):
                        (record_id, file_id, partition, created_at))
 
 
+def seed_write_decisions(aleph):
+    rows = [
+        ('s5-decision-accepted', 'main__u-owner', 'add', 'written', 'S5 accepted preference', 1700000100),
+        ('s5-decision-rejected', 'main__u-owner', 'add', 'over_budget', 'S5 refused preference', 1700000101),
+        ('s5-decision-foreign', 'main__u-s5-foreign', 'add', 'written', 'S5 foreign preference', 1700000102),
+    ]
+    with sqlite3.connect(aleph / 'metadata.db') as db:
+        db.executemany('''INSERT INTO memory_write_decisions
+            (id, agent_id, action, reason, subject, created_at) VALUES (?, ?, ?, ?, ?, ?)''', rows)
+
+
 def seed_project_directory(aleph, with_workspace):
     workspace = None
     if with_workspace:
@@ -630,6 +641,8 @@ verified = true'''), encoding='utf-8')
 
                 if args.memory_raw:
                     seed_raw_memory(aleph)
+                if args.nebula == 'normal':
+                    seed_write_decisions(aleph)
                 if args.session_history:
                     seed_session_history(aleph, index=True, with_preview=args.session_preview)
 

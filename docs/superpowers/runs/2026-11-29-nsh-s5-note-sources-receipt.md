@@ -27,4 +27,17 @@ Memory Nebula 和 Vault 共用的笔记详情新增 **Show sources**。打开后
 | `/tmp/aleph-s5-raw-provenance-direct-final/web-report.json` | `0f1101c383e80f808de1d3d790ef45c5a36d936cb89ea29ee085f9eb8fbe851a` |
 | `/tmp/aleph-s5-raw-provenance-proxy-final/web-report.json` | `1d0175999d43857f66bf859f3b887b376fca5ba09cde8212b33a7e7002973095` |
 
-Profile 来源、写入审计和原生桌面输入仍待验收。/ Profile sources, the write ledger and native desktop input remain open.
+## Memory 写入决定 / Memory write decisions
+
+NSH Memory Nebula 的 **Show write decisions** 打开只读列表，复用旧 Curated 面板的 `memory.trace` 参数 `agent_id: "main"`、空 `target` 和 `max_results: 20`。Core 按调用者范围解析分区。关闭面板、断线或切换模块时回收结果。/ The read-only list uses the original Curated panel's base agent, empty subject filter and 20-row limit. Core resolves the caller's partition. Closing the list, disconnecting or leaving Memory clears the view.
+
+165 项 NSH 测试、45 项 Web host 测试、类型检查和 Web 打包通过。390 px 直连 TLS 和受信反代均对真实 Core 发起一次按需查询，从隔离 SQLite 夹具读回 `over_budget` 和 `written`，外部分区记录未出现在 RPC 结果或页面中。关闭后两条记录都从面板移除。/ Both browser transports fetched on demand and showed the two fixture rows from the caller's partition. The foreign row was absent from the reply and UI. The fixture seeded diagnostic rows directly, so this run covers ledger reads rather than the write producer.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Existing Core | `071278ff72d6973e0faf9b267a2b559bb83c5af9d20fc8527601febcdedd6466` |
+| Web `index.html` | `9c0694ecace5e0d01205db794756b8c41ff891c8482db24dc9fc6d9d1e6f99b8` |
+| `/tmp/aleph-s5-write-ledger-direct/web-report.json` | `9128d5db078acf587d5a16c8cd5f3599bdfba8ac6915d6951ea7f7530723979b` |
+| `/tmp/aleph-s5-write-ledger-proxy/web-report.json` | `d3b4793604a1f79712a0400f6d6191dc2b22c344bd5e0633e344364034ddab5b` |
+
+Profile 来源、Curated 条目编辑和原生桌面输入仍待验收。/ Profile sources, curated entry editing and native input remain open.
