@@ -1,6 +1,7 @@
 # NSH 浏览器 Panel 原生 TLS 与反代验收 / Native TLS and reverse-proxy acceptance
 
-日期 / Date: 2026-11-28  
+日期 / Date: 2026-11-28
+
 范围 / Scope: NSH 0.7.2 的 `/v1/panel/`、`/v1/session` 和 `/v1/ws`，通过 Gateway 原生 TLS 或受信任反向代理访问。 / Gateway native TLS and trusted TLS termination for the NSH 0.7.2 browser Panel.
 
 ## 实际浏览器往返 / Browser round trips
