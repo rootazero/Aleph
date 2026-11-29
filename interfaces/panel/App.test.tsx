@@ -856,6 +856,32 @@ test("Web Settings bookmarks render only their matching shared section", async (
   expect(app.shows("Appearance")).toBe(false);
 });
 
+test("Phone Alerts reuses approved execution actions across visible conversations", async () => {
+  let pending = [
+    { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] } },
+    { record: { id: "approval-two", session_key: "s-2", command: "Second fixture action", allowed_decisions: ["deny"] } },
+  ];
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({
+      "exec.approvals.pending": () => ({ pending }),
+      "exec.approval.resolve": () => { pending = pending.slice(1); return { ok: true }; },
+    }),
+    "aleph.initialRoute": () => ({ overlay: "more" }),
+  } } });
+  await app.press("label:More: Alerts");
+  await app.waitFor("Second fixture action");
+  expect(app.shows("First fixture action")).toBe(true);
+  expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data)
+    .toEqual({ overlay: "alerts" });
+  await app.press("Allow once");
+  expect(rpcParams(app, "exec.approval.resolve")).toEqual([{ id: "approval-one", decision: "allow-once" }]);
+  expect(app.shows("First fixture action")).toBe(false);
+  expect(app.shows("Second fixture action")).toBe(true);
+  await app.host.send("aleph.route.changed", { overlay: "more" });
+  await app.waitFor("More modules");
+  expect(app.shows("Second fixture action")).toBe(false);
+});
+
 test("Web More uses a restorable route without replacing the active module", async () => {
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
     ...gateway({}),

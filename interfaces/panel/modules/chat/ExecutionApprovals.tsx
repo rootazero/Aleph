@@ -18,8 +18,9 @@ type Approval = {
   allowed_decisions?: string[];
 };
 
-export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey: string }) {
+export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey?: string }) {
   const entries = signal<Approval[]>([]);
+  const loaded = signal(false);
   const failed = signal(false);
   const writing = signal<string | null>(null);
   const confirming = signal<string | null>(null);
@@ -27,7 +28,7 @@ export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey: string })
   let request = 0;
   let disposed = false;
 
-  const current = (session: string) => !disposed && props.sdk.active() && props.sessionKey === session;
+  const current = (session: string | undefined) => !disposed && props.sdk.active() && props.sessionKey === session;
   async function refresh() {
     const session = props.sessionKey;
     const ticket = ++request;
@@ -35,7 +36,9 @@ export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey: string })
       const result = await props.sdk.invoke("exec.approvals.pending") as { pending?: { record: Approval }[] } | null;
       if (!current(session) || ticket !== request) return;
       if (!Array.isArray(result?.pending)) throw new Error("Missing pending approvals");
-      entries.set(result.pending.flatMap(({ record }) => record?.session_key === session && record.id ? [record] : []));
+      entries.set(result.pending.flatMap(({ record }) =>
+        record?.id && record.session_key && (session === undefined || record.session_key === session) ? [record] : []));
+      loaded.set(true);
       failed.set(false);
     } catch {
       if (current(session) && ticket === request) {
@@ -78,6 +81,7 @@ export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey: string })
     props.sessionKey;
     untracked(() => {
       entries.set([]);
+      loaded.set(false);
       failed.set(false);
       writing.set(null);
       confirming.set(null);
@@ -87,7 +91,7 @@ export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey: string })
   });
   const stopApprovals = props.sdk.on("approval.", ({ data }) => {
     const session = (data as { session_key?: string } | null)?.session_key;
-    if (!session || session === props.sessionKey) void refresh();
+    if (!session || props.sessionKey === undefined || session === props.sessionKey) void refresh();
   });
   const stopConnection = props.sdk.on("connection.", ({ topic }) => {
     if (topic === "connection.warning" || topic === "connection.stale") void refresh();
@@ -96,6 +100,9 @@ export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey: string })
 
   return (
     <View class="gap-1">
+      <If when={props.sessionKey === undefined && !failed() && entries().length === 0}>
+        <Text>{loaded() ? "No execution approvals waiting." : "Loading execution approvals…"}</Text>
+      </If>
       <If when={failed()}>
         <View class="flex-row flex-wrap gap-2">
           <Text>Could not confirm execution approvals.</Text>

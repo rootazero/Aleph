@@ -719,6 +719,7 @@ verified = true'''), encoding='utf-8')
                     'chat_model_reply': fixture_provider.REPLY if args.chat_model else None,
                     'chat_reasoning_reply': fixture_provider.REPLY if args.chat_reasoning else None,
                     'chat_approval_file': fixture_provider.APPROVAL_FILE if args.chat_approval else None,
+                    'phone_alerts': args.phone_alerts,
                     'chat_attachment': {'name': fixture_provider.ATTACHMENT_FILE, 'text': fixture_provider.ATTACHMENT_CONTENT,
                                         'image': fixture_provider.ATTACHMENT_IMAGE,
                                         'image_base64': fixture_provider.ATTACHMENT_IMAGE_BASE64,
@@ -1038,6 +1039,7 @@ def main():
     parser.add_argument('--chat-model', action='store_true', help='verify the selected Chat model reaches the fixture provider')
     parser.add_argument('--chat-reasoning', action='store_true', help='verify first-turn and saved Chat reasoning depth')
     parser.add_argument('--chat-approval', action='store_true', help='verify an isolated execution approval and its file effect')
+    parser.add_argument('--phone-alerts', action='store_true', help='resolve the isolated approval from Phone More → Alerts')
     parser.add_argument('--chat-attachments', action='store_true', help='verify the selected Chat files reach the Gateway and image provider')
     parser.add_argument('--conversation-files', action='store_true', help='verify the Chat conversation file list and text preview')
     parser.add_argument('--memory-settings', action='store_true', help='verify persisted Gateway memory enablement')
@@ -1051,6 +1053,7 @@ def main():
     parser.add_argument('--node-modules', type=Path, required=True, help='node_modules holding playwright')
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     args = parser.parse_args()
+    args.chat_approval = args.chat_approval or args.phone_alerts
     args.agent_files = args.agent_files or args.agent_file_edit or args.agent_file_create
     args.scheduled_job_toggle = args.scheduled_job_toggle or args.scheduled_job_action == 'run'
     args.scheduled_jobs = (args.scheduled_jobs or args.scheduled_job_toggle
