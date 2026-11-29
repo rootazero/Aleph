@@ -6,6 +6,8 @@
 
 `just panel-tsx-test` 通过 167 个 NSH 测试、类型检查和 45 个 Web Host 测试，`just panel-tsx-web` 打包通过。390 × 844 Chromium 分别通过直连 TLS 和受信 TLS 终止反代打开书签并刷新，验证两次 `cron.list` 均显示禁用任务，选中任务后 `cron.runs` 返回真实的测试运行记录。/ Both TLS paths verified the bookmark, reload, disabled job and run history against the live Core fixture.
 
+随后复跑启用、手动入队和确认删除场景，核对 Core 回复与 SQLite。/ Follow-up runs exercised enabling, manually queueing and confirming deletion, with Core replies and SQLite checks. Reports are in `/tmp/aleph-s5-tasks-regression-run-final` and `/tmp/aleph-s5-tasks-regression-delete-final`.
+
 | 证据 / Evidence | SHA-256 |
 | --- | --- |
 | `target/debug/aleph-server` | `9add6ae506549dc83b9ae2e0864b5c55196bb1a969a426bdb33364bca51aa756` |
