@@ -1026,6 +1026,7 @@ fn reap(leader: Identity) -> io::Result<()> {
 struct ReapScan {
     live: bool,
     denial: Option<io::Error>,
+    previous_denial: Option<io::Error>,
 }
 
 impl ReapScan {
@@ -1051,22 +1052,45 @@ impl ReapScan {
         }
     }
 
+    fn check_deadline(&mut self, deadline: Instant) -> io::Result<()> {
+        if cfg!(target_os = "macos") && Instant::now() >= deadline {
+            return Err(self.deadline_error());
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn signal_before_deadline<T>(
+        &mut self,
+        deadline: Instant,
+        signal: impl FnOnce() -> T,
+    ) -> io::Result<T> {
+        self.check_deadline(deadline)?;
+        Ok(signal())
+    }
+
     fn is_empty(&self) -> bool {
         !self.live && self.denial.is_none()
     }
 
-    fn deadline_error(self) -> io::Error {
-        self.denial.unwrap_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                "live processes remain in terminal session",
-            )
-        })
+    fn deadline_error(&mut self) -> io::Error {
+        self.denial
+            .take()
+            .or_else(|| self.previous_denial.take())
+            .unwrap_or_else(|| {
+                let message = if cfg!(target_os = "macos") {
+                    "terminal session settlement unconfirmed after cleanup deadline"
+                } else {
+                    "live processes remain in terminal session"
+                };
+                io::Error::new(io::ErrorKind::TimedOut, message)
+            })
     }
 }
 
 fn reap_until(leader: Identity, deadline: Instant) -> io::Result<()> {
     reap_until_with(deadline, |scan| {
+        scan.check_deadline(deadline)?;
         // A denied leader lookup blocks all signals in this scan. Each later
         // signal also revalidates the leader through terminate().
         let Some(leader_process) =
@@ -1077,17 +1101,21 @@ fn reap_until(leader: Identity, deadline: Instant) -> io::Result<()> {
         if leader_process.is_some_and(|proc| proc.identity != leader) {
             return Err(io::Error::other("terminal session leader PID was reused"));
         }
+        scan.check_deadline(deadline)?;
         for pid in process_ids()? {
+            scan.check_deadline(deadline)?;
             if session_id(pid)? != Some(leader.pid) {
                 continue;
             }
+            scan.check_deadline(deadline)?;
             if let Some(Some(process)) = scan.observe(identity(pid), "inspect member", pid)? {
                 if process.session != leader.pid {
                     continue;
                 }
                 if !process.zombie {
                     scan.live = true;
-                    scan.observe(terminate(&process, leader), "settle member", pid)?;
+                    let result = terminate(&process, leader, scan, deadline);
+                    scan.observe(result, "settle member", pid)?;
                 }
                 #[cfg(target_os = "linux")]
                 if process.zombie && process.identity != leader {
@@ -1104,8 +1132,12 @@ fn reap_until_with(
     mut observe: impl FnMut(&mut ReapScan) -> io::Result<()>,
 ) -> io::Result<()> {
     let mut empty = false;
+    let mut previous_denial = None;
     loop {
-        let mut scan = ReapScan::default();
+        let mut scan = ReapScan {
+            previous_denial,
+            ..ReapScan::default()
+        };
         observe(&mut scan)?;
         let remaining = deadline.saturating_duration_since(Instant::now());
         // Repeat an empty snapshot so exit and concurrent fork can't leave
@@ -1117,17 +1149,25 @@ fn reap_until_with(
         if remaining.is_zero() {
             return Err(scan.deadline_error());
         }
+        // This scan finished on time and replaces the previous observations.
+        scan.previous_denial = None;
         std::thread::sleep(POLL.min(remaining));
-        if cfg!(target_os = "macos") && Instant::now() >= deadline {
-            return Err(scan.deadline_error());
-        }
+        scan.check_deadline(deadline)?;
+        previous_denial = scan.denial;
     }
 }
 
-fn matches_process(process: &Process, leader: Identity) -> io::Result<bool> {
+fn matches_process(
+    process: &Process,
+    leader: Identity,
+    scan: &mut ReapScan,
+    deadline: Instant,
+) -> io::Result<bool> {
+    scan.check_deadline(deadline)?;
     let same = identity(process.identity.pid)?.is_some_and(|current| {
         current.identity == process.identity && current.session == leader.pid && !current.zombie
     });
+    scan.check_deadline(deadline)?;
     let recycled = identity(leader.pid)?.is_some_and(|current| current.identity != leader);
     if recycled {
         return Err(io::Error::other("terminal session leader PID was reused"));
@@ -1167,10 +1207,15 @@ fn verify_signal_support() -> io::Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-fn terminate(process: &Process, leader: Identity) -> io::Result<()> {
+fn terminate(
+    process: &Process,
+    leader: Identity,
+    scan: &mut ReapScan,
+    deadline: Instant,
+) -> io::Result<()> {
     ignore_missing((|| {
         let handle = pidfd(process.identity.pid)?;
-        if matches_process(process, leader)? {
+        if matches_process(process, leader, scan, deadline)? {
             pidfd_signal(&handle, libc::SIGKILL)?;
         }
         Ok(())
@@ -1222,14 +1267,21 @@ fn verify_signal_support() -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn terminate(process: &Process, leader: Identity) -> io::Result<()> {
-    if !matches_process(process, leader)? {
+fn terminate(
+    process: &Process,
+    leader: Identity,
+    scan: &mut ReapScan,
+    deadline: Instant,
+) -> io::Result<()> {
+    if !matches_process(process, leader, scan, deadline)? {
         return Ok(());
     }
     let mut token = [0; 8];
     token[5] = process.identity.pid as u32;
     token[7] = process.pid_version as u32;
-    let result = unsafe { audit_signal()?(&mut token, libc::SIGKILL) };
+    let signal = audit_signal()?;
+    let result =
+        scan.signal_before_deadline(deadline, || unsafe { signal(&mut token, libc::SIGKILL) })?;
     if result == 0 {
         Ok(())
     } else {
@@ -1423,6 +1475,35 @@ mod tests {
         .unwrap();
         assert_eq!(scans, 4);
         assert_eq!(known_members, 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reap_skips_signal_after_member_observation_crosses_deadline() {
+        for previous_denial in [false, true] {
+            let mut scan = ReapScan::default();
+            scan.observe::<()>(
+                Err(io::Error::from_raw_os_error(libc::EPERM)),
+                "inspect member",
+                21,
+            )
+            .unwrap();
+            if previous_denial {
+                scan.previous_denial = scan.denial.take();
+            }
+            let deadline = Instant::now();
+            // Model an in-flight identity observation returning a live member after expiry.
+            assert_eq!(
+                scan.observe(Ok(22), "inspect member", 22).unwrap(),
+                Some(22)
+            );
+            let mut signaled = false;
+            let result = scan.signal_before_deadline(deadline, || signaled = true);
+            assert!(!signaled);
+            let error = result.unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+            assert!(error.to_string().contains("inspect member PID 21"));
+        }
     }
 
     #[cfg(target_os = "macos")]
