@@ -226,6 +226,34 @@ def exercise_agent_file(pid, workspace_file):
     print('PASS native GTK Agent directory, detail and workspace write', flush=True)
 
 
+def exercise_project_workspace(pid):
+    def press(name):
+        button = observe(pid, lambda item: item.name == name and item.getRoleName() == 'push button', name)
+        action = button.queryAction()
+        s2.require(action.nActions > 0 and action.doAction(0), f'could not press {name}')
+
+    preview = 'S5 scoped workspace preview'
+    press('Open Projects')
+    observe(pid, lambda item: item.name == 'Open project S5 shared project room', 'visible project')
+    app = next(item for item in pyatspi.Registry.getDesktop(0) if item.get_process_id() == pid)
+    s2.require(not any(item.name == 'Open project S5 foreign project room' for item in walk(app)),
+               'foreign project appeared in the directory')
+    press('Open project S5 shared project room')
+    press('Open workspace')
+    press('Open folder empty')
+    observe(pid, lambda item: item.name == 'This folder is empty.', 'empty folder')
+    press('Parent folder')
+    press('Open folder docs')
+    press('Open file sample.txt')
+    observe(pid, lambda item: (item.name or '').strip() == preview, 'workspace preview')
+    press('Project overview')
+    observe(pid, lambda item: item.name == 'Members · 1', 'project overview')
+    app = next(item for item in pyatspi.Registry.getDesktop(0) if item.get_process_id() == pid)
+    names = [(item.name or '').strip() for item in walk(app)]
+    s2.require(preview not in names, 'workspace text remained visible after returning to the overview')
+    print('PASS native GTK project workspace', flush=True)
+
+
 def verify_close(shell, window):
     subprocess.run(['wmctrl', '-ic', window], check=True, timeout=5)
     for _ in range(25):
@@ -245,6 +273,7 @@ def main():
     parser.add_argument('--observation', action='store_true', help='also verify native task recovery')
     parser.add_argument('--agent-file', action='store_true', help='also verify an Agent workspace edit on disk')
     parser.add_argument('--attachment', action='store_true', help='also verify GTK file selection and the Core archive')
+    parser.add_argument('--project-workspace', action='store_true', help='also verify a scoped project workspace')
     args = parser.parse_args()
     if args.attachment and args.observation:
         parser.error('--attachment cannot be combined with the held-reply --observation fixture')
@@ -285,6 +314,10 @@ def main():
             shell = None
             try:
                 gateway.start('gw.sock')
+                if args.project_workspace:
+                    s2.require(gateway.stop() == 0, 'Gateway did not stop before workspace seeding')
+                    s2.seed_project_directory(aleph, with_workspace=True)
+                    gateway.start('gw-workspace.sock')
                 endpoint = str(gateway.endpoint)
                 health = subprocess.check_output([str(shell_path), '--desktop-ipc-status', endpoint],
                                                  env=env, text=True, timeout=12)
@@ -304,6 +337,8 @@ def main():
                     exercise_observation(shell.pid, aleph)
                 if args.agent_file:
                     exercise_agent_file(shell.pid, workspace_file)
+                if args.project_workspace:
+                    exercise_project_workspace(shell.pid)
                 verify_close(shell, window)
             finally:
                 release.touch()

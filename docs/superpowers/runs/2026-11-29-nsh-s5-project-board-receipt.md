@@ -14,3 +14,11 @@ On both TLS paths, the fixture used project Chat to execute the real Core `goal`
 | Web `index.html` | `13eaa7d6d9aed32c7920a775cef31e16cb8976f03df7291267bd92d9e7d90e56` |
 | `/tmp/aleph-s5-project-board-direct-final/web-report.json` | `17405450dc0b15a35310c3b6e2fc7215468c40266302d282e07cd370b38572a5` |
 | `/tmp/aleph-s5-project-board-proxy-final/web-report.json` | `8492bfdc32ffc05a4fe5d6f9d9fbbc55bd5d391dded5a4a3b20a8a00fa43cde6` |
+
+## GTK 原生工作区 / Native GTK workspace
+
+专用 Lima `qa-min` 的 Ubuntu 24.04 ARM64 用既有 TokenWall release 产物运行 `qa/nsh_s3_chat/run_linux.py --project-workspace`。真实 GTK 窗口仅展示获准项目。打开空目录后返回父目录，再打开 `docs/sample.txt`，AT-SPI 看到 `S5 scoped workspace preview`。返回项目概览时预览消失，窗口关闭也通过。/ The real GTK window hid the foreign project, showed the empty folder and the expected file text, cleared the preview upon returning to the project overview, and passed window-manager close. This run covers native directory browsing and preview.
+
+- 日志 / Log `/tmp/aleph-s5-gtk-workspace-final.log` · SHA-256 `4fdf6ba73ef3f46cff68ba9b1b7947f3b61ce85f18988654c0d212e6e5bd8f87`
+- Core SHA-256 `77cc5b184e7adcfd4bab2ad443dbf59b59aed340e11d693fe947aadab9a68d20`
+- GTK 宿主 / Shell SHA-256 `5c00bceb66ec25881ce63858accbd8919293bce8bf2004f9f2d59e9847d5c47e`
