@@ -291,8 +291,6 @@ pub struct FactEntry {
 
 /// List note memories (compiled knowledge notes from `notes_index`).
 pub async fn handle_list_facts(request: JsonRpcRequest, db: MemoryBackend) -> JsonRpcResponse {
-    use crate::memory::notes::store::NoteStore;
-
     let params: ListFactsParams = request
         .params
         .as_ref()
@@ -315,8 +313,55 @@ pub async fn handle_list_facts(request: JsonRpcRequest, db: MemoryBackend) -> Js
     // `memory_scope`'s module doc for why the reader used to miss every note
     // on a stock install.
     let partitions = super::memory_scope::read_partitions(agent_id);
+    list_notes(request.id, db, &partitions, params.offset, params.limit).await
+}
 
-    match db.list_notes_multi(&partitions).await {
+#[derive(Deserialize)]
+struct ProjectMemoryParams {
+    project_id: String,
+    #[serde(default)]
+    default_agent_id: String,
+}
+
+pub async fn handle_project_memory(request: JsonRpcRequest, db: MemoryBackend) -> JsonRpcResponse {
+    use crate::memory::project_scope::{is_composed_id, scoped_agent_id};
+    use crate::routing::SessionKey;
+
+    let params: ProjectMemoryParams = match parse_params(&request) {
+        Ok(params) => params,
+        Err(response) => return response,
+    };
+    let store = crate::projects::ProjectStore::shared();
+    let project =
+        match super::projects::gate_project(&store, request.id.clone(), &params.project_id) {
+            Ok(project) => project,
+            Err(response) => return response,
+        };
+    let key = match project.current_session_key.as_deref() {
+        Some(claimed) => match SessionKey::parse(claimed) {
+            Some(key) => key,
+            None => return crate::gateway::visibility::not_found_response(request.id),
+        },
+        None => SessionKey::project_room(params.default_agent_id, &project.id),
+    };
+    let agent = key.agent_id();
+    let partition = scoped_agent_id(agent, &project.id);
+    if is_composed_id(agent) || !crate::gateway::visibility::partition_visible(&partition) {
+        return crate::gateway::visibility::not_found_response(request.id);
+    }
+    list_notes(request.id, db, &[partition], 0, 100).await
+}
+
+async fn list_notes(
+    id: Option<serde_json::Value>,
+    db: MemoryBackend,
+    partitions: &[String],
+    offset: usize,
+    limit: usize,
+) -> JsonRpcResponse {
+    use crate::memory::notes::store::NoteStore;
+
+    match db.list_notes_multi(partitions).await {
         Ok(notes) => {
             // `total` describes the whole window the pager slices, so it must
             // count the same union the list above enumerated — a total taken
@@ -325,8 +370,8 @@ pub async fn handle_list_facts(request: JsonRpcRequest, db: MemoryBackend) -> Js
             let total = notes.len() as i64;
             let entries: Vec<FactEntry> = notes
                 .into_iter()
-                .skip(params.offset)
-                .take(params.limit)
+                .skip(offset)
+                .take(limit)
                 .map(|n| FactEntry {
                     id: n.path.clone(),
                     agent_id: n.agent_id,
@@ -341,13 +386,9 @@ pub async fn handle_list_facts(request: JsonRpcRequest, db: MemoryBackend) -> Js
                 })
                 .collect();
 
-            JsonRpcResponse::success(request.id, json!({ "facts": entries, "total": total }))
+            JsonRpcResponse::success(id, json!({ "facts": entries, "total": total }))
         }
-        Err(e) => JsonRpcResponse::error(
-            request.id,
-            INTERNAL_ERROR,
-            format!("List notes failed: {e}"),
-        ),
+        Err(e) => JsonRpcResponse::error(id, INTERNAL_ERROR, format!("List notes failed: {e}")),
     }
 }
 
@@ -2329,6 +2370,61 @@ mod list_facts_tests {
 
         assert_eq!(v["facts"].as_array().unwrap().len(), 3, "page is capped");
         assert_eq!(v["total"], 7, "total describes the store, not the page");
+    }
+
+    #[tokio::test]
+    async fn project_notes_follow_the_claimed_agent_and_project_membership() {
+        use crate::gateway::caller_identity::CALLER_USER;
+        use crate::gateway::protocol::RESOURCE_NOT_FOUND;
+        use crate::memory::project_scope::scoped_agent_id;
+        use crate::routing::SessionKey;
+
+        let _guard = crate::projects::roster::TEST_GUARD
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let projects = crate::projects::ProjectStore::shared();
+        let room = projects
+            .create("memory fixture room", Some("u-notes-member"), None)
+            .unwrap();
+        let (_scratch, db) = db();
+        let fallback = scoped_agent_id("main", &room.id);
+        let claimed = scoped_agent_id("scribe", &room.id);
+        for partition in [fallback.as_str(), claimed.as_str(), "scribe"] {
+            let note = KnowledgeNote {
+                title: format!("notes in {partition}"),
+                category: "facts".to_string(),
+                facts: vec!["synthetic room note".to_string()],
+                content_hash: format!("hash-{partition}"),
+                ..Default::default()
+            };
+            db.index_note(&note, partition, "facts").await.unwrap();
+        }
+        let request = || req(json!({ "project_id": room.id, "default_agent_id": "main" }));
+        let read = |user: &str| {
+            CALLER_USER.scope(
+                Some(user.to_owned()),
+                handle_project_memory(request(), db.clone()),
+            )
+        };
+        let default_notes = read("u-notes-member").await.result.unwrap();
+        assert_eq!(default_notes["total"], 1);
+        assert_eq!(default_notes["facts"][0]["agent_id"], fallback);
+        assert!(projects
+            .get(&room.id)
+            .unwrap()
+            .unwrap()
+            .current_session_key
+            .is_none());
+
+        let key = SessionKey::project_room("scribe", &room.id).to_key_string();
+        projects.claim_session_key(&room.id, &key).unwrap();
+        let claimed_notes = read("u-notes-member").await.result.unwrap();
+        assert_eq!(claimed_notes["total"], 1);
+        assert_eq!(claimed_notes["facts"][0]["agent_id"], claimed);
+        assert_eq!(
+            read("u-notes-outsider").await.error.unwrap().code,
+            RESOURCE_NOT_FOUND
+        );
     }
 
     /// tags / link_count / updated_at are already on every NoteIndexEntry the

@@ -43,6 +43,7 @@ pub async fn handle_memory(
                     super::handle_stats(request, services.raw_store.clone(), db).await
                 }
                 "memory.listFacts" => super::handle_list_facts(request, db).await,
+                "projects.memory.list" => super::handle_project_memory(request, db).await,
                 "memory.list_corrections" => {
                     super::handle_list_corrections(request, services.raw_store.clone(), db).await
                 }

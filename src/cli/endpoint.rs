@@ -60,6 +60,8 @@ pub struct IpcEndpoint {
     /// than as "trusted".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_time: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_ipc: Option<aleph_protocol::gateway_probe::DesktopIpcEndpoint>,
 }
 
 impl IpcEndpoint {
@@ -76,6 +78,7 @@ impl IpcEndpoint {
             start_time: i32::try_from(pid)
                 .ok()
                 .and_then(crate::utils::process_alive::process_start_time),
+            desktop_ipc: None,
         }
     }
 

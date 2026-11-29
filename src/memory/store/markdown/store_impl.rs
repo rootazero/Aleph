@@ -2,9 +2,11 @@
 
 use async_trait::async_trait;
 use rusqlite::{Connection, OptionalExtension};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::fs;
+use tokio::io::AsyncReadExt;
 use tokio::sync::Mutex;
 
 use crate::error::AlephError;
@@ -127,6 +129,142 @@ impl MarkdownSessionStore {
         self.base_dir
             .join("raw/sessions")
             .join(session_directory_key(session_id))
+    }
+
+    /// Read the first UTF-8 page of the stored archive transcript.
+    pub async fn read_transcript_preview(&self, session_id: &str) -> std::io::Result<(String, bool)> {
+        self.read_archive_preview(session_id, "transcript.md").await
+    }
+
+    /// Read the first UTF-8 page of recorded tool output.
+    pub(crate) async fn read_tool_outputs_preview(
+        &self,
+        session_id: &str,
+    ) -> std::io::Result<(String, bool)> {
+        self.read_archive_preview(session_id, "tool_outputs.md").await
+    }
+
+    async fn read_archive_preview(
+        &self,
+        session_id: &str,
+        filename: &'static str,
+    ) -> std::io::Result<(String, bool)> {
+        const LIMIT: usize = 64 * 1024;
+        let base = fs::canonicalize(&self.base_dir).await?;
+        let path = base
+            .join("raw")
+            .join("sessions")
+            .join(session_directory_key(session_id))
+            .join(filename);
+        if fs::canonicalize(&path).await? != path || !fs::symlink_metadata(&path).await?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid archive file",
+            ));
+        }
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        let file = options.open(&path).await?;
+        if !file.metadata().await?.is_file() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid archive file",
+            ));
+        }
+        let mut bytes = Vec::new();
+        file.take((LIMIT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .await?;
+        let truncated = bytes.len() > LIMIT;
+        bytes.truncate(LIMIT);
+        if let Err(error) = std::str::from_utf8(&bytes) {
+            if !truncated || error.error_len().is_some() {
+                return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, error));
+            }
+            bytes.truncate(error.valid_up_to());
+        }
+        let text = String::from_utf8(bytes)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        Ok((text, truncated))
+    }
+
+    /// Find authorized archive excerpts before applying the display limit.
+    pub async fn search_visible_transcripts(
+        &self,
+        query: &str,
+        agent_id: Option<&str>,
+        limit: usize,
+        visible_ids: Option<&HashSet<String>>,
+    ) -> Result<Vec<SessionSearchResult>, AlephError> {
+        self.search_transcripts_in(query, agent_id, limit, visible_ids, true)
+            .await
+    }
+
+    async fn search_transcripts_in(
+        &self,
+        query: &str,
+        agent_id: Option<&str>,
+        limit: usize,
+        visible_ids: Option<&HashSet<String>>,
+        plain: bool,
+    ) -> Result<Vec<SessionSearchResult>, AlephError> {
+        let Some(query) = normalize_fts_query(query) else {
+            return Ok(Vec::new());
+        };
+        let db = self.db.lock().await;
+
+        let (before, after) = if plain {
+            ("", "")
+        } else {
+            ("<mark>", "</mark>")
+        };
+        let mut sql = format!("SELECT f.session_id, s.agent_id, s.started_at, snippet(session_transcripts_fts, 1, '{before}', '{after}', '...', 64) as snippet, \
+                       rank FROM session_transcripts_fts f \
+                       JOIN sessions s ON f.session_id = s.session_id \
+                       WHERE session_transcripts_fts MATCH ? ");
+
+        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(query)];
+
+        if let Some(aid) = agent_id {
+            sql.push_str("AND s.agent_id = ? ");
+            params.push(Box::new(aid.to_string()));
+        }
+
+        if let Some(ids) = visible_ids {
+            sql.push_str("AND s.session_id IN (SELECT value FROM json_each(?)) ");
+            let json = serde_json::to_string(ids)
+                .map_err(|e| AlephError::other(format!("Failed to encode session filter: {e}")))?;
+            params.push(Box::new(json));
+        }
+        if plain {
+            sql.push_str("ORDER BY s.started_at DESC, s.session_id LIMIT ?");
+        } else {
+            sql.push_str("ORDER BY rank LIMIT ?");
+        }
+        params.push(Box::new(limit as i64));
+
+        let mut stmt = db
+            .prepare(&sql)
+            .map_err(|e| AlephError::other(format!("Failed to prepare FTS query: {}", e)))?;
+
+        let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
+
+        let rows = stmt
+            .query_map(&param_refs[..], |row| {
+                Ok(SessionSearchResult {
+                    session_id: row.get(0)?,
+                    agent_id: row.get(1)?,
+                    started_at: row.get(2)?,
+                    snippet: row.get(3)?,
+                    score: row.get::<_, f64>(4)? as f32,
+                })
+            })
+            .map_err(|e| AlephError::other(format!("Failed to query FTS: {}", e)))?;
+
+        let results: Result<Vec<_>, _> = rows.collect();
+        results.map_err(|e| AlephError::other(format!("Failed to collect search results: {}", e)))
     }
 
     /// Get the attachment file path for a given hash and MIME type.
@@ -753,46 +891,8 @@ impl RawSessionStore for MarkdownSessionStore {
         agent_id: Option<&str>,
         limit: usize,
     ) -> Result<Vec<SessionSearchResult>, AlephError> {
-        let Some(query) = normalize_fts_query(query) else {
-            return Ok(Vec::new());
-        };
-        let db = self.db.lock().await;
-
-        let mut sql = "SELECT f.session_id, s.agent_id, s.started_at, snippet(session_transcripts_fts, 1, '<mark>', '</mark>', '...', 64) as snippet, \
-                       rank FROM session_transcripts_fts f \
-                       JOIN sessions s ON f.session_id = s.session_id \
-                       WHERE session_transcripts_fts MATCH ? ".to_string();
-
-        let mut params: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(query)];
-
-        if let Some(aid) = agent_id {
-            sql.push_str("AND s.agent_id = ? ");
-            params.push(Box::new(aid.to_string()));
-        }
-
-        sql.push_str("ORDER BY rank LIMIT ?");
-        params.push(Box::new(limit as i64));
-
-        let mut stmt = db
-            .prepare(&sql)
-            .map_err(|e| AlephError::other(format!("Failed to prepare FTS query: {}", e)))?;
-
-        let param_refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|p| p.as_ref()).collect();
-
-        let rows = stmt
-            .query_map(&param_refs[..], |row| {
-                Ok(SessionSearchResult {
-                    session_id: row.get(0)?,
-                    agent_id: row.get(1)?,
-                    started_at: row.get(2)?,
-                    snippet: row.get(3)?,
-                    score: row.get::<_, f64>(4)? as f32,
-                })
-            })
-            .map_err(|e| AlephError::other(format!("Failed to query FTS: {}", e)))?;
-
-        let results: Result<Vec<_>, _> = rows.collect();
-        results.map_err(|e| AlephError::other(format!("Failed to collect search results: {}", e)))
+        self.search_transcripts_in(query, agent_id, limit, None, false)
+            .await
     }
 
     async fn update_compression_status(

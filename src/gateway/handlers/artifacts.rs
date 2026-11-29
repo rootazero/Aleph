@@ -127,6 +127,24 @@ pub async fn handle_list(
     store: Arc<ArtifactStore>,
     sessions: Arc<dyn SessionStore>,
 ) -> JsonRpcResponse {
+    list(request, store, sessions, true).await
+}
+
+/// Lists metadata without minting a transferable download URL.
+pub async fn handle_summary(
+    request: JsonRpcRequest,
+    store: Arc<ArtifactStore>,
+    sessions: Arc<dyn SessionStore>,
+) -> JsonRpcResponse {
+    list(request, store, sessions, false).await
+}
+
+async fn list(
+    request: JsonRpcRequest,
+    store: Arc<ArtifactStore>,
+    sessions: Arc<dyn SessionStore>,
+    include_download: bool,
+) -> JsonRpcResponse {
     let params: SessionScopeParams = match parse_params(&request) {
         Ok(p) => p,
         Err(e) => return e,
@@ -151,8 +169,25 @@ pub async fn handle_list(
         }
     };
 
-    let cap = ArtifactCapabilities::mint(&session_key);
-    let items: Vec<serde_json::Value> = records.iter().map(|r| record_json(&cap, r)).collect();
+    let items: Vec<serde_json::Value> = if include_download {
+        let cap = ArtifactCapabilities::mint(&session_key);
+        records.iter().map(|r| record_json(&cap, r)).collect()
+    } else {
+        records
+            .iter()
+            .take(crate::artifacts::MAX_ARTIFACTS_PER_SESSION)
+            .map(|record| {
+                json!({
+                    "id": record.id,
+                    "filename": record.filename,
+                    "mime_type": record.mime_type,
+                    "size": record.size,
+                    "origin": record.origin,
+                    "text_preview": aleph_protocol::artifact::is_previewable_text(&record.mime_type),
+                })
+            })
+            .collect()
+    };
     let count = items.len();
 
     JsonRpcResponse::success(
@@ -624,6 +659,35 @@ mod tests {
             .await;
 
         assert_eq!(resp.error.expect("expected error").code, RESOURCE_NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn summary_is_scoped_and_does_not_issue_download_credentials() {
+        let session_key = "agent:main:main";
+        let (_tmp, store) = store_with_one_artifact(session_key).await;
+        let session_tmp = TempDir::new().expect("tempdir");
+        let sessions = session_store(&session_tmp);
+        create_session(&sessions, session_key, Some("u-alice")).await;
+        for caller in ["u-alice", "u-bob"] {
+            let response = CALLER_USER
+                .scope(
+                    Some(caller.to_owned()),
+                    handle_summary(
+                        req("artifacts.summary", json!({ "session_key": session_key })),
+                        store.clone(),
+                        sessions.clone(),
+                    ),
+                )
+                .await;
+            if caller == "u-alice" {
+                let result = response.result.expect("owner can read the summary");
+                assert_eq!(result["count"], 1);
+                assert_eq!(result["items"][0]["text_preview"], false);
+                assert!(result["items"][0].get("url").is_none());
+            } else {
+                assert_eq!(response.error.expect("foreign owner").code, RESOURCE_NOT_FOUND);
+            }
+        }
     }
 
     async fn store_with_text(

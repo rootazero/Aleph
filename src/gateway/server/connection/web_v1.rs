@@ -1,6 +1,13 @@
-//! Native-TLS browser ingress. The Cookie references an existing Core device credential.
+//! HTTPS browser ingress. The Cookie references an existing Core device credential.
 
-use std::{collections::HashMap, future::Future, net::SocketAddr, sync::Mutex, time::Duration};
+use std::{
+    collections::HashMap,
+    future::Future,
+    net::{IpAddr, SocketAddr},
+    path::Path,
+    sync::Mutex,
+    time::Duration,
+};
 
 use aleph_client::local_ipc::{parse_payload, parse_request_payload, parse_voice_response_payload};
 use aleph_protocol::{
@@ -16,9 +23,10 @@ use axum::{
         ConnectInfo, DefaultBodyLimit, FromRequest, OriginalUri, Request, State,
     },
     http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::{get, post},
-    Json, Router,
+    Extension, Json, Router,
 };
 use futures_util::{Stream, StreamExt};
 use serde::Deserialize;
@@ -47,6 +55,7 @@ use crate::{
         rate_limiter::{RateLimitKey, RateLimitScope},
         security::{store::SecurityStore, DeviceTokenManager},
         server::{ConnectionState, GatewaySharedState},
+        trusted_proxy::resolve_client,
     },
     sync_primitives::Arc,
 };
@@ -102,19 +111,54 @@ impl WebBinding {
 pub(in crate::gateway::server) fn routes(
     gateway: Arc<GatewaySharedState>,
     stop: CancellationToken,
+    native_tls: bool,
+    panel_web_dir: Option<&Path>,
 ) -> Router {
-    Router::new()
+    let router = Router::new()
         .route(
             "/v1/session",
             post(exchange).layer(DefaultBodyLimit::max(4096)),
         )
         .route("/v1/ws", get(upgrade))
         .with_state(Arc::new(WebIngress {
-            gateway,
+            gateway: gateway.clone(),
             sessions: Mutex::new(HashMap::new()),
             sockets: std::sync::Arc::new(Semaphore::new(MAX_SOCKETS)),
             stop,
-        }))
+        }));
+    let router = match panel_web_dir {
+        Some(dir) => router.merge(panel_routes(dir)),
+        None => router,
+    };
+    router.route_layer(middleware::from_fn_with_state(
+        (gateway, native_tls),
+        require_https,
+    ))
+}
+
+async fn require_https(
+    State((gateway, native_tls)): State<(Arc<GatewaySharedState>, bool)>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    mut request: Request,
+    next: Next,
+) -> Result<Response, StatusCode> {
+    let ip = if native_tls {
+        peer.ip()
+    } else {
+        let headers = request.headers();
+        let client = resolve_client(
+            peer.ip(),
+            headers,
+            gateway.trusted_proxy_enabled,
+            &gateway.trusted_proxy_ips,
+        );
+        if !client.secure || headers.get_all("x-forwarded-proto").iter().count() != 1 {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        client.ip
+    };
+    request.extensions_mut().insert(ip);
+    Ok(next.run(request).await)
 }
 
 /// Content policy for the TSX Panel web package: its own scripts plus the
@@ -123,10 +167,8 @@ pub(in crate::gateway::server) fn routes(
 const PANEL_CSP: &str =
     "script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self'";
 
-/// Static TSX Panel web package under `/v1/panel/`. Mounted only when a
-/// directory is configured, and only on the native TLS router so the page is
-/// same-origin with the Cookie-authenticated `/v1/ws`.
-pub(in crate::gateway::server) fn panel_routes(dir: &std::path::Path) -> Router {
+/// Static TSX Panel package at the same HTTPS origin as Web v1.
+fn panel_routes(dir: &Path) -> Router {
     Router::new()
         .nest_service("/v1/panel", tower_http::services::ServeDir::new(dir))
         .layer(axum::middleware::map_response(
@@ -205,8 +247,8 @@ impl Credentials {
     }
 }
 
-fn throttle(state: &GatewaySharedState, addr: SocketAddr) -> Result<(), StatusCode> {
-    let key = RateLimitKey::new(&format!("web-v1:{}", addr.ip()), RateLimitScope::Auth);
+fn throttle(state: &GatewaySharedState, ip: IpAddr) -> Result<(), StatusCode> {
+    let key = RateLimitKey::new(&format!("web-v1:{ip}"), RateLimitScope::Auth);
     state
         .rate_limiter
         .check_and_record(&key)
@@ -215,14 +257,14 @@ fn throttle(state: &GatewaySharedState, addr: SocketAddr) -> Result<(), StatusCo
 
 async fn exchange(
     State(state): State<Arc<WebIngress>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Extension(ip): Extension<IpAddr>,
     OriginalUri(uri): OriginalUri,
     request: Request,
 ) -> Result<impl IntoResponse, StatusCode> {
     let origin = same_origin(request.headers(), &uri)
         .ok_or(StatusCode::FORBIDDEN)?
         .to_owned();
-    throttle(&state.gateway, addr)?;
+    throttle(&state.gateway, ip)?;
     let Json(credentials) = timeout(
         IO_TIMEOUT,
         Json::<Credentials>::from_request(request, &state),
@@ -305,12 +347,12 @@ fn cookie_handle(headers: &HeaderMap) -> Option<Uuid> {
 async fn upgrade(
     ws: WebSocketUpgrade,
     State(state): State<Arc<WebIngress>>,
-    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Extension(ip): Extension<IpAddr>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
     let origin = same_origin(&headers, &uri).ok_or(StatusCode::FORBIDDEN)?;
-    throttle(&state.gateway, addr)?;
+    throttle(&state.gateway, ip)?;
     if one_header(&headers, header::SEC_WEBSOCKET_PROTOCOL) != Some(SUBPROTOCOL) {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -332,11 +374,11 @@ async fn upgrade(
     let conn_id = format!("web-v1-{}", Uuid::new_v4());
     let reservation = {
         let mut connections = state.gateway.connections.write().await;
-        if state.stop.is_cancelled() || at_capacity(&connections, &state.gateway, addr) {
+        if state.stop.is_cancelled() || at_capacity(&connections, &state.gateway, ip) {
             return Err(StatusCode::SERVICE_UNAVAILABLE);
         }
         binding.current_role().ok_or(StatusCode::UNAUTHORIZED)?;
-        connections.insert(conn_id.clone(), ConnectionState::new(addr.ip(), false));
+        connections.insert(conn_id.clone(), ConnectionState::new(ip, false));
         PendingAdmission {
             gateway: state.gateway.clone(),
             conn_id: Some(conn_id),
@@ -354,7 +396,7 @@ async fn upgrade(
                 &mut socket,
                 &state.gateway,
                 binding,
-                addr,
+                ip,
                 &state.stop,
                 &mut reservation,
             )
@@ -394,13 +436,13 @@ impl Drop for PendingAdmission {
 fn at_capacity(
     connections: &HashMap<String, ConnectionState>,
     gateway: &GatewaySharedState,
-    addr: SocketAddr,
+    ip: IpAddr,
 ) -> bool {
     connections.len() >= gateway.max_connections
         || (gateway.max_connections_per_ip != 0
             && connections
                 .values()
-                .filter(|row| row.client_ip == addr.ip())
+                .filter(|row| row.client_ip == ip)
                 .count()
                 >= gateway.max_connections_per_ip)
 }
@@ -409,7 +451,7 @@ async fn serve(
     socket: &mut WebSocket,
     gateway: &GatewaySharedState,
     binding: WebBinding,
-    addr: SocketAddr,
+    ip: IpAddr,
     stop: &CancellationToken,
     reservation: &mut PendingAdmission,
 ) {
@@ -467,7 +509,7 @@ async fn serve(
         row.caller_role = role.to_owned();
         expected
     };
-    let ctx = ConnectionContext::from_shared(gateway, ChannelClass::Bot, addr.ip(), false);
+    let ctx = ConnectionContext::from_shared(gateway, ChannelClass::Bot, ip, false);
     // Subscribed before the hello reply is written, so no frame published
     // after the client learns it may expect events is missed.
     let mut events = granted.contains(&Feature::LiveEvents).then(|| {
@@ -559,7 +601,7 @@ async fn serve(
                 if !super::v1_mounted(&request.method) {
                     // Rejected traffic doesn't consume legacy RPC or auth buckets.
                     let key = RateLimitKey::new(
-                        &format!("web-v1-unsupported:{}", addr.ip()),
+                        &format!("web-v1-unsupported:{ip}"),
                         RateLimitScope::Auth,
                     );
                     if gateway.rate_limiter.check_and_record(&key).is_err() {
@@ -574,7 +616,7 @@ async fn serve(
                     continue;
                 }
                 if let Err(rejection) =
-                    rpc::check_origin_rate(&gateway.rate_limiter, Some(addr.ip()), &request)
+                    rpc::check_origin_rate(&gateway.rate_limiter, Some(ip), &request)
                 {
                     writes.flush(response_message(&rejection)?).await?;
                     continue;
@@ -599,7 +641,7 @@ async fn serve(
                                         let current = peer.snapshot().await?;
                                         match rpc::check_origin_rate(
                                             &gateway.rate_limiter,
-                                            Some(addr.ip()),
+                                            Some(ip),
                                             &control,
                                         ) {
                                             Err(error) => response_message(&error),

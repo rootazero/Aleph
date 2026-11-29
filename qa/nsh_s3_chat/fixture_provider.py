@@ -8,6 +8,13 @@ import time
 
 FILE = 's3-transcript-fixture.txt'
 WEB_FILE = 's3-web-transcript-fixture.txt'
+APPROVAL_FILE = 's5-execution-approval-fixture.txt'
+APPROVAL_CONTENT = 'Approved once by the fixture operator.\n'
+ATTACHMENT_FILE = 's5-attachment-fixture.txt'
+ATTACHMENT_CONTENT = 'NSH attachment fixture arrived as UTF-8: café\n'
+ATTACHMENT_REPLY = 'S5 attachment turn received'
+ATTACHMENT_IMAGE = 's5-attachment-image.png'
+ATTACHMENT_IMAGE_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQbN0NAAIsAWIjQg4GAAAAAElFTkSuQmCC'
 WEB_BEFORE = 'S3 Web before tool'
 WEB_AFTER = 'S3 Web after tool'
 REPLY = 'S3 scripted response'
@@ -25,7 +32,7 @@ A[S3 Start] --> B[S3 Finish]
 '''
 
 
-def install(aleph, desktop_ready, desktop_release, web_release, log):
+def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None):
     serial = itertools.count(1)
 
     class Handler(BaseHTTPRequestHandler):
@@ -46,12 +53,14 @@ def install(aleph, desktop_ready, desktop_release, web_release, log):
             # Match only fixture prompts, not injected system context or tool results.
             fixture_turn = next((marker for message in reversed(messages)
                                  if message.get('role') == 'user'
-                                 for marker in ('Stop probe', '你好', 'desktophello')
+                                 for marker in ('Stop probe', '你好', 'desktophello', 'Approve fixture write', 'Read the fixture attachment')
                                  if marker in json.dumps(message.get('content'), ensure_ascii=False)), None)
             step = None
             release = None
-            text = REPLY
-            if fixture_turn == '你好' and 'file_write' in tools:
+            text = ATTACHMENT_REPLY if fixture_turn == 'Read the fixture attachment' else REPLY
+            if fixture_turn == 'Approve fixture write' and 'file_write' in tools and '"qa_s5_approval"' not in history:
+                step = ('qa_s5_approval', 'file_write', {'file_path': APPROVAL_FILE, 'content': APPROVAL_CONTENT})
+            elif fixture_turn == '你好' and 'file_write' in tools:
                 if '"qa_s3_web_write"' not in history:
                     text = WEB_BEFORE
                     step = ('qa_s3_web_write', 'file_write', {'file_path': WEB_FILE, 'content': 's3 web line\n'})
@@ -73,6 +82,15 @@ def install(aleph, desktop_ready, desktop_release, web_release, log):
             with log.open('a', encoding='utf-8') as stream:
                 print(f'request {request}: turn={fixture_turn!r}, tool={step[1] if step else None}, '
                       f'wait={release.name if release else None}', file=stream)
+                if fixture_turn == 'Read the fixture attachment':
+                    image_source = {'type': 'base64', 'media_type': 'image/png', 'data': ATTACHMENT_IMAGE_BASE64}
+                    received_image = any(isinstance(block, dict) and block.get('type') == 'image' and
+                                         block.get('source') == image_source
+                                         for message in messages if message.get('role') == 'user'
+                                         for block in message.get('content', []) if isinstance(message.get('content'), list))
+                    print(f'attachment_image_received={received_image}', file=stream)
+                if alternate_model is not None:
+                    print(f'model={body.get("model")}', file=stream)
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Transfer-Encoding', 'chunked')
@@ -118,6 +136,8 @@ def install(aleph, desktop_ready, desktop_release, web_release, log):
     server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
     config = aleph / 'config.toml'
     original = config.read_text(encoding='utf-8')
+    models = ['qa-s3-model'] + ([alternate_model] if alternate_model else [])
+    catalog_config = '\nverified = true' if alternate_model else ''
     config.write_text(original.replace('name = "Main Agent"', '''name = "Main Agent"
 provider = "qa-s3"
 model = "qa-s3-model"''', 1) + f'''
@@ -130,7 +150,7 @@ enabled = true
 protocol = "anthropic"
 base_url = "http://127.0.0.1:{server.server_port}"
 api_key = "qa-dummy-not-a-real-key"
-models = ["qa-s3-model"]
+models = {json.dumps(models)}{catalog_config}
 ''', encoding='utf-8')
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()

@@ -5,6 +5,7 @@
   "build": 1,
   "rust": ".",
   "capabilities": {
+    "picker": true,
     "host": [
       "aleph.rpc", "aleph.pair", "aleph.connect", "aleph.connection", "aleph.fontScale",
       "aleph.voice.availability", "aleph.voice.capture", "aleph.voice.finish", "aleph.voice.cancel",

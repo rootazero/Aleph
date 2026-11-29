@@ -13,7 +13,7 @@
 //! - agents.files.delete: Delete a workspace file
 
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{json, Value};
 use tracing::{debug, info};
 
 use crate::config::agent_manager::{AgentManager, AgentPatch};
@@ -23,7 +23,7 @@ use crate::thinker::soul_archetypes::SoulArchetype;
 
 use super::super::agent_lifecycle::AgentLifecycleEvent;
 use super::super::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
-use super::super::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR};
+use super::super::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use super::parse_params;
 
 // =============================================================================
@@ -112,6 +112,8 @@ pub struct UpdateAgentParams {
 #[derive(Debug, Deserialize)]
 pub struct FileListParams {
     pub agent_id: String,
+    #[serde(default)]
+    pub include_missing_identity_files: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -125,6 +127,8 @@ pub struct FileSetParams {
     pub agent_id: String,
     pub filename: String,
     pub content: String,
+    #[serde(default)]
+    pub create_only: bool,
 }
 
 // =============================================================================
@@ -446,8 +450,16 @@ pub async fn handle_files_list(
         Err(resp) => return resp,
     };
 
-    match manager.list_files(&params.agent_id) {
-        Ok(files) => JsonRpcResponse::success(request.id, json!({ "files": files })),
+    let list = || -> crate::error::Result<Value> {
+        let files = manager.list_files(&params.agent_id)?;
+        if params.include_missing_identity_files {
+            let missing = manager.missing_identity_files(&params.agent_id)?;
+            return Ok(json!({ "files": files, "missing_identity_files": missing }));
+        }
+        Ok(json!({ "files": files }))
+    };
+    match list() {
+        Ok(result) => JsonRpcResponse::success(request.id, result),
         Err(e) => JsonRpcResponse::error(
             request.id,
             INTERNAL_ERROR,
@@ -499,7 +511,19 @@ pub async fn handle_files_set(
         Err(resp) => return resp,
     };
 
-    match manager.write_file(&params.agent_id, &params.filename, &params.content) {
+    let result = if params.create_only {
+        if !params.content.is_empty() {
+            return JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                "Expected empty contents for identity file creation",
+            );
+        }
+        manager.create_identity_file(&params.agent_id, &params.filename)
+    } else {
+        manager.write_file(&params.agent_id, &params.filename, &params.content)
+    };
+    match result {
         Ok(()) => JsonRpcResponse::success(request.id, json!({ "success": true })),
         Err(e) => JsonRpcResponse::error(
             request.id,

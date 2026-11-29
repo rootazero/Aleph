@@ -1,34 +1,74 @@
-// Gateway health for the current connection; asks again whenever the
-// connection reports a change while this module is mounted.
-import { signal, Text, View } from "nsh";
+import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { Button } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
+import { DashboardMetrics } from "./DashboardMetrics";
+import { GatewayLogs } from "./GatewayLogs";
+import { Runtimes } from "./Runtimes";
+import { ScheduledJobs } from "./ScheduledJobs";
+import { Subagents } from "./Subagents";
+import { UsageMetrics } from "./UsageMetrics";
 
-type Health = { status?: string; timestamp?: string };
+type Health = { status?: string };
 
 export function Overview(props: { sdk: PanelSdk }) {
   const { sdk } = props;
   const health = signal<Health | null>(null);
-  const error = signal<string | null>(null);
+  const latency = signal<number | null>(null);
+  const unreachable = signal(false);
+  const section = signal<"overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents">("overview");
+  const closeSection = () => section.set("overview");
+  let read = 0;
+  cleanup(() => { read += 1; });
 
-  const refresh = () =>
-    sdk.invoke("health").then(
-      (result) => health.set(result as Health),
-      (failure: Error) => {
-        if (failure.message !== "disposed") error.set(failure.message);
-      },
-    );
-  refresh();
-  sdk.subscribe((state) => {
-    if (state.state === "connected") refresh();
+  async function refresh() {
+    const request = ++read;
+    const started = Date.now();
+    try {
+      const result = await sdk.invoke("health") as Health;
+      if (request !== read || !sdk.active()) return;
+      health.set(result);
+      latency.set(Date.now() - started);
+      unreachable.set(false);
+    } catch {
+      if (request !== read || !sdk.active()) return;
+      health.set(null);
+      latency.set(null);
+      unreachable.set(true);
+    }
+  }
+
+  const unsubscribe = sdk.subscribe((state) => {
+    if (state.state === "connected") void refresh();
   });
+  cleanup(unsubscribe);
+  void refresh();
 
   return (
-    <View class="gap-2 p-4">
-      <Text class="text-foreground">Gateway: {health()?.status ?? (error() ? "unreachable" : "checking…")}</Text>
-      <Text class="text-muted-foreground">{sdk.connection().endpoint}</Text>
-      <If when={error()}>
-        <Text class="text-destructive">{error()}</Text>
+    <View class="flex-1">
+      <If when={section() === "overview"}>
+        <Scroll class="flex-1" scrollbar>
+          <View class="gap-3 p-4">
+            <View class="gap-1">
+              <Text class="text-foreground">Gateway: {health()?.status ?? (unreachable() ? "unreachable" : "checking…")}</Text>
+              <Text class="text-muted-foreground">{sdk.connection().endpoint}</Text>
+              <If when={latency() !== null}><Text class="text-muted-foreground">Gateway round trip · {latency()} ms</Text></If>
+            </View>
+            <DashboardMetrics sdk={sdk} />
+            <View class="flex-row flex-wrap gap-2">
+              <Button onPress={() => section.set("runtimes")}><Text>Open runtimes</Text></Button>
+              <Button onPress={() => section.set("jobs")}><Text>Open scheduled jobs</Text></Button>
+              <Button onPress={() => section.set("usage")}><Text>Open usage</Text></Button>
+              <Button onPress={() => section.set("logs")}><Text>Open Gateway logs</Text></Button>
+              <Button onPress={() => section.set("subagents")}><Text>Open subagents</Text></Button>
+            </View>
+          </View>
+        </Scroll>
       </If>
+      <If when={section() === "runtimes"}><Runtimes sdk={sdk} onClose={closeSection} /></If>
+      <If when={section() === "jobs"}><ScheduledJobs sdk={sdk} onClose={closeSection} /></If>
+      <If when={section() === "usage"}><UsageMetrics sdk={sdk} onClose={closeSection} /></If>
+      <If when={section() === "logs"}><GatewayLogs sdk={sdk} onClose={closeSection} /></If>
+      <If when={section() === "subagents"}><Subagents sdk={sdk} onClose={closeSection} /></If>
     </View>
   );
 }

@@ -39,7 +39,7 @@ impl LocalService {
 
     /// The `aleph-server` next to this executable, as the packaged app
     /// ships it; a compatible server already listening is used as it is.
-    pub(crate) fn bundled() -> Self {
+    pub(crate) fn bundled(desktop_ipc: bool) -> Self {
         use aleph_desktop_host::local_server::{ensure_compatible_ready, BundledServer};
 
         let owned = Arc::new(Mutex::new(None::<BundledServer>));
@@ -50,7 +50,14 @@ impl LocalService {
                     .enable_all()
                     .build()
                     .map_err(|_| "could not initialize the local service runtime".to_owned())?
-                    .block_on(ensure_compatible_ready(&mut child.lock().unwrap()))
+                    .block_on(async {
+                        ensure_compatible_ready(&mut child.lock().unwrap(), desktop_ipc).await?;
+                        #[cfg(unix)]
+                        if desktop_ipc {
+                            aleph_desktop_host::local_server::bundled_desktop_endpoint().await?;
+                        }
+                        Ok(())
+                    })
             }),
             Box::new(move || {
                 let mut owned = owned.lock().unwrap();
