@@ -145,7 +145,9 @@ if [ "$ALEPH_TASK3_NATURAL" = yes ]; then
     while [ ! -e "$ALEPH_TASK3_RELEASE" ]; do /bin/sleep 0.02; done
     exit 23
 fi
+# Keep Bash from replacing the session leader with its final command.
 /bin/sh -c 'printf "%s %s %s\n" "$1" "$2" "$$" > "$ALEPH_TASK3_READY"; exec /bin/sleep 180' foreground "$$" "$bg"
+:
 "#.into()];
 }
 

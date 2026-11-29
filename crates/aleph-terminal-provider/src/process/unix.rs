@@ -2,6 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs::File;
 use std::io::{self, Read, Write};
+#[cfg(target_os = "macos")]
+use std::os::fd::OwnedFd;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -313,7 +315,7 @@ pub fn supervise_stdio() -> io::Result<GuardianOutcome> {
     let mut child = command.spawn()?;
     drop(inherited);
     // Release the guardian's copy of the response pipe. It still observes
-    // the Core input pipe for HUP without consuming any protocol bytes.
+    // the Core input pipe for EOF without consuming any protocol bytes.
     let null = std::fs::OpenOptions::new().write(true).open("/dev/null")?;
     nonnegative(unsafe { libc::dup2(null.as_raw_fd(), libc::STDOUT_FILENO) })?;
     connection.set_read_timeout(Some(CLEANUP_WAIT))?;
@@ -452,6 +454,58 @@ fn reap_adopted() -> io::Result<()> {
     }
 }
 
+#[cfg(target_os = "macos")]
+fn watch_core_eof(core: BorrowedFd<'_>) -> io::Result<OwnedFd> {
+    // Darwin poll with events=0 misses peer closure. An EV_CLEAR read filter
+    // reports EOF even with buffered input, without repeatedly waking on it.
+    let queue = nonnegative(unsafe { libc::kqueue() })?;
+    let queue = unsafe { OwnedFd::from_raw_fd(queue) };
+    let change = libc::kevent {
+        ident: core.as_raw_fd() as libc::uintptr_t,
+        filter: libc::EVFILT_READ,
+        flags: libc::EV_ADD | libc::EV_CLEAR,
+        fflags: 0,
+        data: 0,
+        udata: std::ptr::null_mut(),
+    };
+    nonnegative(unsafe {
+        libc::kevent(
+            queue.as_raw_fd(),
+            &change,
+            1,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+        )
+    })?;
+    Ok(queue)
+}
+
+#[cfg(target_os = "macos")]
+fn core_eof(queue: &OwnedFd) -> io::Result<bool> {
+    let mut event = std::mem::MaybeUninit::<libc::kevent>::uninit();
+    let immediate = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let count = unsafe {
+        libc::kevent(
+            queue.as_raw_fd(),
+            std::ptr::null(),
+            0,
+            event.as_mut_ptr(),
+            1,
+            &immediate,
+        )
+    };
+    match nonnegative(count) {
+        Ok(0) => Ok(false),
+        Ok(_) => Ok(unsafe { event.assume_init() }.flags & (libc::EV_EOF | libc::EV_ERROR) != 0),
+        Err(error) if error.kind() == io::ErrorKind::Interrupted => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
 fn guardian_loop(
     connection: &mut UnixStream,
     core: BorrowedFd<'_>,
@@ -459,6 +513,16 @@ fn guardian_loop(
     sessions: &mut HashMap<i32, Identity>,
     startup_deadline: Instant,
 ) -> io::Result<bool> {
+    #[cfg(target_os = "macos")]
+    let core_events = match watch_core_eof(core) {
+        Ok(events) => events,
+        Err(error) => return stop_uninitialized(child, error),
+    };
+    #[cfg(target_os = "macos")]
+    let (core_fd, core_poll) = (core_events.as_raw_fd(), libc::POLLIN);
+    #[cfg(not(target_os = "macos"))]
+    let (core_fd, core_poll) = (core.as_raw_fd(), 0);
+
     let mut core_open = true;
     let mut initialized = false;
     let mut settled = HashSet::new();
@@ -484,8 +548,8 @@ fn guardian_loop(
                 revents: 0,
             },
             libc::pollfd {
-                fd: if core_open { core.as_raw_fd() } else { -1 },
-                events: 0,
+                fd: if core_open { core_fd } else { -1 },
+                events: core_poll,
                 revents: 0,
             },
         ];
@@ -499,7 +563,10 @@ fn guardian_loop(
         // EOF on either liveness pipe closes the launch gate and takes over
         // every registered session. Process their identities before exiting.
         let lost = libc::POLLHUP | libc::POLLERR | libc::POLLNVAL;
-        if !initialized && (fds[0].revents & lost != 0 || fds[1].revents & lost != 0) {
+        let core_lost = fds[1].revents & lost != 0;
+        #[cfg(target_os = "macos")]
+        let core_lost = core_lost || fds[1].revents & libc::POLLIN != 0 && core_eof(&core_events)?;
+        if !initialized && (fds[0].revents & lost != 0 || core_lost) {
             return stop_uninitialized(
                 child,
                 io::Error::new(
@@ -511,7 +578,7 @@ fn guardian_loop(
         if fds[0].revents & lost != 0 {
             return Ok(initialized);
         }
-        if fds[1].revents & lost != 0 {
+        if core_lost {
             core_open = false;
             // Keep the control channel alive so the worker can consume the
             // reaping receipts and settle its readers after Core's pipe closes.
@@ -1445,6 +1512,40 @@ mod tests {
                 .is_some_and(|process| process.identity.birth == birth));
             assert!(!cwd.path().join("started").exists());
         });
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn guardian_observes_core_pipe_eof_without_consuming_input() {
+        use std::os::unix::process::ExitStatusExt;
+
+        let (mut connection, _peer) = UnixStream::pair().unwrap();
+        let (mut core_input, mut core_writer) = io::pipe().unwrap();
+        core_writer.write_all(b"pending").unwrap();
+        let mut child = Command::new("/bin/sleep").arg("20").spawn().unwrap();
+        let start = Instant::now();
+        let close = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(75));
+            drop(core_writer);
+        });
+        let error = guardian_loop(
+            &mut connection,
+            core_input.as_fd(),
+            &mut child,
+            &mut HashMap::new(),
+            start + STARTUP_WAIT,
+        )
+        .unwrap_err();
+        close.join().unwrap();
+        assert_eq!(
+            wait_execution(&mut child).unwrap().signal(),
+            Some(libc::SIGKILL)
+        );
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
+        assert!(start.elapsed() < STARTUP_WAIT);
+        let mut pending = Vec::new();
+        core_input.read_to_end(&mut pending).unwrap();
+        assert_eq!(pending, b"pending");
     }
 
     #[test]
