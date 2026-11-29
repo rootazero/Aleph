@@ -1,6 +1,6 @@
 """Linux: verify the shipping Panel against a disposable loopback Gateway.
 
-Requires Python 3.11+ with websockets 15+, Node.js, Playwright, and Chromium.
+Requires Python 3.11+ with websockets 15+, Node.js with built-in WebSocket for the full suite, Playwright, and Chromium.
 """
 
 import argparse
@@ -155,6 +155,7 @@ async def probe(args):
         browser = await asyncio.create_subprocess_exec(
             'node', str(Path(__file__).with_name('panel_live.mjs')), f'http://127.0.0.1:{port}',
             str(args.dist), str(args.playwright), str(args.chromium),
+            *(['--input-only'] if args.input_only else []),
             env=env, cwd=root, start_new_session=True,
         )
         try:
@@ -179,6 +180,8 @@ if __name__ == '__main__':
     parser.add_argument('--dist', type=lambda value: Path(value).expanduser().resolve(), required=True)
     parser.add_argument('--playwright', type=file_path, required=True, help='Path to playwright/index.mjs')
     parser.add_argument('--chromium', type=file_path, required=True)
+    parser.add_argument('--input-only', action='store_true',
+                        help='Verify live input and lifecycle without opening the History UI')
     args = parser.parse_args()
     if not sys.platform.startswith('linux'):
         parser.error('this runner verifies listener ownership using Linux /proc')

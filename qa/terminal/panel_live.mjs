@@ -6,7 +6,8 @@ import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const [originText, dist, playwright, executablePath] = process.argv.slice(2);
+const [originText, dist, playwright, executablePath, checkMode] = process.argv.slice(2);
+const inputOnly = checkMode === '--input-only';
 const origin = new URL(originText);
 assert.equal(origin.protocol, 'http:');
 assert.equal(origin.hostname, '127.0.0.1', 'only a fixture-owned loopback Gateway is supported');
@@ -44,7 +45,9 @@ try {
       const record = { method: frame.method, topics, socket, requestedOrder: ++wireOrder };
       if (frame.method === 'pty.input') {
         // Keep only controlled fixture counts, not terminal input contents.
-        record.inputBytes = Buffer.byteLength(frame.params.data ?? '', 'utf8');
+        record.inputBytes = frame.params.base64
+          ? Buffer.from(frame.params.data ?? '', 'base64').length
+          : Buffer.byteLength(frame.params.data ?? '', 'utf8');
       }
       if (frame.method === 'pty.resize') {
         record.geometry = { session: frame.params.session_id, rows: frame.params.rows, cols: frame.params.cols };
@@ -291,75 +294,79 @@ try {
   assert.equal(matches('pty.input', beforeReconnect).length, 0, 'offline typing is not replayed');
   noEffects(beforeReconnect);
 
-  // Drive background PTY output without changing the Panel's focus or history mode.
-  const control = new WebSocket(new URL('/ws', origin.href.replace(/^http:/, 'ws:')));
-  const open = new Promise((resolve, reject) => {
-    control.addEventListener('open', resolve, { once: true });
-    control.addEventListener('error', reject, { once: true });
-  });
-  let requestId = 0;
-  const rpc = (method, params) => new Promise((resolve, reject) => {
-    const id = ++requestId;
-    const timeout = setTimeout(() => {
-      control.removeEventListener('message', receive);
-      reject(new Error(`Timed out: control ${method}`));
-    }, 5000);
-    const receive = ({ data }) => {
-      const response = JSON.parse(String(data));
-      if (response.id !== id) return;
-      clearTimeout(timeout);
-      control.removeEventListener('message', receive);
-      if (response.error) reject(new Error(`Control ${method}: ${response.error.code}`));
-      else resolve(response.result);
-    };
-    control.addEventListener('message', receive);
-    control.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
-  });
-  try {
-    await open;
-    await rpc('connect', { client_type: 'cli' });
-    const write = (data) => rpc('pty.input', { session_id: session, data });
-    await write("i=0; while [ $i -lt 160 ]; do printf 'qa-row-%03d\\n' \"$i\"; i=$((i+1)); done\n");
-    await checkPaint('qa-row-159');
-    assert.equal(matches('pty.history').length, 0, 'initial output does not read history');
-    const historyButton = terminal.getByRole('button', { name: 'History', exact: true });
-    const liveButton = terminal.getByRole('button', { name: 'Back to live' });
-    await historyButton.click();
-    await waitUntil(() => lastOk('pty.history'), 'explicit history request');
-    await liveButton.waitFor({ state: 'visible' });
-    const newest = lastOk('pty.history');
-    assert.ok(newest.indices.length && newest.indices.length <= 64, 'history page is bounded');
-    assert.ok(newest.indices.every((index) => typeof index === 'string' && /^\d+$/.test(index)));
-    assert.ok(newest.olderBefore, '160 lines leave a second retained page');
-    const marker = newest.qaLineMarkers[0];
-    assert.ok(marker, 'history response contains a controlled line');
-    const visibleTerminalText = () => page.evaluate(() =>
-      `${document.querySelector('[data-terminal-view]')?.innerText} ${globalThis.__qaVisibleText()}`);
-    await page.waitForFunction((text) => `${document.querySelector('[data-terminal-view]')?.innerText} ${globalThis.__qaVisibleText()}`.includes(text), marker);
-    const beforeAppend = calls.length;
-    const paintBeforeAppend = await page.evaluate(() => globalThis.__qaPaintCount);
-    await write("printf '%s%s\\n' 'qa-' 'live-head'\n");
-    // Establish that the controlled append reached the browser's real PTY stream.
-    await waitUntil(() => liveHeadFrames.some((event) => event.session === session), 'live VT frame while browsing');
-    const textAfterAppend = await visibleTerminalText();
-    assert.ok(textAfterAppend.includes(marker), 'paint retains the history anchor');
-    assert.ok(!textAfterAppend.includes('qa-live-head'), 'live append does not replace history paint');
-    assert.equal(matches('pty.history', beforeAppend).length, 0, 'live traffic must not fetch another page');
-    await terminal.getByRole('button', { name: 'Older', exact: true }).click();
-    await waitUntil(() => lastOk('pty.history', beforeAppend), 'backward continuation');
-    assert.ok(lastOk('pty.history', beforeAppend).indices.every((index) => BigInt(index) < BigInt(newest.olderBefore)));
-    await liveButton.click();
-    await checkPaint('qa-live-head', paintBeforeAppend);
-    assert.equal(matches('pty.input', beforeAppend).length, 0, 'history navigation does not write');
-    await historyButton.click();
-    await liveButton.waitFor({ state: 'visible' });
-    await write("printf '\\033[?1049h%s%s' 'qa-' 'alt-screen'\n");
-    await checkPaint('qa-alt-screen');
-    await liveButton.waitFor({ state: 'hidden' });
-    await write("printf '\\033[?1049l%s%s\\n' 'qa-' 'primary-again'\n");
-    await checkPaint('qa-primary-again');
-  } finally {
-    control.close();
+  if (!inputOnly) await verifyHistory();
+
+  async function verifyHistory() {
+    // Drive background PTY output without changing the Panel's focus or history mode.
+    const control = new WebSocket(new URL('/ws', origin.href.replace(/^http:/, 'ws:')));
+    const open = new Promise((resolve, reject) => {
+      control.addEventListener('open', resolve, { once: true });
+      control.addEventListener('error', reject, { once: true });
+    });
+    let requestId = 0;
+    const rpc = (method, params) => new Promise((resolve, reject) => {
+      const id = ++requestId;
+      const timeout = setTimeout(() => {
+        control.removeEventListener('message', receive);
+        reject(new Error(`Timed out: control ${method}`));
+      }, 5000);
+      const receive = ({ data }) => {
+        const response = JSON.parse(String(data));
+        if (response.id !== id) return;
+        clearTimeout(timeout);
+        control.removeEventListener('message', receive);
+        if (response.error) reject(new Error(`Control ${method}: ${response.error.code}`));
+        else resolve(response.result);
+      };
+      control.addEventListener('message', receive);
+      control.send(JSON.stringify({ jsonrpc: '2.0', id, method, params }));
+    });
+    try {
+      await open;
+      await rpc('connect', { client_type: 'cli' });
+      const write = (data) => rpc('pty.input', { session_id: session, data });
+      await write("i=0; while [ $i -lt 160 ]; do printf 'qa-row-%03d\\n' \"$i\"; i=$((i+1)); done\n");
+      await checkPaint('qa-row-159');
+      assert.equal(matches('pty.history').length, 0, 'initial output does not read history');
+      const historyButton = terminal.getByRole('button', { name: 'History', exact: true });
+      const liveButton = terminal.getByRole('button', { name: 'Back to live' });
+      await historyButton.click();
+      await waitUntil(() => lastOk('pty.history'), 'explicit history request');
+      await liveButton.waitFor({ state: 'visible' });
+      const newest = lastOk('pty.history');
+      assert.ok(newest.indices.length && newest.indices.length <= 64, 'history page is bounded');
+      assert.ok(newest.indices.every((index) => typeof index === 'string' && /^\d+$/.test(index)));
+      assert.ok(newest.olderBefore, '160 lines leave a second retained page');
+      const marker = newest.qaLineMarkers[0];
+      assert.ok(marker, 'history response contains a controlled line');
+      const visibleTerminalText = () => page.evaluate(() =>
+        `${document.querySelector('[data-terminal-view]')?.innerText} ${globalThis.__qaVisibleText()}`);
+      await page.waitForFunction((text) => `${document.querySelector('[data-terminal-view]')?.innerText} ${globalThis.__qaVisibleText()}`.includes(text), marker);
+      const beforeAppend = calls.length;
+      const paintBeforeAppend = await page.evaluate(() => globalThis.__qaPaintCount);
+      await write("printf '%s%s\\n' 'qa-' 'live-head'\n");
+      // Establish that the controlled append reached the browser's real PTY stream.
+      await waitUntil(() => liveHeadFrames.some((event) => event.session === session), 'live VT frame while browsing');
+      const textAfterAppend = await visibleTerminalText();
+      assert.ok(textAfterAppend.includes(marker), 'paint retains the history anchor');
+      assert.ok(!textAfterAppend.includes('qa-live-head'), 'live append does not replace history paint');
+      assert.equal(matches('pty.history', beforeAppend).length, 0, 'live traffic must not fetch another page');
+      await terminal.getByRole('button', { name: 'Older', exact: true }).click();
+      await waitUntil(() => lastOk('pty.history', beforeAppend), 'backward continuation');
+      assert.ok(lastOk('pty.history', beforeAppend).indices.every((index) => BigInt(index) < BigInt(newest.olderBefore)));
+      await liveButton.click();
+      await checkPaint('qa-live-head', paintBeforeAppend);
+      assert.equal(matches('pty.input', beforeAppend).length, 0, 'history navigation does not write');
+      await historyButton.click();
+      await liveButton.waitFor({ state: 'visible' });
+      await write("printf '\\033[?1049h%s%s' 'qa-' 'alt-screen'\n");
+      await checkPaint('qa-alt-screen');
+      await liveButton.waitFor({ state: 'hidden' });
+      await write("printf '\\033[?1049l%s%s\\n' 'qa-' 'primary-again'\n");
+      await checkPaint('qa-primary-again');
+    } finally {
+      control.close();
+    }
   }
   const closeButton = terminal.getByRole('button', { name: 'Close terminal', exact: true });
   await closeButton.click();
@@ -397,6 +404,7 @@ try {
     .sort().map((method) => [method, matches(method).length]));
   console.log(JSON.stringify({
     wasmSha256: expectedHash, chromium: browser.version(), socketCount,
+    scope: inputOnly ? 'input-and-lifecycle' : 'full',
     reconnectToAttachMs, reconnectToPaintMs, methodCounts,
   }));
 } finally {
