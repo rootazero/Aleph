@@ -226,32 +226,53 @@ def exercise_agent_file(pid, workspace_file):
     print('PASS native GTK Agent directory, detail and workspace write', flush=True)
 
 
-def exercise_project_workspace(pid):
-    def press(name):
-        button = observe(pid, lambda item: item.name == name and item.getRoleName() == 'push button', name)
-        action = button.queryAction()
-        s2.require(action.nActions > 0 and action.doAction(0), f'could not press {name}')
-
+def exercise_project_workspace(pid, aleph, folder):
     preview = 'S5 scoped workspace preview'
-    press('Open Projects')
+    activate(pid, 'Open Projects')
     observe(pid, lambda item: item.name == 'Open project S5 shared project room', 'visible project')
     app = next(item for item in pyatspi.Registry.getDesktop(0) if item.get_process_id() == pid)
     s2.require(not any(item.name == 'Open project S5 foreign project room' for item in walk(app)),
                'foreign project appeared in the directory')
-    press('Open project S5 shared project room')
-    press('Open workspace')
-    press('Open folder empty')
+    activate(pid, 'Open project S5 shared project room')
+    activate(pid, 'Open workspace')
+    activate(pid, 'Open folder empty')
     observe(pid, lambda item: item.name == 'This folder is empty.', 'empty folder')
-    press('Parent folder')
-    press('Open folder docs')
-    press('Open file sample.txt')
+    activate(pid, 'Parent folder')
+    activate(pid, 'Open folder docs')
+    activate(pid, 'Open file sample.txt')
     observe(pid, lambda item: (item.name or '').strip() == preview, 'workspace preview')
-    press('Project overview')
+    activate(pid, 'Project overview')
     observe(pid, lambda item: item.name == 'Members · 1', 'project overview')
     app = next(item for item in pyatspi.Registry.getDesktop(0) if item.get_process_id() == pid)
     names = [(item.name or '').strip() for item in walk(app)]
     s2.require(preview not in names, 'workspace text remained visible after returning to the overview')
     print('PASS native GTK project workspace', flush=True)
+
+    def workspace_path():
+        with sqlite3.connect(aleph / 'data' / 'projects.db') as db:
+            return db.execute('SELECT workspace_path FROM projects WHERE id = ?', ('p-s5-visible',)).fetchone()[0]
+
+    activate(pid, 'Workspace settings')
+    field = observe(pid, lambda item: item.name == 'Gateway folder path', 'workspace path field')
+    bounds = field.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+    window = str(int(one_window(pid), 16))
+    xdotool('mousemove', '--window', window,
+            str(bounds.x + bounds.width // 2), str(bounds.y + bounds.height // 2), 'click', '1')
+    xdotool('key', 'ctrl+a')
+    xdotool('type', '--clearmodifiers', f'{folder}/.')
+    activate(pid, 'Save workspace folder')
+    observe(pid, lambda item: item.name == 'Workspace folder saved.', 'bind confirmation')
+    s2.require(workspace_path() == str(folder), 'Core did not store the canonical bound path')
+
+    activate(pid, 'Workspace settings')
+    activate(pid, 'Unbind workspace folder')
+    activate(pid, 'Cancel unbind')
+    s2.require(workspace_path() == str(folder), 'cancelling unbind removed the Core binding')
+    activate(pid, 'Unbind workspace folder')
+    activate(pid, 'Confirm unbind')
+    observe(pid, lambda item: item.name == 'No workspace bound', 'workspace unbound')
+    s2.require(workspace_path() is None, 'Core kept the workspace binding after confirmation')
+    print('PASS native GTK project workspace binding', flush=True)
 
 
 def verify_close(shell, window):
@@ -338,7 +359,9 @@ def main():
                 if args.agent_file:
                     exercise_agent_file(shell.pid, workspace_file)
                 if args.project_workspace:
-                    exercise_project_workspace(shell.pid)
+                    folder = root / 'alternate-workspace'
+                    folder.mkdir()
+                    exercise_project_workspace(shell.pid, aleph, folder.resolve())
                 verify_close(shell, window)
             finally:
                 release.touch()
