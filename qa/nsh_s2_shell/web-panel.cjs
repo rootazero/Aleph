@@ -1984,8 +1984,8 @@ async function run(fixturePath) {
   const report = { console: [], steps: [] };
   const shot = (name) => path.join(fixture.out, `web-${name}.png`);
   try {
-    const width = fixture.gateway_logs ? 390 : 1100;
-    const context = await browser.newContext({ viewport: { width, height: fixture.gateway_logs ? 844 : 720 } });
+    const width = fixture.viewport_width ?? (fixture.gateway_logs ? 390 : 1100);
+    const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 720 } });
     const page = await context.newPage();
     const dashboardFrames = fixture.dashboard ? {
       system: recordRpcFrames(page, 'system.'),
@@ -2033,11 +2033,27 @@ async function run(fixturePath) {
     });
     const step = (name, detail = {}) => report.steps.push({ name, ...detail });
 
-    // 1. Served under /v1/panel/ with the CSP the package needs; no cookie yet.
-    const response = await page.goto(`${fixture.origin}${fixture.gateway_logs ? LOG_BOOKMARK : PANEL_PATH}`);
+    // Observe the runtime's own WASM request during navigation.
+    const [wasmResponse, response] = await Promise.all([
+      page.waitForResponse((candidate) => {
+        const url = new URL(candidate.url());
+        return url.origin === fixture.origin && /^\/v1\/panel\/nsh(?:\.[a-f0-9]+)?\.wasm$/.test(url.pathname);
+      }, { timeout: 30000 }),
+      page.goto(`${fixture.origin}${fixture.gateway_logs ? LOG_BOOKMARK : PANEL_PATH}`),
+    ]);
     const csp = response.headers()['content-security-policy'] || '';
     assert.equal(response.status(), 200);
     assert.match(csp, /script-src 'self' 'wasm-unsafe-eval'/);
+    assert.equal(response.headers()['x-content-type-options'], 'nosniff');
+    assert.equal(wasmResponse.status(), 200);
+    const wasmMime = wasmResponse.headers()['content-type'];
+    assert.equal(wasmMime, 'application/wasm');
+    const wasm = await wasmResponse.body();
+    assert.deepEqual(wasm.subarray(0, 8), Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+    step('nsh_wasm', {
+      path: new URL(wasmResponse.url()).pathname, width, mime: wasmMime,
+      sha256: createHash('sha256').update(wasm).digest('hex'),
+    });
     await page.getByText('Pair this browser with Aleph').waitFor({ timeout: 30000 });
     assert.equal(logRequests.length, 0);
     await page.screenshot({ path: shot('pairing') });

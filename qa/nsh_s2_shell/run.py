@@ -756,6 +756,7 @@ verified = true'''), encoding='utf-8')
                     'scheduled_job_editor': args.scheduled_job_editor,
                     'usage': args.usage,
                     'gateway_logs': args.gateway_logs,
+                    'viewport_width': args.viewport_width,
                     'log_member_ticket': log_member_ticket,
                     'download_member_ticket': download_member_ticket,
                     'gateway_behavior': args.gateway_behavior,
@@ -1080,6 +1081,8 @@ def main():
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--shell', type=Path, help='aleph-nsh-shell built with --features tsx-panel')
     parser.add_argument('--web-only', action='store_true', help='skip macOS desktop; run real Chromium Web v1')
+    parser.add_argument('--viewport-width', type=int, choices=(390, 1100),
+                        help='set the initial Chromium viewport independently of the test scenario')
     parser.add_argument('--reverse-proxy', action='store_true', help='terminate HTTPS at a local Go proxy')
     parser.add_argument('--observation', action='store_true', help='exercise task recovery with isolated SQLite writes')
     parser.add_argument('--dashboard', action='store_true', help='verify Overview metrics and rescan the Core runtime inventory')

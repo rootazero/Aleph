@@ -39,6 +39,8 @@
 
 PVE 两端已校验同一份 `89c6435e4` 的源码、子模块与传输哈希。Windows 为 x64 管理员 SSH Session 0，Debian 为 13.8 x86_64。对应构建与平台运行证据分列跟踪。 / Both PVE hosts verified the same staged Git revision and pinned submodules. Windows x64 SSH ran in administrator Session 0 and Debian was 13.8 x86_64. Build and runtime evidence are tracked independently. [PVE 回执 / PVE receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md)
 
+macOS arm64 Core、TSX 宿主、Web 包与 Local Chat 已按当前生产源码构建并验证。`/v1/panel/` 在 390 px、1100 px 双 TLS 四组均验证浏览器实际下载的 Wasm 类型与哈希。原生 Remote 在测试证书信任确认处阻塞，正式 URL 和签名安装升级仍需独立证据。 / The arm64 build, Local Chat and four staged Web/Wasm runs passed. Native Remote stopped at temporary certificate trust approval. Formal URLs and signed upgrade remain separate gates. [macOS 回执 / macOS receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
+
 正式 URL 的旧 Router、链接生成位置和候选片段见 [S6 源码台账 / S6 source inventory](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)。手机 Dashboard 菜单、Memory `note`、会话历史和配对查询参数需各自复验。 / Check the phone Dashboard menu, Memory note query, session history and pairing query independently in the production URL matrix.
 
 `v26.9.1` 三平台旧整包的 SHA-256 与 Tauri 更新签名已复验。macOS 旧归档标记为 ad hoc，系统校验失败。三平台实装、升级、整包及 SQLite 回退仍待验收。 / All three legacy package hashes and Tauri update signatures were independently reverified. The macOS archive is ad hoc signed and failed OS assessment. Installation, upgrade, whole-package and SQLite rollback remain open. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md)
