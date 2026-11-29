@@ -8,9 +8,11 @@
 //   "aleph.pair"       { bootstrap_ticket } | { device_token } -> { result: null } | { error }
 //   "aleph.connect"    null -> opens a new socket (after a drop)
 //   "aleph.connection" null -> the current connection state
-//   "aleph.initialRoute" null -> the initial Web navigation intent, if recognized
+//   "aleph.initialRoute" null -> the current Web navigation intent, if recognized
+//   "aleph.navigate"    { section, replace? } -> navigates the Web host
 // Host events:
 //   "aleph.connection" { state, endpoint, subject, pairing, voice_binding? }
+//   "aleph.route.changed" { section } | null — browser history changed
 //   "aleph.voice.visibility" { visible }
 //   "aleph.event"      { topic, data } — a live frame the Gateway pushed after
 //                      `live_events` was negotiated: `stream.<type>` frames
@@ -22,6 +24,16 @@
 // frame `system.hello`. Golden vectors: `shared/protocol/tests/fixtures/v1_frames.json`.
 
 const SUBPROTOCOL = "aleph.protocol.v1";
+const DASHBOARD_ROUTES = new Map([
+  ["#/dashboard/overview", "overview"],
+  ["#/dashboard/runtimes", "runtimes"],
+  ["#/dashboard/cron", "jobs"],
+  ["#/dashboard/tasks", "subagents"],
+  ["#/dashboard/logs", "logs"],
+  ["#/dashboard/trace", "usage"],
+  ["#/dashboard/usage", "usage"],
+]);
+const SECTION_ROUTES = new Map([...DASHBOARD_ROUTES].map(([path, section]) => [section, path]));
 const HEADER_BYTES = 4;
 // The Web v1 endpoint's cap; `system.hello` limits replace it once connected.
 const DEFAULT_MAX_PAYLOAD = 1024 * 1024;
@@ -92,8 +104,14 @@ export async function createHost(player, env = globalThis) {
   const supported = typeof env.WebSocket === "function" && typeof env.location?.origin === "string";
   const endpoint = supported ? env.location.origin : "";
   const location = env.location;
-  const opensLogs = location?.pathname === "/v1/panel/" && !location.search
-    && location.hash === "#/dashboard/logs";
+  const currentRoute = () => {
+    if (location?.pathname !== "/v1/panel/" || location.search) return null;
+    const section = DASHBOARD_ROUTES.get(location.hash);
+    if (section) return { section };
+    // An ordinary entry without a fragment preserves the saved layout. An
+    // explicit but unknown fragment falls back to Overview instead.
+    return location.hash ? { section: "overview" } : null;
+  };
   const url = `${endpoint.replace(/^http/, "ws")}/v1/ws`;
 
   let socket = null;
@@ -428,6 +446,8 @@ export async function createHost(player, env = globalThis) {
     return Promise.resolve(null);
   };
 
+  env.addEventListener?.("popstate", () => player.hostEvent("aleph.route.changed", currentRoute()));
+
   return {
     call(name, data) {
       switch (name) {
@@ -441,7 +461,14 @@ export async function createHost(player, env = globalThis) {
         case "aleph.connection":
           return Promise.resolve(state);
         case "aleph.initialRoute":
-          return Promise.resolve(opensLogs ? { section: "logs" } : null);
+          return Promise.resolve(currentRoute());
+        case "aleph.navigate": {
+          const path = SECTION_ROUTES.get(data?.section);
+          if (!path) return Promise.resolve(failure(INVALID_PARAMS, "unknown Web Panel section"));
+          env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);
+          player.hostEvent("aleph.route.changed", { section: data.section });
+          return Promise.resolve({ result: null });
+        }
         case "aleph.fontScale":
           return setFontScale(data);
         case "aleph.voice.availability":

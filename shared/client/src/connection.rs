@@ -6,19 +6,21 @@
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
-use aleph_protocol::{JsonRpcError, JsonRpcRequest, JsonRpcResponse, StreamEvent};
+use aleph_protocol::{
+    JsonRpcError, JsonRpcRequest, JsonRpcResponse, StreamEvent, jsonrpc::AUTH_REQUIRED,
+};
 use futures_util::{SinkExt, StreamExt};
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{Serialize, de::DeserializeOwned};
 use serde_json::Value;
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, watch, Mutex};
+use tokio::sync::{Mutex, mpsc, watch};
 use tokio_tungstenite::{
-    connect_async_tls_with_config, tungstenite::Message, MaybeTlsStream, WebSocketStream,
+    MaybeTlsStream, WebSocketStream, connect_async_tls_with_config, tungstenite::Message,
 };
 use tracing::{debug, error, info, warn};
 
 use crate::config::CliConfig;
-use crate::credential::{ensure_credential_transport, DeviceCredential, VerifiedIdentity};
+use crate::credential::{DeviceCredential, VerifiedIdentity, ensure_credential_transport};
 use crate::error::{CliError, CliResult};
 use crate::tls;
 
@@ -445,6 +447,13 @@ pub struct StreamContinuity {
     pub dropped_events: u64,
 }
 
+#[derive(Clone)]
+enum ConnectionCredential {
+    Device(DeviceCredential),
+    OriginalDeviceToken(String),
+    SharedToken(String),
+}
+
 /// WebSocket client for Aleph Gateway
 pub struct AlephClient {
     delivery: Arc<EventDelivery>,
@@ -461,12 +470,11 @@ pub struct AlephClient {
     /// Behind a lock because there can be more than one handshake — see
     /// [`AlephClient::role`].
     role: Arc<std::sync::Mutex<String>>,
-    /// Opt-in device credential presented on every handshake (initial and
-    /// reconnect). `None` for every pre-existing caller. In memory only — see
-    /// [`crate::credential`]. After a bootstrap-ticket exchange the one-shot
-    /// ticket is replaced here by the device token the Gateway issued, so a
+    /// Opt-in credential presented on every handshake (initial and reconnect).
+    /// `None` for every pre-existing caller. After a bootstrap-ticket exchange
+    /// the one-shot ticket is replaced by the issued device token, so a
     /// reconnect never replays a consumed ticket.
-    credential: Arc<std::sync::Mutex<Option<DeviceCredential>>>,
+    credential: Arc<std::sync::Mutex<Option<ConnectionCredential>>>,
     /// The identity the Gateway reported for the credential on the most recent
     /// handshake. Cleared on every handshake first, set only when the response
     /// proves the credential path (see [`AlephClient::verified_identity`]).
@@ -515,7 +523,48 @@ impl AlephClient {
     ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
         ensure_credential_transport(url)?;
         let (client, events) = Self::open(url, config).await?;
-        *client.credential.lock().unwrap_or_else(|e| e.into_inner()) = Some(credential);
+        *client.credential.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(ConnectionCredential::Device(credential));
+        let socket = client.socket();
+        client.finish_handshake(&socket, config).await?;
+        Ok((client, events))
+    }
+
+    /// Connect with only a long-lived device token, exactly as the original
+    /// Tauri Panel did. The token identifies the device; the Gateway's response
+    /// supplies the identity that a later reconnect verifies.
+    pub async fn connect_with_device_token(
+        url: &str,
+        config: &CliConfig,
+        token: String,
+    ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
+        if token.trim().is_empty() {
+            return Err(CliError::Config("device token is empty".into()));
+        }
+        ensure_credential_transport(url)?;
+        let (client, events) = Self::open(url, config).await?;
+        *client.credential.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(ConnectionCredential::OriginalDeviceToken(token));
+        let socket = client.socket();
+        client.finish_handshake(&socket, config).await?;
+        Ok((client, events))
+    }
+
+    /// Connect with the legacy shared Gateway token used by the original
+    /// Tauri Panel token wall. Unlike a paired-device credential, this path
+    /// requires only the server's authorization verdict, not a device ID.
+    pub async fn connect_with_shared_token(
+        url: &str,
+        config: &CliConfig,
+        token: String,
+    ) -> CliResult<(Self, mpsc::Receiver<StreamEvent>)> {
+        if token.trim().is_empty() {
+            return Err(CliError::Config("shared Gateway token is empty".into()));
+        }
+        ensure_credential_transport(url)?;
+        let (client, events) = Self::open(url, config).await?;
+        *client.credential.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(ConnectionCredential::SharedToken(token));
         let socket = client.socket();
         client.finish_handshake(&socket, config).await?;
         Ok((client, events))
@@ -635,6 +684,9 @@ impl AlephClient {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clone()?;
+        let ConnectionCredential::Device(credential) = credential else {
+            return None;
+        };
         credential.persistable_parts()?;
         let identity = self.verified_identity()?;
         (identity.device_id == credential.device_id()).then_some(credential)
@@ -1119,29 +1171,49 @@ impl AlephClient {
             .await?;
 
         if let Some(credential) = credential {
-            // Fail closed: a credential was presented, so the response must
-            // prove the Gateway took the credential path. A loopback gateway
-            // that ignored it would still answer `authorized: true` with the
-            // operator role; the server-reported `device_id` is what tells the
-            // two apart, and it must be the device this credential was minted
-            // for (a client-asserted id is not proof).
-            let verified = verify_credential_response(
-                &credential,
-                result.authorized,
-                result.device_id,
-                result.user_id,
-                result.device_token.as_deref(),
-            )?;
-            if credential.is_bootstrap_ticket() {
-                // `verify_credential_response` guaranteed a token. The ticket is
-                // one-shot and now spent; swap in the issued token (memory only)
-                // so reconnects authenticate without replaying it.
-                if let Some(token) = result.device_token {
+            match credential {
+                ConnectionCredential::Device(credential) => {
+                    // Fail closed: a credential was presented, so the response must
+                    // prove the Gateway took the credential path. A loopback gateway
+                    // that ignored it would still answer `authorized: true` with the
+                    // operator role; the server-reported `device_id` is what tells the
+                    // two apart, and it must be the device this credential was minted
+                    // for (a client-asserted id is not proof).
+                    let verified = verify_credential_response(
+                        &credential,
+                        result.authorized,
+                        result.device_id,
+                        result.user_id,
+                        result.device_token.as_deref(),
+                    )?;
+                    if credential.is_bootstrap_ticket() {
+                        // `verify_credential_response` guaranteed a token. The ticket is
+                        // one-shot and now spent; swap in the issued token (memory only)
+                        // so reconnects authenticate without replaying it.
+                        if let Some(token) = result.device_token {
+                            *self.credential.lock().unwrap_or_else(|e| e.into_inner()) =
+                                Some(ConnectionCredential::Device(
+                                    DeviceCredential::device_token(&verified.device_id, token)?,
+                                ));
+                        }
+                    }
+                    *self.identity.lock().unwrap_or_else(|e| e.into_inner()) = Some(verified);
+                }
+                ConnectionCredential::OriginalDeviceToken(token) => {
+                    let verified = verify_original_device_token_response(
+                        result.authorized,
+                        result.device_id,
+                        result.user_id,
+                    )?;
+                    let bound = DeviceCredential::device_token(&verified.device_id, token)?;
                     *self.credential.lock().unwrap_or_else(|e| e.into_inner()) =
-                        Some(DeviceCredential::device_token(&verified.device_id, token)?);
+                        Some(ConnectionCredential::Device(bound));
+                    *self.identity.lock().unwrap_or_else(|e| e.into_inner()) = Some(verified);
+                }
+                ConnectionCredential::SharedToken(_) => {
+                    verify_shared_token_response(result.authorized)?;
                 }
             }
-            *self.identity.lock().unwrap_or_else(|e| e.into_inner()) = Some(verified);
         }
         Ok(result.role)
     }
@@ -1213,17 +1285,56 @@ impl Drop for AlephClient {
 /// when one is presented.
 fn build_connect_params(
     device_name: &str,
-    credential: Option<&DeviceCredential>,
+    credential: Option<&ConnectionCredential>,
 ) -> serde_json::Map<String, Value> {
     let mut params = serde_json::Map::new();
     params.insert(
         "device_name".to_string(),
         Value::String(device_name.to_string()),
     );
-    if let Some(credential) = credential {
-        credential.write_connect_params(&mut params);
+    match credential {
+        Some(ConnectionCredential::Device(credential)) => {
+            credential.write_connect_params(&mut params);
+        }
+        Some(ConnectionCredential::OriginalDeviceToken(token)) => {
+            params.insert("device_token".into(), Value::String(token.clone()));
+        }
+        Some(ConnectionCredential::SharedToken(token)) => {
+            params.insert("token".into(), Value::String(token.clone()));
+        }
+        None => {}
     }
     params
+}
+
+fn verify_original_device_token_response(
+    authorized: Option<bool>,
+    device_id: Option<String>,
+    user_id: Option<String>,
+) -> CliResult<VerifiedIdentity> {
+    if authorized != Some(true) {
+        return Err(CliError::Rpc {
+            code: AUTH_REQUIRED,
+            message: "gateway did not authorize the device token".into(),
+            data: None,
+        });
+    }
+    let device_id = device_id.filter(|id| !id.is_empty()).ok_or_else(|| {
+        CliError::Connection("gateway did not confirm the device token's identity".into())
+    })?;
+    Ok(VerifiedIdentity { device_id, user_id })
+}
+
+fn verify_shared_token_response(authorized: Option<bool>) -> CliResult<()> {
+    if authorized == Some(true) {
+        Ok(())
+    } else {
+        Err(CliError::Rpc {
+            code: AUTH_REQUIRED,
+            message: "gateway did not authorize the shared token".into(),
+            data: None,
+        })
+    }
 }
 
 /// Decide whether a connect response proves the presented `credential` was
@@ -1236,9 +1347,11 @@ fn verify_credential_response(
     issued_device_token: Option<&str>,
 ) -> CliResult<VerifiedIdentity> {
     if authorized != Some(true) {
-        return Err(CliError::Connection(
-            "gateway did not authorize the device credential".into(),
-        ));
+        return Err(CliError::Rpc {
+            code: AUTH_REQUIRED,
+            message: "gateway did not authorize the device credential".into(),
+            data: None,
+        });
     }
     let Some(device_id) = device_id.filter(|d| !d.is_empty()) else {
         return Err(CliError::Connection(
@@ -1262,6 +1375,101 @@ fn verify_credential_response(
 mod tests {
     use super::*;
     use tokio::{net::TcpListener, sync::oneshot};
+
+    #[test]
+    fn original_tauri_shared_token_uses_the_legacy_handshake_field() {
+        let credential = ConnectionCredential::SharedToken("aleph-shared-secret".into());
+        let params = build_connect_params("Aleph Desktop", Some(&credential));
+        assert_eq!(params["token"], "aleph-shared-secret");
+        assert!(!params.contains_key("device_token"));
+        assert!(!params.contains_key("bootstrap_ticket"));
+        assert!(!params.contains_key("device_id"));
+        verify_shared_token_response(Some(true)).unwrap();
+        assert!(verify_shared_token_response(Some(false)).is_err());
+        assert!(verify_shared_token_response(None).is_err());
+
+        let device = ConnectionCredential::OriginalDeviceToken("aleph-dt-token".into());
+        let params = build_connect_params("Aleph Desktop", Some(&device));
+        assert_eq!(params["device_token"], "aleph-dt-token");
+        assert!(!params.contains_key("device_id"));
+        assert!(!params.contains_key("bootstrap_ticket"));
+        assert!(!params.contains_key("token"));
+        let identity = verify_original_device_token_response(
+            Some(true),
+            Some("server-device".into()),
+            Some("owner".into()),
+        )
+        .unwrap();
+        assert_eq!(identity.device_id, "server-device");
+        assert!(verify_original_device_token_response(Some(true), None, None).is_err());
+    }
+
+    #[tokio::test]
+    async fn original_tauri_credentials_complete_websocket_handshakes() {
+        async fn reply_server(device: bool) -> (String, tokio::task::JoinHandle<Value>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (stream, _) = listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                let first = ws.next().await.unwrap().unwrap();
+                let request: Value = serde_json::from_str(first.to_text().unwrap()).unwrap();
+                let mut result = serde_json::json!({ "role": "operator", "authorized": true });
+                if device {
+                    result["device_id"] = Value::String("server-device".into());
+                    result["user_id"] = Value::String("owner".into());
+                }
+                let reply = serde_json::json!({
+                    "jsonrpc": "2.0", "id": request["id"], "result": result,
+                });
+                ws.send(Message::Text(reply.to_string().into()))
+                    .await
+                    .unwrap();
+                assert!(matches!(ws.next().await, Some(Ok(Message::Close(_)))));
+                request
+            });
+            (format!("ws://{addr}"), server)
+        }
+
+        let config = CliConfig::default();
+        let (url, server) = reply_server(false).await;
+        let (shared, _events) =
+            AlephClient::connect_with_shared_token(&url, &config, "shared-gateway-token".into())
+                .await
+                .unwrap();
+        assert!(shared.verified_identity().is_none());
+        assert!(shared.credential_for_persistence().is_none());
+        shared.close().await.unwrap();
+        let shared_request = server.await.unwrap();
+        assert_eq!(shared_request["params"]["token"], "shared-gateway-token");
+        assert!(
+            !shared_request["params"]
+                .as_object()
+                .unwrap()
+                .contains_key("device_id")
+        );
+
+        let (url, server) = reply_server(true).await;
+        let (device, _events) =
+            AlephClient::connect_with_device_token(&url, &config, "aleph-dt-direct".into())
+                .await
+                .unwrap();
+        let identity = device.verified_identity().unwrap();
+        assert_eq!(identity.device_id, "server-device");
+        assert_eq!(identity.user_id.as_deref(), Some("owner"));
+        let persisted = device.credential_for_persistence().unwrap();
+        assert_eq!(persisted.device_id(), "server-device");
+        assert_eq!(persisted.persistable_parts().unwrap().1, "aleph-dt-direct");
+        device.close().await.unwrap();
+        let device_request = server.await.unwrap();
+        assert_eq!(device_request["params"]["device_token"], "aleph-dt-direct");
+        assert!(
+            !device_request["params"]
+                .as_object()
+                .unwrap()
+                .contains_key("device_id")
+        );
+    }
 
     /// The gateway rejects and *closes* any connection whose first frame is
     /// not `connect`, so a client that hands back a live handle before
@@ -1870,12 +2078,12 @@ mod tests {
 /// precisely the shape the real one did not.
 #[cfg(test)]
 mod wire_contract {
-    use super::{classify_frame, Inbound};
+    use super::{Inbound, classify_frame};
 
     #[cfg(any(unix, windows))]
     #[test]
     fn voice_turn_desktop_large_reply_requires_exact_wire_id() {
-        use super::{classify_value, local_ipc, parse_desktop_reply, RequestState};
+        use super::{RequestState, classify_value, local_ipc, parse_desktop_reply};
         use aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD;
         use std::sync::Arc;
 

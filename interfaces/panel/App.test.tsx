@@ -2,6 +2,7 @@
 // like the Gateway's v1 method set, `aleph.connection` like a host that is
 // already connected.
 import { expect, open, type OpenOptions, test } from "nsh/test";
+import { DEVICE_TOKEN_KEY, GATEWAY_TOKEN_KEY } from "./shell/auth";
 
 const ENDPOINT = "https://aleph.test";
 const SUBJECT = "0123456789abcdef0123456789abcdef";
@@ -48,6 +49,7 @@ function gateway(answers: Answers = {}) {
   return {
     "aleph.connection": () => CONNECTED,
     "aleph.connect": () => null,
+    "aleph.navigate": () => ({ result: null }),
     "aleph.pair": () => ({ result: null }),
     "aleph.rpc": async (call: { method: string; params: unknown }) => {
       const answer = methods[call.method];
@@ -59,6 +61,32 @@ function gateway(answers: Answers = {}) {
 
 const rpcCalls = (app: { host: { calls(): { name: string; data: unknown }[] } }, method: string) =>
   app.host.calls().filter((call) => call.name === "aleph.rpc" && (call.data as { method: string }).method === method).length;
+
+test("Web Dashboard routes follow bookmarks, section actions and browser history", async () => {
+  const base = gateway({ "runtimes.list": () => ({ runtimes: [] }) });
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...base,
+    "aleph.initialRoute": () => ({ section: "runtimes" }),
+    "aleph.navigate": () => ({ result: null }),
+    "aleph.rpc": (call: { method: string; params: unknown }) => call.method === "daemon.logs"
+      ? { error: { code: -32000, message: "Permission denied" } }
+      : base["aleph.rpc"](call),
+  } } });
+  await app.waitFor("Runtimes");
+  await app.press("Back to Overview");
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open Gateway logs");
+  expect(app.host.calls().filter((call) => call.name === "aleph.navigate").map((call) => call.data))
+    .toEqual([{ section: "overview" }, { section: "logs" }]);
+  await app.host.send("aleph.route.changed", { section: "runtimes" });
+  await app.waitFor("Runtimes");
+  await app.host.send("aleph.route.changed", null);
+  await app.waitFor("Gateway: healthy");
+  await app.host.send("aleph.route.changed", { section: "overview" });
+  await app.waitFor("Gateway: healthy");
+  await app.host.send("aleph.route.changed", { section: "logs" });
+  await app.waitFor("Gateway logs require administrator permission.");
+});
 
 test("opens the overview with the gateway's health", async () => {
   const app = await openPanel({ host: { handlers: gateway() } });
@@ -331,6 +359,25 @@ test("Dashboard usage refreshes Core metrics and clears unavailable rows", async
   await app.waitFor("This Gateway does not report run-slot limits.");
   expect(app.shows("0 / 0 slots in use")).toBe(false);
   expect(app.shows("Queued messages · 3")).toBe(true);
+});
+
+test("an ordinary Web entry preserves the saved active tab", async () => {
+  const stored = JSON.stringify({
+    version: 1,
+    order: ["overview", "sessions", "chat", "capabilities", "notes"].map((tab_id) => ({ plugin_id: "aleph", tab_id })),
+    hidden: [],
+    active: { plugin_id: "aleph", tab_id: "capabilities" },
+  });
+  const app = await openPanel({ platform: "web", storage: { [LAYOUT_KEY]: stored }, host: { handlers: {
+    ...gateway(),
+    "aleph.initialRoute": () => null,
+    "aleph.navigate": () => ({ result: null }),
+  } } });
+  await app.waitFor("enabled · classic Panel only");
+  expect(app.texts()).not.toContain("Gateway: healthy");
+  await app.host.send("aleph.route.changed", null);
+  expect(app.texts()).toContain("enabled · classic Panel only");
+  expect(app.texts()).not.toContain("Gateway: healthy");
 });
 
 test("layout round-trips through storage", async () => {
@@ -659,6 +706,79 @@ test("a compact window keeps a rail of initials", async () => {
 
 // A late result after its module went away: covered where the rule lives,
 // `shell/sdk.test.ts` (a handler held open would stall every app step here).
+
+test("Desktop loopback reconnects without the Remote TokenWall", async () => {
+  const connections: unknown[] = [];
+  const app = await openPanel({ host: { handlers: {
+    "aleph.connection": () => ({ state: "disconnected", endpoint: "ws://127.0.0.1:18790/ws", subject: null, pairing: false, token_authorization: false }),
+    "aleph.connect": (params: unknown) => { connections.push(params); },
+  } } });
+  await app.waitFor("Disconnected from Aleph");
+  expect(app.shows("Authorize this device")).toBe(false);
+  await app.press("Reconnect");
+  expect(connections).toEqual([null]);
+});
+
+test("Desktop Remote replicates the first-run Tauri TokenWall", async () => {
+  const connections: unknown[] = [];
+  const app = await openPanel({ host: { handlers: {
+    "aleph.connection": () => ({ state: "unavailable", endpoint: ENDPOINT, subject: null, pairing: true, token_authorization: true }),
+    "aleph.connect": (params: unknown) => { connections.push(params); },
+  } } });
+  await app.waitFor("Authorize this device");
+  expect(app.shows("Enter a pairing code or Gateway token to connect to this Aleph core. Get a pairing code from the core's Settings → Security, or run `aleph-server pair` on the core machine. Once authorized, this device has the same access as the local app.")).toBe(true);
+  expect(connections).toEqual([]);
+});
+
+test("Desktop Remote replicates the Tauri token wall and storage", async () => {
+  const connections: unknown[] = [];
+  const pairs: unknown[] = [];
+  const handlers = {
+    "aleph.connection": () => ({ state: "unavailable", endpoint: ENDPOINT, subject: null, pairing: true, token_authorization: true }),
+    "aleph.connect": (params: unknown) => {
+      connections.push(params);
+      return { error: { code: -32000, message: "Expired device token" } };
+    },
+    "aleph.pair": (params: unknown) => {
+      pairs.push(params);
+      return { result: { device_id: "server-device", device_token: "aleph-dt-issued" } };
+    },
+  };
+  const app = await openPanel({ host: { handlers }, storage: {
+    [DEVICE_TOKEN_KEY]: "aleph-dt-stored",
+    [GATEWAY_TOKEN_KEY]: "legacy-stored",
+  } });
+  await app.waitFor("Authorize this device");
+  await app.waitUntil(() => connections.length === 1);
+  expect(connections).toEqual([{ device_token: "aleph-dt-stored" }]);
+  await app.waitFor("This device's credential was revoked, rotated, or has expired. Enter a new pairing code or Gateway token to reconnect.");
+  expect((await app.storage())[GATEWAY_TOKEN_KEY]).toBe(undefined);
+
+  await app.type("text:aleph-bt-… or aleph-…", "legacy-secret");
+  await app.press("Authorize");
+  expect(pairs[0]).toEqual({ token: "legacy-secret" });
+  expect((await app.storage())[GATEWAY_TOKEN_KEY]).toBe("legacy-secret");
+
+  await app.type("text:aleph-bt-… or aleph-…", "aleph-bt-one-time");
+  await app.press("Authorize");
+  expect(pairs[1]).toEqual({ bootstrap_ticket: "aleph-bt-one-time" });
+  expect((await app.storage())[DEVICE_TOKEN_KEY]).toBe("aleph-dt-issued");
+  expect((await app.storage())[GATEWAY_TOKEN_KEY]).toBe("legacy-secret");
+
+  await app.type("text:aleph-bt-… or aleph-…", "aleph-dt-direct");
+  await app.press("Authorize");
+  expect(pairs[2]).toEqual({ device_token: "aleph-dt-direct" });
+  expect((await app.storage())[DEVICE_TOKEN_KEY]).toBe("aleph-dt-direct");
+});
+
+test("Desktop Remote preserves stored tokens on a transport failure", async () => {
+  const app = await openPanel({ host: { handlers: {
+    "aleph.connection": () => ({ state: "unavailable", endpoint: ENDPOINT, subject: null, pairing: true, token_authorization: true }),
+    "aleph.connect": () => ({ error: { code: -32090, message: "Gateway is offline" } }),
+  } }, storage: { [DEVICE_TOKEN_KEY]: "aleph-dt-stored" } });
+  await app.waitFor("Gateway is offline");
+  expect((await app.storage())[DEVICE_TOKEN_KEY]).toBe("aleph-dt-stored");
+});
 
 test("a refused session shows the pairing form and pairs", async () => {
   const handlers = {

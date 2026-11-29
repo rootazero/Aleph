@@ -423,6 +423,9 @@ with sqlite3.connect(sys.argv[1]) as db:
 
 async function verifyDashboard(page, system, memory, runtimes, step, shot) {
   await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/dashboard/runtimes`);
+  await page.getByText('Runtimes', { exact: true }).waitFor();
+  await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText(/^Platform · /).waitFor();
   await page.getByText(/^\d+ facts · \d+ memories$/).waitFor();
   const info = system.find(({ request }) => request.method === 'system.info').response.result;
@@ -436,20 +439,31 @@ async function verifyDashboard(page, system, memory, runtimes, step, shot) {
   await page.getByText(`${stats.totalFacts} facts · ${stats.totalMemories} memories`, { exact: true }).waitFor();
   await page.getByText('Open runtimes', { exact: true }).click();
   await page.getByText('Runtimes', { exact: true }).waitFor();
-  for (let attempt = 0; attempt < 100 && runtimes.length < 1; attempt++) await page.waitForTimeout(100);
-  assert.ok(runtimes[0].response.result.runtimes.length > 0);
-  await page.getByText('Rescan runtimes', { exact: true }).click();
+  assert.equal(new URL(page.url()).hash, '#/dashboard/runtimes');
   for (let attempt = 0; attempt < 100 && runtimes.length < 2; attempt++) await page.waitForTimeout(100);
+  assert.ok(runtimes[0].response.result.runtimes.length > 0);
+  assert.ok(runtimes[1].response.result.runtimes.length > 0);
+  await page.getByText('Rescan runtimes', { exact: true }).click();
+  for (let attempt = 0; attempt < 100 && runtimes.length < 3; attempt++) await page.waitForTimeout(100);
   await page.getByText('Checking runtimes…', { exact: true }).waitFor({ state: 'hidden' });
-  assert.deepEqual(runtimes.map(({ request }) => request.method), ['runtimes.list', 'runtimes.refresh']);
-  const inventory = runtimes[1].response.result.runtimes;
+  assert.deepEqual(runtimes.map(({ request }) => request.method), ['runtimes.list', 'runtimes.list', 'runtimes.refresh']);
+  const inventory = runtimes[2].response.result.runtimes;
   assert.ok(inventory.length > 0);
   await page.getByText(inventory[0].name, { exact: true }).first().waitFor();
   await page.screenshot({ path: shot('dashboard-runtimes-narrow') });
   await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#/dashboard/overview');
+  await page.goBack();
+  await page.getByText('Runtimes', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#/dashboard/runtimes');
+  await page.reload();
+  await page.getByText('Runtimes', { exact: true }).waitFor();
+  await page.getByText('Back to Overview', { exact: true }).click();
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('dashboard_overview_and_runtimes', { narrowWidth: 390, runtimes: inventory.length, platform: info.platform });
+  step('dashboard_overview_and_runtimes', { narrowWidth: 390, runtimes: inventory.length, platform: info.platform,
+    coldRoute: true, history: true, routeReload: true });
 }
 
 async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action) {
@@ -1673,12 +1687,18 @@ async function run(fixturePath) {
     assert.equal(await page.getByLabel('Open Sessions').count(), 0);
     step('layout_edited', { key, saved });
 
-    // 4. Reload: the cookie still authenticates and the same layout comes back.
+    // 4. An ordinary entry without a deep link restores the saved layout.
+    // An explicit #/dashboard/overview must keep selecting Overview instead.
+    await page.evaluate((path) => history.replaceState(null, '', path), PANEL_PATH);
+    await page.getByLabel('Open Capabilities', { exact: true }).first().click();
+    await page.waitForTimeout(500);
+    const ordinary = await layoutEntries(page);
+    assert.equal(JSON.parse(ordinary[key]).active.tab_id, 'capabilities');
     await page.reload();
     await page.getByLabel('Open Capabilities').waitFor({ timeout: 30000 });
     await page.waitForTimeout(500);
     const restored = await layoutEntries(page);
-    assert.equal(restored[key], edited[key]);
+    assert.equal(restored[key], ordinary[key]);
     assert.equal(await page.getByLabel('Open Sessions').count(), 0);
     const tabOrder = await page.locator('[aria-label^="Open "]').evaluateAll(
       (nodes) => nodes.map((node) => node.getAttribute('aria-label')),
@@ -1700,7 +1720,7 @@ async function run(fixturePath) {
     step('cookie_cleared_shows_pairing');
     if (fixture.gateway_logs) {
       const requestsBefore = logRequests.length;
-      assert.equal(requestsBefore, 4);
+      assert.equal(requestsBefore, 4, JSON.stringify(logRequests));
       await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.log_member_ticket);
       await page.getByText('Pair with ticket').click();
       await page.getByText('Gateway logs require administrator permission.', { exact: true }).waitFor();

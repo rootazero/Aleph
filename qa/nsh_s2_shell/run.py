@@ -309,14 +309,15 @@ def stop(child, timeout=15):
 
 
 class Gateway:
-    def __init__(self, server, root, env, port, log):
+    def __init__(self, server, root, env, port, log, bind='127.0.0.1'):
         self.server, self.root, self.env, self.port, self.log = server, root, env, port, log
+        self.bind = bind
         self.child = None
         self.endpoint = None
 
     def start(self, name=None):
         self.endpoint = self.root / name if name else None
-        argv = [str(self.server), '--bind', '127.0.0.1', '--port', str(self.port), '--bundled-content-only']
+        argv = [str(self.server), '--bind', self.bind, '--port', str(self.port), '--bundled-content-only']
         if self.endpoint is not None:
             argv += ['--desktop-ipc', str(self.endpoint)]
         argv.append('start')
@@ -333,7 +334,8 @@ class Gateway:
 
     def https_ready(self):
         try:
-            with socket.create_connection(('127.0.0.1', self.port), timeout=0.5):
+            connect_host = '127.0.0.1' if self.bind == '0.0.0.0' else self.bind
+            with socket.create_connection((connect_host, self.port), timeout=0.5):
                 return True
         except OSError:
             return False
@@ -385,12 +387,12 @@ class Desktop:
                                 capture_output=True, text=True, timeout=5)
         return int(result.stdout.strip()) if result.stdout.strip().isdigit() else 0
 
-    def run(self, name, extra_env, settle, action=None):
+    def run(self, name, extra_env, settle, action=None, *, args=()):
         """One launch: wait for the main window, bring it to the front, let it
         settle, run `action(pid)` if given (S3 types into it), capture it."""
         log = (self.out / f'desktop-{name}.log').open('w', encoding='utf-8')
         child = subprocess.Popen(
-            [str(self.shell)], cwd=self.root, env={**self.env, **extra_env},
+            [str(self.shell), *args], cwd=self.root, env={**self.env, **extra_env},
             stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
         )
         try:

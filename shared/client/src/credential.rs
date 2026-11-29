@@ -5,8 +5,8 @@
 //! user). It is deliberately NOT part of [`crate::CliConfig`]: that struct is
 //! serialised to `config.toml`, and a credential must never reach a plaintext
 //! file. The credential lives in memory only, is never `Debug`-printed, and
-//! there is intentionally no accessor that hands the secret back out — the only
-//! consumer is the handshake serialiser inside this crate.
+//! the secret is exposed only to the handshake serialiser and an explicitly
+//! selected persistence layer through [`DeviceCredential::persistable_parts`].
 //!
 //! Persistence is delegated to [`crate::credential_store`]: a keyring-backed
 //! (Windows Credential Manager / macOS Keychain / Linux Secret Service) store
@@ -84,9 +84,10 @@ impl DeviceCredential {
 
     /// The `(device_id, device_token)` pair, only for a long-lived device
     /// token. `None` for a bootstrap ticket: a one-shot ticket must never be
-    /// handed to a persistence layer. Crate-private so the secret has exactly
-    /// two consumers: the handshake serialiser and the credential store.
-    pub(crate) fn persistable_parts(&self) -> Option<(&str, &str)> {
+    /// handed to a persistence layer. Callers must use this only at their
+    /// explicit persistence boundary, never for logging or configuration.
+    #[must_use]
+    pub fn persistable_parts(&self) -> Option<(&str, &str)> {
         match self.kind {
             Kind::DeviceToken => Some((&self.device_id, &self.secret)),
             Kind::BootstrapTicket => None,

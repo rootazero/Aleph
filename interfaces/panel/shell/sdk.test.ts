@@ -39,6 +39,7 @@ function standIn() {
     generation: () => generation,
     connection: () => connection,
     navigate: () => true,
+    navigateSection: () => {},
     intent: () => null,
     rememberChat: () => true,
     observationPosition: () => null,

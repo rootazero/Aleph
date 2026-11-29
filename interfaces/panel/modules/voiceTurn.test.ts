@@ -40,6 +40,7 @@ function fixture({ delayAbort = false } = {}) {
     generation: () => generation,
     connection: () => state,
     navigate: () => true,
+    navigateSection: () => false,
     intent: () => null,
     rememberChat: () => false,
     observationPosition: () => null,

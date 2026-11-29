@@ -17,9 +17,9 @@ export function readConnection(value: unknown): ConnectionState | null {
   const raw = value as (Omit<ConnectionState, "voice_binding"> & { voice_binding?: unknown }) | null;
   if (!raw || (raw.state !== "connected" && raw.state !== "connecting" && raw.state !== "disconnected" && raw.state !== "unavailable") ||
       typeof raw.endpoint !== "string" || (raw.subject !== null && typeof raw.subject !== "string") || typeof raw.pairing !== "boolean") return null;
-  const { state, endpoint, subject, pairing, voice_binding, pairing_requires_device_id } = raw;
+  const { state, endpoint, subject, pairing, voice_binding, token_authorization } = raw;
   const connection: ConnectionState = { state, endpoint, subject, pairing };
-  if (pairing_requires_device_id === true) connection.pairing_requires_device_id = true;
+  if (token_authorization === true) connection.token_authorization = true;
   return state === "connected" && typeof voice_binding === "string" && voice_binding.trim()
     ? { ...connection, voice_binding }
     : connection;

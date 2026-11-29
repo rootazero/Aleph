@@ -5,6 +5,8 @@ import argparse
 import json
 import os
 from pathlib import Path
+import sqlite3
+import socket
 import subprocess
 import tempfile
 
@@ -65,12 +67,12 @@ def switch_targets(pid, marker, origin):
     s2.require(marker.read_text().strip().rstrip('/') == origin, 'Remote choice was not saved')
 
 
-def fixture_config(root, aleph, port):
+def fixture_config(root, aleph, port, host):
     cert, key = root / 'gateway.crt', root / 'gateway.key'
     subprocess.run(
         ['openssl', 'req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt',
-         'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1',
-         '-addext', 'subjectAltName=IP:127.0.0.1', '-out', str(cert), '-keyout', str(key)],
+         'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1', '-subj', f'/CN={host}',
+         '-addext', f'subjectAltName=IP:127.0.0.1,IP:{host}', '-out', str(cert), '-keyout', str(key)],
         check=True, capture_output=True, timeout=15,
     )
     s2.write_config(aleph, port, root / 'unused-web')
@@ -79,6 +81,7 @@ def fixture_config(root, aleph, port):
         '[gateway.tls]\nenabled = true',
         f'[gateway.tls]\nenabled = true\ncert_path = {json.dumps(str(cert))}\nkey_path = {json.dumps(str(key))}',
     ))
+    config.write_text(config.read_text().replace('host = "127.0.0.1"', 'host = "0.0.0.0"'))
     return cert
 
 
@@ -94,50 +97,110 @@ def main():
     for private in (home, aleph, runtime):
         private.mkdir(mode=0o700)
     port = s2.fixture_port()
-    origin = f'https://127.0.0.1:{port}'
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+        probe.connect(('192.0.2.1', 9))
+        host = probe.getsockname()[0]
+    origin = f'https://{host}:{port}'
+    loopback_origin = f'https://127.0.0.1:{port}'
     env = os.environ | {
         'HOME': str(home), 'ALEPH_HOME': str(aleph), 'XDG_RUNTIME_DIR': str(runtime),
         'XDG_CONFIG_HOME': str(home / 'config'), 'XDG_DATA_HOME': str(home / 'data'),
-        'XDG_CACHE_HOME': str(home / 'cache'), 'RUST_LOG': 'info', 'NO_PROXY': '127.0.0.1,localhost',
-        'SSL_CERT_FILE': str(fixture_config(root, aleph, port)),
+        'XDG_CACHE_HOME': str(home / 'cache'), 'RUST_LOG': 'info',
+        'NO_PROXY': f'127.0.0.1,localhost,{host}',
+        'SSL_CERT_FILE': str(fixture_config(root, aleph, port, host)),
     }
-    subprocess.run(['gnome-keyring-daemon', '--unlock', '--components=secrets'],
-                   input='aleph-qa-fixture', text=True, check=True, capture_output=True, env=env, timeout=15)
     ready, release = root / 'reply-ready', root / 'reply-release'
     provider = fixture_provider.install(aleph, ready, release, root / 'unused-web-release', root / 'provider.log')
     with (root / 'gateway.log').open('w') as gateway_log, (root / 'wm.log').open('w') as wm_log:
-        gateway = s2.Gateway(server, root, env, port, gateway_log)
+        gateway = s2.Gateway(server, root, env, port, gateway_log, bind='0.0.0.0')
         wm = subprocess.Popen(['openbox'], stdout=wm_log, stderr=wm_log)
         try:
             gateway.start('gw.sock')
             ticket = s2.pairing_ticket(server, root, env)
-            shell_env = env | {'ALEPH_SHELL_PANEL': 'tsx', 'ALEPH_SHELL_HOTKEY': 'disabled'}
-            shell_env.pop('ALEPH_SHELL_PANEL_IPC', None)
+            shell_env = env | {
+                'ALEPH_SHELL_PANEL': 'tsx', 'ALEPH_SHELL_HOTKEY': 'disabled',
+                'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint),
+            }
             for phase in ('pair', 'restart', 'saved-target'):
                 argv = [executable]
                 phase_env = shell_env.copy()
                 if phase != 'saved-target':
                     argv.extend(['--connect', origin])
-                    phase_env['ALEPH_SHELL_PANEL_IPC'] = str(gateway.endpoint)
                 with (root / f'{phase}.log').open('w') as log:
                     shell = subprocess.Popen(argv, env=phase_env, stdout=log, stderr=log)
                     try:
                         if phase == 'pair':
-                            enter(shell.pid, 'Pairing ticket or device token', ticket)
-                            press(shell.pid, 'Pair with ticket')
+                            enter(shell.pid, 'aleph-bt-… or aleph-…', ticket)
+                            press(shell.pid, 'Authorize')
                         connected(shell.pid, f'{phase} connected')
                         if phase == 'restart':
                             exercise(shell.pid, root, ready, release)
                             switch_targets(shell.pid, home / '.aleph/.desktop-shell-target', origin)
                     finally:
                         s2.stop(shell)
+
+            shared_token = subprocess.run(
+                [server, 'bootstrap-token'], cwd=root, env=env,
+                check=True, capture_output=True, text=True, timeout=30,
+            ).stdout.strip()
+            s2.require(shared_token and '\n' not in shared_token, 'missing shared Gateway token')
+            shared_home = root / 'shared-home'
+            shared_home.mkdir(mode=0o700)
+            shared_env = env | {
+                'HOME': str(shared_home),
+                'XDG_CONFIG_HOME': str(shared_home / 'config'),
+                'XDG_DATA_HOME': str(shared_home / 'data'),
+                'XDG_CACHE_HOME': str(shared_home / 'cache'),
+                'ALEPH_SHELL_PANEL': 'tsx', 'ALEPH_SHELL_HOTKEY': 'disabled',
+                'ALEPH_SHELL_PANEL_IPC': str(gateway.endpoint),
+            }
+            for phase in ('shared-token', 'shared-restart'):
+                with (root / f'{phase}.log').open('w') as log:
+                    shell = subprocess.Popen(
+                        [executable, '--connect', origin], env=shared_env,
+                        stdout=log, stderr=log,
+                    )
+                    try:
+                        if phase == 'shared-token':
+                            enter(shell.pid, 'aleph-bt-… or aleph-…', shared_token)
+                            press(shell.pid, 'Authorize')
+                        connected(shell.pid, f'{phase} connected')
+                    finally:
+                        s2.stop(shell)
+
+            loopback_home = root / 'loopback-home'
+            loopback_home.mkdir(mode=0o700)
+            loopback_env = shared_env | {
+                'HOME': str(loopback_home),
+                'XDG_CONFIG_HOME': str(loopback_home / 'config'),
+                'XDG_DATA_HOME': str(loopback_home / 'data'),
+                'XDG_CACHE_HOME': str(loopback_home / 'cache'),
+            }
+            with (root / 'loopback.log').open('w') as log:
+                shell = subprocess.Popen(
+                    [executable, '--connect', loopback_origin], env=loopback_env,
+                    stdout=log, stderr=log,
+                )
+                try:
+                    connected(shell.pid, 'loopback connects without a TokenWall or stored token')
+                finally:
+                    s2.stop(shell)
         finally:
             release.touch()
             gateway.stop()
             provider.shutdown()
             provider.server_close()
             s2.stop(wm)
-    print('PASS native GTK Remote TLS pairing, Chat, target switching and saved target', flush=True)
+    with sqlite3.connect(aleph / 'data' / 'security.db') as security:
+        tokens, devices, plaintext = security.execute(
+            "SELECT COUNT(*), COUNT(DISTINCT device_id), "
+            "SUM(token_hash GLOB '*[^0-9a-f]*' OR length(token_hash) != 64) FROM tokens"
+        ).fetchone()
+    s2.require(tokens == 1 and devices == 1 and plaintext == 0,
+               'ticket exchange must persist exactly one hashed device token in SQLite')
+    print('PASS native GTK Remote TLS ticket/shared-token pairing, automatic reconnect, '
+          'Chat, target switching, saved target and credential-free loopback; '
+          'Core token remains hashed in SQLite', flush=True)
 
 
 if __name__ == '__main__':
