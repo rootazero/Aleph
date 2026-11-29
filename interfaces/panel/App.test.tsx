@@ -339,8 +339,9 @@ test("Dashboard subagents refreshes the scoped tree after an event or live gap",
     node_id: "root", parent_id: null, task: "Inspect primary session", root_session: "agent:main:qa",
     lifecycle: "running", tool_count: 0, started_at_ms: 1, elapsed_ms: 0, depth: 1, model: null, last_tool: null,
   };
-  const child = { ...root, node_id: "child", parent_id: root.node_id, task: "Check nested work", started_at_ms: 2, depth: 2 };
-  let nodes = [child, root];
+  const child = { ...root, node_id: "child", parent_id: root.node_id, task: "Check nested work", started_at_ms: 2, depth: 2, lifecycle: "failed" };
+  const completed = { ...root, node_id: "completed", task: "Archive reports", lifecycle: "completed", tool_count: 5 };
+  let nodes = [child, root, completed];
   const app = await openPanel({ host: { handlers: gateway({
     "subagent.tree": (params) => {
       expect(params).toEqual({});
@@ -352,6 +353,18 @@ test("Dashboard subagents refreshes the scoped tree after an event or live gap",
   await app.waitFor("Check nested work");
   const displayed = app.texts();
   expect(displayed.indexOf(root.task)).toBeLessThan(displayed.indexOf(child.task));
+  expect(displayed.indexOf(root.task)).toBeLessThan(displayed.indexOf(completed.task));
+  await app.press("Failed");
+  await app.waitFor(child.task);
+  expect(app.shows(root.task)).toBe(true);
+  expect(app.shows(completed.task)).toBe(false);
+  await app.press("Leaves");
+  await app.waitFor(completed.task);
+  expect(app.shows(root.task)).toBe(false);
+  await app.press("All subagents");
+  await app.press("Tool calls");
+  expect(app.texts().indexOf(completed.task)).toBeLessThan(app.texts().indexOf(root.task));
+  expect(rpcCalls(app, "subagent.tree")).toBe(1);
   nodes = [root, { ...child, lifecycle: "completed", tool_count: 2 }];
   await app.host.send("aleph.event", { topic: "run.subagent_tree", data: {} });
   await app.waitFor("completed · 2 tool calls");

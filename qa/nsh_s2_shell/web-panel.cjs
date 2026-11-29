@@ -1459,6 +1459,12 @@ async function verifySubagents(page, frames, step, shot) {
   await page.getByText('Open subagents', { exact: true }).click();
   const empty = page.getByText('No subagents in visible sessions.', { exact: true });
   await empty.waitFor();
+  await page.getByRole('radio', { name: 'Failed', exact: true }).click();
+  await page.getByText('No subagents match this filter.', { exact: true }).waitFor();
+  await page.getByRole('radio', { name: 'Tool calls', exact: true }).click();
+  await page.getByRole('radio', { name: 'All subagents', exact: true }).click();
+  await empty.waitFor();
+  assert.equal(frames.length, 1);
   await page.getByText('Refresh subagents', { exact: true }).click();
   const deadline = Date.now() + 5000;
   while (frames.length < 2 && Date.now() < deadline) await page.waitForTimeout(50);
@@ -1469,7 +1475,7 @@ async function verifySubagents(page, frames, step, shot) {
   await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('dashboard_subagents', { narrowWidth: 390, reads: frames.length });
+  step('dashboard_subagents', { narrowWidth: 390, reads: frames.length, localFilterAndSort: true });
 }
 
 async function verifyGatewayBehavior(page, frames, step, shot) {
