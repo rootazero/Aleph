@@ -610,7 +610,33 @@ with sqlite3.connect(sys.argv[1]) as db:
     await page.screenshot({ path: shot(`team-task-${status}-narrow`) });
   }
   step('team_task_lifecycle', { taskId: task.id, transitions, narrowWidth: 390, persisted: true });
+  await page.getByText('Team details', { exact: true }).click();
+  await page.getByText('Rename team', { exact: true }).click();
+  const renamed = 'S4 Release readiness';
+  const beforeRename = frames.length;
+  await page.getByLabel('Team name', { exact: true }).fill(`  ${renamed}  `);
+  await page.getByText('Save team name', { exact: true }).click();
+  await page.getByText('Rename team', { exact: true }).waitFor();
+  const renameFrames = frames.slice(beforeRename);
+  const renames = renameFrames.filter(({ request }) => request.method === 'teams.rename');
+  assert.equal(renames.length, 1);
+  const { idempotency_key: renameKey, ...renameParams } = renames[0].request.params;
+  assert.match(renameKey, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(renameParams, { team_id: 's4-owned', name: renamed });
+  assert.deepEqual(renames[0].response.result, { ok: true });
+  assert.ok(renameFrames.some(({ request, response }) => request.method === 'teams.get'
+    && request.params.team_id === 's4-owned' && response.result?.team?.name === renamed));
+  const teamRows = JSON.parse(execFileSync('python3', ['-c', `
+import json, pathlib, sqlite3, sys
+with sqlite3.connect(pathlib.Path(sys.argv[1]).with_name('teams.db')) as db:
+    print(json.dumps(db.execute('SELECT id, name FROM teams WHERE id IN (?, ?) ORDER BY id',
+                                ('s4-owned', 's4-foreign')).fetchall()))
+`, fixture.observation_db], { encoding: 'utf8' }));
+  assert.deepEqual(teamRows, [['s4-foreign', 'S4 Private'], ['s4-owned', renamed]]);
+  await page.screenshot({ path: shot('team-renamed-narrow') });
   await page.getByText('All teams', { exact: true }).click();
+  await page.getByLabel(`Open team ${renamed}`, { exact: true }).waitFor();
+  step('team_rename', { teamId: 's4-owned', teamName: renamed, narrowWidth: 390, persisted: true, listed: true });
   await page.setViewportSize({ width: 1100, height: 720 });
   step('team_task_activity', { taskId: 's4-visible-task', reads: activity.length, commentId, commentPersisted: true, narrowWidth: 390 });
 }

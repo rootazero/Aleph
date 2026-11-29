@@ -1525,6 +1525,49 @@ test("Teams creates an unassigned task with a stable submission key", async () =
   expect(writes[0].idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
 });
 
+test("Teams renames the selected team and reads back the canonical name", async () => {
+  let name = "Release";
+  let loseReply = true;
+  const handlers = gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name }] }),
+    "teams.list_tasks": () => ({ observation: { status: "snapshot", cursor: "cut", truncated: false, tasks: [] } }),
+    "teams.get": () => ({ team: { id: "team-1", name, status: "active", leader_id: "main" }, members: [] }),
+    "teams.rename": (params) => {
+      expect(params).toMatchObject({ team_id: "team-1", name: "Release readiness" });
+      name = "Release readiness";
+      return { ok: true };
+    },
+  });
+  const rpc = handlers["aleph.rpc"];
+  handlers["aleph.rpc"] = async (call) => {
+    if (call.method === "teams.rename" && loseReply) {
+      loseReply = false;
+      await rpc(call);
+      return { error: { code: -32603, message: "Reply lost" } };
+    }
+    return rpc(call);
+  };
+  const app = await openPanel({ width: 390, host: { handlers } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press("Team details");
+  await app.press("Rename team");
+  await app.clear("label:Team name");
+  await app.type("label:Team name", "  Release readiness  ");
+  await app.press("Save team name");
+  await app.waitFor("Team rename could not be confirmed.");
+  await app.press("Retry team rename");
+  await app.waitFor("Release readiness");
+  expect(rpcParams(app, "teams.get")).toHaveLength(2);
+  const writes = rpcParams(app, "teams.rename");
+  expect(writes).toHaveLength(2);
+  expect(writes[0].idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
+  expect(writes[1]).toEqual(writes[0]);
+  await app.press("All teams");
+  await app.waitFor("label:Open team Release readiness");
+});
+
 test("Teams pauses and resumes through the scoped task lifecycle", async () => {
   let status = "pending";
   const app = await openPanel({ width: 390, host: { handlers: gateway({
