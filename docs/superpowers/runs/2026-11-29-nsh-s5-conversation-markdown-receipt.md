@@ -25,4 +25,13 @@ Core `artifacts.read_image` 在读取前复用会话可见性检查，单次最�
 - 直连 / Direct `/tmp/aleph-s5-conversation-jpeg-direct/web-report.json` · SHA-256 `5b36d44a3c2ab6374ccc57158d4133e543f99ec0953cf25379ffdabd4dbb87dc`.
 - 受信反代 / Trusted proxy `/tmp/aleph-s5-conversation-jpeg-proxy/web-report.json` · SHA-256 `62c5598d78d9d2ecf4b0f6fb1fc6d94c613eaf69bcf7475a846c8b4437f01636`.
 
-下载和图片预览的原生包验收仍待完成。/ Downloads and native-package image preview evidence remain open.
+## macOS 原生预览 / macOS native preview
+
+在 macOS 27.2.1 arm64 上，从同一真实 Core 的 Sessions 打开包含四个已归档附件的会话。通过原生窗口依次预览 PNG 和 JPEG，再分别返回文件列表。测试将截图内嵌的显示器 ICC 配置转换为 sRGB，两个预览的中央裁剪区域各有 1,318,896 个匹配像素，返回后均为 0。测试核对了 Web 和桌面会话的主体，Gateway 正常退出。/ On macOS 27.2.1 arm64, Sessions opened the conversation with four archived attachments from the same real Core. Native window actions opened each raster preview and returned to the file list. After converting the capture’s embedded display ICC profile to sRGB, the central crop contained 1,318,896 matching pixels for each preview and zero after each return. The Web and desktop subjects matched and the Gateway exited successfully.
+
+- 本地调试宿主 / Local debug host SHA-256 `f7b55d25722169ba711f3c43b9a26fbfe85a3dba6afe15314d5b836f6755b627`。
+- 原生报告 / Native report `/tmp/aleph-s5-native-image-proof8/report.json` · `05a9df8ef9491d222d5c3b831c411e689feaeb7008ec8daf8e836bfaa68b569c`。
+- 预览截图 / Preview captures `native-png.png` · `1f2402b22b94e1f1b8d1c33e41b2cb13dccea9fa51c9c03dbbd59d746803c644`，`native-jpg.png` · `04f4fbc8a205abe0316d72251d3d6f4feaaae2b43e1bcc72fc2e436055323917`。
+- 两次返回截图相同 / Both return captures share SHA-256 `3950adc090ed479e26ca901c87647b60d621056943e39bd043435c5b465430b5`。
+
+下载、GTK 与 Windows 原生图片预览，以及签名安装包验收仍待完成。/ Downloads, native image preview on GTK and Windows, and signed installer verification remain open.
