@@ -649,12 +649,14 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     [['s5-fixture-run', 'ok']]);
   await page.screenshot({ path: shot('scheduled-job-narrow') });
   if (toggle) {
+    const before = frames.length;
     await page.getByText('Enable scheduled job', { exact: true }).click();
     await page.getByText('Job status · Enabled', { exact: true }).waitFor();
-    assert.deepEqual(frames.slice(3).map(({ request }) => request.method), ['cron.toggle', 'cron.list']);
-    assert.deepEqual(frames[3].request.params, { job_id: jobId, enabled: true });
-    assert.deepEqual(frames[2].response.result, { job_id: jobId, enabled: true });
-    assert.equal(frames[3].response.result.jobs.find(({ id }) => id === jobId).enabled, true);
+    const [toggled, refreshed] = frames.slice(before);
+    assert.deepEqual(frames.slice(before).map(({ request }) => request.method), ['cron.toggle', 'cron.list']);
+    assert.deepEqual(toggled.request.params, { job_id: jobId, enabled: true });
+    assert.deepEqual(toggled.response.result, { job_id: jobId, enabled: true });
+    assert.equal(refreshed.response.result.jobs.find(({ id }) => id === jobId).enabled, true);
     await page.screenshot({ path: shot('scheduled-job-enabled-narrow') });
     step('scheduled_job_enabled', { narrowWidth: 390, jobId });
   }
