@@ -20,6 +20,7 @@ export function Teams(props: { sdk: PanelSdk }) {
   const sdk = props.sdk;
   const teams = signal<Team[] | null>(null);
   const selected = signal<Team | null>(null);
+  const selectedName = signal("");
   const showingDetails = signal(false);
   const creatingTask = signal(false);
   const activeTaskId = signal<string | null>(null);
@@ -40,6 +41,7 @@ export function Teams(props: { sdk: PanelSdk }) {
     if (selected()?.id === team?.id) return;
     batch(() => {
       selected.set(team);
+      selectedName.set(team?.name ?? "");
       showingDetails.set(false);
       creatingTask.set(false);
       selectTask(null);
@@ -238,7 +240,7 @@ export function Teams(props: { sdk: PanelSdk }) {
             <View class="flex-1 gap-3">
               <View class="flex-row flex-wrap items-center gap-2">
                 <Button onPress={() => { open(null); void loadTeams(); }}><Text>All teams</Text></Button>
-                <Text class="flex-1 text-foreground">{team().name}</Text>
+                <Text class="flex-1 text-foreground">{selectedName()}</Text>
                 <Button onPress={() => {
                   selectTask(null);
                   showingDetails.set(!showingDetails());
@@ -280,7 +282,12 @@ export function Teams(props: { sdk: PanelSdk }) {
                   </View>}
                 </If>
               }>
-                <TeamDetails sdk={sdk} teamId={team().id} onUnavailable={unavailable} />
+                <TeamDetails sdk={sdk} teamId={team().id} onUnavailable={unavailable} onName={(name) => {
+                  const teamId = team().id;
+                  if (selected()?.id !== teamId) return;
+                  selectedName.set(name);
+                  teams.set(teams()?.map((row) => row.id === teamId ? { ...row, name } : row) ?? null);
+                }} />
               </If>
             </View>
           }>

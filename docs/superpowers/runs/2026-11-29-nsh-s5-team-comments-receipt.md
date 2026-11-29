@@ -48,4 +48,15 @@ NSH 任务活动通过 `teams.task.journal.get` 读取选中任务，Core 沿用
 - 直连 / Direct `/tmp/aleph-s5-journal-direct/web-report.json` · SHA-256 `be4aa32f2cf97605c7a25629903fa3da4fc5b777fb5fb18510bc647427fe60d9`。
 - 反代 / Trusted proxy `/tmp/aleph-s5-journal-proxy/web-report.json` · SHA-256 `b4a9f9d87bab9b27bfccbf8be144f18f0babad91a4ead0d3175efbea331ebacb`。
 
+## 团队重命名 / Rename a team
+
+Teams 详情沿用旧 Panel 的 `teams.rename` 和 Core 范围检查，保存后通过 `teams.get` 读回同一团队 ID，再显示 Core 返回的名称。回执丢失时，重试沿用同一名称和幂等键。/ Team details use the existing `teams.rename` and Core scope checks. `teams.get` reads back the same team ID and supplies the displayed name. A retry after a lost response reuses the submitted name and idempotency key.
+
+- 173 项 NSH 测试、类型检查、46 项 Web Host 测试和 Web 打包通过。/ All 173 NSH tests, type checking, 46 Web Host tests, and Web packaging passed.
+- 390 × 844 Chromium 两条 TLS 路径各收到一次 `teams.rename` 成功回执，随后详情和列表显示 `S4 Release readiness`。SQLite 显示 `s4-owned` 改名，`s4-foreign` 保持 `S4 Private`。/ Each TLS path observed one successful rename at 390 × 844, read the new name from Core and displayed it in the directory. SQLite confirmed both team names.
+- Core SHA-256 `b3a90505f99209b960aa9bf83ca30c7a67cdc618b475220f95f35dd55674dc62`，Web 入口 / entry SHA-256 `4acd7614332c88901f0da76540614d17bb4c373362941a510020e4ff6d31a8a0`。
+- 直连 / Direct `/tmp/aleph-s5-team-rename-direct-final/web-report.json` · SHA-256 `aa6691c98729a08a160fcfed15c2bef15de1406753b40272d69a0075ba4dbfcd`。
+- 反代 / Trusted proxy `/tmp/aleph-s5-team-rename-proxy-final/web-report.json` · SHA-256 `104fe41adc73eeb0cb204595c1c76f4a13f2bd1434be3858ad2224f034a8bcf1`。
+- 本次验收覆盖 Chromium；该操作的原生宿主验收仍待补齐。/ This run covers Chromium. Native host verification of this action remains open.
+
 完整时间线重放和原生包仍待验收。/ Full timeline replay and native package verification remain open.
