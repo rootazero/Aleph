@@ -14,4 +14,6 @@ macOS 整包已在隔离目录解开。`CFBundleShortVersionString` 为 `26.9.1`
 
 通过严格校验主机密钥的 SSH，把同一 `Aleph_26.9.1_x64-setup.exe` 传到已隔离的 `Windows-test`。目标机的 `Get-FileHash -Algorithm SHA256` 返回上表 Windows 摘要，`Get-AuthenticodeSignature` 返回 `NotSigned`。该文件已通过上表的 Tauri 更新密钥验签。/ On Windows-test, the installer matched the SHA-256 shown above. Authenticode reported `NotSigned`. The same file passed the Tauri update signature check.
 
+从上述 macOS 归档抽取的 arm64 `aleph-server` SHA-256 为 `e7cee8b266745dbd4a1c9079abe9d1f4236c8d073952b50a79365c992ac0c040`，`--version` 返回 `aleph 26.9.1`。该二进制使用隔离 HOME 和配置、非默认 loopback 端口启动，`/health` 和带 Leptos 资源引用的 `/` 返回 200。收到 SIGTERM 后退出码为 0，端口关闭。验收 JSON SHA-256 为 `2dfe4d1657ba28accde0be0572af29816c82fbbd43ca226631afdd7d1546c017`。 / The arm64 Core extracted from that archive reported version 26.9.1. In an isolated home and profile at a non-default loopback port, it returned 200 for health and the Leptos root document. SIGTERM produced exit 0 and closed the listener. The recorded digest identifies the result JSON.
+
 三平台的旧包启动、正式 NSH 候选的验签与升级、整包和 SQLite 数据回退仍待实装验收。 / Installed launches of the old packages, signed NSH candidate verification and upgrade, and whole-package and SQLite rollback remain open on all three platforms.
