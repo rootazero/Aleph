@@ -20,4 +20,19 @@
 | `/tmp/aleph-s5-terminal-access3.log` | `697bf6f7b22e2688fbfc037d8fb65c9abb440c074ee5bf50af48f7cf697f28e1` |
 | `/tmp/aleph-s5-terminal-live.log` | `1449d356e9bb0ad7a43cd1f9c0fe88ac965b7a9faf9fdf3e3bcac5b7bee65073` |
 
+## 浏览器输入修复 / Browser input repair
+
+独立 Terminal 现在通过可聚焦的编辑控件接收浏览器文本和 IME 事件。预编辑期间不写 PTY，提交后的文本按顺序发送。每笔待发输入在发送前重新核对连接和会话。/ An editable focus target receives browser text and IME events. Only committed text enters the ordered input queue. Each pending write rechecks the connection and session before dispatch.
+
+专用 Ubuntu ARM64 上的 Chromium 145.0.7632.0 使用本次构建的 WASM，并连接真实隔离 Gateway。一次中文提交产生一笔六字节写入，预编辑、离开页面后排队的第二笔、以及离线键入均没有写入。`--input-only` 验收还通过两次显式创建和关闭、窗口缩放、路由恢复及迟到创建结果对账。回连附接和重绘分别耗时 1,013 和 1,022 ms。/ The browser ran the rebuilt WASM against a disposable real Gateway. The input and lifecycle run verified the six-byte Chinese commit, zero preedit or replayed writes, resize, remount and late spawn reconciliation.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| 浏览器夹具加载的 WASM / WASM loaded by the browser fixture | `e6104f2bea854d07c87c4bbcc04302c52f1253bbf82930bb814bc6df72c10113` |
+| `/tmp/aleph-s5-terminal-input-probe5.log` | `7fffb62c484459c6a2f2d12c2da64f0bde58dfc4647ad72fb04db799e34363c4` |
+| `/tmp/aleph-s5-terminal-input-probe4.log` | `d2fcbedbde9e9c9a57896b3e7367f2dbaa95e625e00753001983ce66293c606d` |
+| `/tmp/aleph-s5-terminal-input-unit.log` | `43f3605352bcf245a801934d83ee5474424af0bde30d5c343cd0c24b37fe61d9` |
+
+本轮在浏览器启动时替换 WASM 和同次构建的 JS，Core 复用上表的 Linux 版本。正式嵌入产物须另验。完整夹具在 History 按钮处超时，64 项 Terminal 测试和 WASM 编译检查通过。/ This run supplied the rebuilt Wasm and matching JS to the browser fixture and reused the Linux Core listed above. Embedded-artifact verification remains open. The full browser run reached the missing History button. All 64 Terminal tests and the Wasm build check passed.
+
 保留 `/terminal`、其宿主能力及 Leptos 资源。/ Keep the standalone `/terminal` route, host capabilities and Leptos assets while the full consumer gate remains open.

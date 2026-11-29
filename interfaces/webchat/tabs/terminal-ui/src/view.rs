@@ -15,6 +15,7 @@
 //!
 //! The terminal view is driven by PTY session snapshots and exit events.
 
+use aleph_protocol::capability::MAX_PTY_INPUT_BYTES;
 use aleph_protocol::pty::{PtyScreenFrame, PTY_EXIT_TOPIC, PTY_SCREEN_TOPIC};
 use leptos::prelude::*;
 use leptos::task::spawn_local;
@@ -31,6 +32,7 @@ use futures::{FutureExt, StreamExt};
 #[cfg(not(test))]
 use gloo_timers::future::TimeoutFuture;
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 #[cfg(test)]
@@ -96,6 +98,7 @@ pub fn TerminalContent(state: TerminalState) -> impl IntoView {
     let new_request = state.new_request;
     let close_request = state.close_request;
     let canvas_ref = NodeRef::<leptos::html::Canvas>::new();
+    let input_ref = NodeRef::<leptos::html::Textarea>::new();
     let controller = StoredValue::new(crate::recovery::Recovery::new(tabs.get_untracked()));
     let session_id = StoredValue::new(None::<String>);
     let alive = StoredValue::new(true);
@@ -512,54 +515,145 @@ pub fn TerminalContent(state: TerminalState) -> impl IntoView {
         }
     });
 
-    // Bytes -> the PTY, base64-encoded (raw bytes, not JS `btoa`: control
-    // bytes and multi-byte UTF-8 -- Ctrl-C is 0x03, CJK input is more than
-    // one byte per character -- round-trip corrupted through `btoa`'s Latin-1
-    // assumption). Uses a small local encoder to avoid coupling terminal UI to voice code.
-    // adding a second one.
-    //
-    // One function for both keystrokes and pastes: they are the same wire
-    // call, and a second copy of it is where the two would drift.
-    let send_services = Rc::clone(&services);
-    let send_bytes: Rc<dyn Fn(Vec<u8>)> = Rc::new(move |bytes: Vec<u8>| {
-        let connection = send_services.connection.get_untracked();
-        let Some(sid) = controller.with_value(|c| {
-            (c.ready && c.current_connection() == connection)
-                .then(|| c.selected_id().map(str::to_string))
-                .flatten()
-        }) else {
-            return;
-        };
-        let data = encode_base64(&bytes);
-        let services = Rc::clone(&send_services);
-        spawn_local(async move {
-            let _ = (services.invoke)(
-                "pty.input".to_string(),
-                serde_json::json!({ "session_id": sid, "data": data, "base64": true }),
-            )
-            .await;
-        });
-    });
-
-    // A key the keymap does not claim is left alone entirely, not even
-    // `prevent_default()`, so any browser/OS shortcut we do not mean to
-    // swallow keeps working. That now includes the PASTE chords: the meta
-    // bail that used to live here has moved into `keymap::encode_key`, which
-    // takes `meta` and answers `Browser` for Cmd-V and Ctrl-Shift-V — one
-    // decision in one place rather than half a rule on each side (判据 §6).
-    let key_send_bytes = Rc::clone(&send_bytes);
-    let on_keydown = move |ev: web_sys::KeyboardEvent| match keymap::encode_key(
-        &ev.key(),
-        ev.ctrl_key(),
-        ev.alt_key(),
-        ev.shift_key(),
-        ev.meta_key(),
-    ) {
-        keymap::KeyAction::Bytes(bytes) => {
-            ev.prevent_default();
-            key_send_bytes(bytes);
+    // Serialize accepted input and drop waiting bytes when the terminal changes.
+    let input_target = {
+        let services = Rc::clone(&services);
+        move || {
+            let connection = services.connection.try_get_untracked()?;
+            controller.try_with_value(|c| {
+                let sid = c.selected_id()?;
+                (connection.connected && c.ready && c.current_connection() == connection)
+                    .then(|| (c.fence(), sid.to_owned()))
+            })?
         }
-        keymap::KeyAction::Browser => {}
+    };
+    let queue = Rc::new(RefCell::new(VecDeque::new()));
+    let writing = Rc::new(Cell::new(false));
+    let send_bytes = {
+        let input_target = input_target.clone();
+        let send_services = Rc::clone(&services);
+        Rc::new(move |bytes: Vec<u8>| {
+            let Some(target) = input_target() else { return };
+            if bytes.len() > (MAX_PTY_INPUT_BYTES / 4) * 3 {
+                error.try_set(Some("Terminal input is too large to send.".to_string()));
+                return;
+            }
+            let mut pending = queue.borrow_mut();
+            if pending.len() == 32 {
+                error.try_set(Some("Terminal input queue is full.".to_string()));
+                return;
+            }
+            pending.push_back((target, bytes));
+            drop(pending);
+            if writing.replace(true) {
+                return;
+            }
+            let queue = Rc::clone(&queue);
+            let writing = Rc::clone(&writing);
+            let services = Rc::clone(&send_services);
+            let input_target = input_target.clone();
+            spawn_local(async move {
+                loop {
+                    let Some((target, bytes)) = queue.borrow_mut().pop_front() else {
+                        break;
+                    };
+                    if input_target().as_ref() != Some(&target) {
+                        continue;
+                    }
+                    let data = encode_base64(&bytes);
+                    let result = (services.invoke)(
+                        "pty.input".to_string(),
+                        serde_json::json!({ "session_id": target.1, "data": data, "base64": true }),
+                    )
+                    .await;
+                    if result.is_err() {
+                        queue.borrow_mut().retain(|(queued, _)| queued != &target);
+                        if input_target().as_ref() == Some(&target) {
+                            error.try_set(Some("Terminal input could not be sent.".to_string()));
+                        }
+                    }
+                }
+                writing.set(false);
+            });
+        })
+    };
+
+    let composition = StoredValue::new(None);
+    let focus_input = move || {
+        if let Some(input) = input_ref.try_get_untracked().flatten() {
+            let _ = input.focus();
+        }
+    };
+    let on_keydown = {
+        let send_bytes = Rc::clone(&send_bytes);
+        move |ev: web_sys::KeyboardEvent| {
+            if ev.is_composing() || composition.get_value().is_some() || ev.key_code() == 229 {
+                return;
+            }
+            let key = ev.key();
+            let editable = ev
+                .target()
+                .and_then(|node| node.dyn_into::<web_sys::HtmlTextAreaElement>().ok())
+                .is_some();
+            if editable
+                && key.chars().count() == 1
+                && !ev.ctrl_key()
+                && !ev.alt_key()
+                && !ev.meta_key()
+            {
+                return;
+            }
+            if let keymap::KeyAction::Bytes(bytes) = keymap::encode_key(
+                &key,
+                ev.ctrl_key(),
+                ev.alt_key(),
+                ev.shift_key(),
+                ev.meta_key(),
+            ) {
+                ev.prevent_default();
+                send_bytes(bytes);
+            }
+        }
+    };
+    let on_input = {
+        let send_bytes = Rc::clone(&send_bytes);
+        move |ev: web_sys::Event| {
+            let Ok(ev) = ev.dyn_into::<web_sys::InputEvent>() else {
+                return;
+            };
+            if ev.is_composing()
+                || composition.get_value().is_some()
+                || ev.input_type() == "insertFromComposition"
+            {
+                return;
+            }
+            if let Some(text) = ev.data().filter(|text| !text.is_empty()) {
+                send_bytes(text.into_bytes());
+            }
+            if let Some(input) = input_ref.try_get_untracked().flatten() {
+                input.set_value("");
+            }
+        }
+    };
+    let on_composition_start = {
+        let input_target = input_target.clone();
+        move |_: web_sys::CompositionEvent| composition.set_value(Some(input_target()))
+    };
+    let on_composition_end = {
+        let send_bytes = Rc::clone(&send_bytes);
+        move |ev: web_sys::CompositionEvent| {
+            let mut started = None;
+            composition.update_value(|state| started = state.take().flatten());
+            if let Some(text) = ev
+                .data()
+                .filter(|text| !text.is_empty() && started.is_some() && started == input_target())
+            {
+                send_bytes(text.into_bytes());
+            }
+            if let Some(input) = input_ref.try_get_untracked().flatten() {
+                input.set_value("");
+            }
+        }
     };
 
     // Paste. The clipboard's TEXT is only readable from a `paste` event — a
@@ -641,13 +735,24 @@ pub fn TerminalContent(state: TerminalState) -> impl IntoView {
             {move || error.get().map(|e| view! {
                 <div class="px-3 py-2 text-sm text-danger" role="alert">{e}</div>
             })}
-            <canvas
-                node_ref=canvas_ref
-                tabindex="0"
-                class="flex-1 min-h-0 outline-none"
-                on:keydown=on_keydown
-                on:paste=on_paste
-            />
+            <div class="relative flex flex-1 min-h-0 flex-col" on:keydown=on_keydown on:paste=on_paste>
+                <textarea
+                    node_ref=input_ref
+                    aria-label="Terminal input"
+                    autocomplete="off"
+                    spellcheck="false"
+                    class="absolute top-0 left-0 h-px w-px opacity-0"
+                    on:input=on_input
+                    on:compositionstart=on_composition_start
+                    on:compositionend=on_composition_end
+                    on:blur=move |_| composition.set_value(None)
+                />
+                <canvas
+                    node_ref=canvas_ref
+                    class="flex-1 min-h-0 outline-none"
+                    on:click=move |_| focus_input()
+                />
+            </div>
         </div>
     }
 }
