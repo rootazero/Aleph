@@ -20,6 +20,7 @@ fn host() -> Handle {
         HostChannel::default(),
         Target::Unavailable("test transport is installed explicitly"),
         true,
+        true,
         Arc::default(),
         || {},
     )
@@ -41,7 +42,11 @@ async fn install(shared: &Shared) -> (Arc<AlephClient>, Peer, Value) {
         peer
     });
     let client = Arc::new(client.unwrap().0);
-    shared.link().install_client(client.clone());
+    shared.link().install_client(
+        client.clone(),
+        client.hello_subject(),
+        shared.voice_available,
+    );
     let binding = shared.connection()["voice_binding"].clone();
     assert!(binding.is_string());
     (client, peer, binding)

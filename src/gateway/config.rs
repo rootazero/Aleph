@@ -151,8 +151,8 @@ pub struct GatewayServerConfig {
     #[serde(default)]
     pub browser_viewer_origin: Option<String>,
     /// Directory holding the TSX Panel web package (`nsh package --target
-    /// web` output). `None` (default) leaves `/v1/panel/` unmounted. Served
-    /// only on the native TLS router, same-origin with `/v1/ws`.
+    /// web` output). `None` leaves `/v1/panel/` unmounted. Served over native
+    /// TLS or behind a configured HTTPS proxy, same-origin with `/v1/ws`.
     #[serde(default)]
     pub panel_web_dir: Option<std::path::PathBuf>,
     /// Native in-process TLS. See [`GatewayTlsConfig`].

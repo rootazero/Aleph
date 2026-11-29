@@ -106,7 +106,77 @@ pub(super) mod web_v1;
 /// questionnaire resolver. Unmounted methods return `METHOD_NOT_FOUND`.
 pub(super) const V1_METHODS: &[&str] = &[
     "health",
+    "system.info",
+    "memory.stats",
+    "memory_config.summary",
+    "memory_config.update",
+    "memory.listFacts",
+    "memory.sessions.summary",
+    "memory.sessions.preview",
+    "memory.sessions.search_summary",
+    "memory.search",
+    "runtimes.list",
+    "runtimes.refresh",
+    "cron.list",
+    "cron.runs",
+    "cron.toggle",
+    "cron.run",
+    "cron.delete",
+    "cron.create",
+    "cron.update",
+    "daemon.logs",
+    "gateway.metrics.lanes",
+    "gateway.metrics.run_concurrency",
+    "subagent.tree",
     "sessions.list",
+    "agents.list",
+    "agents.get",
+    "agents.create",
+    "agents.update",
+    "agents.set_default",
+    "agents.delete",
+    "behavior_config.get",
+    "behavior_config.update",
+    "execution_config.get",
+    "execution_config.update",
+    "providers.catalog",
+    "providers.list",
+    "providers.get",
+    "providers.setDefault",
+    "embedding_providers.list",
+    "embedding_providers.setActive",
+    "users.list",
+    "agents.files.list",
+    "agents.files.get",
+    "agents.files.set",
+    "agents.bindings",
+    "agents.teams",
+    "skills.status",
+    "skills.update",
+    "teams.list",
+    "teams.get",
+    "teams.list_tasks",
+    "teams.list_task_runs",
+    "teams.list_task_comments",
+    "teams.list_task_events",
+    "goal.list",
+    "loop.list",
+    "projects.list",
+    "projects.get",
+    "projects.rename",
+    "projects.archive",
+    "projects.member.list",
+    "projects.member.add",
+    "projects.member.remove",
+    "projects.bind_workspace",
+    "projects.channel.list",
+    "projects.channel.bind",
+    "projects.channel.unbind",
+    "projects.room_session",
+    "projects.memory.list",
+    "projects.create",
+    "projects.workspace.list",
+    "projects.workspace.read",
     aleph_protocol::panel::PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
     aleph_protocol::memory_graph::GRAPH_QUERY_METHOD,
     aleph_protocol::memory_graph::GRAPH_SEARCH_METHOD,
@@ -114,10 +184,16 @@ pub(super) const V1_METHODS: &[&str] = &[
     aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
     "chat.history",
     "chat.models.list",
+    "config.get_tool_permissions",
+    "sessions.patch",
     "chat.send",
     "chat.abort",
     "clarification.pending",
     "clarification.resolve",
+    "exec.approvals.pending",
+    "exec.approval.resolve",
+    "artifacts.summary",
+    "artifacts.read_text",
     aleph_protocol::panel_voice::VOICE_TURN_TRANSCRIBE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_CANCEL_METHOD,
@@ -141,8 +217,8 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
 /// The event topics a v1 connection may receive once it negotiated
 /// `live_events`. This list only NARROWS: a frame must first pass the shared
 /// [`event_admission::admit_event`] decision (identity, scope, ownership,
-/// projection) and then name one of these topics. It is the chat slice's
-/// run lifecycle, questionnaire notifications, and the overflow warning.
+/// projection) and then name a permitted topic. Team task notifications
+/// invalidate the scoped board and never serve as observation records.
 /// Only [`event_admission::V1EventFeed`] can produce the tool presentation
 /// topic after negotiation. Its raw source topics remain excluded.
 pub(super) const V1_EVENT_TOPICS: &[&str] = &[
@@ -156,6 +232,11 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "stream.run_joined",
     "stream.ask_user",
     "stream.clarification_ended",
+    "approval.requested",
+    "approval.resolved",
+    "approval.expired",
+    aleph_protocol::artifact::TOPIC,
+    aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
     "connection.warning",
 ];
@@ -171,7 +252,27 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
 pub(super) fn v1_event_admitted(wire: &str) -> bool {
     serde_json::from_str::<serde_json::Value>(wire)
         .ok()
-        .is_some_and(|frame| V1_EVENT_TOPICS.contains(&extract_topic_and_data(&frame).0))
+        .is_some_and(|frame| {
+            let (topic, _) = extract_topic_and_data(&frame);
+            V1_EVENT_TOPICS.contains(&topic)
+                || aleph_protocol::team_topic::team_topic_id(topic).is_some_and(|team_id| {
+                    topic["team.".len() + team_id.len()..]
+                        .strip_prefix(".task.")
+                        .is_some_and(|verb| {
+                            matches!(
+                                verb,
+                                "created"
+                                    | "updated"
+                                    | "completed"
+                                    | "failed"
+                                    | "cancelled"
+                                    | "waiting_review"
+                                    | "skipped"
+                                    | "paused"
+                            )
+                        })
+                })
+        })
 }
 
 // Bring every helper used by the orchestrator into this module's scope.

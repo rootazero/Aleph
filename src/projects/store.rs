@@ -1018,6 +1018,16 @@ impl ProjectStore {
         peer_kind: BindingPeerKind,
         peer_id: &str,
     ) -> Result<bool, ProjectError> {
+        self.unbind_conversation_from(channel_id, peer_kind, peer_id, None)
+    }
+
+    pub(crate) fn unbind_conversation_from(
+        &self,
+        channel_id: &str,
+        peer_kind: BindingPeerKind,
+        peer_id: &str,
+        expected_project_id: Option<&str>,
+    ) -> Result<bool, ProjectError> {
         let peer_kind_col = peer_kind.as_str();
         let channel_id = binding::normalize_component(channel_id);
         let peer_id = binding::normalize_component(peer_id);
@@ -1025,8 +1035,9 @@ impl ProjectStore {
             let n = conn
                 .execute(
                     "DELETE FROM project_channel_bindings
-                     WHERE channel_id = ?1 AND peer_kind = ?2 AND peer_id = ?3",
-                    rusqlite::params![channel_id, peer_kind_col, peer_id],
+                     WHERE channel_id = ?1 AND peer_kind = ?2 AND peer_id = ?3
+                       AND (?4 IS NULL OR project_id = ?4)",
+                    rusqlite::params![channel_id, peer_kind_col, peer_id, expected_project_id],
                 )
                 .map_err(db_err)?;
             Ok(n > 0)
@@ -2592,6 +2603,18 @@ mod tests {
                 .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn scoped_unbind_leaves_a_binding_in_its_current_room() {
+        let _guard = ROSTER_TEST_GUARD.lock().unwrap_or_else(|error| error.into_inner());
+        let store = fresh_store();
+        let previous = store.create("previous room", Some("u-alice"), None).unwrap();
+        let current = store.create("current room", Some("u-alice"), None).unwrap();
+        store.bind_conversation(&current.id, "slack", BindingPeerKind::Group, "C9", Some("u-alice"), None).unwrap();
+        assert!(!store.unbind_conversation_from("slack", BindingPeerKind::Group, "C9", Some(&previous.id)).unwrap());
+        assert_eq!(store.project_for_conversation("slack", BindingPeerKind::Group, "C9").unwrap(), Some(current.id.clone()));
+        assert!(store.unbind_conversation_from("slack", BindingPeerKind::Group, "C9", Some(&current.id)).unwrap());
     }
 
     /// One room may live in several conversations (Telegram + Slack). The

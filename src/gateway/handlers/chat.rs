@@ -96,6 +96,11 @@ pub(crate) struct HistoryParams {
     // Decode the cursor shape only after the session is admitted.
     #[serde(default)]
     pub scrollback: Option<serde_json::Value>,
+    #[serde(default)]
+    pub run_observation: Option<super::observation::ObservationRequest>,
+    /// A claimed room has a key before its first message writes session metadata.
+    #[serde(default)]
+    pub room_project_id: Option<String>,
 }
 
 /// Parse the `chat.history` `before` cursor into the instant it names.
@@ -539,16 +544,32 @@ pub async fn handle_history(
         }
     };
 
-    let meta = match session_manager.get_metadata(&session_key).await {
-        Ok(Some(m)) => m,
-        Ok(None) => return visibility::not_found_response(request.id),
-        Err(_) => return visibility::not_found_response(request.id), // fail closed (GC 3)
-    };
-    if !visibility::session_visible(&meta) {
-        return visibility::not_found_response(request.id); // same error as missing (GC 4)
-    }
-
     let canonical = session_key.to_key_string();
+    let room_scope = if let Some(project_id) = &params.room_project_id {
+        let store = crate::projects::ProjectStore::shared();
+        let Ok(project) = super::projects::gate_project(&store, request.id.clone(), project_id)
+        else {
+            return visibility::not_found_response(request.id);
+        };
+        if project.current_session_key.as_deref() != Some(canonical.as_str()) {
+            return visibility::not_found_response(request.id);
+        }
+        Some(crate::scope::ScopeId::Project(project.id).render())
+    } else {
+        None
+    };
+    let meta = match session_manager.get_metadata(&session_key).await {
+        Ok(Some(meta))
+            if visibility::session_visible(&meta)
+                && room_scope
+                    .as_ref()
+                    .is_none_or(|scope| meta.scope_id.as_ref() == Some(scope)) =>
+        {
+            Some(meta)
+        }
+        Ok(None) if room_scope.is_some() => None,
+        _ => return visibility::not_found_response(request.id),
+    };
     let (read, requested_before) = if let Some(scrollback) = params.scrollback {
         let scrollback: ChatHistoryScrollbackRequest = match serde_json::from_value(scrollback) {
             Ok(value) => value,
@@ -602,6 +623,27 @@ pub async fn handle_history(
             },
             None,
         )
+    };
+
+    let Some(meta) = meta else {
+        // An authorized empty room never reads orphaned transcript rows.
+        let mut result = json!({
+            "session_key": canonical, "messages": [], "count": 0, "total": 0,
+            "active_run": null, "pending": [], "active_run_elapsed_ms": null,
+            "plan": null, "session": null,
+        });
+        if matches!(read, HistoryRead::Scrollback { .. }) {
+            result["scrollback"] = json!(ChatHistoryScrollbackResponse {
+                status: if requested_before.is_none() {
+                    ScrollbackStatus::Ready
+                } else {
+                    ScrollbackStatus::StaleBoundary
+                },
+                requested_before,
+                next_before: None,
+            });
+        }
+        return JsonRpcResponse::success(request.id, result);
     };
 
     // ONE call for both answers. This used to be two — a `history_len` and
@@ -783,6 +825,10 @@ pub async fn handle_history(
             });
             if let Some(scrollback) = scrollback {
                 result["scrollback"] = json!(scrollback);
+            }
+            if let Some(observation) = params.run_observation {
+                result["run_observation"] =
+                    super::observation::observe_runs(&session_key, observation).await;
             }
             JsonRpcResponse::success(request.id, result)
         }
@@ -2549,6 +2595,65 @@ mod tests {
                  `active_run` is resolved after this gate, and a refusal that \
                  carried a result would be answering a question it just refused"
             );
+        }
+
+        #[tokio::test]
+        async fn claimed_room_history_requires_membership_key_and_matching_scope() {
+            let _guard = crate::projects::roster::TEST_GUARD
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let projects = crate::projects::ProjectStore::shared();
+            let room = projects
+                .create("empty history room", Some("u-room-member"), None)
+                .unwrap();
+            let key = SessionKey::project_room("main", &room.id);
+            let temp = tempfile::tempdir().unwrap();
+            let sessions = store(&temp);
+            let params = |key: &SessionKey| {
+                json!({
+                    "session_key": key.to_key_string(),
+                    "room_project_id": room.id,
+                    "scrollback": {},
+                })
+            };
+            let read = |user: &str, params| {
+                CALLER_USER.scope(Some(user.to_owned()), history_response(&sessions, params))
+            };
+            let unclaimed = read("u-room-member", params(&key)).await;
+            assert_eq!(unclaimed.error.unwrap().code, RESOURCE_NOT_FOUND);
+
+            projects
+                .claim_session_key(&room.id, &key.to_key_string())
+                .unwrap();
+            let empty = read("u-room-member", params(&key)).await.result.unwrap();
+            assert_eq!(empty["session_key"], key.to_key_string());
+            assert_eq!(empty["messages"], json!([]));
+            assert_eq!(empty["scrollback"]["status"], "ready");
+            let mut invalid = params(&key);
+            invalid["scrollback"]["before"] = json!("malformed");
+            assert_eq!(
+                read("u-room-member", invalid).await.error.unwrap().code,
+                INVALID_PARAMS
+            );
+
+            for (user, requested) in [
+                ("u-room-outsider", key.clone()),
+                ("u-room-member", SessionKey::main("unrelated")),
+            ] {
+                let denied = read(user, params(&requested)).await;
+                assert!(denied.result.is_none());
+                assert_eq!(denied.error.unwrap().code, RESOURCE_NOT_FOUND);
+            }
+
+            with_scope(
+                Some(ScopeAttribution::personal("u-room-member")),
+                sessions.get_or_create(&key),
+            )
+            .await
+            .unwrap();
+            let mismatched = read("u-room-member", params(&key)).await;
+            assert!(mismatched.result.is_none());
+            assert_eq!(mismatched.error.unwrap().code, RESOURCE_NOT_FOUND);
         }
 
         #[tokio::test]

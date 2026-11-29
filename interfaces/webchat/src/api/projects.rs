@@ -324,6 +324,7 @@ impl ProjectsApi {
             channel_id: channel_id.to_string(),
             peer_kind,
             peer_id: peer_id.to_string(),
+            expected_project_id: None,
         })?;
         let result = state.rpc_call("projects.channel.unbind", params).await?;
         serde_json::from_value(result).map_err(|e| e.to_string())

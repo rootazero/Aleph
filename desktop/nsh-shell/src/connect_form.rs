@@ -81,6 +81,8 @@ pub(crate) struct Switch {
     pub(crate) operation: Signal<bool>,
     #[cfg(feature = "embedded-core")]
     pub(crate) service: LocalService,
+    #[cfg(feature = "embedded-core")]
+    pub(crate) start_bundled: bool,
 }
 
 /// The server `view` shows or is starting; the form and the remote check
@@ -163,6 +165,13 @@ impl Switch {
         }
     }
 
+    #[cfg(feature = "embedded-core")]
+    pub(crate) fn start_local(&self) {
+        if self.start_bundled {
+            self.service.start();
+        }
+    }
+
     fn use_local(&self) {
         if self.operation.get_untracked() {
             return;
@@ -170,7 +179,7 @@ impl Switch {
         self.next_request();
         self.save(&ConnectionTarget::Local);
         #[cfg(feature = "embedded-core")]
-        self.service.start();
+        self.start_local();
         self.view.set(View::Starting);
     }
 
@@ -401,6 +410,8 @@ mod tests {
                 Box::new(|| Ok(())),
                 Box::new(|| Ok(false)),
             ),
+            #[cfg(feature = "embedded-core")]
+            start_bundled: true,
         };
         let request = switch.next_request();
         switch.open_form();

@@ -70,6 +70,23 @@ pub async fn handle_list(
     store: Arc<MarkdownSessionStore>,
     gateway_store: Arc<dyn SessionStore>,
 ) -> JsonRpcResponse {
+    list_sessions(request, store, gateway_store, false).await
+}
+
+pub async fn handle_summary(
+    request: JsonRpcRequest,
+    store: Arc<MarkdownSessionStore>,
+    gateway_store: Arc<dyn SessionStore>,
+) -> JsonRpcResponse {
+    list_sessions(request, store, gateway_store, true).await
+}
+
+async fn list_sessions(
+    request: JsonRpcRequest,
+    store: Arc<MarkdownSessionStore>,
+    gateway_store: Arc<dyn SessionStore>,
+    summary: bool,
+) -> JsonRpcResponse {
     let params: ListSessionsParams = match request.params {
         Some(p) => match serde_json::from_value(p) {
             Ok(params) => params,
@@ -201,6 +218,29 @@ pub async fn handle_list(
     // page exists exactly when more visible rows follow the current one.
     let has_more = total > params.offset.saturating_add(limit);
 
+    if summary {
+        let sessions: Vec<_> = sessions
+            .iter()
+            .map(|row| {
+                json!({
+                    "session_id": row.session_id,
+                    "agent_id": row.agent_id,
+                    "workspace_id": row.workspace_id,
+                    "started_at": row.started_at,
+                    "ended_at": row.ended_at,
+                    "duration_seconds": row.duration_seconds,
+                    "message_count": row.message_count,
+                    "tool_call_count": row.tool_call_count,
+                    "compression_status": row.compression_status,
+                })
+            })
+            .collect();
+        return JsonRpcResponse::success(
+            request.id,
+            json!({ "sessions": sessions, "total": total, "has_more": has_more }),
+        );
+    }
+
     JsonRpcResponse::success(
         request.id,
         json!(ListSessionsResponse {
@@ -273,6 +313,7 @@ mod tests {
     use super::*;
     use crate::gateway::caller_identity::CALLER_USER;
     use crate::gateway::session_manager::{SessionManager, SessionManagerConfig};
+    use crate::memory::store::session::MessageRole;
     use crate::scope::{with_scope, ScopeAttribution};
     use tempfile::TempDir;
 
@@ -473,6 +514,27 @@ mod tests {
                 .collect();
             assert_eq!(ids, expected);
         }
+
+        let response = CALLER_USER
+            .scope(
+                Some("u-alice".to_string()),
+                handle_summary(
+                    JsonRpcRequest::new("memory.sessions.summary", None, Some(json!(2))),
+                    store,
+                    gateway,
+                ),
+            )
+            .await;
+        assert!(response.error.is_none(), "{:?}", response.error);
+        let result = response.result.unwrap();
+        assert_eq!(result["total"], 2);
+        let rows = result["sessions"].as_array().unwrap();
+        assert_eq!(rows[0]["session_id"], newest);
+        assert_eq!(rows[1]["session_id"], oldest);
+        for row in rows {
+            assert!(row.get("transcript_path").is_none());
+            assert!(row.get("tool_outputs_path").is_none());
+        }
     }
 
     fn test_metadata(session_id: &str) -> SessionMetadata {
@@ -491,6 +553,113 @@ mod tests {
             compression_status: CompressionStatus::Pending,
             tags: Vec::new(),
         }
+    }
+
+    #[tokio::test]
+    async fn archive_preview_authorizes_the_transcript_and_preserves_utf8_at_the_limit() {
+        let temp = TempDir::new().unwrap();
+        let archive = Arc::new(MarkdownSessionStore::new(temp.path()).await.unwrap());
+        let gateway = test_store(&temp);
+        let id = seed(gateway.clone(), "agent", "u-alice").await;
+        archive.create_session(test_metadata(&id)).await.unwrap();
+        let folder = temp
+            .path()
+            .join("raw/sessions")
+            .join(crate::memory::store::markdown::session_directory_key(&id));
+        let body = "x".repeat(64 * 1024 - 1);
+        tokio::fs::write(
+            folder.join("transcript.md"),
+            format!("{body}é beyond the preview"),
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(folder.join("tool_outputs.md"), "Synthetic tool output.\n")
+            .await
+            .unwrap();
+        for (params, expected) in [
+            (
+                json!({ "session_id": id }),
+                json!({ "session_id": id, "text": body, "truncated": true }),
+            ),
+            (
+                json!({ "session_id": id, "section": "tool_outputs" }),
+                json!({ "session_id": id, "text": "Synthetic tool output.\n", "truncated": false }),
+            ),
+        ] {
+            for caller in ["u-alice", "u-bob"] {
+                let response = CALLER_USER
+                    .scope(
+                        Some(caller.to_string()),
+                        handle_preview(
+                            JsonRpcRequest::new(
+                                "memory.sessions.preview",
+                                Some(params.clone()),
+                                Some(json!(1)),
+                            ),
+                            archive.clone(),
+                            gateway.clone(),
+                        ),
+                    )
+                    .await;
+                if caller == "u-alice" {
+                    assert_eq!(response.result.unwrap(), expected);
+                } else {
+                    assert_eq!(
+                        response.error.unwrap().code,
+                        crate::gateway::protocol::RESOURCE_NOT_FOUND
+                    );
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn archive_search_filters_before_limit_and_returns_plain_excerpts() {
+        let temp = TempDir::new().unwrap();
+        let archive = Arc::new(MarkdownSessionStore::new(temp.path()).await.unwrap());
+        let gateway = test_store(&temp);
+        let own = seed(gateway.clone(), "agent", "u-alice").await;
+        let foreign_key = SessionKey::main("agent").with_epoch(1);
+        with_scope(
+            Some(ScopeAttribution::personal("u-bob")),
+            gateway.get_or_create(&foreign_key),
+        )
+        .await
+        .unwrap();
+        let foreign = foreign_key.to_key_string();
+        for (id, timestamp, content) in [
+            (&own, 1000, "Shared phrase in Alice's own transcript."),
+            (&foreign, 2000, "Shared phrase and a foreign-only marker."),
+        ] {
+            let mut metadata = test_metadata(id);
+            metadata.started_at = timestamp;
+            archive.create_session(metadata).await.unwrap();
+            archive
+                .append_transcript(id, timestamp, MessageRole::User, content)
+                .await
+                .unwrap();
+        }
+        let response = CALLER_USER
+            .scope(
+                Some("u-alice".to_string()),
+                handle_search_summary(
+                    JsonRpcRequest::new(
+                        "memory.sessions.search_summary",
+                        Some(json!({ "query": "Shared phrase", "limit": 1 })),
+                        Some(json!(1)),
+                    ),
+                    archive,
+                    gateway,
+                ),
+            )
+            .await;
+        let result = response.result.unwrap();
+        let hits = result["results"].as_array().unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0]["session_id"], own);
+        let excerpt = hits[0]["excerpt"].as_str().unwrap();
+        assert!(excerpt.contains("Alice's own transcript"));
+        assert!(!excerpt.contains("<mark>"));
     }
 
     #[test]
@@ -513,6 +682,67 @@ pub struct GetSessionResponse {
     pub transcript: String,
     pub tool_outputs: String,
     pub attachments: Vec<crate::memory::store::session::AttachmentInfo>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+enum ArchivePreviewSection {
+    #[default]
+    Transcript,
+    ToolOutputs,
+}
+
+#[derive(Deserialize)]
+struct ArchivePreviewParams {
+    session_id: String,
+    #[serde(default)]
+    section: ArchivePreviewSection,
+}
+
+/// Return an authorized, bounded archive preview without storage paths.
+pub async fn handle_preview(
+    request: JsonRpcRequest,
+    store: Arc<MarkdownSessionStore>,
+    gateway_store: Arc<dyn SessionStore>,
+) -> JsonRpcResponse {
+    let Some(params) = request
+        .params
+        .and_then(|value| serde_json::from_value::<ArchivePreviewParams>(value).ok())
+    else {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Invalid archive preview request",
+        );
+    };
+    if !session_id_is_safe(&params.session_id) {
+        return visibility::not_found_response(request.id);
+    }
+    let Ok(metadata) = store.get_session_metadata(&params.session_id).await else {
+        return visibility::not_found_response(request.id);
+    };
+    if metadata.session_id != params.session_id
+        || !raw_session_visible(&gateway_store, &params.session_id, &metadata).await
+    {
+        return visibility::not_found_response(request.id);
+    }
+    let preview = match params.section {
+        ArchivePreviewSection::Transcript => {
+            store.read_transcript_preview(&params.session_id).await
+        }
+        ArchivePreviewSection::ToolOutputs => {
+            store.read_tool_outputs_preview(&params.session_id).await
+        }
+    };
+    match preview {
+        Ok((text, truncated)) => JsonRpcResponse::success(
+            request.id,
+            json!({ "session_id": params.session_id, "text": text, "truncated": truncated }),
+        ),
+        Err(_) => {
+            JsonRpcResponse::error(request.id, INTERNAL_ERROR, "Archive preview is unavailable")
+        }
+    }
 }
 
 /// Get full session data (metadata, transcript, tool_outputs, attachments).
@@ -630,6 +860,50 @@ pub struct SearchSessionsParams {
 
 const fn default_search_limit() -> usize {
     10
+}
+
+/// Search only the authorized archive and return plain display excerpts.
+pub async fn handle_search_summary(
+    request: JsonRpcRequest,
+    store: Arc<MarkdownSessionStore>,
+    gateway_store: Arc<dyn SessionStore>,
+) -> JsonRpcResponse {
+    let Some(params) = request
+        .params
+        .and_then(|value| serde_json::from_value::<SearchSessionsParams>(value).ok())
+    else {
+        return JsonRpcResponse::error(request.id, INVALID_PARAMS, "Expected search query");
+    };
+    let query = params.query.trim();
+    if query.is_empty() || query.chars().take(257).count() > 256 {
+        return JsonRpcResponse::error(
+            request.id,
+            INVALID_PARAMS,
+            "Expected a query of 1–256 characters",
+        );
+    }
+    let agent = params.agent_id.as_deref();
+    let Ok(visible_ids) = visible_session_ids(&gateway_store, agent).await else {
+        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, "Session search is unavailable");
+    };
+    let Ok(matches) = store
+        .search_visible_transcripts(query, agent, params.limit.min(20), visible_ids.as_ref())
+        .await
+    else {
+        return JsonRpcResponse::error(request.id, INTERNAL_ERROR, "Session search is unavailable");
+    };
+    let matches: Vec<_> = matches
+        .into_iter()
+        .map(|row| {
+            json!({
+                "session_id": row.session_id,
+                "agent_id": row.agent_id,
+                "started_at": row.started_at,
+                "excerpt": row.snippet.chars().take(512).collect::<String>(),
+            })
+        })
+        .collect();
+    JsonRpcResponse::success(request.id, json!({ "results": matches }))
 }
 
 #[derive(Debug, Serialize)]

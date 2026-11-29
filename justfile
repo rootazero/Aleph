@@ -350,7 +350,7 @@ panel-tsx-bundle:
     nsh check {{panel_tsx_dir}}
     nsh build {{panel_tsx_dir}} -o {{panel_tsx_dir}}/out-bundle
 
-# Run the NSH shell with the embedded TSX Panel (macOS), talking to an
+# Run the NSH shell with the embedded TSX Panel (macOS or Linux), talking to an
 # already-running Gateway over its Desktop IPC socket (an absolute path).
 shell-tsx-dev socket: panel-tsx-bundle
     ALEPH_SHELL_PANEL=tsx ALEPH_SHELL_PANEL_IPC={{socket}} cargo run -p aleph-nsh-shell --features tsx-panel

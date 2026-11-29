@@ -6,6 +6,7 @@ use axum::{
     http::{header, Request, StatusCode},
     Router,
 };
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 use crate::gateway::{
@@ -54,19 +55,16 @@ async fn exchange(
 }
 
 #[tokio::test]
-async fn exchange_is_explicit_and_native_tls_only() {
+async fn exchange_requires_an_https_listener() {
     let (gateway, _, manager) = fixture(true);
-    let app = gateway.native_tls_router(
-        gateway.build_shared_state(),
-        tokio_util::sync::CancellationToken::new(),
-    );
+    let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))
         .unwrap();
     let origin = Some("https://localhost:8443");
     let body = serde_json::json!({"bootstrap_ticket": ticket});
     // `build_router` can be served by a wrapper without TLS, even when the
-    // config intends native TLS. Only the TLS listener mounts these routes.
+    // config intends native TLS. Network listeners mount these routes.
     assert_ne!(
         exchange(gateway.build_router(), origin, body.clone())
             .await
@@ -136,10 +134,7 @@ async fn exchange_is_explicit_and_native_tls_only() {
 #[tokio::test]
 async fn web_pairing_requires_an_explicit_active_user_without_changing_legacy_pairing() {
     let (gateway, store, manager) = fixture(true);
-    let app = gateway.native_tls_router(
-        gateway.build_shared_state(),
-        tokio_util::sync::CancellationToken::new(),
-    );
+    let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
     let origin = Some("https://localhost:8443");
     let unbound = manager.create_bootstrap_ticket(None, None).unwrap();
     let inactive = manager
@@ -388,7 +383,7 @@ async fn web_socket_requires_hello_and_keeps_member_scope() {
     }
     let observed = Arc::new(std::sync::Mutex::new(Observed::default()));
     let router = gateway
-        .native_tls_router(gateway.build_shared_state(), stop.clone())
+        .network_router(gateway.build_shared_state(), stop.clone(), true)
         .layer(axum::middleware::from_fn({
             let observed = observed.clone();
             let alternate_origin = alternate_origin.clone();
@@ -549,10 +544,7 @@ async fn get_panel(app: Router, path: &str) -> axum::response::Response {
 #[tokio::test]
 async fn panel_route_absent_when_unconfigured() {
     let (gateway, _, _) = fixture(true);
-    let app = gateway.native_tls_router(
-        gateway.build_shared_state(),
-        tokio_util::sync::CancellationToken::new(),
-    );
+    let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
     let response = get_panel(app, "/v1/panel/index.html").await;
     assert_eq!(response.status(), StatusCode::NOT_FOUND);
 }
@@ -563,10 +555,7 @@ async fn panel_route_serves_index_with_csp() {
     std::fs::write(root.path().join("index.html"), "<!doctype html>panel").unwrap();
     let (mut gateway, _, _) = fixture(true);
     gateway.config.panel_web_dir = Some(root.path().to_path_buf());
-    let app = gateway.native_tls_router(
-        gateway.build_shared_state(),
-        tokio_util::sync::CancellationToken::new(),
-    );
+    let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
     for path in ["/v1/panel/", "/v1/panel/index.html"] {
         let response = get_panel(app.clone(), path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
@@ -582,6 +571,84 @@ async fn panel_route_serves_index_with_csp() {
 }
 
 #[tokio::test]
+async fn proxy_panel_requires_tls_from_a_configured_peer() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("index.html"), "<!doctype html>panel").unwrap();
+    let (mut gateway, _, manager) = fixture(false);
+    gateway.config.trusted_proxy_enabled = true;
+    gateway.config.trusted_proxy_ips = vec!["127.0.0.1".parse().unwrap()];
+    let stop = CancellationToken::new();
+    let unconfigured = gateway.network_router(gateway.build_shared_state(), stop.clone(), false);
+    let response = get_panel(unconfigured.clone(), "/v1/panel/").await;
+    let fallback = axum::body::to_bytes(response.into_body(), 1_048_576)
+        .await
+        .unwrap();
+    assert_ne!(fallback.as_ref(), b"<!doctype html>panel");
+    let response = unconfigured
+        .oneshot(Request::post("/v1/session").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    gateway.config.panel_web_dir = Some(root.path().to_path_buf());
+    let app = gateway.network_router(gateway.build_shared_state(), stop, false);
+    let ticket = manager
+        .create_bootstrap_ticket(None, Some("member-fixture"))
+        .unwrap();
+    let body = serde_json::json!({"bootstrap_ticket": ticket}).to_string();
+    let send = |peer: &str, proto: &[&str], origin: &str, session: bool| {
+        let mut request = if session {
+            Request::post("/v1/session").header(header::CONTENT_TYPE, "application/json")
+        } else {
+            Request::get("/v1/panel/")
+        };
+        request = request
+            .header(header::HOST, "panel.example.test")
+            .header(header::ORIGIN, origin)
+            .header("x-forwarded-for", "203.0.113.7")
+            .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        for value in proto {
+            request = request.header("x-forwarded-proto", *value);
+        }
+        let body = if session {
+            Body::from(body.clone())
+        } else {
+            Body::empty()
+        };
+        app.clone().oneshot(request.body(body).unwrap())
+    };
+    let origin = "https://panel.example.test";
+    for session in [false, true] {
+        for (peer, proto) in [
+            ("127.0.0.2:45000", &["https"][..]),
+            ("127.0.0.1:45000", &[][..]),
+            ("127.0.0.1:45000", &["http"][..]),
+            ("127.0.0.1:45000", &["https", "http"][..]),
+        ] {
+            let response = send(peer, proto, origin, session).await.unwrap();
+            assert_eq!(response.status(), StatusCode::FORBIDDEN, "{peer} {proto:?}");
+            assert!(!response.headers().contains_key(header::SET_COOKIE));
+        }
+    }
+    let peer = "127.0.0.1:45000";
+    let response = send(peer, &["https"], "https://other.example.test", true)
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    let response = send(peer, &["https"], origin, false).await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = axum::body::to_bytes(response.into_body(), 1_048_576)
+        .await
+        .unwrap();
+    assert_eq!(body.as_ref(), b"<!doctype html>panel");
+    let response = send(peer, &["https"], origin, true).await.unwrap();
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert!(response.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .contains("; Secure"));
+}
+
+#[tokio::test]
 async fn panel_route_rejects_traversal() {
     let root = tempfile::tempdir().unwrap();
     let package = root.path().join("package");
@@ -589,10 +656,7 @@ async fn panel_route_rejects_traversal() {
     std::fs::write(root.path().join("secret.txt"), "outside").unwrap();
     let (mut gateway, _, _) = fixture(true);
     gateway.config.panel_web_dir = Some(package);
-    let app = gateway.native_tls_router(
-        gateway.build_shared_state(),
-        tokio_util::sync::CancellationToken::new(),
-    );
+    let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
     for path in ["/v1/panel/../secret.txt", "/v1/panel/%2e%2e/secret.txt"] {
         let response = get_panel(app.clone(), path).await;
         assert_ne!(response.status(), StatusCode::OK, "{path}");
@@ -646,7 +710,7 @@ async fn voice_turn_v1_ingress_is_server_derived() {
     media.mount(gateway.handlers_mut());
     let tts_calls = mount_synthesis_bytes(gateway.handlers_mut(), 786_000);
     let stop = CancellationToken::new();
-    let app = gateway.native_tls_router(gateway.build_shared_state(), stop.clone());
+    let app = gateway.network_router(gateway.build_shared_state(), stop.clone(), true);
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))
         .unwrap();
@@ -953,7 +1017,7 @@ async fn blocked_voice_turn_web(cancel: bool) {
     let provider = BlockedSttFixture::new(gateway.handlers_mut()).await;
     let lanes = gateway.lane_manager.clone();
     let stop = tokio_util::sync::CancellationToken::new();
-    let app = gateway.native_tls_router(gateway.build_shared_state(), stop.clone());
+    let app = gateway.network_router(gateway.build_shared_state(), stop.clone(), true);
     let origin = "https://localhost:8443";
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))

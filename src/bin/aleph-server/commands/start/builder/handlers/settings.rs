@@ -566,6 +566,12 @@ pub(in crate::commands::start) fn register_config_handlers(
     );
     register_handler!(
         server,
+        "memory_config.summary",
+        memory_config::handle_summary,
+        config
+    );
+    register_handler!(
+        server,
         "memory_config.update",
         memory_config::handle_update,
         config,

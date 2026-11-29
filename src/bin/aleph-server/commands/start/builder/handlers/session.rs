@@ -223,6 +223,13 @@ pub(in crate::commands::start) fn register_artifact_handlers(
     );
     register_handler!(
         server,
+        "artifacts.summary",
+        artifact_handlers::handle_summary,
+        store,
+        session_store
+    );
+    register_handler!(
+        server,
         "artifacts.read_text",
         artifact_handlers::handle_read_text,
         store,

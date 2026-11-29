@@ -566,6 +566,7 @@ fn playback_queued_start_cannot_cross_the_panel_host_hide_show_edge() {
         nsh_engine::HostChannel::default(),
         Target::Unavailable("the playback fixture installs a fake connection"),
         true,
+        true,
         gate.clone(),
         || {},
     )
