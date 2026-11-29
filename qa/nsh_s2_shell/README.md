@@ -57,7 +57,7 @@ Add `--observation` to exercise the actual Teams board through Chromium. The fix
 
 ## Memory Nebula fixtures / 记忆星云夹具
 
-Add `--gateway-behavior` to verify the administrator's reply delivery setting at 390 px. The fixture checks the real Core write, immediate readback, and the persisted `behavior.output_mode` in its isolated configuration.
+`--gateway-behavior` 在 390 px 验证外观与回复模式书签、浏览器前进后退和刷新，再检查管理员提交的 Core 写入、即时读回及隔离配置内的 `behavior.output_mode`。/ At 390 px, `--gateway-behavior` checks the Appearance and Behavior bookmarks, browser history and reload, then verifies the administrator’s write, Core readback and persisted `behavior.output_mode`.
 
 Add `--provider-settings` to switch the default between two synthetic model providers. The fixture verifies both Core reads, the persisted default, and omission of credential fields at 390 px.
 

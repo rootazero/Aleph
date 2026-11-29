@@ -85,7 +85,15 @@ const AXES: Axis[] = [
   },
 ];
 
+const SETTINGS_SECTIONS = ["all", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory"] as const;
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+
+export function isSettingsSection(value: unknown): value is SettingsSection {
+  return SETTINGS_SECTIONS.some((section) => section === value);
+}
+
 export function Settings(props: {
+  section: () => SettingsSection;
   prefs: () => Prefs;
   fontScaleSupported: () => boolean;
   saveFailed: () => boolean;
@@ -101,58 +109,63 @@ export function Settings(props: {
   const sdk = props.gatewaySdk();
   cleanup(() => sdk?.dispose());
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
+  const shows = (section: SettingsSection) => props.section() === "all" || props.section() === section;
   return (
     <Scroll class="flex-1">
       <View class={`p-4 ${gap()}`}>
         <If when={props.saveFailed()}>
           <Text class="text-destructive">This device did not save your settings; they last until the Panel restarts.</Text>
         </If>
-        <Text class="text-lg text-foreground">Appearance</Text>
-        <Each of={AXES} key={(axis) => axis.axis}>
-          {(axis) => (
-            <View class={gap()}>
-              <Text class="text-muted-foreground">{axis().title}</Text>
-              <View class={`flex-row flex-wrap ${gap()}`}>
-                <Each of={axis().options} key={(option) => option.value}>
-                  {(option) => {
-                    const chosen = () => props.prefs().appearance[axis().axis] === option().value;
-                    return (
-                      <Button
-                        accessibilityLabel={`${axis().title} ${option().value}`}
-                        onPress={() => props.onAppearance(axis().axis, option().value)}
-                        class={`rounded-(--radius) border px-3 py-1 ${chosen() ? "border-primary" : "border-border"}`}
-                      >
-                        <Text class={chosen() ? "text-foreground" : "text-muted-foreground"}>
-                          {chosen() ? `${option().label} ✓` : option().label}
-                        </Text>
-                      </Button>
-                    );
-                  }}
-                </Each>
+        <If when={shows("appearance")}>
+          <Text class="text-lg text-foreground">Appearance</Text>
+          <Each of={AXES} key={(axis) => axis.axis}>
+            {(axis) => (
+              <View class={gap()}>
+                <Text class="text-muted-foreground">{axis().title}</Text>
+                <View class={`flex-row flex-wrap ${gap()}`}>
+                  <Each of={axis().options} key={(option) => option.value}>
+                    {(option) => {
+                      const chosen = () => props.prefs().appearance[axis().axis] === option().value;
+                      return (
+                        <Button
+                          accessibilityLabel={`${axis().title} ${option().value}`}
+                          onPress={() => props.onAppearance(axis().axis, option().value)}
+                          class={`rounded-(--radius) border px-3 py-1 ${chosen() ? "border-primary" : "border-border"}`}
+                        >
+                          <Text class={chosen() ? "text-foreground" : "text-muted-foreground"}>
+                            {chosen() ? `${option().label} ✓` : option().label}
+                          </Text>
+                        </Button>
+                      );
+                    }}
+                  </Each>
+                </View>
+                <If when={axis().axis === "fontScale" && !props.fontScaleSupported()}>
+                  <Text class="text-muted-foreground">Not supported here</Text>
+                </If>
               </View>
-              <If when={axis().axis === "fontScale" && !props.fontScaleSupported()}>
-                <Text class="text-muted-foreground">Not supported here</Text>
-              </If>
-            </View>
-          )}
-        </Each>
-
-        <Text class="text-lg text-foreground">Shortcuts</Text>
-        <Each of={props.shortcuts()} key={(row) => row.id}>
-          {(row) => <ShortcutEditor row={row} labelOf={props.labelOf} onBinding={props.onBinding} />}
-        </Each>
-
-        <Text class="text-lg text-foreground">Menu</Text>
-        <If when={props.view()} else={<Text class="text-muted-foreground">Connect to Aleph to arrange the menu.</Text>}>
-          {(current) => <LayoutEditor view={current()} onMove={props.onMove} onHidden={props.onHidden} />}
+            )}
+          </Each>
         </If>
-        {sdk && <GatewayBehavior sdk={sdk} />}
-        {sdk && <GatewayProviders sdk={sdk} />}
-        {sdk && <GatewayEmbeddingProviders sdk={sdk} />}
-        {sdk && <GatewayExecution sdk={sdk} />}
-        {sdk && <SessionArchive sdk={sdk} />}
-        {sdk && <GatewaySkills sdk={sdk} />}
-        {sdk && <GatewayMemory sdk={sdk} />}
+
+        <If when={props.section() === "all"}>
+          <Text class="text-lg text-foreground">Shortcuts</Text>
+          <Each of={props.shortcuts()} key={(row) => row.id}>
+            {(row) => <ShortcutEditor row={row} labelOf={props.labelOf} onBinding={props.onBinding} />}
+          </Each>
+
+          <Text class="text-lg text-foreground">Menu</Text>
+          <If when={props.view()} else={<Text class="text-muted-foreground">Connect to Aleph to arrange the menu.</Text>}>
+            {(current) => <LayoutEditor view={current()} onMove={props.onMove} onHidden={props.onHidden} />}
+          </If>
+        </If>
+        <If when={sdk && shows("behavior")}>{() => sdk && <GatewayBehavior sdk={sdk} />}</If>
+        <If when={sdk && shows("providers")}>{() => sdk && <GatewayProviders sdk={sdk} />}</If>
+        <If when={sdk && shows("embedding-providers")}>{() => sdk && <GatewayEmbeddingProviders sdk={sdk} />}</If>
+        <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
+        <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} />}</If>
+        <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} />}</If>
+        <If when={sdk && shows("memory")}>{() => sdk && <GatewayMemory sdk={sdk} />}</If>
       </View>
     </Scroll>
   );

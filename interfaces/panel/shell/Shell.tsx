@@ -23,7 +23,7 @@ import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
-import { Settings } from "./Settings";
+import { isSettingsSection, Settings, type SettingsSection } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
 import type { PanelTab, PanelView, Slot } from "./view";
@@ -32,9 +32,11 @@ const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: n
 const OVERVIEW = "aleph:overview";
 const DASHBOARD_SECTIONS = new Set<DashboardSection>(["overview", "runtimes", "jobs", "usage", "logs", "subagents"]);
 
-type WebRoute = PanelRoute | { overlay: "more" };
+type WebRoute = PanelRoute | { overlay: "more" } | { settings: SettingsSection };
 
 function readWebRoute(route: unknown): WebRoute | null {
+  const settings = (route as { settings?: unknown } | null)?.settings;
+  if (isSettingsSection(settings)) return { settings };
   if ((route as { overlay?: unknown } | null)?.overlay === "more") return { overlay: "more" };
   const section = (route as { section?: unknown } | null)?.section;
   if (typeof section === "string" && DASHBOARD_SECTIONS.has(section as DashboardSection)) {
@@ -57,7 +59,8 @@ export function Shell() {
   const generation = signal(0);
   const view = signal<PanelView | null>(null);
   const notice = signal<string | null>(null);
-  const settingsOpen = signal(false);
+  const settingsSection = signal<SettingsSection | null>(null);
+  const settingsOpen = () => settingsSection() !== null;
   const moreOpen = signal(false);
   const prefs = signal<Prefs | null>(null);
   const fontScaleSupported = signal(true);
@@ -102,6 +105,12 @@ export function Shell() {
       initialRoute = Promise.resolve(route);
       return false;
     }
+    if (route && "settings" in route) {
+      moreOpen.set(false);
+      settingsSection.set(route.settings);
+      return false;
+    }
+    settingsSection.set(null);
     if (route && "overlay" in route) {
       moreOpen.set(true);
       return false;
@@ -162,7 +171,7 @@ export function Shell() {
         webRoute.set(null);
         view.set(null);
         notice.set(null);
-        settingsOpen.set(false);
+        settingsSection.set(null);
       }
       connection.set(next);
     });
@@ -301,7 +310,8 @@ export function Shell() {
   });
 
   const openModule = (key: string) => {
-    settingsOpen.set(false);
+    const replaceRoute = settingsOpen() || moreOpen();
+    settingsSection.set(null);
     if (platform.os === "web" && host.available()) {
       // Clear a consumed deep link before remounting a module. The URL update
       // is asynchronous and must not briefly reopen the previous module.
@@ -312,10 +322,20 @@ export function Shell() {
         webRoute.set(null);
         access.navigate(key);
       }
-      navigateWeb({ section: null }, moreOpen());
+      navigateWeb({ section: null }, replaceRoute);
     } else access.navigate(key);
     moreOpen.set(false);
   };
+
+  function toggleSettings() {
+    const open = !settingsOpen();
+    const replace = moreOpen() || !open;
+    moreOpen.set(false);
+    settingsSection.set(open ? "all" : null);
+    if (platform.os === "web" && host.available() && view()) {
+      navigateWeb(open ? { settings: "all" } : { section: null }, replace);
+    }
+  }
 
   function showMore(open: boolean) {
     if (moreOpen() === open) return;
@@ -336,7 +356,7 @@ export function Shell() {
     ...shellCommands(
       {
         palette: () => paletteOpen.update((open) => !open),
-        settings: () => settingsOpen.update((open) => !open),
+        settings: toggleSettings,
         toggleScheme: () => void changeAppearance("mode", colorScheme() === "dark" ? "light" : "dark"),
         reconnect: () => {
           if (host.available()) void host.call("aleph.connect", null);
@@ -435,7 +455,7 @@ export function Shell() {
               compact={() => horizontalSizeClass() === "compact"}
               density={() => current().density}
               onOpen={openModule}
-              onSettings={() => settingsOpen.update((open) => !open)}
+              onSettings={toggleSettings}
               onMore={() => showMore(true)}
             />
           </If>
@@ -461,6 +481,7 @@ export function Shell() {
               }
             >
               <Settings
+                section={() => settingsSection() ?? "all"}
                 prefs={current}
                 fontScaleSupported={fontScaleSupported}
                 saveFailed={prefsSaveFailed}
