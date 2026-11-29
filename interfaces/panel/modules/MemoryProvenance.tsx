@@ -2,9 +2,10 @@ import { cleanup, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
 
-type NoteAddress = { agent_id: string; node_id: string };
+type TraceKind = "note" | "raw";
 type Trace = {
   target: string;
+  notes: string[];
   note_sources?: Array<{ note_path: string; source_path: string; status: "available" | "unavailable" | "not_visited" }>;
   facts?: Array<{ note_path: string; fact_idx: number; text: string; origin: string; inferred: boolean; source_id?: string }>;
   evidence: Array<{ raw_id: string; via_note?: string; via_session?: string; content?: string; pruned: boolean }>;
@@ -14,7 +15,8 @@ type Trace = {
 
 const sourceStatus = { available: "Available", unavailable: "Unavailable", not_visited: "Not checked within the trace limit" };
 
-export function NoteSources(props: { sdk: PanelSdk; address: NoteAddress }) {
+export function MemoryProvenance(props: { sdk: PanelSdk; agentId: string; target: string; kind: TraceKind }) {
+  const noun = () => props.kind === "note" ? "sources" : "provenance";
   const open = signal(false);
   const busy = signal(false);
   const trace = signal<Trace | null>(null);
@@ -23,19 +25,21 @@ export function NoteSources(props: { sdk: PanelSdk; address: NoteAddress }) {
   cleanup(() => { request += 1; });
 
   async function load() {
-    const target = props.address;
+    const { agentId, target, kind } = props;
     const version = ++request;
     const current = () => version === request && props.sdk.active()
-      && props.address.agent_id === target.agent_id && props.address.node_id === target.node_id;
+      && props.agentId === agentId && props.target === target && props.kind === kind;
     trace.set(null);
     failed.set(false);
     busy.set(true);
     try {
       const result = await props.sdk.invoke("memory.trace", {
-        agent_id: target.agent_id, target: target.node_id, kind: "note", max_results: 20, exact_partition: true,
+        agent_id: agentId, target, kind, max_results: 20, exact_partition: true,
       }) as Trace;
       if (!current()) return;
-      if (result?.target !== target.node_id || !Array.isArray(result.evidence)) throw new Error("Invalid note trace.");
+      if (result?.target !== target || !Array.isArray(result.evidence) || !Array.isArray(result.notes)) {
+        throw new Error("Invalid memory trace.");
+      }
       trace.set(result);
     } catch {
       if (current()) failed.set(true);
@@ -56,12 +60,16 @@ export function NoteSources(props: { sdk: PanelSdk; address: NoteAddress }) {
   }
 
   return <View class="gap-2">
-    <Button class="self-start" onPress={toggle}><Text>{open() ? "Hide sources" : "Show sources"}</Text></Button>
+    <Button class="self-start" onPress={toggle}><Text>{open() ? `Hide ${noun()}` : `Show ${noun()}`}</Text></Button>
     <If when={open()}>
-      <If when={busy()}><Text class="text-muted-foreground">Loading note sources…</Text></If>
-      <If when={failed()}><Text class="text-destructive">Unable to read note sources.</Text></If>
+      <If when={busy()}><Text class="text-muted-foreground">Loading {noun()}…</Text></If>
+      <If when={failed()}><Text class="text-destructive">Unable to read {noun()}.</Text></If>
       <If when={trace()}>{(data) => <View class="gap-2">
-        <If when={!data().note_sources?.length && !data().facts?.length && !data().evidence.length && !data().truncated && !data().incomplete}>
+        <If when={props.kind === "raw" && data().notes.length > 0}>
+          <Text class="text-muted-foreground">Citing notes</Text>
+          <Each of={data().notes} key={(note) => note}>{(note) => <Text class="text-foreground">{note()}</Text>}</Each>
+        </If>
+        <If when={(props.kind === "note" || !data().notes.length) && !data().note_sources?.length && !data().facts?.length && !data().evidence.length && !data().truncated && !data().incomplete}>
           <Text class="text-muted-foreground">No recorded sources.</Text>
         </If>
         <Each of={data().note_sources ?? []} key={(row) => JSON.stringify([row.note_path, row.source_path])}>{(row) => <View>

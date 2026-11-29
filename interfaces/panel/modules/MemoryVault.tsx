@@ -1,6 +1,7 @@
 import { cleanup, effect, List, Scroll, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
+import { MemoryProvenance } from "./MemoryProvenance";
 
 const PAGE_SIZE = 30;
 type Agent = { id: string; name: string | null; is_default: boolean };
@@ -169,6 +170,9 @@ export function MemoryVault(props: {
             </List>
             <If when={rawRecord()}>{(record) => <Scroll class="flex-1">
               <Text class="text-foreground">{record().content}</Text>
+              <Each of={[record()]} key={(row) => JSON.stringify([row.agent_id, row.id])}>
+                {(row) => <MemoryProvenance sdk={props.sdk} kind="raw" agentId={row().agent_id} target={row().id} />}
+              </Each>
             </Scroll>}</If>
           </View>
         </If>

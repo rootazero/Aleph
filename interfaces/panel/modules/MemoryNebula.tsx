@@ -5,7 +5,7 @@ import { RpcError, type PanelRoute, type PanelSdk } from "../shell/sdk";
 import { newIdempotencyKey } from "./chatIdempotency";
 import { MemoryVault } from "./MemoryVault";
 import { NebulaCanvas } from "./NebulaCanvas";
-import { NoteSources } from "./NoteSources";
+import { MemoryProvenance } from "./MemoryProvenance";
 import type { Scene } from "./nebulaViewport";
 
 type NoteAddress = { agent_id: string; node_id: string };
@@ -462,7 +462,7 @@ export function MemoryNebula(props: { sdk: PanelSdk; canMutate: () => boolean; r
                   header={<View class="gap-2">
                     <Text class="text-foreground">{detail()?.content}</Text>
                     <Each of={[note().address]} key={addressKey}>
-                      {(target) => <NoteSources sdk={props.sdk} address={target()} />}
+                      {(target) => <MemoryProvenance sdk={props.sdk} kind="note" agentId={target().agent_id} target={target().node_id} />}
                     </Each>
                   </View>}
                 >

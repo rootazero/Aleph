@@ -15,4 +15,16 @@ Memory Nebula 和 Vault 共用的笔记详情新增 **Show sources**。打开后
 | `/tmp/aleph-s5-note-sources-direct/web-report.json` | `144367bb58469a4117c794268ddac923e3c6bb08ccdfc1cceaeef69c0fc744bf` |
 | `/tmp/aleph-s5-note-sources-proxy/web-report.json` | `2e7dbce89f3822949bfb1114559e7351f78f830c9133bde1e958ea100ab507fe` |
 
-原始记录反向追溯、Profile 来源、写入审计和原生桌面输入仍待验收。/ Raw record reverse trace, profile sources, the write ledger and native desktop input remain open.
+## Vault 原始记录反向追溯 / Vault raw-record reverse trace
+
+原始记录详情复用 `MemoryProvenance`。按 **Show provenance** 后用记录的 `agent_id` 和 ID 请求 `kind: "raw"`，展示引用笔记与原始证据。关闭、切换或离开记录时清理结果。/ The raw-record detail reuses `MemoryProvenance` and sends `kind: "raw"` for the displayed record's exact partition and ID. It shows citing notes and raw evidence, then clears them when the record closes or changes.
+
+`just panel-tsx-test` 通过 164 项 NSH 测试、类型检查和 45 项 Web host 测试。`just panel-tsx-web` 通过。390 px 双 TLS 路径使用 `--memory-raw --nebula normal`，同时复验笔记来源。Core 为组织记录返回一条引用与摘要，为切换后的个人记录返回摘要和零条引用。夹具中的外部分区引用未显示。/ Both transports also reran the note-source checks. Core returned one citation and an excerpt for the organization record, followed by an excerpt and zero citations for the personal record. The foreign fixture stayed absent.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Web `index.html` | `dfba3d02962d541aad9f86d6eb63eff33af3269022452e87d1048cd0ba00b75a` |
+| `/tmp/aleph-s5-raw-provenance-direct-final/web-report.json` | `0f1101c383e80f808de1d3d790ef45c5a36d936cb89ea29ee085f9eb8fbe851a` |
+| `/tmp/aleph-s5-raw-provenance-proxy-final/web-report.json` | `1d0175999d43857f66bf859f3b887b376fca5ba09cde8212b33a7e7002973095` |
+
+Profile 来源、写入审计和原生桌面输入仍待验收。/ Profile sources, the write ledger and native desktop input remain open.
