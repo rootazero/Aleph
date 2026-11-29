@@ -55,8 +55,18 @@ python3 qa/nsh_s2_shell/run.py \
 
 第二条命令增加 `--reverse-proxy`，并使用独立输出目录。/ Add `--reverse-proxy` and use a separate output directory for the proxy run.
 
+## Dashboard 路由校正 / Dashboard route correction
+
+对照旧 `DashboardRouter` 后移除了两个错误别名：`/dashboard/tasks` 不再冒充 Subagents，`/dashboard/trace` 不再冒充 Usage；新增 `/dashboard/subagents` 到既有共享树模块。未实现的 Tasks/Trace 统一安全回退 Overview。主机路由测试先以实际 Overview、期望 Subagents 失败，修复后 45/45 通过；Panel 全套 158 项通过。/ Removed two incorrect aliases and added the real Subagents route. Unimplemented Tasks and Trace fall back safely; the host regression failed before the fix and all 45 host plus 158 Panel tests pass afterward.
+
+390 px Chromium 直连与受信反代均通过冷启动、历史、刷新、Subagents 深链接、Tasks/Trace 回退和原有日志/布局验证：/ Both 390 px TLS paths passed:
+
+- `/tmp/aleph-s5-subagent-routes-direct-retry`
+- `/tmp/aleph-s5-subagent-routes-proxy-retry`
+- Web `index.html` SHA-256: `80766cae0d535b2b1b6f36fd365cb1ff703cf5b707bfd3caaa294d9c7452e0db`
+
 ## 尚未完成 / Not completed
 
 - macOS 原生 Remote TokenWall、Windows 标准账户交互和 Named Pipe 异账户门槛尚未完成。/ macOS native Remote TokenWall, the Windows standard-account interaction and cross-account Named Pipe gate remain open.
-- `/dashboard/memory` 重定向、项目/子代理深链接、Phone More、Alerts 和未读仍属后续 S5 工作。/ Memory redirect, project/subagent deep links and phone surfaces remain open.
+- `/dashboard/memory` 重定向、项目深链接、Phone More、Alerts 和未读仍属后续 S5 工作。/ Memory redirect, project deep links and phone surfaces remain open.
 - S6 默认入口切换、签名发行与回退验收未执行。/ No S6 cutover, signed-release or rollback verification was performed.

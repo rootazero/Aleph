@@ -63,7 +63,10 @@ const rpcCalls = (app: { host: { calls(): { name: string; data: unknown }[] } },
   app.host.calls().filter((call) => call.name === "aleph.rpc" && (call.data as { method: string }).method === method).length;
 
 test("Web Dashboard routes follow bookmarks, section actions and browser history", async () => {
-  const base = gateway({ "runtimes.list": () => ({ runtimes: [] }) });
+  const base = gateway({
+    "runtimes.list": () => ({ runtimes: [] }),
+    "subagent.tree": () => ({ nodes: [] }),
+  });
   const app = await openPanel({ platform: "web", host: { handlers: {
     ...base,
     "aleph.initialRoute": () => ({ section: "runtimes" }),
@@ -86,6 +89,8 @@ test("Web Dashboard routes follow bookmarks, section actions and browser history
   await app.waitFor("Gateway: healthy");
   await app.host.send("aleph.route.changed", { section: "logs" });
   await app.waitFor("Gateway logs require administrator permission.");
+  await app.host.send("aleph.route.changed", { section: "subagents" });
+  await app.waitFor("No subagents in visible sessions.");
 });
 
 test("opens the overview with the gateway's health", async () => {
