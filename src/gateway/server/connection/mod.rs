@@ -158,6 +158,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "teams.list_tasks",
     "teams.list_task_runs",
     "teams.list_task_comments",
+    "teams.add_task_comment",
     "teams.list_task_events",
     "goal.list",
     "loop.list",
