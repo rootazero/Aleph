@@ -1,4 +1,4 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, Image, Scroll, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 
@@ -7,14 +7,17 @@ type Artifact = {
   filename: string;
   size: number;
   text_preview: boolean;
+  image_preview?: boolean;
 };
 
-type Preview = {
+type TextPreview = {
   id: string;
   mime_type?: string;
   content: string;
   truncated: boolean;
 };
+
+type Preview = { kind: "text"; text: TextPreview } | { kind: "image"; src: string };
 
 function isMarkdown(mime: string | undefined) {
   const mediaType = mime?.split(";", 1)[0]?.trim().toLowerCase();
@@ -32,10 +35,24 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
   let previewRequest = 0;
 
   const active = () => !disposed && props.sdk.active();
+  const imageSource = () => {
+    const current = preview();
+    return current?.kind === "image" ? current.src : null;
+  };
+  const textPreview = () => {
+    const current = preview();
+    return current?.kind === "text" ? current.text : null;
+  };
   function clearPreview() {
     ++previewRequest;
     preview.set(null);
     selected.set(null);
+  }
+
+  function failImage(src: string) {
+    if (!active() || imageSource() !== src) return;
+    clearPreview();
+    failure.set("Could not preview this file.");
   }
 
   async function refresh() {
@@ -63,16 +80,28 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
   }
 
   async function open(row: Artifact) {
-    if (!row.text_preview) return;
+    if (!row.text_preview && !row.image_preview) return;
     const ticket = ++previewRequest;
     selected.set(row);
     preview.set(null);
     failure.set(null);
     try {
-      const result = await props.sdk.invoke("artifacts.read_text", { session_key: props.sessionKey, id: row.id }) as Preview | null;
-      if (!active() || ticket !== previewRequest) return;
-      if (result?.id !== row.id || typeof result.content !== "string") throw new Error();
-      preview.set(result);
+      const params = { session_key: props.sessionKey, id: row.id };
+      if (row.image_preview) {
+        const result = await props.sdk.invoke("artifacts.read_image", params) as
+          { id?: string; mime_type?: string; size?: number; data?: string } | null;
+        if (!active() || ticket !== previewRequest) return;
+        if (result?.id !== row.id || result.size !== row.size ||
+            (result.mime_type !== "image/png" && result.mime_type !== "image/jpeg") ||
+            typeof result.data !== "string" || result.data.length !== 4 * Math.ceil(row.size / 3) ||
+            !/^[A-Za-z0-9+/]+={0,2}$/.test(result.data)) throw new Error();
+        preview.set({ kind: "image", src: `data:${result.mime_type};base64,${result.data}` });
+      } else {
+        const result = await props.sdk.invoke("artifacts.read_text", params) as TextPreview | null;
+        if (!active() || ticket !== previewRequest) return;
+        if (result?.id !== row.id || typeof result.content !== "string") throw new Error();
+        preview.set({ kind: "text", text: result });
+      }
     } catch (error) {
       if (!active() || ticket !== previewRequest) return;
       clearPreview();
@@ -115,7 +144,7 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
                   <Text>{row().filename}</Text>
                   <Text class="text-muted-foreground">{row().size.toLocaleString()} bytes</Text>
                 </View>
-                <If when={row().text_preview}>
+                <If when={row().text_preview || row().image_preview}>
                   <Button accessibilityLabel={`Preview ${row().filename}`} onPress={() => void open(row())}><Text>Preview</Text></Button>
                 </If>
               </View>
@@ -127,7 +156,15 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
           <View class="flex-1 gap-2">
             <Button class="self-start" onPress={clearPreview}><Text>Back to files</Text></Button>
             <Text class="font-medium">{file().filename}</Text>
-            <If when={preview()} else={<Text>Loading preview…</Text>}>
+            <If when={preview() === null}><Text>Loading preview…</Text></If>
+            <If when={imageSource()}>
+              {(src) => (
+                <Image src={src()} accessibilityLabel={`Image preview for ${file().filename}`}
+                  class="flex-1 object-contain"
+                  onError={() => failImage(src())} />
+              )}
+            </If>
+            <If when={textPreview()}>
               {(text) => (
                 <Scroll class="flex-1" scrollbar>
                   <If when={isMarkdown(text().mime_type)} else={<Text class="font-mono">{text().content}</Text>}>

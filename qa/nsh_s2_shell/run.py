@@ -1101,7 +1101,7 @@ def main():
     parser.add_argument('--chat-approval', action='store_true', help='verify an isolated execution approval and its file effect')
     parser.add_argument('--phone-alerts', action='store_true', help='resolve the isolated approval from Phone More → Alerts')
     parser.add_argument('--chat-attachments', action='store_true', help='verify the selected Chat files reach the Gateway and image provider')
-    parser.add_argument('--conversation-files', action='store_true', help='verify the Chat conversation file list and text preview')
+    parser.add_argument('--conversation-files', action='store_true', help='verify the scoped file list and text, Markdown and PNG previews')
     parser.add_argument('--memory-settings', action='store_true', help='verify persisted Gateway memory enablement')
     parser.add_argument('--session-history', action='store_true', help='verify scoped archived session summary pagination')
     parser.add_argument('--session-preview', action='store_true', help='also verify an archived transcript preview')

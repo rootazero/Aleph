@@ -2427,6 +2427,27 @@ test("conversation file previews render Markdown and preserve literal text", asy
   ]);
 });
 
+test("conversation image preview uses scoped bytes and clears when closed", async () => {
+  const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQbN0NAAIsAWIjQg4GAAAAAElFTkSuQmCC";
+  const image = { id: "screenshot", filename: "screenshot.png", mime_type: "image/png", size: atob(png).length };
+  const { handlers } = chatGateway({
+    "artifacts.summary": () => ({ session_key: "s-1", items: [
+      { ...image, image_preview: true, text_preview: false },
+      { id: "vector", filename: "vector.svg", mime_type: "image/svg+xml", size: 10, image_preview: false, text_preview: false },
+    ] }),
+    "artifacts.read_image": () => ({ ...image, data: png }),
+  });
+  const app = await openChat(handlers);
+  await app.press("label:Open conversation files");
+  await app.waitFor("screenshot.png");
+  expect(app.shows("label:Preview vector.svg")).toBe(false);
+  await app.press("label:Preview screenshot.png");
+  await app.waitFor("label:Image preview for screenshot.png");
+  expect(rpcParams(app, "artifacts.read_image")).toEqual([{ session_key: "s-1", id: "screenshot" }]);
+  await app.press("Back to files");
+  expect(app.shows("label:Image preview for screenshot.png")).toBe(false);
+});
+
 test("an open live Mermaid fence remains readable code", async () => {
   const { handlers } = chatGateway();
   const app = await openChat(handlers);

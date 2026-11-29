@@ -100,6 +100,7 @@ pub(crate) mod tests {
         ("agents.update", Class::Admin),
         ("artifacts.list", Class::Open),
         ("artifacts.read_text", Class::Open),
+        ("artifacts.read_image", Class::Open),
         ("behavior_config.get", Class::Admin),
         ("behavior_config.update", Class::Admin),
         ("browser.viewer.grant.issue", Class::Open),

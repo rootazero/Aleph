@@ -200,6 +200,17 @@ impl ArtifactStore {
         session_key: &str,
         id: &str,
     ) -> Result<(ArtifactRecord, Vec<u8>), ArtifactError> {
+        self.read_with_limit(session_key, id, MAX_ARTIFACT_BYTES)
+            .await
+    }
+
+    /// Reads an artifact without allocating a blob beyond the caller's limit.
+    pub(crate) async fn read_with_limit(
+        &self,
+        session_key: &str,
+        id: &str,
+        max_bytes: u64,
+    ) -> Result<(ArtifactRecord, Vec<u8>), ArtifactError> {
         validate_id(id)?;
         let dir = self.session_dir(session_key);
 
@@ -209,7 +220,14 @@ impl ArtifactStore {
         // replaced by a much larger file is rejected instead of allocated in
         // full. The claim is clamped to the store's own limit: a corrupt
         // sidecar must not be able to raise the ceiling.
-        let limit = record.size.min(MAX_ARTIFACT_BYTES);
+        let max_bytes = max_bytes.min(MAX_ARTIFACT_BYTES);
+        if record.size > max_bytes && max_bytes < MAX_ARTIFACT_BYTES {
+            return Err(ArtifactError::TooLarge {
+                size: record.size,
+                max: max_bytes,
+            });
+        }
+        let limit = record.size.min(max_bytes);
         let bytes = read_bounded(&dir.join(format!("{id}.bin")), id, limit).await?;
 
         // The sidecar advertises the blob's size. Bytes that disagree with it

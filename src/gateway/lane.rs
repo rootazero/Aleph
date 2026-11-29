@@ -169,7 +169,7 @@ impl Lane {
             // a pure read lands in Mutate and an operator running with
             // `require_idempotency_key = true` gets `IDEMPOTENCY_KEY_REQUIRED`
             // for opening a text file.
-            "fs.read_file" | "artifacts.read_text" => Some(Self::Query),
+            "fs.read_file" | "artifacts.read_text" | "artifacts.read_image" => Some(Self::Query),
             // The note provenance drawer reads recorded evidence.
             "memory.trace" => Some(Self::Query),
             // tools.in_flight is the read-only twin of tools.cancel_call: it
@@ -706,6 +706,7 @@ mod tests {
     fn the_panes_read_rpcs_are_query_lane() {
         assert_eq!(Lane::for_method("fs.read_file"), Lane::Query);
         assert_eq!(Lane::for_method("artifacts.read_text"), Lane::Query);
+        assert_eq!(Lane::for_method("artifacts.read_image"), Lane::Query);
         assert_eq!(Lane::for_method("artifacts.list"), Lane::Query);
         assert!(!Lane::for_method("artifacts.read_text").needs_idempotency());
     }
