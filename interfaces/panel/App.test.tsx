@@ -1525,6 +1525,37 @@ test("Teams creates an unassigned task with a stable submission key", async () =
   expect(writes[0].idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
 });
 
+test("Teams pauses and resumes through the scoped task lifecycle", async () => {
+  let status = "pending";
+  const app = await openPanel({ width: 390, host: { handlers: gateway({
+    "panel.capabilities.snapshot": () => nebulaSnapshot([TEAMS_TAB]),
+    "teams.list": () => ({ teams: [{ id: "team-1", name: "Release" }] }),
+    "teams.list_tasks": () => ({ observation: {
+      status: "snapshot", cursor: status, truncated: false,
+      tasks: [{ id: "task-1", subject: "Ship notes", status }],
+    } }),
+    "teams.list_task_runs": () => ({ runs: [] }),
+    "teams.list_task_comments": () => ({ comments: [] }),
+    "teams.list_task_events": () => ({ events: [] }),
+    "teams.task.pause": () => { status = "paused"; return { status }; },
+    "teams.task.resume": () => { status = "pending"; return { status }; },
+  }) } });
+  await app.press("label:Open Teams");
+  await app.press("label:Open team Release");
+  await app.press("label:Open task Ship notes");
+  await app.press("Pause task");
+  await app.waitFor("Resume task");
+  const pause = rpcParams(app, "teams.task.pause");
+  expect(pause.map(({ task_id }) => task_id)).toEqual(["task-1"]);
+  expect(pause[0].idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
+  await app.press("Resume task");
+  await app.waitFor("Pause task");
+  const resume = rpcParams(app, "teams.task.resume");
+  expect(resume.map(({ task_id }) => task_id)).toEqual(["task-1"]);
+  expect(resume[0].idempotency_key).toMatch(/^[a-f0-9-]{36}$/);
+  expect(resume[0].idempotency_key === pause[0].idempotency_key).toBe(false);
+});
+
 test("Team details display the admitted roster and clear the board on denial", async () => {
   const team = { id: "team-1", name: "Release", description: "Coordinate releases", status: "active", leader_id: "main" };
   let admitted = true;

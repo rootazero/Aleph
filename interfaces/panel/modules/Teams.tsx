@@ -4,11 +4,13 @@ import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../shell/sdk";
 import { TeamDetails } from "./TeamDetails";
 import { TeamTaskActivity } from "./TeamTaskActivity";
 import { TeamTaskCreate } from "./TeamTaskCreate";
+import { newIdempotencyKey } from "./chatIdempotency";
 
 const BOARD_CHECK_MS = 10_000;
 
 type Team = { id: string; name: string };
 type Task = { id: string; subject: string; status: string };
+const PAUSABLE_TASK_STATUSES = new Set(["pending", "blocked", "unsatisfiable"]);
 type Observation =
   | { status: "snapshot"; cursor: string; tasks: Task[]; truncated: boolean }
   | { status: "unchanged"; cursor: string }
@@ -20,11 +22,16 @@ export function Teams(props: { sdk: PanelSdk }) {
   const selected = signal<Team | null>(null);
   const showingDetails = signal(false);
   const creatingTask = signal(false);
-  const activeTask = signal<Task | null>(null);
+  const activeTaskId = signal<string | null>(null);
   const tasks = signal<Task[] | null>(null);
+  const activeTask = () => tasks()?.find((task) => task.id === activeTaskId()) ?? null;
+  const taskMutation = signal<{ taskId: string; method: string; key: string } | null>(null);
+  const changingTask = signal(false);
+  const taskError = signal<string | null>(null);
   const truncated = signal(false);
   const error = signal<string | null>(null);
   let directoryGeneration = 0;
+  let boardGeneration = 0;
   let reading = false;
   let pending = false;
   let checking: ReturnType<typeof setTimeout> | undefined;
@@ -35,7 +42,7 @@ export function Teams(props: { sdk: PanelSdk }) {
       selected.set(team);
       showingDetails.set(false);
       creatingTask.set(false);
-      activeTask.set(null);
+      selectTask(null);
       tasks.set(null);
       truncated.set(false);
       error.set(null);
@@ -43,6 +50,57 @@ export function Teams(props: { sdk: PanelSdk }) {
     if (!team || sdk.observationPosition()?.target !== team.id) sdk.rememberObservation(null);
     clearTimeout(checking);
     if (team) void loadBoard();
+  }
+
+  function selectTask(taskId: string | null) {
+    batch(() => {
+      activeTaskId.set(taskId);
+      taskMutation.set(null);
+      changingTask.set(false);
+      taskError.set(null);
+    });
+  }
+
+  async function changeTaskStatus() {
+    const task = activeTask();
+    if (!task || !sdk.active() || changingTask()) return;
+    const method = task.status === "paused" ? "teams.task.resume" :
+      PAUSABLE_TASK_STATUSES.has(task.status) ? "teams.task.pause" : null;
+    const attempted = taskMutation();
+    if (!method || (attempted && attempted.method !== method)) return;
+    const request = attempted ?? { taskId: task.id, method, key: newIdempotencyKey() };
+    taskMutation.set(request);
+    changingTask.set(true);
+    taskError.set(null);
+    const team = selected();
+    const current = () => sdk.active() && taskMutation() === request && activeTaskId() === request.taskId;
+    try {
+      const reply = await sdk.invoke(request.method, {
+        task_id: request.taskId, idempotency_key: request.key,
+      }) as { status?: unknown };
+      if (!current()) return;
+      const valid = request.method === "teams.task.pause" ? reply?.status === "paused" :
+        reply?.status === "pending" || reply?.status === "waiting_review";
+      if (!valid) throw new Error("Invalid task status response.");
+      taskMutation.set(null);
+      boardGeneration += 1;
+      sdk.rememberObservation(null);
+    } catch (failure) {
+      if (!current()) return;
+      if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
+        boardGeneration += 1;
+        sdk.rememberObservation(null);
+        batch(() => {
+          selectTask(null);
+          tasks.set(null);
+        });
+      } else {
+        changingTask.set(false);
+        taskError.set("Task status change could not be confirmed.");
+      }
+    } finally {
+      if (sdk.active() && selected() === team) void loadBoard();
+    }
   }
 
   function unavailable() {
@@ -85,7 +143,8 @@ export function Teams(props: { sdk: PanelSdk }) {
       return;
     }
     reading = true;
-    const current = () => sdk.active() && selected() === team;
+    const generation = boardGeneration;
+    const current = () => sdk.active() && selected() === team && generation === boardGeneration;
     const position = sdk.observationPosition();
     const cursor = position?.target === team.id ? position.cursor : null;
     const read = async (after: string | null) => {
@@ -116,8 +175,15 @@ export function Teams(props: { sdk: PanelSdk }) {
         if (board.status === "snapshot") {
           tasks.set(board.tasks);
           truncated.set(board.truncated);
+          if (activeTaskId() && !activeTask()) selectTask(null);
+          const attempted = taskMutation();
           const task = activeTask();
-          if (task && !board.tasks.some((row) => row.id === task.id)) activeTask.set(null);
+          if (!attempted) changingTask.set(false);
+          if (attempted && task && !changingTask() &&
+              (attempted.method === "teams.task.pause" ? !PAUSABLE_TASK_STATUSES.has(task.status) : task.status !== "paused")) {
+            taskMutation.set(null);
+            taskError.set(null);
+          }
         }
         error.set(null);
       });
@@ -174,7 +240,7 @@ export function Teams(props: { sdk: PanelSdk }) {
                 <Button onPress={() => { open(null); void loadTeams(); }}><Text>All teams</Text></Button>
                 <Text class="flex-1 text-foreground">{team().name}</Text>
                 <Button onPress={() => {
-                  activeTask.set(null);
+                  selectTask(null);
                   showingDetails.set(!showingDetails());
                 }}>
                   <Text>{showingDetails() ? "Show tasks" : "Team details"}</Text>
@@ -191,7 +257,7 @@ export function Teams(props: { sdk: PanelSdk }) {
                   <If when={truncated()}><Text class="text-muted-foreground">Showing a limited task list.</Text></If>
                   <List each={tasks() ?? []} keyExtractor={(task) => task.id} class="flex-1"
                     empty={<Text class="text-muted-foreground">{tasks() ? "No tasks" : error() ?? "Loading tasks…"}</Text>}>
-                    {(task) => <Button class="justify-between gap-3" onPress={() => activeTask.set(task())}
+                    {(task) => <Button class="justify-between gap-3" onPress={() => selectTask(task().id)}
                       accessibilityLabel={`Open task ${task().subject}`}>
                       <Text class="flex-1 text-foreground">{task().subject}</Text>
                       <Text class="text-muted-foreground">{task().status.replaceAll("_", " ")}</Text>
@@ -200,9 +266,16 @@ export function Teams(props: { sdk: PanelSdk }) {
                 </View>}>
                   {(task) => <View class="flex-1 gap-2">
                     <View class="flex-row flex-wrap items-center gap-2">
-                      <Button onPress={() => activeTask.set(null)}><Text>Back to tasks</Text></Button>
+                      <Button onPress={() => selectTask(null)}><Text>Back to tasks</Text></Button>
                       <Text class="flex-1 text-foreground">{task().subject}</Text>
+                      <Text class="text-muted-foreground">{task().status.replaceAll("_", " ")}</Text>
+                      <If when={task().status === "paused" || PAUSABLE_TASK_STATUSES.has(task().status)}>
+                        <Button disabled={changingTask()} onPress={() => void changeTaskStatus()}>
+                          <Text>{task().status === "paused" ? "Resume task" : "Pause task"}</Text>
+                        </Button>
+                      </If>
                     </View>
+                    <If when={taskError()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
                     <TeamTaskActivity sdk={sdk} taskId={task().id} />
                   </View>}
                 </If>

@@ -563,6 +563,34 @@ with sqlite3.connect(sys.argv[1]) as db:
   assert.deepEqual(taskRows, [[task.id, 's4-owned', description, 'pending', null, 'high']]);
   await page.screenshot({ path: shot('team-task-create-narrow') });
   step('team_task_create', { taskId: task.id, teamId: task.team_id, narrowWidth: 390, persisted: true, owner: task.owner });
+  await page.getByLabel(`Open task ${subject}`, { exact: true }).click();
+  const transitions = [];
+  for (const [verb, status, nextAction] of [['Pause', 'paused', 'Resume'], ['Resume', 'pending', 'Pause']]) {
+    const method = `teams.task.${verb.toLowerCase()}`;
+    const start = frames.length;
+    await page.getByRole('button', { name: `${verb} task`, exact: true }).click();
+    await page.getByRole('button', { name: `${nextAction} task`, exact: true }).waitFor({ state: 'visible' });
+    const observed = frames.slice(start);
+    const changes = observed.filter(({ request }) => request.method === method);
+    assert.equal(changes.length, 1);
+    const { request, response: reply } = changes[0];
+    assert.match(request.params.idempotency_key, /^[0-9a-f-]{36}$/);
+    assert.deepEqual(Object.keys(request.params).sort(), ['idempotency_key', 'task_id']);
+    assert.equal(request.params.task_id, task.id);
+    assert.deepEqual(reply.result, { status });
+    assert.ok(observed.some(({ request: read, response: result }) => read.method === 'teams.list_tasks'
+      && read.params.team_id === task.team_id
+      && result.result?.observation?.tasks?.some((row) => row.id === task.id && row.status === status)));
+    const persisted = JSON.parse(execFileSync('python3', ['-c', `
+import json, sqlite3, sys
+with sqlite3.connect(sys.argv[1]) as db:
+    print(json.dumps(db.execute('SELECT status, owner FROM coord_tasks WHERE id = ?', (sys.argv[2],)).fetchall()))
+`, fixture.observation_db, task.id], { encoding: 'utf8' }));
+    assert.deepEqual(persisted, [[status, null]]);
+    transitions.push({ method, status });
+    await page.screenshot({ path: shot(`team-task-${status}-narrow`) });
+  }
+  step('team_task_lifecycle', { taskId: task.id, transitions, narrowWidth: 390, persisted: true });
   await page.getByText('All teams', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
   step('team_task_activity', { taskId: 's4-visible-task', reads: activity.length, commentId, commentPersisted: true, narrowWidth: 390 });
