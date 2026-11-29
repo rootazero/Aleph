@@ -50,6 +50,8 @@
 - [ ] 根据 [Named Pipe 诊断回执](../runs/2026-11-23-nsh-panel-s1b-windows-named-pipe-verification.md) 使用专用诊断构建和隔离数据运行 `smoke`，验证同账户往返、第二个获授权账户拒绝、并发、退出与 EOF/清理。若会话或账户未获授权，记录阻塞并保留 Windows Local 生产守卫。 / Run the diagnostic smoke with authorized distinct identities. Record missing access as a blocked gate and preserve the production guard.
 - [ ] Debian 通过 SSH 用 `dbus-run-session`、`xvfb-run` 和 AT-SPI 运行 `qa/nsh_s3_chat/run_linux.py` 与 `run_remote_linux.py`，覆盖 Local/Remote、真实 IBus Pinyin、附件文件字节、代表性的 Teams/Workspace 写入和重启。macOS 保留本机可见桌面，按台账补齐当前包缺失证据。 / Run GTK Local/Remote and representative native round trips under virtual X11; use an active macOS desktop for missing evidence.
 
+- [x] 在 macOS arm64 构建 Core、TSX 桌面和 Web 包，核验 Local Chat 与 Web 历史、实时回复和重启后复配。 / Built arm64 Core, desktop and Web assets and verified native Local Chat and browser recovery. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
+
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
 - [ ] 对照台账逐条核对剩余功能与旧入口。优先独立处理系统和 Telecom Alerts/未读、Dashboard Trace/Heartbeat 及受众、Chat Canvas/Workspace 和原生保存、第三方扩展安装/更新/卸载。每条先定位实际旧渲染点和 Core 策略，再验证真实页面、拒绝与效果。对无生产事实源或尚未支持的表面记录实证及保留路径或获批处置。 / Verify actual legacy behavior, Core audience and outcomes for open rows. Document and approve dispositions for surfaces without a live source or replacement.
@@ -58,6 +60,7 @@
 ### Task 4 — 在隔离候选证明正式 Web 入口 / Prove production URLs in staging
 
 - [x] 逐项核对生产 Router、旧书签生成位置和候选片段，记录各路由的验收范围。 / Audited the production router, legacy link producers and candidate fragment handling. [源码台账 / Source inventory](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
+- [x] 在 `/v1/panel/` 候选路径完成 390 px、1100 px 与双 TLS 四组浏览器测试，复验同源 Wasm MIME 和字节哈希。 / Verified the staged candidate at both widths over both TLS paths, including same-origin Wasm MIME and bytes. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
 - [ ] 按源码台账逐一接入 NSH 正式入口。保留查询、子路径与返回历史的业务语义，含 `/more`、`/more/alerts`、Dashboard 子路由及 `/dashboard/memory` 重定向、Settings、会话、项目、配对深链和独立消费者 URL。对现存布局恢复、旧有效身份及撤销身份写针对性回归。 / Build a testable legacy URL map from the real router and ledger. Preserve query, redirects, history, layout restore and identity behavior.
 - [ ] 使用隔离 Gateway、原生 TLS 与可信终止 TLS 反代各跑同一构建。在 390 px 和宽屏从正式 URL 验收直达、刷新、前进后退、实际 RPC 与授权结果、资源 MIME 和 `nsh.wasm` 加载。核对错误来源和未受信转发的拒绝。 / Run the same candidate over both TLS paths at phone and wide widths. Verify actual rendered content, scoped effects, assets and origin/trust checks.
 
