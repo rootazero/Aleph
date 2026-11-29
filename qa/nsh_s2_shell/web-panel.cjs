@@ -1359,7 +1359,7 @@ async function verifyChatReasoning(page, chat, presets, sessions, step, shot, re
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifyChatModel(page, chat, step, shot, reply) {
+async function verifyChatModel(page, chat, context, step, shot, reply) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Chat', { exact: true }).click();
   const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
@@ -1383,6 +1383,36 @@ async function verifyChatModel(page, chat, step, shot, reply) {
   assert.ok(sends[0].response.result.run_id);
   await page.screenshot({ path: shot('chat-model-narrow') });
   step('chat_model', { narrowWidth: 390, model: choice.model, provider: choice.provider });
+
+  assert.equal(context.length, 0, 'Context must be read on demand');
+  await page.getByRole('button', { name: 'Context', exact: true }).click();
+  await page.getByText(/^Last measured request · turn \d+$/).waitFor();
+  function verifyCounts(index, sessionKey) {
+    const { request, response } = context[index];
+    assert.deepEqual(request.params, { session_key: sessionKey });
+    const measured = response.result;
+    assert.equal(measured.session_key, sessionKey);
+    assert.ok(Number.isSafeInteger(measured.turn));
+    const stable = measured.layers.filter(({ zone }) => zone === 'stable').reduce((bytes, layer) => bytes + layer.bytes, 0);
+    assert.ok(Number.isSafeInteger(measured.dynamic_bytes_sent));
+    const promptBytes = stable + measured.dynamic_bytes_sent;
+    const schemaBytes = measured.tools.reduce((bytes, tool) => bytes + tool.schema_bytes + tool.description_bytes, 0);
+    return { turn: measured.turn, promptBytes, schemaBytes };
+  }
+  const sessionKey = sends[0].response.result.session_key;
+  const counts = verifyCounts(0, sessionKey);
+  await page.getByText(`System Prompt · ${counts.promptBytes} bytes sent`, { exact: true }).waitFor();
+  await page.getByText(`Tool schemas · ${counts.schemaBytes} bytes`, { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Refresh Context', exact: true }).click();
+  await page.getByText(`Last measured request · turn ${counts.turn}`, { exact: true }).waitFor();
+  assert.deepEqual(verifyCounts(1, sessionKey), counts);
+  await page.screenshot({ path: shot('chat-context-narrow') });
+  await newConversation.click();
+  await page.getByText('New conversation', { exact: true }).waitFor();
+  assert.equal(await page.getByText(/^Last measured request/).count(), 0);
+  assert.equal(await page.getByRole('button', { name: 'Refresh Context', exact: true }).count(), 0);
+  assert.equal(context.length, 2);
+  step('chat_context', { narrowWidth: 390, sessionKey, ...counts, reads: context.length, removedOnNewConversation: true });
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
 }
@@ -1865,6 +1895,7 @@ async function run(fixturePath) {
       teams: recordRpcFrames(page, 'teams.'),
     } : null;
     const modelChatFrames = fixture.chat_model_reply ? recordRpcFrames(page, 'chat.') : null;
+    const contextFrames = fixture.chat_model_reply ? recordRpcFrames(page, 'context.breakdown') : null;
     const approvalChatFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'chat.') : null;
     const approvalFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'exec.approval') : [];
     const attachmentFrames = fixture.chat_attachment ? recordRpcFrames(page, 'chat.') : null;
@@ -1942,7 +1973,7 @@ async function run(fixturePath) {
       : undefined;
     if (reasoningChatFrames) await verifyChatReasoning(page, reasoningChatFrames, reasoningPresetFrames,
       reasoningSessionFrames, step, shot, fixture.chat_reasoning_reply);
-    if (modelChatFrames) await verifyChatModel(page, modelChatFrames, step, shot, fixture.chat_model_reply);
+    if (modelChatFrames) await verifyChatModel(page, modelChatFrames, contextFrames, step, shot, fixture.chat_model_reply);
     if (fixture.project_chat_reply) {
       await page.setViewportSize({ width: 390, height: 844 });
       await verifyProjectChat(page, projectFrames, roomChatFrames, step, shot, fixture.project_chat_reply);
