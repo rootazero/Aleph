@@ -6,6 +6,7 @@ export function MoreDrawer(props: {
   view: () => PanelView | null;
   navigate: (key: string) => void;
   openAlerts: () => void;
+  pendingApprovals: () => number;
   close: () => void;
 }) {
   const slots = () => props.view()?.slots.filter((slot) => slot.state === "live") ?? [];
@@ -26,6 +27,9 @@ export function MoreDrawer(props: {
         <Scroll class="max-h-80" scrollbar>
           <Button class="w-full justify-start" accessibilityLabel="More: Alerts" onPress={props.openAlerts}>
             <Text>Alerts</Text>
+            <If when={props.pendingApprovals() > 0}>
+              <Text class="text-xs font-semibold text-primary">{props.pendingApprovals()} pending</Text>
+            </If>
           </Button>
           <Each of={slots()} key={(slot) => slot.key}>
             {(slot) => (

@@ -860,6 +860,7 @@ test("Phone Alerts reuses approved execution actions across visible conversation
   let pending = [
     { record: { id: "approval-one", session_key: "s-1", command: "First fixture action", allowed_decisions: ["allow-once"] } },
     { record: { id: "approval-two", session_key: "s-2", command: "Second fixture action", allowed_decisions: ["deny"] } },
+    { record: { id: "approval-fleet", session_key: "", command: "Authorized fleet action", allowed_decisions: ["deny"] } },
   ];
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
     ...gateway({
@@ -868,8 +869,12 @@ test("Phone Alerts reuses approved execution actions across visible conversation
     }),
     "aleph.initialRoute": () => ({ overlay: "more" }),
   } } });
+  await app.waitFor("3 pending");
+  expect(rpcCalls(app, "exec.approvals.pending")).toBe(1);
   await app.press("label:More: Alerts");
   await app.waitFor("Second fixture action");
+  expect(app.shows("Authorized fleet action")).toBe(true);
+  expect(rpcCalls(app, "exec.approvals.pending")).toBe(1);
   expect(app.shows("First fixture action")).toBe(true);
   expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data)
     .toEqual({ overlay: "alerts" });
@@ -878,8 +883,11 @@ test("Phone Alerts reuses approved execution actions across visible conversation
   expect(app.shows("First fixture action")).toBe(false);
   expect(app.shows("Second fixture action")).toBe(true);
   await app.host.send("aleph.route.changed", { overlay: "more" });
-  await app.waitFor("More modules");
+  await app.waitFor("2 pending");
   expect(app.shows("Second fixture action")).toBe(false);
+  pending = [];
+  await app.host.send("aleph.event", { topic: "approval.resolved", data: { session_key: "s-2" } });
+  await app.waitUntil(() => !app.shows("2 pending"));
 });
 
 test("Web More uses a restorable route without replacing the active module", async () => {
