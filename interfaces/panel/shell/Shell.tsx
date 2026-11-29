@@ -9,6 +9,7 @@ import { PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
 import { Capabilities } from "../modules/Capabilities";
 import { Chat } from "../modules/Chat";
+import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
 import { Overview } from "../modules/Overview";
 import { Projects } from "../modules/Projects";
@@ -425,6 +426,20 @@ export function Shell() {
     return slot ? [{ slot, generation: generation() }] : [];
   });
 
+  const phoneApprovals = signal<ReturnType<typeof createExecutionApprovals> | null>(null);
+  const phoneApprovalCount = () => phoneApprovals()?.entries().length ?? 0;
+  const phoneApprovalsEnabled = computed(() => horizontalSizeClass() === "compact" &&
+    view()?.slots.some((slot) => slot.state === "live") === true && connection().state === "connected");
+  effect(() => {
+    if (!phoneApprovalsEnabled()) {
+      phoneApprovals.set(null);
+      return;
+    }
+    const sdk = createSdk("shell:alerts", generation(), access);
+    phoneApprovals.set(createExecutionApprovals(sdk));
+    return () => sdk.dispose();
+  });
+
   // The Panel's shortcuts only hear keys while the keyboard focus is in the
   // Panel. On Desktop it is embedded in the shell's window, whose own root
   // has the focus at launch, so the Panel takes it once it is laid out in
@@ -460,6 +475,7 @@ export function Shell() {
               onOpen={openModule}
               onSettings={toggleSettings}
               onMore={() => showPhoneOverlay("more")}
+              pendingApprovals={phoneApprovalCount}
             />
           </If>
           <View class="flex-1">
@@ -508,10 +524,10 @@ export function Shell() {
           </View>
           <If when={phoneOverlay() === "more" && !readerMode() && horizontalSizeClass() === "compact"}>
             <MoreDrawer view={view} navigate={openModule} openAlerts={() => showPhoneOverlay("alerts")}
-              close={() => showPhoneOverlay(null)} />
+              pendingApprovals={phoneApprovalCount} close={() => showPhoneOverlay(null)} />
           </If>
-          <If when={phoneOverlay() === "alerts" && connection().state === "connected" && !readerMode() && horizontalSizeClass() === "compact"}>
-            {() => <PhoneAlerts sdk={createSdk("shell:alerts", generation(), access)}
+          <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>
+            {(approvals) => <PhoneAlerts approvals={approvals()}
               back={() => showPhoneOverlay("more", true)} close={() => showPhoneOverlay(null)} />}
           </If>
           <If when={paletteOpen()}>

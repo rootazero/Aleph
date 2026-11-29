@@ -829,17 +829,14 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
   assert.ok(record?.allowed_decisions?.includes('allow-once'));
   await page.screenshot({ path: shot('chat-approval-narrow') });
   if (phoneAlerts) {
-    const reads = approvals.filter(({ request }) => request.method === 'exec.approvals.pending').length;
-    await page.getByLabel('More', { exact: true }).click();
+    await page.getByRole('button', { name: 'More, 1 execution approval pending', exact: true }).click();
+    await page.getByText('1 pending', { exact: true }).waitFor();
     await page.getByLabel('More: Alerts', { exact: true }).click();
     await page.waitForURL('**/#/more/alerts');
     await page.getByLabel('Close alerts', { exact: true }).waitFor();
     const alertApproval = page.getByLabel('Phone execution approvals', { exact: true })
       .getByRole('button', { name: 'Allow once', exact: true });
     await alertApproval.waitFor();
-    assert.ok(approvals.filter(({ request }) => request.method === 'exec.approvals.pending').length > reads);
-    assert.ok(approvals.filter(({ request }) => request.method === 'exec.approvals.pending').at(-1)
-      .response.result.pending.some(({ record: visible }) => visible.id === record.id));
     await page.goBack();
     await page.getByText('More modules', { exact: true }).waitFor();
     await page.goForward();
@@ -848,6 +845,10 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
     await page.getByText('No execution approvals waiting.', { exact: true }).waitFor();
     await page.screenshot({ path: shot('phone-alerts-narrow') });
     await page.getByLabel('Close alerts', { exact: true }).click();
+    await page.getByRole('button', { name: 'More', exact: true }).click();
+    await page.getByText('More modules', { exact: true }).waitFor();
+    assert.equal(await page.getByText('1 pending', { exact: true }).count(), 0);
+    await page.getByLabel('Close more', { exact: true }).click();
   } else {
     await page.getByRole('button', { name: 'Allow once', exact: true }).click();
   }
@@ -858,7 +859,7 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
   assert.equal(resolves[0].response.result.ok, true);
   await page.getByRole('button', { name: 'Send', exact: true }).waitFor();
   step(phoneAlerts ? 'phone_alerts_execution_approval' : 'chat_execution_approval', {
-    narrowWidth: 390, sessionKey, file, ...(phoneAlerts ? { route: '#/more/alerts' } : {}),
+    narrowWidth: 390, sessionKey, file, ...(phoneAlerts ? { route: '#/more/alerts', pendingBadge: [1, 0] } : {}),
   });
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });

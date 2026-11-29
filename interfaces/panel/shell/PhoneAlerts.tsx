@@ -1,10 +1,12 @@
-import { cleanup, Overlay, Scroll, Text, View } from "nsh";
+import { Overlay, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import { ExecutionApprovals } from "../modules/chat/ExecutionApprovals";
-import type { PanelSdk } from "./sdk";
+import { type createExecutionApprovals, ExecutionApprovalList } from "../modules/chat/ExecutionApprovals";
 
-export function PhoneAlerts(props: { sdk: PanelSdk; back: () => void; close: () => void }) {
-  cleanup(() => props.sdk.dispose());
+export function PhoneAlerts(props: {
+  approvals: ReturnType<typeof createExecutionApprovals>;
+  back: () => void;
+  close: () => void;
+}) {
   return (
     <Overlay class="inset-0 items-center justify-center bg-black/30 p-4" onPressOutside={props.close} onCancel={props.close}>
       <View class="w-full max-w-sm gap-3 rounded-xl border border-border bg-card p-5 shadow-xl">
@@ -15,7 +17,7 @@ export function PhoneAlerts(props: { sdk: PanelSdk; back: () => void; close: () 
         </View>
         <Scroll class="max-h-80" scrollbar>
           <View accessibilityLabel="Phone execution approvals">
-            <ExecutionApprovals sdk={props.sdk} />
+            <ExecutionApprovalList state={props.approvals} />
           </View>
         </Scroll>
       </View>

@@ -30,12 +30,18 @@ export function Sidebar(props: {
   onOpen: (key: string) => void;
   onSettings: () => void;
   onMore: () => void;
+  pendingApprovals: () => number;
 }) {
   const label = (key: string) => props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key;
   // Compact width keeps a rail of initials; the accessibility label stays full.
   const shown = (text: string) => (props.compact() ? text.slice(0, 1).toUpperCase() : text);
   const row = () => `rounded-(--radius) ${DENSITY_CLASSES[props.density()].row}`;
   const selected = (on: boolean) => (on ? "bg-sidebar-accent" : "active:bg-muted");
+  const moreLabel = () => {
+    const count = props.pendingApprovals();
+    if (!count) return "More";
+    return `More, ${count} execution ${count === 1 ? "approval" : "approvals"} pending`;
+  };
 
   return (
     <View
@@ -63,8 +69,11 @@ export function Sidebar(props: {
         </View>
       </Scroll>
       <If when={props.compact() && props.view()?.slots.some((slot) => slot.state === "live")}>
-        <Button onPress={props.onMore} accessibilityLabel="More" class={row()}>
+        <Button onPress={props.onMore} accessibilityLabel={moreLabel()} class={row()}>
           <Text class="text-sidebar-foreground">{shown("More")}</Text>
+          <If when={props.pendingApprovals() > 0}>
+            <Text class="text-xs font-semibold text-primary">{props.pendingApprovals()}</Text>
+          </If>
         </Button>
       </If>
       <View

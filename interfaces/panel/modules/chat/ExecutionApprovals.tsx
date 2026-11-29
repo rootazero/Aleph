@@ -18,7 +18,7 @@ type Approval = {
   allowed_decisions?: string[];
 };
 
-export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey?: string }) {
+export function createExecutionApprovals(sdk: PanelSdk, sessionKey?: () => string) {
   const entries = signal<Approval[]>([]);
   const loaded = signal(false);
   const failed = signal(false);
@@ -28,16 +28,16 @@ export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey?: string }
   let request = 0;
   let disposed = false;
 
-  const current = (session: string | undefined) => !disposed && props.sdk.active() && props.sessionKey === session;
+  const current = (session: string | undefined) => !disposed && sdk.active() && sessionKey?.() === session;
   async function refresh() {
-    const session = props.sessionKey;
+    const session = sessionKey?.();
     const ticket = ++request;
     try {
-      const result = await props.sdk.invoke("exec.approvals.pending") as { pending?: { record: Approval }[] } | null;
+      const result = await sdk.invoke("exec.approvals.pending") as { pending?: { record: Approval }[] } | null;
       if (!current(session) || ticket !== request) return;
       if (!Array.isArray(result?.pending)) throw new Error("Missing pending approvals");
       entries.set(result.pending.flatMap(({ record }) =>
-        record?.id && record.session_key && (session === undefined || record.session_key === session) ? [record] : []));
+        record?.id && typeof record.session_key === "string" && (session === undefined || record.session_key === session) ? [record] : []));
       loaded.set(true);
       failed.set(false);
     } catch {
@@ -54,13 +54,13 @@ export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey?: string }
   }
 
   async function resolve(approval: Approval, decision: Decision, reason?: string) {
-    const session = props.sessionKey;
+    const session = sessionKey?.();
     if (writing() || !current(session) || !entries().includes(approval) || !options(approval).includes(decision)) return;
     writing.set(approval.id);
     confirming.set(null);
     denial.set(null);
     try {
-      const result = await props.sdk.invoke("exec.approval.resolve", {
+      const result = await sdk.invoke("exec.approval.resolve", {
         id: approval.id, decision, ...(reason?.trim() ? { reason: reason.trim() } : {}),
       }) as { ok?: boolean } | null;
       if (!current(session)) return;
@@ -78,7 +78,7 @@ export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey?: string }
   }
 
   effect(() => {
-    props.sessionKey;
+    sessionKey?.();
     untracked(() => {
       entries.set([]);
       loaded.set(false);
@@ -89,18 +89,27 @@ export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey?: string }
       void refresh();
     });
   });
-  const stopApprovals = props.sdk.on("approval.", ({ data }) => {
+  const stopApprovals = sdk.on("approval.", ({ data }) => {
     const session = (data as { session_key?: string } | null)?.session_key;
-    if (!session || props.sessionKey === undefined || session === props.sessionKey) void refresh();
+    if (!session || !sessionKey || session === sessionKey()) void refresh();
   });
-  const stopConnection = props.sdk.on("connection.", ({ topic }) => {
+  const stopConnection = sdk.on("connection.", ({ topic }) => {
     if (topic === "connection.warning" || topic === "connection.stale") void refresh();
   });
   cleanup(() => { disposed = true; stopApprovals(); stopConnection(); });
+  return { entries, loaded, failed, writing, confirming, denial, refresh, options, resolve, showEmpty: !sessionKey };
+}
 
+export function ExecutionApprovals(props: { sdk: PanelSdk; sessionKey: string }) {
+  return <ExecutionApprovalList state={createExecutionApprovals(props.sdk, () => props.sessionKey)} />;
+}
+
+export function ExecutionApprovalList(props: { state: ReturnType<typeof createExecutionApprovals> }) {
+  const { entries, loaded, failed, writing, confirming, denial, refresh, options, resolve, showEmpty } = props.state;
+  cleanup(() => { confirming.set(null); denial.set(null); });
   return (
     <View class="gap-1">
-      <If when={props.sessionKey === undefined && !failed() && entries().length === 0}>
+      <If when={showEmpty && !failed() && entries().length === 0}>
         <Text>{loaded() ? "No execution approvals waiting." : "Loading execution approvals…"}</Text>
       </If>
       <If when={failed()}>
