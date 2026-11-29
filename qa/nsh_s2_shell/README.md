@@ -84,3 +84,12 @@ Normal and dense fixtures put same-path notes in separate partitions. The driver
 ```bash
 node --test interfaces/panel/modules/nebulaViewport.test.mjs
 ```
+
+`verify_cron_memory_delivery.py` 启动隔离 Core，验证真实定时器在永久失败后写入一条 Memory 告警，并核对 SQLite 任务状态。/ The isolated Core verifies one Memory alert after a permanent job failure and checks the SQLite job state.
+
+```bash
+python3 qa/nsh_s2_shell/verify_cron_memory_delivery.py \
+  --server target/debug/aleph-server \
+  --web 'interfaces/panel/out-web/Aleph Panel' \
+  --out /tmp/aleph-cron-memory-delivery
+```
