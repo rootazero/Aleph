@@ -1022,24 +1022,72 @@ fn reap(leader: Identity) -> io::Result<()> {
     reap_until(leader, Instant::now() + CLEANUP_WAIT)
 }
 
+#[derive(Default)]
+struct ReapScan {
+    live: bool,
+    denial: Option<io::Error>,
+}
+
+impl ReapScan {
+    fn observe<T>(
+        &mut self,
+        result: io::Result<T>,
+        operation: &str,
+        pid: i32,
+    ) -> io::Result<Option<T>> {
+        match result {
+            Err(error)
+                if cfg!(target_os = "macos") && error.raw_os_error() == Some(libc::EPERM) =>
+            {
+                self.denial.get_or_insert_with(|| {
+                    io::Error::new(
+                        error.kind(),
+                        format!("terminal session settlement unconfirmed after cleanup deadline: {operation} PID {pid}: {error}"),
+                    )
+                });
+                Ok(None)
+            }
+            result => result.map(Some),
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        !self.live && self.denial.is_none()
+    }
+
+    fn deadline_error(self) -> io::Error {
+        self.denial.unwrap_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::TimedOut,
+                "live processes remain in terminal session",
+            )
+        })
+    }
+}
+
 fn reap_until(leader: Identity, deadline: Instant) -> io::Result<()> {
-    let mut empty = false;
-    loop {
-        if identity(leader.pid)?.is_some_and(|proc| proc.identity != leader) {
+    reap_until_with(deadline, |scan| {
+        // A denied leader lookup blocks all signals in this scan. Each later
+        // signal also revalidates the leader through terminate().
+        let Some(leader_process) =
+            scan.observe(identity(leader.pid), "inspect leader", leader.pid)?
+        else {
+            return Ok(());
+        };
+        if leader_process.is_some_and(|proc| proc.identity != leader) {
             return Err(io::Error::other("terminal session leader PID was reused"));
         }
-        let mut live = false;
         for pid in process_ids()? {
             if session_id(pid)? != Some(leader.pid) {
                 continue;
             }
-            if let Some(process) = identity(pid)? {
+            if let Some(Some(process)) = scan.observe(identity(pid), "inspect member", pid)? {
                 if process.session != leader.pid {
                     continue;
                 }
                 if !process.zombie {
-                    live = true;
-                    terminate(&process, leader)?;
+                    scan.live = true;
+                    scan.observe(terminate(&process, leader), "settle member", pid)?;
                 }
                 #[cfg(target_os = "linux")]
                 if process.zombie && process.identity != leader {
@@ -1047,20 +1095,32 @@ fn reap_until(leader: Identity, deadline: Instant) -> io::Result<()> {
                 }
             }
         }
+        Ok(())
+    })
+}
+
+fn reap_until_with(
+    deadline: Instant,
+    mut observe: impl FnMut(&mut ReapScan) -> io::Result<()>,
+) -> io::Result<()> {
+    let mut empty = false;
+    loop {
+        let mut scan = ReapScan::default();
+        observe(&mut scan)?;
+        let remaining = deadline.saturating_duration_since(Instant::now());
         // Repeat an empty snapshot so exit and concurrent fork can't leave
         // a newly listed child behind a process missed during enumeration.
-        if !live && empty {
+        if scan.is_empty() && empty && (!cfg!(target_os = "macos") || !remaining.is_zero()) {
             return Ok(());
         }
-        empty = !live;
-        let remaining = deadline.saturating_duration_since(Instant::now());
+        empty = scan.is_empty();
         if remaining.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "live processes remain in terminal session",
-            ));
+            return Err(scan.deadline_error());
         }
         std::thread::sleep(POLL.min(remaining));
+        if cfg!(target_os = "macos") && Instant::now() >= deadline {
+            return Err(scan.deadline_error());
+        }
     }
 }
 
@@ -1338,6 +1398,50 @@ fn identity(pid: i32) -> io::Result<Option<Process>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reap_retries_member_denial_until_two_verified_empty_scans() {
+        let mut scans = 0;
+        let mut known_members = 0;
+        reap_until_with(Instant::now() + CLEANUP_WAIT, |scan| {
+            scans += 1;
+            if scans == 2 {
+                assert_eq!(
+                    scan.observe::<()>(
+                        Err(io::Error::from_raw_os_error(libc::EPERM)),
+                        "inspect member",
+                        21
+                    )?,
+                    None
+                );
+                scan.observe(Ok(()), "settle member", 22)?;
+                known_members += 1;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(scans, 4);
+        assert_eq!(known_members, 1);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reap_reports_sustained_member_denial_at_deadline() {
+        let error = reap_until_with(Instant::now() + POLL, |scan| {
+            scan.observe::<()>(
+                Err(io::Error::from_raw_os_error(libc::EPERM)),
+                "settle member",
+                21,
+            )?;
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        let message = error.to_string();
+        assert!(message.contains("settle member PID 21"), "{message}");
+        assert!(message.contains("settlement unconfirmed"), "{message}");
+    }
 
     #[cfg(target_os = "linux")]
     #[test]
