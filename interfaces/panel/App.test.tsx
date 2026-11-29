@@ -1609,13 +1609,17 @@ test("Task activity reuses a comment submission key and discards prior details o
     "teams.list_task_runs": () => ({ runs: [{ id: "run-1", agent_id: "main", status: "failed", error: "Build timed out" }] }),
     "teams.list_task_comments": () => ({ comments: stored ? [original, submitted] : [original] }),
     "teams.add_task_comment": () => ({ comment: submitted }),
+    "teams.task.journal.get": () => ({ journal: {
+      task_id: "task-1", agent_id: "main", summary: "Release notes checked",
+      decisions: ["Keep the checklist"], artifacts_ref: ["release.md"], next_steps: ["Publish the notes"], confidence: 80,
+    } }),
     "teams.list_task_events": () => ({ events: [
       { id: "event-1", event_type: "task_failed", agent_id: "main", timestamp: "2026-11-28T00:00:00Z" },
     ] }),
   });
   const rpc = handlers["aleph.rpc"];
   handlers["aleph.rpc"] = async (call) => {
-    if (!admitted && call.method === "teams.list_task_events") return { error: { code: -32009, message: "Unavailable" } };
+    if (!admitted && call.method === "teams.task.journal.get") return { error: { code: -32009, message: "Unavailable" } };
     if (!stored && call.method === "teams.add_task_comment") {
       stored = true;
       return { error: { code: -32603, message: "Reply lost" } };
@@ -1629,6 +1633,10 @@ test("Task activity reuses a comment submission key and discards prior details o
   await app.waitFor("Build timed out");
   await app.waitFor("Check release notes");
   await app.waitFor("task failed · main");
+  await app.waitFor("Release notes checked");
+  await app.waitFor("Keep the checklist");
+  await app.waitFor("Publish the notes");
+  expect(rpcParams(app, "teams.task.journal.get")).toEqual([{ task_id: "task-1" }]);
   expect(rpcParams(app, "teams.list_task_runs")).toEqual([{ task_id: "task-1" }]);
   expect(rpcParams(app, "teams.list_task_comments")).toEqual([{ task_id: "task-1" }]);
   expect(rpcParams(app, "teams.list_task_events")).toEqual([{ task_id: "task-1", recent_only: true }]);
@@ -1650,6 +1658,7 @@ test("Task activity reuses a comment submission key and discards prior details o
   expect(app.shows("Check release notes")).toBe(false);
   expect(app.shows("Ready to publish")).toBe(false);
   expect(app.shows("Build timed out")).toBe(false);
+  expect(app.shows("Release notes checked")).toBe(false);
   await app.press("Back to tasks");
   await app.waitFor("label:Open task Ship notes");
 });

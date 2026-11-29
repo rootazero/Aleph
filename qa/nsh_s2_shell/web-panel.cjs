@@ -487,6 +487,17 @@ async function verifyTeamTaskActivity(page, fixture, frames, step, shot) {
   await page.getByText('Checked the release fixture', { exact: true }).waitFor();
   await page.getByText('Ready for the release review', { exact: true }).waitFor();
   await page.getByText('task completed · s5-reviewer', { exact: true }).waitFor();
+  await page.getByText('Recorded the release decision', { exact: true }).waitFor();
+  for (const detail of ['Keep the checklist', 'release.md', 'Publish the notes', 'Confidence 80%']) {
+    await page.getByText(detail, { exact: true }).waitFor();
+  }
+  const journalReads = () => frames.filter(({ request }) => request.method === 'teams.task.journal.get');
+  assert.equal(journalReads().length, 1);
+  assert.deepEqual(journalReads()[0].request.params, { task_id: 's4-visible-task' });
+  const { journal } = journalReads()[0].response.result;
+  assert.deepEqual([journal.task_id, journal.summary, journal.decisions, journal.artifacts_ref, journal.next_steps, journal.confidence],
+    ['s4-visible-task', 'Recorded the release decision', ['Keep the checklist'], ['release.md'], ['Publish the notes'], 80]);
+  assert.equal(await page.getByText('Private exit journal', { exact: true }).count(), 0);
 
   const activity = [
     ['runs', 's5-run'], ['comments', 's5-comment'], ['events', 's5-visible-task-event'],
@@ -530,6 +541,10 @@ with sqlite3.connect(sys.argv[1]) as db:
   await page.screenshot({ path: shot('team-task-activity-narrow') });
   await page.getByText('Back to tasks', { exact: true }).click();
   await page.getByLabel('Open task S4 publish notes', { exact: true }).waitFor();
+  assert.equal(journalReads().length, 2);
+  assert.equal(journalReads()[1].response.result.journal.task_id, journal.task_id);
+  assert.equal(await page.getByText('Recorded the release decision', { exact: true }).count(), 0);
+  step('team_task_journal', { taskId: journal.task_id, reads: journalReads().length, narrowWidth: 390, removedOnClose: true });
   const subject = 'S5 manual release task';
   const description = 'Review the candidate before release.';
   const beforeCreate = frames.length;
@@ -564,6 +579,10 @@ with sqlite3.connect(sys.argv[1]) as db:
   await page.screenshot({ path: shot('team-task-create-narrow') });
   step('team_task_create', { taskId: task.id, teamId: task.team_id, narrowWidth: 390, persisted: true, owner: task.owner });
   await page.getByLabel(`Open task ${subject}`, { exact: true }).click();
+  await page.getByText('No runs.', { exact: true }).waitFor();
+  assert.deepEqual(journalReads().at(-1).request.params, { task_id: task.id });
+  assert.deepEqual(journalReads().at(-1).response.result, { journal: null });
+  assert.equal(await page.getByText('Exit journal', { exact: true }).count(), 0);
   const transitions = [];
   for (const [verb, status, nextAction] of [['Pause', 'paused', 'Resume'], ['Resume', 'pending', 'Pause']]) {
     const method = `teams.task.${verb.toLowerCase()}`;

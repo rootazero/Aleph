@@ -37,3 +37,15 @@ NSH [创建表单](../../../interfaces/panel/modules/TeamTaskCreate.tsx) 复用�
   - 反代 / Trusted proxy `/tmp/aleph-s5-team-lifecycle-proxy/web-report.json` · SHA-256 `abadb0600f60228dc7d2641c6a1aa32a8e18417ace945fbb217ab2009ae38139`.
 
 原生输入、已指派任务的调度以及审核状态恢复仍待实际验收。/ Native input, dispatch of assigned tasks and restoration to review remain open.
+
+## 退出日志 / Exit journals
+
+NSH 任务活动通过 `teams.task.journal.get` 读取选中任务，Core 沿用 `gate_task` 核对访问。页面显示摘要、决策、置信度、后续行动和纯文本产物引用。旧 Gateway 返回方法不存在时，运行记录、评论和事件仍可用。/ Task activity reads the selected task through the existing Core gate. An older Gateway can omit journals while still serving runs, comments and events.
+
+- `just panel-tsx-test` 通过 172 项 NSH 测试、类型检查和 46 项 Web Host 测试。`just panel-tsx-web` 通过。/ The full Panel suite, type check and Web package passed. The regression verifies that a denied journal read clears prior details.
+- 390 × 844 Chromium 在两条 TLS 路径均验证了首次按任务 ID 读取、刷新同一条 SQLite 预置日志、返回列表后清除，以及新任务的空日志。/ Both TLS paths matched the rendered fields to the Core response and confirmed cleanup. The SQLite fixture seeded the records.
+- Core SHA-256 `9ca66ddca35d888ad3738a7eb70b3c25b57950fd118c584a4ae2600f9b8a4972`，Web 入口 / entry SHA-256 `3d9fed0ecc058de2fbe9e030d89fecede1b422c41d948ffb857f7e1f555b62cc`。
+- 直连 / Direct `/tmp/aleph-s5-journal-direct/web-report.json` · SHA-256 `be4aa32f2cf97605c7a25629903fa3da4fc5b777fb5fb18510bc647427fe60d9`。
+- 反代 / Trusted proxy `/tmp/aleph-s5-journal-proxy/web-report.json` · SHA-256 `b4a9f9d87bab9b27bfccbf8be144f18f0babad91a4ead0d3175efbea331ebacb`。
+
+完整时间线重放和原生包仍待验收。/ Full timeline replay and native package verification remain open.

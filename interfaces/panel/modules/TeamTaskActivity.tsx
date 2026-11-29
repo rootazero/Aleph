@@ -6,7 +6,16 @@ import { newIdempotencyKey } from "./chatIdempotency";
 type Run = { id: string; agent_id: string; status: string; summary?: string | null; error?: string | null };
 type Comment = { id: string; author: string; body: string };
 type TaskEvent = { id: string; event_type: string; agent_id: string; timestamp: string };
-type Activity = { runs: Run[]; comments: Comment[]; events: TaskEvent[] };
+type Journal = {
+  task_id: string;
+  agent_id: string;
+  summary: string;
+  decisions: string[];
+  artifacts_ref: string[];
+  next_steps: string[];
+  confidence: number | null;
+};
+type Activity = { runs: Run[]; comments: Comment[]; events: TaskEvent[]; journal: Journal | null };
 
 export function TeamTaskActivity(props: { sdk: PanelSdk; taskId: string }) {
   const activity = signal<Activity | null>(null);
@@ -28,16 +37,29 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; taskId: string }) {
     loading.set(true);
     const address = { task_id: props.taskId };
     try {
-      const [runs, comments, events] = await Promise.all([
+      const [runs, comments, events, record] = await Promise.all([
         props.sdk.invoke("teams.list_task_runs", address) as Promise<{ runs: Run[] }>,
         props.sdk.invoke("teams.list_task_comments", address) as Promise<{ comments: Comment[] }>,
         props.sdk.invoke("teams.list_task_events", { ...address, recent_only: true }) as Promise<{ events: TaskEvent[] }>,
+        props.sdk.invoke("teams.task.journal.get", address).catch((failure) => {
+          if (failure instanceof RpcError && failure.code === -32601) return { journal: null };
+          throw failure;
+        }) as Promise<{ journal: Journal | null }>,
       ]);
       if (!current()) return;
       if (!Array.isArray(runs?.runs) || !Array.isArray(comments?.comments) || !Array.isArray(events?.events)) {
         throw new Error("Invalid task activity response.");
       }
-      activity.set({ runs: runs.runs, comments: comments.comments, events: events.events });
+      const journal = record?.journal;
+      if (journal !== null && (
+        journal?.task_id !== props.taskId || typeof journal.agent_id !== "string" || typeof journal.summary !== "string" ||
+        ![journal.decisions, journal.artifacts_ref, journal.next_steps].every(
+          (rows) => Array.isArray(rows) && rows.every((row) => typeof row === "string"),
+        ) || (journal.confidence !== null && (!Number.isInteger(journal.confidence) || journal.confidence < 0 || journal.confidence > 100))
+      )) {
+        throw new Error("Invalid task journal response.");
+      }
+      activity.set({ runs: runs.runs, comments: comments.comments, events: events.events, journal });
     } catch (failure) {
       if (!current()) return;
       if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
@@ -92,6 +114,26 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; taskId: string }) {
       <If when={loading()}><Text class="text-muted-foreground">Loading task activity…</Text></If>
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
       <If when={activity()}>{(data) => <View class="gap-3">
+        <If when={data().journal}>{(journal) => <View class="gap-1 border-b border-border pb-2">
+          <Text class="font-semibold text-foreground">Exit journal</Text>
+          <Text class="text-muted-foreground">{journal().agent_id}</Text>
+          <Text class="text-foreground">{journal().summary}</Text>
+          <If when={journal().confidence !== null}>
+            <Text class="text-muted-foreground">Confidence {journal().confidence}%</Text>
+          </If>
+          <If when={journal().decisions.length > 0}>
+            <Text class="font-semibold text-foreground">Decisions</Text>
+            <Text class="text-foreground">{journal().decisions.join("\n")}</Text>
+          </If>
+          <If when={journal().next_steps.length > 0}>
+            <Text class="font-semibold text-foreground">Next steps</Text>
+            <Text class="text-foreground">{journal().next_steps.join("\n")}</Text>
+          </If>
+          <If when={journal().artifacts_ref.length > 0}>
+            <Text class="font-semibold text-foreground">Artifact references</Text>
+            <Text class="text-foreground">{journal().artifacts_ref.join("\n")}</Text>
+          </If>
+        </View>}</If>
         <Text class="font-semibold text-foreground">Runs</Text>
         <If when={data().runs.length === 0}><Text class="text-muted-foreground">No runs.</Text></If>
         <Each of={data().runs} key={(run) => run.id}>{(row) => <View class="gap-1 border-b border-border pb-2">
