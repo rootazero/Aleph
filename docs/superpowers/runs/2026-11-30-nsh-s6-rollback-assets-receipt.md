@@ -1,0 +1,15 @@
+# S6 回退资产验签 / Rollback asset verification
+
+2026-11-30，从 `rootazero/Aleph` 的 `v26.9.1` Release 重新下载三份整包及各自的 `.sig`。远端标签与本地标签均解析到 `c7ccf17496257d00c8ffdc479210368d257219dc`。以该提交的 `desktop/shell/tauri.conf.json` 中的更新公钥验签。 / On 2026-11-30, downloaded the three full packages and matching signatures from the GitHub release. The remote and local tags resolved to the same commit. Verification used the updater public key from that exact commit. [Release](https://github.com/rootazero/Aleph/releases/tag/v26.9.1) · [Release contract](../../reference/RELEASE.md)
+
+| 平台 / Platform | 已验资产 / Verified asset | SHA-256 | `minisign -Vm` |
+| --- | --- | --- | --- |
+| macOS arm64 | `Aleph.app.tar.gz` | `7abe7e87a5ac484ac47bc72b1c5d1d5df8bc944827c134cd30612df89dd88e48` | 通过 / Passed |
+| Linux x64 | `Aleph_26.9.1_amd64.AppImage` | `8c7b94e15d29333aa7261b25c6f792c627cf8237f668c1afa1d7fcefae60b8d4` | 通过 / Passed |
+| Windows x64 | `Aleph_26.9.1_x64-setup.exe` | `75329d2c1d40a0e0b15028e78f70315df2aecd7fe5b8d8022d9d9a5f364d7d21` | 通过 / Passed |
+
+三次验签均输出 `Signature and comment signature verified`。含标签提交、三份摘要与三条验签结果的本地 `verification.log` SHA-256 为 `5d616ffee15469f7b47f59a1b7bc3d04b32081f621235c082d6aba7b2a7d7ac5`。 / All three checks verified the signature and comment signature. The local verification log records the tagged commit, the three hashes and the signature outputs.
+
+macOS 整包已在隔离目录解开。`CFBundleShortVersionString` 为 `26.9.1`，宿主和 `aleph-server` 均为 Mach-O arm64。`codesign -dv --verbose=3` 报 `Signature=adhoc` 和 `TeamIdentifier=not set`。`codesign --verify --deep --strict` 与 `spctl --assess --type execute` 均以 1 退出，报 `code has no resources but signature indicates they must be present`。该归档的 Tauri 更新签名验收通过，macOS 系统校验失败。 / The isolated extraction confirmed version 26.9.1 and arm64 for the host and Core. The app is ad hoc signed. Both macOS signature verification and Gatekeeper assessment returned exit 1 with the stated resource-seal error.
+
+三平台的旧包启动、正式 NSH 候选的验签与升级、整包和 SQLite 数据回退仍待实装验收。 / Installed launches of the old packages, signed NSH candidate verification and upgrade, and whole-package and SQLite rollback remain open on all three platforms.

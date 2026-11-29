@@ -62,6 +62,7 @@
 
 ### Task 5 — 同版本签名包与整包回退 / Verify signed packages and whole-package rollback
 
+- [x] 重新下载并核对 `v26.9.1` 三个整包的 SHA-256 与 Tauri 更新签名，记录标签提交与 macOS 系统校验输出。/ Independently verified the three rollback assets against the release hashes and Tauri updater signatures, and recorded the tagged commit and macOS OS assessment. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md)
 - [ ] 使用正式脚本构建同一候选提交的 macOS arm64、Linux x86_64、Windows x64 完整包和所需安装器、更新清单。核对包内实际 NSH 主入口、同版 Core 及各自 SHA-256。按发布契约区分更新签名与适用的 OS 签名/公证。 / Build the release matrix from one source revision and verify payload identity, update signatures and applicable OS signatures.
 - [ ] 对每个平台从已验签的上一版整包安装到隔离测试配置，再通过实际支持的更新路径升级，验证启动、版本、既有设备身份/目标和 SQLite 业务数据，演练恢复同一套旧包和资料。记录验签输出、迁移/回退兼容及重启结果。签名或回退证据缺失时保留门槛。 / Rehearse signed upgrade and rollback on each platform with representative existing state. Verify restored app, Core, trust and data.
 
