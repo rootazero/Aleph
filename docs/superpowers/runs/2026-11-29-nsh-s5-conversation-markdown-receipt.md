@@ -58,3 +58,12 @@ macOS 27.2.1（26B131）arm64 的调试宿主通过系统 Open 面板选择 `nat
 - 文件 / File SHA-256 `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5`
 - 宿主 / Shell SHA-256 `fbec7e2bf5cd072984137a9e852fdc6195c87f511e59c51b4b0392f7da81a6a4`
 - Core SHA-256 `421ea429bccaf7d00c59ca3056c45db841e8728dcd403e5e2651b94ded557429`
+
+## Linux GTK 原生附件 / Linux GTK native attachment
+
+专用 Lima `qa-min` 的 Ubuntu 24.04 ARM64 在独立 X11 和 D-Bus 会话运行 GTK release 宿主。AT-SPI 观察到原生 Open 面板、选中行、关闭后的 Chat 草稿和真实 Core 回复。夹具复用了 macOS 的归档断言，找到一份 26 字节的相同文件。窗口管理器关闭也通过。/ The isolated Ubuntu ARM64 GTK run verified the chooser, selected file, Chat draft, Core reply, a single byte-identical 26-byte archive, and window-manager close. The release artifacts were the previously verified TokenWall build. The shared archive check also passed on macOS.
+
+- GTK `qa/nsh_s3_chat/run_linux.py --attachment` · 日志 / Log `/tmp/aleph-s5-gtk-attachment-final.log` · SHA-256 `981f6847d6db3a04d9e4ab28f79ed01eb91b721986796a31f0c1f43faee56d34`
+- GTK 宿主 / Shell SHA-256 `5c00bceb66ec25881ce63858accbd8919293bce8bf2004f9f2d59e9847d5c47e`
+- Linux Core SHA-256 `77cc5b184e7adcfd4bab2ad443dbf59b59aed340e11d693fe947aadab9a68d20`
+- macOS 复跑 / Rerun `/tmp/aleph-s5-native-attachment-shared/report.json` · SHA-256 `d13d80441da08de0da1f0a1c86eba5aeafa05695402f15d8cfa5c1b44041933e`

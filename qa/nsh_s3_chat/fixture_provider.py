@@ -1,5 +1,6 @@
 """Loopback-only Anthropic fixture for real tool and Markdown transcript QA."""
 
+import hashlib
 import itertools
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -34,6 +35,22 @@ flowchart LR
 A[S3 Start] --> B[S3 Finish]
 ```
 '''
+
+
+def verify_archived_attachment(aleph, source):
+    records = []
+    for path in (aleph / 'data' / 'artifacts').rglob('*.json'):
+        record = json.loads(path.read_text(encoding='utf-8'))
+        if record.get('origin') == 'inbound' and record.get('filename') == source.name:
+            records.append((path, record))
+    if len(records) != 1:
+        raise RuntimeError(f'expected one archived native attachment, found {len(records)}')
+    path, record = records[0]
+    content = source.read_bytes()
+    if path.with_suffix('.bin').read_bytes() != content:
+        raise RuntimeError('archived native attachment bytes differ')
+    return {'name': source.name, 'size': len(content), 'session_key': record['session_key'],
+            'sha256': hashlib.sha256(content).hexdigest()}
 
 
 def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternate_model=None):

@@ -335,19 +335,7 @@ def receipt(args):
                 phases.append(desktop.run('chat-sent', ipc, settle=6, action=action))
                 report['desktop'] = {'phases': phases, 'layout_key': key}
                 if attachment is not None:
-                    matches = []
-                    for path in (aleph / 'data' / 'artifacts').rglob('*.json'):
-                        record = json.loads(path.read_text(encoding='utf-8'))
-                        if record.get('origin') == 'inbound' and record.get('filename') == attachment.name:
-                            matches.append((path, record))
-                    s2.require(len(matches) == 1, 'expected one archived native attachment')
-                    path, record = matches[0]
-                    s2.require(path.with_suffix('.bin').read_bytes() == attachment.read_bytes(),
-                               'archived native attachment bytes differ')
-                    report['desktop']['attachment'] = {
-                        'name': attachment.name, 'size': attachment.stat().st_size,
-                        'session_key': record['session_key'], 'sha256': s2.sha256(attachment),
-                    }
+                    report['desktop']['attachment'] = fixture_provider.verify_archived_attachment(aleph, attachment)
                 print('PASS desktop: Chat opened, message typed and sent over Desktop IPC', flush=True)
                 if args.rich:
                     files = list(root.rglob(fixture_provider.FILE))
