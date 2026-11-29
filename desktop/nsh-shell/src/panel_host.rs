@@ -4,9 +4,10 @@
 //!
 //! - `aleph.rpc` `{ method, params, voice_binding? }` -> `{ result }` | `{ error: { code, message } }`
 //!   Voice RPCs carry a host-only binding to the current authenticated link.
-//! - `aleph.pair` exchanges a credential for a verified Remote device. Local
-//!   Desktop IPC is authenticated by the operating system.
-//! - `aleph.connect` -> opens a new Desktop IPC connection (after a drop)
+//! - `aleph.pair` accepts the original Tauri Panel's ticket, device token, or
+//!   legacy shared token. The Panel persists long-lived tokens in NSH Storage.
+//! - `aleph.connect` reconnects with a Panel-supplied token; Local Desktop IPC
+//!   needs no token because the operating system authenticates the same user.
 //! - `aleph.connection` -> the current connection state
 //! - event `aleph.connection` `{ state, endpoint, subject, pairing, voice_binding? }`
 //! - `aleph.voice.availability` describes the native mount, not permission or STT setup
@@ -15,15 +16,16 @@
 //!   `live_events`), or the host's own `connection.stale` when the client
 //!   dropped frames — the Panel then refetches instead of trusting its view
 //!
-//! Local uses Desktop IPC when supported. Remote uses the verified device
-//! connection through the Gateway WebSocket.
+//! Local uses Desktop IPC when supported. Remote uses the original Tauri
+//! Panel's token authorization through the Gateway WebSocket, without an OS
+//! keychain dependency.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::Duration;
 
-use aleph_client::{AlephClient, CliError, CliResult, DeviceCredential, TopicEvent};
+use aleph_client::{AlephClient, CliError, CliResult, TopicEvent};
 use aleph_protocol::panel::PANEL_HOST_UNAVAILABLE;
 use aleph_protocol::system_hello::{ClientHello, Feature, HelloParams, ProtocolVersion};
 use aleph_protocol::StreamEvent;
@@ -290,8 +292,18 @@ impl Shared {
                 call.resolve(state);
             }
             "aleph.connect" => {
-                self.connect(None, None);
-                call.resolve(Value::Null);
+                if !matches!(self.target, Target::Remote(_)) {
+                    self.connect(None, None);
+                    call.resolve(Value::Null);
+                    return;
+                }
+                let pairing = serde_json::from_value::<Option<remote::Pairing>>(call.take_data())
+                    .map_err(|_| "Invalid connection credential")
+                    .and_then(|pairing| pairing.map(remote::Pairing::credential).transpose());
+                match pairing {
+                    Ok(credential) => self.connect(credential, Some(call)),
+                    Err(message) => call.resolve(error_reply(-32602, message)),
+                }
             }
             "aleph.pair" => {
                 if !matches!(self.target, Target::Remote(_)) {
@@ -324,9 +336,10 @@ impl Shared {
         let link = self.link();
         let mut state = connection_state(link.state, link.subject.as_deref());
         if let Target::Remote(gateway) = &self.target {
+            let token_authorization = !remote::is_loopback(gateway);
             state["endpoint"] = json!(gateway);
-            state["pairing"] = json!(link.state == "disconnected");
-            state["pairing_requires_device_id"] = json!(true);
+            state["pairing"] = json!(token_authorization && link.state == "disconnected");
+            state["token_authorization"] = json!(token_authorization);
         }
         if let Some(binding) = link.voice_binding {
             state["voice_binding"] = json!(binding);
@@ -344,7 +357,7 @@ impl Shared {
         let _ = self.host.send("aleph.connection", self.connection());
     }
 
-    fn connect(self: &Arc<Self>, credential: Option<DeviceCredential>, reply: Option<HostCall>) {
+    fn connect(self: &Arc<Self>, credential: Option<remote::Credential>, reply: Option<HostCall>) {
         if matches!(self.target, Target::Unavailable(_)) {
             self.publish();
             return;
@@ -381,7 +394,7 @@ impl Shared {
                 return;
             }
             let answer = match outcome {
-                Ok((client, events, subject)) => {
+                Ok((client, events, subject, issued_device)) => {
                     let topics = client.take_topic_events();
                     let client = Arc::new(client);
                     link.install_client(client.clone(), subject, shared.voice_available);
@@ -393,12 +406,18 @@ impl Shared {
                         events,
                         topics,
                     ));
-                    json!({ "result": null })
+                    let result = issued_device.map_or(Value::Null, |device| {
+                        json!({
+                            "device_id": device.device_id,
+                            "device_token": device.device_token,
+                        })
+                    });
+                    json!({ "result": result })
                 }
-                Err(error) => {
-                    eprintln!("NSH TSX Panel connection failed: {error}");
+                Err((code, message)) => {
+                    eprintln!("NSH TSX Panel connection failed: {message}");
                     link.state = "disconnected";
-                    error_reply(PANEL_HOST_UNAVAILABLE, &error)
+                    error_reply(code, &message)
                 }
             };
             drop(link);
@@ -411,25 +430,44 @@ impl Shared {
 
     async fn open(
         &self,
-        credential: Option<DeviceCredential>,
-    ) -> Result<(AlephClient, mpsc::Receiver<StreamEvent>, Option<String>), String> {
+        credential: Option<remote::Credential>,
+    ) -> Result<
+        (
+            AlephClient,
+            mpsc::Receiver<StreamEvent>,
+            Option<String>,
+            Option<remote::IssuedDevice>,
+        ),
+        (i32, String),
+    > {
         let endpoint = match &self.target {
             Target::Remote(gateway) => {
                 return remote::connect(gateway, credential)
                     .await
-                    .map(|(client, events, subject)| (client, events, Some(subject)))
-                    .map_err(str::to_owned);
+                    .map(|connection| {
+                        (
+                            connection.client,
+                            connection.events,
+                            connection.subject,
+                            connection.issued_device,
+                        )
+                    })
+                    .map_err(|error| (error.code, error.message.to_owned()));
             }
             Target::Local(path) => path.clone(),
             #[cfg(all(unix, feature = "embedded-core"))]
-            Target::Bundled => aleph_desktop_host::local_server::bundled_desktop_endpoint().await?,
-            Target::Unavailable(reason) => return Err((*reason).to_owned()),
+            Target::Bundled => aleph_desktop_host::local_server::bundled_desktop_endpoint()
+                .await
+                .map_err(|error| (PANEL_HOST_UNAVAILABLE, error))?,
+            Target::Unavailable(reason) => {
+                return Err((PANEL_HOST_UNAVAILABLE, (*reason).to_owned()));
+            }
         };
         let (client, events) = AlephClient::connect_local(&endpoint, &hello())
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| (PANEL_HOST_UNAVAILABLE, error.to_string()))?;
         let subject = client.hello_subject();
-        Ok((client, events, subject))
+        Ok((client, events, subject, None))
     }
 
     /// Whether `attempt` still owns the link: a replaced or closed connection

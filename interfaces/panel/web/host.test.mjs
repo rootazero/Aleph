@@ -253,19 +253,34 @@ test("pairing_exchanges_the_credential_then_reconnects", async () => {
   });
 });
 
-test("initial route recognizes only the exact Gateway logs bookmark", async () => {
-  const { player, env } = harness();
+test("Web routes recognize exact Dashboard paths and report browser history", async () => {
+  const { player, env, events } = harness();
+  const listeners = new Map();
   env.location.pathname = "/v1/panel/";
   env.location.hash = "#/dashboard/logs";
+  env.addEventListener = (name, listener) => listeners.set(name, listener);
+  env.history = {
+    pushState: (_state, _title, hash) => { env.location.hash = hash; },
+    replaceState: (_state, _title, hash) => { env.location.hash = hash; },
+  };
   const host = await createHost(player, env);
   assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "logs" });
-  env.location.hash = "#/unknown";
-  assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "logs" });
-
-  for (const hash of ["", "#/unknown", "#/dashboard/logs?lines=500", "#/dashboard/logs/", "#/dashboard/%6cogs", "#%2Fdashboard%2Flogs"]) {
+  assert.deepEqual(await host.call("aleph.navigate", { section: "runtimes" }), { result: null });
+  assert.equal(env.location.hash, "#/dashboard/runtimes");
+  assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "runtimes" });
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "runtimes" } });
+  env.location.hash = "#/dashboard/cron";
+  listeners.get("popstate")();
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "jobs" } });
+  assert.deepEqual(await host.call("aleph.navigate", { section: "overview", replace: true }), { result: null });
+  assert.equal(env.location.hash, "#/dashboard/overview");
+  env.location.hash = "";
+  const ordinary = await createHost(player, env);
+  assert.equal(await ordinary.call("aleph.initialRoute", null), null);
+  for (const hash of ["#/unknown", "#/dashboard/logs?lines=500", "#/dashboard/logs/", "#/dashboard/%6cogs", "#%2Fdashboard%2Flogs"]) {
     env.location.hash = hash;
     const other = await createHost(player, env);
-    assert.equal(await other.call("aleph.initialRoute", null), null, hash);
+    assert.deepEqual(await other.call("aleph.initialRoute", null), { section: "overview" }, hash);
   }
   env.location.hash = "#/dashboard/logs";
   env.location.search = "?lines=500";
@@ -275,6 +290,9 @@ test("initial route recognizes only the exact Gateway logs bookmark", async () =
   env.location.pathname = "/other/";
   const otherPath = await createHost(player, env);
   assert.equal(await otherPath.call("aleph.initialRoute", null), null);
+  assert.deepEqual(await host.call("aleph.navigate", { section: "../../admin" }), {
+    error: { code: -32602, message: "unknown Web Panel section" },
+  });
 });
 
 test("unknown_host_functions_throw", async () => {

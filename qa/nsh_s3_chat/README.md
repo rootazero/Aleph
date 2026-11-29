@@ -57,7 +57,7 @@ The runner prints the isolated evidence directory. It verifies one titled Aleph 
 
 ## Linux GTK Remote Chat / Linux GTK 远程会话
 
-In an isolated Ubuntu X11 session with `python3-pyatspi`, GNOME Keyring, Openbox, Xvfb, `xdotool`, `wmctrl`, and OpenSSL, run:
+In an isolated Ubuntu X11 session with `python3-pyatspi`, Openbox, Xvfb, `xdotool`, `wmctrl`, and OpenSSL, run:
 
 ```sh
 NO_AT_BRIDGE=0 dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' \
@@ -65,7 +65,7 @@ NO_AT_BRIDGE=0 dbus-run-session -- xvfb-run -a -s '-screen 0 1600x1000x24' \
   --server /path/to/aleph-server --shell /path/to/aleph-nsh-shell
 ```
 
-运行器用独立的 HOME、D-Bus 会话及临时证书验证配对、系统凭据复连、流式会话、托盘切换和按保存目标重启。 / The runner uses a private home, D-Bus session and temporary certificate to verify pairing, credential reuse, streaming Chat, tray switching and saved-target relaunch.
+运行器用独立 HOME、D-Bus 会话及临时证书，通过非 loopback LAN 地址按原 Tauri TokenWall 验证 ticket 交换、共享 token、NSH Storage 自动复连、流式会话、托盘切换和按保存目标重启；不使用 GNOME Keyring。另一个空存储客户端通过 `127.0.0.1` 验证免 token 连接。最后核对 Core `security.db` 中只有一个 64 位哈希设备 token。 / The runner uses a private home, D-Bus session and temporary certificate to verify the original Tauri TokenWall over a non-loopback LAN address, automatic reconnect from NSH Storage, streaming Chat, tray switching and saved-target relaunch without GNOME Keyring. A separate empty-storage client verifies credential-free loopback. It also checks that Core SQLite holds exactly one 64-character hexadecimal device-token hash.
 
 ## Evidence / 证据
 

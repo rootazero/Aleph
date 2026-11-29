@@ -18,16 +18,18 @@ import { Voice } from "../modules/Voice";
 import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
 import { CommandPalette } from "./CommandPalette";
 import { bindCommands, type Command, type KeyedCommand, menuCommands, resolveKeys, shellCommands } from "./commands";
+import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
-import { type CommandSpec, type ConnectionState, createSdk, type Intent, type ObservationPosition, type PanelEvent, type PanelSdk, type ShellAccess } from "./sdk";
+import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelSdk, type ShellAccess } from "./sdk";
 import { Settings } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import type { PanelTab, PanelView, Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
 const OVERVIEW = "aleph:overview";
+const DASHBOARD_SECTIONS = new Set<DashboardSection>(["overview", "runtimes", "jobs", "usage", "logs", "subagents"]);
 
 const rpc = createPanelRpc((topic, envelope) => host.call(topic, envelope,
   envelope.voice_binding !== undefined && envelope.method === "voice.turn.capture"
@@ -69,10 +71,32 @@ export function Shell() {
   // The snapshot and storage key the current view was made from.
   let snapshot: unknown = null;
   let storageKey: string | null = null;
+  const webSection = signal<DashboardSection | null>(null);
   let initialRoute = platform.os === "web" && host.available()
-    ? host.call("aleph.initialRoute", null).then((route) => (route as { section?: unknown } | null)?.section === "logs"
-      ? { section: "logs" } : null, () => null)
+    ? host.call("aleph.initialRoute", null).then((route) => {
+      const section = (route as { section?: unknown } | null)?.section;
+      return typeof section === "string" && DASHBOARD_SECTIONS.has(section as DashboardSection)
+        ? { section } : null;
+    }, () => null)
     : null;
+
+  const applyWebRoute = (route: unknown) => {
+    if (platform.os !== "web") return;
+    const value = (route as { section?: unknown } | null)?.section;
+    if (value === null || value === undefined) {
+      if (!view()) initialRoute = Promise.resolve(null);
+      webSection.set(null);
+      return;
+    }
+    const section = typeof value === "string" && DASHBOARD_SECTIONS.has(value as DashboardSection)
+      ? value as DashboardSection : "overview";
+    if (!view()) {
+      initialRoute = Promise.resolve({ section });
+      return;
+    }
+    const navigated = access.navigate(OVERVIEW, { section });
+    if (navigated) webSection.set(section);
+  };
 
   const load = async (loading: number) => {
     let next: unknown = null;
@@ -96,7 +120,9 @@ export function Shell() {
     const navigated = batch(() => {
       view.set(made);
       notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
-      return route !== null && next !== null && !made.projectionError && access.navigate(OVERVIEW, route);
+      const navigated = route !== null && next !== null && !made.projectionError && access.navigate(OVERVIEW, route);
+      if (navigated) webSection.set(route.section as DashboardSection);
+      return navigated;
     });
     if (!navigated && made.stored !== stored) await Storage.setItem(key, made.stored);
   };
@@ -115,6 +141,7 @@ export function Shell() {
         generation.update((value) => value + 1);
         snapshot = null;
         storageKey = null;
+        webSection.set(null);
         view.set(null);
         notice.set(null);
         settingsOpen.set(false);
@@ -150,6 +177,18 @@ export function Shell() {
       view.set(next);
       void Storage.setItem(storageKey, stored);
       return true;
+    },
+    navigateSection(section) {
+      const route = { section: section ?? "overview" };
+      if (platform.os !== "web" || !host.available()) {
+        access.navigate(OVERVIEW, route);
+        return;
+      }
+      void host.call("aleph.navigate", route).then((response) => {
+        const failure = (response as { error?: { message?: string } } | null)?.error;
+        if (failure) notice.set(failure.message ?? "Web navigation failed");
+        else applyWebRoute(route);
+      }, (error) => notice.set(`Web navigation failed: ${(error as Error).message}`));
     },
     intent(key) {
       if (connection().state !== "connected") return null;
@@ -238,7 +277,13 @@ export function Shell() {
 
   const openModule = (key: string) => {
     settingsOpen.set(false);
-    access.navigate(key);
+    if (key === OVERVIEW && platform.os === "web" && host.available()) {
+      // Clear a consumed deep-link section before remounting Overview. The URL
+      // update is asynchronous and must not briefly reopen Gateway logs.
+      webSection.set("overview");
+      access.navigate(OVERVIEW, { section: "overview" });
+      access.navigateSection(null);
+    } else access.navigate(key);
   };
 
   const changeBinding = (id: string, binding: Binding | null) => {
@@ -297,7 +342,8 @@ export function Shell() {
     if (generation() === 0) applyConnection(state);
   };
   if (host.available()) {
-    cleanup(host.on<unknown>("aleph.connection", applyConnection));
+    cleanup(host.on<unknown>("aleph.route.changed", applyWebRoute));
+  cleanup(host.on<unknown>("aleph.connection", applyConnection));
     cleanup(host.on<PanelEvent>("aleph.event", applyEvent));
     void host.call("aleph.connection", null).then(
       applyInitialConnection,
@@ -367,7 +413,7 @@ export function Shell() {
                         const sdk = createSdk(item().slot.key, item().generation, access);
                         cleanup(() => sdk.dispose());
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
-                          setReaderMode={(active) => readerMode.set(active)} />;
+                          route={webSection} setReaderMode={(active) => readerMode.set(active)} />;
                       }}
                     </Each>
                   </View>
@@ -409,6 +455,7 @@ export function Shell() {
 // a slot's key and renderer are fixed for its row.
 function ModuleSlot(props: {
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
+  route: () => DashboardSection | null;
   setReaderMode: (active: boolean) => void;
 }) {
   const { slot, tab, sdk } = props;
@@ -417,7 +464,7 @@ function ModuleSlot(props: {
   }
   switch (slot.key) {
     case OVERVIEW:
-      return <Overview sdk={sdk} />;
+      return <Overview sdk={sdk} route={props.route} />;
     case "aleph:sessions":
       return <Sessions sdk={sdk} />;
     case "aleph:chat":
@@ -458,11 +505,11 @@ const OFFLINE_LABELS: Record<ConnectionState["state"], string> = {
 function Offline(props: { connection: () => ConnectionState }) {
   const { connection } = props;
   return (
-    <If when={!connection().pairing} else={<PairingForm remote={connection().pairing_requires_device_id === true} />}>
+    <If when={!connection().pairing} else={<PairingForm remote={connection().token_authorization === true} />}>
       <View class="flex-1 items-center justify-center gap-3 p-6">
         <Text class="text-foreground">{OFFLINE_LABELS[connection().state]}</Text>
         <If when={connection().state === "disconnected" && host.available()}>
-          <Button onPress={() => void host.call("aleph.connect", null)} class="rounded-(--radius) bg-primary px-4 py-2">
+          <Button onPress={() => void (connection().token_authorization ? connectRemote() : host.call("aleph.connect", null))} class="rounded-(--radius) bg-primary px-4 py-2">
             <Text class="text-primary-foreground">Reconnect</Text>
           </Button>
         </If>

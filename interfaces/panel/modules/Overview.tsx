@@ -1,6 +1,6 @@
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import type { PanelSdk } from "../shell/sdk";
+import type { DashboardSection, PanelSdk } from "../shell/sdk";
 import { DashboardMetrics } from "./DashboardMetrics";
 import { GatewayLogs } from "./GatewayLogs";
 import { Runtimes } from "./Runtimes";
@@ -10,14 +10,23 @@ import { UsageMetrics } from "./UsageMetrics";
 
 type Health = { status?: string };
 
-export function Overview(props: { sdk: PanelSdk }) {
+export function Overview(props: { sdk: PanelSdk; route?: () => DashboardSection | null }) {
   const { sdk } = props;
   const health = signal<Health | null>(null);
   const latency = signal<number | null>(null);
   const unreachable = signal(false);
-  const initialSection = sdk.intent()?.section === "logs" ? "logs" : "overview";
-  const section = signal<"overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents">(initialSection);
-  const closeSection = () => section.set("overview");
+  const requested = props.route ? props.route() : sdk.intent()?.section;
+  const sections: DashboardSection[] = ["overview", "runtimes", "jobs", "usage", "logs", "subagents"];
+  const initialSection = sections.includes(requested as DashboardSection) ? requested as DashboardSection : "overview";
+  const section = signal<DashboardSection>(initialSection);
+  const openSection = (next: DashboardSection) => {
+    section.set(next);
+    sdk.navigateSection(next);
+  };
+  const closeSection = () => openSection("overview");
+  effect(() => {
+    if (props.route) section.set(props.route() ?? "overview");
+  });
   let read = 0;
   cleanup(() => { read += 1; });
 
@@ -56,11 +65,11 @@ export function Overview(props: { sdk: PanelSdk }) {
             </View>
             <DashboardMetrics sdk={sdk} />
             <View class="flex-row flex-wrap gap-2">
-              <Button onPress={() => section.set("runtimes")}><Text>Open runtimes</Text></Button>
-              <Button onPress={() => section.set("jobs")}><Text>Open scheduled jobs</Text></Button>
-              <Button onPress={() => section.set("usage")}><Text>Open usage</Text></Button>
-              <Button onPress={() => section.set("logs")}><Text>Open Gateway logs</Text></Button>
-              <Button onPress={() => section.set("subagents")}><Text>Open subagents</Text></Button>
+              <Button onPress={() => openSection("runtimes")}><Text>Open runtimes</Text></Button>
+              <Button onPress={() => openSection("jobs")}><Text>Open scheduled jobs</Text></Button>
+              <Button onPress={() => openSection("usage")}><Text>Open usage</Text></Button>
+              <Button onPress={() => openSection("logs")}><Text>Open Gateway logs</Text></Button>
+              <Button onPress={() => openSection("subagents")}><Text>Open subagents</Text></Button>
             </View>
           </View>
         </Scroll>

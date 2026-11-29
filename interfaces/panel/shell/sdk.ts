@@ -11,8 +11,8 @@ export type ConnectionState = {
   endpoint: string;
   subject: string | null;
   pairing: boolean;
-  /** The desktop Remote handshake binds imported tokens to a device ID. */
-  pairing_requires_device_id?: true;
+  /** Desktop Remote uses the original Tauri token wall and NSH Storage. */
+  token_authorization?: true;
   /** Opaque host-issued identity for this actual live connection. */
   voice_binding?: string;
 };
@@ -44,6 +44,7 @@ export type PanelEvent = { topic: string; data: unknown };
 
 /** What a module that navigated here handed over, e.g. `{ session_key }`. */
 export type Intent = Record<string, unknown>;
+export type DashboardSection = "overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents";
 
 /**
  * A command in the palette, with an optional default key. Module commands
@@ -64,6 +65,7 @@ export type ShellAccess = {
   generation(): number;
   connection(): ConnectionState;
   navigate(key: string, intent?: Intent): boolean;
+  navigateSection(section: DashboardSection | null): void;
   /** The intent last handed to the module `key`, if any. */
   intent(key: string): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
@@ -166,6 +168,7 @@ export type PanelSdk = {
   on(topicPrefix: string, listener: (event: PanelEvent) => void): () => void;
   connection(): ConnectionState;
   navigate(key: string, intent?: Intent): boolean;
+  navigateSection(section: DashboardSection | null): void;
   /** What the module that navigated here handed over, if any. */
   intent(): Intent | null;
   rememberChat(sessionKey: string | null): boolean;
@@ -417,6 +420,9 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
     connection: () => shell.connection(),
     navigate(target, intent) {
       return current() && shell.navigate(target, intent);
+    },
+    navigateSection(section) {
+      if (current()) shell.navigateSection(section);
     },
     intent: () => current() ? shell.intent(key) : null,
     rememberChat: (sessionKey) => ownsChat() && shell.rememberChat(sessionKey),
