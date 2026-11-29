@@ -9,7 +9,7 @@
 | 目标生命周期 / Target lifecycle | 未修改的 `lifecycle-driver.cjs target-destroy` 和补充测试均通过。仅有一个 tab ID 与绑定目标匹配，关闭该 tab 后收到同一资源和目标的 `target_closed` 事件，补充轮测得 7 ms，Viewer 随即移除画面。/ Both runs closed the exact bound target and observed the matching closure event and DOM teardown. |
 | DOM ABI / DOM ABI | 从 `d36fb019e` 构建 Leptos Shell 和 Terminal pilot，运行 `panel-spike.spec.ts` 的 `artifact ABI` 组，5 项通过。验证了测试发布件的完整性校验、Blob URL 回收、实际 loader 的两处挂载和卸载、缓存重入，以及缺包时不占用 DOM 根节点。/ The built artifacts passed all five ABI checks, including verification before import, Blob URL release, both mount roots, cleanup, cached reentry and missing-entry handling. |
 
-Viewer 首轮用 loopback 测试页时，`browser_open` 返回 private-network 拒绝，因此没有资源事件。最终轮使用公开示例页并保留私网限制。DOM 结果来自测试发布件和独立 ABI 服务器，真实 Gateway 上已发布扩展的安装、授权和撤销仍待验收。/ The initial loopback fixture was denied before it produced a resource. The public example passed with private-network blocking enabled. The DOM fixture covers the artifact ABI. Published-extension installation, authorization and revocation on a live Gateway remain open.
+Viewer 首轮用 loopback 测试页时，`browser_open` 返回 private-network 拒绝，因此没有资源事件。最终轮使用公开示例页并保留私网限制。/ The initial loopback fixture was denied before it produced a resource. The public example passed with private-network blocking enabled.
 
 | 证据 / Evidence | SHA-256 |
 | --- | --- |
@@ -20,4 +20,20 @@ Viewer 首轮用 loopback 测试页时，`browser_open` 返回 private-network �
 | `/tmp/aleph-s5-viewer-cases.log` | `1c8abcaa6ca9b14ac6a82ff4ee82cdcea78a59f928b40929e426e9e2b685883a` |
 | `/tmp/aleph-s5-dom-test.log` | `72c21a18559b29098a38630ddbd3430bdb06ad5abab9152f410b429ce38065f8` |
 
-保留 Gateway 的独立 Viewer 及其资源，保留 Leptos DOM loader 直到真实扩展的消费者门槛通过。/ Retain the Gateway Viewer and its assets, and keep the Leptos DOM loader while the published-extension gate remains open.
+## 真实 Gateway 发布件 / Live Gateway publication
+
+`build-panel-live.mjs` 构建 `panel-modular` Leptos Shell，`cargo test --locked -p alephcore --test panel_http_publication panel_asset_live_gateway_fixture -- --ignored --nocapture` 启动真实 Gateway，`test-panel-live.mjs` 用 Chromium 连接生产 `/ws` 和 `/tabs` 路由。扩展包由测试夹具发布。/ A fresh `panel-modular` Leptos build and real Gateway served the test publication through the production `/ws` and `/tabs` routes.
+
+- 被动发现无资源请求。显式进入后两次真实 import 和挂载对应两次卸载，重复卸载为零。/ Passive discovery issued no asset requests. Two explicit imports and mounts produced exactly two unmounts.
+- Core 拒绝另一设备的外部项目选择与资源请求。验证同 revision 项目切换、跨标签上下文、归档项目和断线后旧加载结果被丢弃。/ Core rejected foreign project selection and asset access. The browser verified same-revision project changes, cross-tab context, archived projects and stale result rejection after disconnect.
+- 撤回的资源返回 404，替换版本只在显式进入时加载。模块导入失败时显示可见的 `ImportFailed`，不挂载扩展。撤销设备后真实资源读返回 404 且无 import。/ Retraction returned 404, replacement loaded on explicit entry, a broken module displayed `ImportFailed` without mounting, and device revocation denied asset fetch and import.
+
+Gateway 测试与浏览器脚本均通过。构建脚本的出处清单采用共享发现与投影源码，浏览器在社区扩展断言中按声明来源筛选，导入错误按实际状态文本定位。/ Both the Gateway test and browser driver passed. The build records shared discovery and projection sources, the driver filters community assertions by declaration origin, and the failure check matches the visible status.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| `/tmp/aleph-s5-real-dom-build2/build.json` | `56314c45249f23636eac4ffb6ba35cc0a005ac268249df363d35ab01340dab94` |
+| Fresh no-spike Leptos WASM | `3f7863865ecc64c183e1aa90fcf550446ff391c5e5119545b98925c9dda3a8bb` |
+| `/tmp/aleph-s5-real-dom/control-v3/browser-report.json` | `8c699c190f5a1a95da4314357f258df5ae4d30bebc30888f4249d9da8c1cb074` |
+
+面向用户的第三方扩展管理、安装和卸载仍待验收。保留独立 Viewer 资源和 Leptos DOM loader。/ User-facing third-party extension management, installation and removal remain open. Retain the standalone Viewer assets and Leptos DOM loader.
