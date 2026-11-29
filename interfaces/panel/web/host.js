@@ -33,6 +33,12 @@ const DASHBOARD_ROUTES = new Map([
   ["#/dashboard/usage", "usage"],
 ]);
 const SECTION_ROUTES = new Map([...DASHBOARD_ROUTES].map(([path, section]) => [section, path]));
+const MODULE_ROUTES = new Map([
+  ["#/dashboard/memory", { module: "aleph:memory-nebula", view: "table" }],
+  ["#/memory", { module: "aleph:memory-nebula" }],
+  ["#/memory?view=table", { module: "aleph:memory-nebula", view: "table" }],
+  ["#/projects", { module: "aleph:projects" }],
+]);
 const HEADER_BYTES = 4;
 // The Web v1 endpoint's cap; `system.hello` limits replace it once connected.
 const DEFAULT_MAX_PAYLOAD = 1024 * 1024;
@@ -105,8 +111,13 @@ export async function createHost(player, env = globalThis) {
   const location = env.location;
   const currentRoute = () => {
     if (location?.pathname !== "/v1/panel/" || location.search) return null;
+    if (location.hash === "#/dashboard/memory" || location.hash === "#/dashboard/memory?view=table") {
+      env.history.replaceState(null, "", "/v1/panel/#/memory?view=table");
+    }
     const section = DASHBOARD_ROUTES.get(location.hash);
     if (section) return { section };
+    const moduleRoute = MODULE_ROUTES.get(location.hash);
+    if (moduleRoute) return moduleRoute;
     // An ordinary entry without a fragment preserves the saved layout. An
     // explicit but unknown fragment falls back to Overview instead.
     return location.hash ? { section: "overview" } : null;
@@ -462,6 +473,11 @@ export async function createHost(player, env = globalThis) {
         case "aleph.initialRoute":
           return Promise.resolve(currentRoute());
         case "aleph.navigate": {
+          if (data?.section === null) {
+            env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", "/v1/panel/");
+            player.hostEvent("aleph.route.changed", null);
+            return Promise.resolve({ result: null });
+          }
           const path = SECTION_ROUTES.get(data?.section);
           if (!path) return Promise.resolve(failure(INVALID_PARAMS, "unknown Web Panel section"));
           env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);

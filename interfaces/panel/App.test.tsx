@@ -823,6 +823,28 @@ const TEAMS_TAB = {
   },
 };
 
+test("Web Memory and Project routes reuse modules and clear stale fragments", async () => {
+  const project = { id: "p-qa", name: "Release project", status: "active", workspace_path: null, member_ids: ["u-owner"] };
+  const projectTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
+    key: { plugin_id: "aleph", tab_id: "projects" }, label: "Projects", entry: "shell/projects" } };
+  const app = await openPanel({ platform: "web", host: { handlers: {
+    ...gateway({
+      "panel.capabilities.snapshot": () => nebulaSnapshot([NEBULA_TAB, projectTab]),
+      "agents.list": () => ({ agents: [{ id: "main", name: "Primary Agent", is_default: true }] }),
+      "memory.listFacts": () => ({ facts: [{ id: "reference/note", agent_id: "main__u-owner", content: "Vault note", category: "reference" }], total: 1 }),
+      "projects.list": () => ({ projects: [project] }),
+    }),
+    "aleph.initialRoute": () => ({ module: "aleph:memory-nebula", view: "table" }),
+  } } });
+  await app.waitFor("Vault note");
+  expect(rpcCalls(app, "graph.query")).toBe(1);
+  await app.host.send("aleph.route.changed", { module: "aleph:projects" });
+  await app.waitFor("label:Open project Release project");
+  await app.press("label:Open Sessions");
+  await app.waitFor("Release notes");
+  expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data).toEqual({ section: null });
+});
+
 test("Projects clears workspace and overview content when Core revokes access", async () => {
   const project = { id: "p-qa", name: "Release project", status: "active", workspace_path: "/fixture/workspace", member_ids: ["u-owner"] };
   const tab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,

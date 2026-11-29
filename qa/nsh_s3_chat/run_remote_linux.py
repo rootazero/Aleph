@@ -2,7 +2,6 @@
 """Exercise native GTK Remote pairing, Chat, and target switching over TLS."""
 
 import argparse
-import json
 import os
 from pathlib import Path
 import sqlite3
@@ -14,6 +13,7 @@ from gi.repository import Gio, GLib
 import pyatspi
 
 from run_linux import exercise, fixture_provider, observe, one_window, s2, xdotool
+from tls_fixture import fixture_config
 
 
 def connect_menu(pid):
@@ -65,24 +65,6 @@ def switch_targets(pid, marker, origin):
     xdotool('key', 'Return')
     connected(pid, 'switch back to credentialed Remote')
     s2.require(marker.read_text().strip().rstrip('/') == origin, 'Remote choice was not saved')
-
-
-def fixture_config(root, aleph, port, host):
-    cert, key = root / 'gateway.crt', root / 'gateway.key'
-    subprocess.run(
-        ['openssl', 'req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt',
-         'ec_paramgen_curve:prime256v1', '-nodes', '-days', '1', '-subj', f'/CN={host}',
-         '-addext', f'subjectAltName=IP:127.0.0.1,IP:{host}', '-out', str(cert), '-keyout', str(key)],
-        check=True, capture_output=True, timeout=15,
-    )
-    s2.write_config(aleph, port, root / 'unused-web')
-    config = aleph / 'config.toml'
-    config.write_text(config.read_text().replace(
-        '[gateway.tls]\nenabled = true',
-        f'[gateway.tls]\nenabled = true\ncert_path = {json.dumps(str(cert))}\nkey_path = {json.dumps(str(key))}',
-    ))
-    config.write_text(config.read_text().replace('host = "127.0.0.1"', 'host = "0.0.0.0"'))
-    return cert
 
 
 def main():

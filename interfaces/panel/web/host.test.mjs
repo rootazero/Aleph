@@ -259,9 +259,14 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   env.location.pathname = "/v1/panel/";
   env.location.hash = "#/dashboard/logs";
   env.addEventListener = (name, listener) => listeners.set(name, listener);
+  const updateUrl = (target) => {
+    const url = new URL(target, `https://panel.test${env.location.pathname}`);
+    env.location.pathname = url.pathname;
+    env.location.hash = url.hash;
+  };
   env.history = {
-    pushState: (_state, _title, hash) => { env.location.hash = hash; },
-    replaceState: (_state, _title, hash) => { env.location.hash = hash; },
+    pushState: (_state, _title, target) => updateUrl(target),
+    replaceState: (_state, _title, target) => updateUrl(target),
   };
   const host = await createHost(player, env);
   assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "logs" });
@@ -277,6 +282,22 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "subagents" } });
   assert.deepEqual(await host.call("aleph.navigate", { section: "overview", replace: true }), { result: null });
   assert.equal(env.location.hash, "#/dashboard/overview");
+  assert.deepEqual(await host.call("aleph.navigate", { section: null, replace: true }), { result: null });
+  assert.equal(env.location.hash, "");
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: null });
+  for (const [hash, view] of [["#/dashboard/memory", "table"], ["#/dashboard/memory?view=table", "table"], ["#/memory", undefined], ["#/memory?view=table", "table"]]) {
+    env.location.hash = hash;
+    listeners.get("popstate")();
+    assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: {
+      module: "aleph:memory-nebula", ...(view ? { view } : {}),
+    } });
+    if (hash.startsWith("#/dashboard/memory")) assert.equal(env.location.hash, "#/memory?view=table");
+  }
+  env.location.hash = "#/projects";
+  listeners.get("popstate")();
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: {
+    module: "aleph:projects",
+  } });
   env.location.hash = "";
   const ordinary = await createHost(player, env);
   assert.equal(await ordinary.call("aleph.initialRoute", null), null);

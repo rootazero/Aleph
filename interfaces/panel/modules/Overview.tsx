@@ -1,6 +1,6 @@
 import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import type { DashboardSection, PanelSdk } from "../shell/sdk";
+import type { DashboardSection, PanelRoute, PanelSdk } from "../shell/sdk";
 import { DashboardMetrics } from "./DashboardMetrics";
 import { GatewayLogs } from "./GatewayLogs";
 import { Runtimes } from "./Runtimes";
@@ -10,12 +10,15 @@ import { UsageMetrics } from "./UsageMetrics";
 
 type Health = { status?: string };
 
-export function Overview(props: { sdk: PanelSdk; route?: () => DashboardSection | null }) {
+export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null }) {
   const { sdk } = props;
   const health = signal<Health | null>(null);
   const latency = signal<number | null>(null);
   const unreachable = signal(false);
-  const requested = props.route ? props.route() : sdk.intent()?.section;
+  const route = props.route?.();
+  const requested = props.route
+    ? route && "section" in route ? route.section : null
+    : sdk.intent()?.section;
   const sections: DashboardSection[] = ["overview", "runtimes", "jobs", "usage", "logs", "subagents"];
   const initialSection = sections.includes(requested as DashboardSection) ? requested as DashboardSection : "overview";
   const section = signal<DashboardSection>(initialSection);
@@ -25,7 +28,10 @@ export function Overview(props: { sdk: PanelSdk; route?: () => DashboardSection 
   };
   const closeSection = () => openSection("overview");
   effect(() => {
-    if (props.route) section.set(props.route() ?? "overview");
+    if (props.route) {
+      const route = props.route();
+      section.set(route && "section" in route ? route.section : "overview");
+    }
   });
   let read = 0;
   cleanup(() => { read += 1; });

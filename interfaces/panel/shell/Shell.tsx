@@ -22,7 +22,7 @@ import { connectRemote } from "./auth";
 import { PairingForm } from "./PairingForm";
 import { applyPrefs, type Binding, loadStored, persistPrefs, type Prefs, readPrefs } from "./prefs";
 import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
-import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelSdk, type ShellAccess } from "./sdk";
+import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
 import { Settings } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import type { PanelTab, PanelView, Slot } from "./view";
@@ -30,6 +30,19 @@ import type { PanelTab, PanelView, Slot } from "./view";
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
 const OVERVIEW = "aleph:overview";
 const DASHBOARD_SECTIONS = new Set<DashboardSection>(["overview", "runtimes", "jobs", "usage", "logs", "subagents"]);
+
+function readWebRoute(route: unknown): PanelRoute | null {
+  const section = (route as { section?: unknown } | null)?.section;
+  if (typeof section === "string" && DASHBOARD_SECTIONS.has(section as DashboardSection)) {
+    return { section: section as DashboardSection };
+  }
+  const value = route as { module?: unknown; view?: unknown } | null;
+  if (value?.module === "aleph:projects" && value.view === undefined) return { module: value.module };
+  if (value?.module === "aleph:memory-nebula" && (value.view === undefined || value.view === "table")) {
+    return { module: value.module, ...(value.view ? { view: value.view } : {}) };
+  }
+  return null;
+}
 
 const rpc = createPanelRpc((topic, envelope) => host.call(topic, envelope,
   envelope.voice_binding !== undefined && envelope.method === "voice.turn.capture"
@@ -71,31 +84,26 @@ export function Shell() {
   // The snapshot and storage key the current view was made from.
   let snapshot: unknown = null;
   let storageKey: string | null = null;
-  const webSection = signal<DashboardSection | null>(null);
+  const webRoute = signal<PanelRoute | null>(null);
   let initialRoute = platform.os === "web" && host.available()
-    ? host.call("aleph.initialRoute", null).then((route) => {
-      const section = (route as { section?: unknown } | null)?.section;
-      return typeof section === "string" && DASHBOARD_SECTIONS.has(section as DashboardSection)
-        ? { section } : null;
-    }, () => null)
+    ? host.call("aleph.initialRoute", null).then(readWebRoute, () => null)
     : null;
 
-  const applyWebRoute = (route: unknown) => {
+  const applyWebRoute = (value: unknown) => {
     if (platform.os !== "web") return;
-    const value = (route as { section?: unknown } | null)?.section;
-    if (value === null || value === undefined) {
+    if (value === null || value === undefined || (value as { section?: unknown }).section === null) {
       if (!view()) initialRoute = Promise.resolve(null);
-      webSection.set(null);
+      webRoute.set(null);
       return;
     }
-    const section = typeof value === "string" && DASHBOARD_SECTIONS.has(value as DashboardSection)
-      ? value as DashboardSection : "overview";
+    const route = readWebRoute(value) ?? { section: "overview" } as PanelRoute;
     if (!view()) {
-      initialRoute = Promise.resolve({ section });
+      initialRoute = Promise.resolve(route);
       return;
     }
-    const navigated = access.navigate(OVERVIEW, { section });
-    if (navigated) webSection.set(section);
+    const target = "section" in route ? OVERVIEW : route.module;
+    const navigated = access.navigate(target, "section" in route ? route : undefined);
+    if (navigated) webRoute.set(route);
   };
 
   const load = async (loading: number) => {
@@ -120,8 +128,9 @@ export function Shell() {
     const navigated = batch(() => {
       view.set(made);
       notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
-      const navigated = route !== null && next !== null && !made.projectionError && access.navigate(OVERVIEW, route);
-      if (navigated) webSection.set(route.section as DashboardSection);
+      const navigated = route !== null && next !== null && !made.projectionError
+        && access.navigate("section" in route ? OVERVIEW : route.module, "section" in route ? route : undefined);
+      if (navigated) webRoute.set(route);
       return navigated;
     });
     if (!navigated && made.stored !== stored) await Storage.setItem(key, made.stored);
@@ -141,7 +150,7 @@ export function Shell() {
         generation.update((value) => value + 1);
         snapshot = null;
         storageKey = null;
-        webSection.set(null);
+        webRoute.set(null);
         view.set(null);
         notice.set(null);
         settingsOpen.set(false);
@@ -179,11 +188,11 @@ export function Shell() {
       return true;
     },
     navigateSection(section) {
-      const route = { section: section ?? "overview" };
       if (platform.os !== "web" || !host.available()) {
-        access.navigate(OVERVIEW, route);
+        access.navigate(OVERVIEW, { section: section ?? "overview" });
         return;
       }
+      const route = { section };
       void host.call("aleph.navigate", route).then((response) => {
         const failure = (response as { error?: { message?: string } } | null)?.error;
         if (failure) notice.set(failure.message ?? "Web navigation failed");
@@ -277,11 +286,16 @@ export function Shell() {
 
   const openModule = (key: string) => {
     settingsOpen.set(false);
-    if (key === OVERVIEW && platform.os === "web" && host.available()) {
-      // Clear a consumed deep-link section before remounting Overview. The URL
-      // update is asynchronous and must not briefly reopen Gateway logs.
-      webSection.set("overview");
-      access.navigate(OVERVIEW, { section: "overview" });
+    if (platform.os === "web" && host.available()) {
+      // Clear a consumed deep link before remounting a module. The URL update
+      // is asynchronous and must not briefly reopen the previous module.
+      if (key === OVERVIEW) {
+        webRoute.set({ section: "overview" });
+        access.navigate(OVERVIEW, { section: "overview" });
+      } else {
+        webRoute.set(null);
+        access.navigate(key);
+      }
       access.navigateSection(null);
     } else access.navigate(key);
   };
@@ -413,7 +427,7 @@ export function Shell() {
                         const sdk = createSdk(item().slot.key, item().generation, access);
                         cleanup(() => sdk.dispose());
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
-                          route={webSection} setReaderMode={(active) => readerMode.set(active)} />;
+                          route={webRoute} setReaderMode={(active) => readerMode.set(active)} />;
                       }}
                     </Each>
                   </View>
@@ -455,7 +469,7 @@ export function Shell() {
 // a slot's key and renderer are fixed for its row.
 function ModuleSlot(props: {
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
-  route: () => DashboardSection | null;
+  route: () => PanelRoute | null;
   setReaderMode: (active: boolean) => void;
 }) {
   const { slot, tab, sdk } = props;
@@ -480,7 +494,7 @@ function ModuleSlot(props: {
     case "aleph:capabilities":
       return <Capabilities tabs={props.tabs} />;
     case "aleph:memory-nebula":
-      return <MemoryNebula sdk={sdk} canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true} />;
+      return <MemoryNebula sdk={sdk} route={props.route} canMutate={() => props.tab?.permissions.includes("graph.mutate_note") === true} />;
     default:
       return <Unavailable title={slot.key} detail="This renderer has no module for this tab." />;
   }

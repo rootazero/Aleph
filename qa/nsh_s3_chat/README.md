@@ -39,6 +39,21 @@ Use `--rich` to execute a real Desktop IPC Write/Edit and reopen its durable car
 
 `--rich` 不联网调用模型，不读写真实工作区。Desktop IPC 驱动真实写入/编辑，在终态前截图。Chrome 重开历史验证变更、悬停、全屏退出与焦点归还、Markdown、Context 和跳到末尾，并单独发起一次真实写入，在完成前断言正文 → 工具 → 正文顺序。可用环境变量指定本机 Chrome。
 
+## macOS native Remote TokenWall / macOS 原生远程授权
+
+Build the current release Core and `aleph-nsh-shell --features tsx-panel`, then compile the window enumerator and run the isolated non-loopback Gateway fixture in a new output directory. The terminal needs Accessibility and Screen Recording. / 构建当前 release Core 与 TSX NSH shell，编译窗口枚举器，再用全新输出目录运行隔离的非 loopback Gateway 夹具；终端需要辅助功能与屏幕录制权限。
+
+```sh
+swiftc qa/nsh_s2_shell/winlist.swift -o /tmp/aleph-s5-winlist
+python3 qa/nsh_s3_chat/run_remote_macos.py \
+  --server target/release/aleph-server \
+  --shell target/release/aleph-nsh-shell \
+  --winlist /tmp/aleph-s5-winlist \
+  --out /tmp/aleph-s5-macos-tokenwall
+```
+
+运行器验证原 Tauri TokenWall、ticket/shared token、两种自动重连、真实 Chat 和空存储 loopback 免 token；临时 CA 使用唯一 Subject CN 并在结束后精确删除，token 不使用 Keychain。Core `security.db` 仍只保存哈希 token。/ The runner verifies the original TokenWall, ticket/shared tokens, both automatic reconnects, real Chat and credential-free loopback. The temporary CA has a unique Subject CN and is deleted exactly afterward; tokens never use Keychain. Core SQLite still stores only hashed tokens.
+
 ## Linux GTK Local Chat / Linux GTK 本地会话
 
 On a Linux system with the GTK shell build dependencies and `xvfb`, `xauth`, `dbus`, `openbox`, `wmctrl`, `xdotool`, `at-spi2-core`, and `python3-pyatspi`, build the bundle and both binaries with the commands above. Run the native slice inside its own X11 display and session bus. / 在装有 GTK 构建依赖和上述工具的 Linux 上构建 bundle 与两个二进制，在独立的 X11 显示和会话总线中运行。

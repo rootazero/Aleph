@@ -93,7 +93,7 @@ def seed_nebula(aleph, dense):
     categories = ('main', 'main__u-owner', 'main__u-nebula-foreign')
     frontmatter = '---\ncategory: reference\ntags: [nebulaqa]\ncreated: 2026-04-01\nupdated: 2026-04-10\n---\n\n'
     for partition in categories:
-        (root / partition / 'reference').mkdir(parents=True)
+        (root / partition / 'reference').mkdir(parents=True, exist_ok=True)
     own = root / 'main__u-owner/reference'
     size = 500 if dense else 100
     for source in range(size):
@@ -408,6 +408,9 @@ class Desktop:
             while time.monotonic() < deadline and child.poll() is None:
                 peak_rss_kib = max(peak_rss_kib, self.rss_kib(child.pid))
                 time.sleep(0.25)
+            # A VM or another test runner can take focus during the settle window.
+            self.bring_to_front(child.pid)
+            time.sleep(0.2)
             window = self.visible_window(child)
             require(window and window['onscreen'] and window['width'] >= 400,
                     f'{name}: the main window is not in front: {window}')

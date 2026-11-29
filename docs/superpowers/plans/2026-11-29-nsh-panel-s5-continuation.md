@@ -36,9 +36,9 @@
 
 **位置 / Files** — `desktop/nsh-shell/src/{cli.rs,app.rs,panel_surface/windows.rs}`, `shared/client/src/local_ipc.rs`, `src/gateway/server/connection/local_ipc.rs`, `qa/nsh_desktop_ipc_windows.py`, `qa/nsh_s3_chat/{run.py,run_linux.py,run_remote_linux.py}`.
 
-- [ ] Homebrew Lima 重建后从实际 GTK 窗口复验 Managed Local 和 TLS Remote。macOS 使用独立配置完成原生 Remote 配对、Chat 和重启回接，补上当前仅到配对界面的证据缺口。/ Reprove GTK Local and Remote on fresh builds. Complete macOS native Remote pairing, chat and reconnect.
+- [x] Homebrew Lima 重建后从实际 GTK 窗口复验 Managed Local 和 TLS Remote。macOS 使用独立配置完成原生 Remote 配对、Chat 和重启回接，补上当前仅到配对界面的证据缺口。/ Reprove GTK Local and Remote on fresh builds. Complete macOS native Remote pairing, chat and reconnect.
   - [x] Lima `qa-min` 的真实 GTK Local 与 Remote 已完成 Chat、Remote/Local 切换和重启回接；Remote 使用原 Tauri token 流程，Core 仅保存哈希后的 device token。/ Real GTK Local and Remote passed in Lima with the original Tauri token flow and hashed Core tokens.
-  - [ ] macOS 原生 Remote 使用当前 Tauri TokenWall 完成配对、Chat 与重启回接。/ Complete macOS native Remote with the current Tauri TokenWall.
+  - [x] macOS 原生 Remote 已用当前 Tauri TokenWall 完成 Ticket/Shared Token 配对、Chat、两种重启回接及 loopback 免 token；Core SQLite 仍只保存哈希 token。/ macOS native Remote passed ticket/shared TokenWall, Chat, both reconnects and credential-free loopback with hashed Core SQLite tokens.
 - [ ] 在专用 Windows 副本确认交互式桌面与标准权限，先用 `python qa/nsh_desktop_ipc_windows.py baseline <server> <host>` 核对守卫。使用同一候选源码验证可见原生 Remote 窗口、配对、Chat/IME、保存目标、重启回连和关闭生命周期。Session 0 结果只登记为结构证据。/ Confirm the interactive Remote flow and preserve the guarded baseline check. Session 0 counts as structural evidence only.
 - [ ] 复用已有诊断方案，在授权条件满足后跑真实 Windows Local 正向往返、异账户拒绝、并发及进程退出，核对不产生越权发布或残留句柄。未取得获授权的第二账户时记录阻塞，继续 S5 其他切片，保持 Windows Local 生产守卫。/ Reuse the Named Pipe diagnostic and require same-owner success, cross-account rejection, contention and cleanup. Keep the production guard while evidence is pending. [Prior Named Pipe proof and limits](../runs/2026-11-23-nsh-panel-s1b-windows-named-pipe-verification.md)
 
@@ -46,7 +46,8 @@
 
 - [ ] **路由与手机 / Routes and phone** — 由首个深链接扩展到宽屏 Dashboard 子路由及历史导航、`/dashboard/memory` 重定向、项目和子代理深链接、Phone More、Alerts 和未读。证明直达、刷新、前进后退、390 px 和原生键盘/IME。/ Verify deep links, redirects, history, phone navigation and unread state.
   - [x] Dashboard overview/runtimes/cron/subagents/logs/usage 候选 hash 已在 390 px 直连 TLS 与受信反代验证冷启动、刷新和前进后退；空 hash 恢复已保存布局，未知非空 hash 回退 Overview。未实现的 tasks/trace 不映射到其他模块。/ Exact Dashboard hashes passed both browser transports, including history, ordinary layout restore and safe unknown-route fallback. [回执 / Receipt](../runs/2026-11-29-nsh-tauri-tokenwall-dashboard-routes-receipt.md)
-  - [ ] `/dashboard/memory` 重定向、项目/子代理深链接、Phone More、Alerts、未读及原生键盘/IME。/ Memory redirect, project/subagent deep links, phone surfaces and native keyboard/IME remain.
+  - [x] `/dashboard/memory` 规范化到 `#/memory?view=table`，`#/memory` 与 `#/projects` 复用共享模块；直连 TLS 与受信反代均验证真实 Vault、图谱和项目房间。/ Legacy Memory redirects canonically, Memory/Projects deep links reuse shared modules, and both TLS paths passed real UI verification.
+  - [ ] Phone More、Alerts、未读及原生键盘/IME。/ Phone surfaces, unread state and native keyboard/IME remain.
 - [ ] **交互与管理 / Interaction and management** — 台账列出的 Chat 文件下载和更丰富的预览、画布及工作区、审批入口、Teams 与任务写操作、Dashboard 剩余功能、Memory 来源和 Settings 子路由，按实际旧入口逐项提交。`heartbeat.*` 的全局数据、`teams.usage` 的共享 Agent 聚合和运行时安装输出需先解决或确认受众。/ Port the remaining interactive and administration workflows in bounded slices, and establish the audience for global heartbeat, shared-agent usage and runtime installation output before exposing it.
 - [ ] **独立消费者 / Standalone consumers** — 盘点 Terminal、Standalone Browser Viewer 和已发布 DOM 扩展；逐项验证旧入口、授权、输入与输出、卸载/撤销，注明需要保留的受控兼容表面。/ Prove each Terminal, Browser Viewer and DOM extension consumer, including access and teardown. [Terminal contract](../../reference/TERMINAL_RUNTIME.md) · [Browser Viewer contract](../../reference/BROWSER_LIVE_VIEWER.md)
 - [ ] 每个切片先列旧路由和渲染点、Core 方法及权限、目标组件和真实验收，再更新 [生产入口台账](2026-11-28-nsh-panel-production-entry-ledger.md)。已迁移的读写面补齐 native package 代表性验收，分别登记 Web、macOS、Linux 和 Windows。/ Track each old entry, policy, replacement, runtime effect and platform in the ledger.
