@@ -583,6 +583,7 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("graph.query", Treatment::PartitionChecked),
     ("artifacts.list", Treatment::KeyChecked),
     ("artifacts.read_text", Treatment::KeyChecked),
+    ("artifacts.read_image", Treatment::KeyChecked),
     ("session.export_html", Treatment::KeyChecked),
     ("clarification.resolve", Treatment::KeyChecked),
     ("clarification.pending", Treatment::ListFiltered),
@@ -970,6 +971,7 @@ mod tests {
         for m in [
             "artifacts.list",
             "artifacts.read_text",
+            "artifacts.read_image",
             "session.export_html",
             "clarification.resolve",
         ] {

@@ -10,4 +10,14 @@
 - 受信反代 / Trusted proxy `/tmp/aleph-s5-markdown-preview-proxy2/web-report.json` · SHA-256 `e0f70b1d836a6eec83a3a7541550612f06503df64915c5bb9baaa33b98e4cd6d`.
 - Core SHA-256 `49a34407d885dec62365da69d751e2969be6d8f103ff66791c80bab832ffc1f2` · Web index SHA-256 `8e53614383853889e6d8efdef84e085db8ba904956b4a4716b078fec1426ceec`.
 
-图片预览、下载和原生包验收仍待完成。/ Image preview, downloads and native-package evidence remain open.
+## PNG 与 JPEG 预览 / PNG and JPEG preview
+
+Core `artifacts.read_image` 在读取前复用会话可见性检查，单次最多读取 256 KiB。它检查 PNG/JPEG 的格式和声明尺寸，每边最多 4,096 像素，总计最多 8 Mi 像素。Panel 从同一会话的 RPC 回执渲染图片，关闭预览时清除图片。/ Core reuses the session visibility check before reading at most 256 KiB. It checks the PNG or JPEG format and declared dimensions, capped at 4,096 pixels per side and 8 Mi pixels in total. The Panel renders the image from the scoped RPC response and clears it when the preview closes.
+
+- `just panel-tsx-test` 通过 168 项 NSH 测试、类型检查和 45 项 Web 宿主测试，`just panel-tsx-web` 完成打包。Core artifact handler 与 store 各通过 15 项测试，覆盖跨会话读取拒绝、损坏文件、SVG 和超限数据。/ Panel checks and Web packaging passed, along with 15 Core artifact handler and 15 artifact store tests.
+- 两次 390 × 844 Chromium 运行都核对真实 Core 请求的会话与文件 ID、回执中的原始 PNG 字节、浏览器解码和关闭后的清理。列表和预览均未发放下载 URL。/ Both Chromium runs checked the exact session and artifact IDs, PNG bytes, browser decoding, cleanup on close, and the absence of download URLs.
+- 直连 / Direct `/tmp/aleph-s5-conversation-image-direct/web-report.json` · SHA-256 `d86d99a571cc2fd26404bf6af28e1dec075abaa38798540eb24de4c0af304547`.
+- 受信反代 / Trusted proxy `/tmp/aleph-s5-conversation-image-proxy/web-report.json` · SHA-256 `015cdafd41e46290853be1b7b78ee83bed4f5489da7cf2e2c86f02641f210ccc`.
+- Core SHA-256 `552b57cad82c760ba2cbde65b29eb68851e53557bac7e3f1d0dd77d61623a50c` · Web index SHA-256 `bed39818405e8321355175b644afdd211cf5a7878928d196509a8cf6c743175d`.
+
+JPEG 浏览器解码、下载和图片预览的原生包验收仍待完成。/ JPEG browser decoding, downloads and native-package image preview evidence remain open.

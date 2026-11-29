@@ -1165,9 +1165,24 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     assert.equal(markdown?.response?.result?.mime_type, 'text/markdown');
     assert.equal(markdown?.response?.result?.content, fixture.markdown.text);
     await page.screenshot({ path: shot('chat-conversation-markdown-preview') });
+    await page.getByText('Back to files', { exact: true }).click();
+    const imageRow = rows.find(({ filename }) => filename === fixture.image);
+    assert.equal(imageRow.image_preview, true);
+    await page.getByRole('button', { name: `Preview ${fixture.image}`, exact: true }).click();
+    const image = page.getByLabel(`Image preview for ${fixture.image}`, { exact: true }).locator('img');
+    await image.waitFor();
+    await image.evaluate(element => element.decode());
+    assert.equal(await image.evaluate(element => element.naturalWidth), 1);
+    const raster = artifactFrames.find(({ request }) => request.method === 'artifacts.read_image');
+    assert.deepEqual(raster?.request.params, { session_key: sessionKey, id: imageRow.id });
+    assert.equal(raster?.response?.result?.mime_type, 'image/png');
+    assert.equal(raster?.response?.result?.data, fixture.image_base64);
+    assert.equal('url' in raster.response.result, false);
+    await page.screenshot({ path: shot('chat-conversation-image-preview') });
     await page.getByRole('button', { name: 'Close conversation files', exact: true }).click();
-    await heading.waitFor({ state: 'hidden' });
-    step('chat_conversation_files', { narrowWidth: 390, sessionKey, rows: rows.length, markdownPreview: fixture.markdown.name });
+    await image.waitFor({ state: 'hidden' });
+    step('chat_conversation_files', { narrowWidth: 390, sessionKey, rows: rows.length,
+      markdownPreview: fixture.markdown.name, imagePreview: fixture.image });
   }
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });

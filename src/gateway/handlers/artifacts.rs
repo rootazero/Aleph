@@ -16,6 +16,7 @@
 //! the capability is how that authentication is carried to the byte route,
 //! which has no session of its own.
 
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 use serde_json::json;
 
@@ -38,6 +39,28 @@ use super::parse_params;
 /// the attachment beside it stops sooner. The pane is for *reading*, not for
 /// shipping bytes — the capability URL is still there for the whole file.
 const TEXT_PREVIEW_CAP: usize = 512 * 1024;
+// Base64 for one image fits comfortably within the Web v1 response budget.
+const IMAGE_PREVIEW_CAP: u64 = 256 * 1024;
+
+fn can_preview_image(record: &ArtifactRecord) -> bool {
+    record.size <= IMAGE_PREVIEW_CAP
+        && matches!(record.mime_type.as_str(), "image/png" | "image/jpeg")
+}
+
+fn image_dimensions_are_bounded(mime: &str, bytes: &[u8]) -> bool {
+    let format = match mime {
+        "image/png" => image::ImageFormat::Png,
+        "image/jpeg" => image::ImageFormat::Jpeg,
+        _ => return false,
+    };
+    image::ImageReader::with_format(std::io::Cursor::new(bytes), format)
+        .into_dimensions()
+        .is_ok_and(|(width, height)| {
+            (1..=4096).contains(&width)
+                && (1..=4096).contains(&height)
+                && u64::from(width) * u64::from(height) <= 8 * 1024 * 1024
+        })
+}
 
 /// Percent-encode set for the filename path segment of an artifact URL.
 ///
@@ -184,6 +207,7 @@ async fn list(
                     "size": record.size,
                     "origin": record.origin,
                     "text_preview": aleph_protocol::artifact::is_previewable_text(&record.mime_type),
+                    "image_preview": can_preview_image(record),
                 })
             })
             .collect()
@@ -202,11 +226,64 @@ async fn list(
 
 // ─── artifacts.read_text ─────────────────────────────────────────────────────
 
-/// Params for [`handle_read_text`].
+/// Params for the scoped artifact preview methods.
 #[derive(Debug, Deserialize)]
-pub struct ReadTextParams {
+pub struct PreviewParams {
     pub session_key: String,
     pub id: String,
+}
+
+/// Reads a bounded raster preview on the authenticated Panel connection.
+pub async fn handle_read_image(
+    request: JsonRpcRequest,
+    store: Arc<ArtifactStore>,
+    sessions: Arc<dyn SessionStore>,
+) -> JsonRpcResponse {
+    use crate::artifacts::ArtifactError;
+
+    let params: PreviewParams = match parse_params(&request) {
+        Ok(params) => params,
+        Err(response) => return response,
+    };
+    let key = match resolve_session(&request, &params.session_key) {
+        Ok(key) => key,
+        Err(response) => return response,
+    };
+    if let Some(response) = deny_unless_visible(&request, &*sessions, &key).await {
+        return response;
+    }
+
+    match store
+        .read_with_limit(&key.to_key_string(), &params.id, IMAGE_PREVIEW_CAP)
+        .await
+    {
+        Ok((record, bytes))
+            if can_preview_image(&record)
+                && image_dimensions_are_bounded(&record.mime_type, &bytes) =>
+        {
+            JsonRpcResponse::success(
+                request.id,
+                json!({
+                    "id": record.id,
+                    "filename": record.filename,
+                    "mime_type": record.mime_type,
+                    "size": record.size,
+                    "data": STANDARD.encode(bytes),
+                }),
+            )
+        }
+        Ok(_) | Err(ArtifactError::TooLarge { .. }) => {
+            JsonRpcResponse::error(request.id, INVALID_PARAMS, "Artifact has no raster preview")
+        }
+        Err(ArtifactError::NotFound(_) | ArtifactError::InvalidId(_)) => {
+            JsonRpcResponse::error(request.id, RESOURCE_NOT_FOUND, "Artifact not found")
+        }
+        Err(error) => JsonRpcResponse::error(
+            request.id,
+            INTERNAL_ERROR,
+            format!("Failed to read artifact: {error}"),
+        ),
+    }
 }
 
 /// `artifacts.read_text { session_key, id }` → a bounded UTF-8 preview.
@@ -231,7 +308,7 @@ pub async fn handle_read_text(
     store: Arc<ArtifactStore>,
     sessions: Arc<dyn SessionStore>,
 ) -> JsonRpcResponse {
-    let params: ReadTextParams = match parse_params(&request) {
+    let params: PreviewParams = match parse_params(&request) {
         Ok(p) => p,
         Err(e) => return e,
     };
@@ -683,6 +760,7 @@ mod tests {
                 let result = response.result.expect("owner can read the summary");
                 assert_eq!(result["count"], 1);
                 assert_eq!(result["items"][0]["text_preview"], false);
+                assert_eq!(result["items"][0]["image_preview"], true);
                 assert!(result["items"][0].get("url").is_none());
             } else {
                 assert_eq!(response.error.expect("foreign owner").code, RESOURCE_NOT_FOUND);
@@ -703,6 +781,73 @@ mod tests {
             .await
             .expect("put");
         (tmp, store, record.id)
+    }
+
+    #[tokio::test]
+    async fn image_preview_checks_format_size_and_session() {
+        let session_key = "agent:main:main";
+        let png = STANDARD.decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQbN0NAAIsAWIjQg4GAAAAAElFTkSuQmCC").unwrap();
+        let (_tmp, store, id) = store_with_text(session_key, "shot.png", "image/png", &png).await;
+        let session_tmp = TempDir::new().expect("tempdir");
+        let sessions = session_store(&session_tmp);
+        create_session(&sessions, session_key, Some("u-alice")).await;
+        let preview = |caller: &str, key: &str, id: &str| {
+            CALLER_USER.scope(
+                Some(caller.to_owned()),
+                handle_read_image(
+                    req("artifacts.read_image", json!({ "session_key": key, "id": id })),
+                    store.clone(),
+                    sessions.clone(),
+                ),
+            )
+        };
+
+        let result = preview("u-alice", session_key, &id).await.result.unwrap();
+        assert_eq!(result["id"], id);
+        assert_eq!(result["mime_type"], "image/png");
+        assert_eq!(
+            STANDARD.decode(result["data"].as_str().unwrap()).unwrap(),
+            png
+        );
+        assert!(result.get("url").is_none());
+        assert_eq!(
+            preview("u-alice", "agent:main:other", &id)
+                .await
+                .error
+                .unwrap()
+                .code,
+            RESOURCE_NOT_FOUND
+        );
+        assert_eq!(
+            preview("u-bob", session_key, &id).await.error.unwrap().code,
+            RESOURCE_NOT_FOUND
+        );
+
+        for (mime, bytes) in [
+            ("image/svg+xml", b"<svg/>".to_vec()),
+            ("image/png", b"not a picture".to_vec()),
+            ("image/png", vec![0; IMAGE_PREVIEW_CAP as usize + 1]),
+        ] {
+            let record = store
+                .put(
+                    session_key,
+                    None,
+                    ArtifactOrigin::Inbound,
+                    "other",
+                    mime,
+                    &bytes,
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                preview("u-alice", session_key, &record.id)
+                    .await
+                    .error
+                    .unwrap()
+                    .code,
+                INVALID_PARAMS
+            );
+        }
     }
 
     #[tokio::test]

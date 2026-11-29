@@ -237,6 +237,13 @@ pub(in crate::commands::start) fn register_artifact_handlers(
     );
     register_handler!(
         server,
+        "artifacts.read_image",
+        artifact_handlers::handle_read_image,
+        store,
+        session_store
+    );
+    register_handler!(
+        server,
         "session.export_html",
         artifact_handlers::handle_export_html,
         store,
