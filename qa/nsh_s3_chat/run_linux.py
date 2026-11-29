@@ -199,6 +199,52 @@ def exercise_observation(pid, aleph):
     print('PASS native GTK task board after observation retention expired', flush=True)
 
 
+def exercise_team_details(pid, aleph):
+    description = 'Publish the reviewed release checklist'
+    result = 'Release checklist approved'
+    replacement = 'S5 Native Release'
+
+    def expect(name):
+        return observe(pid, lambda item: item.name == name, name)
+
+    def require_absent(*names):
+        app = next(item for item in pyatspi.Registry.getDesktop(0) if item.get_process_id() == pid)
+        s2.require(not any(item.name in names for item in walk(app)), f'unexpected Teams fields: {names}')
+
+    activate(pid, 'Open Teams')
+    expect('Open team S4 Release')
+    require_absent('Open team S4 Private')
+    activate(pid, 'Open team S4 Release')
+    activate(pid, 'Open task S4 publish notes')
+    expect(description)
+    expect(result)
+    activate(pid, 'Back to tasks')
+    activate(pid, 'Open task Review next milestone')
+    expect('Priority · normal')
+    require_absent(description, result)
+
+    activate(pid, 'Team details')
+    activate(pid, 'Rename team')
+    field = expect('Team name')
+    bounds = field.queryComponent().getExtents(pyatspi.WINDOW_COORDS)
+    window = str(int(one_window(pid), 16))
+    xdotool('mousemove', '--window', window,
+            str(bounds.x + bounds.width // 2), str(bounds.y + bounds.height // 2), 'click', '1')
+    xdotool('key', 'ctrl+a')
+    xdotool('type', '--clearmodifiers', replacement)
+    activate(pid, 'Save team name')
+    expect(replacement)
+    activate(pid, 'All teams')
+    expect(f'Open team {replacement}')
+    require_absent('Open team S4 Private', 'Open team S4 Release')
+    database = aleph / 'data' / 'teams.db'
+    with sqlite3.connect(f'{database.as_uri()}?mode=ro', uri=True) as db:
+        names = dict(db.execute('SELECT id, name FROM teams'))
+    s2.require(names.get('s4-owned') == replacement and names.get('s4-foreign') == 'S4 Private',
+               'Core did not persist the expected team names')
+    print('PASS native GTK Teams details, task selection cleanup and scoped rename', flush=True)
+
+
 def exercise_ime(pid, root):
     text = '中国'
     provider_log = root / 'provider.log'
@@ -336,11 +382,14 @@ def main():
     parser.add_argument('--server', required=True, type=Path)
     parser.add_argument('--shell', required=True, type=Path)
     parser.add_argument('--observation', action='store_true', help='also verify native task recovery')
+    parser.add_argument('--team-details', action='store_true', help='verify scoped Teams detail and rename in GTK')
     parser.add_argument('--agent-file', action='store_true', help='also verify an Agent workspace edit on disk')
     parser.add_argument('--attachment', action='store_true', help='also verify GTK file selection and the Core archive')
     parser.add_argument('--ime', action='store_true', help='verify Pinyin input through an isolated IBus session')
     parser.add_argument('--project-workspace', action='store_true', help='also verify a scoped project workspace')
     args = parser.parse_args()
+    if args.observation and args.team_details:
+        parser.error('--observation and --team-details use different Teams fixtures')
     if args.attachment and args.observation:
         parser.error('--attachment cannot be combined with the held-reply --observation fixture')
     if args.ime and (args.attachment or args.observation):
@@ -386,6 +435,11 @@ def main():
                     s2.require(gateway.stop() == 0, 'Gateway did not stop before workspace seeding')
                     s2.seed_project_directory(aleph, with_workspace=True)
                     gateway.start('gw-workspace.sock')
+                if args.team_details:
+                    coord = s2.seed_observation(aleph, task_activity=True)
+                    with sqlite3.connect(coord) as db:
+                        db.execute('''INSERT INTO coord_tasks (id, team_id, subject, priority, created_at)
+                            VALUES ('s5-native-second', 's4-owned', 'Review next milestone', 'normal', 2)''')
                 endpoint = str(gateway.endpoint)
                 health = subprocess.check_output([str(shell_path), '--desktop-ipc-status', endpoint],
                                                  env=env, text=True, timeout=12)
@@ -404,6 +458,8 @@ def main():
                     print('PASS GTK attachment:', json.dumps(evidence), flush=True)
                 if args.observation:
                     exercise_observation(shell.pid, aleph)
+                if args.team_details:
+                    exercise_team_details(shell.pid, aleph)
                 if args.agent_file:
                     exercise_agent_file(shell.pid, workspace_file)
                 if args.project_workspace:

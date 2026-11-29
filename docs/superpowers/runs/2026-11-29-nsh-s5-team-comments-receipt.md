@@ -68,6 +68,12 @@ NSH 选中任务后发送 `teams.task.get`。Core 用现有 `gate_task` 认证�
 - Core SHA-256 `9520af9710df1a65e6abafa7c494f48980322a7f476f1d709755bfdad28ed9fd`，Web 入口 / entry SHA-256 `6eac2f343e7ba48714424297e6b7c346868461af66c298f1e71b350159d704dc`。
 - 直连 / Direct `/tmp/aleph-s5-task-detail-direct/web-report.json` · SHA-256 `838558f542934e8c42020b7977b7791051063aaa6b6c53f95a48527ddf421864`。
 - 反代 / Trusted proxy `/tmp/aleph-s5-task-detail-proxy/web-report.json` · SHA-256 `b5e798a5738b86e21cf17900dabaae5270686bdd633be53b68411cc4fd0bf30b`。
-- 原生宿主仍待验收。/ Native host verification remains open.
+- GTK 原生验收中，五条并发请求超过宿主的四个普通 RPC 槽。任务活动改为先并发读取详情和日志，通过当前选择检查后再并发读取运行、评论和事件。两批均完成才显示活动。/ GTK exposed five concurrent reads exceeding the native host’s four ordinary RPC slots. Task activity now reads the details and journal first, then checks the selection before fetching the runs, comments, and events. It renders activity after both batches complete.
+- 专用 Lima `qa-min`（Ubuntu 24.04.5 ARM64，GTK 4.14.5）以 `qa/nsh_s3_chat/run_linux.py --team-details` 验证真实 Desktop IPC。AT-SPI 读到任务描述与结果，第二个任务载入时旧字段消失。重命名后的目录及 SQLite 均显示 `S5 Native Release`，另一条团队记录仍为 `S4 Private`。/ The dedicated Lima fixture exercised real Desktop IPC. AT-SPI observed the description and result, then their removal after the second task loaded. The directory and SQLite agreed on the renamed team, and the foreign team kept its original name.
+- Core SHA-256 `dd0ad476668cb0ed46da4b27ea03f40d644af128816caba4585aeb3eedae5592`，GTK 调试宿主 / debug host SHA-256 `4224da77120930deedfbe63649f895ebc010382b4442b794ba1bd05932be476b`，验收日志 / QA log `/tmp/aleph-s5-native-teams-gtk-final.log` · SHA-256 `efd68bba455cd1e80f69000dbda44fa15d686470d84e331930d1a25424284aa2`。
+- 分批读取改动通过 173 项 NSH 测试、类型检查、46 项 Web Host 测试及 Web 打包。390 × 844 直连与可信反代复验均通过。Web 入口 / entry SHA-256 `e8699f619707f095517cd16dc8cbeb1855e9488dc6a532829fb840fa4814f11a`。/ The batched reads passed the NSH and Web Host suites, type checking, packaging and both browser paths.
+  - 直连 / Direct `/tmp/aleph-s5-native-queue-direct/web-report.json` · SHA-256 `d0baa01bc5e4272ad65f7ecdaaa6a05aca475f26f1be99514762d901556ca08f`。
+  - 反代 / Trusted proxy `/tmp/aleph-s5-native-queue-proxy/web-report.json` · SHA-256 `837ede0c09f33a4828f240338c8a842c5412092f0c5785ab917050c03ba5e60c`。
+- macOS 当前锁屏，无法完成可见窗口验收。Windows 原生 Teams 验收也待完成。/ macOS was locked during the visible-window check. Windows native Teams verification also remains open.
 
 完整时间线重放和原生包仍待验收。/ Full timeline replay and native package verification remain open.
