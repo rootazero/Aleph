@@ -842,6 +842,25 @@ test("Phone More opens secondary modules and closes after navigation", async () 
   expect(app.shows("text:More modules")).toBe(false);
 });
 
+test("Web More uses a restorable route without replacing the active module", async () => {
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({}),
+    "aleph.initialRoute": () => ({ overlay: "more" }),
+  } } });
+  await app.waitFor("More modules");
+  await app.host.send("aleph.route.changed", null);
+  expect(app.shows("More modules")).toBe(false);
+  await app.press("label:More");
+  await app.waitFor("More modules");
+  expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data)
+    .toEqual({ overlay: "more" });
+  await app.press("label:More: Sessions");
+  await app.waitFor("Release notes");
+  expect(app.shows("More modules")).toBe(false);
+  expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data)
+    .toEqual({ section: null, replace: true });
+});
+
 test("Web Memory and Project routes reuse modules and clear stale fragments", async () => {
   const project = { id: "p-qa", name: "Release project", status: "active", workspace_path: null, member_ids: ["u-owner"] };
   const projectTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,
