@@ -76,6 +76,8 @@ The runner prints the isolated evidence directory. It verifies one titled Aleph 
 
 也可加 `--attachment`，在 GTK 原生 Open 面板选择文件、确认草稿并核对 Core 的单份归档与原始字节。这个模式使用附件专用回执。/ Add `--attachment` to select a file through the native GTK Open panel, confirm the draft, and verify a single byte-identical Core archive. This mode uses a dedicated attachment reply.
 
+加 `--ime` 后，在独立 X11/DBus 会话安装 `ibus`、`ibus-libpinyin`、`ibus-gtk4`、`fonts-noto-cjk`，启动 `ibus-daemon --daemonize --xim --panel=disable`，导出 `IBUS_ADDRESS="$(ibus address)"`。运行 `ibus engine libpinyin` 后，用 `ibus engine` 确认已选中 `libpinyin`，再启动验证器。候选选择必须只更新草稿，单独按 Enter 后 Core 应恰好持久化一条「中国」。/ For `--ime`, install these packages, start IBus in the isolated X11 and D-Bus session, export its address, and verify the selected `libpinyin` engine before starting the runner. Selecting a candidate must only edit the draft. A separate Enter must persist exactly one `中国` message.
+
 Add `--project-workspace` to exercise the scoped project directory, file preview, and binding and unbinding a Gateway folder. / 加 `--project-workspace` 可验证项目目录权限、文件预览、绑定和解绑 Gateway 文件夹。
 
 ## Linux GTK Remote Chat / Linux GTK 远程会话

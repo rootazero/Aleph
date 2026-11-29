@@ -32,6 +32,16 @@ Both `--continuity` and `--rich` passed on those artifact hashes; the final Gate
 
 原生断言覆盖实际键盘提交和唯一历史消息。首次 Return 是否提交还需原生组合事件证据。/ The native assertions cover keyboard input and exactly one committed row. Native first-Return behavior still needs composition-event evidence.
 
+## S5 GTK 拼音输入 / S5 GTK Pinyin input
+
+专用 Lima `qa-min` 的 Ubuntu 24.04 arm64 以 Xvfb、GTK 4.14.5、IBus 和 `libpinyin` 驱动真实原生窗口。修复前，AT-SPI 读到已确认的「中国」，原生提交事件也带有这段文字，但 TSX 仍持有组合输入状态。普通键入的对照通过。GTK 原生控件只会在 IME 放行 Enter 后发送提交事件，Panel 据此清除过期状态，再走现有 Chat 提交流程。/ The Ubuntu arm64 guest used real GTK and IBus input. Before the fix, AT-SPI exposed the committed text and native submit reached the Panel, whose composition flag was still active. Ordinary keyboard input passed the control run. GTK’s native submit event is emitted after the input method declines Enter, so the Panel can clear the stale flag before using the existing submit path.
+
+`qa/nsh_s3_chat/run_linux.py --ime` 实际输入 `zhongguo`、按 `1` 选中「中国」，此时 `session_events` 无用户消息，模型夹具也未收到请求。再单独按 Enter，收到可见回复，SQLite 恰好持久化一条正文为「中国」的 `user_message`。运行器同时核对关窗行为。/ Candidate selection changed only the draft. A separate Enter produced a visible reply and exactly one matching `user_message` in Core SQLite. The runner also checked window close behavior.
+
+- `/tmp/aleph-s5-gtk-ime-final.log` SHA-256 `78a055048f6a61f0097c4a74fef904a6418572742a3e512133b7f241f57c2bd3`
+- GTK host SHA-256 `b69f939afd1b16fe0f2eef34c2cef0fa0bf6b83107d19a682e34590a0648d5f2`，使用当前候选 Panel 重建 / rebuilt with the current candidate Panel
+- Core SHA-256 `77cc5b184e7adcfd4bab2ad443dbf59b59aed340e11d693fe947aadab9a68d20`，复用 TokenWall 验收的 Core 构建 / reused the Core from the TokenWall run
+
 ## Automated checks / 自动验证
 
 - `just panel-tsx-test`: 67 NSH tests, TSX typecheck, and 14 Node web-host tests passed. Native bundle, Web WASM package, and `aleph-nsh-shell --features tsx-panel` built successfully.
