@@ -285,6 +285,13 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   assert.deepEqual(await host.call("aleph.navigate", { section: null, replace: true }), { result: null });
   assert.equal(env.location.hash, "");
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: null });
+  assert.deepEqual(await host.call("aleph.navigate", { overlay: "more" }), { result: null });
+  assert.equal(env.location.hash, "#/more");
+  assert.deepEqual(await host.call("aleph.initialRoute", null), { overlay: "more" });
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { overlay: "more" } });
+  env.location.hash = "#/more/";
+  listeners.get("popstate")();
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { overlay: "more" } });
   for (const [hash, view] of [["#/dashboard/memory", "table"], ["#/dashboard/memory?view=table", "table"], ["#/memory", undefined], ["#/memory?view=table", "table"]]) {
     env.location.hash = hash;
     listeners.get("popstate")();

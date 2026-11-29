@@ -32,7 +32,10 @@ const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: n
 const OVERVIEW = "aleph:overview";
 const DASHBOARD_SECTIONS = new Set<DashboardSection>(["overview", "runtimes", "jobs", "usage", "logs", "subagents"]);
 
-function readWebRoute(route: unknown): PanelRoute | null {
+type WebRoute = PanelRoute | { overlay: "more" };
+
+function readWebRoute(route: unknown): WebRoute | null {
+  if ((route as { overlay?: unknown } | null)?.overlay === "more") return { overlay: "more" };
   const section = (route as { section?: unknown } | null)?.section;
   if (typeof section === "string" && DASHBOARD_SECTIONS.has(section as DashboardSection)) {
     return { section: section as DashboardSection };
@@ -91,22 +94,28 @@ export function Shell() {
     ? host.call("aleph.initialRoute", null).then(readWebRoute, () => null)
     : null;
 
-  const applyWebRoute = (value: unknown) => {
-    if (platform.os !== "web") return;
-    if (value === null || value === undefined || (value as { section?: unknown }).section === null) {
-      if (!view()) initialRoute = Promise.resolve(null);
-      webRoute.set(null);
-      return;
-    }
-    const route = readWebRoute(value) ?? { section: "overview" } as PanelRoute;
+  function applyWebRoute(value: unknown): boolean {
+    if (platform.os !== "web") return false;
+    const cleared = value == null || (value as { section?: unknown }).section === null;
+    const route = cleared ? null : readWebRoute(value) ?? { section: "overview" };
     if (!view()) {
       initialRoute = Promise.resolve(route);
-      return;
+      return false;
+    }
+    if (route && "overlay" in route) {
+      moreOpen.set(true);
+      return false;
+    }
+    moreOpen.set(false);
+    if (!route) {
+      webRoute.set(null);
+      return false;
     }
     const target = "section" in route ? OVERVIEW : route.module;
     const navigated = access.navigate(target, "section" in route ? route : undefined);
     if (navigated) webRoute.set(route);
-  };
+    return navigated;
+  }
 
   const load = async (loading: number) => {
     let next: unknown = null;
@@ -130,10 +139,7 @@ export function Shell() {
     const navigated = batch(() => {
       view.set(made);
       notice.set(failure ?? (made.projectionError ? `Capabilities rejected: ${made.projectionError}` : null));
-      const navigated = route !== null && next !== null && !made.projectionError
-        && access.navigate("section" in route ? OVERVIEW : route.module, "section" in route ? route : undefined);
-      if (navigated) webRoute.set(route);
-      return navigated;
+      return route !== null && next !== null && !made.projectionError && applyWebRoute(route);
     });
     if (!navigated && made.stored !== stored) await Storage.setItem(key, made.stored);
   };
@@ -173,6 +179,18 @@ export function Shell() {
     void Storage.setItem(storageKey, stored);
   };
 
+  function navigateWeb(route: WebRoute | { section: null }, replace = false) {
+    const generationAtNavigation = generation();
+    void host.call("aleph.navigate", replace ? { ...route, replace: true } : route).then((response) => {
+      if (generationAtNavigation !== generation()) return;
+      const error = (response as { error?: { message?: string } } | null)?.error;
+      if (error) notice.set(error.message ?? "Web navigation failed");
+      else applyWebRoute(route);
+    }, (error) => {
+      if (generationAtNavigation === generation()) notice.set(`Web navigation failed: ${(error as Error).message}`);
+    });
+  }
+
   const access: ShellAccess = {
     rpc,
     generation: () => generation(),
@@ -195,12 +213,7 @@ export function Shell() {
         access.navigate(OVERVIEW, { section: section ?? "overview" });
         return;
       }
-      const route = { section };
-      void host.call("aleph.navigate", route).then((response) => {
-        const failure = (response as { error?: { message?: string } } | null)?.error;
-        if (failure) notice.set(failure.message ?? "Web navigation failed");
-        else applyWebRoute(route);
-      }, (error) => notice.set(`Web navigation failed: ${(error as Error).message}`));
+      navigateWeb({ section });
     },
     intent(key) {
       if (connection().state !== "connected") return null;
@@ -299,9 +312,18 @@ export function Shell() {
         webRoute.set(null);
         access.navigate(key);
       }
-      access.navigateSection(null);
+      navigateWeb({ section: null }, moreOpen());
     } else access.navigate(key);
+    moreOpen.set(false);
   };
+
+  function showMore(open: boolean) {
+    if (moreOpen() === open) return;
+    moreOpen.set(open);
+    if (platform.os === "web" && host.available()) {
+      navigateWeb(open ? { overlay: "more" } : { section: null }, !open);
+    }
+  }
 
   const changeBinding = (id: string, binding: Binding | null) => {
     const current = prefs();
@@ -414,7 +436,7 @@ export function Shell() {
               density={() => current().density}
               onOpen={openModule}
               onSettings={() => settingsOpen.update((open) => !open)}
-              onMore={() => moreOpen.set(true)}
+              onMore={() => showMore(true)}
             />
           </If>
           <View class="flex-1">
@@ -461,7 +483,7 @@ export function Shell() {
             </If>
           </View>
           <If when={moreOpen() && !readerMode() && horizontalSizeClass() === "compact"}>
-            <MoreDrawer view={view} navigate={openModule} close={() => moreOpen.set(false)} />
+            <MoreDrawer view={view} navigate={openModule} close={() => showMore(false)} />
           </If>
           <If when={paletteOpen()}>
             <CommandPalette commands={commands} keyOf={keyOf} onClose={() => paletteOpen.set(false)} />

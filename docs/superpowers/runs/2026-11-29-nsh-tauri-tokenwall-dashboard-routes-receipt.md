@@ -92,7 +92,14 @@ python3 qa/nsh_s2_shell/run.py \
 | Direct TLS | `/tmp/aleph-s5-phone-direct` | `962521c851aa7e48016733703b7104cc33dfc0b07786e90013cdf5770ceab0f9` |
 | Trusted TLS proxy | `/tmp/aleph-s5-phone-proxy` | `a04dd834bf84b8b5b29c8dc5a2141a4d957f9a695ff7c77d1bfe5bdd0056106f` |
 
-两份报告均记录 `phone_more`，截图为 `web-phone-more.png`。Core SHA-256 为 `49a34407d885dec62365da69d751e2969be6d8f103ff66791c80bab832ffc1f2`，候选 Web `index.html` SHA-256 为 `0c33859d90ee8d13c43c49ba355861ecf5f0f8b4944e3d4102217e80a2e967be`。/ Both reports record `phone_more` and include `web-phone-more.png`. URL compatibility, Alerts, unread state and native keyboard/IME still require evidence.
+两份报告均记录 `phone_more`，截图为 `web-phone-more.png`。Core SHA-256 为 `49a34407d885dec62365da69d751e2969be6d8f103ff66791c80bab832ffc1f2`，首版候选 Web `index.html` SHA-256 为 `0c33859d90ee8d13c43c49ba355861ecf5f0f8b4944e3d4102217e80a2e967be`。/ Both reports record `phone_more` and include `web-phone-more.png`.
+
+后续候选使用 `#/more`，从浏览器历史重新进入抽屉，刷新后恢复，模块选择后清除片段。两个 390 px 路径均通过，使用同一 Core，Web `index.html` SHA-256 为 `fbb61d638fadfb020bef7aa27f8ef74c50c2cef2697e3b393d8ee02535a4ec5f`。/ Both 390 px runs verified the More fragment, browser Back and Forward, reload and module selection. The production path `/more`, Alerts, unread state and native keyboard/IME still require evidence.
+
+| Transport | Evidence directory | `web-report.json` SHA-256 |
+| --- | --- | --- |
+| Direct TLS | `/tmp/aleph-s5-more-route-direct` | `6d8e00ca940c198c3feb20796246097593c01d5269e32785a00a4c16bceb95ec` |
+| Trusted TLS proxy | `/tmp/aleph-s5-more-route-proxy` | `57ca67325319535338e59cb06b785ce00ce44771ca69b4bd94ec0b844218b653` |
 
 ## 尚未完成 / Not completed
 

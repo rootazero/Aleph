@@ -114,6 +114,7 @@ export async function createHost(player, env = globalThis) {
     if (location.hash === "#/dashboard/memory" || location.hash === "#/dashboard/memory?view=table") {
       env.history.replaceState(null, "", "/v1/panel/#/memory?view=table");
     }
+    if (location.hash === "#/more" || location.hash === "#/more/") return { overlay: "more" };
     const section = DASHBOARD_ROUTES.get(location.hash);
     if (section) return { section };
     const moduleRoute = MODULE_ROUTES.get(location.hash);
@@ -473,6 +474,11 @@ export async function createHost(player, env = globalThis) {
         case "aleph.initialRoute":
           return Promise.resolve(currentRoute());
         case "aleph.navigate": {
+          if (data?.overlay === "more") {
+            env.history?.pushState(null, "", "/v1/panel/#/more");
+            player.hostEvent("aleph.route.changed", { overlay: "more" });
+            return Promise.resolve({ result: null });
+          }
           if (data?.section === null) {
             env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", "/v1/panel/");
             player.hostEvent("aleph.route.changed", null);
