@@ -621,37 +621,38 @@ async function verifyDashboard(page, system, memory, runtimes, step, shot) {
   const origin = new URL(page.url()).origin;
   await page.goto(`${origin}${PANEL_PATH}#/dashboard/subagents`);
   await page.getByText('No subagents in visible sessions.', { exact: true }).waitFor();
-  for (const unimplemented of ['tasks', 'trace']) {
-    await page.goto(`${origin}${PANEL_PATH}#/dashboard/${unimplemented}`);
-    await page.getByText('Gateway: healthy', { exact: true }).waitFor();
-    assert.equal(await page.getByText('No subagents in visible sessions.', { exact: true }).count(), 0);
-  }
+  await page.goto(`${origin}${PANEL_PATH}#/dashboard/trace`);
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  assert.equal(await page.getByText('No subagents in visible sessions.', { exact: true }).count(), 0);
   await page.setViewportSize({ width: 1100, height: 720 });
   step('dashboard_overview_and_runtimes', { narrowWidth: 390, runtimes: inventory.length, platform: info.platform,
     coldRoute: true, history: true, routeReload: true, subagentDeepLink: true,
-    unimplementedRoutesFallBack: ['tasks', 'trace'] });
+    unimplementedRoutesFallBack: ['trace'] });
 }
 
 async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action) {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByText('Open scheduled jobs', { exact: true }).click();
+  await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/dashboard/tasks`);
   await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
+  await page.reload();
+  await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).hash, '#/dashboard/tasks');
   await page.getByRole('button', { name: 'Open scheduled job S5 release reminder' }).click();
   await page.getByText(/^Schedule · Once · /).waitFor();
   await page.getByText('23 ms', { exact: true }).waitFor();
-  assert.deepEqual(frames.map(({ request }) => request.method), ['cron.list', 'cron.runs']);
+  assert.deepEqual(frames.map(({ request }) => request.method), ['cron.list', 'cron.list', 'cron.runs']);
   const job = frames[0].response.result.jobs.find(({ id }) => id === jobId);
   assert.deepEqual(job.schedule_kind, { kind: 'at', at: 1893456000000, delete_after_run: false });
   assert.equal(job.enabled, false);
-  assert.deepEqual(frames[1].request.params, { job_id: jobId, limit: 20 });
-  assert.deepEqual(frames[1].response.result.runs.map(({ id, status }) => [id, status]),
+  assert.deepEqual(frames[2].request.params, { job_id: jobId, limit: 20 });
+  assert.deepEqual(frames[2].response.result.runs.map(({ id, status }) => [id, status]),
     [['s5-fixture-run', 'ok']]);
   await page.screenshot({ path: shot('scheduled-job-narrow') });
   if (toggle) {
     await page.getByText('Enable scheduled job', { exact: true }).click();
     await page.getByText('Job status · Enabled', { exact: true }).waitFor();
-    assert.deepEqual(frames.slice(2).map(({ request }) => request.method), ['cron.toggle', 'cron.list']);
-    assert.deepEqual(frames[2].request.params, { job_id: jobId, enabled: true });
+    assert.deepEqual(frames.slice(3).map(({ request }) => request.method), ['cron.toggle', 'cron.list']);
+    assert.deepEqual(frames[3].request.params, { job_id: jobId, enabled: true });
     assert.deepEqual(frames[2].response.result, { job_id: jobId, enabled: true });
     assert.equal(frames[3].response.result.jobs.find(({ id }) => id === jobId).enabled, true);
     await page.screenshot({ path: shot('scheduled-job-enabled-narrow') });
@@ -693,7 +694,8 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('scheduled_job_and_run_history', { narrowWidth: 390, jobId, enabled: false, runCount: 1 });
+  step('scheduled_job_and_run_history', { narrowWidth: 390, jobId, enabled: false, runCount: 1,
+    bookmark: '#/dashboard/tasks' });
 }
 
 async function verifyScheduledJobEditor(page, frames, step, shot) {
