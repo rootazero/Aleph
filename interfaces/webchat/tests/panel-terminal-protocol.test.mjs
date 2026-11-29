@@ -183,6 +183,20 @@ const pageHtml = (base, denied, empty) => `<!doctype html>
             if (!active) { state.disposedReplies += 1; throw Error('Disposed'); }
           }
         },
+        async readTerminalHistory(request, epoch) {
+          if (!active || epoch !== String(state.epoch)) throw Error('Disposed');
+          record('invoke', { method: 'pty.history', params: request });
+          if (state.historyUnavailable) return { error: { code: -32601, message: 'Method not found' } };
+          const older = request.before === '32';
+          if (state.holdOlderHistory && older) {
+            await new Promise((release) => { state.releaseOlderHistory = release; });
+          }
+          return { page: {
+            rows: [{ index: older ? '31' : '32', runs: [{ text: older ? 'Previous history page' : 'Newest history page' }] }],
+            older_before: older ? null : '32',
+            evicted: false,
+          } };
+        },
         terminalMutations() {
           if (!active) throw Error('Disposed');
           return {
@@ -412,6 +426,48 @@ async function runHappyPath(base) {
   assert.equal(inputs[0].data, 'Aw==', 'Ctrl-C must cross as byte 0x03');
   const expectedPaste = Buffer.from('\u001b[200~终端 paste\u001b[201~').toString('base64');
   assert.equal(inputs[1].data, expectedPaste, 'bracketed paste must preserve UTF-8 bytes and wrappers');
+
+  const historyButton = page.getByRole('button', { name: 'History', exact: true });
+  const history = page.locator('[data-terminal-history]');
+  assert.deepEqual(await callValues(page, 'pty.history'), [], 'mount must not read history');
+  await historyButton.click();
+  await history.getByText('Newest history page', { exact: true }).waitFor();
+  await history.getByRole('button', { name: 'Older', exact: true }).click();
+  await history.getByText('Previous history page', { exact: true }).waitFor();
+  const historyReads = await callValues(page, 'pty.history');
+  assert.deepEqual(historyReads.map(({ session_id, before, limit }) => [session_id, before ?? null, limit]), [
+    ['disposable-fixture', null, 32],
+    ['disposable-fixture', '32', 32],
+  ]);
+  await history.getByRole('button', { name: 'Back to live', exact: true }).click();
+  await historyButton.click();
+  await history.getByText('Newest history page', { exact: true }).waitFor();
+  await page.evaluate(() => { __fixture.state.holdOlderHistory = true; });
+  await history.getByRole('button', { name: 'Older', exact: true }).click();
+  await waitFor(page, () => typeof __fixture.state.releaseOlderHistory === 'function');
+  await page.evaluate(() => __fixture.emit({ topic: 'pty.screen', data: {
+    session_id: 'disposable-fixture', seq: 4, rows: 24, cols: 80,
+    patch: { rows: [{ row: 0, runs: [{ text: 'Alternate screen' }] }], alt_screen: true },
+  } }));
+  await history.waitFor({ state: 'detached' });
+  await waitFor(page, () => __fillTexts.includes('Alternate screen'));
+  assert.equal(await historyButton.isEnabled(), false);
+  await page.evaluate(() => {
+    __fixture.state.releaseOlderHistory();
+    __fixture.state.holdOlderHistory = false;
+    __fixture.state.historyUnavailable = true;
+    __fixture.emit({ topic: 'pty.screen', data: {
+      session_id: 'disposable-fixture', seq: 5, rows: 24, cols: 80,
+      patch: { rows: [{ row: 0, runs: [{ text: 'Live primary screen' }] }], alt_screen: false },
+    } });
+  });
+  await waitFor(page, () => __fillTexts.includes('Live primary screen'));
+  assert.equal(await history.count(), 0, 'late history reply must not reopen history');
+  await historyButton.click();
+  await history.getByText('This Gateway does not support terminal history.', { exact: true }).waitFor();
+  await history.getByRole('button', { name: 'Back to live', exact: true }).click();
+  await history.waitFor({ state: 'detached' });
+  assert.equal((await callValues(page, 'pty.input')).length, 2, 'history controls must not write to the PTY');
 
   const resizeCountBefore = (await callValues(page, 'pty.resize')).length;
   await page.evaluate(() => {
@@ -655,9 +711,13 @@ const runMutationRemount = async () => {
       await page.click('#terminal');
       await waitFor(page, (n) => __fixture.state.calls.filter(c => c.kind === 'invoke' && c.value.method === 'pty.list').length > n, listsBefore);
       await page.waitForTimeout(250);
-      assert.equal(await page.getByRole('button', { name: 'New terminal', exact: true }).first().isDisabled(), true, 'remounted New tab must remain locked');
-      const closeButtons = page.locator('#sidebar button[aria-label="Close terminal"]');
-      for (const button of await closeButtons.all()) assert.equal(await button.isDisabled(), true, 'remounted Close must remain locked');
+      const newButton = page.getByRole('button', { name: 'New terminal', exact: true }).first();
+      assert.equal(await newButton.isDisabled(), true, 'remounted New tab must remain locked');
+      const closeButtons = await page.locator('#sidebar button[aria-label="Close terminal"]').all();
+      for (const button of closeButtons) assert.equal(await button.isDisabled(), true, 'remounted Close must remain locked');
+      await newButton.dispatchEvent('click');
+      await closeButtons[0].dispatchEvent('click');
+      await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       // Selection is still allowed and must survive the old mutation settlement.
       await page.locator('#sidebar [role=tab]').nth(1).click();
       await waitFor(page, () => __fixture.state.calls.filter(c => c.kind === 'invoke' && c.value.method === 'pty.attach').at(-1)?.value.params.session_id === 'sibling-fixture');
@@ -667,7 +727,8 @@ const runMutationRemount = async () => {
       await waitFor(page, (n) => __fixture.state.calls.filter(c => c.kind === 'invoke' && c.value.method === 'pty.list').length > n, afterReplacement);
       await waitFor(page, () => __fixture.state.disposedReplies === 1);
       await waitFor(page, (count) => document.querySelector('#sidebar [aria-label="New terminal"]')?.disabled === false && document.querySelectorAll('#sidebar [role=tab]').length === count, close ? 1 : 3);
-      assert.equal((await callValues(page, close ? 'pty.close' : 'pty.spawn')).length, 1, 'old gesture is never replayed');
+      assert.equal((await callValues(page, 'pty.spawn')).length, close ? 0 : 1, 'no extra spawn is sent after remount');
+      assert.equal((await callValues(page, 'pty.close')).length, close ? 1 : 0, 'no extra close is sent after remount');
       assert.equal(await page.locator('#sidebar [role=tab][aria-selected=true]').textContent(), selectedTitle, 'late settlement cannot overwrite newer selection');
       assert.equal((await callValues(page, 'pty.attach')).at(-1).session_id, 'sibling-fixture', 'old payload never changes the selected attachment');
       assert.equal(await page.locator('#sidebar [role=tab]').count(), close ? 1 : 3, 'only the authoritative post-settlement list reconciles membership');

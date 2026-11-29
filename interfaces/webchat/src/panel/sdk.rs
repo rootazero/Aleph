@@ -250,6 +250,26 @@ impl PanelSdk {
         .boxed_local()
     }
 
+    #[cfg(target_arch = "wasm32")]
+    pub(super) async fn read_terminal_history(
+        &self,
+        request: aleph_protocol::pty::PtyHistoryRequest,
+        epoch: u64,
+    ) -> Result<aleph_protocol::pty::PtyHistoryResponse, crate::context::RpcFailure> {
+        let authorize = || {
+            self.authorize_terminal_mutations()
+                .and_then(|()| self.require_permission("pty.history"))
+                .map_err(|error| crate::context::RpcFailure::local(error.to_string()))
+        };
+        authorize()?;
+        let params = serde_json::to_value(request)
+            .map_err(|error| crate::context::RpcFailure::local(error.to_string()))?;
+        let result = self.state.rpc_call_at_epoch_with_code(epoch, "pty.history", params).await;
+        authorize()?;
+        serde_json::from_value(result?)
+            .map_err(|error| crate::context::RpcFailure::local(error.to_string()))
+    }
+
     /// Read the connection projection without exposing the transport or signals.
     // Host fetch fence, deliberately absent from BrowserPanelSdk's public ABI.
     #[cfg(any(target_arch = "wasm32", test))]

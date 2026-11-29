@@ -49,6 +49,7 @@ try {
           ? Buffer.from(frame.params.data ?? '', 'base64').length
           : Buffer.byteLength(frame.params.data ?? '', 'utf8');
       }
+      if (frame.method === 'pty.close') record.session = frame.params.session_id;
       if (frame.method === 'pty.resize') {
         record.geometry = { session: frame.params.session_id, rows: frame.params.rows, cols: frame.params.cols };
       }
@@ -124,7 +125,7 @@ try {
     const currentText = new WeakMap();
     const isTerminalCanvas = (canvas) => canvas.closest('[data-terminal-view]');
     globalThis.__qaVisibleText = () => Array.from(document.querySelectorAll('[data-terminal-view] canvas'))
-      .filter((canvas) => canvas.getClientRects().length > 0)
+      .filter((canvas) => canvas.getClientRects().length > 0 && getComputedStyle(canvas).visibility === 'visible')
       .flatMap((canvas) => currentText.get(canvas) ?? []).join(' ');
     CanvasRenderingContext2D.prototype.fillRect = function (x, y, width, height) {
       if (isTerminalCanvas(this.canvas) && x === 0 && y === 0 && width > 0 && height > 32) {
@@ -368,10 +369,11 @@ try {
       control.close();
     }
   }
-  const closeButton = terminal.getByRole('button', { name: 'Close terminal', exact: true });
-  await closeButton.click();
-  await waitUntil(() => lastOk('pty.close'), 'explicit close');
-  await closeButton.waitFor({ state: 'detached' });
+  const closeFor = (sid) => terminal.locator(`[data-terminal-session="${sid}"]`)
+    .getByRole('button', { name: 'Close terminal', exact: true });
+  await closeFor(session).click();
+  await waitUntil(() => lastOk('pty.close')?.session === session, 'explicit close of selected session');
+  await closeFor(session).waitFor({ state: 'detached' });
   assert.equal(matches('pty.spawn').length, 1);
   assert.equal(matches('pty.close').length, 1);
 
@@ -387,7 +389,9 @@ try {
   assert.deepEqual(lastOk('pty.list', beforeRemount).sessions, []);
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   assert.ok(await newButton.isDisabled(), 'replacement owner locks New while the old action is pending');
+  // A delegated handler can see a synthetic event even while native clicks are disabled.
   await newButton.dispatchEvent('click');
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   noEffects(beforeRemount);
   const beforeRelease = calls.length;
   assert.ok(await page.evaluate(() => globalThis.__qaRelease()), 'send the one previously dispatched spawn');
@@ -395,9 +399,9 @@ try {
   const lateSession = lastOk('pty.spawn', beforeRelease).session;
   assert.ok(lateSession && lateSession !== session);
   await waitUntil(() => matches('pty.list', beforeRelease).some(({ ok, sessions }) =>
-    ok && sessions?.includes(lateSession)), 'replacement owner re-lists the late session');
-  await closeButton.click();
-  await waitUntil(() => lastOk('pty.close', beforeRelease), 'explicit close of late session');
+    ok && sessions?.length === 1 && sessions[0] === lateSession), 'replacement owner lists exactly the late session');
+  await closeFor(lateSession).click();
+  await waitUntil(() => lastOk('pty.close', beforeRelease)?.session === lateSession, 'explicit close of late session');
   assert.equal(matches('pty.spawn').length, 2, 'route replacement does not replay a spawn');
   assert.equal(matches('pty.close').length, 2);
   const methodCounts = Object.fromEntries([...new Set(calls.map(({ method }) => method))]

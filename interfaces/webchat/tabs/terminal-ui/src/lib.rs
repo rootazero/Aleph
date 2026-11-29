@@ -4,6 +4,7 @@
 //! exact-topic event services; no host context or transport object crosses this
 //! boundary.
 
+mod history;
 mod host;
 mod keymap;
 mod recovery;
@@ -12,10 +13,11 @@ mod session;
 mod tabs;
 mod view;
 
+pub use history::TerminalRpcFailure;
 pub use host::{
-    terminal_state, terminal_state_with_mutations, terminal_state_with_selection,
-    TerminalConnection, TerminalEvent, TerminalEventStream, TerminalMutationScope,
-    TerminalSelection, TerminalServices, TerminalState, TerminalText,
+    terminal_state, terminal_state_with_mutations, terminal_state_with_selection, HistoryText,
+    TerminalConnection, TerminalEvent, TerminalEventStream, TerminalHistoryInvoke,
+    TerminalMutationScope, TerminalSelection, TerminalServices, TerminalState, TerminalText,
 };
 pub use view::{TerminalContent, TerminalContentProps, TerminalSidebar};
 
@@ -49,6 +51,7 @@ mod tests {
         });
         let services = TerminalServices {
             invoke: Rc::new(|_, _| async { Ok(json!({})) }.boxed_local()),
+            read_history: super::host::test_history(),
             subscribe,
             connection: Signal::derive(|| TerminalConnection {
                 connected: true,
@@ -59,6 +62,7 @@ mod tests {
                 close_tab: "close".to_string(),
                 reconnecting: "Reconnecting…".to_string(),
                 retry: "Retry".to_string(),
+                history: super::host::HistoryText::for_locale("en"),
                 read_refusal: "read".to_string(),
                 write_refusal: "write".to_string(),
             },

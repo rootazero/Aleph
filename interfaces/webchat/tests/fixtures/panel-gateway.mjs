@@ -34,6 +34,7 @@ export async function createPanelGatewayFixture(staged, options = {}) {
     sockets: [],
     subscriptions: new Map(),
     sessions,
+    historyAvailable: true,
   };
 
   const patch = (text, options = {}) => ({
@@ -145,6 +146,18 @@ export async function createPanelGatewayFixture(staged, options = {}) {
           cols: 80,
           patch: patch(params.session_id === 'production-sibling-session' ? 'Fallback screen ✓' : 'Production host screen ✓', { bracketed_paste: true }),
           scrollback_len: 0,
+        });
+        return;
+      }
+      if (request.method === 'pty.history' && state.historyAvailable) {
+        if (!validSession(params.session_id) || params.limit !== 32 || params.before != null) {
+          reject(client, request.id, 'invalid PTY history request');
+          return;
+        }
+        reply(client, request.id, {
+          rows: [{ index: '2', runs: [{ text: 'Gateway history row ✓' }] }],
+          older_before: null,
+          evicted: false,
         });
         return;
       }

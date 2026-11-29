@@ -7,8 +7,8 @@
 #[cfg(target_arch = "wasm32")]
 mod browser {
     use aleph_terminal_ui::{
-        TerminalConnection, TerminalEvent, TerminalEventStream, TerminalMutationScope,
-        TerminalServices, TerminalText,
+        HistoryText, TerminalConnection, TerminalEvent, TerminalEventStream, TerminalHistoryInvoke,
+        TerminalMutationScope, TerminalRpcFailure, TerminalServices, TerminalText,
     };
     use futures::{future::LocalBoxFuture, FutureExt};
     use gloo_timers::future::TimeoutFuture;
@@ -31,6 +31,13 @@ mod browser {
             this: &BrowserPanelSdk,
             method: String,
             params: JsValue,
+        ) -> Result<JsValue, JsValue>;
+
+        #[wasm_bindgen(method, catch, js_name = readTerminalHistory)]
+        async fn sdk_read_terminal_history(
+            this: &BrowserPanelSdk,
+            request: JsValue,
+            epoch: String,
         ) -> Result<JsValue, JsValue>;
 
         #[wasm_bindgen(method, catch, js_name = connection)]
@@ -222,11 +229,52 @@ mod browser {
             },
         );
 
+        let history_active = Rc::clone(&active);
+        let history_sdk = sdk.clone();
+        let read_history: TerminalHistoryInvoke = Rc::new(move |request, epoch| {
+            let active = Rc::clone(&history_active);
+            let sdk = history_sdk.clone();
+            async move {
+                if !active.get() {
+                    return Err(TerminalRpcFailure::local("terminal module disposed"));
+                }
+                let request = serde_json::to_value(request)
+                    .map_err(|error| TerminalRpcFailure::local(error.to_string()))?;
+                let wire = sdk
+                    .sdk_read_terminal_history(
+                        to_js(request).map_err(TerminalRpcFailure::local)?,
+                        epoch.to_string(),
+                    )
+                    .await
+                    .map_err(|error| TerminalRpcFailure::local(js_error(error)))?;
+                if !active.get() {
+                    return Err(TerminalRpcFailure::local("terminal module disposed"));
+                }
+                let value: Value = from_js(wire).map_err(TerminalRpcFailure::local)?;
+                if let Some(error) = value.get("error") {
+                    return Err(TerminalRpcFailure {
+                        code: error
+                            .get("code")
+                            .and_then(Value::as_i64)
+                            .and_then(|code| i32::try_from(code).ok()),
+                        message: error
+                            .get("message")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Terminal history failed")
+                            .into(),
+                    });
+                }
+                serde_json::from_value(value.get("page").cloned().unwrap_or(Value::Null))
+                    .map_err(|error| TerminalRpcFailure::local(error.to_string()))
+            }
+            .boxed_local()
+        });
         let locale = sdk.sdk_locale().unwrap_or_else(|_| "en".to_string());
         Ok(Adapter {
             mutations,
             services: TerminalServices {
                 invoke,
+                read_history,
                 subscribe,
                 connection: signal,
                 text: terminal_text(&locale),
@@ -251,6 +299,7 @@ mod browser {
                 close_tab: "关闭终端".to_string(),
                 reconnecting: "正在重新连接…".to_string(),
                 retry: "重试".to_string(),
+                history: HistoryText::for_locale(locale),
                 read_refusal: "该设置页需要 operator 权限,当前连接的角色无法读取服务器全局配置。"
                     .to_string(),
                 write_refusal: "该改动需要 operator 权限,当前连接的角色无法修改服务器全局设置。"
@@ -262,6 +311,7 @@ mod browser {
                 close_tab: "Close terminal".to_string(),
                 reconnecting: "Reconnecting…".to_string(),
                 retry: "Retry".to_string(),
+                history: HistoryText::for_locale(locale),
                 read_refusal: "This settings page needs operator privileges — the role this connection holds cannot read server-wide configuration.".to_string(),
                 write_refusal: "This change needs operator privileges — the role this connection holds cannot modify server-wide settings.".to_string(),
             }

@@ -66,6 +66,7 @@ pub type TerminalSubscribe =
 #[derive(Clone)]
 pub struct TerminalServices {
     pub invoke: TerminalInvoke,
+    pub read_history: TerminalHistoryInvoke,
     pub subscribe: TerminalSubscribe,
     pub connection: Signal<TerminalConnection>,
     pub text: TerminalText,
@@ -77,8 +78,70 @@ pub struct TerminalText {
     pub close_tab: String,
     pub reconnecting: String,
     pub retry: String,
+    pub history: HistoryText,
     pub read_refusal: String,
     pub write_refusal: String,
+}
+
+pub type TerminalHistoryInvoke = Rc<
+    dyn Fn(
+        aleph_protocol::pty::PtyHistoryRequest,
+        u64,
+    ) -> LocalBoxFuture<
+        'static,
+        Result<aleph_protocol::pty::PtyHistoryResponse, crate::TerminalRpcFailure>,
+    >,
+>;
+
+#[cfg(test)]
+pub(crate) fn test_history() -> TerminalHistoryInvoke {
+    use futures::FutureExt;
+    Rc::new(|_, _| {
+        async { Err(crate::TerminalRpcFailure::local("no history fixture")) }.boxed_local()
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryText {
+    pub open: &'static str,
+    pub older: &'static str,
+    pub live: &'static str,
+    pub loading: &'static str,
+    pub empty: &'static str,
+    pub evicted: &'static str,
+    pub unsupported: &'static str,
+    pub denied: &'static str,
+    pub failed: &'static str,
+}
+
+impl HistoryText {
+    pub fn for_locale(locale: &str) -> Self {
+        if locale == "zh" {
+            Self {
+                open: "历史输出",
+                older: "更早",
+                live: "返回实时输出",
+                loading: "正在加载历史输出…",
+                empty: "暂无历史输出。",
+                evicted: "更早的历史输出已清除。",
+                unsupported: "当前 Gateway 不支持历史输出。",
+                denied: "无权读取历史输出。",
+                failed: "无法读取历史输出。",
+            }
+        } else {
+            Self {
+                open: "History",
+                older: "Older",
+                live: "Back to live",
+                loading: "Loading history…",
+                empty: "No terminal history yet.",
+                evicted: "Older terminal history was evicted.",
+                unsupported: "This Gateway does not support terminal history.",
+                denied: "Permission to read terminal history was denied.",
+                failed: "Could not read terminal history.",
+            }
+        }
+    }
 }
 
 pub use shared_ui_logic::terminal_mutation::{TerminalMutationCoordinator, TerminalMutationScope};

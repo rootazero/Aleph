@@ -150,6 +150,19 @@ impl BrowserPanelSdk {
         to_js(value)
     }
 
+    #[wasm_bindgen(js_name = readTerminalHistory)]
+    pub async fn read_terminal_history(&self, request: JsValue, epoch: String) -> Result<JsValue, JsValue> {
+        let epoch = epoch.parse().map_err(|_| JsValue::from_str("invalid connection epoch"))?;
+        let request = serde_json::from_value(from_js(&request)?)
+            .map_err(|error| JsValue::from_str(&error.to_string()))?;
+        match self.sdk.read_terminal_history(request, epoch).await {
+            Ok(page) => to_js(serde_json::json!({ "page": page })),
+            Err(error) => to_js(serde_json::json!({
+                "error": { "code": error.code, "message": error.message }
+            })),
+        }
+    }
+
     pub async fn subscribe(&self, topic: String) -> Result<BrowserPanelSubscription, JsValue> {
         Ok(BrowserPanelSubscription {
             subscription: self
