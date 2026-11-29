@@ -154,6 +154,25 @@ async function runHost(publicBase) {
 
     await page.waitForFunction(() => globalThis.__fillTexts?.includes('Production host screen ✓'), undefined, { timeout: 5_000 });
     assert.ok(await page.evaluate(() => globalThis.__fillTexts.includes('Production host screen ✓')), 'initial attach snapshot must reach native canvas before any live frame');
+
+    const history = page.locator('[data-terminal-history]');
+    const historyButton = page.getByRole('button', { name: /^(History|历史输出)$/ });
+    const backToLive = history.getByRole('button', { name: /^(Back to live|返回实时输出)$/ });
+    assert.equal(gateway.state.rpc.slice(terminalRpcStart).filter(({ method }) => method === 'pty.history').length, 0);
+    await historyButton.click();
+    await history.getByText('Gateway history row ✓', { exact: true }).waitFor();
+    await backToLive.click();
+    await history.waitFor({ state: 'detached' });
+    gateway.state.historyAvailable = false;
+    await historyButton.click();
+    await history.getByText(/^(This Gateway does not support terminal history\.|当前 Gateway 不支持历史输出。)$/).waitFor();
+    await backToLive.click();
+    await history.waitFor({ state: 'detached' });
+    const historyReads = gateway.state.rpc.slice(terminalRpcStart).filter(({ method }) => method === 'pty.history');
+    assert.deepEqual(historyReads.map(({ params }) => [params.session_id, params.before ?? null, params.limit]), [
+      ['production-fixture-session', null, 32],
+      ['production-fixture-session', null, 32],
+    ]);
     const before = await page.locator('canvas').evaluate((canvas) => canvas.toDataURL());
     gateway.emit('pty.screen', {
       session_id: 'production-fixture-session',

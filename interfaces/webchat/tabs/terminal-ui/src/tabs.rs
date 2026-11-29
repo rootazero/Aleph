@@ -291,7 +291,11 @@ pub fn TabBar(
                 title=new_tab_label.clone()
                 aria-label=new_tab_label
                 disabled=move || disabled.is_some_and(|d| d.get())
-                on:click=move |_| on_new.run(())
+                on:click=move |_| {
+                    if !disabled.is_some_and(|signal| signal.get_untracked()) {
+                        on_new.run(());
+                    }
+                }
             >
                 "+"
             </button>
@@ -321,7 +325,7 @@ fn TerminalTab(
     let dim = if tab.closed { " opacity-50" } else { "" };
 
     view! {
-        <div class=format!(
+        <div data-terminal-session=tab.session_id.clone() class=format!(
             "flex items-center gap-1 px-2 py-1 text-xs rounded-t border-b-2 whitespace-nowrap {border}{dim}"
         )>
             <button
@@ -340,7 +344,11 @@ fn TerminalTab(
                 title=close_tab_label.clone()
                 aria-label=close_tab_label
                 disabled=move || disabled.is_some_and(|d| d.get())
-                on:click=move |_| on_close.run(close_id.clone())
+                on:click=move |_| {
+                    if !disabled.is_some_and(|signal| signal.get_untracked()) {
+                        on_close.run(close_id.clone());
+                    }
+                }
             >
                 "\u{00d7}"
             </button>

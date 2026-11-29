@@ -24,6 +24,7 @@ use wasm_bindgen::closure::Closure;
 use wasm_bindgen::JsCast;
 use web_sys::CanvasRenderingContext2d;
 
+use crate::history::{History, HistoryError, HistoryRead, HistoryTarget};
 use crate::host::{TerminalEventStream, TerminalServices, TerminalState, TerminalText};
 use crate::session::ClientScreen;
 use crate::tabs::TabBar;
@@ -105,6 +106,34 @@ pub fn TerminalContent(state: TerminalState) -> impl IntoView {
     let repaint_tick = RwSignal::new(0_u32);
     let error = RwSignal::new(None::<String>);
     let status = RwSignal::new(false);
+    let history = RwSignal::new(History::default());
+    let live_target = {
+        let connection = services.connection;
+        move || {
+            let connection = connection.try_get_untracked()?;
+            controller.try_with_value(|controller| {
+                let session_id = controller.selected_id()?;
+                (connection.connected
+                    && controller.ready
+                    && controller.current_connection() == connection)
+                    .then(|| HistoryTarget {
+                        session_id: session_id.to_owned(),
+                        fence: controller.fence(),
+                    })
+            })?
+        }
+    };
+    let history_target = move || {
+        let target = live_target()?;
+        controller
+            .try_with_value(|controller| {
+                controller
+                    .screen
+                    .as_ref()
+                    .is_some_and(|screen| !screen.alt_screen())
+            })?
+            .then_some(target)
+    };
     let retry_request = RwSignal::new(false);
     let actions_disabled = state.actions_disabled;
     actions_disabled.set(true);
@@ -204,6 +233,9 @@ pub fn TerminalContent(state: TerminalState) -> impl IntoView {
                         }
                         Err("Terminal event could not be decoded".to_string())
                     });
+                    if history.with_untracked(History::is_open) && history_target().is_none() {
+                        history.update(History::close);
+                    }
                     if let Some(Err(message)) = result {
                         controller.update_value(|c| c.loss(now, message));
                         for stream in event_streams.borrow_mut().drain(..) {
@@ -357,6 +389,12 @@ pub fn TerminalContent(state: TerminalState) -> impl IntoView {
                     repaint_tick.update(|tick| *tick = tick.wrapping_add(1));
                 }
             });
+            if history.with_untracked(History::is_open) {
+                let target = history_target();
+                if !history.with_untracked(|state| state.matches_target(target.as_ref())) {
+                    history.update(History::close);
+                }
+            }
             futures::future::select(terminal_event_tick().boxed_local(), wake_rx.next()).await;
         }
     });
@@ -516,16 +554,11 @@ pub fn TerminalContent(state: TerminalState) -> impl IntoView {
     });
 
     // Serialize accepted input and drop waiting bytes when the terminal changes.
-    let input_target = {
-        let services = Rc::clone(&services);
-        move || {
-            let connection = services.connection.try_get_untracked()?;
-            controller.try_with_value(|c| {
-                let sid = c.selected_id()?;
-                (connection.connected && c.ready && c.current_connection() == connection)
-                    .then(|| (c.fence(), sid.to_owned()))
-            })?
-        }
+    let input_target = move || {
+        let revision =
+            history.try_with_untracked(|state| (!state.is_open()).then(|| state.revision()))??;
+        let target = live_target()?;
+        Some((target.fence, target.session_id, revision))
     };
     let queue = Rc::new(RefCell::new(VecDeque::new()));
     let writing = Rc::new(Cell::new(false));
@@ -685,6 +718,18 @@ pub fn TerminalContent(state: TerminalState) -> impl IntoView {
         paste_send_bytes(session::encode_paste(&text, bracketed));
     };
 
+    let history_text = services.text.history.clone();
+    let request_history = {
+        let read_history = Rc::clone(&services.read_history);
+        StoredValue::new_local(move |read: HistoryRead| {
+            let read_history = Rc::clone(&read_history);
+            spawn_local(async move {
+                let result = read_history(read.request(), read.epoch()).await;
+                let target = history_target();
+                let _ = history.try_update(|state| state.finish(&read, target.as_ref(), result));
+            });
+        })
+    };
     let reconnecting = services.text.reconnecting.clone();
     let retry_label = services.text.retry.clone();
     let new_label = services.text.new_tab.clone();
@@ -724,7 +769,16 @@ pub fn TerminalContent(state: TerminalState) -> impl IntoView {
                 on_new=Callback::new(move |(): ()| new_request.update(|request| *request += 1))
             />
             <Show when=move || tabs.get().tabs().is_empty()>
-                <button type="button" class="px-3 py-2 text-sm" disabled=move || actions_disabled.get() on:click=move |_| new_request.update(|n| *n += 1)>{new_label.clone()}</button>
+                <button
+                    type="button"
+                    class="px-3 py-2 text-sm"
+                    disabled=move || actions_disabled.get()
+                    on:click=move |_| {
+                        if !actions_disabled.get_untracked() {
+                            new_request.update(|request| *request += 1);
+                        }
+                    }
+                >{new_label.clone()}</button>
             </Show>
             <div class="px-3 py-1 text-sm" role="status" data-terminal-status="">
                 {move || if status.get() { String::new() } else { reconnecting.clone() }}
@@ -735,8 +789,22 @@ pub fn TerminalContent(state: TerminalState) -> impl IntoView {
             {move || error.get().map(|e| view! {
                 <div class="px-3 py-2 text-sm text-danger" role="alert">{e}</div>
             })}
+            <Show when=move || status.get() && !history.with(History::is_open)>
+                <button type="button" class="self-start px-3 py-1 text-sm" disabled=move || {
+                    repaint_tick.get();
+                    history_target().is_none()
+                } on:click=move |_| {
+                    if let Some(target) = history_target() {
+                        let read = history.try_update(|state| state.open(target));
+                        if let Some(read) = read {
+                            request_history.with_value(|request| request(read));
+                        }
+                    }
+                }>{history_text.open}</button>
+            </Show>
             <div class="relative flex flex-1 min-h-0 flex-col" on:keydown=on_keydown on:paste=on_paste>
                 <textarea
+                    disabled=move || history.with(History::is_open)
                     node_ref=input_ref
                     aria-label="Terminal input"
                     autocomplete="off"
@@ -750,8 +818,48 @@ pub fn TerminalContent(state: TerminalState) -> impl IntoView {
                 <canvas
                     node_ref=canvas_ref
                     class="flex-1 min-h-0 outline-none"
+                    style:visibility=move || if history.with(History::is_open) { "hidden" } else { "visible" }
                     on:click=move |_| focus_input()
                 />
+                <Show when=move || history.with(History::is_open)>
+                    <div class="absolute inset-0 flex flex-col min-h-0 bg-surface" data-terminal-history="">
+                        <div class="flex gap-3 px-3 py-1 text-sm">
+                            <button type="button" on:click=move |_| {
+                                history.update(History::close);
+                                request_animation_frame(focus_input);
+                            }>{history_text.live}</button>
+                            <button type="button" disabled=move || history.with(|state| {
+                                state.loading || state.page.as_ref().and_then(|page| page.older_before.as_ref()).is_none()
+                            }) on:click=move |_| {
+                                if let Some(Some(read)) = history.try_update(History::older) {
+                                    request_history.with_value(|request| request(read));
+                                }
+                            }>{history_text.older}</button>
+                        </div>
+                        <div class="px-3 text-sm" role="status">
+                            {move || history.with(|state| {
+                                if state.loading { return history_text.loading; }
+                                match state.error {
+                                    Some(HistoryError::Unsupported) => history_text.unsupported,
+                                    Some(HistoryError::Denied) => history_text.denied,
+                                    Some(HistoryError::Failed) => history_text.failed,
+                                    None => match state.page.as_ref() {
+                                        Some(page) if page.evicted => history_text.evicted,
+                                        Some(page) if page.rows.is_empty() => history_text.empty,
+                                        _ => "",
+                                    },
+                                }
+                            })}
+                        </div>
+                        <pre class="flex-1 overflow-auto px-3 text-sm" aria-label=history_text.open tabindex="0">
+                            {move || history.with(|state| state.page.as_ref().map(|page| {
+                                page.rows.iter().map(|row| {
+                                    row.runs.iter().map(|run| run.text.as_str()).collect::<String>()
+                                }).collect::<Vec<_>>().join("\n")
+                            }))}
+                        </pre>
+                    </div>
+                </Show>
             </div>
         </div>
     }
@@ -910,6 +1018,7 @@ mod tests {
             close_tab: "close".to_string(),
             reconnecting: "Reconnecting…".to_string(),
             retry: "Retry".to_string(),
+            history: crate::HistoryText::for_locale("en"),
             read_refusal: "read".to_string(),
             write_refusal: "write".to_string(),
         }
@@ -946,6 +1055,7 @@ mod tests {
         };
         let services = Rc::new(TerminalServices {
             invoke: Rc::new(|_, _| async { Ok(json!({})) }.boxed_local()),
+            read_history: crate::host::test_history(),
             subscribe,
             connection: Signal::derive(move || TerminalConnection {
                 connected: true,
@@ -985,6 +1095,7 @@ mod tests {
         };
         let services = Rc::new(TerminalServices {
             invoke: Rc::new(|_, _| async { Ok(json!({})) }.boxed_local()),
+            read_history: crate::host::test_history(),
             subscribe,
             connection: Signal::derive(|| TerminalConnection {
                 connected: true,
@@ -1050,6 +1161,7 @@ mod tests {
         owner.with(|| {
             let state = crate::terminal_state(TerminalServices {
                 invoke,
+                read_history: crate::host::test_history(),
                 subscribe,
                 connection: Signal::derive(|| TerminalConnection {
                     connected: true,
@@ -1097,6 +1209,7 @@ mod tests {
                     let (settle, settlement) = futures::channel::oneshot::channel();
                     let settlement = Rc::new(RefCell::new(Some(settlement)));
                     let services = root.with(|| TerminalServices {
+                        read_history: crate::host::test_history(),
                         invoke: {
                             let lists = Rc::clone(&lists);
                             let writes = Rc::clone(&writes);
@@ -1192,7 +1305,10 @@ mod tests {
                     any_spawner::Executor::poll_local();
                     assert_eq!(lists.get(), 2);
                     if let Some((settle, result)) = settlement {
-                        assert!(state.actions_disabled.get_untracked(), "replacement buttons must remain locked while old mutation is pending");
+                        assert!(
+                            state.actions_disabled.get_untracked(),
+                            "replacement buttons must remain locked while old mutation is pending"
+                        );
                         for attempt_close in [false, true] {
                             if attempt_close {
                                 state.close_request.set(Some("s".into()));
@@ -1202,7 +1318,11 @@ mod tests {
                             // Poll both actual dispatch paths, not just the UI flag.
                             state.settlements.wake();
                             any_spawner::Executor::poll_local();
-                            assert_eq!(writes.get(), 1, "replacement cannot dispatch a second mutation");
+                            assert_eq!(
+                                writes.get(),
+                                1,
+                                "replacement cannot dispatch a second mutation"
+                            );
                         }
                         let tabs = state.tabs.get_untracked();
                         settle.send(result).unwrap();
@@ -1280,6 +1400,7 @@ mod tests {
         };
         let services = TerminalServices {
             invoke,
+            read_history: crate::host::test_history(),
             subscribe,
             connection: Signal::derive(|| TerminalConnection {
                 connected: true,

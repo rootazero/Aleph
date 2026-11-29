@@ -35,4 +35,34 @@
 
 本轮在浏览器启动时替换 WASM 和同次构建的 JS，Core 复用上表的 Linux 版本。正式嵌入产物须另验。完整夹具在 History 按钮处超时，64 项 Terminal 测试和 WASM 编译检查通过。/ This run supplied the rebuilt Wasm and matching JS to the browser fixture and reused the Linux Core listed above. Embedded-artifact verification remains open. The full browser run reached the missing History button. All 64 Terminal tests and the Wasm build check passed.
 
-保留 `/terminal`、其宿主能力及 Leptos 资源。/ Keep the standalone `/terminal` route, host capabilities and Leptos assets while the full consumer gate remains open.
+在完整消费者门槛通过前，保留 `/terminal`、其宿主能力及 Leptos 资源。/ Keep the standalone `/terminal` route, host capabilities and Leptos assets while the full consumer gate remains open.
+
+## 历史输出 / Terminal history
+
+`/terminal` 的 History 按需读取选中会话的 `pty.history`，每页至多 32 行。查看历史时保留当前页，实时输出继续更新终端状态。Older 读取 Core 返回的游标，Back to live 恢复画面和输入焦点。进入备用屏幕、切换会话或断开连接会关闭历史。/ History queries `pty.history` for the selected session on demand, retaining a single page of up to 32 rows. Live output continues to update behind the history view. Older follows the Core cursor. Back to live restores the viewport and input focus. Alternate screen, session changes and disconnects close history.
+
+专用 Ubuntu 24.04 ARM64 上，Chromium 145.0.7632.0 使用真实隔离 Core 和从构建目录提供的 WASM 通过完整 `qa/terminal/panel_live.py`。夹具核对浏览器实际加载的 WASM 哈希，未用浏览器路由替换。覆盖中文输入、断线重连、按需历史分页、浏览时实时输出不替换历史页、备用屏幕返回、两次显式创建和关闭以及隔离 Core 退出。3 次历史读取、8 次输入，回连 1,019 ms 附接、1,025 ms 重绘。/ The full browser fixture passed on dedicated Ubuntu ARM64 against an isolated Core with build-directory assets and a verified served Wasm digest. It covered IME, reconnect, on-demand pagination, a stable history view during live output, alternate-screen exit from history, two explicit spawns and closes, and Core shutdown. The fixture recorded three history reads and eight input calls. Reconnect took 1,019 ms to attach and 1,025 ms to repaint.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Linux Core | `71c6aecedc19eed98091107a4fdb4b00a413fcea97930814bc2a37db6430466b` |
+| 浏览器实际加载的 WASM / WASM served to Chromium | `19921129ef3789932bd27c1a8a783224b1d7ef3a54586b771f6da5869da6ee77` |
+| `/tmp/aleph-s5-terminal-history-browser.log` | `7d57e6178e6d9c128a82901dc0fed817c08947b7a0d880c6b1fd59b67c0afdfc` |
+
+66 项共享 Terminal 测试、1,633 项模块化 Panel 测试及两个 WASM 目标的编译检查通过。/ The 66 shared Terminal tests, 1,633 modular Panel tests and both Wasm compile checks passed.
+
+`just wasm` 与 `just check-dist` 通过。首次使用发布版资源的浏览器运行在重挂载期间观察到第二次 `pty.spawn`。终端的 New 和 Close 事件处理现在核对与按钮一致的禁用状态。最终运行使用重新生成的发布版资源，在同一隔离 Core 上通过完整夹具。回连附接和重绘耗时分别为 940 ms 和 949 ms。共 3 次历史读取、8 次输入、2 次 `pty.spawn`、2 次 `pty.close`，Core 以 0 退出。带签名发行包仍需独立验收。/ `just wasm` and `just check-dist` passed. The first run with the distribution assets observed an extra `pty.spawn` during remount. The New and Close event handlers now check the same disabled state as the buttons. The final run passed the full fixture with the regenerated distribution assets and the same isolated Core. Reconnect took 940 ms to attach and 949 ms to repaint. The fixture recorded three history reads, eight input calls, two spawns and two closes, and Core exited with status zero. Signed distribution remains a separate gate.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| 发布版 WASM / Distribution Wasm | `10d0d6317cb93404c800113bcd96fc06db9c0dea25f0d705930236e1f7b286e3` |
+| `/tmp/aleph-s5-terminal-shipping-green.log` | `68c2fe823c0469459e86c33c5f36f39bd45fdbef1d33714953d2a1c1f779fe01` |
+| 同一发布资源连续两次完整复验 / Two consecutive full reruns with the same assets | `afcb8cfce28c4eb03792ea688808472839fe1df7b8174c46007a9f895054d04a` |
+
+重新运行官方模块化构建，并用 macOS Chrome 运行宿主与协议夹具。宿主通过 HTTP 加载打包模块，通过 WebSocket 验证选中会话的历史读取和 `-32601` 兼容状态。协议夹具验证分页、备用屏幕切换时丢弃迟到读取，以及重挂载中 New 和 Close 的禁用事件。/ The standard modular build and both Chromium fixtures passed. The host fixture loaded the packaged module over HTTP and exercised the selected-session history read and `-32601` compatibility state over WebSocket. The protocol fixture verified pagination, stale history disposal on alternate-screen entry, and disabled New and Close events during remount. The Gateway for these modular checks was a test fixture.
+
+| 模块化证据 / Modular evidence | SHA-256 |
+| --- | --- |
+| `manifest.json` | `6279c285d646e3a10137eb5b74568f1b86859c855152ad9c1d329bf6954999b4` |
+| `terminal_bg.wasm` | `b495db15fef2cf346867f91e8e8fdb36a899181d0d53de25dfe47c47445305c8` |
+| `/tmp/aleph-s5-terminal-modular-final.log` | `aed67fa4f46c59eb54deebae68f6aa94ad9e49a0a12b1af7b416de99c39322e7` |
