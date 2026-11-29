@@ -1,0 +1,41 @@
+import { Overlay, Scroll, Text, View } from "nsh";
+import { Button } from "nsh/base";
+import type { PanelView } from "./view";
+
+export function MoreDrawer(props: {
+  view: () => PanelView | null;
+  navigate: (key: string) => void;
+  close: () => void;
+}) {
+  const slots = () => props.view()?.slots.filter((slot) => slot.state === "live") ?? [];
+  const label = (key: string) => props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key;
+  function open(key: string) {
+    props.navigate(key);
+    props.close();
+  }
+  return (
+    <Overlay class="inset-0 items-center justify-center bg-black/30 p-4" onPressOutside={props.close} onCancel={props.close}>
+      <View class="w-full max-w-sm gap-3 rounded-xl border border-border bg-card p-5 shadow-xl">
+        <View class="flex-row items-center justify-between">
+          <Text class="text-lg font-semibold">More modules</Text>
+          <Button accessibilityLabel="Close more" onPress={props.close}>
+            <Text>×</Text>
+          </Button>
+        </View>
+        <Scroll class="max-h-80" scrollbar>
+          <Each of={slots()} key={(slot) => slot.key}>
+            {(slot) => (
+              <Button
+                class={`w-full justify-start ${props.view()?.layout.active === slot().key ? "bg-muted" : "active:bg-muted"}`}
+                accessibilityLabel={`More: ${label(slot().key)}`}
+                onPress={() => open(slot().key)}
+              >
+                <Text>{label(slot().key)}</Text>
+              </Button>
+            )}
+          </Each>
+        </Scroll>
+      </View>
+    </Overlay>
+  );
+}

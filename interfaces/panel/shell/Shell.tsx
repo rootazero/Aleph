@@ -25,6 +25,7 @@ import { connectionChanged, createPanelRpc, readConnection } from "./panelRpc";
 import { type CommandSpec, type ConnectionState, createSdk, type DashboardSection, type Intent, type ObservationPosition, type PanelEvent, type PanelRoute, type PanelSdk, type ShellAccess } from "./sdk";
 import { Settings } from "./Settings";
 import { Sidebar } from "./Sidebar";
+import { MoreDrawer } from "./MoreDrawer";
 import type { PanelTab, PanelView, Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
@@ -54,6 +55,7 @@ export function Shell() {
   const view = signal<PanelView | null>(null);
   const notice = signal<string | null>(null);
   const settingsOpen = signal(false);
+  const moreOpen = signal(false);
   const prefs = signal<Prefs | null>(null);
   const fontScaleSupported = signal(true);
   const prefsSaveFailed = signal(false);
@@ -148,6 +150,7 @@ export function Shell() {
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
         }
         generation.update((value) => value + 1);
+        moreOpen.set(false);
         snapshot = null;
         storageKey = null;
         webRoute.set(null);
@@ -411,6 +414,7 @@ export function Shell() {
               density={() => current().density}
               onOpen={openModule}
               onSettings={() => settingsOpen.update((open) => !open)}
+              onMore={() => moreOpen.set(true)}
             />
           </If>
           <View class="flex-1">
@@ -456,6 +460,9 @@ export function Shell() {
               />
             </If>
           </View>
+          <If when={moreOpen() && !readerMode() && horizontalSizeClass() === "compact"}>
+            <MoreDrawer view={view} navigate={openModule} close={() => moreOpen.set(false)} />
+          </If>
           <If when={paletteOpen()}>
             <CommandPalette commands={commands} keyOf={keyOf} onClose={() => paletteOpen.set(false)} />
           </If>

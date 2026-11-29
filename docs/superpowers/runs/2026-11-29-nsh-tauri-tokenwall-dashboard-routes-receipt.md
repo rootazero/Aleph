@@ -83,6 +83,17 @@ python3 qa/nsh_s2_shell/run.py \
 - Web `index.html` SHA-256：`bc45602db2ff16bdfc0c8ebd6180661538e76204e94affe336112c6c86d2645c`
 - 运行日志：`/tmp/aleph-s5-module-routes-{direct,proxy}-final7.log`。
 
+## Phone More
+
+旧入口为 Leptos `PhoneMore`（`/more`）。NSH 窄屏快捷栏的 More 打开共享布局中可用的模块，选择后复用普通模块导航并收起列表。390 × 844 Chromium 实测选择 Memory Nebula 和 Projects，切回宽屏后 More 隐藏。`just panel-tsx-test` 通过 160 项 NSH 测试、`nsh check` 与 45 项 Web host 测试。/ The compact NSH rail opens the live modules in the shared layout. In Chromium at 390 × 844, selecting Memory Nebula and Projects opened the shared modules and dismissed the menu. The wide viewport hid More. The full Panel suite passed 160 NSH tests, `nsh check` and 45 Web host tests.
+
+| 路径 / Transport | 证据目录 / Evidence | `web-report.json` SHA-256 |
+| --- | --- | --- |
+| Direct TLS | `/tmp/aleph-s5-phone-direct` | `962521c851aa7e48016733703b7104cc33dfc0b07786e90013cdf5770ceab0f9` |
+| Trusted TLS proxy | `/tmp/aleph-s5-phone-proxy` | `a04dd834bf84b8b5b29c8dc5a2141a4d957f9a695ff7c77d1bfe5bdd0056106f` |
+
+两份报告均记录 `phone_more`，截图为 `web-phone-more.png`。Core SHA-256 为 `49a34407d885dec62365da69d751e2969be6d8f103ff66791c80bab832ffc1f2`，候选 Web `index.html` SHA-256 为 `0c33859d90ee8d13c43c49ba355861ecf5f0f8b4944e3d4102217e80a2e967be`。/ Both reports record `phone_more` and include `web-phone-more.png`. URL compatibility, Alerts, unread state and native keyboard/IME still require evidence.
+
 ## 尚未完成 / Not completed
 
 - Windows 标准账户交互和 Named Pipe 异账户门槛尚未完成。专用测试 VM 已准备 Rust 1.99.1 和校验过的源码，VC++ ARM64 构建工具与候选构建尚需完成；这不构成标准账户验收。/ The Windows standard-account and cross-account Named Pipe gates remain open. Rust and verified source are present in the dedicated VM; the VC++ toolchain and candidate build are still being completed.
