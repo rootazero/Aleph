@@ -1649,6 +1649,11 @@ test("Task activity reuses a comment submission key and discards prior details o
       status: "snapshot", cursor: "cut-1", truncated: false,
       tasks: [{ id: "task-1", subject: "Ship notes", status: "pending" }],
     } }),
+    "teams.task.get": () => ({ task: {
+      id: "task-1", team_id: "team-1", description: "Check the release checklist", owner: "reviewer",
+      priority: "high", result: "Notes reviewed", dependency_count: 1, created_at: 1780000000,
+      started_at: null, completed_at: null,
+    } }),
     "teams.list_task_runs": () => ({ runs: [{ id: "run-1", agent_id: "main", status: "failed", error: "Build timed out" }] }),
     "teams.list_task_comments": () => ({ comments: stored ? [original, submitted] : [original] }),
     "teams.add_task_comment": () => ({ comment: submitted }),
@@ -1672,7 +1677,14 @@ test("Task activity reuses a comment submission key and discards prior details o
   const app = await openPanel({ width: 390, host: { handlers } });
   await app.press("label:Open Teams");
   await app.press("label:Open team Release");
+  expect(rpcParams(app, "teams.task.get")).toEqual([]);
   await app.press("label:Open task Ship notes");
+  await app.waitFor("Check the release checklist");
+  await app.waitFor("Owner · reviewer");
+  await app.waitFor("Priority · high");
+  await app.waitFor("Notes reviewed");
+  await app.waitFor("Dependencies · 1");
+  expect(rpcParams(app, "teams.task.get")).toEqual([{ task_id: "task-1" }]);
   await app.waitFor("Build timed out");
   await app.waitFor("Check release notes");
   await app.waitFor("task failed · main");
@@ -1702,6 +1714,8 @@ test("Task activity reuses a comment submission key and discards prior details o
   expect(app.shows("Ready to publish")).toBe(false);
   expect(app.shows("Build timed out")).toBe(false);
   expect(app.shows("Release notes checked")).toBe(false);
+  expect(app.shows("Check the release checklist")).toBe(false);
+  expect(app.shows("Notes reviewed")).toBe(false);
   await app.press("Back to tasks");
   await app.waitFor("label:Open task Ship notes");
 });

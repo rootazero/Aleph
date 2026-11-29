@@ -321,6 +321,9 @@ def seed_observation(aleph, task_activity=False):
             ('s4-other-task', 's4-foreign', 'S4 private task'),
         ])
         if task_activity:
+            tasks.execute('''UPDATE coord_tasks SET description = ?, owner = ?, priority = 'high', result = ?
+                WHERE id = 's4-visible-task' ''', ('Publish the reviewed release checklist', 's5-reviewer', 'Release checklist approved'))
+            tasks.execute("UPDATE coord_tasks SET description = 'Private task description' WHERE id = 's4-other-task'")
             tasks.execute('''INSERT INTO coord_task_runs
                 (id, task_id, agent_id, started_at, ended_at, status, summary)
                 VALUES ('s5-run', 's4-visible-task', 's5-reviewer', 1, 2, 'completed', 'Checked the release fixture')''')

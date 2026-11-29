@@ -15,9 +15,29 @@ type Journal = {
   next_steps: string[];
   confidence: number | null;
 };
-type Activity = { runs: Run[]; comments: Comment[]; events: TaskEvent[]; journal: Journal | null };
+type TaskDetails = {
+  id: string;
+  team_id: string;
+  owner: string | null;
+  priority: string;
+  description: string;
+  result: string | null;
+  dependency_count: number;
+  created_at: number;
+  started_at: number | null;
+  completed_at: number | null;
+};
+type Activity = { runs: Run[]; comments: Comment[]; events: TaskEvent[]; journal: Journal | null; task: TaskDetails | null };
 
-export function TeamTaskActivity(props: { sdk: PanelSdk; taskId: string }) {
+function validTaskTime(value: number) {
+  return Number.isSafeInteger(value) && value >= 0 && value <= 8_640_000_000_000;
+}
+
+function formatTaskTime(seconds: number) {
+  return new Date(seconds * 1000).toLocaleString();
+}
+
+export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId: string }) {
   const activity = signal<Activity | null>(null);
   const loading = signal(false);
   const error = signal<string | null>(null);
@@ -37,7 +57,7 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; taskId: string }) {
     loading.set(true);
     const address = { task_id: props.taskId };
     try {
-      const [runs, comments, events, record] = await Promise.all([
+      const [runs, comments, events, record, details] = await Promise.all([
         props.sdk.invoke("teams.list_task_runs", address) as Promise<{ runs: Run[] }>,
         props.sdk.invoke("teams.list_task_comments", address) as Promise<{ comments: Comment[] }>,
         props.sdk.invoke("teams.list_task_events", { ...address, recent_only: true }) as Promise<{ events: TaskEvent[] }>,
@@ -45,6 +65,10 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; taskId: string }) {
           if (failure instanceof RpcError && failure.code === -32601) return { journal: null };
           throw failure;
         }) as Promise<{ journal: Journal | null }>,
+        props.sdk.invoke("teams.task.get", address).catch((failure) => {
+          if (failure instanceof RpcError && failure.code === -32601) return { task: null };
+          throw failure;
+        }) as Promise<{ task: TaskDetails | null }>,
       ]);
       if (!current()) return;
       if (!Array.isArray(runs?.runs) || !Array.isArray(comments?.comments) || !Array.isArray(events?.events)) {
@@ -59,7 +83,20 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; taskId: string }) {
       )) {
         throw new Error("Invalid task journal response.");
       }
-      activity.set({ runs: runs.runs, comments: comments.comments, events: events.events, journal });
+      const task = details?.task;
+      if (task !== null && (
+        task?.id !== props.taskId || task.team_id !== props.teamId ||
+        typeof task.priority !== "string" || typeof task.description !== "string" ||
+        (task.owner !== null && typeof task.owner !== "string") ||
+        (task.result !== null && typeof task.result !== "string") ||
+        !Number.isSafeInteger(task.dependency_count) || task.dependency_count < 0 ||
+        !validTaskTime(task.created_at) ||
+        (task.started_at !== null && !validTaskTime(task.started_at)) ||
+        (task.completed_at !== null && !validTaskTime(task.completed_at))
+      )) {
+        throw new Error("Invalid task details response.");
+      }
+      activity.set({ runs: runs.runs, comments: comments.comments, events: events.events, journal, task });
     } catch (failure) {
       if (!current()) return;
       if (failure instanceof RpcError && failure.code === RESOURCE_NOT_FOUND) {
@@ -114,6 +151,19 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; taskId: string }) {
       <If when={loading()}><Text class="text-muted-foreground">Loading task activity…</Text></If>
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
       <If when={activity()}>{(data) => <View class="gap-3">
+        <If when={data().task}>{(task) => <View class="gap-1 border-b border-border pb-2">
+          <If when={task().description}><Text class="text-foreground">{task().description}</Text></If>
+          <Text class="text-muted-foreground">Owner · {task().owner ?? "Unassigned"}</Text>
+          <Text class="text-muted-foreground">Priority · {task().priority}</Text>
+          <Text class="text-muted-foreground">Created · {formatTaskTime(task().created_at)}</Text>
+          <If when={task().started_at !== null}><Text class="text-muted-foreground">Started · {formatTaskTime(task().started_at ?? 0)}</Text></If>
+          <If when={task().completed_at !== null}><Text class="text-muted-foreground">Completed · {formatTaskTime(task().completed_at ?? 0)}</Text></If>
+          <If when={task().dependency_count > 0}><Text class="text-muted-foreground">Dependencies · {task().dependency_count}</Text></If>
+          <If when={task().result}>
+            <Text class="font-semibold text-foreground">Result</Text>
+            <Text class="text-foreground">{task().result}</Text>
+          </If>
+        </View>}</If>
         <If when={data().journal}>{(journal) => <View class="gap-1 border-b border-border pb-2">
           <Text class="font-semibold text-foreground">Exit journal</Text>
           <Text class="text-muted-foreground">{journal().agent_id}</Text>
