@@ -1189,9 +1189,16 @@ async function verifyProjectMemory(page, frames, step, shot) {
   await page.screenshot({ path: shot('project-notes-narrow') });
   await page.getByText('Project overview', { exact: true }).click();
   await page.getByText('All projects', { exact: true }).click();
-  await page.getByRole('button', { name: 'More', exact: true }).click();
+  const more = page.getByRole('button', { name: 'More', exact: true });
+  await more.focus();
+  await page.keyboard.press('Enter');
   await page.getByText('More modules', { exact: true }).waitFor();
   assert.equal(new URL(page.url()).hash, '#/more');
+  await page.keyboard.press('Escape');
+  await page.getByText('More modules', { exact: true }).waitFor({ state: 'hidden' });
+  assert.equal(new URL(page.url()).hash, '');
+  await more.click();
+  await page.getByText('More modules', { exact: true }).waitFor();
   await page.screenshot({ path: shot('phone-more') });
   await page.goBack();
   await page.getByText('More modules', { exact: true }).waitFor({ state: 'hidden' });
@@ -1209,7 +1216,7 @@ async function verifyProjectMemory(page, frames, step, shot) {
   await page.setViewportSize({ width: 1100, height: 720 });
   await page.getByRole('button', { name: 'More', exact: true }).waitFor({ state: 'hidden' });
   assert.equal(new URL(page.url()).hash, '');
-  step('phone_more', { narrowWidth: 390, route: '#/more', history: true, reload: true, opened: ['Memory Nebula', 'Projects'] });
+  step('phone_more', { narrowWidth: 390, route: '#/more', history: true, reload: true, keyboard: true, opened: ['Memory Nebula', 'Projects'] });
   step('project_memory', { narrowWidth: 390, projectId, notes: notes.length });
 }
 
@@ -1233,7 +1240,8 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
   if (phoneAlerts) {
     await page.getByRole('button', { name: 'More, 1 execution approval pending', exact: true }).click();
     await page.getByText('1 pending', { exact: true }).waitFor();
-    await page.getByLabel('More: Alerts', { exact: true }).click();
+    await page.getByLabel('More: Alerts', { exact: true }).focus();
+    await page.keyboard.press('Enter');
     await page.waitForURL('**/#/more/alerts');
     await page.getByLabel('Close alerts', { exact: true }).waitFor();
     const alertApproval = page.getByLabel('Phone execution approvals', { exact: true })
@@ -1246,7 +1254,9 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
     await alertApproval.click();
     await page.getByText('No execution approvals waiting.', { exact: true }).waitFor();
     await page.screenshot({ path: shot('phone-alerts-narrow') });
-    await page.getByLabel('Close alerts', { exact: true }).click();
+    await page.keyboard.press('Escape');
+    await page.getByLabel('Close alerts', { exact: true }).waitFor({ state: 'hidden' });
+    assert.equal(new URL(page.url()).hash, '');
     await page.getByRole('button', { name: 'More', exact: true }).click();
     await page.getByText('More modules', { exact: true }).waitFor();
     assert.equal(await page.getByText('1 pending', { exact: true }).count(), 0);
@@ -1261,7 +1271,7 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
   assert.equal(resolves[0].response.result.ok, true);
   await page.getByRole('button', { name: 'Send', exact: true }).waitFor();
   step(phoneAlerts ? 'phone_alerts_execution_approval' : 'chat_execution_approval', {
-    narrowWidth: 390, sessionKey, file, ...(phoneAlerts ? { route: '#/more/alerts', pendingBadge: [1, 0] } : {}),
+    narrowWidth: 390, sessionKey, file, ...(phoneAlerts ? { route: '#/more/alerts', pendingBadge: [1, 0], keyboard: true } : {}),
   });
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
