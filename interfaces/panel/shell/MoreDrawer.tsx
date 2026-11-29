@@ -5,6 +5,7 @@ import type { PanelView } from "./view";
 export function MoreDrawer(props: {
   view: () => PanelView | null;
   navigate: (key: string) => void;
+  openAlerts: () => void;
   close: () => void;
 }) {
   const slots = () => props.view()?.slots.filter((slot) => slot.state === "live") ?? [];
@@ -23,6 +24,9 @@ export function MoreDrawer(props: {
           </Button>
         </View>
         <Scroll class="max-h-80" scrollbar>
+          <Button class="w-full justify-start" accessibilityLabel="More: Alerts" onPress={props.openAlerts}>
+            <Text>Alerts</Text>
+          </Button>
           <Each of={slots()} key={(slot) => slot.key}>
             {(slot) => (
               <Button

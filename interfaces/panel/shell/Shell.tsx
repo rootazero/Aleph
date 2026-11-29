@@ -26,18 +26,21 @@ import { type CommandSpec, type ConnectionState, createSdk, type DashboardSectio
 import { isSettingsSection, Settings, type SettingsSection } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
+import { PhoneAlerts } from "./PhoneAlerts";
 import type { PanelTab, PanelView, Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
 const OVERVIEW = "aleph:overview";
 const DASHBOARD_SECTIONS = new Set<DashboardSection>(["overview", "runtimes", "jobs", "usage", "logs", "subagents"]);
 
-type WebRoute = PanelRoute | { overlay: "more" } | { settings: SettingsSection };
+type PhoneOverlay = "more" | "alerts";
+type WebRoute = PanelRoute | { overlay: PhoneOverlay } | { settings: SettingsSection };
 
 function readWebRoute(route: unknown): WebRoute | null {
   const settings = (route as { settings?: unknown } | null)?.settings;
   if (isSettingsSection(settings)) return { settings };
-  if ((route as { overlay?: unknown } | null)?.overlay === "more") return { overlay: "more" };
+  const overlay = (route as { overlay?: unknown } | null)?.overlay;
+  if (overlay === "more" || overlay === "alerts") return { overlay };
   const section = (route as { section?: unknown } | null)?.section;
   if (typeof section === "string" && DASHBOARD_SECTIONS.has(section as DashboardSection)) {
     return { section: section as DashboardSection };
@@ -61,7 +64,7 @@ export function Shell() {
   const notice = signal<string | null>(null);
   const settingsSection = signal<SettingsSection | null>(null);
   const settingsOpen = () => settingsSection() !== null;
-  const moreOpen = signal(false);
+  const phoneOverlay = signal<PhoneOverlay | null>(null);
   const prefs = signal<Prefs | null>(null);
   const fontScaleSupported = signal(true);
   const prefsSaveFailed = signal(false);
@@ -106,16 +109,16 @@ export function Shell() {
       return false;
     }
     if (route && "settings" in route) {
-      moreOpen.set(false);
+      phoneOverlay.set(null);
       settingsSection.set(route.settings);
       return false;
     }
     settingsSection.set(null);
     if (route && "overlay" in route) {
-      moreOpen.set(true);
+      phoneOverlay.set(route.overlay);
       return false;
     }
-    moreOpen.set(false);
+    phoneOverlay.set(null);
     if (!route) {
       webRoute.set(null);
       return false;
@@ -165,7 +168,7 @@ export function Shell() {
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
         }
         generation.update((value) => value + 1);
-        moreOpen.set(false);
+        phoneOverlay.set(null);
         snapshot = null;
         storageKey = null;
         webRoute.set(null);
@@ -310,7 +313,7 @@ export function Shell() {
   });
 
   const openModule = (key: string) => {
-    const replaceRoute = settingsOpen() || moreOpen();
+    const replaceRoute = settingsOpen() || phoneOverlay() !== null;
     settingsSection.set(null);
     if (platform.os === "web" && host.available()) {
       // Clear a consumed deep link before remounting a module. The URL update
@@ -324,24 +327,24 @@ export function Shell() {
       }
       navigateWeb({ section: null }, replaceRoute);
     } else access.navigate(key);
-    moreOpen.set(false);
+    phoneOverlay.set(null);
   };
 
   function toggleSettings() {
     const open = !settingsOpen();
-    const replace = moreOpen() || !open;
-    moreOpen.set(false);
+    const replace = phoneOverlay() !== null || !open;
+    phoneOverlay.set(null);
     settingsSection.set(open ? "all" : null);
     if (platform.os === "web" && host.available() && view()) {
       navigateWeb(open ? { settings: "all" } : { section: null }, replace);
     }
   }
 
-  function showMore(open: boolean) {
-    if (moreOpen() === open) return;
-    moreOpen.set(open);
+  function showPhoneOverlay(overlay: PhoneOverlay | null, replace = overlay === null) {
+    if (phoneOverlay() === overlay) return;
+    phoneOverlay.set(overlay);
     if (platform.os === "web" && host.available()) {
-      navigateWeb(open ? { overlay: "more" } : { section: null }, !open);
+      navigateWeb(overlay ? { overlay } : { section: null }, replace);
     }
   }
 
@@ -456,7 +459,7 @@ export function Shell() {
               density={() => current().density}
               onOpen={openModule}
               onSettings={toggleSettings}
-              onMore={() => showMore(true)}
+              onMore={() => showPhoneOverlay("more")}
             />
           </If>
           <View class="flex-1">
@@ -503,8 +506,13 @@ export function Shell() {
               />
             </If>
           </View>
-          <If when={moreOpen() && !readerMode() && horizontalSizeClass() === "compact"}>
-            <MoreDrawer view={view} navigate={openModule} close={() => showMore(false)} />
+          <If when={phoneOverlay() === "more" && !readerMode() && horizontalSizeClass() === "compact"}>
+            <MoreDrawer view={view} navigate={openModule} openAlerts={() => showPhoneOverlay("alerts")}
+              close={() => showPhoneOverlay(null)} />
+          </If>
+          <If when={phoneOverlay() === "alerts" && connection().state === "connected" && !readerMode() && horizontalSizeClass() === "compact"}>
+            {() => <PhoneAlerts sdk={createSdk("shell:alerts", generation(), access)}
+              back={() => showPhoneOverlay("more", true)} close={() => showPhoneOverlay(null)} />}
           </If>
           <If when={paletteOpen()}>
             <CommandPalette commands={commands} keyOf={keyOf} onClose={() => paletteOpen.set(false)} />
