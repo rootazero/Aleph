@@ -233,6 +233,12 @@ def seed_project_notes(aleph):
 
 def seed_project_board(aleph):
     data = aleph / 'data'
+    with sqlite3.connect(data / 'projects.db') as db:
+        db.execute('''INSERT INTO projects
+            (id, name, owner_user_id, created_at, updated_at, last_used_at)
+            VALUES ('p-s5-board-empty', 'S5 empty project room', 'u-owner', 1700000000, 1700000000, 1700000000)''')
+        db.execute('''INSERT INTO project_members (project_id, user_id, added_at)
+            VALUES ('p-s5-board-empty', 'u-owner', 1700000000)''')
     with sqlite3.connect(data / 'teams.db') as db:
         db.executemany('''INSERT INTO teams
             (id, name, leader_id, created_at, owner_user_id, scope_id) VALUES (?, ?, 'main', 1, ?, ?)''', [
@@ -543,7 +549,8 @@ def receipt(args):
             seed_project_notes(aleph)
         if args.conversation_files and not args.chat_attachments:
             raise RuntimeError('Conversation files verification requires --chat-attachments')
-        fixture_chat = args.project_chat or args.chat_model or args.chat_reasoning or args.chat_approval or args.chat_attachments
+        fixture_chat = (args.project_chat or args.project_board or args.chat_model or args.chat_reasoning
+                        or args.chat_approval or args.chat_attachments)
         if fixture_chat:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
@@ -752,7 +759,12 @@ verified = true'''), encoding='utf-8')
                     'project_channels': args.project_channels or args.project_channel_write,
                     'project_channel_write': args.project_channel_write,
                     'project_memory': args.project_memory,
-                    'project_board': args.project_board,
+                    'project_board': {
+                        'prompt': fixture_provider.PROJECT_BOARD_PROMPT,
+                        'goal': fixture_provider.PROJECT_BOARD_GOAL,
+                        'loop': fixture_provider.PROJECT_BOARD_LOOP,
+                        'reply': fixture_provider.PROJECT_BOARD_REPLY,
+                    } if args.project_board else None,
                     'project_create': args.project_create,
                     'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
                     'chat_model_reply': fixture_provider.REPLY if args.chat_model else None,

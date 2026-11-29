@@ -17,6 +17,10 @@ ATTACHMENT_IMAGE = 's5-attachment-image.png'
 ATTACHMENT_IMAGE_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQbN0NAAIsAWIjQg4GAAAAAElFTkSuQmCC'
 WEB_BEFORE = 'S3 Web before tool'
 WEB_AFTER = 'S3 Web after tool'
+PROJECT_BOARD_PROMPT = 'Set up the project board fixture'
+PROJECT_BOARD_GOAL = 'S5 project release objective'
+PROJECT_BOARD_LOOP = 'S5 project release watch'
+PROJECT_BOARD_REPLY = 'S5 project board ready'
 REPLY = 'S3 scripted response'
 RICH_REPLY = f'''{REPLY}
 
@@ -53,12 +57,20 @@ def install(aleph, desktop_ready, desktop_release, web_release, log, *, alternat
             # Match only fixture prompts, not injected system context or tool results.
             fixture_turn = next((marker for message in reversed(messages)
                                  if message.get('role') == 'user'
-                                 for marker in ('Stop probe', '你好', 'desktophello', 'Approve fixture write', 'Read the fixture attachment')
+                                 for marker in ('Stop probe', '你好', 'desktophello', 'Approve fixture write',
+                                                'Read the fixture attachment', PROJECT_BOARD_PROMPT)
                                  if marker in json.dumps(message.get('content'), ensure_ascii=False)), None)
             step = None
             release = None
             text = ATTACHMENT_REPLY if fixture_turn == 'Read the fixture attachment' else REPLY
-            if fixture_turn == 'Approve fixture write' and 'file_write' in tools and '"qa_s5_approval"' not in history:
+            if fixture_turn == PROJECT_BOARD_PROMPT:
+                if 'goal' in tools and '"qa_s5_project_goal"' not in history:
+                    step = ('qa_s5_project_goal', 'goal', {'action': 'set', 'objective': PROJECT_BOARD_GOAL})
+                elif 'loop' in tools and '"qa_s5_project_loop"' not in history:
+                    step = ('qa_s5_project_loop', 'loop', {'action': 'start', 'prompt': PROJECT_BOARD_LOOP})
+                else:
+                    text = PROJECT_BOARD_REPLY
+            elif fixture_turn == 'Approve fixture write' and 'file_write' in tools and '"qa_s5_approval"' not in history:
                 step = ('qa_s5_approval', 'file_write', {'file_path': APPROVAL_FILE, 'content': APPROVAL_CONTENT})
             elif fixture_turn == '你好' and 'file_write' in tools:
                 if '"qa_s3_web_write"' not in history:

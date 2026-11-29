@@ -881,22 +881,34 @@ async function verifyProjectChannels(page, frames, step, shot, write) {
   step('project_channels', { narrowWidth: 390, projectId });
 }
 
-async function verifyProjectBoard(page, frames, step, shot) {
+async function verifyProjectBoard(page, fixture, frames, step, shot) {
   const scope = { scope_id: 'project:p-s5-visible' };
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Projects', { exact: true }).click();
   await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
+  await page.getByText('Open project chat', { exact: true }).click();
+  await page.getByText('No messages yet', { exact: true }).waitFor();
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill(fixture.prompt);
+  await composer.press('Enter');
+  await page.getByText(fixture.reply, { exact: true }).first().waitFor();
+  await page.getByLabel('Open Projects', { exact: true }).click();
+  await page.getByLabel('Open project S5 shared project room', { exact: true }).click();
   await page.getByText('Open project board', { exact: true }).click();
-  await page.getByText('No project goals.', { exact: true }).waitFor();
-  await page.getByText('No project loops.', { exact: true }).waitFor();
+  await page.getByText(fixture.goal, { exact: true }).waitFor();
+  await page.getByText(fixture.loop, { exact: true }).waitFor();
   await page.getByLabel('Open project team S5 Room team', { exact: true }).click();
   await page.getByText('S5 Room release notes', { exact: true }).waitFor();
   for (const method of ['goal', 'loop']) {
     assert.equal(frames[method].length, 1);
     assert.equal(frames[method][0].request.method, `${method}.list`);
     assert.deepEqual(frames[method][0].request.params, scope);
-    assert.deepEqual(frames[method][0].response.result[`${method}s`], []);
+    const rows = frames[method][0].response.result[`${method}s`];
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].scope_id, scope.scope_id);
+    assert.equal(rows[0][method === 'goal' ? 'objective' : 'prompt'], fixture[method]);
   }
+  assert.equal(frames.goal[0].response.result.goals[0].session_id, frames.loop[0].response.result.loops[0].session_id);
   const directory = frames.teams.filter(({ request }) => request.method === 'teams.list');
   assert.equal(directory.length, 1);
   assert.deepEqual(directory[0].request.params, scope);
@@ -907,8 +919,21 @@ async function verifyProjectBoard(page, frames, step, shot) {
   assert.deepEqual(board[0].response.result.observation.tasks.map(({ id }) => id), ['s5-room-task']);
   assert.equal(await page.getByText(/S5 Foreign room team|S5 Personal team|S5 Foreign release notes/).count(), 0);
   await page.screenshot({ path: shot('project-board-narrow') });
+  await page.getByText('All projects', { exact: true }).click();
+  await page.getByLabel('Open project S5 empty project room', { exact: true }).click();
+  await page.getByText('Open project board', { exact: true }).click();
+  await page.getByText('No project goals.', { exact: true }).waitFor();
+  await page.getByText('No project loops.', { exact: true }).waitFor();
+  assert.equal(await page.getByText(fixture.goal, { exact: true }).count(), 0);
+  assert.equal(await page.getByText(fixture.loop, { exact: true }).count(), 0);
+  for (const method of ['goal', 'loop']) {
+    assert.equal(frames[method].length, 2);
+    assert.deepEqual(frames[method][1].request.params, { scope_id: 'project:p-s5-board-empty' });
+    assert.deepEqual(frames[method][1].response.result[`${method}s`], []);
+  }
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('project_board', { narrowWidth: 390, team: 's5-room-team', task: 's5-room-task' });
+  step('project_board', { narrowWidth: 390, team: 's5-room-team', task: 's5-room-task',
+    goals: 1, loops: 1, clearedOnSwitch: true });
 }
 
 async function verifyProjectMemory(page, frames, step, shot) {
@@ -1213,7 +1238,8 @@ async function verifyProjects(page, frames, step, shot, fixture) {
   if (!withWorkspace) await page.getByText('No workspace bound', { exact: true }).waitFor();
   await page.getByText('Members · 1', { exact: true }).waitFor();
   assert.deepEqual(frames.map(({ request }) => request.method), ['projects.list', 'projects.get']);
-  assert.deepEqual(frames[0].response.result.projects.map(({ id }) => id), ['p-s5-visible']);
+  const projectIds = fixture.project_board ? ['p-s5-board-empty', 'p-s5-visible'] : ['p-s5-visible'];
+  assert.deepEqual(frames[0].response.result.projects.map(({ id }) => id).sort(), projectIds);
   assert.deepEqual(frames[1].request.params, { id: 'p-s5-visible' });
   assert.equal(frames[1].response.result.project.name, 'S5 shared project room');
   await page.screenshot({ path: shot('project-overview-narrow') });
@@ -1873,7 +1899,7 @@ async function run(fixturePath) {
       step('agent_management', { deletedAgent: 's5-qa-created', defaultAgent: 'main', narrowWidth: 390 });
     }
     if (fixture.project_memory) await verifyProjectMemory(page, projectFrames, step, shot);
-    if (projectBoardFrames) await verifyProjectBoard(page, projectBoardFrames, step, shot);
+    if (projectBoardFrames) await verifyProjectBoard(page, fixture.project_board, projectBoardFrames, step, shot);
     await page.getByLabel('Open Capabilities').click();
     await page.getByText('enabled').first().waitFor({ timeout: 15000 });
     await page.screenshot({ path: shot('capabilities') });
