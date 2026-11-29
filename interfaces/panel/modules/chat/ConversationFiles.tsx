@@ -1,4 +1,4 @@
-import { cleanup, Image, Scroll, signal, Text, View } from "nsh";
+import { cleanup, host, Image, platform, Scroll, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 
@@ -29,6 +29,7 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
   const preview = signal<Preview | null>(null);
   const selected = signal<Artifact | null>(null);
   const failure = signal<string | null>(null);
+  const downloading = signal(false);
   let disposed = false;
   let loading = false;
   let pending = false;
@@ -113,6 +114,22 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
     }
   }
 
+  async function download(row: Artifact) {
+    if (!active() || downloading()) return;
+    downloading.set(true);
+    failure.set(null);
+    try {
+      const answer = await host.call("aleph.downloadArtifact", {
+        session_key: props.sessionKey, id: row.id, size: row.size,
+      }) as { ok?: boolean } | null;
+      if (!answer?.ok) throw new Error();
+    } catch {
+      if (active()) failure.set("Could not download this file.");
+    } finally {
+      if (active()) downloading.set(false);
+    }
+  }
+
   const stopFiles = props.sdk.on("session.artifact", ({ data }) => {
     if ((data as { session_key?: string } | null)?.session_key === props.sessionKey) void refresh();
   });
@@ -146,6 +163,10 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
                 </View>
                 <If when={row().text_preview || row().image_preview}>
                   <Button accessibilityLabel={`Preview ${row().filename}`} onPress={() => void open(row())}><Text>Preview</Text></Button>
+                </If>
+                <If when={platform.os === "web" && host.available()}>
+                  <Button accessibilityLabel={`Download ${row().filename}`} disabled={downloading()}
+                    onPress={() => void download(row())}><Text>Download</Text></Button>
                 </If>
               </View>
             )}

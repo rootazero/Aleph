@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const { execFileSync } = require('node:child_process');
 const { createHash, X509Certificate } = require('node:crypto');
 const fs = require('node:fs/promises');
+const https = require('node:https');
 const path = require('node:path');
 const { chromium } = require('playwright');
 
@@ -1100,7 +1101,7 @@ async function verifyChatApproval(page, chat, approvals, step, shot, file, phone
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fixture) {
+async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fixture, certificate) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Chat', { exact: true }).click();
   const newConversation = page.getByRole('button', { name: 'Start new conversation', exact: true });
@@ -1143,6 +1144,7 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
   assert.ok(sessionKey);
   await page.getByRole('button', { name: `Remove ${fixture.name}`, exact: true }).waitFor({ state: 'hidden' });
   step('chat_attachments', { narrowWidth: 390, sessionKey, filename: fixture.name, bytes: bytes.length });
+  let artifactAddress;
   if (artifactFrames) {
     await page.getByRole('button', { name: 'Open conversation files', exact: true }).click();
     await page.getByRole('button', { name: `Preview ${fixture.name}`, exact: true }).click();
@@ -1158,6 +1160,54 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     assert.equal(preview?.response?.result?.content, fixture.text);
     await page.screenshot({ path: shot('chat-conversation-file-preview') });
     await page.getByText('Back to files', { exact: true }).click();
+    const [download, response] = await Promise.all([
+      page.waitForEvent('download'),
+      page.waitForResponse((reply) => new URL(reply.url()).pathname === '/v1/artifacts/download'),
+      page.getByRole('button', { name: `Download ${fixture.name}`, exact: true }).click(),
+    ]);
+    assert.deepEqual(response.request().postDataJSON(), { session_key: sessionKey, id: row.id });
+    assert.equal(response.status(), 200);
+    assert.equal(response.headers()['content-type'], 'application/octet-stream');
+    assert.equal(response.headers()['cache-control'], 'no-store');
+    assert.equal(download.suggestedFilename(), fixture.name);
+    const chunks = [];
+    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+    assert.deepEqual(Buffer.concat(chunks), bytes);
+    await download.delete();
+    const denied = await page.evaluate(async (params) => {
+      const request = (credentials, body) => fetch('/v1/artifacts/download', {
+        method: 'POST', credentials, headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      }).then(response => response.status);
+      return [
+        await request('omit', params),
+        await request('same-origin', { ...params, id: 'absent' }),
+      ];
+    }, { session_key: sessionKey, id: row.id });
+    assert.deepEqual(denied, [401, 404]);
+    const url = new URL('/v1/artifacts/download', page.url());
+    const cookies = await page.context().cookies(url.href);
+    const cookie = cookies.find(({ name }) => name === '__Host-aleph-v1');
+    assert.ok(cookie, 'expected an authenticated browser');
+    const body = JSON.stringify({ session_key: sessionKey, id: row.id });
+    const crossOriginStatus = await new Promise((resolve, reject) => {
+      const expectedFingerprint = new X509Certificate(certificate).fingerprint256;
+      const request = https.request(url, {
+        method: 'POST', ca: certificate,
+        checkServerIdentity: (_hostname, peer) => peer.fingerprint256 === expectedFingerprint
+          ? undefined : new Error('Unexpected QA TLS certificate'),
+        headers: { Origin: 'https://unrelated.example', Cookie: `${cookie.name}=${cookie.value}`,
+          'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(body) },
+      }, (reply) => {
+        reply.resume();
+        resolve(reply.statusCode);
+      });
+      request.on('error', reject);
+      request.setTimeout(5_000, () => request.destroy(new Error('cross-origin request timed out')));
+      request.end(body);
+    });
+    assert.equal(crossOriginStatus, 403);
+    step('chat_conversation_download', { narrowWidth: 390, filename: fixture.name, bytes: bytes.length, refusals: [...denied, 403] });
     await page.getByRole('button', { name: `Preview ${fixture.markdown.name}`, exact: true }).click();
     const heading = page.getByText('Review notes', { exact: true });
     await heading.waitFor();
@@ -1196,9 +1246,11 @@ async function verifyChatAttachments(page, chat, artifactFrames, step, shot, fix
     await jpeg.waitFor({ state: 'hidden' });
     step('chat_conversation_files', { narrowWidth: 390, sessionKey, rows: rows.length,
       markdownPreview: fixture.markdown.name, imagePreviews: [fixture.image, fixture.jpeg.name] });
+    artifactAddress = { session_key: sessionKey, id: row.id };
   }
   await page.getByLabel('Open Overview', { exact: true }).click();
   await page.setViewportSize({ width: 1100, height: 720 });
+  return artifactAddress;
 }
 
 async function verifyChatReasoning(page, chat, presets, sessions, step, shot, reply) {
@@ -1803,7 +1855,10 @@ async function run(fixturePath) {
     step('sessions_listed', { count: listedSessions.length });
     if (approvalChatFrames) await verifyChatApproval(page, approvalChatFrames, approvalFrames, step, shot,
       fixture.chat_approval_file, fixture.phone_alerts);
-    if (attachmentFrames) await verifyChatAttachments(page, attachmentFrames, artifactFrames, step, shot, fixture.chat_attachment);
+    const attachmentAddress = attachmentFrames
+      ? await verifyChatAttachments(page, attachmentFrames, artifactFrames, step, shot,
+        fixture.chat_attachment, fixture.certificate)
+      : undefined;
     if (reasoningChatFrames) await verifyChatReasoning(page, reasoningChatFrames, reasoningPresetFrames,
       reasoningSessionFrames, step, shot, fixture.chat_reasoning_reply);
     if (modelChatFrames) await verifyChatModel(page, modelChatFrames, step, shot, fixture.chat_model_reply);
@@ -2093,6 +2148,27 @@ async function run(fixturePath) {
       assert.equal(await page.getByText(LOG_WARNING, { exact: true }).count(), 0);
       await page.screenshot({ path: shot('gateway-logs-denied') });
       step('gateway_logs_member_denied', { narrowWidth: 390, changedSubject: true, code: -32000 });
+    }
+    if (attachmentAddress) {
+      const memberPage = await context.newPage();
+      const helloFrames = recordRpcFrames(memberPage, 'system.hello');
+      await memberPage.goto(`${fixture.origin}/v1/panel/`);
+      if (!fixture.gateway_logs) {
+        await memberPage.getByPlaceholder('Pairing ticket or device token').fill(fixture.download_member_ticket);
+        await memberPage.getByText('Pair with ticket').click();
+      }
+      await memberPage.waitForFunction(() => !!document.querySelector('[aria-label="Open Overview"]'));
+      assert.ok(helloFrames.some(({ response }) => !!response.result?.subject));
+      const status = await memberPage.evaluate(async (params) => {
+        const response = await fetch('/v1/artifacts/download', {
+          method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(params),
+        });
+        return [response.status, await response.text()];
+      }, attachmentAddress);
+      assert.deepEqual(status, [404, '']);
+      await memberPage.close();
+      step('chat_conversation_download_member_denied', { status: status[0] });
     }
     report.ok = true;
   } finally {

@@ -2016,8 +2016,8 @@ const toolEvent = (delta: { tool_call_id: string; change: object }, seq: number)
   topic: "stream.chat_tool", data: { type: "chat_tool", run_id: "r-1", ...delta, seq },
 });
 
-async function openChat(handlers: ReturnType<typeof gateway>) {
-  const app = await openPanel({ host: { handlers } });
+async function openChat(handlers: ReturnType<typeof gateway>, options: Partial<OpenOptions> = {}) {
+  const app = await openPanel({ ...options, host: { handlers } });
   await app.waitFor("label:Open Sessions");
   await app.press("label:Open Sessions");
   await app.press("label:Open chat Release notes");
@@ -2425,6 +2425,20 @@ test("conversation file previews render Markdown and preserve literal text", asy
   expect(rpcParams(app, "artifacts.read_text")).toEqual([
     { session_key: "s-1", id: "notes" }, { session_key: "s-1", id: "plain" },
   ]);
+});
+
+test("Web conversation downloads address the selected file even without a preview", async () => {
+  const row = { id: "archive", filename: "archive.bin", size: 90, text_preview: false, image_preview: false };
+  const { handlers } = chatGateway({
+    "artifacts.summary": () => ({ session_key: "s-1", items: [row] }),
+  });
+  const downloadHost = { ...handlers, "aleph.downloadArtifact": () => ({ error: { code: 404 } }) };
+  const app = await openChat(downloadHost, { platform: "web" });
+  await app.press("label:Open conversation files");
+  await app.press("label:Download archive.bin");
+  await app.waitFor("Could not download this file.");
+  expect(app.host.calls().filter(({ name }) => name === "aleph.downloadArtifact").map(({ data }) => data))
+    .toEqual([{ session_key: "s-1", id: "archive", size: 90 }]);
 });
 
 test("conversation image preview uses scoped bytes and clears when closed", async () => {

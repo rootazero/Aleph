@@ -34,4 +34,18 @@ Core `artifacts.read_image` 在读取前复用会话可见性检查，单次最�
 - 预览截图 / Preview captures `native-png.png` · `1f2402b22b94e1f1b8d1c33e41b2cb13dccea9fa51c9c03dbbd59d746803c644`，`native-jpg.png` · `04f4fbc8a205abe0316d72251d3d6f4feaaae2b43e1bcc72fc2e436055323917`。
 - 两次返回截图相同 / Both return captures share SHA-256 `3950adc090ed479e26ca901c87647b60d621056943e39bd043435c5b465430b5`。
 
-下载、GTK 与 Windows 原生图片预览，以及签名安装包验收仍待完成。/ Downloads, native image preview on GTK and Windows, and signed installer verification remain open.
+GTK 与 Windows 原生图片预览和签名安装包验收仍待完成。/ Native image previews on GTK and Windows and signed installer verification remain open.
+
+## Web 文件下载 / Web file downloads
+
+候选 Web Panel 通过同源 `POST /v1/artifacts/download` 下载文件。Core 按浏览器会话及当前设备权限检查目标会话，按会话和文件 ID 读取归档字节。响应保留原文件名，使用 `attachment`、`no-store` 和 `application/octet-stream`。浏览器用临时 Blob 保存文件，文件列表继续只返回元数据。归档读取沿用 50 MiB 上限，Core 同时处理最多两个下载。/ The Web Panel downloads through a same-origin POST. Core checks the browser session, active device and conversation visibility before serving archived bytes by session and artifact ID. The response preserves the filename and uses `attachment`, `no-store` and `application/octet-stream`. The browser saves through a temporary Blob. The file list continues to return metadata. Downloads use the existing 50 MiB archive read limit and two concurrent response slots.
+
+两次 390 × 844 Chromium 验收均比较实际下载的 `s5-attachment-fixture.txt` 与归档的 47 字节。缺少 Cookie 返回 401，文件不存在返回 404，错误 Origin 返回 403，另一个已配对成员访问当前会话返回空 404。错误 Origin 由独立 HTTPS 客户端发送，客户端仅信任该轮验收的确切证书。/ Both Chromium runs matched the downloaded `s5-attachment-fixture.txt` against the 47 archived bytes. The requests returned 401 without a cookie, 404 for a missing artifact, 403 for a foreign origin, and an empty 404 for a separately paired member outside the conversation. The foreign-origin request used an HTTPS client pinned to the exact fixture certificate.
+
+- 直连 / Direct TLS `/tmp/aleph-s5-download-direct-final/web-report.json` · SHA-256 `ceed9a4ccffe0b9feb004dab02687d74c0ebd412bb7863011f128dd9d1916db1`
+- 受信反代 / Trusted TLS proxy `/tmp/aleph-s5-download-proxy-final/web-report.json` · SHA-256 `074a17cb53ab3dcca83c39cc671ae651738557d416307e63f2dd6e1a11ee0580`
+- Core 调试产物 / Core debug binary SHA-256 `421ea429bccaf7d00c59ca3056c45db841e8728dcd403e5e2651b94ded557429`
+- Web `index.html` SHA-256 `1219837ed0d14535f8fbeca33c5b9433e10fc382eed8706207f6528636ccbca2`
+- `just panel-tsx-test` 通过 169 项 Panel 测试、类型检查和 46 项 Web 宿主测试。`just panel-tsx-web` 与 `cargo build --locked --bin aleph-server` 通过。/ Both builds passed, and the Panel suite passed 169 tests, the type check and 46 Web host tests.
+
+桌面端文件另存为仍待接入。/ A native Save As workflow remains open.

@@ -105,6 +105,50 @@ test("first_frame_is_hello", async () => {
   });
 });
 
+test("conversation download saves the returned file only on the current connection", async () => {
+  const saved = [];
+  const urls = [];
+  const data = new Blob(["artifact bytes"]);
+  let pending;
+  const { player, env, socket } = harness({ fetch: (url, options) => {
+    assert.equal(url, "/v1/artifacts/download");
+    assert.equal(options.method, "POST");
+    assert.equal(options.credentials, "same-origin");
+    assert.equal(options.redirect, "error");
+    assert.deepEqual(JSON.parse(options.body), { session_key: "s-1", id: "opaque" });
+    return new Promise((resolve) => { pending = resolve; });
+  } });
+  env.URL = {
+    createObjectURL(blob) { assert.equal(blob.size, data.size); return "blob:local"; },
+    revokeObjectURL(url) { urls.push(url); },
+  };
+  env.document = {
+    body: { append() {} },
+    createElement: () => ({ click() { saved.push([this.href, this.download]); }, remove() {} }),
+  };
+  env.setTimeout = (callback) => callback();
+  const response = () => new Response(data, { headers: {
+    "content-length": String(data.size),
+    "content-disposition": "attachment; filename=\"_.txt\"; filename*=UTF-8''%E7%AC%94.txt",
+  } });
+  const host = await createHost(player, env);
+  socket().open();
+  socket().reply(hello());
+  await tick();
+  const args = { session_key: "s-1", id: "opaque", size: data.size };
+  const download = host.call("aleph.downloadArtifact", args);
+  pending(response());
+  assert.deepEqual(await download, { ok: true });
+  assert.deepEqual(saved, [["blob:local", "笔.txt"]]);
+  assert.deepEqual(urls, ["blob:local"]);
+
+  const stale = host.call("aleph.downloadArtifact", args);
+  socket().drop();
+  pending(response());
+  assert.equal((await stale).error.code, -32090);
+  assert.equal(saved.length, 1);
+});
+
 test("pushed_frames_reach_the_panel_as_aleph_event", async () => {
   const { player, env, events, socket } = harness();
   const host = await createHost(player, env);

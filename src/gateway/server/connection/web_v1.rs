@@ -67,12 +67,15 @@ const IO_TIMEOUT: Duration = Duration::from_secs(5);
 pub(super) const MAX_MESSAGE: u32 = 1024 * 1024;
 const MAX_SESSIONS: usize = 256;
 const MAX_SOCKETS: usize = 8;
+const MAX_ARTIFACT_DOWNLOADS: usize = 2;
 const MAX_PENDING_VOICE_CONTROLS: usize = 2;
 
 struct WebIngress {
     gateway: Arc<GatewaySharedState>,
     sessions: Mutex<HashMap<Uuid, WebBinding>>,
     sockets: std::sync::Arc<Semaphore>,
+    artifact_downloads: std::sync::Arc<Semaphore>,
+    artifacts: Option<crate::artifacts::ArtifactStore>,
     stop: CancellationToken,
 }
 
@@ -114,18 +117,33 @@ pub(in crate::gateway::server) fn routes(
     native_tls: bool,
     panel_web_dir: Option<&Path>,
 ) -> Router {
+    let artifacts = panel_web_dir.and_then(|_| {
+        crate::artifacts::ArtifactStore::default_root()
+            .ok()
+            .map(crate::artifacts::ArtifactStore::new)
+    });
     let router = Router::new()
         .route(
             "/v1/session",
             post(exchange).layer(DefaultBodyLimit::max(4096)),
         )
-        .route("/v1/ws", get(upgrade))
-        .with_state(Arc::new(WebIngress {
-            gateway: gateway.clone(),
-            sessions: Mutex::new(HashMap::new()),
-            sockets: std::sync::Arc::new(Semaphore::new(MAX_SOCKETS)),
-            stop,
-        }));
+        .route("/v1/ws", get(upgrade));
+    let router = if artifacts.is_some() {
+        router.route(
+            "/v1/artifacts/download",
+            post(download_artifact).layer(DefaultBodyLimit::max(4096)),
+        )
+    } else {
+        router
+    };
+    let router = router.with_state(Arc::new(WebIngress {
+        gateway: gateway.clone(),
+        sessions: Mutex::new(HashMap::new()),
+        sockets: std::sync::Arc::new(Semaphore::new(MAX_SOCKETS)),
+        artifact_downloads: std::sync::Arc::new(Semaphore::new(MAX_ARTIFACT_DOWNLOADS)),
+        artifacts,
+        stop,
+    }));
     let router = match panel_web_dir {
         Some(dir) => router.merge(panel_routes(dir)),
         None => router,
@@ -344,6 +362,99 @@ fn cookie_handle(headers: &HeaderMap) -> Option<Uuid> {
     found
 }
 
+fn bound_session(state: &WebIngress, headers: &HeaderMap, origin: &str) -> Option<WebBinding> {
+    let id = cookie_handle(headers)?;
+    state
+        .sessions
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&id)
+        .cloned()
+        .filter(|binding| binding.origin == origin)
+}
+
+async fn download_artifact(
+    State(state): State<Arc<WebIngress>>,
+    Extension(ip): Extension<IpAddr>,
+    OriginalUri(uri): OriginalUri,
+    request: Request,
+) -> Result<Response, StatusCode> {
+    let origin = same_origin(request.headers(), &uri).ok_or(StatusCode::FORBIDDEN)?;
+    let rate_key = RateLimitKey::new(&format!("web-v1:artifact:{ip}"), RateLimitScope::RpcHeavy);
+    state
+        .gateway
+        .rate_limiter
+        .check_and_record(&rate_key)
+        .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
+    let binding =
+        bound_session(&state, request.headers(), origin).ok_or(StatusCode::UNAUTHORIZED)?;
+    let role = binding.current_role().ok_or(StatusCode::UNAUTHORIZED)?;
+    let Json(params) = timeout(
+        IO_TIMEOUT,
+        Json::<crate::gateway::handlers::artifacts::PreviewParams>::from_request(request, &state),
+    )
+    .await
+    .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+    .map_err(|error| error.status())?;
+    let key = crate::gateway::router::SessionKey::from_key_string(&params.session_key)
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let sessions = state
+        .gateway
+        .session_store
+        .as_deref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let store = state
+        .artifacts
+        .as_ref()
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    let permit = state
+        .artifact_downloads
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let role_is_current = || binding.current_role() == Some(role);
+    let artifact = crate::gateway::caller_identity::with_verified_caller_identity(
+        Some(role.to_owned()),
+        Some(binding.user.clone()),
+        false,
+        None,
+        Some(binding.user.clone()),
+        async {
+            let metadata = sessions.get_metadata(&key).await.ok().flatten()?;
+            if !crate::gateway::visibility::session_visible(&metadata) {
+                return None;
+            }
+            store.read(&key.to_key_string(), &params.id).await.ok()
+        },
+    )
+    .await;
+    if !role_is_current() {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let (record, bytes) = artifact.ok_or(StatusCode::NOT_FOUND)?;
+    let disposition = super::super::artifact_route::download_disposition(&record.filename);
+    let length = bytes.len().to_string();
+    let body = axum::body::Body::from_stream(async_stream::stream! {
+        let _permit = permit;
+        let bytes = axum::body::Bytes::from(bytes);
+        for start in (0..bytes.len()).step_by(64 * 1024) {
+            let end = (start + 64 * 1024).min(bytes.len());
+            yield Ok::<_, std::convert::Infallible>(bytes.slice(start..end));
+        }
+    });
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/octet-stream"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            (header::CONTENT_DISPOSITION, disposition.as_str()),
+            (header::CONTENT_LENGTH, length.as_str()),
+        ],
+        body,
+    )
+        .into_response())
+}
+
 async fn upgrade(
     ws: WebSocketUpgrade,
     State(state): State<Arc<WebIngress>>,
@@ -356,15 +467,7 @@ async fn upgrade(
     if one_header(&headers, header::SEC_WEBSOCKET_PROTOCOL) != Some(SUBPROTOCOL) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let id = cookie_handle(&headers).ok_or(StatusCode::UNAUTHORIZED)?;
-    let binding = state
-        .sessions
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(&id)
-        .cloned()
-        .filter(|binding| binding.origin == origin)
-        .ok_or(StatusCode::UNAUTHORIZED)?;
+    let binding = bound_session(&state, &headers, origin).ok_or(StatusCode::UNAUTHORIZED)?;
     binding.current_role().ok_or(StatusCode::UNAUTHORIZED)?;
     let permit = state
         .sockets
