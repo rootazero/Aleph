@@ -35,12 +35,15 @@ page.on('websocket', socket => socket.on('framereceived', ({ payload }) => {
     try {
         const value = JSON.parse(String(payload));
         if (value.result?.authorized === true) authorized = true;
-        if (Array.isArray(value.result?.declarations)) snapshots.push({
-            revision: value.result.revision, count: value.result.declarations.length,
-            versions: value.result.declarations.map(row => row.plugin_version),
-            plugins: value.result.declarations.map(row => row.descriptor.key.plugin_id).sort(),
-            project_context: value.result.project_context,
-        });
+        if (Array.isArray(value.result?.declarations)) {
+            const community = value.result.declarations.filter(row => row.origin === 'community');
+            snapshots.push({
+                revision: value.result.revision, count: community.length,
+                versions: community.map(row => row.plugin_version),
+                plugins: community.map(row => row.descriptor.key.plugin_id).sort(),
+                project_context: value.result.project_context,
+            });
+        }
     } catch { /* Non-JSON frames do not contribute evidence. */ }
 }));
 const wait = async (predicate, message) => {
@@ -150,7 +153,12 @@ try {
         const claim = await rpc('panel.project.select', { project_id: project, idempotency_key: 'foreign-project' });
         const snapshot = await rpc('panel.capabilities.snapshot', null);
         socket.close();
-        return { authorized: connect.result?.authorized, error: claim.error?.code, plugins: snapshot.result?.declarations.map(row => row.descriptor.key.plugin_id) };
+        return {
+            authorized: connect.result?.authorized,
+            error: claim.error?.code,
+            plugins: snapshot.result?.declarations.filter(row => row.origin === 'community')
+                .map(row => row.descriptor.key.plugin_id).sort(),
+        };
     }, { origin, token: other_token, project: project_a });
     assert.equal(foreign.authorized, true);
     assert.equal(typeof foreign.error, 'number');
@@ -259,7 +267,7 @@ try {
 
     await command('broken');
     await visit('/panel/community-live/overview');
-    await page.waitForFunction(() => document.querySelector('[data-panel-shell] [role="status"]')?.textContent.includes('ImportFailed'));
+    await page.locator('[data-panel-shell] [role="status"]').filter({ hasText: 'ImportFailed' }).waitFor();
     assert.equal((await counters()).mounts, 0);
     report.real_route_loader_failure_refused = true;
     await command('replace');
