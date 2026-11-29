@@ -72,6 +72,8 @@ The runner prints the isolated evidence directory. It verifies one titled Aleph 
 
 加 `--observation` 后，运行器还经两次真实 IPC 连接检查同一运行的持久化开始和结束，并在 GTK 验证任务游标超出保留窗口后的刷新。/ Add `--observation` to check the same run’s durable start and finish across separate IPC connections and refresh the GTK task board after its cursor expires.
 
+加 `--team-details` 后，运行器验证已授权任务的描述和结果、切换任务时清除旧字段，以及团队重命名后的目录和 SQLite 读回。/ Add `--team-details` to verify authorized task details, clearing the previous task’s data on selection change, and directory and SQLite readback after a team rename.
+
 加 `--agent-file` 后，运行器打开 Agent 目录与详情，编辑隔离 Agent 的测试文件，并核对界面回读与磁盘内容。/ Add `--agent-file` to open the Agent directory and detail, edit a fixture file, and compare the Panel readback with the contents on disk.
 
 也可加 `--attachment`，在 GTK 原生 Open 面板选择文件、确认草稿并核对 Core 的单份归档与原始字节。这个模式使用附件专用回执。/ Add `--attachment` to select a file through the native GTK Open panel, confirm the draft, and verify a single byte-identical Core archive. This mode uses a dedicated attachment reply.

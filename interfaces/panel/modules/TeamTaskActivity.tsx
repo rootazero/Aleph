@@ -57,18 +57,22 @@ export function TeamTaskActivity(props: { sdk: PanelSdk; teamId: string; taskId:
     loading.set(true);
     const address = { task_id: props.taskId };
     try {
-      const [runs, comments, events, record, details] = await Promise.all([
-        props.sdk.invoke("teams.list_task_runs", address) as Promise<{ runs: Run[] }>,
-        props.sdk.invoke("teams.list_task_comments", address) as Promise<{ comments: Comment[] }>,
-        props.sdk.invoke("teams.list_task_events", { ...address, recent_only: true }) as Promise<{ events: TaskEvent[] }>,
-        props.sdk.invoke("teams.task.journal.get", address).catch((failure) => {
-          if (failure instanceof RpcError && failure.code === -32601) return { journal: null };
-          throw failure;
-        }) as Promise<{ journal: Journal | null }>,
+      // The native host has a bounded RPC queue shared with other Panel reads.
+      const [details, record] = await Promise.all([
         props.sdk.invoke("teams.task.get", address).catch((failure) => {
           if (failure instanceof RpcError && failure.code === -32601) return { task: null };
           throw failure;
         }) as Promise<{ task: TaskDetails | null }>,
+        props.sdk.invoke("teams.task.journal.get", address).catch((failure) => {
+          if (failure instanceof RpcError && failure.code === -32601) return { journal: null };
+          throw failure;
+        }) as Promise<{ journal: Journal | null }>,
+      ]);
+      if (!current()) return;
+      const [runs, comments, events] = await Promise.all([
+        props.sdk.invoke("teams.list_task_runs", address) as Promise<{ runs: Run[] }>,
+        props.sdk.invoke("teams.list_task_comments", address) as Promise<{ comments: Comment[] }>,
+        props.sdk.invoke("teams.list_task_events", { ...address, recent_only: true }) as Promise<{ events: TaskEvent[] }>,
       ]);
       if (!current()) return;
       if (!Array.isArray(runs?.runs) || !Array.isArray(comments?.comments) || !Array.isArray(events?.events)) {
