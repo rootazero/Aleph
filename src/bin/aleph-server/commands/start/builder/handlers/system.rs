@@ -6,6 +6,7 @@ use super::{
 pub(in crate::commands::start) fn register_daemon_handlers(
     server: &mut GatewayServer,
     start_time: std::time::Instant,
+    shutdown: Arc<tokio::sync::Notify>,
     daemon: bool,
 ) {
     use alephcore::gateway::handlers::daemon_control;
@@ -18,8 +19,12 @@ pub(in crate::commands::start) fn register_daemon_handlers(
         async move { daemon_control::handle_status(req, st).await }
     });
 
-    // Wire daemon.shutdown (stateless — sends SIGTERM to self)
-    register_handler!(server, "daemon.shutdown", daemon_control::handle_shutdown);
+    register_handler!(
+        server,
+        "daemon.shutdown",
+        daemon_control::handle_shutdown,
+        shutdown
+    );
 
     if !daemon {
         println!("Daemon methods:");
@@ -36,32 +41,6 @@ pub(in crate::commands::start) fn register_daemon_handlers(
 /// That setter re-registers after installation, so call order cannot fork state.
 pub(in crate::commands::start) fn register_browser_viewer_handlers(server: &mut GatewayServer) {
     server.register_browser_viewer_handlers();
-}
-
-// ─── register_pty_handlers ────────────────────────────────────────────────
-
-/// Registers the live terminal ingress for every `pty.*` method.
-/// The shared source keeps legacy RPCs on the same policy/facts/effect path as
-/// the canonical Tool and the capability RPC — including `[policies.terminal]`
-/// itself, which the source owns: the handlers hold no `Config` of their own.
-pub(in crate::commands::start) fn register_pty_handlers(
-    server: &mut GatewayServer,
-    source: &Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>,
-) {
-    use alephcore::gateway::handlers::pty;
-
-    register_handler!(server, "pty.spawn", pty::handle_spawn_with_source, source);
-    register_handler!(server, "pty.input", pty::handle_input_with_source, source);
-    register_handler!(server, "pty.attach", pty::handle_attach_with_source, source);
-    register_handler!(
-        server,
-        "pty.history",
-        pty::handle_history_with_source,
-        source
-    );
-    register_handler!(server, "pty.resize", pty::handle_resize_with_source, source);
-    register_handler!(server, "pty.close", pty::handle_close_with_source, source);
-    register_handler!(server, "pty.list", pty::handle_list_with_source, source);
 }
 
 // ─── register_oauth_handlers ─────────────────────────────────────────────────
@@ -185,3 +164,206 @@ pub(in crate::commands::start) fn register_group_chat_handlers(
 }
 
 // ─── register_agents_handlers ───────────────────────────────────────────────
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alephcore::gateway::protocol::JsonRpcRequest;
+    use std::future::Future;
+
+    #[tokio::test(start_paused = true)]
+    async fn registered_daemon_shutdown_signals_owned_cleanup() {
+        let mut server = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        let shutdown = Arc::new(tokio::sync::Notify::new());
+        register_daemon_handlers(
+            &mut server,
+            std::time::Instant::now(),
+            shutdown.clone(),
+            true,
+        );
+        let response = server
+            .handlers()
+            .handle(&JsonRpcRequest::new("daemon.shutdown", None, None))
+            .await;
+        assert_eq!(response.result.unwrap()["status"], "shutting_down");
+        tokio::time::timeout(std::time::Duration::from_secs(1), shutdown.notified())
+            .await
+            .expect("shutdown should notify the daemon after sending the response");
+    }
+
+    struct NoMcpTools;
+
+    impl alephcore::executor::ToolRegistry for NoMcpTools {
+        fn get_tool(&self, _name: &str) -> Option<&alephcore::tool_metadata::UnifiedTool> {
+            None
+        }
+
+        fn execute_tool(
+            &self,
+            _name: &str,
+            _arguments: serde_json::Value,
+        ) -> std::pin::Pin<
+            Box<dyn Future<Output = alephcore::error::Result<serde_json::Value>> + Send + '_>,
+        > {
+            Box::pin(async { unreachable!("the SSE shutdown test does not invoke tools") })
+        }
+    }
+
+    #[tokio::test]
+    async fn registered_daemon_shutdown_settles_terminal_with_open_plain_mcp_stream() {
+        use crate::commands::start::{builder::StartupResources, helpers::setup_graceful_shutdown};
+        use alephcore::capability::{
+            ownership::OwnershipTree, projection_host::ProjectionHost,
+            tool_adapters::TerminalCapabilitySource,
+        };
+        use alephcore::gateway::{
+            mcp_face::{http::SESSION_HEADER, McpFace, McpFaceConfig},
+            security::{DeviceTokenManager, SecurityStore},
+        };
+        use clap::Parser;
+        use serde_json::json;
+        use std::time::Duration;
+        use tokio::{
+            sync::RwLock,
+            time::{sleep, timeout},
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let mut args = crate::cli::Args::parse_from(["aleph-server", "--daemon"]);
+        args.pid_file = temp
+            .path()
+            .join("gateway.pid")
+            .to_string_lossy()
+            .into_owned();
+        let shutdown = Arc::new(tokio::sync::Notify::new());
+        let shutdown_rx = setup_graceful_shutdown(&args, shutdown.clone());
+
+        let tree = Arc::new(OwnershipTree::new());
+        let host =
+            ProjectionHost::mount(alephcore::tools::ToolHandlerRegistry::new(), tree.clone());
+        assert!(host.wait_until_ready().await);
+        let facade = host.facade();
+        let mut config = alephcore::Config::default();
+        config.policies.terminal.enabled = true;
+        let terminal = config.policies.terminal.clone();
+        let source = Arc::new(TerminalCapabilitySource::new(
+            host.specials(),
+            facade.policy(),
+            Arc::downgrade(&facade),
+            Arc::new(RwLock::new(config)),
+        ));
+        facade
+            .bind_terminal_source(Arc::downgrade(&source))
+            .unwrap();
+        source.bind_handler().unwrap();
+        let mut resources = StartupResources::new();
+        resources.install_ownership_tree(tree);
+        resources.install_projection_host(host);
+        resources.install_terminal_source(source.clone());
+
+        let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = port.local_addr().unwrap();
+        let mut server = GatewayServer::new(addr);
+        server.register_terminal_handlers(source.clone());
+        register_daemon_handlers(&mut server, std::time::Instant::now(), shutdown, true);
+        let store = Arc::new(SecurityStore::in_memory().unwrap());
+        server.set_security_store(store.clone());
+        server.set_device_token_manager(Arc::new(DeviceTokenManager::new(store)));
+        server.set_mcp_face(Arc::new(McpFace::new(
+            &McpFaceConfig {
+                enabled: true,
+                expose: vec![],
+            },
+            Arc::new(NoMcpTools),
+            Vec::new(),
+            None,
+            None,
+            server.operator_presence_probe(),
+        )));
+        let server = Arc::new(server);
+        drop(port);
+        let gateway = server.clone();
+        let running = tokio::spawn(async move {
+            resources
+                .run_gateway(&gateway, shutdown_rx, None)
+                .await
+                .unwrap();
+            resources.cleanup().await.unwrap();
+        });
+
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://{addr}/mcp");
+        let init = timeout(Duration::from_secs(5), async {
+            loop {
+                let response = client
+                    .post(&url)
+                    .json(&json!({
+                        "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
+                            "protocolVersion": "2025-03-26", "capabilities": {},
+                            "clientInfo": {"name": "shutdown-test", "version": "0"}
+                        }
+                    }))
+                    .send()
+                    .await;
+                match response {
+                    Ok(response) => break response.error_for_status().unwrap(),
+                    Err(error) if error.is_connect() => sleep(Duration::from_millis(20)).await,
+                    Err(error) => panic!("MCP initialize request: {error}"),
+                }
+            }
+        })
+        .await
+        .expect("plain Gateway should accept the MCP initialize request");
+        let session = init.headers()[SESSION_HEADER].clone();
+        let mut stream = timeout(
+            Duration::from_secs(5),
+            client
+                .get(&url)
+                .header(SESSION_HEADER, session)
+                .header("Accept", "text/event-stream")
+                .send(),
+        )
+        .await
+        .unwrap()
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+        assert_eq!(stream.headers()["content-type"], "text/event-stream");
+        assert!(timeout(Duration::from_millis(50), stream.chunk())
+            .await
+            .is_err());
+
+        let response = server
+            .handlers()
+            .handle(&JsonRpcRequest::new(
+                "daemon.shutdown",
+                None,
+                Some(json!(2)),
+            ))
+            .await;
+        assert_eq!(response.result.unwrap()["status"], "shutting_down");
+
+        timeout(Duration::from_secs(2), async {
+            loop {
+                if source.apply_terminal_config(&terminal, server.event_bus().clone()).await.is_err() {
+                    break;
+                }
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("shutdown should fence terminal admission before the open SSE drain deadline");
+        assert!(
+            !running.is_finished(),
+            "the SSE connection should still be draining"
+        );
+        timeout(Duration::from_secs(5), running)
+            .await
+            .expect("the open SSE stream must not stall Gateway shutdown")
+            .unwrap();
+        let end = timeout(Duration::from_secs(1), stream.chunk())
+            .await
+            .expect("the listener must close the open SSE stream");
+        assert!(!matches!(end, Ok(Some(_))));
+    }
+}

@@ -24,6 +24,7 @@ mod probe;
 
 use super::control_plane::create_control_plane_router;
 use super::openai_api::{openai_routes, OpenAiApiState};
+use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::sync_primitives::Arc;
 use axum::{routing::get, Router};
 use std::collections::HashMap;
@@ -407,7 +408,7 @@ impl Default for GatewayConfig {
 pub struct GatewayServer {
     addr: SocketAddr,
     config: GatewayConfig,
-    application_config: Option<Arc<RwLock<crate::config::Config>>>,
+    terminal_source: Option<Arc<TerminalCapabilitySource>>,
     handlers: Arc<HandlerRegistry>,
     event_bus: Arc<GatewayEventBus>,
     pub connections: Arc<RwLock<HashMap<String, ConnectionState>>>,
@@ -557,7 +558,7 @@ impl GatewayServer {
             addr,
             config: GatewayConfig::default(),
             panel_projects: None,
-            application_config: None,
+            terminal_source: None,
             handlers: Arc::new(HandlerRegistry::new()),
             event_bus: Arc::new(GatewayEventBus::new()),
             connections: Arc::new(RwLock::new(HashMap::new())),
@@ -624,7 +625,7 @@ impl GatewayServer {
             addr,
             config,
             panel_projects: None,
-            application_config: None,
+            terminal_source: None,
             handlers: Arc::new(HandlerRegistry::new()),
             event_bus: Arc::new(GatewayEventBus::new()),
             connections: Arc::new(RwLock::new(HashMap::new())),
@@ -671,10 +672,101 @@ impl GatewayServer {
         }
     }
 
-    /// Provide the live application Config used to decide whether Terminal
-    /// runtime effects may be started during router construction.
-    pub fn set_application_config(&mut self, config: Arc<RwLock<crate::config::Config>>) {
-        self.application_config = Some(config);
+    /// Register terminal RPCs with their shared lifecycle source.
+    pub fn register_terminal_handlers(&mut self, source: Arc<TerminalCapabilitySource>) {
+        use super::handlers::pty;
+        use super::protocol::{JsonRpcRequest, JsonRpcResponse};
+
+        fn register<F, Fut>(
+            handlers: &mut HandlerRegistry,
+            source: &Arc<TerminalCapabilitySource>,
+            method: &str,
+            handler: F,
+        ) where
+            F: Fn(JsonRpcRequest, Arc<TerminalCapabilitySource>) -> Fut + Send + Sync + 'static,
+            Fut: std::future::Future<Output = JsonRpcResponse> + Send + 'static,
+        {
+            let source = source.clone();
+            handlers.register(method, move |request| handler(request, source.clone()));
+        }
+
+        let handlers = self.handlers_mut();
+        register(
+            handlers,
+            &source,
+            "pty.spawn",
+            pty::handle_spawn_with_source,
+        );
+        register(
+            handlers,
+            &source,
+            "pty.input",
+            pty::handle_input_with_source,
+        );
+        register(
+            handlers,
+            &source,
+            "pty.attach",
+            pty::handle_attach_with_source,
+        );
+        register(
+            handlers,
+            &source,
+            "pty.history",
+            pty::handle_history_with_source,
+        );
+        register(
+            handlers,
+            &source,
+            "pty.resize",
+            pty::handle_resize_with_source,
+        );
+        register(
+            handlers,
+            &source,
+            "pty.close",
+            pty::handle_close_with_source,
+        );
+        register(handlers, &source, "pty.list", pty::handle_list_with_source);
+        self.terminal_source = Some(source);
+    }
+
+    /// Register the explicit application reload through the server's terminal source.
+    pub fn register_config_reload_handler(
+        &mut self,
+        watcher: Arc<super::hot_reload::ConfigWatcher>,
+        config: Arc<RwLock<crate::Config>>,
+    ) {
+        let bus = self.event_bus.clone();
+        let source = self.terminal_source.clone();
+        self.handlers_mut()
+            .register("config.reload", move |request| {
+                super::handlers::config::reload_with_terminal_source(
+                    request,
+                    watcher.clone(),
+                    config.clone(),
+                    bus.clone(),
+                    source.clone(),
+                )
+            });
+    }
+
+    /// Register config patches through the shared patcher and server event bus.
+    pub fn register_config_patch_handler(
+        &mut self,
+        patcher: Arc<crate::ConfigPatcher>,
+        vault: Arc<super::security::SharedTokenManager>,
+    ) {
+        let bus = self.event_bus.clone();
+        self.handlers_mut()
+            .register("config.patch", move |request| {
+                super::handlers::config::handle_patch_config(
+                    request,
+                    patcher.clone(),
+                    bus.clone(),
+                    vault.clone(),
+                )
+            });
     }
 
     /// Get a reference to the subscription manager
@@ -964,27 +1056,14 @@ impl GatewayServer {
             MiddlewareChain::new(self.handlers.clone(), self.rate_limiter.clone())
                 .with_panel_projects(self.panel_projects.clone());
 
-        // Wire the embedded-PTY subsystem only when the live application
-        // policy admits Terminal runtime effects. A missing or locked Config
-        // fails closed and does not initialize the process-global manager.
-        if let Some(config) = self
-            .application_config
-            .as_ref()
-            .and_then(|config| config.try_read().ok())
-        {
-            // Keep the intent read locked until activation commits.
-            if config.policies.terminal.enabled {
-                if let Err(error) = crate::gateway::pty::attach_event_bus(self.event_bus.clone()) {
-                    warn!(%error, "terminal activation failed during gateway boot");
-                } else if let Some(source) = crate::capability::projection_host::projection_host()
-                    .and_then(|host| host.facade().terminal_source())
-                {
-                    if let Err(error) = crate::gateway::pty::manager()
-                        .bind_capability_source(Arc::downgrade(&source))
-                    {
-                        warn!(%error, "terminal capability source binding failed during gateway boot");
+        if let Some(source) = &self.terminal_source {
+            match source.boot_terminal(self.event_bus.clone()) {
+                Ok(()) => {
+                    if let Some(manager) = source.manager() {
+                        self.event_visibility.bind_terminal(manager);
                     }
                 }
+                Err(error) => tracing::warn!(%error, "terminal lifecycle mount failed"),
             }
         }
 
@@ -1507,11 +1586,8 @@ impl GatewayServer {
         state: Arc<GatewaySharedState>,
         shutdown: tokio::sync::oneshot::Receiver<()>,
     ) -> Result<(), GatewayError> {
-        // Native TLS tiers terminate in-process via axum-server's own listener;
-        // plaintext binds its own listener below and stays on axum::serve. The
-        // bind is deliberately *not* hoisted above this branch — axum-server
-        // binds `self.addr` itself inside `.serve()`, so pre-binding here too
-        // would double-bind the port and fail with "address already in use".
+        // Native TLS binds its own listener. Plaintext binds below to preserve
+        // the address and OS error when the port is already in use.
         if self.config.tls_enabled {
             install_ring_provider();
             let tls_cfg = crate::gateway::config::GatewayTlsConfig {
@@ -1540,7 +1616,7 @@ impl GatewayServer {
             tokio::spawn(async move {
                 let _ = shutdown.await;
                 stop.cancel();
-                shutdown_handle.graceful_shutdown(Some(Duration::from_secs(3)));
+                shutdown_handle.graceful_shutdown(Some(NETWORK_DRAIN_TIMEOUT));
             });
             axum_server::bind_rustls(self.addr, tls)
                 .handle(handle)
@@ -1562,19 +1638,24 @@ impl GatewayServer {
         let stop = tokio_util::sync::CancellationToken::new();
         let _stop_on_drop = stop.clone().drop_guard();
         let router = self.network_router(state, stop.clone(), false);
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(async move {
-            let _ = shutdown.await;
-            stop.cancel();
-        })
-        .await
-        .map_err(|e| GatewayError::ConnectionError(e.to_string()))?;
-        Ok(())
+        let handle = axum_server::Handle::new();
+        let serve = axum_server::Server::<SocketAddr>::from_listener(listener)
+            .handle(handle.clone())
+            .serve(router.into_make_service_with_connect_info::<SocketAddr>());
+        tokio::pin!(serve);
+        let result = tokio::select! {
+            result = &mut serve => result,
+            _ = shutdown => {
+                stop.cancel();
+                handle.graceful_shutdown(Some(NETWORK_DRAIN_TIMEOUT));
+                serve.await
+            }
+        };
+        result.map_err(|e| GatewayError::ConnectionError(e.to_string()))
     }
 }
+
+const NETWORK_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Install the process-wide rustls crypto provider once (idempotent). Native
 /// TLS tiers need a default `CryptoProvider` installed before the first
@@ -1676,122 +1757,59 @@ pub enum GatewayError {
 #[cfg(test)]
 mod tests {
     #[tokio::test]
-    #[serial_test::serial(pty_global_manager)]
-    async fn terminal_disabled_router_does_not_initialize_manager() {
-        // A fresh process makes an untouched OnceLock observable regardless of test order.
-        const CHILD: &str = "ALEPH_TERMINAL_DISABLED_BOOT_PROBE";
-        if std::env::var_os(CHILD).is_none() {
-            let result = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "gateway::server::tests::terminal_disabled_router_does_not_initialize_manager",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}{}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
-            return;
-        }
-        assert!(crate::gateway::pty::try_manager().is_none());
-        let unwired = super::GatewayServer::new("127.0.0.1:0".parse().unwrap());
-        let _router = unwired.build_router();
-        assert!(crate::gateway::pty::try_manager().is_none());
-        let mut config = crate::Config::default();
-        config.policies.terminal.enabled = false;
-        let mut server = super::GatewayServer::new("127.0.0.1:0".parse().unwrap());
-        server.set_application_config(crate::sync_primitives::Arc::new(tokio::sync::RwLock::new(
-            config,
-        )));
-        let _router = server.build_router();
-        assert!(
-            crate::gateway::pty::try_manager().is_none(),
-            "disabled router initialized Terminal"
-        );
-        assert!(!crate::gateway::pty::manager::frame_admits(
-            "pty.screen",
-            Some(&serde_json::json!({"provider_generation": 1}))
-        ));
-        let response = crate::gateway::handlers::pty::handle_list(
-            crate::gateway::protocol::JsonRpcRequest::new("pty.list", None, None),
-        )
-        .await;
-        assert!(response.error.is_none());
-        assert!(
-            crate::gateway::pty::try_manager().is_none(),
-            "list initialized Terminal"
-        );
-    }
+    async fn registered_terminal_discovery_and_config_keep_the_provider_cold() {
+        use crate::capability::provider::ProviderState;
+        use crate::gateway::capability_terminal_tests::terminal_tool_domain_with_config;
+        use crate::gateway::protocol::JsonRpcRequest;
+        use serde_json::json;
 
-    #[tokio::test]
-    #[serial_test::serial(pty_global_manager)]
-    async fn terminal_enabled_router_uses_live_intent_and_one_driver() {
-        if let Some(manager) = crate::gateway::pty::try_manager()
-            .filter(|manager| manager.lifecycle_snapshot().driver_active)
-        {
-            manager.deactivate().await.unwrap();
-        }
-        let config = Arc::new(RwLock::new(crate::Config::default()));
+        let mut initial = crate::Config::default();
+        initial.policies.terminal.enabled = false;
+        let config = Arc::new(RwLock::new(initial));
+        let (_facade, source, _, _) =
+            terminal_tool_domain_with_config(Default::default(), config.clone());
         let mut server = GatewayServer::new("127.0.0.1:0".parse().unwrap());
-        server.set_application_config(config.clone());
+        server.register_terminal_handlers(source.clone());
         let _router = server.build_router();
-        let manager = crate::gateway::pty::try_manager().expect("enabled boot");
-        let first = manager.ready_generation().unwrap();
-        let _router = server.build_router();
-        assert_eq!(manager.ready_generation().unwrap(), first);
-        let sid = manager
-            .spawn(&crate::gateway::pty::SpawnOptions::default())
-            .unwrap()
-            .session_id;
+        let initial = source.native_lifecycle_snapshot().unwrap();
+        assert_eq!(initial.state, ProviderState::Disabled);
+        assert!(initial.active_revision.is_none());
+        let (provider, _) = source.native_provider_generation().unwrap();
+        let result = server
+            .handlers()
+            .handle(&JsonRpcRequest::new("pty.list", None, Some(json!(1))))
+            .await;
+        assert!(result.error.is_none(), "registered list: {:?}", result.error);
+        assert_eq!(result.result.unwrap()["sessions"], json!([]));
+        let result = server
+            .handlers()
+            .handle(&JsonRpcRequest::new(
+                "pty.attach",
+                Some(json!({"session_id": "unknown"})),
+                Some(json!(2)),
+            ))
+            .await;
+        assert!(result.error.is_some());
+        assert_eq!(source.native_lifecycle_snapshot().unwrap(), initial);
 
-        config.write().await.policies.terminal.enabled = false;
-        let disabled = config.read().await;
-        let applied = crate::config::live_apply::apply_live_sections(
-            &disabled,
-            &["policies.terminal"],
-            Some(server.event_bus()),
-            None,
-        )
-        .await;
-        assert!(manager.ready_generation().is_err());
-        assert!(manager.write_at(first, &sid, b"refused").is_err());
-        assert!(applied.contains(&"policies.terminal"));
-        assert_eq!(crate::gateway::pty::manager::test_driver_id(manager), None);
-        drop(disabled);
-        let _router = server.build_router();
-        assert_eq!(
-            manager.lifecycle_snapshot().state,
-            crate::capability::provider::ProviderState::Stopped
-        );
-
-        config.write().await.policies.terminal.enabled = true;
-        let enabled = config.read().await;
-        assert!(crate::config::live_apply::apply_live_sections(
-            &enabled,
-            &["policies.terminal"],
-            Some(server.event_bus()),
-            None,
-        )
-        .await
-        .contains(&"policies.terminal"));
-        drop(enabled);
-        assert!(manager.ready_generation().unwrap() > first);
-        config.write().await.policies.terminal.enabled = false;
-        let disabled = config.read().await;
-        assert!(crate::config::live_apply::apply_live_sections(
-            &disabled,
-            &["policies.terminal"],
-            Some(server.event_bus()),
-            None,
-        )
-        .await
-        .contains(&"policies.terminal"));
-        assert_eq!(crate::gateway::pty::manager::test_driver_id(manager), None);
+        for enabled in [true, false] {
+            config.write().await.policies.terminal.enabled = enabled;
+            let current = config.read().await.clone();
+            assert!(crate::config::live_apply::apply_live_sections(
+                &current,
+                &["policies.terminal"],
+                Some(server.event_bus()),
+                Some(&source),
+            )
+            .await
+            .contains(&"policies.terminal"));
+            let (current_provider, _) = source.native_provider_generation().unwrap();
+            assert!(provider.same_instance(&current_provider));
+            let snapshot = source.native_lifecycle_snapshot().unwrap();
+            assert_eq!(snapshot.enabled, enabled);
+            assert_ne!(snapshot.state, ProviderState::Ready);
+            assert!(snapshot.active_revision.is_none());
+        }
     }
 
     use super::super::middleware::MiddlewareChain;

@@ -475,7 +475,10 @@ pub(super) const ORDERLY_BROWSER_STOP_BUDGET: std::time::Duration =
 /// `start_server` (memory/health monitor shutdown, endpoint cleanup,
 /// GatewayStop hooks, plugin stop) runs for supervised SIGTERM stops too, not
 /// just interactive Ctrl-C. The owner awaits cleanup before the process returns.
-pub(super) fn setup_graceful_shutdown(args: &Args) -> tokio::sync::oneshot::Receiver<()> {
+pub(super) fn setup_graceful_shutdown(
+    args: &Args,
+    daemon_shutdown: Arc<tokio::sync::Notify>,
+) -> tokio::sync::oneshot::Receiver<()> {
     use alephcore::gateway::shutdown_forensics::snapshot_shutdown_context;
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
@@ -531,6 +534,10 @@ pub(super) fn setup_graceful_shutdown(args: &Args) -> tokio::sync::oneshot::Rece
         let sigterm = std::future::pending::<()>();
 
         tokio::select! {
+            () = daemon_shutdown.notified() => {
+                let ctx = snapshot_shutdown_context("daemon_rpc", None, false);
+                tracing::warn!("{}", ctx.as_log_line());
+            }
             () = desktop_stop => {
                 let ctx = snapshot_shutdown_context("desktop_host", None, true);
                 tracing::warn!("{}", ctx.as_log_line());
@@ -636,7 +643,8 @@ mod tests {
             );
         }
         assert!(production.contains("shutdown_background_jobs().await"));
-        assert!(production.contains("startup_resources.install_pty(manager)"));
+        assert!(production
+            .contains("startup_resources.install_terminal_source(terminal_source.clone())"));
         assert!(production.contains("startup_resources.finish(result).await"));
         let cleanup_at = production
             .find("startup_resources.cleanup().await")
@@ -650,12 +658,12 @@ mod tests {
         let owner_prefix = alephcore::utils::source_scan::production_prefix(&owner_src);
         assert!(owner_prefix.len() < owner_src.len());
         let owner = alephcore::utils::source_scan::code_text(&owner_prefix);
-        assert!(owner.contains("self.pty = Some(manager)"));
+        assert!(owner.contains("self.terminal_source = Some(source)"));
         assert!(owner.contains("self.cleanup().await"));
-        assert!(owner.contains("if let Some(manager) = self.pty"));
+        assert!(owner.contains("if let Some(source) = &self.terminal_source"));
         let stop_at = owner
-            .find("manager.deactivate().await")
-            .expect("the installed PTY manager must be stopped and joined");
+            .find("source.shutdown_terminal().await")
+            .expect("the installed terminal source must be stopped and joined");
         for teardown in [
             "events.close()",
             "bridge.clone().join().await",

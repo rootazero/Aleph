@@ -66,6 +66,7 @@ pub mod subscription;
 pub mod system_hello;
 pub mod team_topic;
 pub mod telecom_relay;
+pub mod terminal_provider;
 pub mod terminate;
 pub mod thought;
 pub mod tool_permissions;

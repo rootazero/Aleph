@@ -7,7 +7,7 @@ use aleph_protocol::pty::{
 use super::{convert, diff::row_runs, Screen};
 
 impl Screen {
-    pub(crate) fn history(
+    pub fn history(
         &self,
         request: &PtyHistoryRequest,
     ) -> Result<PtyHistoryResponse, PtyHistoryError> {

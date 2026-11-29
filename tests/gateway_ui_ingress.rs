@@ -152,7 +152,7 @@ struct Fixture {
     b: Peer,
     session: String,
     a_credential: String,
-    bus: Arc<alephcore::gateway::event_bus::GatewayEventBus>,
+    terminal: Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>,
     pty: Option<String>,
 }
 
@@ -186,6 +186,15 @@ impl Fixture {
         assert!(host.wait_until_ready().await);
         host.register_special_tool_adapters_with_terminal_source(&tools, None)
             .expect("mount the production canonical UI and terminal adapters");
+        let facade = host.facade();
+        let mut config = alephcore::Config::default();
+        config.agents.defaults.workspace_root = Some(scratch.path().to_owned());
+        let terminal = Arc::new(alephcore::capability::tool_adapters::TerminalCapabilitySource::new(
+            host.specials(), facade.policy(), Arc::downgrade(&facade),
+            Arc::new(tokio::sync::RwLock::new(config)),
+        ));
+        facade.bind_terminal_source(Arc::downgrade(&terminal)).unwrap();
+        terminal.bind_handler().unwrap();
         set_projection_host(host.clone());
         let security = Arc::new(SecurityStore::in_memory().unwrap());
         let tokens = Arc::new(DeviceTokenManager::new(security.clone()));
@@ -237,7 +246,7 @@ impl Fixture {
                 request, context,
             ))
         });
-        let bus = gateway.event_bus().clone();
+        gateway.register_terminal_handlers(terminal.clone());
         let router = gateway.build_router();
         let (stop, stopped) = oneshot::channel();
         let server = tokio::spawn(async move {
@@ -262,7 +271,7 @@ impl Fixture {
             b,
             session: key.to_key_string(),
             a_credential: a_token,
-            bus,
+            terminal,
             pty: None,
         }
     }
@@ -275,14 +284,7 @@ impl Fixture {
             .await
             .expect("fixture server must join")
             .unwrap();
-        if let Some(manager) = alephcore::gateway::pty::try_manager()
-            .filter(|manager| manager.lifecycle_snapshot().driver_active)
-        {
-            tokio::time::timeout(Duration::from_secs(8), manager.deactivate())
-                .await
-                .expect("owned PTY driver must join")
-                .expect("owned PTYs must close");
-        }
+        self.terminal.shutdown_terminal().await.expect("owned terminal companion must settle");
         self.host.close_and_await().await;
     }
 }
@@ -296,13 +298,16 @@ fn operation(attachment: &Value, text: &str) -> Value {
 async fn display_event_and_ack_progress_on_same_authenticated_connection() {
     let mut f = Fixture::new().await;
     let result = AssertUnwindSafe(async {
-        alephcore::gateway::pty::attach_event_bus(f.bus.clone()).unwrap();
-        f.pty = Some(alephcore::gateway::pty::manager().spawn(&alephcore::gateway::pty::SpawnOptions {
-            command: Some(if cfg!(windows) { "cmd.exe" } else { "/bin/cat" }.into()),
-            cwd: Some(f._scratch.path().to_string_lossy().into_owned()),
-            rows: 24, cols: 80, created_by: Some("owner".into()), ..Default::default()
-        }).expect("test-owned real PTY").session_id);
-        pty_survives(&f, "FIX1_BEFORE_UI").await;
+        // The installed integration runner stages a companion beside this executable.
+        if std::env::var_os("ALEPH_TERMINAL_INSTALLED_TEST").is_some() {
+            let spawned = f.a.rpc("pty.spawn", json!({
+                "command": if cfg!(windows) { "cmd.exe" } else { "/bin/cat" },
+                "cwd": f._scratch.path(), "rows": 24, "cols": 80,
+            })).await;
+            f.pty = Some(spawned["result"]["session_id"].as_str()
+                .unwrap_or_else(|| panic!("installed terminal failed to spawn: {spawned}")).into());
+        }
+        pty_survives(&mut f, "FIX1_BEFORE_UI").await;
         let response = f.a.rpc("capabilities.ui.attach", json!({"session_key":f.session})).await;
         assert!(response.get("error").is_none(), "registered attachment must succeed: {response}");
         let attachment = response["result"].clone();
@@ -339,7 +344,7 @@ async fn display_event_and_ack_progress_on_same_authenticated_connection() {
         assert!(completed.get("error").is_none(), "invoke completes only after ack: {completed}");
         let detached = f.a.rpc("capabilities.ui.detach", attachment).await;
         assert!(detached.get("error").is_none());
-        pty_survives(&f, "FIX1_AFTER_DETACH").await;
+        pty_survives(&mut f, "FIX1_AFTER_DETACH").await;
         idempotent_display_waits_and_caches_null(&mut f).await;
         queued_ui_effect_rechecks_identity_and_is_bounded(&mut f).await;
         missing_renderer_timeout_disconnect_and_pty_survival(&mut f).await;
@@ -367,9 +372,8 @@ async fn attach(peer: &mut Peer, session: &str) -> Value {
     response["result"].clone()
 }
 
-async fn pty_survives(f: &Fixture, marker: &str) {
-    let id = f.pty.as_ref().unwrap();
-    let manager = alephcore::gateway::pty::manager();
+async fn pty_survives(f: &mut Fixture, marker: &str) {
+    let Some(id) = &f.pty else { return; };
     let input = if cfg!(windows) {
         // cmd.exe executes on CR. Escape the first underscore so terminal
         // input echo cannot itself satisfy the assertion on command output.
@@ -377,14 +381,13 @@ async fn pty_survives(f: &Fixture, marker: &str) {
     } else {
         format!("{marker}\n")
     };
-    manager
-        .write(id, input.as_bytes())
-        .expect("UI teardown must not close the real PTY input");
+    let input = f.a.rpc("pty.input", json!({"session_id": id, "data": input})).await;
+    assert!(input.get("error").is_none(), "UI teardown closed terminal input: {input}");
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let screen = manager
-                .attach_snapshot(id)
-                .expect("same test-owned PTY still exists");
+            let reply = f.a.rpc("pty.attach", json!({"session_id": id})).await;
+            let screen: aleph_protocol::pty::PtyAttachResponse = serde_json::from_value(reply["result"].clone())
+                .unwrap_or_else(|error| panic!("owned terminal snapshot: {error}: {reply}"));
             if screen
                 .patch
                 .rows

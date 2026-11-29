@@ -716,7 +716,7 @@ impl CapabilityHandlerRegistry {
         &self,
         id: &CapabilityId,
         tree: &crate::capability::ownership::OwnershipTree,
-        commit: impl FnOnce() -> R,
+        commit: impl FnOnce() -> Result<R, crate::capability::facade::ResolveError>,
     ) -> Result<
         (R, crate::capability::events::SourceObservationReceipt),
         crate::capability::facade::ResolveError,
@@ -739,14 +739,14 @@ impl CapabilityHandlerRegistry {
                 &descriptor.owner,
                 &descriptor.lifetime,
                 || {
-                    let result = commit();
+                    let result = commit()?;
                     if let Some(observation) = &capture.observation {
                         observation.mark_committed();
                     }
-                    (result, capture.observation.clone())
+                    Ok((result, capture.observation.clone()))
                 },
             )
-            .map_err(|_| ResolveError::StaleOwner)
+            .map_err(|_| ResolveError::StaleOwner)?
         };
         let (result, running) = if let Some(factory) = self.observations.get() {
             let (result, running) = factory

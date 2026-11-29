@@ -99,7 +99,11 @@ jobs:
           & $installer
           (Join-Path $env:LOCALAPPDATA 'nsh\bin') >> $env:GITHUB_PATH
 
-      - name: Build and package NSH with the bundled server
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Build and package NSH with the bundled server and terminal provider
         shell: bash
         env:
           PLATFORM: ${{ matrix.platform }}
@@ -109,15 +113,48 @@ jobs:
           test "$(rustc -vV | sed -n 's/^host: //p')" = "$TRIPLE"
           read -r _ nsh_version _ <<< "$(nsh --version)"
           test "$nsh_version" = "${NSH_VERSION#v}"
-          cargo build --locked --release -p alephcore --bin aleph-server
+          source scripts/install.sh
+          version=$(tr -d '[:space:]' < VERSION)
+          protocol=$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' shared/protocol/src/terminal_provider.rs)
+          export ALEPH_TERMINAL_PROVIDER_REVISION="$version"
+          cargo build --locked --release -p alephcore -p aleph-terminal-provider --bin aleph-server --bin aleph-terminal-provider
           server="target/release/aleph-server$SUFFIX"
-          scripts/nsh_package.sh --target "$PLATFORM" --out target/nsh-out --server "$server"
+          provider="target/release/aleph-terminal-provider$SUFFIX"
+          scripts/nsh_package.sh --target "$PLATFORM" --out target/nsh-out --server "$server" --provider "$provider"
           mkdir -p target/release-assets
           cp target/nsh-out/Aleph-*-"$PLATFORM"-* target/release-assets/
           if [ -f target/nsh-out/Aleph-setup.exe ]; then
             cp target/nsh-out/Aleph-setup.exe target/release-assets/
           fi
-          cp "$server" "target/release-assets/aleph-server-$TRIPLE$SUFFIX"
+          if [ "$PLATFORM" = macos ]; then
+            # Publish the finalized nested Mach-O bytes, including their signatures.
+            server=target/nsh-out/Aleph.app/Contents/MacOS/aleph-server
+            provider="target/nsh-out/Aleph.app/Contents/MacOS/aleph-providers/terminal/$version/aleph-terminal-provider"
+          fi
+          server_asset="aleph-server-$TRIPLE$SUFFIX"
+          provider_asset="aleph-terminal-provider-$TRIPLE$SUFFIX"
+          cp "$server" "target/release-assets/$server_asset"
+          cp "$provider" "target/release-assets/$provider_asset"
+          printf '%s %s\n' "$version" "$protocol" "$(sha256_file "$server")" "$server_asset" \
+            "$(sha256_file "$provider")" "$provider_asset" > "target/release-assets/aleph-checksums-$TRIPLE.txt"
+          archive=(target/release-assets/Aleph-*-$PLATFORM-*)
+          smoke="$RUNNER_TEMP/aleph-archive-smoke"
+          if [ "$PLATFORM" = windows ]; then
+            smoke="$(cygpath -m "$LOCALAPPDATA")/aleph-archive-smoke"
+          fi
+          mkdir "$smoke"
+          echo "ALEPH_ARCHIVE_SMOKE=$smoke" >> "$GITHUB_ENV"
+          if [ "$PLATFORM" = windows ]; then
+            "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "${archive[0]}" -C "$smoke"
+          else
+            tar -xf "${archive[0]}" -C "$smoke"
+          fi
+          install="$smoke/Aleph"
+          if [ "$PLATFORM" = macos ]; then
+            codesign --verify --deep --strict "$install.app"
+            install="$install.app/Contents/MacOS"
+          fi
+          python qa/terminal/release_install.py "$install" target/release-assets "$TRIPLE"
 
       - name: Verify the Windows installer payload
         if: runner.os == 'Windows'
@@ -131,10 +168,38 @@ jobs:
               "/DIR=`"$install`""
             ) -Wait -PassThru
             if ($process.ExitCode -ne 0) { throw "Aleph setup failed ($($process.ExitCode))" }
-            $expected = (Get-FileHash 'target/release-assets/aleph-server-x86_64-pc-windows-msvc.exe').Hash
-            $actual = (Get-FileHash (Join-Path $install 'aleph-server.exe')).Hash
-            if ($actual -ne $expected) { throw 'Aleph setup installed a different server binary' }
+            python qa/terminal/release_install.py $install target/release-assets x86_64-pc-windows-msvc
+            if ($LASTEXITCODE -ne 0) { throw 'Aleph setup payload verification failed' }
           }
+
+      - name: Exercise the native Terminal provider
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          python -m pip install 'websockets>=15,<17'
+          cargo test --locked -p aleph-terminal-provider
+          install="$ALEPH_ARCHIVE_SMOKE/Aleph"
+          if [ "$PLATFORM" = macos ]; then
+            python qa/terminal/provider_lifecycle.py --server "$install.app/Contents/MacOS/aleph-server" --native-smoke
+          else
+            python qa/terminal/provider_lifecycle.py --server "$install/aleph-server$SUFFIX" --existing-install
+            if [ "$PLATFORM" = windows ]; then
+              python qa/terminal/history_access.py --server "$install/aleph-server$SUFFIX"
+            else
+              sudo unshare --net bash -euc '
+                ip link set lo up
+                ip addr add 192.0.2.23/32 dev lo
+                exec sudo -u "$1" -- "$2" qa/terminal/history_access.py --server "$3"
+              ' bash "$USER" "$(command -v python)" "$install/aleph-server"
+              browser="$RUNNER_TEMP/aleph-panel-browser"
+              npm install --prefix "$browser" --no-audit --no-fund playwright@1.65.1
+              python qa/terminal/panel_live.py --server "$install/aleph-server" \
+                --dist interfaces/webchat/dist --playwright "$browser/node_modules/playwright/index.mjs" \
+                --chromium "$(command -v google-chrome)"
+            fi
+          fi
 
       - uses: actions/upload-artifact@v7
         with:
@@ -176,9 +241,13 @@ jobs:
             "artifacts/Aleph-$version-windows-x86_64.zip"
           )
           for archive in "${archives[@]}"; do test -s "$archive"; done
-          test -s artifacts/aleph-server-aarch64-apple-darwin
-          test -s artifacts/aleph-server-x86_64-unknown-linux-gnu
-          test -s artifacts/aleph-server-x86_64-pc-windows-msvc.exe
+          for triple in aarch64-apple-darwin x86_64-unknown-linux-gnu x86_64-pc-windows-msvc; do
+            suffix=''
+            if [ "$triple" = x86_64-pc-windows-msvc ]; then suffix=.exe; fi
+            test -s "artifacts/aleph-server-$triple$suffix"
+            test -s "artifacts/aleph-terminal-provider-$triple$suffix"
+            test -s "artifacts/aleph-checksums-$triple.txt"
+          done
           if [ -n "$NSH_UPDATE_SECRET_KEY" ]; then
             scripts/nsh_update_manifest.sh --out artifacts "${archives[@]}"
           else

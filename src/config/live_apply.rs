@@ -34,12 +34,42 @@
 use super::reload_impact::{
     dotted_prefix_matches, live_target_for, ReloadImpact, LIVE_SECTIONS, LIVE_SUBSECTIONS,
 };
-use super::Config;
+use super::{Config, TerminalConfig};
+use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::gateway::event_bus::GatewayEventBus;
+use crate::gateway::pty::provider::TerminalConfigReceipt;
+use crate::gateway::pty::TerminalResidual;
 use crate::sync_primitives::Arc;
 
-#[cfg(test)]
-mod terminal_tests;
+pub(crate) const TERMINAL_TARGET: &str = "policies.terminal";
+
+pub(crate) struct TerminalLiveApply(
+    Result<Option<TerminalConfigReceipt>, TerminalResidual>,
+    bool,
+);
+
+impl TerminalLiveApply {
+    pub(crate) async fn wait(self) -> Result<bool, TerminalResidual> {
+        match self.0? {
+            Some(receipt) => receipt.wait().await.map(|()| true),
+            None => Ok(self.1),
+        }
+    }
+}
+
+pub(crate) fn submit_terminal_live(
+    terminal: &TerminalConfig,
+    event_bus: Option<&Arc<GatewayEventBus>>,
+    source: Option<&Arc<TerminalCapabilitySource>>,
+    explicit_reload: bool,
+) -> TerminalLiveApply {
+    let receipt = match (source, event_bus) {
+        (Some(source), Some(_)) => source.submit_terminal_config(terminal, explicit_reload),
+        (Some(source), None) if !terminal.enabled => source.submit_terminal_shutdown(),
+        _ => Ok(None),
+    };
+    TerminalLiveApply(receipt, !terminal.enabled)
+}
 
 /// Hot-apply the sections of `cfg` named by `top_sections` onto the running
 /// runtime, returning the sections that actually landed.
@@ -57,7 +87,39 @@ pub async fn apply_live_sections(
     cfg: &Config,
     top_sections: &[&str],
     event_bus: Option<&Arc<GatewayEventBus>>,
-    terminal_source: Option<&Arc<crate::capability::tool_adapters::TerminalCapabilitySource>>,
+    terminal_source: Option<&Arc<TerminalCapabilitySource>>,
+) -> Vec<&'static str> {
+    let mut applied = apply_live_sections_without_terminal(cfg, top_sections);
+    let requested = top_sections
+        .iter()
+        .any(|section| dotted_prefix_matches(section, TERMINAL_TARGET));
+    if requested
+        && terminal_landed(submit_terminal_live(
+            &cfg.policies.terminal,
+            event_bus,
+            terminal_source,
+            false,
+        ))
+        .await
+    {
+        applied.push(TERMINAL_TARGET);
+    }
+    applied
+}
+
+pub(crate) async fn terminal_landed(apply: TerminalLiveApply) -> bool {
+    match apply.wait().await {
+        Ok(landed) => landed,
+        Err(error) => {
+            tracing::warn!(%error, "terminal live application did not complete");
+            false
+        }
+    }
+}
+
+pub(crate) fn apply_live_sections_without_terminal(
+    cfg: &Config,
+    top_sections: &[&str],
 ) -> Vec<&'static str> {
     let mut applied = Vec::new();
 
@@ -127,61 +189,7 @@ pub async fn apply_live_sections(
             // this function's return value (see `reload_impact::classify`'s
             // doc on the bare "policies" path).
             "policies.spend" => crate::spend::update_policy(cfg.policies.spend.clone()),
-            // The source retains the driver across cancellation/timeout. This
-            // budget bounds async waiting, not synchronous native PTY work.
-            "policies.terminal" => {
-                let apply = async {
-                    if cfg.policies.terminal.enabled {
-                        let Some(bus) = event_bus else {
-                            return Ok(false);
-                        };
-                        if let Some(manager) = crate::gateway::pty::try_manager() {
-                            if manager.lifecycle_snapshot().state
-                                == crate::capability::provider::ProviderState::Stopping
-                            {
-                                manager.deactivate().await?;
-                            }
-                        }
-                        crate::gateway::pty::attach_event_bus(bus.clone())?;
-                        if let (Some(manager), Some(source)) =
-                            (crate::gateway::pty::try_manager(), terminal_source)
-                        {
-                            manager
-                                .bind_capability_source(Arc::downgrade(source))
-                                .map_err(|error| {
-                                    crate::gateway::pty::manager::TerminalResidual {
-                                        generation: manager.lifecycle_snapshot().generation,
-                                        detail: error.to_string(),
-                                    }
-                                })?;
-                        }
-                        return Ok(true);
-                    }
-                    match crate::gateway::pty::try_manager() {
-                        Some(manager) => manager.deactivate().await.map(|()| true),
-                        None => Ok(true),
-                    }
-                };
-                match tokio::time::timeout(std::time::Duration::from_secs(5), apply).await {
-                    Ok(Ok(landed)) => landed,
-                    Ok(Err(error)) => {
-                        tracing::warn!(
-                            %error,
-                            source = ?crate::gateway::pty::try_manager().map(|m| m.lifecycle_snapshot()),
-                            "terminal live apply retained cleanup evidence"
-                        );
-                        false
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            %error,
-                            source = ?crate::gateway::pty::try_manager().map(|m| m.lifecycle_snapshot()),
-                            "terminal live apply exceeded its async wait budget"
-                        );
-                        false
-                    }
-                }
-            }
+            "policies.terminal" => continue,
             // `[search]`'s handle is a boot-installed `SearchHandle`: an
             // `ArcSwap` over the whole `SearchRegistry` plus the vault handle
             // the rebuild needs, because `SearchBackendConfig::api_key` is
@@ -279,89 +287,6 @@ mod tests {
                  the runtime would be poked while the response says 'restart required'"
             );
         }
-    }
-
-    #[tokio::test]
-    #[serial_test::serial(pty_global_manager)]
-    async fn terminal_explicit_cold_enable_uses_supplied_bus() {
-        const CHILD: &str = "ALEPH_TERMINAL_LIVE_CONFIG_CHILD";
-        if std::env::var_os(CHILD).is_none() {
-            let result = std::process::Command::new(std::env::current_exe().unwrap())
-                .args([
-                    "--exact",
-                    "config::live_apply::tests::terminal_explicit_cold_enable_uses_supplied_bus",
-                    "--nocapture",
-                ])
-                .env(CHILD, "1")
-                .output()
-                .unwrap();
-            assert!(
-                result.status.success(),
-                "{}{}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
-            return;
-        }
-        assert!(crate::gateway::pty::try_manager().is_none());
-        let mut cfg = Config::default();
-        cfg.policies.terminal.enabled = false;
-        assert_eq!(
-            apply_live_sections(&cfg, &["policies.terminal"], None, None).await,
-            vec!["policies.terminal"]
-        );
-        assert!(crate::gateway::pty::try_manager().is_none());
-        cfg.policies.terminal.enabled = true;
-        assert!(
-            apply_live_sections(&cfg, &["policies.terminal"], None, None)
-                .await
-                .is_empty()
-        );
-        assert!(crate::gateway::pty::try_manager().is_none());
-        let bus = Arc::new(GatewayEventBus::new());
-        let applied = apply_live_sections(&cfg, &["policies.terminal"], Some(&bus), None).await;
-        assert_eq!(
-            applied,
-            vec!["policies.terminal"],
-            "explicit context must permit enable after cold boot"
-        );
-        cfg.policies.terminal.enabled = false;
-        assert!(
-            apply_live_sections(&cfg, &["policies.terminal"], Some(&bus), None)
-                .await
-                .contains(&"policies.terminal")
-        );
-        assert_eq!(
-            crate::gateway::pty::manager::test_driver_id(crate::gateway::pty::manager()),
-            None
-        );
-    }
-
-    #[tokio::test]
-    #[serial_test::serial(pty_global_manager)]
-    async fn terminal_disable_reports_live_only_after_join() {
-        if let Some(manager) = crate::gateway::pty::try_manager() {
-            manager.deactivate().await.unwrap();
-        }
-        let bus =
-            crate::sync_primitives::Arc::new(crate::gateway::event_bus::GatewayEventBus::new());
-        crate::gateway::pty::attach_event_bus(bus).unwrap();
-        let mut cfg = Config::default();
-        cfg.policies.terminal.enabled = false;
-        let applied = apply_live_sections(&cfg, &["policies.terminal"], None, None).await;
-        assert_eq!(
-            applied,
-            vec!["policies.terminal"],
-            "disable must await the source-owned driver"
-        );
-        let snapshot = crate::gateway::pty::try_manager()
-            .unwrap()
-            .lifecycle_snapshot();
-        assert!(!snapshot.driver_active);
-        assert_eq!(
-            snapshot.state,
-            crate::capability::provider::ProviderState::Stopped
-        );
     }
 
     #[tokio::test]
@@ -840,72 +765,14 @@ mod tests {
         );
     }
 
-    /// The census above (`every_live_section_has_an_apply_arm`) only proves
-    /// the name is on both lists. `known_arms` is a hand-written third copy,
-    /// so a missing `match` arm still passes it — the call falls through to
-    /// `_ => false` and honestly downgrades. This asserts the wire itself: a
-    /// live patch that disables the terminal must reach `close_all`, and the
-    /// target must be reported as applied.
-    ///
-    /// Uses the process-global `pty::manager()` singleton deliberately, not
-    /// a fresh `PtyManager` — the arm under test hardcodes the call to
-    /// `crate::gateway::pty::manager()`, so a local instance would prove
-    /// nothing about the real wire.
-    ///
-    /// ⚠️ That deliberate choice is why the serial key below is mandatory,
-    /// not tidiness. `close_all` kills EVERY live session in the process,
-    /// including the ones `gateway::handlers::pty`'s tests spawn on the same
-    /// singleton and then assert about — and libtest runs this binary's
-    /// tests on parallel threads. Measured before the key was added:
-    /// `cargo test -p alephcore --lib -- gateway::handlers::pty
-    /// config::live_apply` failed 5 runs out of 6, with a DIFFERENT subset
-    /// of the handler tests red each time; the same handler module alone was
-    /// 6/6 green. A full `--lib` run happened not to show it (8/8 clean),
-    /// which is luck, not safety: the pair simply rarely overlaps among
-    /// 17k tests. The counterpart key lives on every test in
-    /// `gateway::handlers::pty::tests` as
-    /// `#[serial_test::parallel(pty_global_manager)]` — they stay parallel
-    /// with each other and only exclude this one — and a source-level census
-    /// in that module fails by name if a new test there forgets it.
     #[tokio::test]
-    #[serial_test::serial(pty_global_manager)]
-    #[serial_test::serial(spend_global_policy)]
-    async fn disabling_the_terminal_live_kills_sessions_through_apply_live_sections() {
-        use crate::gateway::pty::SpawnOptions;
-
-        crate::gateway::pty::manager::activate_test_provider();
-        let mgr = crate::gateway::pty::manager();
-        let sid = mgr
-            .spawn(&SpawnOptions::default())
-            .expect("spawn")
-            .session_id;
-
-        let mut cfg = Config::default();
-        cfg.policies.terminal.enabled = false;
-        let applied = apply_live_sections(&cfg, &["policies"], None, None).await;
-
+    async fn terminal_live_apply_requires_the_mounted_source_for_enable() {
+        let mut config = Config::default();
+        config.policies.terminal.enabled = true;
+        let applied = apply_live_sections(&config, &["policies.terminal"], None, None).await;
+        assert!(!applied.contains(&"policies.terminal"));
+        config.policies.terminal.enabled = false;
+        let applied = apply_live_sections(&config, &["policies.terminal"], None, None).await;
         assert!(applied.contains(&"policies.terminal"));
-        assert_eq!(crate::gateway::pty::manager::test_driver_id(mgr), None);
-        assert_eq!(
-            mgr.lifecycle_snapshot().state,
-            crate::capability::provider::ProviderState::Stopped
-        );
-        cfg.policies.terminal.enabled = true;
-        assert!(
-            apply_live_sections(&cfg, &["policies"], mgr.current_bus().as_ref(), None)
-                .await
-                .contains(&"policies.terminal")
-        );
-        assert!(
-            mgr.list().iter().all(|s| s.session_id != sid || s.closed),
-            "the in-flight session must be gone, not merely reported gone"
-        );
-        cfg.policies.terminal.enabled = false;
-        assert!(
-            apply_live_sections(&cfg, &["policies.terminal"], None, None)
-                .await
-                .contains(&"policies.terminal")
-        );
-        assert_eq!(crate::gateway::pty::manager::test_driver_id(mgr), None);
     }
 }

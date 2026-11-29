@@ -1,17 +1,19 @@
 //! Real write surfaces share one Terminal source and the existing Gateway bus.
-use super::{handle_patch_config, handle_reload_with_subsystems};
-use crate::builtin_tools::self_config::{SelfConfigArgs, SelfConfigTool};
+use super::reload_with_terminal_source;
+use crate::builtin_tools::self_config::SelfConfigArgs;
 use crate::capability::provider::ProviderState;
 use crate::config::backup::ConfigBackup;
 use crate::config::patcher::ConfigPatcher;
 use crate::config::Config;
+use crate::executor::builtin_registry::{BuiltinToolConfig, BuiltinToolRegistry};
+use crate::executor::ToolRegistry;
+use crate::gateway::capability_terminal_tests::terminal_tool_domain_with_config;
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::hot_reload::{ConfigWatcher, ConfigWatcherConfig};
 use crate::gateway::protocol::JsonRpcRequest;
-use crate::gateway::pty;
+use crate::gateway::pty::provider_install::tests::{install_metadata, stage_revision};
 use crate::gateway::security::{SecurityStore, SharedTokenManager};
 use crate::sync_primitives::Arc;
-use crate::tools::AlephTool;
 use serde_json::json;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
@@ -39,7 +41,8 @@ fn child_only(test: &str, marker: &str) -> bool {
         .output()
         .unwrap();
     assert!(
-        result.status.success(),
+        result.status.success()
+            && String::from_utf8_lossy(&result.stdout).contains(&format!("{marker}:completed")),
         "{}{}",
         String::from_utf8_lossy(&result.stdout),
         String::from_utf8_lossy(&result.stderr)
@@ -65,17 +68,17 @@ fn watcher() -> Arc<ConfigWatcher> {
     )
 }
 
-fn tool_update(enabled: bool) -> SelfConfigArgs {
-    SelfConfigArgs::UpdateConfig {
+fn tool_update(enabled: bool) -> serde_json::Value {
+    serde_json::to_value(SelfConfigArgs::UpdateConfig {
         config_path: "policies.terminal.enabled".into(),
         config_value: json!(enabled),
         dry_run: false,
         verify: false,
-    }
+    })
+    .unwrap()
 }
 
 #[tokio::test]
-#[serial_test::serial(pty_global_manager)]
 #[serial_test::serial(spend_global_policy, search_live_handle, subagent_concurrency_cap)]
 async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
     if !child_only("gateway::handlers::config::terminal_tests::terminal_cold_patch_self_config_noop_and_explicit_reload_recovery", "ALEPH_TERMINAL_SURFACES_CHILD") { return; }
@@ -86,185 +89,109 @@ async fn terminal_cold_patch_self_config_noop_and_explicit_reload_recovery() {
     initial.save_to_file(&path).unwrap();
     let config = Arc::new(RwLock::new(initial));
     let mut server = crate::gateway::server::GatewayServer::new("127.0.0.1:0".parse().unwrap());
-    server.set_application_config(config.clone());
-    let _router = server.build_router();
+    let (_facade, source, _, _) =
+        terminal_tool_domain_with_config(Default::default(), config.clone());
+    server.register_terminal_handlers(source.clone());
+    server.register_config_reload_handler(watcher(), config.clone());
     let bus = server.event_bus().clone();
-    let mut events = bus.subscribe();
     let patcher = Arc::new(
         ConfigPatcher::new(
             config.clone(),
             path.clone(),
             ConfigBackup::new(home.join("backups"), 10),
         )
-        .with_event_bus(bus.clone()),
+        .with_event_bus(bus.clone())
+        .with_terminal_capability_source(source.clone()),
     );
-    let tool = SelfConfigTool::new("terminal-fixture")
-        .unwrap()
-        .with_config(config.clone())
-        .with_patcher(patcher.clone());
-    assert!(
-        pty::try_manager().is_none(),
-        "wiring contexts must remain cold"
-    );
+    let tools = BuiltinToolRegistry::with_config(BuiltinToolConfig {
+        config: Some(config.clone()),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    tools.set_config_patcher(patcher.clone());
+    assert!(tools.get_tool("self_config").is_some());
     let vault = Arc::new(SharedTokenManager::new(
         Arc::new(SecurityStore::in_memory().unwrap()),
         home.join("test.vault"),
     ));
+    server.register_config_patch_handler(patcher.clone(), vault);
+    let _router = server.build_router();
+    let initial = source.native_lifecycle_snapshot().unwrap();
+    assert_eq!(
+        (initial.state, initial.generation),
+        (ProviderState::Disabled, 0)
+    );
     let mut patch = rpc("config.patch");
     patch.params = Some(json!({"path":"policies.terminal.enabled", "patch":true}));
-    let response = handle_patch_config(patch, patcher.clone(), bus.clone(), vault).await;
-    let result = response.result.unwrap();
+    let result = server.handlers().handle(&patch).await.result.unwrap();
     assert_eq!(result["success"], true);
     assert_eq!(result["reload_impact"]["kind"], "live");
-    let first = pty::manager().ready_generation().unwrap();
-    let _router = server.build_router();
-    assert_eq!(pty::manager().ready_generation().unwrap(), first);
-    let session = pty::manager()
-        .spawn(&pty::SpawnOptions::default())
-        .unwrap()
-        .session_id;
-    pty::manager()
-        .write(
-            &session,
-            if cfg!(windows) {
-                b"echo TERMINAL_LIVE_CONFIG_OK\r\n"
-            } else {
-                b"printf 'TERMINAL_LIVE_CONFIG_OK'\n"
-            },
-        )
+    let (provider, generation) = source.native_provider_generation().unwrap();
+    assert_eq!(provider.snapshot(), (ProviderState::Cold, 0));
+    let disabled_snapshot = patcher.list_backups().unwrap().pop().unwrap().timestamp;
+
+    let disabled = tools
+        .execute_tool("self_config", tool_update(false))
+        .await
         .unwrap();
-    let frame = tokio::time::timeout(Duration::from_secs(10), async {
-        loop {
-            let raw = events.recv().await.unwrap();
-            let event: serde_json::Value = serde_json::from_str(&raw).unwrap();
-            if event["topic"] == "pty.screen"
-                && event["data"]["session_id"] == session
-                && raw.contains("TERMINAL_LIVE_CONFIG_OK")
-            {
-                break event;
-            }
-        }
-    })
-    .await
-    .expect("a real PTY screen frame on the original Gateway bus");
-    assert_eq!(frame["data"]["provider_generation"], first);
-    let shell = pty::manager::test_session(pty::manager(), &session).unwrap();
-    let (driver, release) = pty::manager::hold_test_driver(pty::manager());
-    tokio::time::pause();
-    let disabled = AlephTool::call(&tool, tool_update(false)).await.unwrap();
-    assert!(
-        disabled.success,
-        "persistence succeeds independently of live apply"
-    );
-    assert_eq!(disabled.data.unwrap()["reload_impact"]["kind"], "restart");
-    assert!(
-        !Config::load_from_file(&path)
-            .unwrap()
-            .policies
-            .terminal
-            .enabled
-    );
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), Some(driver));
-    assert_eq!(
-        pty::manager().lifecycle_snapshot().state,
-        ProviderState::Stopping
-    );
-    assert!(
-        shell.is_closed(),
-        "source cleanup must close the actual shell"
-    );
-    assert!(
-        pty::manager::test_session(pty::manager(), &session).is_none(),
-        "cleanup removed the source-owned session"
-    );
+    assert_eq!(disabled["data"]["reload_impact"]["kind"], "live");
+    assert_eq!(provider.snapshot(), (ProviderState::Disabled, generation));
     let saved = std::fs::read(&path).unwrap();
     let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
     let backups = patcher.list_backups().unwrap().len();
-    let noop = AlephTool::call(&tool, tool_update(false)).await.unwrap();
-    assert!(noop.message.contains("no change applied"));
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), Some(driver));
+    let noop = tools
+        .execute_tool("self_config", tool_update(false))
+        .await
+        .unwrap();
+    assert!(noop["message"]
+        .as_str()
+        .unwrap()
+        .contains("no change applied"));
     assert_eq!(std::fs::read(&path).unwrap(), saved);
     assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
     assert_eq!(patcher.list_backups().unwrap().len(), backups);
-    let no_retry = patcher
-        .apply(crate::config::patcher::PatchRequest {
-            path: "policies.terminal.enabled".into(),
-            patch: json!(false),
-            dry_run: false,
-            health_check: false,
-        })
-        .await
-        .unwrap();
-    assert!(no_retry.diff.is_empty());
-    assert!(no_retry.live_applied.is_empty());
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), Some(driver));
-    release.send(()).unwrap();
-    let watcher = watcher();
-    let recovered = handle_reload_with_subsystems(
-        rpc("config.reload"),
-        watcher.clone(),
-        config.clone(),
-        bus.clone(),
-    )
-    .await
-    .result
-    .unwrap();
-    assert!(recovered["reloaded"]
-        .as_array()
-        .unwrap()
-        .contains(&json!("live:policies.terminal")));
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), None);
-    assert_eq!(
-        pty::manager().lifecycle_snapshot().state,
-        ProviderState::Stopped
-    );
-    let enabled = AlephTool::call(&tool, tool_update(true)).await.unwrap();
-    assert_eq!(enabled.data.unwrap()["reload_impact"]["kind"], "live");
-    assert!(pty::manager().ready_generation().unwrap() > first);
-    assert!(pty::manager().admit_generation(first).is_err());
-    let (_, release) = pty::manager::hold_test_driver(pty::manager());
-    // Cancellation after a real persisted disable must recover through the same RPC too.
-    {
-        let mut stop = std::pin::pin!(AlephTool::call(&tool, tool_update(false)));
-        std::future::poll_fn(|cx| {
-            assert!(stop.as_mut().poll(cx).is_pending());
-            if pty::manager().lifecycle_snapshot().state == ProviderState::Stopping {
-                return Poll::Ready(());
-            }
-            cx.waker().wake_by_ref();
-            Poll::Pending
-        })
-        .await;
-    }
-    assert!(pty::manager::test_driver_id(pty::manager()).is_some());
-    release.send(()).unwrap();
-    let recovered = handle_reload_with_subsystems(rpc("config.reload"), watcher, config, bus)
+    patch.params = Some(json!({"path":"policies.terminal.enabled", "patch":false}));
+    let no_retry = server.handlers().handle(&patch).await.result.unwrap();
+    assert_eq!(no_retry["diff"], json!([]));
+    assert!(no_retry.get("live_applied").is_none());
+
+    let reloaded = server
+        .handlers()
+        .handle(&rpc("config.reload"))
         .await
         .result
         .unwrap();
-    assert!(recovered["reloaded"]
+    assert!(reloaded["reloaded"]
         .as_array()
         .unwrap()
         .contains(&json!("live:policies.terminal")));
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), None);
-    // A cancelled persisted update must not poison the shared patcher's mtime fence.
-    let enabled = AlephTool::call(&tool, tool_update(true)).await.unwrap();
-    assert!(
-        enabled.success,
-        "a subsequent update must not conflict with its own cancelled write"
-    );
-    assert_eq!(enabled.data.unwrap()["reload_impact"]["kind"], "live");
-    let disabled = AlephTool::call(&tool, tool_update(false)).await.unwrap();
-    assert!(disabled.success);
-    assert_eq!(disabled.data.unwrap()["reload_impact"]["kind"], "live");
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), None);
+    assert_eq!(provider.snapshot(), (ProviderState::Disabled, generation));
+    let enabled = tools
+        .execute_tool("self_config", tool_update(true))
+        .await
+        .unwrap();
+    assert_eq!(enabled["data"]["reload_impact"]["kind"], "live");
+    assert_eq!(provider.snapshot(), (ProviderState::Cold, generation));
+    let args = serde_json::to_value(SelfConfigArgs::RollbackConfig {
+        timestamp: Some(disabled_snapshot),
+        dry_run: false,
+    })
+    .unwrap();
+    let result = tools.execute_tool("self_config", args).await.unwrap();
+    assert!(result["data"]["live_applied"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("policies.terminal")));
+    assert!(!config.read().await.policies.terminal.enabled);
+    assert_eq!(provider.snapshot(), (ProviderState::Disabled, generation));
+    println!("ALEPH_TERMINAL_SURFACES_CHILD:completed");
 }
 
 #[tokio::test]
-#[serial_test::serial(pty_global_manager)]
 #[serial_test::serial(spend_global_policy, search_live_handle, subagent_concurrency_cap)]
-async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_intent() {
-    if !child_only("gateway::handlers::config::terminal_tests::terminal_reload_releases_write_guard_and_applies_the_newest_shared_intent", "ALEPH_TERMINAL_RELOAD_ORDER_CHILD") { return; }
+async fn terminal_reload_releases_config_guard_before_the_lifecycle_receipt() {
+    if !child_only("gateway::handlers::config::terminal_tests::terminal_reload_releases_config_guard_before_the_lifecycle_receipt", "ALEPH_TERMINAL_RELOAD_ORDER_CHILD") { return; }
     let path =
         std::path::PathBuf::from(std::env::var_os("ALEPH_HOME").unwrap()).join("config.toml");
     let mut disk = Config::default();
@@ -272,13 +199,18 @@ async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_inte
     disk.save_to_file(&path).unwrap();
     let config = Arc::new(RwLock::new(Config::default()));
     let bus = Arc::new(GatewayEventBus::new());
-    let first = pty::attach_event_bus(bus.clone()).unwrap();
+    let (_facade, source, _, _) =
+        terminal_tool_domain_with_config(Default::default(), config.clone());
+    let (_installation, server, _) = install_metadata();
+    source.mount_terminal(server, bus.clone()).unwrap();
+    let (provider, generation) = source.native_provider_generation().unwrap();
     let held_read = config.read().await;
-    let mut reload = std::pin::pin!(handle_reload_with_subsystems(
+    let mut reload = std::pin::pin!(reload_with_terminal_source(
         rpc("config.reload"),
         watcher(),
         config.clone(),
-        bus.clone()
+        bus.clone(),
+        Some(source.clone()),
     ));
     // Keep the reload's installation write queued, then put another writer behind it.
     std::future::poll_fn(|cx| {
@@ -301,40 +233,155 @@ async fn terminal_reload_releases_write_guard_and_applies_the_newest_shared_inte
             .as_mut()
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending(),
-        "reload must release its installation guard and wait for a fresh read"
+        "reload should be waiting on the submitted lifecycle receipt"
     );
-    let Poll::Ready(mut latest) = newer.as_mut().poll(&mut Context::from_waker(Waker::noop()))
-    else {
+    let Poll::Ready(latest) = newer.as_mut().poll(&mut Context::from_waker(Waker::noop())) else {
         panic!("reload retained the write guard across live apply")
     };
     assert!(
         !latest.policies.terminal.enabled,
         "reload installed disk intent first"
     );
-    latest.policies.terminal.enabled = true;
-    latest.save_to_file(&path).unwrap();
     drop(latest);
     let result = reload.await.result.unwrap();
     assert!(result["reloaded"]
         .as_array()
         .unwrap()
         .contains(&json!("live:policies.terminal")));
-    assert!(config.read().await.policies.terminal.enabled);
-    assert_eq!(
-        pty::manager().ready_generation().unwrap(),
-        first,
-        "apply used newest enabled intent, without stopping the ready source"
-    );
-    disk.policies.terminal.enabled = false;
+    assert!(!config.read().await.policies.terminal.enabled);
+    assert_eq!(provider.snapshot(), (ProviderState::Disabled, generation));
+    disk.policies.terminal.enabled = true;
     disk.save_to_file(&path).unwrap();
-    let result =
-        handle_reload_with_subsystems(rpc("config.reload"), watcher(), config.clone(), bus)
-            .await
-            .result
-            .unwrap();
+    let result = reload_with_terminal_source(
+        rpc("config.reload"),
+        watcher(),
+        config.clone(),
+        bus,
+        Some(source),
+    )
+    .await
+    .result
+    .unwrap();
     assert!(result["reloaded"]
         .as_array()
         .unwrap()
         .contains(&json!("live:policies.terminal")));
-    assert_eq!(pty::manager::test_driver_id(pty::manager()), None);
+    assert_eq!(result["terminal_provider"]["desired_revision"], "26.9.1");
+    assert!(result["terminal_provider"]["active_revision"].is_null());
+    assert_eq!(provider.snapshot(), (ProviderState::Cold, generation));
+    println!("ALEPH_TERMINAL_RELOAD_ORDER_CHILD:completed");
+}
+
+#[tokio::test]
+#[ignore = "set ALEPH_TASK4A_COMPANION and ALEPH_TASK5A_REPLACEMENT to built companions"]
+#[serial_test::serial(spend_global_policy, search_live_handle, subagent_concurrency_cap)]
+async fn terminal_provider_registered_revision_patch_and_rollback_replace_the_active_generation() {
+    use crate::gateway::pty::provider_install::tests::{install_companion, select_default};
+
+    let (installed, executable) = install_companion();
+    let replacement = std::env::var_os("ALEPH_TASK5A_REPLACEMENT").unwrap();
+    let alternate_revision = format!("{}-alt", env!("CARGO_PKG_VERSION"));
+    stage_revision(
+        installed.path(),
+        &alternate_revision,
+        std::path::Path::new(&replacement),
+    );
+    let mut initial = Config::default();
+    initial.policies.terminal.enabled = true;
+    initial.agents.defaults.workspace_root = Some(installed.path().join("workspace"));
+    let path = installed.path().join("config.toml");
+    initial.save_to_file(&path).unwrap();
+    let config = Arc::new(RwLock::new(initial));
+    let mut server = crate::gateway::server::GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    let (_facade, source, _, _) =
+        terminal_tool_domain_with_config(Default::default(), config.clone());
+    let bus = server.event_bus().clone();
+    source.mount_terminal(executable, bus.clone()).unwrap();
+    server.register_terminal_handlers(source.clone());
+    let patcher = Arc::new(
+        ConfigPatcher::new(
+            config.clone(),
+            path.clone(),
+            ConfigBackup::new(installed.path().join("backups"), 10),
+        )
+        .with_event_bus(bus)
+        .with_terminal_capability_source(source.clone()),
+    );
+    let vault = Arc::new(SharedTokenManager::new(
+        Arc::new(SecurityStore::in_memory().unwrap()),
+        installed.path().join("test.vault"),
+    ));
+    server.register_config_patch_handler(patcher.clone(), vault);
+    let _router = server.build_router();
+    let cold = config.read().await.policies.terminal.clone();
+    source
+        .submit_terminal_config(&cold, true)
+        .unwrap()
+        .unwrap()
+        .wait()
+        .await
+        .unwrap();
+    let cold = source.native_lifecycle_snapshot().unwrap();
+    assert_eq!(cold.state, ProviderState::Cold);
+    assert_eq!(cold.generation, 0);
+    assert_eq!(
+        cold.desired_revision.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(cold.active_revision, None);
+    select_default(installed.path(), &alternate_revision);
+    let response = server.handlers().handle(&rpc("pty.spawn")).await;
+    assert!(response.result.is_some(), "{:?}", response.error);
+    let (handle, first) = source.native_provider_generation().unwrap();
+    let active = source.native_lifecycle_snapshot().unwrap();
+    assert_eq!(active.state, ProviderState::Ready);
+    assert_eq!(
+        active.active_revision.as_deref(),
+        Some(alternate_revision.as_str())
+    );
+    assert_eq!(active.desired_revision, active.active_revision);
+    let mut patch = rpc("config.patch");
+    patch.params = Some(
+        json!({"path":"policies.terminal.provider_revision", "patch":env!("CARGO_PKG_VERSION")}),
+    );
+    let response = server.handlers().handle(&patch).await;
+    let patched = response
+        .result
+        .unwrap_or_else(|| panic!("{:?}", response.error));
+    assert_eq!(patched["reload_impact"]["kind"], "live", "{patched}");
+    let active = source.native_lifecycle_snapshot().unwrap();
+    assert_eq!(active.state, ProviderState::Ready);
+    assert_eq!(active.generation, first + 1);
+    assert_eq!(
+        active.active_revision.as_deref(),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+    let backup = patcher.list_backups().unwrap().pop().unwrap();
+    let result = patcher
+        .rollback(Some(&backup.timestamp), false)
+        .await
+        .unwrap();
+    assert!(result.live_applied.contains(&"policies.terminal"));
+    assert_eq!(
+        config.read().await.policies.terminal.provider_revision,
+        None
+    );
+    assert_eq!(
+        Config::load_from_file(&path)
+            .unwrap()
+            .policies
+            .terminal
+            .provider_revision,
+        None
+    );
+    let active = source.native_lifecycle_snapshot().unwrap();
+    assert_eq!(active.state, ProviderState::Ready);
+    assert_eq!(active.generation, first + 2);
+    assert_eq!(
+        active.desired_revision.as_deref(),
+        Some(alternate_revision.as_str())
+    );
+    assert_eq!(active.active_revision, active.desired_revision);
+    assert!(handle.same_instance(&source.native_provider_generation().unwrap().0));
+    source.shutdown_terminal().await.unwrap();
 }

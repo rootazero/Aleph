@@ -531,10 +531,11 @@ impl ZahirFacade {
     ) -> Result<Value, CapabilityInvocationError> {
         let session_id = params.session_id.clone();
         if let Some(captured) = &captured {
-            let manager =
-                crate::gateway::pty::try_manager().ok_or(CapabilityInvocationError::Unavailable)?;
-            let current_generation = manager.lifecycle_snapshot().generation;
-            if !captured.provider_matches(&manager.provider_handle(), current_generation) {
+            let (provider, current_generation) = self
+                .terminal_source()
+                .and_then(|source| source.native_provider_generation())
+                .ok_or(CapabilityInvocationError::Unavailable)?;
+            if !captured.provider_matches(&provider, current_generation) {
                 return Err(CapabilityInvocationError::Resolve(
                     ResolveError::StaleProvider,
                 ));
@@ -845,24 +846,9 @@ impl ZahirFacade {
     pub(crate) fn commit_terminal_session<R>(
         &self,
         id: &CapabilityId,
-        commit: impl FnOnce() -> R,
+        commit: impl FnOnce() -> Result<R, ResolveError>,
     ) -> Result<(R, crate::capability::events::SourceObservationReceipt), ResolveError> {
         self.specials.commit_source(id, &self.tree, commit)
-    }
-
-    /// Roll back one exact, unclaimed registration without creating a tombstone.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "paired with the test-injected post-publication failure path; production registration currently has no later fallible step"
-        )
-    )]
-    pub(crate) fn rollback_terminal_session(
-        &self,
-        token: &crate::capability::ownership::RegistrationToken,
-    ) -> bool {
-        self.tree.rollback_if_matches(token)
     }
 
     /// Revoke one published terminal session without tombstoning an unbound id.
