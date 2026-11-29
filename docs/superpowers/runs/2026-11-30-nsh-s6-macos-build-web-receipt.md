@@ -20,4 +20,13 @@
 | 1100 px | Gateway | `da006138084cbf4507313f388576c9b908baf37532093cc229144e886b92232b` |
 | 1100 px | Trusted proxy | `8df9f57e410e628c27d1cceea57254b0bee6c64265533b162eb6d995baa2a422` |
 
-正式旧 URL 矩阵另行验收。两次把 390 px 与 `--gateway-logs` 同时启动的试跑均在清除 Cookie 附近多收到一条 `daemon.logs` 帧，请求计数 5 对 4。上表将起始视口与日志场景解耦。macOS Remote 夹具的 `security add-trusted-cert` 超过等待时间，按 SHA-256 精确清理测试证书后复核已不存在。当前 macOS 原生 Remote、日志专项与签名安装升级门槛仍待验收。 / The formal URL matrix remains open. Two phone runs combined with the Gateway Logs scenario each observed one extra log frame during the cookie-loss check. The viewport matrix controls width independently. The native Remote run stopped at certificate trust approval and the test certificate was removed by fingerprint. Remote, the log scenario, and signed install/upgrade still require evidence.
+正式旧 URL 矩阵另行验收。macOS Remote 夹具的 `security add-trusted-cert` 超过等待时间，按 SHA-256 精确清理测试证书后复核已不存在。当前 macOS 原生 Remote 与签名安装升级门槛仍待验收。 / The formal URL matrix remains open. The native Remote run stopped at certificate trust approval and the test certificate was removed by fingerprint. Remote and signed install/upgrade still require evidence.
+
+## Gateway Logs 复验 / Gateway Logs retest
+
+最初两次 390 px 日志试跑在删除 Cookie 后仍通过旧页面关联的 socket 发出一条 `daemon.logs`。修正浏览器夹具，访问书签前先关闭旧文档及其连接。双 TLS 重跑均通过，实际断言 Warn 筛选、50 行限制、重载与未知片段、未配对零读取、换为成员身份后只发起一次读取并收到 Core `-32000`，页面不显示受限日志。 / The first two phone runs sent one extra request over the previous document's socket after cookie removal. The test now ends that document before opening the bookmark. Both TLS runs then verified filters, reload, unknown-fragment handling, zero reads before pairing and denial after switching to a member subject.
+
+| TLS | `web-report.json` SHA-256 |
+| --- | --- |
+| Gateway | `51706e86c414fe23aa6b6e38671ee4c384de53dff2086bdd2da953221a5f379d` |
+| Trusted proxy | `1c842a889f43d2e612cfbf029e65ef417a7ab9f0102de06f27138be408b9a01e` |
