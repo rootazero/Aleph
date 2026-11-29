@@ -33,6 +33,11 @@ const DASHBOARD_ROUTES = new Map([
   ["#/dashboard/usage", "usage"],
 ]);
 const SECTION_ROUTES = new Map([...DASHBOARD_ROUTES].map(([path, section]) => [section, path]));
+const SETTINGS_SECTIONS = ["all", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory"];
+const SETTINGS_ROUTES = new Map(SETTINGS_SECTIONS.map((section) => [
+  section === "all" ? "#/settings" : `#/settings/${section}`, section,
+]));
+const SETTINGS_PATHS = new Map([...SETTINGS_ROUTES].map(([path, section]) => [section, path]));
 const MODULE_ROUTES = new Map([
   ["#/dashboard/memory", { module: "aleph:memory-nebula", view: "table" }],
   ["#/memory", { module: "aleph:memory-nebula" }],
@@ -115,6 +120,8 @@ export async function createHost(player, env = globalThis) {
       env.history.replaceState(null, "", "/v1/panel/#/memory?view=table");
     }
     if (location.hash === "#/more" || location.hash === "#/more/") return { overlay: "more" };
+    const settings = SETTINGS_ROUTES.get(location.hash);
+    if (settings) return { settings };
     const section = DASHBOARD_ROUTES.get(location.hash);
     if (section) return { section };
     const moduleRoute = MODULE_ROUTES.get(location.hash);
@@ -477,6 +484,13 @@ export async function createHost(player, env = globalThis) {
           if (data?.overlay === "more") {
             env.history?.pushState(null, "", "/v1/panel/#/more");
             player.hostEvent("aleph.route.changed", { overlay: "more" });
+            return Promise.resolve({ result: null });
+          }
+          if (data?.settings !== undefined) {
+            const path = SETTINGS_PATHS.get(data.settings);
+            if (!path) return Promise.resolve(failure(INVALID_PARAMS, "unknown Web Panel settings section"));
+            env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);
+            player.hostEvent("aleph.route.changed", { settings: data.settings });
             return Promise.resolve({ result: null });
           }
           if (data?.section === null) {

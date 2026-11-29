@@ -1120,6 +1120,18 @@ async function verifySubagents(page, frames, step, shot) {
 
 async function verifyGatewayBehavior(page, frames, step, shot) {
   await page.setViewportSize({ width: 390, height: 844 });
+  const entry = new URL('/v1/panel/', page.url());
+  const open = (section) => page.goto(`${entry.href}#/settings/${section}`);
+  await open('appearance');
+  await page.getByText('Appearance', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Shortcuts', { exact: true }).count(), 0);
+  await open('behavior');
+  await page.getByRole('button', { name: 'Configure reply delivery', exact: true }).waitFor();
+  await page.goBack();
+  await page.getByText('Appearance', { exact: true }).waitFor();
+  await page.goForward();
+  await page.reload();
+  assert.equal(new URL(page.url()).hash, '#/settings/behavior');
   await page.getByRole('button', { name: 'Configure reply delivery', exact: true }).click();
   await page.getByText('Current mode: Progressive', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Complete reply', exact: true }).click();
@@ -1132,7 +1144,9 @@ async function verifyGatewayBehavior(page, frames, step, shot) {
   assert.equal(frames[1].response.result.success, true);
   assert.equal(frames[2].response.result.output_mode, 'instant');
   await page.screenshot({ path: shot('gateway-behavior-narrow') });
-  step('gateway_behavior', { outputMode: 'instant', narrowWidth: 390 });
+  step('gateway_behavior', { outputMode: 'instant', narrowWidth: 390, route: '#/settings/behavior', restoredByHistory: true });
+  await page.getByLabel('Settings', { exact: true }).first().click();
+  await page.waitForURL(entry.href);
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
@@ -1700,8 +1714,8 @@ async function run(fixturePath) {
     if (fixture.team_task_activity) await verifyTeamTaskActivity(page, observationFrames, step, shot);
 
     // 3. Settings → Menu: Capabilities first, Sessions hidden.
-    await page.getByLabel('Settings', { exact: true }).first().click();
     if (behaviorFrames) await verifyGatewayBehavior(page, behaviorFrames, step, shot);
+    await page.getByLabel('Settings', { exact: true }).first().click();
     if (providerSettingsFrames) await verifyProviderSettings(page, providerSettingsFrames, step, shot);
     if (embeddingSettingsFrames) await verifyEmbeddingSettings(page, embeddingSettingsFrames, step, shot);
     if (executionSettingsFrames) await verifyExecutionSettings(page, executionSettingsFrames, step, shot);

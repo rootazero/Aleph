@@ -842,6 +842,20 @@ test("Phone More opens secondary modules and closes after navigation", async () 
   expect(app.shows("text:More modules")).toBe(false);
 });
 
+test("Web Settings bookmarks render only their matching shared section", async () => {
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({}),
+    "aleph.initialRoute": () => ({ settings: "appearance" }),
+  } } });
+  await app.waitFor("Appearance");
+  expect(app.shows("Shortcuts")).toBe(false);
+  await app.host.send("aleph.route.changed", { settings: "all" });
+  await app.waitFor("Shortcuts");
+  await app.host.send("aleph.route.changed", null);
+  await app.waitFor("Gateway: healthy");
+  expect(app.shows("Appearance")).toBe(false);
+});
+
 test("Web More uses a restorable route without replacing the active module", async () => {
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
     ...gateway({}),
