@@ -585,6 +585,8 @@ async fn start_server_body(
         markdown_session_store.clone();
 
     let event_bus = server.event_bus().clone();
+    #[cfg(all(test, windows))]
+    panel_overflow_fixture::watch(&event_bus);
 
     // Shared sink that bumps the `config` state-version + broadcasts a
     // `tools.changed` topic event whenever the tool catalog mutates. Boot
@@ -4403,6 +4405,9 @@ async fn start_server_body(
 
     Ok(())
 }
+
+#[cfg(all(test, windows))]
+mod panel_overflow_fixture;
 
 #[cfg(test)]
 mod tests {
