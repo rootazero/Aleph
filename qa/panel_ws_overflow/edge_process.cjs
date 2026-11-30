@@ -49,7 +49,8 @@ async function launchEdge(profile, out, env) {
       if (spawnError) throw spawnError;
       assert(!finished, `Edge exited before attaching (code ${detail.exit}, signal ${detail.signal})`);
       const endpoint = await fs.readFile(portFile, 'utf8').catch(error => {
-        if (error.code !== 'ENOENT') throw error;
+        // Edge can hold the Windows file open while publishing the endpoint.
+        if (error.code !== 'ENOENT' && error.code !== 'EBUSY') throw error;
         return '';
       });
       const [port, socket] = endpoint.trim().split(/\r?\n/);
