@@ -3866,11 +3866,12 @@ pub(crate) mod tests {
         const OLD_ANSWER: &str = "previous durable answer";
         const PARTIAL: &str = "durable partial text";
         const FINAL: &str = "latest finished answer";
-        for (terminal, durable_user) in [
-            ("run_error", false),
-            ("run_error", true),
-            ("run_complete", false),
-            ("run_complete", true),
+        for (terminal, durable_user, earlier_source) in [
+            ("run_error", false, false),
+            ("run_error", true, false),
+            ("run_complete", false, false),
+            ("run_complete", true, false),
+            ("run_error", true, true),
         ] {
             let owner = leptos::prelude::Owner::new();
             owner.with(|| {
@@ -3934,6 +3935,22 @@ pub(crate) mod tests {
                     let first = rpc.try_recv().unwrap();
                     assert_eq!(first.method, "chat.history");
                     if failed {
+                        if earlier_source {
+                            crate::views::chat::events::apply_trace_event(
+                                chat, workspace, RUN,
+                                &json!({"kind": "turn_started", "iteration": 2}),
+                                crate::i18n::Locale::en,
+                            );
+                        }
+                        let preview = if earlier_source {
+                            "new Think preview"
+                        } else if durable_user {
+                            "text continues live"
+                        } else {
+                            "more live text"
+                        };
+                        emit("response_chunk", json!({"delta": preview}));
+                        assert_eq!(chat.assistant_text_for_run(RUN), preview);
                         emit(terminal, json!({"error": "provider disconnected"}));
                     } else {
                         emit(
@@ -3963,10 +3980,16 @@ pub(crate) mod tests {
                             "role": "user", "content": "persisted question", "run_id": RUN,
                         }));
                     }
-                    history.push(json!({
-                        "role": "assistant", "content": "earlier durable step", "run_id": RUN,
-                    }));
-                    history.push(json!({"role": "assistant", "content": PARTIAL, "run_id": RUN}));
+                    if !earlier_source {
+                        history.push(json!({
+                            "role": "assistant", "content": "earlier durable step", "run_id": RUN,
+                        }));
+                    }
+                    let mut last = json!({"role": "assistant", "content": PARTIAL, "run_id": RUN});
+                    if earlier_source {
+                        last["source_seq"] = json!(29);
+                    }
+                    history.push(last);
                     retry
                         .response_tx
                         .send(Ok(json!({"messages": history})))
@@ -3976,9 +3999,16 @@ pub(crate) mod tests {
                     assert_eq!(trace.method, "trace.by_runs");
                     assert_eq!(trace.params["run_ids"], json!([RUN]));
                     let trace_result = json!({"Success": {"output": "trace output"}});
+                    let step_text = if earlier_source {
+                        json!({"kind": "text_emitted", "iteration": 1, "stream": "final",
+                               "text": PARTIAL, "assistant_source_seq": 29})
+                    } else {
+                        json!({"kind": "text_emitted", "iteration": 1, "stream": "final",
+                               "text": "trace-only step"})
+                    };
                     let events = json!([
                         {"kind": "turn_started", "iteration": 1},
-                        {"kind": "text_emitted", "iteration": 1, "text": "trace-only step"},
+                        step_text,
                         {"kind": "tool_call_started", "call": {
                             "tool_id": "trace-only", "tool_name": "exec", "input": {"command": "pwd"},
                         }},
@@ -4008,7 +4038,8 @@ pub(crate) mod tests {
                     );
 
                     let rows = chat.messages.get_untracked();
-                    assert_eq!(rows.len(), 7, "{terminal}, durable user: {durable_user}");
+                    assert_eq!(rows.len(), if earlier_source { 6 } else { 7 },
+                        "{terminal}, durable user: {durable_user}, prior source: {earlier_source}");
                     assert!(rows[0].attachments.is_empty());
                     assert_eq!(rows[1].content, OLD_ANSWER);
                     assert!(rows[2].attachments.is_empty());
@@ -4019,10 +4050,12 @@ pub(crate) mod tests {
                     );
                     assert_eq!(rows[3].attachments.len(), 1);
                     assert_eq!(rows[3].attachments[0].name, "local.txt");
-                    assert_eq!(rows[4].content, "earlier durable step");
-                    let step = &rows[5];
+                    if !earlier_source {
+                        assert_eq!(rows[4].content, "earlier durable step");
+                    }
+                    let step = &rows[if earlier_source { 4 } else { 5 }];
                     assert_eq!(step.iteration, Some(1));
-                    assert_eq!(step.content, "trace-only step");
+                    assert_eq!(step.content, if earlier_source { PARTIAL } else { "trace-only step" });
                     assert_eq!(step.tool_calls.len(), 2);
                     assert_eq!(step.tool_calls[0].tool_id, "trace-only");
                     assert_eq!(step.tool_calls[0].status, "completed");
@@ -4030,16 +4063,22 @@ pub(crate) mod tests {
                     assert_eq!(shared.tool_id, "shared");
                     assert_eq!(shared.status, if failed { "completed" } else { "failed" });
                     assert_eq!(shared.duration_ms, Some(if failed { 5 } else { 7 }));
-                    let answer = &rows[6];
+                    let answer = rows.last().unwrap();
                     assert_eq!(answer.id, "assistant-terminal-run");
                     assert_eq!(answer.iteration, Some(2));
-                    assert_eq!(answer.content, if failed { PARTIAL } else { FINAL });
+                    assert_eq!(answer.content, if earlier_source { "new Think preview" } else {
+                        match (failed, durable_user) {
+                            (true, true) => "durable partial text continues live",
+                            (true, false) => "durable partial text\n\nmore live text",
+                            (false, _) => FINAL,
+                        }
+                    });
                     assert_eq!(
                         answer.error.as_deref(),
                         failed.then_some("provider disconnected"),
                     );
                     assert!(answer.tool_calls.is_empty());
-                    assert!(answer.is_final);
+                    assert_eq!(answer.is_final, !earlier_source);
                     assert!(!answer.is_streaming);
                     let trace_payload = workspace.get_tool_payload(RUN, "trace-only").unwrap();
                     assert_eq!(trace_payload.args, Some(json!({"command": "pwd"})));
@@ -4054,6 +4093,224 @@ pub(crate) mod tests {
             });
             owner.cleanup();
         }
+    }
+
+    // Reconnect through the terminal retry, then replay the trace returned by Core.
+    fn recover_completed_trace(
+        history: serde_json::Value,
+        trace: &[serde_json::Value],
+        observe_live_trace: bool,
+    ) -> Vec<crate::views::chat::state::ChatMessage> {
+        use crate::api::native_credentials::AttemptClock;
+        use crate::state::{canvas::CanvasState, layout::WorkspaceState};
+        use crate::views::chat::events::{apply_trace_event, subscribe_run_events};
+        use futures::{pin_mut, poll};
+        use serde_json::json;
+        use std::sync::Arc;
+
+        let owner = leptos::prelude::Owner::new();
+        let messages = owner.with(|| {
+            futures::executor::block_on(async {
+                let (dash, chat, sessions, mut rpc) = recovery_rpc_fixture();
+                dash.gateway_url.set(RECOVERY_URL.into());
+                let receipt =
+                    Some(AttemptClock::begin(&Arc::new(AttemptClock::default())).unwrap());
+                sessions.adopt_session(chat, "main", RECOVERY_SESSION, || "Chat".into());
+                chat.session_key.set(Some(RECOVERY_SESSION.into()));
+                let workspace = WorkspaceState::new();
+                let locale = crate::i18n::Locale::en;
+                let _ = subscribe_run_events(
+                    &dash,
+                    sessions,
+                    chat,
+                    workspace,
+                    CanvasState::new(),
+                    || panic!("trace projection is driven directly in this fixture"),
+                );
+                let emit = |event: &str, mut params: serde_json::Value| {
+                    params["run_id"] = json!("live");
+                    params["session_key"] = json!(RECOVERY_SESSION);
+                    assert!(super::dispatch_received_notification(
+                        dash,
+                        &receipt,
+                        RECOVERY_URL,
+                        &json!({"method": format!("stream.{event}"), "params": params})
+                    ));
+                };
+                emit("run_accepted", json!({}));
+                let recovery = crate::state::reattach::reattach_after_connect(
+                    dash,
+                    chat,
+                    sessions,
+                    Some(workspace),
+                    locale,
+                    7,
+                );
+                pin_mut!(recovery);
+                assert!(poll!(&mut recovery).is_pending());
+                rpc.try_recv()
+                    .unwrap()
+                    .response_tx
+                    .send(Ok(json!({
+                        "running_seq": 11, "running_sessions": [RECOVERY_SESSION]
+                    })))
+                    .unwrap();
+                assert!(poll!(&mut recovery).is_pending());
+                let first = rpc.try_recv().unwrap();
+                assert_eq!(first.method, "chat.history");
+                if observe_live_trace {
+                    for event in trace {
+                        apply_trace_event(chat, workspace, "live", event, locale);
+                    }
+                    assert_eq!(
+                        chat.messages.with_untracked(|rows| rows
+                            .iter()
+                            .filter(|row| row.plan_archive.is_some())
+                            .count()),
+                        3
+                    );
+                }
+                emit(
+                    "run_complete",
+                    json!({"summary": {"final_response": "final"}}),
+                );
+                sessions.set_server_running(12, Default::default());
+                first.response_tx.send(Ok(json!({"messages": []}))).unwrap();
+                assert!(poll!(&mut recovery).is_pending());
+                let retry = rpc.try_recv().unwrap();
+                assert_eq!(retry.method, "chat.history");
+                retry
+                    .response_tx
+                    .send(Ok(json!({"messages": history})))
+                    .unwrap();
+                assert!(poll!(&mut recovery).is_pending());
+                let replay = rpc.try_recv().unwrap();
+                assert_eq!(replay.method, "trace.by_runs");
+                assert_eq!(replay.params["run_ids"], json!(["live"]));
+                replay
+                    .response_tx
+                    .send(Ok(json!({"runs": {"live": trace}})))
+                    .unwrap();
+                assert!(poll!(&mut recovery).is_ready());
+                assert!(rpc.try_recv().is_err());
+                chat.messages.get_untracked()
+            })
+        });
+        owner.cleanup();
+        messages
+    }
+
+    #[test]
+    fn reattach_replaces_only_durable_thinks_rendered_by_their_trace() {
+        use serde_json::json;
+
+        let rows = recover_completed_trace(
+            json!([
+                {"role": "assistant", "content": "repeated", "source_seq": 3},
+                {"role": "user", "content": "prompt", "run_id": "live"},
+                {"role": "assistant", "content": "repeated", "source_seq": 20},
+                {"role": "user", "content": "steer", "source_seq": 21, "author_user_id": "peer"},
+                {"role": "assistant", "content": "repeated", "source_seq": 24},
+                {"role": "assistant", "content": "overwritten trace text", "source_seq": 26},
+                {"role": "assistant", "content": "legacy"},
+                {"role": "assistant", "content": "final", "source_seq": 29, "run_id": "live"}
+            ]),
+            &[
+                json!({"kind": "turn_started", "iteration": 1}),
+                json!({"kind": "text_emitted", "iteration": 1, "stream": "final", "text": "trace only"}),
+                json!({"kind": "turn_started", "iteration": 2}),
+                json!({"kind": "text_emitted", "iteration": 2, "stream": "final",
+                   "text": "repeated", "assistant_source_seq": 20}),
+                json!({"kind": "tool_call_started", "iteration": 2,
+                   "call": {"tool_id": "read-1", "tool_name": "read_file", "input": {}}}),
+                json!({"kind": "tool_call_completed", "iteration": 2,
+                   "call": {"tool_id": "read-1", "tool_name": "read_file", "duration_ms": 2},
+                   "result": {"Success": {"output": "contents"}}}),
+                json!({"kind": "turn_started", "iteration": 3}),
+                json!({"kind": "text_emitted", "iteration": 3, "stream": "final",
+                   "text": "repeated", "assistant_source_seq": 24}),
+                json!({"kind": "turn_started", "iteration": 4}),
+                json!({"kind": "text_emitted", "iteration": 4, "stream": "final",
+                   "text": "overwritten trace text", "assistant_source_seq": 26}),
+                json!({"kind": "text_emitted", "iteration": 4, "stream": "final", "text": "legacy"}),
+                json!({"kind": "turn_started", "iteration": 5}),
+                json!({"kind": "text_emitted", "iteration": 5, "stream": "final",
+                   "text": "final", "assistant_source_seq": 29}),
+            ],
+            false,
+        );
+        let visible: Vec<_> = rows
+            .iter()
+            .map(|row| (row.content.as_str(), row.iteration))
+            .collect();
+        assert_eq!(
+            visible,
+            [
+                ("repeated", None),
+                ("prompt", None),
+                ("trace only", Some(1)),
+                ("repeated", Some(2)),
+                ("steer", None),
+                ("repeated", Some(3)),
+                ("overwritten trace text", None),
+                ("legacy", None),
+                ("legacy", Some(4)),
+                ("final", Some(5)),
+            ]
+        );
+        assert_eq!(rows[3].tool_calls[0].tool_id, "read-1");
+        assert_eq!(rows[3].tool_calls[0].status, "completed");
+        assert_eq!(rows[4].author_user_id.as_deref(), Some("peer"));
+    }
+
+    #[test]
+    fn reattach_coalesces_only_archives_from_the_same_scratchpad_call() {
+        use serde_json::json;
+
+        let scratchpad = |tool_id: &str| {
+            let mut call = json!({"tool_name": "scratchpad", "duration_ms": 1,
+                                  "input": {"action": "set_plan"}});
+            if !tool_id.is_empty() {
+                call["tool_id"] = json!(tool_id);
+            }
+            json!({"kind": "tool_call_completed", "iteration": 1, "call": call,
+                "result": {"Success": {"output": json!({"success": true, "message": "ok",
+                    "snapshot": {"complete": false, "objective": "same plan", "items": [
+                        {"status": "in_progress", "text": "same item"}
+                    ]}
+                }).to_string()}}
+            })
+        };
+        let trace = [
+            scratchpad("seed"),
+            scratchpad("plan-1"),
+            scratchpad("plan-2"),
+            scratchpad(""),
+        ];
+        let rows = recover_completed_trace(
+            json!([
+                {"role": "assistant", "content": "final", "run_id": "live"}
+            ]),
+            &trace,
+            true,
+        );
+        let archives: Vec<_> = rows
+            .iter()
+            .filter(|row| row.plan_archive.is_some())
+            .collect();
+        // Both known calls have one card each. The two legacy observations have no shared identity.
+        assert_eq!(archives.len(), 4);
+        assert_eq!(
+            archives
+                .iter()
+                .map(|row| &row.id)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            4
+        );
+        assert!(archives
+            .iter()
+            .all(|r| r.plan_archive == archives[0].plan_archive));
     }
 
     #[test]

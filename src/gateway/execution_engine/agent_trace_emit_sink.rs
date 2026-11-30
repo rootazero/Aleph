@@ -174,6 +174,7 @@ mod tests {
             iteration: 1,
             stream: LoopTraceTextKind::Final,
             text: "hi".into(),
+            assistant_source_seq: None,
         }));
         assert!(is_step_event(&LoopTraceEvent::ReasoningEmitted {
             iteration: 1,

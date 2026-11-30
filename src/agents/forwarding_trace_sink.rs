@@ -269,6 +269,7 @@ mod tests {
             iteration: 1,
             stream: crate::harness::trace::LoopTraceTextKind::Final,
             text: "hello".into(),
+            assistant_source_seq: None,
         });
         // Inner sink received the event…
         assert_eq!(inner.events.lock().expect("test sink lock").len(), 1);

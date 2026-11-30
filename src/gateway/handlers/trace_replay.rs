@@ -784,6 +784,7 @@ mod tests {
                     iteration: i,
                     stream: AgentTraceTextKind::Final,
                     text: (*t).to_string(),
+                    assistant_source_seq: None,
                 },
             ))
             .await
@@ -815,6 +816,7 @@ mod tests {
                     iteration: i,
                     stream: AgentTraceTextKind::Final,
                     text: (*t).to_string(),
+                    assistant_source_seq: None,
                 },
             ))
             .await
@@ -1752,11 +1754,24 @@ mod tests {
             iteration: 1,
             text: "Checking the timezone handling first.".into(),
         };
-        let final_text = AgentTraceEvent::TextEmitted {
-            iteration: 1,
-            stream: AgentTraceTextKind::Final,
-            text: "Fixed.".into(),
-        };
+        let final_text =
+            AgentTraceEvent::from(crate::harness::trace::LoopTraceEvent::TextEmitted {
+                iteration: 1,
+                stream: crate::harness::trace::LoopTraceTextKind::Final,
+                text: "Fixed.".into(),
+                assistant_source_seq: Some(7),
+            });
+        let legacy: AgentTraceEvent = serde_json::from_value(json!({
+            "kind": "text_emitted", "iteration": 1, "stream": "final", "text": "Fixed."
+        }))
+        .unwrap();
+        assert!(matches!(
+            legacy,
+            AgentTraceEvent::TextEmitted {
+                assistant_source_seq: None,
+                ..
+            }
+        ));
         // Production order: the harness emits `TextEmitted{Final}` first and
         // `ReasoningEmitted` second for the same iteration.
         db.insert_trace(&TaskTrace::new("run-reason", 0, final_text.clone()))
@@ -1796,6 +1811,7 @@ mod tests {
         // The kind tags come from the shared crate, not a local literal: the
         // client decodes with that crate, so that is the spelling that counts.
         assert_eq!(events[0]["kind"], final_text.kind());
+        assert_eq!(events[0]["assistant_source_seq"], 7);
         assert_eq!(events[1]["kind"], reasoning.kind());
         assert_eq!(events[1]["iteration"], 1);
         assert_eq!(events[1]["text"], "Checking the timezone handling first.");

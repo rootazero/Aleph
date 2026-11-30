@@ -473,6 +473,9 @@ pub enum AgentTraceEvent {
         iteration: usize,
         stream: AgentTraceTextKind,
         text: String,
+        /// Session event sequence of the successfully appended assistant message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assistant_source_seq: Option<u64>,
     },
     /// The model's thinking for a Think iteration, authoritative and whole
     /// (the provider's summarized reasoning where the provider summarizes;

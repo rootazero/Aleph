@@ -252,6 +252,7 @@ fn the_text_record_replaces_the_streamed_segment_it_covers() {
                 iteration: 1,
                 stream: AgentTraceTextKind::Final,
                 text: "Hello world".into(),
+                assistant_source_seq: None,
             }),
         ],
     );
@@ -734,6 +735,7 @@ fn text_record(i: usize, text: &str) -> StreamEvent {
         iteration: i,
         stream: AgentTraceTextKind::Final,
         text: text.into(),
+        assistant_source_seq: None,
     })
 }
 

@@ -247,6 +247,7 @@ pub fn present_agent_trace_event(
             text,
             stream,
             iteration,
+            ..
         } => {
             let label = match stream {
                 AgentTraceTextKind::Intermediate => &labels.text_intermediate,
