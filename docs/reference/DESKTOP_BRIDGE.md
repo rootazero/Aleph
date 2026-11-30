@@ -327,6 +327,24 @@ of model context on the way in.
 
 Native mutations use a bound helper call. Rust waits for a definitive reply or retires the issuing helper. When an AX message times out in the target application or transport cannot establish settlement, Core returns `action_outcome_unknown` and keeps that PID pending until it can confirm the original process has exited. Other PID scopes can proceed. / 原生动作绑定到发出请求的 helper 实例。Rust 等待有效回执，或回收该 helper。目标应用的 AX 消息超时或传输无法确认动作结算时，Core 返回 `action_outcome_unknown`，原 PID 在确认该进程退出前继续处于待定状态。其他 PID 仍可操作。
 
+### Paired desktop CLI / 配对桌面 CLI
+
+`aleph desktop` (or `al desktop`) connects to Gateway using the OS keyring credential of a user-bound operator device. On the Gateway host, create a ticket with `aleph-server pair --user USER_ID` for an operator account. Redeem it on the CLI host with `aleph-tui --pair -s GATEWAY_URL`, then use the same URL with `aleph -s GATEWAY_URL desktop status`. The desktop commands include `session open`, `windows`, `snapshot`, `act`, `verify` and `screenshot`. A snapshot reference is scoped to its desktop session and app or window. `act` accepts one advertised native action or a value from `--value` or `--stdin`. With `--json`, each invocation emits one versioned result, and exit status distinguishes success (0), a command failure (1) and invalid input (2).
+
+`aleph desktop`（也可用 `al desktop`）从系统密钥环读取用户绑定的运维设备凭据。在 Gateway 主机上用 `aleph-server pair --user USER_ID` 为运维账号签发配对票。在 CLI 主机上用 `aleph-tui --pair -s GATEWAY_URL` 兑换，再用相同 URL 运行 `aleph -s GATEWAY_URL desktop status`。桌面命令包括 `session open`、`windows`、`snapshot`、`act`、`verify` 和 `screenshot`。元素引用绑定桌面会话与应用或窗口。`act` 接受引用公开的原生动作，也可用 `--value` 或 `--stdin` 设置值。`--json` 每次返回一个带版本的结果，退出码 0、1、2 分别表示成功、命令失败和输入无效。
+
+Gateway uses the mounted desktop capability and the existing Panel approval prompt when policy asks. Each provider finishes its native preflight before it requests submission authorization. Gateway then rechecks the paired device, active session, desktop policy and Capability lease. The macOS helper requests this authorization on the same Bridge connection just before the write. A close, expiry or revocation that wins this check leaves the receipt `undelivered`. Once authorized, the action settles through the issuing native provider.
+
+Gateway 调用已挂载的桌面 Capability。策略要求确认时，沿用 Panel 审批。各平台先完成原生预检，再向 Gateway 请求提交授权。Gateway 复核配对设备、会话、桌面策略和 Capability lease。macOS helper 在写入前通过同一条 Bridge 连接请求授权。关闭、到期或撤销先于授权时，回执为 `undelivered`。获准后由发起写入的原生平台完成结算。
+
+One mutation may be outstanding per session. An identical `--request-id` and payload returns the stored receipt. Look up an interrupted request with `status --session ID --request-id ID`. Wait for pending settlement and inspect the original scope after an unknown outcome. A session expires after 30 minutes, and receipts remain available for five minutes after expiry or close. A Gateway restart invalidates both.
+
+每个会话同时允许一个待结算动作。相同请求 ID 与载荷返回原回执。请求中断后用 `status --session ID --request-id ID` 查询。动作待定时等候回执，结果未知时复查原目标。会话 30 分钟后过期，过期或关闭后回执保留五分钟。Gateway 重启后两者失效。
+
+Display capture passes the selected display ID through `ScreenCapability`. Window capture requires the window ID and owner PID. Providers without owner-checked capture report `window_scope_unsupported`. PID-scoped `desktop_gui_locate` uses an exact or uniquely attributable window for OCR and reports ambiguous window IDs when a choice is required. OCR coordinates use the captured window's origin and backing scale. Exact-window verification uses the Windows UI Automation window tree. Providers without this observation return `window_scope_unsupported`.
+
+指定显示器截图经 `ScreenCapability` 传递原 ID。窗口截图需要窗口 ID 和属主 PID。不具备属主校验捕获的平台返回 `window_scope_unsupported`。限定 PID 的 `desktop_gui_locate` 在指定或唯一归属窗口内进行 OCR，需要选择时返回候选窗口 ID。坐标使用实际捕获的窗口原点与缩放。精确窗口验证读取 Windows UI Automation 的窗口树，缺少该观测能力时返回 `window_scope_unsupported`。
+
 ### perm.* — Permission introspection
 
 | Method | Purpose |
