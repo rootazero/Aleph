@@ -2532,6 +2532,8 @@
   "voice": {
     "exit_hint": "✕ esc 退出",
     "mic_audio_context": "音频上下文启动失败",
+    "mic_ended": "麦克风已断开。请关闭语音模式后重新打开",
+    "capture_limit": "语音采集已达到 30 秒上限",
     "mic_denied_browser": "麦克风被浏览器拒绝：点击地址栏的权限图标，把本站麦克风改为「允许」，然后刷新页面",
     "mic_denied_native": "需要麦克风权限：系统设置 → 隐私与安全 → 麦克风",
     "mic_not_found": "未检测到麦克风设备",
