@@ -52,4 +52,18 @@
 
 原生路由定向测试 `preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry` 通过 1 项，覆盖默认关闭、启用后同源临时跳转，以及查询与末尾斜杠回落。日志 SHA-256 为 `fd3f91737e90e9a8bace44e413ac70dd102f25b017960cc2960f0e06709c0ab4`。 / The focused native router test passed and covered opt-in, the temporary same-origin redirect, and legacy fallback for query strings and a trailing slash. The log hash is recorded above.
 
-正式 URL 矩阵继续跟踪其他书签、查询语义、会话、设备凭据迁移和独立消费者。 / The formal URL matrix still tracks other bookmarks, query semantics, sessions, device credential migration and independent consumers.
+正式 URL 矩阵继续跟踪其他书签、查询语义、会话、自动设备凭据迁移和独立消费者。 / The formal URL matrix still tracks other bookmarks, query semantics, sessions, automatic device credential migration and independent consumers.
+
+## 旧设备凭据与撤销 / Legacy device exchange and revocation
+
+1100 px Chromium 直连 TLS 从旧 `/dashboard/overview?bt=…` 完成成员配对并清理查询参数。在该页面以 `aleph_device_token` 显式请求同源 `POST /v1/session`，返回 204。浏览器收到路径为 `/`、带 `Secure`、`HttpOnly` 和 `SameSite=Strict` 的 `__Host-aleph-v1`。随后打开候选 `/v1/panel/` 并观察 `/v1/ws` 的 `system.hello` 返回 32 位十六进制不透明主体。独立 operator 上下文通过 `gateway.devices.list` 定位唯一的测试成员设备并调用 `gateway.devices.revoke`。原设备凭据再次交换返回 401，持原 Cookie 的新 WebSocket 握手也被拒绝。Core 与浏览器测试均退出 0。
+
+At 1100 px over native TLS, Chromium paired a member through legacy `/dashboard/overview?bt=…` and scrubbed the query. An explicit same-origin `POST /v1/session` using `aleph_device_token` returned 204 and set a `Secure`, `HttpOnly`, `SameSite=Strict` `__Host-aleph-v1` cookie with path `/`. The candidate `/v1/panel/` received an opaque 32-character hexadecimal subject in `system.hello` over `/v1/ws`. A separate operator context found the single fixture device with `gateway.devices.list` and revoked it with `gateway.devices.revoke`. A repeated exchange returned 401 and a new WebSocket handshake using the old cookie was refused. Core and the browser check both exited 0.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core binary | `5c54a2c0add37ec06809ecee91c66a730c240cd2846696976f80446ec3975955` |
+| Browser report | `6b9876b27425c36859b30cc15e1d8b4205560619bf53df4e3d847428c1c96593` |
+| Run log | `5b3bac3eb55ce61ab8c504e246dbd8bd79ae1a6d88f7d9288ed2704ab1fd5ba5` |
+
+本回执范围为单一宽度直连 TLS 的显式交换与撤销。正式入口仍需验证自动迁移、其他宽度和代理路径。 / This run covers explicit exchange and revocation at one viewport over native TLS. The production entry still requires automatic migration and coverage of the other viewport and proxy path.
