@@ -47,7 +47,8 @@ export type Intent = Record<string, unknown>;
 export type DashboardSection = "overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents";
 export type PanelRoute =
   | { section: DashboardSection }
-  | { module: "aleph:memory-nebula" | "aleph:projects"; view?: "table" };
+  | { module: "aleph:memory-nebula" | "aleph:projects"; view?: "table" }
+  | { module: "aleph:chat" | "aleph:sessions" };
 
 /**
  * A command in the palette, with an optional default key. Module commands

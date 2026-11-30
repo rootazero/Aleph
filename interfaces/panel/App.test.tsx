@@ -1030,6 +1030,25 @@ test("Web More uses a restorable route without replacing the active module", asy
     .toEqual({ section: null, replace: true });
 });
 
+test("Web Chat History bookmark opens the scoped conversation and follows browser history", async () => {
+  const fixture = chatGateway();
+  const handlers = {
+    ...fixture.handlers,
+    "aleph.initialRoute": () => ({ module: "aleph:sessions" }),
+  };
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers } });
+  await app.waitFor("label:Open chat Release notes");
+  await app.press("label:Open chat Release notes");
+  await app.waitFor("Earlier answer");
+  expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data)
+    .toEqual({ module: "aleph:chat" });
+  await app.host.send("aleph.route.changed", { module: "aleph:sessions" });
+  await app.waitFor("label:Open chat Release notes");
+  await app.host.send("aleph.route.changed", { module: "aleph:chat" });
+  await app.waitFor("Earlier answer");
+  expect(rpcParams(app, "chat.history").map((params) => params.session_key)).toEqual(["s-1", "s-1"]);
+});
+
 test("Web Memory and Project routes reuse modules and clear stale fragments", async () => {
   const project = { id: "p-qa", name: "Release project", status: "active", workspace_path: null, member_ids: ["u-owner"] };
   const projectTab = { ...NEBULA_TAB, descriptor: { ...NEBULA_TAB.descriptor,

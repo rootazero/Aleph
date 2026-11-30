@@ -619,6 +619,7 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
     let default = get_panel(build_router(&gateway), "/dashboard/logs").await;
     assert!(!default.headers().contains_key(header::LOCATION));
     let bookmarks = [
+        ("/chat/history", "/v1/panel/#/chat/history"),
         ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
         ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
         ("/dashboard/runtimes", "/v1/panel/#/dashboard/runtimes"),
