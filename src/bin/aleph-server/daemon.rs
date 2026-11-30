@@ -504,11 +504,10 @@ fn cleanup_stopped_gateway(
     if is_process_running(pid) {
         return Ok(());
     }
+    // The PID is no longer live. The complete record identifies the stale
+    // publication even when a legacy writer omitted the process start time.
     let can_remove_pid = match endpoint {
-        Some(expected) if expected.start_time.is_some_and(|start| start > 0) => {
-            remove_endpoint_if_matches(data_dir, expected)?
-        }
-        Some(_) => false,
+        Some(expected) => remove_endpoint_if_matches(data_dir, expected)?,
         None => read_endpoint(data_dir)?.is_none(),
     };
     if can_remove_pid && read_pid_file(pid_file) == Some(pid) {
@@ -1096,6 +1095,28 @@ mod stop_identity_tests {
         drop(owner);
 
         cleanup_stopped_gateway(dir.path(), pid_file_arg, stopped_pid, Some(&stale)).unwrap();
+        assert_eq!(read_endpoint(dir.path()).unwrap(), None);
+        assert!(!pid_file.exists());
+    }
+
+    #[test]
+    fn stopped_gateway_cleanup_removes_legacy_record_for_dead_pid() {
+        use alephcore::cli::endpoint::write_endpoint;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("gateway.pid");
+        let pid_file_arg = pid_file.to_str().unwrap();
+        let stopped_pid = i32::MAX;
+        assert!(!is_process_running(stopped_pid));
+        let mut legacy = endpoint_with_start(None);
+        legacy.pid = stopped_pid as u32;
+        write_endpoint(dir.path(), &legacy).unwrap();
+        std::fs::write(&pid_file, stopped_pid.to_string()).unwrap();
+        let observed = read_endpoint(dir.path()).unwrap().unwrap();
+        assert_eq!(observed.start_time, None);
+
+        cleanup_stopped_gateway(dir.path(), pid_file_arg, stopped_pid, Some(&observed)).unwrap();
+
         assert_eq!(read_endpoint(dir.path()).unwrap(), None);
         assert!(!pid_file.exists());
     }
