@@ -20,14 +20,19 @@ def sha256(path):
 
 def verify(installation, assets, triple):
     platform, suffix = PLATFORMS[triple]
-    terminal = installation / 'aleph-providers' / 'terminal'
+    server_root = installation
+    provider_root = installation
+    if triple == 'aarch64-apple-darwin' and installation.suffix == '.app':
+        server_root = installation / 'Contents' / 'MacOS'
+        provider_root = installation / 'Contents' / 'Resources'
+    terminal = provider_root / 'aleph-providers' / 'terminal'
     revision = (terminal / 'default-revision').read_text(encoding='utf-8').strip()
     settings, server_entry, companion_entry = (assets / f'aleph-checksums-{triple}.txt').read_text(encoding='utf-8').splitlines()
     release_revision, protocol = settings.split()
     assert revision == release_revision, (revision, release_revision)
     manifest = json.loads((terminal / revision / 'manifest.json').read_text(encoding='utf-8'))
     for name, root, entry in (
-        ('aleph-server', installation, server_entry),
+        ('aleph-server', server_root, server_entry),
         ('aleph-terminal-provider', terminal / revision, companion_entry),
     ):
         digest, asset = entry.split()

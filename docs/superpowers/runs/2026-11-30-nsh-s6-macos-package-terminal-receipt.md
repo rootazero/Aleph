@@ -32,6 +32,12 @@ After rechecking the archive, the probe extracted it under the current user and 
 | Native window | `c942782f135720fc7c93e796958014367d53ba70e6930abbbcf0e7baf0a9bb52` |
 | Fixture Python | `5dc1e155a8b9b056fc88ef6984857eb01faa0920d97890c18ec16d5acc581d5e` |
 
+## 发布工作流的解包校验 / Release workflow payload verification
+
+发行步骤将解包后的 `Aleph.app` 交给 `qa/terminal/release_install.py`。旧调用传入 `Contents/MacOS`，在读取 `aleph-providers/terminal/default-revision` 时触发 `FileNotFoundError`。校验器现在从 `Contents/MacOS` 取 Core，从 `Contents/Resources` 取 provider 与选择器。以同源提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 的归档 `b90668965979d2afe0d257b861858004dd3b53209528057ea82149b97afe8d5b` 重新解包，严格验签、读取清单及比对发布资产全部通过。此处验签为本地 ad hoc 签名。
+
+The workflow passes the extracted app bundle to the payload verifier. The exact archive above passed strict ad hoc signature verification and both comparisons against independently staged nested binaries. A flat CLI fixture passed with the same bytes and rejected a changed revision selector. Core SHA-256 `6f23ed955d75405e0e7710580403753630f81f792ed3e3cdec8e782e4cd90c2d`, provider `9477b20540e7a6592bb2050ce0eb9952174b31b978dab79254983de4ff6f51fe`, release checksums file `daab937d2c04e5e432d4d25d25842788868a4031bcb5a6676287de045668b460`.
+
 ## 同源三平台构建的 macOS 归档 / macOS archive from the shared build revision
 
 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 及其 gitlink `plugins` (`b35ad47fe8eec3196b2dee70e51eadeacf3a620c`) 与 `skills` (`6c90f1b707378788e62db94ee00732f7b7feaa37`) 在隔离检出构建。正式脚本生成 `Aleph-26.9.1-macos-aarch64.tar.gz`。重新解包的应用通过 `codesign --verify --deep --strict`，签名类型为 `adhoc`。 / The release script built the current desktop default from the frozen revision and both gitlinks. The extracted application passed strict verification of its ad hoc seal. Production updater signing and Developer ID notarization remain open.
