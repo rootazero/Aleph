@@ -89,6 +89,21 @@ A rerun used the same archive and a new profile, entered and sent `S6 Windows pa
 | Desktop transcript | `59f41dc57ae17b41f94534a6e936161d247d73161c1e68ebcd6ee550c65717c0` |
 | Read-only SQLite verification | `5c0916617805771a281717384ffe111c24d459c60795938908cf7a323525f2bb` |
 
+### 桌面 Cargo 配置复验 / Shell Cargo config retest
+
+Windows-test 使用 `a866918b6bc95374ebe410f60c60815c1f67d8c7`、相同 gitlink 和 `d87eaef1f` 的桌面 Cargo 配置，走原发行脚本重建 x64 MSVC ZIP。生成 runner 的锁文件选中仓库内的 Windows 平台修订。重新解包后，在获授权的 `zou` Session 1 使用 Limited 运行级别启动现有 Windows Local 入口。实际 WebView2 已连接，无 TokenWall，测试消息进入时间线，输入框清空。关闭隐藏窗口，Core 仍健康，之后拥有的监听关闭、一次性任务移除。独立只读 SQLite 检查返回 `quick_check=ok`，恰有一条匹配消息。
+
+Windows-test rebuilt the x64 MSVC ZIP with the release script from `a866918b6bc95374ebe410f60c60815c1f67d8c7`, the same gitlinks and the shell Cargo configuration from `d87eaef1f`. The generated runner selected the vendored Windows platform. The authorized `zou` Session 1 opened the existing Windows Local entry at Limited run level. WebView2 connected without a TokenWall, displayed the submitted message and cleared the composer. Close hid the window and left Core healthy. Cleanup released the listener and removed the one-off task. A separate read-only SQLite check returned `ok` and found exactly one matching user message.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Windows ZIP | `fd7dabdcf3b727bbd17ae72db02ce718a043518692226c53bb3a4c05c412745f` |
+| Packaged host | `160faa150306504d0ae84367584dbfc7bef522201ce23b10e4f765b5b2b9c4a6` |
+| Packaged Core | `32247e99d57cc8ff3b81c2dffa43e67bdddb1c3396b16224d0bbb9d3b91d1222` |
+| Package transcript | `90df7c2ad66552363e6d61b273022c2dbd9e385160d8eb402782048481c73f56` |
+| Desktop report | `ea55f35f1b61bbe2efaf8d3962fd5277ddfc1ee3d247b90eb057e9a3dcc1e3cf` |
+| Read-only SQLite transcript | `9205e324d382de5183a46013f6f216d7b833eca6bfd99e5eb2825d821fd366a1` |
+
 ## Windows 已授权桌面令牌 / Authorized Windows desktop token
 
 用户指定 `zou`。临时 `Interactive` / `Limited` 任务在活动控制台 Session 1 运行无 profile 探针，`explorer` 在同一会话。令牌完整性为 Medium (`S-1-16-8192`)，管理员角色检查为 `false`，`BUILTIN\Administrators` 标记为 `Group used for deny only`。任务已注销。后续可在此会话验收 `zou` 的非提升桌面行为。独立标准账户及第二 SID 的 Named Pipe 验收继续单列。 / The user authorized `zou`. A temporary interactive task ran the no-profile probe in console Session 1 with Explorer present, a medium-integrity token and a deny-only Administrators group. The task was removed. This session can exercise unelevated desktop behavior. A separate standard account and the second-SID Named Pipe check remain separate gates.
