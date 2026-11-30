@@ -37,7 +37,7 @@ pub async fn reattach_after_connect(
         chat,
         sessions,
         epoch,
-        || async { SystemApi::run_concurrency(&dash).await },
+        || SystemApi::run_concurrency_at_epoch(&dash, epoch),
         gloo_timers::future::sleep,
     )
     .await
@@ -66,7 +66,7 @@ where
     }
     sessions.begin_running_epoch(epoch);
 
-    let live = match probe_with_backoff_with_sleep(
+    let outcome = probe_with_backoff_with_sleep(
         || {
             let request = is_current().then(|| (sessions.running_sequence(), probe()));
             async move {
@@ -93,8 +93,11 @@ where
         },
         sleep,
     )
-    .await
-    {
+    .await;
+    if !is_current() {
+        return None;
+    }
+    let live = match outcome {
         Ok(Some(set)) => {
             chat.pending_reattach.set(false);
             set
@@ -488,14 +491,27 @@ mod tests {
                         1,
                         || {
                             attempts += 1;
-                            let key = if attempts == 1 || exhaust {
-                                assert!(set_event(dash, &receipt, attempts, LIVE));
-                                OBSOLETE
-                            } else {
-                                assert!(set_event(dash, &receipt, 1, OBSOLETE));
-                                LIVE
-                            };
-                            ready(Ok(snapshot(None, key)))
+                            let attempt = attempts;
+                            let receipt = receipt.clone();
+                            let (tx, mut rx) = oneshot::channel();
+                            let mut tx = Some(tx);
+                            std::future::poll_fn(move |cx| match rx.poll_unpin(cx) {
+                                std::task::Poll::Pending => {
+                                    let tx = tx.take().expect("probe entered its pending exchange");
+                                    let key = if attempt == 1 || exhaust {
+                                        assert!(set_event(dash, &receipt, attempt, LIVE));
+                                        OBSOLETE
+                                    } else {
+                                        assert!(set_event(dash, &receipt, 1, OBSOLETE));
+                                        LIVE
+                                    };
+                                    tx.send(snapshot(None, key)).unwrap();
+                                    std::task::Poll::Pending
+                                }
+                                std::task::Poll::Ready(reply) => {
+                                    std::task::Poll::Ready(Ok(reply.unwrap()))
+                                }
+                            })
                         },
                         |delay| {
                             delays.borrow_mut().push(delay);

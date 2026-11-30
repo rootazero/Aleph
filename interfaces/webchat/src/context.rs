@@ -28,6 +28,18 @@ use std::sync::Mutex;
 
 pub(crate) const RUNNING_SET_TOPIC: &str = "run.running_set_changed";
 
+fn socket_attempt_current(
+    state: DashboardState,
+    receipt: &Option<AttemptReceipt>,
+    url: &str,
+) -> bool {
+    attempt_current(receipt)
+        && state
+            .gateway_url
+            .try_with_untracked(|current| current == url)
+            == Some(true)
+}
+
 /// The socket loop and the optional QA ingress use the same receipt fence.
 pub(crate) fn dispatch_received_notification(
     state: DashboardState,
@@ -35,7 +47,7 @@ pub(crate) fn dispatch_received_notification(
     url: &str,
     value: &Value,
 ) -> bool {
-    if !attempt_current(receipt) || state.gateway_url.try_get_untracked().as_deref() != Some(url) {
+    if !socket_attempt_current(state, receipt, url) {
         return false;
     }
     let event = match value.get("method").and_then(Value::as_str) {
@@ -627,10 +639,13 @@ enum Handshake {
     Failed(ConnectionFailure),
 }
 
-/// Topics every socket carries regardless of which components are mounted:
-/// live config pushes, the alert bell, and approval cards. They have no owning
-/// component to re-subscribe them, so they are seeded on every connect.
-const BASE_TOPICS: [&str; 3] = ["config.**", "alerts.**", "approval.**"];
+/// App-lifetime subscriptions required before reconnect snapshots can run.
+const BASE_TOPICS: [&str; 4] = [
+    "config.**",
+    "alerts.**",
+    "approval.**",
+    "stream.running_set_changed",
+];
 
 /// One subscription as the ledger files it: a topic pattern and the topics
 /// carved out of it (`aleph_protocol::TopicCarveOut`). The carve-out is part
@@ -959,6 +974,7 @@ pub struct DashboardState {
     /// Bumped once per authorized handshake before the socket is marked
     /// connected. Server sequence baselines are scoped to this epoch.
     pub connection_epoch: RwSignal<u64>,
+    recovery_subscriptions_epoch: RwSignal<Option<u64>>,
     #[cfg(feature = "panel-modular")]
     pub panel_discovery: RwSignal<PanelDiscoveryState>,
     // A route can replace PanelShell but not this dashboard. Only in-flight
@@ -1307,6 +1323,7 @@ impl DashboardState {
             is_reconnecting: RwSignal::new(false),
             has_connected_once: RwSignal::new(false),
             connection_epoch: RwSignal::new(0),
+            recovery_subscriptions_epoch: RwSignal::new(None),
             #[cfg(feature = "panel-modular")]
             panel_discovery: RwSignal::new(PanelDiscoveryState::new()),
             #[cfg(feature = "panel-modular")]
@@ -1596,6 +1613,12 @@ impl DashboardState {
         .await;
         log_subscribe_diagnostic(pattern, &result);
         result.map_err(SubscribeError::into_message)
+    }
+
+    pub(crate) fn recovery_subscriptions_ready(&self, epoch: u64) -> bool {
+        self.is_connected.get()
+            && self.connection_epoch.get() == epoch
+            && self.recovery_subscriptions_epoch.get() == Some(epoch)
     }
 
     pub(crate) fn current_connection_epoch(&self) -> Option<u64> {
@@ -2368,6 +2391,181 @@ impl DashboardState {
         self.connect_attempt(receipt).await
     }
 
+    /// Consume one message from the socket, returning the reason to end the receive loop.
+    fn receive_socket_message(
+        &self,
+        receipt: &Option<AttemptReceipt>,
+        url: &str,
+        native: bool,
+        msg: Option<Result<Value, ConnectionError>>,
+        pending_rpcs: &mut PendingRpcs,
+    ) -> Result<(), String> {
+        if !socket_attempt_current(*self, receipt, url) {
+            return Ok(());
+        }
+        let value = match msg {
+            None => return Err("WebSocket stream ended".to_string()),
+            Some(Ok(value)) => value,
+            Some(Err(error)) => {
+                let error = error.to_string();
+                return Err(if !native {
+                    format!("WebSocket dropped: {error}")
+                } else if matches!(
+                    classify(FailureStage::AfterOpen, Some(&error), false),
+                    ConnectionFailure::AuthRequired
+                ) {
+                    "auth required".to_string()
+                } else {
+                    "Protected connection closed".to_string()
+                });
+            }
+        };
+        if let Some(id) = value.get("id").and_then(Value::as_str) {
+            if let Some(tx) = pending_rpcs.remove(id) {
+                if let Some(error) = value.get("error") {
+                    let _ = tx.send(Err(parse_rpc_error(error)));
+                } else if let Some(result) = value.get("result") {
+                    let _ = tx.send(Ok(result.clone()));
+                }
+            }
+        } else {
+            if value.get("method").and_then(Value::as_str)
+                == Some(aleph_protocol::jsonrpc::TOPIC_EVENT_METHOD)
+                && value.pointer("/params/topic").and_then(Value::as_str)
+                    == Some("connection.warning")
+                && value.pointer("/params/data/reason").and_then(Value::as_str)
+                    == Some("events_overflow")
+                && self.current_connection_epoch().is_some()
+            {
+                return Err("events_overflow".to_string());
+            }
+            dispatch_received_notification(*self, receipt, url, &value);
+        }
+        Ok(())
+    }
+
+    /// Claim an unintended drop before scheduling the existing reconnect flow.
+    fn begin_socket_reconnect(
+        &self,
+        receipt: &Option<AttemptReceipt>,
+        url: &str,
+        native: bool,
+        reason: Option<&str>,
+    ) -> Option<AttemptReceipt> {
+        if !socket_attempt_current(*self, receipt, url) {
+            return None;
+        }
+        let auth = self.native_auth.try_get_value()?;
+        auth.invalidate();
+        let _ = self.protected_user.try_set(None);
+        // Set the typed auth failure only, so ordinary drops keep the reconnecting phase.
+        if matches!(
+            classify(FailureStage::AfterOpen, reason, false),
+            ConnectionFailure::AuthRequired
+        ) {
+            self.connection_failure
+                .set(Some(ConnectionFailure::AuthRequired));
+            self.token_was_rejected.set(true);
+            if !native {
+                clear_credentials();
+            }
+        }
+        self.is_connected.set(false);
+        self.mark_panel_discovery_disconnected();
+        self.rpc_tx.set_value(None);
+        auth.begin()
+    }
+
+    /// Publish authorization and return the replay that belongs to this socket's epoch.
+    fn authorize_socket<S, Sf>(
+        &self,
+        sleep: S,
+    ) -> impl std::future::Future<Output = ()> + use<S, Sf>
+    where
+        S: Fn(std::time::Duration) -> Sf,
+        Sf: std::future::Future<Output = ()>,
+    {
+        let reconnecting = self.has_connected_once.get_untracked();
+        let epoch = self.connection_epoch.get_untracked() + 1;
+        self.recovery_subscriptions_epoch.set(None);
+        self.connection_epoch.set(epoch);
+        self.is_connected.set(true);
+        self.connection_error.set(None);
+        self.connection_failure.set(None);
+        self.reconnect_count.set(0);
+        self.is_reconnecting.set(false);
+        self.has_connected_once.set(true);
+        let state = *self;
+        async move {
+            let required = state.acknowledge_recovery_subscriptions(epoch, &sleep);
+            let optional = async {
+                let entries = state
+                    .topics_to_replay()
+                    .into_iter()
+                    .filter(|(topic, except)| {
+                        !except.is_empty() || !BASE_TOPICS.contains(&topic.as_str())
+                    })
+                    .collect();
+                let failed = replay_subscriptions(entries, |params| {
+                    state.rpc_call_at_epoch(epoch, "events.subscribe", params)
+                })
+                .await;
+                if state.current_connection_epoch() != Some(epoch) {
+                    return;
+                }
+                for (topic, _message) in failed {
+                    leptos::logging::warn!("events.subscribe {topic}: error (replay)");
+                }
+            };
+            futures::join!(required, optional);
+            // A drop can lose a one-shot ask or terminal frame without remounting.
+            if reconnecting && state.current_connection_epoch() == Some(epoch) {
+                let _ = crate::api::ClarificationApi::refresh_pending(&state).await;
+            }
+        }
+    }
+
+    async fn acknowledge_recovery_subscriptions<S, Sf>(&self, epoch: u64, sleep: S)
+    where
+        S: Fn(std::time::Duration) -> Sf,
+        Sf: std::future::Future<Output = ()>,
+    {
+        let attempts = BASE_TOPICS.map(|topic| {
+            let sleep = &sleep;
+            async move {
+                use crate::state::reattach::REATTACH_BACKOFF;
+                for attempt in 0..=REATTACH_BACKOFF.len() {
+                    if self.current_connection_epoch() != Some(epoch) {
+                        return false;
+                    }
+                    let result = self
+                        .rpc_call_at_epoch_with_code(
+                            epoch,
+                            "events.subscribe",
+                            topics_request(topic, &[]),
+                        )
+                        .await;
+                    if self.current_connection_epoch() != Some(epoch) {
+                        return false;
+                    }
+                    let result = result.map(|_| ()).map_err(SubscribeError::Rpc);
+                    log_subscribe_diagnostic(topic, &result);
+                    if result.is_ok() {
+                        return true;
+                    }
+                    if let Some(delay) = REATTACH_BACKOFF.get(attempt) {
+                        sleep(*delay).await;
+                    }
+                }
+                false
+            }
+        });
+        let acknowledged = futures::future::join_all(attempts).await;
+        if acknowledged.into_iter().all(|ok| ok) && self.current_connection_epoch() == Some(epoch) {
+            self.recovery_subscriptions_epoch.set(Some(epoch));
+        }
+    }
+
     async fn connect_attempt(&self, receipt: Option<AttemptReceipt>) -> Result<(), String> {
         // Every attempt starts a fresh fence and forgets the previous User; a
         // plain browser simply never sets it again.
@@ -2439,10 +2637,6 @@ impl DashboardState {
                 // Clone state for message loop
                 let state = *self;
                 let loop_receipt = receipt.clone();
-                let Some(loop_auth) = self.native_auth.try_get_value() else {
-                    let _ = connector.disconnect().await;
-                    return Ok(());
-                };
                 let loop_url = url.clone();
                 #[cfg(all(feature = "runtime-qa", target_arch = "wasm32"))]
                 install_qa_ingress(state, loop_receipt.clone(), loop_url.clone());
@@ -2464,18 +2658,14 @@ impl DashboardState {
                     let mut drop_reason: Option<String> = None;
 
                     loop {
-                        if !attempt_current(&loop_receipt)
-                            || state.gateway_url.try_get_untracked().as_deref()
-                                != Some(loop_url.as_str())
-                        {
-                            let _ = connector.disconnect().await;
+                        if !socket_attempt_current(state, &loop_receipt, &loop_url) {
                             break;
                         }
                         // Use futures::select! to handle multiple async operations
                         futures::select! {
                             // Handle incoming RPC requests
                             rpc_req = rpc_rx.select_next_some() => {
-                                if !attempt_current(&loop_receipt) || state.gateway_url.try_get_untracked().as_deref() != Some(loop_url.as_str()) { break; }
+                                if !socket_attempt_current(state, &loop_receipt, &loop_url) { break; }
                                 let credential_request = rpc_req.method == "connect";
                                 // Build JSON-RPC request
                                 let request = serde_json::json!({
@@ -2507,43 +2697,11 @@ impl DashboardState {
                             // remote close into a permanently pending/panicking branch,
                             // which leaves `is_connected` true and prevents reconnect.
                             msg = stream.next() => {
-                                if !attempt_current(&loop_receipt) || state.gateway_url.try_get_untracked().as_deref() != Some(loop_url.as_str()) { break; }
-                                let Some(msg) = msg else {
-                                    drop_reason = Some(
-                                        "WebSocket stream ended".to_string(),
-                                    );
+                                if let Err(reason) = state.receive_socket_message(
+                                    &loop_receipt, &loop_url, native, msg, &mut pending_rpcs,
+                                ) {
+                                    drop_reason = Some(reason);
                                     break;
-                                };
-                                match msg {
-                                    Ok(value) => {
-                                        // Never log per-frame breadcrumbs here: a streaming run
-                                        // fires this branch per token, and payloads can carry
-                                        // secrets/content that must not reach the console.
-
-                                        // Check if this is an RPC response (has 'id' field)
-                                        if let Some(id) = value.get("id").and_then(|id| id.as_str()) {
-                                            // Handle RPC response
-                                            if let Some(tx) = pending_rpcs.remove(id) {
-                                                if let Some(error) = value.get("error") {
-                                                    let _ = tx.send(Err(parse_rpc_error(error)));
-                                                } else if let Some(result) = value.get("result") {
-                                                    let _ = tx.send(Ok(result.clone()));
-                                                }
-                                            }
-                                        } else {
-                                            dispatch_received_notification(state, &loop_receipt, &loop_url, &value);
-                                        }
-                                    }
-                                    Err(e) => {
-                                        let detail = if native {
-                                            if matches!(classify(FailureStage::AfterOpen, Some(&e.to_string()), false), ConnectionFailure::AuthRequired) {
-                                                "auth required".to_string()
-                                            } else { "Protected connection closed".to_string() }
-                                        } else { format!("WebSocket dropped: {e}") };
-                                        web_sys::console::error_1(&detail.clone().into());
-                                        drop_reason = Some(detail);
-                                        break;
-                                    }
                                 }
                             }
 
@@ -2569,68 +2727,23 @@ impl DashboardState {
 
                     let _ = connector.disconnect().await;
                     web_sys::console::log_1(&"Message loop stopped".into());
-                    if !attempt_current(&loop_receipt) {
-                        return;
-                    }
-
-                    // Unintentional drop: flip is_connected so ConnectionPhase
-                    // re-derives, then kick off reconnect() from a fresh task
-                    // so ServiceBlockingGate engages after the 5-attempt
-                    // budget exhausts. We intentionally do NOT set
-                    // connection_error here — reconnect() sets it on final
-                    // failure, and setting it now would make the chip flash
-                    // "Failed" during the retry window (the derive rule treats
-                    // any error as terminal). The drop_reason is logged for
-                    // dev-console debugging.
                     if !intentional_close {
-                        // Only the newest attempt may forget the User; a stale
-                        // loop must not clear a newer attempt's state.
-                        if attempt_current(&loop_receipt) {
-                            loop_auth.invalidate();
-                            let _ = state.protected_user.try_set(None);
-                        }
-                        if let Some(reason) = drop_reason.as_deref() {
-                            web_sys::console::warn_1(
-                                &format!(
-                                    "WS dropped unintentionally; auto-reconnecting. reason={reason}"
-                                )
-                                .into(),
-                            );
-                        }
-                        // If the drop carries an auth signal — the gateway closed us with
-                        // `token_rotated` or `device_revoked` — route straight to the login
-                        // wall instead of burning a backoff cycle: set the typed failure so
-                        // reconnect()'s AuthRequired short-circuit fires immediately. Set ONLY
-                        // connection_failure (NOT connection_error): ConnectionPhase::derive keys
-                        // "Failed" off connection_error, so leaving it None keeps the chip showing
-                        // "Reconnecting N/5" for ordinary drops while still routing auth kicks.
-                        if matches!(
-                            classify(FailureStage::AfterOpen, drop_reason.as_deref(), false),
-                            ConnectionFailure::AuthRequired
+                        if let Some(retry_receipt) = state.begin_socket_reconnect(
+                            &loop_receipt,
+                            &loop_url,
+                            native,
+                            drop_reason.as_deref(),
                         ) {
-                            state
-                                .connection_failure
-                                .set(Some(ConnectionFailure::AuthRequired));
-                            // That short-circuit skips the handshake, so the two things
-                            // the handshake's wall path does must happen here instead.
-                            // We were authorized a moment ago and got kicked *for an auth
-                            // reason*, so by construction a credential existed and the
-                            // server has already killed it: say so in the wall copy, and
-                            // drop it so the next page load doesn't re-present a corpse.
-                            state.token_was_rejected.set(true);
-                            if !native {
-                                clear_credentials();
+                            if let Some(reason) = drop_reason.as_deref() {
+                                web_sys::console::warn_1(
+                                    &format!("WS dropped unintentionally; auto-reconnecting. reason={reason}").into(),
+                                );
                             }
+                            spawn_local(async move {
+                                let _ =
+                                    state.reconnect_attempt(Some(retry_receipt), loop_url).await;
+                            });
                         }
-                        state.is_connected.set(false);
-                        state.mark_panel_discovery_disconnected();
-                        // Clear the dead rpc_tx so the next rpc_call() won't
-                        // block on a sender whose receiver task just exited.
-                        state.rpc_tx.set_value(None);
-                        let retry_receipt = loop_auth.begin();
-                        spawn_local(async move {
-                            let _ = state.reconnect_attempt(retry_receipt, loop_url).await;
-                        });
                     }
                 });
 
@@ -2658,17 +2771,7 @@ impl DashboardState {
                 match handshake {
                     Handshake::Superseded => Ok(()),
                     Handshake::Authorized => {
-                        let reconnecting =
-                            self.has_connected_once.try_get_untracked() == Some(true);
-                        // Event ingress and reconnect repair must see the new
-                        // epoch as soon as this socket is marked connected.
-                        self.connection_epoch.update(|n| *n += 1);
-                        self.is_connected.set(true);
-                        self.connection_error.set(None);
-                        self.connection_failure.set(None);
-                        self.reconnect_count.set(0);
-                        self.is_reconnecting.set(false);
-                        self.has_connected_once.set(true);
+                        spawn_local(self.authorize_socket(gloo_timers::future::sleep));
 
                         #[cfg(feature = "panel-modular")]
                         {
@@ -2677,42 +2780,6 @@ impl DashboardState {
                                 let _ = state_for_panel_discovery.refresh_panel_discovery().await;
                             });
                         }
-
-                        let state_for_subscribe = *self;
-                        spawn_local(async move {
-                            // Per-socket topic subscriptions must be re-established on
-                            // every (re)connect: a reconnect opens a fresh conn_id whose
-                            // gateway filter starts empty. Replay the *ledger*, not a
-                            // literal list — an empty filter receives everything, so
-                            // whatever we replay here is also what we narrow the socket
-                            // down to. A hardcoded list silently kills every topic
-                            // subscribed by a component that has since mounted
-                            // (`stream.*`, `team.*`, `team.*.task.*`, artifacts…), and
-                            // those mount-only subscriptions never re-run because
-                            // `ChatView` is never unmounted. subscribe_topic is idempotent
-                            // on the gateway, so the one-time client-side handlers stay
-                            // registered.
-                            let failed = replay_subscriptions(
-                                state_for_subscribe.topics_to_replay(),
-                                |params| state_for_subscribe.rpc_call("events.subscribe", params),
-                            )
-                            .await;
-                            // Topic + kind only: the server's message may echo
-                            // params or credentials (see `subscribe_diagnostic`).
-                            for (topic, _message) in failed {
-                                web_sys::console::error_1(
-                                    &format!("events.subscribe {topic}: error (replay)").into(),
-                                );
-                            }
-                            // Mounts seed their own initial view. A socket drop can
-                            // lose a one-shot ask or terminal frame without remounting.
-                            if reconnecting {
-                                let _ = crate::api::ClarificationApi::refresh_pending(
-                                    &state_for_subscribe,
-                                )
-                                .await;
-                            }
-                        });
                         Ok(())
                     }
                     Handshake::NeedsToken { was_rejected } => {
@@ -3353,6 +3420,202 @@ pub(crate) mod tests {
     };
     use leptos::prelude::{GetUntracked, GetValue, Set, Update};
     use std::collections::BTreeSet;
+
+    const RECOVERY_URL: &str = "ws://127.0.0.1:18790/ws";
+
+    #[test]
+    fn event_overflow_on_current_socket_enters_one_reconnect() {
+        use serde_json::{json, Value};
+        let owner = leptos::prelude::Owner::new();
+        owner.with(|| {
+            let state = super::DashboardState::new();
+            state.gateway_url.set(RECOVERY_URL.to_owned());
+            let receipt = state.native_auth.get_value().begin();
+            let mut pending = PendingRpcs::new();
+            let mut receive = |receipt, url, frame| {
+                state.receive_socket_message(receipt, url, false, frame, &mut pending)
+            };
+            // Wire fixture from gateway/server/connection/forward.rs::overflow_warning_frame.
+            let warning: Value = serde_json::from_str(
+                r#"{
+                    "jsonrpc":"2.0", "method":"event",
+                    "params": {
+                        "topic":"connection.warning",
+                        "data":{"reason":"events_overflow","dropped":7,"total_overflow":10,"advice":"reconnect"}
+                    }
+                }"#,
+            )
+            .unwrap();
+            assert!(receive(&receipt, RECOVERY_URL, Some(Ok(warning.clone()))).is_ok());
+            drop(state.authorize_socket(|_| std::future::ready(())));
+            let mut other = warning.clone();
+            other["params"]["data"]["reason"] = json!("rate_limited");
+            assert!(receive(&receipt, RECOVERY_URL, Some(Ok(other))).is_ok());
+            assert!(receive(&receipt, "ws://previous/ws", Some(Ok(warning.clone()))).is_ok());
+
+            let reason = receive(&receipt, RECOVERY_URL, Some(Ok(warning.clone()))).unwrap_err();
+            assert_eq!(reason, "events_overflow");
+            let retry = state.begin_socket_reconnect(&receipt, RECOVERY_URL, false, Some(&reason)).unwrap();
+            assert!(retry.is_current());
+            assert!(!state.is_connected.get_untracked());
+            assert!(state.connection_failure.get_untracked().is_none());
+            assert!(receive(&receipt, RECOVERY_URL, Some(Ok(warning))).is_ok());
+            assert!(state.begin_socket_reconnect(&receipt, RECOVERY_URL, false, Some(&reason)).is_none());
+            assert!(retry.is_current());
+
+            for error in [None, Some(super::ConnectionError::ConnectionLost("token_rotated".into()))] {
+                let auth_failure = error.is_some();
+                let next = state.native_auth.get_value().begin();
+                drop(state.authorize_socket(|_| std::future::ready(())));
+                let reason = state.receive_socket_message(&next, RECOVERY_URL, false, error.map(Err), &mut pending).unwrap_err();
+                assert!(state.begin_socket_reconnect(&next, RECOVERY_URL, false, Some(&reason)).is_some());
+                assert_eq!(state.token_was_rejected.get_untracked(), auth_failure);
+                assert_eq!(state.connection_failure.get_untracked().is_some(), auth_failure);
+            }
+            let receipt = state.native_auth.get_value().begin();
+            drop(state.authorize_socket(|_| std::future::ready(())));
+            futures::executor::block_on(state.disconnect()).unwrap();
+            assert!(state.begin_socket_reconnect(&receipt, RECOVERY_URL, false, None).is_none());
+        });
+        owner.cleanup();
+    }
+
+    #[test]
+    fn recovery_waits_for_current_epoch_required_subscription_acks() {
+        use crate::state::sessions::SessionMap;
+        use crate::views::chat::ChatState;
+        use futures::{pin_mut, poll};
+        use leptos::prelude::{provide_context, SetValue};
+        use serde_json::json;
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+        use std::task::Poll;
+
+        let owner = leptos::prelude::Owner::new();
+        owner.with(|| {
+            let state = super::DashboardState::new();
+            let sessions = SessionMap::new();
+            let chat = ChatState::new();
+            state.gateway_url.set(RECOVERY_URL.to_owned());
+            provide_context(state);
+            provide_context(sessions);
+            provide_context(chat);
+            let recoveries = Arc::new(Mutex::new(Vec::new()));
+            let scheduled = recoveries.clone();
+            crate::app::install_connection_recovery(move |epoch| scheduled.lock().unwrap().push(epoch));
+            let optional = ("stream.*".to_string(), vec!["stream.reasoning".to_string()]);
+            state.subscribed_topics.get_value().lock().unwrap().insert(optional);
+            let (tx, mut rx) = futures::channel::mpsc::unbounded();
+            state.rpc_tx.set_value(Some(tx));
+            let mut pending = PendingRpcs::new();
+            let receipt = state.native_auth.get_value().begin();
+            let next_subscribes = |rx: &mut futures::channel::mpsc::UnboundedReceiver<super::RpcRequest>, pending: &mut PendingRpcs| {
+                let mut ids = BTreeMap::new();
+                while let Ok(request) = rx.try_recv() {
+                    assert_eq!(request.method, "events.subscribe");
+                    let topic = request.params["topics"][0].as_str().unwrap().to_owned();
+                    if topic == "stream.*" {
+                        assert_eq!(request.params["except"], json!(["stream.reasoning"]));
+                    }
+                    pending.insert(request.id.clone(), request.response_tx);
+                    assert!(ids.insert(topic, request.id).is_none());
+                }
+                ids
+            };
+            let respond = |receipt: &_, pending: &mut PendingRpcs, id: &str, success| {
+                let payload = if success {
+                    json!({"jsonrpc": "2.0", "id": id, "result": {}})
+                } else {
+                    json!({"jsonrpc": "2.0", "id": id, "error": {"code": -32602, "message": "refused"}})
+                };
+                state.receive_socket_message(receipt, RECOVERY_URL, false, Some(Ok(payload)), pending).unwrap();
+            };
+            let send_running_set = |receipt: &_, pending: &mut PendingRpcs, seq, key| {
+                let event = json!({"jsonrpc": "2.0", "method": "stream.running_set_changed", "params": {"seq": seq, "running": [key]}});
+                state.receive_socket_message(receipt, RECOVERY_URL, false, Some(Ok(event)), pending).unwrap();
+            };
+
+            futures::executor::block_on(async {
+                assert!(next_subscribes(&mut rx, &mut pending).is_empty());
+                let delays = std::cell::RefCell::new(Vec::new());
+                let replay = state.authorize_socket(|delay| {
+                    delays.borrow_mut().push(delay);
+                    std::future::ready(())
+                });
+                pin_mut!(replay);
+                assert!(chat.pending_reattach.get_untracked());
+                assert!(poll!(&mut replay).is_pending());
+                let ids = next_subscribes(&mut rx, &mut pending);
+                assert_eq!(ids.len(), BASE_TOPICS.len() + 1);
+                // AppContent installed the handler from the root contexts. An early event
+                // is admitted even while the exact running-set subscription is unacknowledged.
+                send_running_set(&receipt, &mut pending, 7, "agent:main:main:first");
+                assert!(sessions.is_running_session_key("agent:main:main:first"));
+                for topic in ["config.**", "alerts.**", "approval.**"] {
+                    respond(&receipt, &mut pending, &ids[topic], true);
+                }
+                respond(&receipt, &mut pending, &ids["stream.running_set_changed"], false);
+                assert!(poll!(&mut replay).is_pending());
+                assert!(recoveries.lock().unwrap().is_empty());
+                let retry = next_subscribes(&mut rx, &mut pending);
+                assert_eq!(retry.len(), 1);
+                respond(&receipt, &mut pending, &retry["stream.running_set_changed"], true);
+                assert!(poll!(&mut replay).is_pending());
+                assert_eq!(*recoveries.lock().unwrap(), [1]);
+                // A slow optional entry, then an optional failure, leaves recovery and connectivity up.
+                respond(&receipt, &mut pending, &ids["stream.*"], false);
+                assert_eq!(poll!(&mut replay), Poll::Ready(()));
+                assert_eq!(*recoveries.lock().unwrap(), [1]);
+                assert!(state.is_connected.get_untracked());
+                assert_eq!(*delays.borrow(), [crate::state::reattach::REATTACH_BACKOFF[0]]);
+
+                let replaced = Some(state.begin_socket_reconnect(&receipt, RECOVERY_URL, false, None).unwrap());
+                let (tx, mut replaced_rx) = futures::channel::mpsc::unbounded();
+                state.rpc_tx.set_value(Some(tx));
+                let replaced_replay = state.authorize_socket(|_| std::future::ready(()));
+                pin_mut!(replaced_replay);
+                assert_eq!(sessions.running_sequence(), None, "reset the sequence before frame ingress");
+                assert!(poll!(&mut replaced_replay).is_pending());
+                let replaced_ids = next_subscribes(&mut replaced_rx, &mut pending);
+                for topic in BASE_TOPICS {
+                    // Complete on the old socket, holding the future until the next socket is authorized.
+                    respond(&replaced, &mut pending, &replaced_ids[topic], true);
+                }
+                respond(&replaced, &mut pending, &replaced_ids["stream.*"], true);
+                let current = Some(state.begin_socket_reconnect(&replaced, RECOVERY_URL, false, None).unwrap());
+                let (tx, mut current_rx) = futures::channel::mpsc::unbounded();
+                state.rpc_tx.set_value(Some(tx));
+                let delays = std::cell::RefCell::new(Vec::new());
+                let current_replay = state.authorize_socket(|delay| {
+                    delays.borrow_mut().push(delay);
+                    std::future::ready(())
+                });
+                pin_mut!(current_replay);
+                assert!(poll!(&mut current_replay).is_pending());
+                let mut ids = next_subscribes(&mut current_rx, &mut pending);
+                respond(&replaced, &mut pending, &ids["stream.running_set_changed"], true);
+                assert!(pending.contains_key(&ids["stream.running_set_changed"]));
+                assert_eq!(poll!(&mut replaced_replay), Poll::Ready(()));
+                assert_eq!(state.recovery_subscriptions_epoch.get_untracked(), None);
+                assert_eq!(*recoveries.lock().unwrap(), [1]);
+                for topic in ["config.**", "alerts.**", "approval.**"] {
+                    respond(&current, &mut pending, &ids[topic], true);
+                }
+                for attempt in 0..=crate::state::reattach::REATTACH_BACKOFF.len() {
+                    respond(&current, &mut pending, &ids["stream.running_set_changed"], false);
+                    assert!(poll!(&mut current_replay).is_pending());
+                    ids = next_subscribes(&mut current_rx, &mut pending);
+                    assert_eq!(ids.len(), usize::from(attempt < crate::state::reattach::REATTACH_BACKOFF.len()));
+                }
+                assert_eq!(*delays.borrow(), crate::state::reattach::REATTACH_BACKOFF);
+                assert_eq!(state.recovery_subscriptions_epoch.get_untracked(), None);
+                assert_eq!(*recoveries.lock().unwrap(), [1]);
+                assert!(state.is_connected.get_untracked());
+                assert!(chat.pending_reattach.get_untracked());
+            });
+        });
+        owner.cleanup();
+    }
 
     #[test]
     fn voice_rpc_params_and_epoch_use_the_actual_queue() {
