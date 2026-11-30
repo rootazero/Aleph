@@ -46,6 +46,32 @@ With the same archive and extracted Core over isolated native TLS, the default C
 | HTTP/1.1 lifecycle transcript | `0adbc509c096f22f70e3ea31d5a073922997b039119cdac5d23a4770b8592377` |
 | HTTP/1.1 browser entry report | `8f6f4f5120d07076b96ccbd35843450d328fa97e98ad242cb0240eeb77d8b112` |
 
+## Viewer 的 HTTP/2 来源校验 / Viewer origin validation over HTTP/2
+
+在 `f544c41b2` 上重建 Core，Viewer 的 nonce 兑换、票据交换和 WebSocket 握手共用 Web v1 的请求 authority 解析。原生 HTTP/2 通过 URI 提供 `:authority`，HTTP/1.1 使用 `Host`。冲突或重复的头、错误来源继续被拒绝。修复前的回归测试在合法 HTTP/2 请求上收到 403，预期 200。
+
+The Core rebuilt from `f544c41b2` and the patch below shares Web v1's authority resolution across Viewer nonce consumption, ticket exchange and WebSocket upgrade. Native HTTP/2 supplies `:authority` in the URI and HTTP/1.1 uses `Host`. Conflicting or repeated headers and invalid origins are rejected. The regression test received 403 instead of 200 for the valid HTTP/2 request before the fix.
+
+独立 Chromium 会话分别使用默认 HTTP/2 和强制 HTTP/1.1。两轮都完成同源 consume、exchange（200）、WebSocket 握手（101）、鉴权和实际 JPEG 渲染。关闭精确匹配的绑定标签后分别在 29 ms 与 17 ms 收到 `target_closed`，页面移除帧。另一次独立 HTTP/2 会话在首帧之后撤销 grant，Core 返回 `revoked: true`，Chromium 验证帧移除。三轮浏览器和 Core 均正常结束。
+
+Separate Chromium sessions used native HTTP/2 and forced HTTP/1.1. Both received 200 for same-origin consume and exchange, upgraded the WebSocket with 101, authenticated and rendered a JPEG. Closing the matched browser tab delivered `target_closed` after 29 ms and 17 ms respectively, and the image disappeared. In a third HTTP/2 session, the operator revoked the grant after the first frame. Core returned `revoked: true` and Chromium confirmed frame removal. Browser and Core exited successfully in each run.
+
+定向 Viewer、OriginPolicy 和 Web v1 回归共 35 项通过，另单跑默认忽略的真实 Chromium WebSocket 准入检查通过。 / The focused Viewer, OriginPolicy and Web v1 suite passed 35 tests. The separate live Chromium WebSocket admission test also passed.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core production patch | `dc7c881e838f351588b8b23581239fa333b5a863aabe5365f9ef98fee697741c` |
+| Focused Core suite | `035dd590b3555f46e35312a410efbb625a31c3b3c85e56b454b1667b677937d5` |
+| Live Chromium WebSocket admission | `1d6c237c99b484ea66e6fc63227509f1d3a45d1f7ecee030efa531a841ec6d30` |
+| Rebuilt arm64 Core | `bf0718334c39d9a7b874febcc86a63d5b67eb7729531dadc6e12ae3f1fb971e5` |
+| Regression before fix | `97ecf30db17b949429de0601b68c0ca740b0d6f77dabb1705207c56ade797964` |
+| HTTP/2 response and frame types | `8ff604e9f63eb7ce130a48ab999c74d8781ef4e356c6970a296c095abb385ae3` |
+| HTTP/2 close transcript | `675d085c82f169ee2de0a871e26a3f60e5b0e9d9457694265065d79e80ba7a89` |
+| HTTP/1.1 response and frame types | `1742cfae242bba8ccc441e71daa555a2c0f1c08736dde2d1f2147bb5fe3460e8` |
+| HTTP/1.1 close transcript | `3a50e2ce1e02ed5d9934cbe20abc5ca3b2c25b8aa1e8cf3ea05dd50a16411bfc` |
+| HTTP/2 revoke response and frame types | `bed23c923c8a4f0258ad0c472c80c98cc63f43717e18d9cf325ed20f46b55d83` |
+| HTTP/2 revoke transcript | `ece99858717b5dd000028b03d530e38f1a63d48c49d031e831feffae45084747` |
+
 ## 真实 Gateway 发布件 / Live Gateway publication
 
 `build-panel-live.mjs` 构建 `panel-modular` Leptos Shell，`cargo test --locked -p alephcore --test panel_http_publication panel_asset_live_gateway_fixture -- --ignored --nocapture` 启动真实 Gateway，`test-panel-live.mjs` 用 Chromium 连接生产 `/ws` 和 `/tabs` 路由。扩展包由测试夹具发布。/ A fresh `panel-modular` Leptos build and real Gateway served the test publication through the production `/ws` and `/tabs` routes.
