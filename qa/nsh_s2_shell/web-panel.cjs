@@ -1730,6 +1730,7 @@ async function verifyGatewayBehavior(page, frames, step, shot, legacyWidth) {
 
 async function openSettingsBookmark(page, section, action, { reload = false, legacyWidth } = {}) {
   if (legacyWidth === undefined) await page.setViewportSize({ width: 390, height: 844 });
+  else await page.setViewportSize({ width: legacyWidth, height: legacyWidth === 390 ? 844 : 720 });
   const entry = new URL('/v1/panel/#/settings', page.url());
   const bookmark = new URL(`#/settings/${section}`, entry);
   const button = page.getByRole('button', { name: action, exact: true });
@@ -1807,8 +1808,11 @@ async function verifyProviderSettings(page, frames, step, shot, legacyWidth) {
   if (legacyWidth === undefined) await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifyExecutionSettings(page, frames, step, shot) {
-  const route = await openSettingsBookmark(page, 'execution', 'Configure execution limits');
+async function verifyExecutionSettings(page, frames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'execution', 'Configure execution limits', {
+    reload: legacyWidth !== undefined, legacyWidth,
+  });
+  const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
   const field = page.getByRole('textbox', { name: 'Timeout in seconds', exact: true });
   await field.waitFor();
   const before = frames[0].response.result;
@@ -1823,12 +1827,15 @@ async function verifyExecutionSettings(page, frames, step, shot) {
   assert.equal(frames[1].response.result.success, true);
   assert.deepEqual(frames[2].response.result, { ...before, default_timeout_secs: timeout });
   await page.screenshot({ path: shot('execution-settings-narrow') });
-  step('execution_settings', { timeout, narrowWidth: 390, impact: frames[1].response.result.reload_impact.kind, route });
+  step('execution_settings', { timeout, ...viewport, impact: frames[1].response.result.reload_impact.kind, route });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifySessionHistory(page, frames, step, shot, withPreview, withToolOutputs) {
-  const route = await openSettingsBookmark(page, 'sessions', 'Open session history');
+async function verifySessionHistory(page, frames, step, shot, withPreview, withToolOutputs, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'sessions', 'Open session history', {
+    reload: legacyWidth !== undefined, legacyWidth,
+  });
+  const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
   await page.getByText('21 sessions', { exact: true }).waitFor();
   assert.equal(frames[0].response.result.sessions.length, 20);
   await page.getByRole('button', { name: 'Next session history page', exact: true }).click();
@@ -1848,7 +1855,7 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     && !Object.hasOwn(row, 'transcript_path') && !Object.hasOwn(row, 'tool_outputs_path')));
   assert.deepEqual(frames[2].response.result.sessions.map((row) => row.session_id), ['agent:main:main:s100']);
   await page.screenshot({ path: shot('session-history-narrow') });
-  step('session_history', { visibleSessions: rows.length, archivedSessions: 1, narrowWidth: 390, route });
+  step('session_history', { visibleSessions: rows.length, archivedSessions: 1, ...viewport, route });
   if (withPreview) {
     const key = 'agent:main:main:s100';
     const body = 'Synthetic archived transcript for the paired user.';
@@ -1861,7 +1868,7 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     await page.screenshot({ path: shot('session-transcript-narrow') });
     await page.getByRole('button', { name: 'Back to session history', exact: true }).click();
     await page.getByText(body, { exact: true }).waitFor({ state: 'hidden' });
-    step('session_transcript_preview', { session: key, narrowWidth: 390 });
+    step('session_transcript_preview', { session: key, ...viewport });
   }
   const from = page.getByRole('textbox', { name: 'Session history start date', exact: true });
   const through = page.getByRole('textbox', { name: 'Session history end date', exact: true });
@@ -1878,7 +1885,7 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     start_date: 1699920000, end_date: 1700006399, compression_status: 'archived', limit: 20, offset: 0,
   });
   assert.equal(frames.at(-1).response.result.sessions[0].session_id, 'agent:main:main:s100');
-  step('session_history_dates', { firstDay: '2023-11-14', lastDay: '2023-11-14', narrowWidth: 390 });
+  step('session_history_dates', { firstDay: '2023-11-14', lastDay: '2023-11-14', ...viewport });
   if (withPreview) {
     await page.getByRole('button', { name: 'Search session history', exact: true }).click();
     await page.getByRole('textbox', { name: 'Archive search query', exact: true }).fill('synthetic');
@@ -1898,7 +1905,7 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     await page.getByRole('button', { name: 'Back to session history', exact: true }).waitFor();
     await page.getByText('Synthetic archived transcript for the paired user.', { exact: true }).waitFor();
     assert.equal(frames.at(-1).request.method, 'memory.sessions.preview');
-    step('session_history_search', { results: 1, session: key, narrowWidth: 390 });
+    step('session_history_search', { results: 1, session: key, ...viewport });
     if (withToolOutputs) {
       await page.getByRole('button', { name: 'Tool outputs', exact: true }).click();
       const body = 'Synthetic archived tool output.';
@@ -1911,14 +1918,17 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
       await page.getByRole('button', { name: 'Transcript', exact: true }).click();
       await page.getByText(body, { exact: true }).waitFor({ state: 'hidden' });
       await page.getByText('Synthetic archived transcript for the paired user.', { exact: true }).waitFor();
-      step('session_tool_outputs_preview', { session: key, narrowWidth: 390 });
+      step('session_tool_outputs_preview', { session: key, ...viewport });
     }
   }
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifySkillSettings(page, frames, step, shot) {
-  const route = await openSettingsBookmark(page, 'skills', 'Open skill settings');
+async function verifySkillSettings(page, frames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'skills', 'Open skill settings', {
+    reload: legacyWidth !== undefined, legacyWidth,
+  });
+  const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
   await page.getByRole('button', { name: 'Open skill s5-persona-check', exact: true }).click();
   await page.getByRole('button', { name: 'Disable skill', exact: true }).click();
   await page.getByRole('button', { name: 'Enable skill', exact: true }).waitFor();
@@ -1934,12 +1944,15 @@ async function verifySkillSettings(page, frames, step, shot) {
   assert.equal(saved.disabled, true);
   assert.equal(saved.scope, 'standalone');
   await page.screenshot({ path: shot('skill-settings-narrow') });
-  step('skill_settings', { skill: saved.id, disabled: saved.disabled, scope: saved.scope, narrowWidth: 390, route });
+  step('skill_settings', { skill: saved.id, disabled: saved.disabled, scope: saved.scope, ...viewport, route });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifyMemorySettings(page, frames, step, shot) {
-  const route = await openSettingsBookmark(page, 'memory', 'Open Gateway memory settings');
+async function verifyMemorySettings(page, frames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'memory', 'Open Gateway memory settings', {
+    reload: legacyWidth !== undefined, legacyWidth,
+  });
+  const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
   await page.getByText('Memory is configured off.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Turn memory on', exact: true }).click();
   await page.getByText('Memory configuration saved. Restart the Gateway to apply it.', { exact: true }).waitFor();
@@ -1951,7 +1964,7 @@ async function verifyMemorySettings(page, frames, step, shot) {
   assert.deepEqual(frames[1].request.params, { enabled: true });
   assert.deepEqual(frames[2].response.result, { enabled: true });
   await page.screenshot({ path: shot('memory-settings-narrow') });
-  step('memory_settings', { savedEnabled: true, narrowWidth: 390, route });
+  step('memory_settings', { savedEnabled: true, ...viewport, route });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
@@ -2184,11 +2197,22 @@ async function run(fixturePath) {
       report.ok = true;
       return;
     }
-    if (fixture.preview_bookmarks && (providerSettingsFrames || embeddingSettingsFrames)) {
-      if (providerSettingsFrames) await verifyProviderSettings(page, providerSettingsFrames, step, shot, width);
-      if (embeddingSettingsFrames) await verifyEmbeddingSettings(page, embeddingSettingsFrames, step, shot, width);
-      report.ok = true;
-      return;
+    if (fixture.preview_bookmarks) {
+      const settingsCases = [
+        [providerSettingsFrames, verifyProviderSettings], [embeddingSettingsFrames, verifyEmbeddingSettings],
+        [executionSettingsFrames, verifyExecutionSettings], [skillSettingsFrames, verifySkillSettings],
+        [memorySettingsFrames, verifyMemorySettings],
+      ].filter(([frames]) => frames);
+      for (const [frames, verify] of settingsCases) {
+        await verify(page, frames, step, shot, width);
+      }
+      if (sessionHistoryFrames) {
+        await verifySessionHistory(page, sessionHistoryFrames, step, shot, fixture.session_preview, fixture.session_tool_outputs, width);
+      }
+      if (settingsCases.length || sessionHistoryFrames) {
+        report.ok = true;
+        return;
+      }
     }
     if (fixture.preview_bookmarks && !fixture.gateway_logs) {
       const memoryPage = await context.newPage();

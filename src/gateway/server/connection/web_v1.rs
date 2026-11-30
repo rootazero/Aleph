@@ -150,36 +150,26 @@ pub(in crate::gateway::server) fn routes(
         None => router,
     };
     let router = if panel_web_dir.is_some() && preview_bookmarks {
-        router.merge(
-            Router::new()
-                .route(
-                    "/dashboard/logs",
-                    get(|query| preview_bookmark(query, "/v1/panel/#/dashboard/logs")),
-                )
-                .route(
-                    "/dashboard/memory",
-                    get(|query| preview_bookmark(query, "/v1/panel/#/memory?view=table")),
-                )
-                .route(
-                    "/settings/behavior",
-                    get(|query| preview_bookmark(query, "/v1/panel/#/settings/behavior")),
-                )
-                .route(
-                    "/settings/providers",
-                    get(|query| preview_bookmark(query, "/v1/panel/#/settings/providers")),
-                )
-                .route(
-                    "/settings/embedding-providers",
-                    get(|query| {
-                        preview_bookmark(query, "/v1/panel/#/settings/embedding-providers")
-                    }),
-                )
-                .route(
-                    "/settings/appearance",
-                    get(|query| preview_bookmark(query, "/v1/panel/#/settings/appearance")),
-                )
-                .route_layer(crate::gateway::middleware::RedactQueryLayer::new()),
-        )
+        let mut bookmarks = Router::new();
+        for (path, destination) in [
+            ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
+            ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
+            ("/settings/appearance", "/v1/panel/#/settings/appearance"),
+            ("/settings/behavior", "/v1/panel/#/settings/behavior"),
+            ("/settings/providers", "/v1/panel/#/settings/providers"),
+            (
+                "/settings/embedding-providers",
+                "/v1/panel/#/settings/embedding-providers",
+            ),
+            ("/settings/execution", "/v1/panel/#/settings/execution"),
+            ("/settings/sessions", "/v1/panel/#/settings/sessions"),
+            ("/settings/skills", "/v1/panel/#/settings/skills"),
+            ("/settings/memory", "/v1/panel/#/settings/memory"),
+        ] {
+            bookmarks =
+                bookmarks.route(path, get(move |query| preview_bookmark(query, destination)));
+        }
+        router.merge(bookmarks.route_layer(crate::gateway::middleware::RedactQueryLayer::new()))
     } else {
         router
     };

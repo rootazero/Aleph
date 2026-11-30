@@ -150,3 +150,24 @@ Real requests exercised the Wasm asset, legacy Logs bookmark, `/v1/session` and 
 | Proxy TLS 1100 px | `4f27aa9794a1aa11b9da7e64ef7b19cb31fff6d3185c7b94aa2420b3ec8e484a` |
 | Core 路由回归测试 / Focused Core router test | `fb7a5ae669ec77474ea765bb4eff48f158a68160d6d104b8df9f81cd433fd21d` |
 | Panel 174 项与 Web host 48 项 / Panel and Web host suites | `d89dd7efab9b314eefe6ff1c198e0c41c85367d03bde07d0e8d40940c075c3af` |
+
+## 四条设置书签 / Four Settings bookmarks
+
+从四条旧路径分别进入候选，在原生 TLS 和可信代理 TLS 各用 390 px、1100 px 运行。16 次独立 Chromium 运行均通过了后退、前进、刷新和页面操作，Gateway 均退出 0。 / Each of the four legacy paths opened the staged candidate over native TLS and trusted-proxy TLS at 390 and 1100 px. All 16 Chromium runs passed back, forward, reload and the page operation. Every Gateway exited 0.
+
+| 旧路径 / Legacy path | 已验证的页面结果 / Observed result |
+| --- | --- |
+| `/settings/execution` | 超时写入 95 秒，显示需重启。 / Saved the 95-second timeout and displayed the restart impact. |
+| `/settings/sessions` | 列出 21 个可见会话及 1 个归档会话，核对日期。 / Checked 21 visible sessions, one archived session and the displayed dates. |
+| `/settings/skills` | 禁用独立技能 `s5-persona-check` 并核对保存结果。 / Disabled the standalone fixture skill and checked the persisted setting. |
+| `/settings/memory` | 从停用切换到启用并核对保存结果。 / Enabled Memory from its disabled state and checked persistence. |
+
+构建基线 / Build base `a866918b6bc95374ebe410f60c60815c1f67d8c7`。Core 生产代码差异 / Core source diff SHA-256 `8973b836d70c37cd2abf991cefae4d5e1f59f29c3fc899229b8afd5adbd14135`。
+
+| 项目 / Item | SHA-256 |
+| --- | --- |
+| Core | `e390caab243c21c67e302893106286c33dcbccb1278943838e22f938755f8d8b` |
+| Web index | `6925df7c18cd042c2568ec7b45cb1f901caa7813520f1a2e0ce3329e80f441b8` |
+| Served WASM | `09174f7d42a1cfefc3340151b700229a4c9608ef0fdf852e60c8d5e2d6407a89` |
+| 16 个浏览器报告的校验清单 / Sorted browser report checksum manifest | `85ca9570981f674177ef4acd229e225384aaef028fd1d2c066549b50ab0d5b24` |
+| 路由单测 `preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry`（1 项通过）/ Focused router test log (1 passed) | `d6356fc30a203fd30a5bc6ca6e36b7e169d6eaa271382542a551d834c92cef73` |

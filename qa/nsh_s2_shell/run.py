@@ -544,9 +544,12 @@ def receipt(args):
         'web_index_sha256': sha256(args.web / 'index.html'),
     }
     preview_behavior = args.preview_bookmarks and args.gateway_behavior
-    preview_provider = args.preview_bookmarks and (args.provider_settings or args.embedding_settings)
+    preview_settings = args.preview_bookmarks and any((
+        args.provider_settings, args.embedding_settings, args.execution_settings,
+        args.session_history, args.skill_settings, args.memory_settings,
+    ))
     preview_memory = args.preview_bookmarks and not (
-        args.gateway_logs or args.legacy_credentials or preview_behavior or preview_provider
+        args.gateway_logs or args.legacy_credentials or preview_behavior or preview_settings
     )
     with ExitStack() as resources:
         directory = resources.enter_context(tempfile.TemporaryDirectory(
@@ -557,7 +560,7 @@ def receipt(args):
         aleph.mkdir(mode=0o700)
         port = fixture_port()
         write_config(aleph, port, args.web,
-                     memory_enabled=args.preview_bookmarks or args.dashboard or args.project_memory or args.memory_raw
+                     memory_enabled=(args.preview_bookmarks and not args.memory_settings) or args.dashboard or args.project_memory or args.memory_raw
                      or args.session_history or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
                      cron_enabled=args.scheduled_jobs, preview_bookmarks=args.preview_bookmarks)
@@ -977,8 +980,8 @@ verified = true'''), encoding='utf-8')
                     print('PASS web: legacy ticket and shared token, stored credentials and same-origin NSH pairing', flush=True)
                 elif preview_behavior:
                     print('PASS web: legacy Behavior bookmark, navigation history and persisted reply delivery', flush=True)
-                elif preview_provider:
-                    print('PASS web: legacy provider bookmark, navigation history and persisted selection', flush=True)
+                elif preview_settings:
+                    print('PASS web: legacy Settings bookmark, navigation history and scoped Core effects', flush=True)
                 elif preview_memory:
                     print('PASS web: legacy Memory bookmark, pairing, reload and navigation history', flush=True)
                 else:
