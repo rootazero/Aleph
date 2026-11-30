@@ -282,9 +282,9 @@ pub struct GatewaySharedState {
     pub exec_approval_manager: Option<Arc<crate::exec::manager::ExecApprovalManager>>,
     /// Session store handle for the owner-scoped WS event filter (P1 data
     /// isolation, spec §5.4 — `event_visibility::EventVisibilityIndex`).
-    /// `None` in probe/legacy wiring: the 4th filter term is then skipped
-    /// (zero-change guarantee), matching every other `Option<Arc<...>>`
-    /// dependency in this struct.
+    /// Probe and legacy wiring can omit the store. Operator-only events still
+    /// require the live operator role, and capability frames requiring stored
+    /// ownership are withheld. See `connection::event_admission`.
     pub session_store: Option<Arc<dyn crate::gateway::session_store::SessionStore>>,
     pub(crate) thought_translation:
         Option<Arc<crate::gateway::handlers::thought_translation::TranslationService>>,

@@ -197,9 +197,15 @@ async fn admit_with_presentation(
                         )
                         .await
                 }
-                // No store wired (probe/legacy wiring): skip the
-                // 4th term entirely — zero-change guarantee, see
-                // `GatewaySharedState::session_store`.
+                // Operator-only events need the connection role but no store lookup.
+                None if crate::gateway::event_visibility::session_identity_of(
+                    topic,
+                    visibility_payload,
+                ) == crate::gateway::event_visibility::SessionIdentity::OperatorOnly =>
+                {
+                    crate::tools::turn_context::role_is_operator(Some(event_caller_role.as_str()))
+                }
+                // Keep the existing storeless behavior for other event classes.
                 None => !matches!(
                     topic,
                     "capability.event" | "capability.event.status" | "capabilities.ui.display"
@@ -506,6 +512,31 @@ mod tests {
 
     fn stream(method: &str, params: Value) -> Value {
         json!({"jsonrpc": "2.0", "method": method, "params": params})
+    }
+
+    #[tokio::test]
+    async fn runtime_progress_obeys_connection_role_with_or_without_session_store() {
+        let mut fixture = fixture(false);
+        fixture
+            .ctx
+            .connections
+            .write()
+            .await
+            .get_mut("bob")
+            .unwrap()
+            .caller_role = "operator".into();
+        let frame = json!({
+            "topic": crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
+            "data": {"name": "git", "status": "started"}
+        });
+        for store in [Some(fixture.store.clone()), None] {
+            fixture.ctx.session_store = store;
+            assert_eq!(admit(&fixture, "alice", &frame).await, EventVerdict::Skip);
+            assert!(matches!(
+                admit(&fixture, "bob", &frame).await,
+                EventVerdict::Send(_)
+            ));
+        }
     }
 
     #[tokio::test]
