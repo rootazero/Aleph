@@ -1459,7 +1459,11 @@ impl SwiftBridge {
                         reply = pending.receive() => return reply,
                         ready = ready => ready.map_err(|_| DesktopError::BridgeFailed("submission readiness dropped".into()))?,
                     }
-                    let allowed = guard.authorize().await.is_ok();
+                    let allowed = tokio::select! {
+                        biased;
+                        reply = pending.receive() => return reply,
+                        result = guard.authorize() => result.is_ok(),
+                    };
                     let params = serde_json::to_value(AxSubmissionDecision { request_id: request.id, allowed })
                         .map_err(|e| DesktopError::BridgeFailed(format!("serialize submission decision: {e}")))?;
                     let line = encode(&Notification {
@@ -1695,6 +1699,57 @@ done
             assert_eq!(reply.unwrap()["allowed"], allowed);
         }
         assert_eq!(claims.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn guarded_ax_stops_authorization_when_helper_refuses() {
+        use aleph_protocol::desktop_bridge::methods::ax::{AxMutation, NativeAxReference};
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = install_fake(
+            &dir,
+            r#"#!/bin/sh
+IFS= read -r request || exit 1
+id=$(printf '%s\n' "$request" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+printf '{"jsonrpc":"2.0","method":"ax.reference_submission_ready","params":{"request_id":%s}}\n' "$id"
+sleep 0.05
+printf '{"jsonrpc":"2.0","id":%s,"error":{"code":-32008,"message":"expired","data":{"code":"submission_refused"}}}\n' "$id"
+IFS= read -r unexpected && exit 1
+"#,
+        );
+        let bridge = SwiftBridge::new(path);
+        let authorization_finished = Arc::new(AtomicBool::new(false));
+        let finished = authorization_finished.clone();
+        let guard = AxSubmissionGuard::new(move || async move {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            finished.store(true, Ordering::SeqCst);
+            true
+        });
+        let action = AxReferenceAction {
+            reference: NativeAxReference {
+                lease: "fake-lease".into(),
+                index: 0,
+            },
+            mutation: AxMutation::Perform {
+                action: "AXPress".into(),
+            },
+        };
+        let error = bridge
+            .call_bound_ax_guarded(
+                action,
+                Duration::from_secs(2),
+                &CancellationToken::new(),
+                guard,
+                |_| true,
+            )
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code, ERR_AX_REFERENCE);
+        let refusal: AxReferenceErrorData = serde_json::from_value(error.data.unwrap()).unwrap();
+        assert_eq!(refusal.code, AxReferenceError::SubmissionRefused);
+        assert!(!authorization_finished.load(Ordering::SeqCst));
     }
 
     #[tokio::test]

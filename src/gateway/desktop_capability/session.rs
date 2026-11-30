@@ -35,6 +35,7 @@ struct SessionEntry {
 
 struct ActionEntry {
     fingerprint: [u8; 32],
+    deadline: Instant,
     receipt: watch::Sender<DesktopReceipt>,
 }
 
@@ -70,6 +71,26 @@ impl SessionEntry {
 
     fn retained_at(&self, now: Instant) -> bool {
         now < self.ended_at() + RECEIPT_LIFETIME
+    }
+
+    fn settle_elapsed_action(&mut self, now: Instant) {
+        let Some(action) = self.in_flight.as_ref().and_then(|id| self.actions.get(id)) else {
+            return;
+        };
+        let code = if !self.active_at(now) {
+            DesktopErrorCode::SessionUnavailable
+        } else if now >= action.deadline {
+            DesktopErrorCode::ApprovalRefused
+        } else {
+            return;
+        };
+        let mut receipt = action.receipt.borrow().clone();
+        if receipt.delivery == DesktopDelivery::Undelivered {
+            receipt.state = DesktopReceiptState::Refused;
+            receipt.error = Some(super::dispatch::command_error(code));
+            action.receipt.send_replace(receipt);
+            self.in_flight = None;
+        }
     }
 }
 
@@ -137,6 +158,7 @@ impl DesktopSessions {
         if entry.active_at(now) {
             entry.closed = Some(now);
         }
+        entry.settle_elapsed_action(now);
         entry.cancellation.cancel();
         Ok(())
     }
@@ -147,8 +169,13 @@ impl DesktopSessions {
         id: &str,
         request_id: &str,
     ) -> Result<DesktopReceipt, DesktopErrorCode> {
-        let entries = self.0.lock().expect("desktop sessions poisoned");
-        let entry = owned_entry(&entries, owner, id)?;
+        let mut entries = self.0.lock().expect("desktop sessions poisoned");
+        let now = Instant::now();
+        let entry = entries
+            .get_mut(id)
+            .filter(|entry| entry.owner == owner && entry.retained_at(now))
+            .ok_or(DesktopErrorCode::SessionUnavailable)?;
+        entry.settle_elapsed_action(now);
         let action = entry
             .actions
             .get(request_id)
@@ -178,6 +205,7 @@ impl DesktopSessions {
             .get_mut(&request.session_id)
             .filter(|entry| entry.owner == owner && entry.active_at(now))
             .ok_or(DesktopErrorCode::SessionUnavailable)?;
+        entry.settle_elapsed_action(now);
         if let Some(existing) = entry.actions.get(&request.request_id) {
             if existing.fingerprint != fingerprint {
                 return Err(DesktopErrorCode::RequestConflict);
@@ -200,17 +228,19 @@ impl DesktopSessions {
             effect: None,
             error: None,
         });
+        let deadline = entry.expires.min(now + PRE_SUBMISSION_LIFETIME);
         entry.actions.insert(
             request.request_id.clone(),
             ActionEntry {
                 fingerprint,
+                deadline,
                 receipt: sender,
             },
         );
         entry.in_flight = Some(request.request_id.clone());
         Ok(DesktopActionAdmission::New(DesktopActionTicket {
             session: self.session(&request.session_id, entry),
-            deadline: entry.expires.min(now + PRE_SUBMISSION_LIFETIME),
+            deadline,
             approval_cancel: entry.cancellation.child_token(),
             receipt,
         }))
@@ -314,12 +344,14 @@ impl DesktopActionTicket {
             .actions
             .get(&receipt.request_id)
             .ok_or(DesktopErrorCode::RequestUnavailable)?;
-        receipt.delivery = DesktopDelivery::Submitted;
+        // The guard has authorized the native boundary. Until the provider
+        // reports back, it may still refuse before issuing the write.
+        receipt.delivery = DesktopDelivery::Unknown;
         action.receipt.send_replace(receipt);
         Ok(())
     }
 
-    pub(super) async fn wait_for_submission_or_settlement(&self) {
+    pub(super) async fn wait_for_claim_or_settlement(&self) {
         let _ = self
             .receipt
             .clone()
@@ -364,9 +396,13 @@ impl DesktopActionTicket {
         {
             return false;
         }
-        if receipt.delivery == DesktopDelivery::Submitted && state == DesktopReceiptState::Unknown {
-            receipt.delivery = DesktopDelivery::Unknown;
-        }
+        receipt.delivery = match state {
+            DesktopReceiptState::Succeeded | DesktopReceiptState::Failed => {
+                DesktopDelivery::Submitted
+            }
+            DesktopReceiptState::Refused => DesktopDelivery::Undelivered,
+            _ => receipt.delivery,
+        };
         receipt.state = state;
         receipt.effect = effect;
         receipt.error = error;

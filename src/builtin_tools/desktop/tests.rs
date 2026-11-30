@@ -2545,9 +2545,10 @@ pub(super) mod post_observation {
         WindowInfo, WindowShot,
     };
     use aleph_protocol::desktop_bridge::methods::ax::{
-        AxActionResult, AxElement, AxMutation, AxReferenceAction, AxReferenceSnapshot,
-        AxSnapshotRequest, AxSnapshotRow, AxVerification, NativeAxReference, QueryByRoleParams,
-        QueryFocusedParams, QueryListResult, QueryResult, QueryTreeParams, SetValueParams,
+        AxActionResult, AxElement, AxMutation, AxReferenceAction, AxReferenceError,
+        AxReferenceSnapshot, AxSnapshotRequest, AxSnapshotRow, AxVerification, NativeAxReference,
+        QueryByRoleParams, QueryFocusedParams, QueryListResult, QueryResult, QueryTreeParams,
+        SetValueParams,
     };
     use serde_json::json;
     use std::sync::Mutex;
@@ -2587,6 +2588,7 @@ pub(super) mod post_observation {
     #[derive(Default)]
     struct NativePreflight {
         hold: std::sync::atomic::AtomicBool,
+        expire_after_claim: std::sync::atomic::AtomicBool,
         entered: tokio::sync::Notify,
         release: tokio::sync::Notify,
         settled: tokio::sync::Notify,
@@ -2883,6 +2885,16 @@ pub(super) mod post_observation {
                 }
             }
             guard.authorize().await?;
+            if self.preflight.as_ref().is_some_and(|preflight| {
+                preflight
+                    .expire_after_claim
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+            }) {
+                return Err(aleph_desktop::DesktopError::AxReference {
+                    code: AxReferenceError::PrewriteStaleReference,
+                    message: "The fixture lease expired before the write.".into(),
+                });
+            }
             self.act_on_reference(action).await
         }
 
@@ -3127,6 +3139,15 @@ pub(super) mod post_observation {
 
         pub(crate) fn target(&self) -> (i32, u64) {
             (PID, WINDOW)
+        }
+
+        pub(crate) fn expire_next_native_lease_after_claim(&self) {
+            self.0
+                .preflight
+                .as_ref()
+                .unwrap()
+                .expire_after_claim
+                .store(true, std::sync::atomic::Ordering::Release);
         }
 
         pub(crate) fn hold_native_preflight(&self) {

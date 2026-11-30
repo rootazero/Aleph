@@ -165,6 +165,7 @@ enum AxReferenceRefusal: String {
     case elementDisabled = "element_disabled"
     case actionUnsupported = "action_unsupported"
     case submissionRefused = "submission_refused"
+    case prewriteStaleReference = "prewrite_stale_reference"
     case actionOutcomeUnknown = "action_outcome_unknown"
     case nativeActionUnsettled = "native_action_unsettled"
 
@@ -172,7 +173,8 @@ enum AxReferenceRefusal: String {
         let message: String
         switch self {
         case .windowScopeUnsupported: message = "macOS cannot verify an AX root for this window ID"
-        case .staleReference: message = "The AX reference is no longer live. Take a new snapshot."
+        case .staleReference, .prewriteStaleReference:
+            message = "The AX reference is no longer live. Take a new snapshot."
         case .elementDisabled: message = "The referenced AX element is disabled"
         case .actionUnsupported: message = "The referenced AX element does not support this mutation"
         case .submissionRefused: message = "The desktop operation no longer has permission to write"
@@ -538,7 +540,7 @@ actor AxQuerier {
             try requireLiveLease(snapshot)
             if let authorize {
                 guard await authorize() else { throw AxReferenceRefusal.submissionRefused.rpcError }
-                try requireLiveLease(snapshot)
+                try requireLiveLease(snapshot, refusal: .prewriteStaleReference)
             }
             return try setValue(on: handle, meta: element.observation, value: value, reference: true)
         case .perform:
@@ -551,7 +553,7 @@ actor AxQuerier {
             try requireLiveLease(snapshot)
             if let authorize {
                 guard await authorize() else { throw AxReferenceRefusal.submissionRefused.rpcError }
-                try requireLiveLease(snapshot)
+                try requireLiveLease(snapshot, refusal: .prewriteStaleReference)
             }
             return try performAction(on: handle, meta: element.observation, action: action, reference: true)
         }
@@ -707,10 +709,12 @@ actor AxQuerier {
         scheduleReferenceExpiry()
     }
 
-    private func requireLiveLease(_ snapshot: RetainedAxSnapshot) throws {
+    private func requireLiveLease(
+        _ snapshot: RetainedAxSnapshot, refusal: AxReferenceRefusal = .staleReference
+    ) throws {
         guard referenceClock.now < snapshot.expires, !snapshot.app.isTerminated,
               referenceSnapshots.contains(where: { $0.id == snapshot.id }) else {
-            throw AxReferenceRefusal.staleReference.rpcError
+            throw refusal.rpcError
         }
     }
 

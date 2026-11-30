@@ -312,6 +312,8 @@ pub enum AxReferenceError {
     ActionUnsupported,
     ActionPending,
     SubmissionRefused,
+    /// The guard was granted, but the provider rejected the lease before writing.
+    PrewriteStaleReference,
     ActionOutcomeUnknown,
     /// The provider may still be processing an already delivered mutation.
     NativeActionUnsettled,
@@ -327,6 +329,7 @@ impl AxReferenceError {
             Self::ActionUnsupported => "action_unsupported",
             Self::ActionPending => "action_pending",
             Self::SubmissionRefused => "submission_refused",
+            Self::PrewriteStaleReference => "prewrite_stale_reference",
             Self::ActionOutcomeUnknown => "action_outcome_unknown",
             Self::NativeActionUnsettled => "native_action_unsettled",
         }

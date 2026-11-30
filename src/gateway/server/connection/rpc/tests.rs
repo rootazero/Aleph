@@ -321,12 +321,15 @@ async fn exercise_desktop_cli_gateway() {
     use crate::builtin_tools::desktop::DesktopRpcFixture;
     use crate::capability::{ownership::OwnershipTree, projection_host::ProjectionHost};
     use crate::exec::ExecApprovalManager;
-    use crate::gateway::event_bus::GatewayEventBus;
     use crate::gateway::events::GatewayEventFrame;
+    use crate::gateway::handlers::connect::{handle_connect, ConnectContext};
     use crate::gateway::security::DeviceTokenManager;
+    use crate::gateway::server::{GatewayConfig, GatewayServer};
     use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
     use crate::tools::ToolHandlerRegistry;
+    use aleph_client::{AlephClient, CliConfig, DeviceCredential};
     use aleph_protocol::desktop_capability as wire;
+    use std::net::SocketAddr;
 
     let _refs = DesktopRpcFixture::lock_references();
     let _home = crate::utils::paths::IsolatedAlephHome::new();
@@ -335,7 +338,7 @@ async fn exercise_desktop_cli_gateway() {
     store
         .create_user("operator", "Operator", UserRole::Admin)
         .unwrap();
-    let tokens = DeviceTokenManager::new(store.clone());
+    let tokens = Arc::new(DeviceTokenManager::new(store.clone()));
     let ticket = tokens
         .create_bootstrap_ticket(None, Some("operator"))
         .unwrap();
@@ -377,14 +380,25 @@ async fn exercise_desktop_cli_gateway() {
     ])));
     let peer =
         |id: &str| DispatchPeer::panel(connections.clone(), id.into(), false, Some(store.clone()));
-    let (cli, panel, reconnect) = (peer("cli"), peer("panel"), peer("reconnect"));
+    let (panel, reconnect) = (peer("panel"), peer("reconnect"));
     let registry = Arc::new(ToolHandlerRegistry::new());
     let fixture = DesktopRpcFixture::mount(&registry);
     let (pid, window_id) = fixture.target();
     let host = ProjectionHost::mount(registry.as_ref().clone(), Arc::new(OwnershipTree::new()));
     assert!(host.wait_until_ready().await);
     let manager = Arc::new(ExecApprovalManager::new());
-    let bus = Arc::new(GatewayEventBus::new());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut gateway = GatewayServer::with_config(
+        address,
+        GatewayConfig {
+            require_idempotency_key: true,
+            ..Default::default()
+        },
+    );
+    gateway.set_security_store(store.clone());
+    gateway.set_device_token_manager(tokens);
+    let bus = gateway.event_bus().clone();
     let mut events = bus.subscribe_typed();
     let approvals = Arc::new(OperatorApprovalRequester::for_config_tier(
         manager.clone(),
@@ -396,46 +410,82 @@ async fn exercise_desktop_cli_gateway() {
         ..Default::default()
     })
     .unwrap();
-    let mut handlers = HandlerRegistry::new();
-    handlers::exec_approvals::register_handlers(&mut handlers, manager, Arc::new(sessions));
+    let connect = Arc::new(ConnectContext {
+        state_versions: gateway.state_versions.clone(),
+        transport_policy: crate::gateway::handlers::auth::TransportPolicy::defaults(),
+    });
+    let handlers = gateway.handlers_mut();
+    handlers.register("connect", move |request| {
+        Box::pin(handle_connect(request, connect.clone()))
+    });
+    handlers::exec_approvals::register_handlers(handlers, manager, Arc::new(sessions));
     crate::gateway::desktop_capability::register_handlers(
-        &mut handlers,
+        handlers,
         registry,
         host.facade(),
         Some(approvals),
     );
-    let executor = Arc::new(executor(
-        handlers,
-        Arc::new(RateLimiter::new(Default::default())),
-    ));
+    let executor = Arc::new(RpcExecutor {
+        middleware: MiddlewareChain::new(
+            gateway.handlers.clone(),
+            Arc::new(RateLimiter::new(Default::default())),
+        ),
+        lanes: Arc::new(LaneManager::new(Default::default())),
+        idempotency: Arc::new(IdempotencyGuard::new(Duration::from_secs(60))),
+        class: ChannelClass::Desktop,
+    });
+    let app = gateway.build_router();
+    let (stop, stopped) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(async {
+            let _ = stopped.await;
+        })
+        .await
+        .unwrap();
+    });
+    let url = format!("ws://{address}/ws");
+    let config = CliConfig::default();
+    let first_device =
+        DeviceCredential::device_token("device-operator", paired.device_token).unwrap();
+    let panel_device =
+        DeviceCredential::device_token("device-reconnect", reconnect_pair.device_token).unwrap();
+    let (socket, _socket_events) =
+        AlephClient::connect_with_credential(&url, &config, first_device)
+            .await
+            .unwrap();
+    let socket = Arc::new(socket);
+    let (panel_socket, _panel_events) =
+        AlephClient::connect_with_credential(&url, &config, panel_device)
+            .await
+            .unwrap();
     let request = |method, params| JsonRpcRequest::with_id(method, Some(params), json!(1));
-    let status = invoke(&executor, &cli, request(wire::STATUS, json!({}))).await;
-    assert_eq!(status["result"]["data"]["available"], true, "{status}");
-    let opened = invoke(&executor, &cli, request(wire::SESSION_OPEN, json!({}))).await;
-    let session = opened["result"]["data"]["session_id"]
+    let status: Value = socket.call(wire::STATUS, Some(json!({}))).await.unwrap();
+    assert_eq!(status["data"]["available"], true, "{status}");
+    let opened: Value = socket
+        .call(wire::SESSION_OPEN, Some(json!({})))
+        .await
+        .unwrap();
+    let session = opened["data"]["session_id"]
         .as_str()
         .expect("open desktop session");
-    assert!(
-        opened["result"]["data"]["expires_at"].is_string(),
-        "{opened}"
-    );
-    let windows = invoke(
-        &executor,
-        &cli,
-        request(wire::WINDOWS, json!({"session_id":session})),
-    )
-    .await;
-    assert_eq!(
-        windows["result"]["data"]["windows"][0]["id"], window_id,
-        "{windows}"
-    );
-    let snapshot = invoke(
-        &executor,
-        &cli,
-        request(wire::SNAPSHOT, json!({"session_id":session,"pid":pid})),
-    )
-    .await;
-    let element = snapshot["result"]["data"]["elements"][0]["token"]
+    assert!(opened["data"]["expires_at"].is_string(), "{opened}");
+    let windows: Value = socket
+        .call(wire::WINDOWS, Some(json!({"session_id":session})))
+        .await
+        .unwrap();
+    assert_eq!(windows["data"]["windows"][0]["id"], window_id, "{windows}");
+    let snapshot: Value = socket
+        .call(
+            wire::SNAPSHOT,
+            Some(json!({"session_id":session,"pid":pid})),
+        )
+        .await
+        .unwrap();
+    let element = snapshot["data"]["elements"][0]["token"]
         .as_str()
         .expect("native reference");
     assert!(!snapshot.to_string().contains("opaque fixture lease"));
@@ -447,9 +497,9 @@ async fn exercise_desktop_cli_gateway() {
     };
     let input = action("first");
     let mut task = {
-        let executor = executor.clone();
-        let request = request(wire::ACT, input.clone());
-        tokio::spawn(async move { invoke(&executor, &cli, request).await })
+        let socket = socket.clone();
+        let params = input.clone();
+        tokio::spawn(async move { socket.call::<_, Value>(wire::ACT, Some(params)).await })
     };
     let approval = loop {
         let event = tokio::select! {
@@ -463,13 +513,11 @@ async fn exercise_desktop_cli_gateway() {
     };
     assert_eq!(fixture.native_actions(), 0);
     let receipt_params = json!({"session_id":session,"request_id":"first"});
-    let pending = invoke(
-        &executor,
-        &reconnect,
-        request(wire::STATUS, receipt_params.clone()),
-    )
-    .await;
-    assert_eq!(pending["result"]["data"]["state"], "pending", "{pending}");
+    let pending: Value = panel_socket
+        .call(wire::STATUS, Some(receipt_params.clone()))
+        .await
+        .unwrap();
+    assert_eq!(pending["data"]["state"], "pending", "{pending}");
     let mut conflict = input.clone();
     conflict["mutation"]["value"] = json!("different");
     let conflict = invoke(&executor, &reconnect, request(wire::ACT, conflict)).await;
@@ -477,20 +525,61 @@ async fn exercise_desktop_cli_gateway() {
         conflict["result"]["error"]["code"], "request_conflict",
         "{conflict}"
     );
-    let pending_approvals = invoke(
-        &executor,
-        &panel,
-        request("exec.approvals.pending", json!({})),
-    )
-    .await;
-    assert_eq!(
-        pending_approvals["result"]["pending"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
+    let pending_approvals: Value = panel_socket
+        .call("exec.approvals.pending", Some(json!({})))
+        .await
+        .unwrap();
+    assert_eq!(pending_approvals["pending"].as_array().unwrap().len(), 1);
     assert!(!pending_approvals.to_string().contains(SECRET));
+    socket.close().await.unwrap();
+    assert!(
+        task.await.unwrap().is_err(),
+        "first socket unexpectedly received an action receipt"
+    );
+    let resolved: Value = panel_socket
+        .call(
+            "exec.approval.resolve",
+            Some(json!({
+                "id":approval,"decision":"allow-once","idempotency_key":uuid::Uuid::new_v4(),
+            })),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resolved["ok"], true, "{resolved}");
+    let acted = tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let receipt: Value = panel_socket
+                .call(wire::STATUS, Some(receipt_params.clone()))
+                .await
+                .unwrap();
+            if receipt["data"]["state"] != "pending" {
+                break receipt;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the action settles after the first socket closes");
+    assert_eq!(acted["data"]["state"], "succeeded", "{acted}");
+    assert!(!acted.to_string().contains(SECRET));
+    let replay: Value = panel_socket.call(wire::ACT, Some(input)).await.unwrap();
+    assert_eq!(replay, acted);
+    assert_eq!(fixture.native_actions(), 1);
+
+    fixture.expire_next_native_lease_after_claim();
+    let expired = {
+        let executor = executor.clone();
+        let caller = peer("reconnect");
+        let request = request(wire::ACT, action("lease-expired-before-write"));
+        tokio::spawn(async move { invoke(&executor, &caller, request).await })
+    };
+    let approval = loop {
+        if let GatewayEventFrame::ApprovalRequested { approval_id, .. } =
+            events.recv().await.unwrap()
+        {
+            break approval_id;
+        }
+    };
     let resolved = invoke(
         &executor,
         &panel,
@@ -503,11 +592,11 @@ async fn exercise_desktop_cli_gateway() {
     )
     .await;
     assert_eq!(resolved["result"]["ok"], true, "{resolved}");
-    let acted = task.await.unwrap();
-    assert_eq!(acted["result"]["data"]["state"], "succeeded", "{acted}");
-    assert!(!acted.to_string().contains(SECRET));
-    let replay = invoke(&executor, &reconnect, request(wire::ACT, input)).await;
-    assert_eq!(replay["result"], acted["result"]);
+    let expired = expired.await.unwrap();
+    let receipt = &expired["result"]["data"];
+    assert_eq!(receipt["state"], "refused", "{expired}");
+    assert_eq!(receipt["delivery"], "undelivered", "{expired}");
+    assert_eq!(receipt["error"]["code"], "stale_reference", "{expired}");
     assert_eq!(fixture.native_actions(), 1);
 
     let mut verify = json!({"session_id":session,"pid":pid,"expect":[{"assert":"exists","title":"Saved"}],"timeout_ms":0});
@@ -585,6 +674,17 @@ async fn exercise_desktop_cli_gateway() {
     )
     .await;
     assert_eq!(closed["result"]["data"]["closed"], true, "{closed}");
+    let closed_receipt = invoke(
+        &executor,
+        &reconnect,
+        request(
+            wire::STATUS,
+            json!({"session_id":session,"request_id":"closed-before-submit"}),
+        ),
+    )
+    .await;
+    assert_eq!(closed_receipt["result"]["data"]["state"], "refused");
+    assert_eq!(closed_receipt["result"]["data"]["delivery"], "undelivered");
     let cancelled = tokio::time::timeout(std::time::Duration::from_secs(2), before_close)
         .await
         .expect("receipt settles while the provider is blocked")
@@ -683,6 +783,9 @@ async fn exercise_desktop_cli_gateway() {
         .await
         .expect("revoked provider attempts final authorization");
     assert_eq!(fixture.native_actions(), 1);
+    panel_socket.close().await.unwrap();
+    let _ = stop.send(());
+    server.await.unwrap();
     host.close_and_await().await;
 }
 

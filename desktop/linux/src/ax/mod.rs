@@ -985,8 +985,14 @@ async fn authorize_dispatch(
     check_dispatch_lease(dispatch)?;
     if let Some(submission) = submission {
         submission.authorize().await?;
+        check_dispatch_lease(dispatch).map_err(|_| {
+            reference_error(
+                AxReferenceError::PrewriteStaleReference,
+                "The retained AT-SPI reference expired before the native write.",
+            )
+        })?;
     }
-    check_dispatch_lease(dispatch)
+    Ok(())
 }
 
 fn check_dispatch_lease(dispatch: Option<&ReferenceDispatch<'_>>) -> Result<()> {
