@@ -119,7 +119,7 @@ pub(crate) const fn is_step_event(event: &LoopTraceEvent) -> bool {
 pub struct AgentTraceEmitSink {
     inner: Arc<dyn TraceSink>,
     tx: broadcast::WeakSender<FlowStreamEvent>,
-    next_scratchpad_completion: AtomicU64,
+    next_scratchpad_completion: Arc<AtomicU64>,
 }
 
 impl AgentTraceEmitSink {
@@ -132,11 +132,16 @@ impl AgentTraceEmitSink {
     /// never owns the channel, and a holder that outlives the run (a
     /// background subagent's metering, which holds the run's chain as its
     /// accounting sink) cannot delay the drain's `Closed`.
-    pub fn new(inner: Arc<dyn TraceSink>, tx: &broadcast::Sender<FlowStreamEvent>) -> Self {
+    /// The allocator is shared by every attempt of the logical run.
+    pub fn new(
+        inner: Arc<dyn TraceSink>,
+        tx: &broadcast::Sender<FlowStreamEvent>,
+        next_scratchpad_completion: Arc<AtomicU64>,
+    ) -> Self {
         Self {
             inner,
             tx: tx.downgrade(),
-            next_scratchpad_completion: AtomicU64::new(1),
+            next_scratchpad_completion,
         }
     }
 }
@@ -240,7 +245,8 @@ mod tests {
         };
         assert!(!is_step_event(&session_completed));
         let (tx, mut rx) = flow_event_channel();
-        let sink = AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx);
+        let sink =
+            AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx, Arc::new(AtomicU64::new(1)));
         sink.on_trace(&session_completed);
         assert!(
             rx.try_recv().is_err(),
@@ -277,7 +283,8 @@ mod tests {
         ];
 
         let (tx, mut rx) = flow_event_channel();
-        let sink = AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx);
+        let sink =
+            AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx, Arc::new(AtomicU64::new(1)));
         for event in &historical {
             assert!(!is_step_event(event));
             sink.on_trace(event);
@@ -293,7 +300,8 @@ mod tests {
     #[test]
     fn on_trace_publishes_onto_the_flow_channel_before_returning() {
         let (tx, mut rx) = flow_event_channel();
-        let sink = AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx);
+        let sink =
+            AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx, Arc::new(AtomicU64::new(1)));
 
         sink.on_trace(&LoopTraceEvent::TurnStarted { iteration: 2 });
 
@@ -315,7 +323,8 @@ mod tests {
         use crate::gateway::execution_engine::event_drain::{emit_flow_event, DrainState};
 
         let (tx, mut rx) = flow_event_channel();
-        let sink = AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx);
+        let sink =
+            AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx, Arc::new(AtomicU64::new(1)));
         sink.on_trace(&LoopTraceEvent::ProviderUsage {
             agent_id: "main".into(),
             input_tokens: 120,
@@ -353,7 +362,8 @@ mod tests {
     #[tokio::test]
     async fn a_live_sink_does_not_keep_the_channel_open() {
         let (tx, mut rx) = flow_event_channel();
-        let sink = AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx);
+        let sink =
+            AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx, Arc::new(AtomicU64::new(1)));
         drop(tx);
 
         sink.on_trace(&LoopTraceEvent::TurnStarted { iteration: 1 });
