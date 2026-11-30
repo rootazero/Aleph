@@ -1762,8 +1762,10 @@ impl ScopedToolService {
                     )
             });
             // The canonical owner carries the admitted invocation's turn and
-            // its optional desktop or A2A authority through settlement.
-            let owned = crate::memory::runtime::carry(async move {
+            // its optional desktop or A2A authority through settlement. Pin the
+            // owner before adding the carried task-local scopes to keep the
+            // handler future out of their stack frames.
+            let owned = crate::memory::runtime::carry(Box::pin(async move {
                 let _running_call = running_call;
                 let result = crate::tools::dispatch_verdict::with_gate_admission(
                     &admission,
@@ -1772,7 +1774,7 @@ impl ScopedToolService {
                     identity,
                     proof_input,
                     actor,
-                    async move {
+                    Box::pin(async move {
                         let (target, generation) = (backend_lease.descriptor.id.clone(), backend_lease.owner_generation.0);
                         let evidence = if desktop_invocation.as_ref().is_some_and(|call| call.is_mutation()) {
                             ToolExecutionInputEvidence::Withheld
@@ -1824,7 +1826,7 @@ impl ScopedToolService {
                             registry.as_deref(), &lease, &facade, &backend_lease, false,
                         );
                         Self::release_tool_output(result, release, &entry.descriptor.name, journaled)
-                    },
+                    }),
                 )
                 .await;
                 // The task owns the actual handler future and its captured
@@ -1832,7 +1834,7 @@ impl ScopedToolService {
                 // the reservation even if the response waiter has disappeared.
                 Self::observe_tool_completion(observation.as_ref(), &result);
                 let _ = sender.send(result);
-            });
+            }));
             // Dropping the waiter's JoinHandle never aborts this effect owner.
             // Policy's retained reservation is the shutdown drain authority.
             let _owner = tokio::spawn(owned);
