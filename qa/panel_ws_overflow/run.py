@@ -106,12 +106,10 @@ def stop_child(child, detail):
             else:
                 errors.append(f"exited with status {exit_code} before stdin shutdown")
         elif name == "browser":
-            if exit_code == 0:
-                actions.append("playwright-closed")
-            elif exit_code is not None:
-                errors.append(f"Playwright exited with status {exit_code}")
-            else:
-                errors.append("Playwright did not exit after browser cleanup")
+            if exit_code is not None and exit_code != 0:
+                errors.append(f"Edge driver exited with status {exit_code}")
+            elif exit_code is None:
+                errors.append("Edge driver did not exit after browser cleanup")
                 try:
                     actions.append("taskkill-tree")
                     result = subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)],
@@ -150,6 +148,19 @@ def stop_children(children, receipt):
             detail["cleanup"]["errors"].append(f"unexpected cleanup failure: {type(error).__name__}: {error}")
     return [f"{detail['name']} (PID {detail['pid']}): {error}"
             for detail in receipt["processes"] for error in detail["cleanup"]["errors"]]
+
+
+def record_edge_exit(out, receipt):
+    try:
+        edge = json.loads((out / "edge-process.json").read_text(encoding="utf-8"))
+        receipt["edge_process"] = edge
+        if (type(edge["pid"]) is not int or edge["pid"] <= 0 or type(edge["exit"]) is not int
+                or edge["exit"] != 0 or edge["signal"] is not None
+                or edge["actions"] != ["cdp-browser-close"] or edge["errors"] != []):
+            return [f"Edge process did not exit cleanly: {edge}"]
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        return [f"Edge process cleanup evidence unavailable: {error}"]
+    return []
 
 
 def run(args, node, out):
@@ -213,6 +224,8 @@ def run(args, node, out):
                     raise RuntimeError("Edge scenario failed, see browser.log")
             finally:
                 receipt["cleanup_errors"] = stop_children(children, receipt)
+                if any(detail["name"] == "browser" for detail in receipt["processes"]):
+                    receipt["cleanup_errors"].extend(record_edge_exit(out, receipt))
                 receipt["triggered"] = (root / "control" / "overflow.trigger").exists()
         if receipt["cleanup_errors"]:
             raise RuntimeError("QA process cleanup failed: " + "; ".join(receipt["cleanup_errors"]))
