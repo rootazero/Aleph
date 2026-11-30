@@ -63,3 +63,20 @@
 | --- | --- |
 | `report.json` | `411bec8904c9177fa64809f75990138fb9d458086502cf003a8d841fc5cd598c` |
 | `web-report.json` | `c85547df73f10a6f6d8aa9ebff67dc547236220768ee3082005618d00693064d` |
+
+## 390 px 项目工作区与会话历史 / Project workspace and session history at 390 px
+
+Chromium 对候选 `/v1/panel/` 分别通过 Gateway 原生 TLS 和可信终止代理运行项目与会话夹具。四个用例退出 0，Core SHA-256 均为 `5c54a2c0add37ec06809ecee91c66a730c240cd2846696976f80446ec3975955`。[构建来源 / Build provenance](2026-11-30-nsh-s6-preview-bookmarks-receipt.md)
+
+Chromium ran both project and session fixtures against the candidate `/v1/panel/` over native Gateway TLS and a trusted TLS-terminating proxy. All four checks exited 0 against the Core identified above.
+
+- 项目用例从 390 px 启动，在实际目录树打开 `docs/sample.txt`，报告包含五次限定在该工作区的读取。 / The project case started at 390 px, opened `docs/sample.txt` from the rendered directory tree, and recorded five reads scoped to the workspace.
+- 会话用例从 1100 px 启动后切到 390 px，验证可见的 21 个会话（含一个归档）、归档转录预览、日期过滤、实际文本搜索和所选历史会话的工具输出预览。 / The session case started at 1100 px and switched to 390 px for the checks. It verified 21 visible sessions including one archived session, the archived transcript, date filtering, text search and the selected historical session's tool output preview.
+- 证据范围为浏览器候选入口。旧 URL 映射、原生目录绑定及正式包仍有独立门槛。 / The evidence covers the browser candidate. Legacy URL mapping, native directory bindings and release packages have separate gates.
+
+| 用例 / Case | `web-report.json` SHA-256 | Run log SHA-256 |
+| --- | --- | --- |
+| Project · native TLS | `5681b55c0239522741bb69a70290c69cfb16360364525e25043092c8c09d602a` | `ba796aae08b7d5b261a0a1e06f33e64cfce0ff022b2f6a9793e7b8679a065650` |
+| Project · proxy TLS | `2d0729e699f8411265b1b39c5048cd7603fba7864fd97e7b1fb9581e8b726a1c` | `53d682bb44dd07a28d8f1615c593c7e07f9aff5b76a11c7e6f452d4fbed01115` |
+| Session · native TLS | `8107b2093308d67340216be44904576f422c0ecc55cdcf1ad575c9e344b75397` | `ba796aae08b7d5b261a0a1e06f33e64cfce0ff022b2f6a9793e7b8679a065650` |
+| Session · proxy TLS | `1e0dd585c56358bc4059e5ce901be772848f72544cf4302a4a04492f5aa5a6c7` | `53d682bb44dd07a28d8f1615c593c7e07f9aff5b76a11c7e6f452d4fbed01115` |

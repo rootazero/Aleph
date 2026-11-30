@@ -71,6 +71,8 @@
 
 - [x] 在 390 px 可信代理 TLS 复验真实会话文件、Markdown 与图片预览、下载字节及成员和来源拒绝。 / Verified conversation file rendering, byte-identical downloads, and member and origin denials at 390 px over trusted proxy TLS. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#390-px-会话文件--conversation-files-at-390-px)
 
+- [x] 在两种 TLS 入口实测浏览器候选的 390 px 项目目录预览、归档会话、过滤、搜索和工具输出预览。 / Verified candidate project preview, archived sessions, filters, search and tool output at 390 px over both TLS paths. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#390-px-项目工作区与会话历史--project-workspace-and-session-history-at-390-px)
+
 - [x] 用独立 operator 与 member 验证旧 Dashboard 的 Heartbeat 读取范围和 Trace 回放拒绝。 / Verified the legacy Heartbeat read audience and Trace replay denial with separate operator and member sessions. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-dashboard-audience-receipt.md)
 
 - [x] 验证 1100 px 原生 TLS 的旧扩展目录对独立 member 拒绝读取，记录页面权限提示和空列表。 / Verified member catalog denial, its visible role requirement, and the empty state at 1100 px over native TLS. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#扩展目录用户管理--extension-catalog-management)
