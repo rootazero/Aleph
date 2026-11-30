@@ -217,6 +217,21 @@ The shell's `.cargo/config.toml` applies the repository's three existing NSH 0.7
 | Ubuntu metadata result | `ccca715c013d1ae097aa6cd311e3915d0dbb716c2cf6ed19d4c44ef696a9498c` |
 | Windows metadata result | `287e815e56c52c883e0f1300ae07a524e34bc730ca5f30ecaf1035384dcf61cf` |
 
+#### Ubuntu 归档复验 / Ubuntu archive retest
+
+从 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 和上节的隔离原生入口继续，移除实验用根 Cargo 配置，并用 `d87eaef1f` 的桌面配置重新打包。Ubuntu 24.04 x86_64 的发行脚本退出 0，生成锁文件解析到内置 GTK 回移修订。新归档中的 Aleph ELF 与先前通过拼音的归档逐字节一致。Debian 13.8 从新归档启动，在私有网络、Xvfb、D-Bus 与 Openbox 中自然打开一扇 1180 × 775 原生窗口。打开 Chat 后实际键入使发送按钮可用。关闭隐藏窗口并保持 Core 健康，探针确认属于本次测试的 Core 与监听器关闭后退出 0。
+
+From `a866918b6bc95374ebe410f60c60815c1f67d8c7` with the same isolated native entry, the release script rebuilt the archive on Ubuntu 24.04 x86_64 using the desktop Cargo configuration from `d87eaef1f`. The generated lockfile selected the vendored GTK backport. The app executable matched the prior IME-tested binary byte for byte. Debian 13.8 opened one 1180 × 775 native window without resizing in a private network namespace with Xvfb, D-Bus and Openbox. Typing into Chat enabled Send. Closing hid the window and left Core healthy, and the probe exited zero after checking shutdown of its own Core and listener.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Ubuntu archive | `22c1391fe3a0a197ddb0dfe95307032e322d7f38fae8cd6c428312abb1b8333a` |
+| App executable | `cdb60cf41084b941ec3b5879360af4c49ed8ef35f97388484a673d03d72105bf` |
+| Packaged Core | `14e4cff864f2a93026e2036f58382bebedcae134055531acffb92ea89a564076` |
+| Package transcript | `4602b4f3f6a6a6e6590843be704805117c636d6807f63dcc966f76c97797d5a7` |
+| Debian window transcript | `9b5346d2c195081ad51a84db36408a8ab41be60688ad35ff4f71e924f36ca39b` |
+| Debian window screenshot | `12959b78bc321d304e6cdceab1c76cb4d457fce9aae4babf7cb0aa30a0b76f9e` |
+
 ### 整包拼音输入 / Packaged Pinyin input
 
 用 SHA-256 为 `ef559ea8b6edc6423e6b793faf2ed384d0270eefa4d85dcc529fead3886d9065` 的同一 Ubuntu x86_64 原生入口归档，在 Debian 13.8 的独立 Xvfb、D-Bus 和 Openbox 会话验证 IBus 1.5.32、GTK4 输入模块和 libpinyin 1.15.8。前几轮探针未能选定输入引擎。按原 QA 的启动顺序在 D-Bus 会话内创建 Xvfb，并读取该会话的 IBus 地址后，`ibus engine` 返回 `libpinyin`。Aleph 自然打开一扇 1180 × 775 窗口，进入原生 Chat。实际键入拼音并选词时，草稿显示「中国」，Core 和测试提供方均未收到消息。显式提交后显示回复。退出后只读查询 SQLite 得到一条内容为「中国」的 `user_message`，`PRAGMA quick_check` 返回 `ok`。关闭窗口后 Core 保持健康，最终探针确认属于该会话的宿主、Core 和监听器关闭并退出 0。
