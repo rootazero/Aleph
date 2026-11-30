@@ -49,3 +49,18 @@ At 390 px over native TLS, Chromium opened the legacy `/more/alerts` page on a s
 | Core binary | `5c54a2c0add37ec06809ecee91c66a730c240cd2846696976f80446ec3975955` |
 | Browser report | `be06dd7e660d335e2170cf4bbc66bf8d740483df634e157e70883aab63d30cd5` |
 | Run log | `5d745bd5fe449cce84aecd5dbdb6314134301ede523aa5b1280038c0be2a48bb` |
+
+## S6 旧手机系统告警输入 / S6 legacy phone system alert inputs
+
+同一 Core 上启用 Memory，用独立 390 px Chromium 经原生 TLS 打开正式旧 `/more/alerts`。浏览器成功订阅 `alerts.**`，`health` 返回 `healthy`，`memory.stats` 返回计数和作用域。告警视图显示 `Nothing to report.`，观测期间系统告警事件与可关闭项均为零。浏览器与 Core 退出 0。
+
+With Memory enabled on the same Core, a separate 390 px Chromium run opened the shipped legacy `/more/alerts` over native TLS. The browser successfully subscribed to `alerts.**`. `health` returned `healthy`, and `memory.stats` returned counts and scope. The page rendered `Nothing to report.` with zero system alert events and no dismissible rows during the observation. Chromium and Core exited 0.
+
+旧客户端使用 `databaseSizeMb` 计算容量告警，本次 Core 回包没有该字段。实测范围为当前生产输入契约和空态。仍需证明有内容的系统告警、未读及关闭，同时保留旧路径。 / The legacy client reads `databaseSizeMb` to calculate storage warnings. The observed Core response omits that field. This run covers current production inputs and the empty state. A populated system alert, unread count and dismissal still require proof, with the legacy path retained.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Browser report | `5d76bbd4b0b152be5a78a3602b4e0f42674435a3d76e7824c52598f8440457ef` |
+| Run log | `18aed3832d4c06f27d61fcb3344b13fbeef2d5641ed0367f279d03ea03e63397` |
+| Gateway fixture | `b4c4131b7d5f3e8545ebda9b0447ffeb794635bb111dd49525cd019c309b0b64` |
+| Browser fixture | `7c5a18caf00c7b72bd298f29e7a26478c976ba99a1302b75715950c308791547` |
