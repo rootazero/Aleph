@@ -237,6 +237,7 @@ async fn start_server_body(
         tls_key_path: full_config.gateway.tls.key_path.clone(),
         tls_san: full_config.gateway.tls.san.clone(),
         panel_web_dir: full_config.gateway.panel_web_dir.clone(),
+        panel_web_preview_bookmarks: full_config.gateway.panel_web_preview_bookmarks,
     };
     let mut server = GatewayServer::with_config(addr, server_config);
 

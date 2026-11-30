@@ -155,6 +155,9 @@ pub struct GatewayServerConfig {
     /// TLS or behind a configured HTTPS proxy, same-origin with `/v1/ws`.
     #[serde(default)]
     pub panel_web_dir: Option<std::path::PathBuf>,
+    /// Opt in to the verified legacy bookmarks for a staged Web Panel.
+    #[serde(default)]
+    pub panel_web_preview_bookmarks: bool,
     /// Native in-process TLS. See [`GatewayTlsConfig`].
     #[serde(default)]
     pub tls: GatewayTlsConfig,
@@ -256,6 +259,7 @@ impl Default for GatewayServerConfig {
             allowed_origins: Vec::new(),
             allow_any_origin: false,
             panel_web_dir: None,
+            panel_web_preview_bookmarks: false,
             browser_viewer_origin: None,
             tls: GatewayTlsConfig::default(),
             trusted_proxy: TrustedProxyConfig::default(),

@@ -1,0 +1,26 @@
+# S6 阶段书签兼容回执 / S6 staged bookmark compatibility receipt
+
+## 范围 / Scope
+
+隔离 Gateway 同时配置 `panel_web_dir` 和 `panel_web_preview_bookmarks = true` 时，查询为空的 `/dashboard/logs` 和 `/dashboard/memory` 在现有 Web v1 TLS 门槛内返回 307 和 `Cache-Control: no-store`。目标分别是 `/v1/panel/#/dashboard/logs` 和 `/v1/panel/#/memory?view=table`。带查询的这两个旧路径继续使用 Leptos 入口，沿用服务端查询脱敏。开关默认关闭。 / With an explicit Web asset directory and `panel_web_preview_bookmarks = true`, the isolated Gateway returns a non-cacheable 307 from the two query-free bookmarks through the existing Web v1 TLS gate. Query-bearing requests still use the Leptos entry and the server's query redaction. The preview flag defaults to false.
+
+## 构建与真实浏览器 / Build and real browser
+
+- macOS arm64 release Core 由 `9aafb660f` 的生产源码加本切片的 Rust 补丁生成。Rust 补丁 SHA-256 为 `5cdf2cf39cebea1e508288e53708fdef7e7390d1e90c87e66cdc15c0fad3d365`，Core 为 `34dd0f37eebdba2dd142abae98c5cac83a28cef6e91122e199c9ae7151c1ca1d`。 / The release Core was built from the production source at `9aafb660f` plus the recorded Rust patch in this slice.
+- `preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry` 单测通过，覆盖默认关闭、两个跳转、未匹配路径以及带 `bt` 或 `token` 查询的旧入口。测试日志 SHA-256 为 `4d9ca5512167d5e82512e51d31c63ef42683e20539cd4ce208280ff22200fb36`。 / The focused router test passed and covered the default, redirects, unmatched paths and legacy credential query routes.
+- 真实 Chrome 在 390 px 和 1100 px、原生 TLS 和可信 TLS 终止代理八次运行均退出 0。浏览器从同源下载 `application/wasm`，其 SHA-256 为 `f568807e32d5a4e70f66960e675183a45c3063e260022782dbf3177c6b2df897`。 / The eight Chrome runs exited 0 at both widths and over both TLS paths, and the browser loaded the matching same-origin Wasm bytes.
+- Logs 直达和刷新读取真实日志，Warn 筛选保留最后 50 行。无效片段没有发 Logs RPC。新成员主体收到 Core `-32000` 并且页面没有绘制旧日志。 / Logs navigated and reloaded, filtered real output to the latest 50 lines, skipped RPCs for an unknown fragment, and surfaced the Core's member denial without rendering stale logs.
+- Memory 直达切到 Vault 表格，`memory.listFacts` 渲染 `1–30 of 102`。刷新、后退及前进继续打开对应内容。首次运行验证了浏览器效果，随后回执脚本误读不存在的布局编辑步骤。修复后在独立目录复跑四组。 / The Memory redirect rendered a real Vault page, with a read through `memory.listFacts`, reload and back/forward navigation. The first pass reached those effects and then failed in the receipt wrapper on an unrelated layout step. The four clean runs below used the corrected wrapper and fresh directories.
+
+| 浏览器报告 / Browser report | SHA-256 |
+| --- | --- |
+| Logs, native TLS, 390 px | `8c4f60b603250b5db8a2fe45a57b1970bd8ef7bc8fdc86860e602d427bbfde3e` |
+| Logs, native TLS, 1100 px | `add2ef84472c4939f994ec333d59f5cd23871ed45b8f764a69e115aaf7129697` |
+| Logs, proxy TLS, 390 px | `ced50d052bda0c66644db4f53f10a1b9ee50aeca3d47775e0d7dc0b1732bced0` |
+| Logs, proxy TLS, 1100 px | `7d1ac201cb3f950280abdc62b8a055385edc6ccdb556445b30867b44e0074d57` |
+| Memory, native TLS, 390 px | `ebbf72f81f0fd78464ed11fd93b46ef25614cc0c1ae39b28a2d179c8d94043c8` |
+| Memory, native TLS, 1100 px | `3fd7fa85fae3d76654b4d9d46e058dd094b038c2cc4ba5c296ef5c3d92548184` |
+| Memory, proxy TLS, 390 px | `96b36a915c412b044f95f6ea74a084f448b664ecec7bef6164e42284951d1446` |
+| Memory, proxy TLS, 1100 px | `602691eabac0576963cb7041759efb5e2c946a9c95ca8423def6aba4d07af213` |
+
+正式 URL 矩阵仍按旧入口台账验收，包括其他书签、查询、配对深链、会话和独立消费者。 / The formal URL matrix still tracks other bookmarks, queries, pairing links, sessions and independent consumers.

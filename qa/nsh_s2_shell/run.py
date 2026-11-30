@@ -48,11 +48,12 @@ def fixture_port():
 
 
 def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False, skills_enabled=False,
-                 cron_enabled=False):
+                 cron_enabled=False, preview_bookmarks=False):
     (aleph / 'config.toml').write_text(f'''[gateway]
 host = "127.0.0.1"
 port = {port}
 panel_web_dir = {json.dumps(str(panel_web_dir))}
+panel_web_preview_bookmarks = {str(preview_bookmarks).lower()}
 [gateway.tls]
 enabled = {'false' if reverse_proxy else 'true'}
 [gateway.trusted_proxy]
@@ -551,10 +552,10 @@ def receipt(args):
         aleph.mkdir(mode=0o700)
         port = fixture_port()
         write_config(aleph, port, args.web,
-                     memory_enabled=args.dashboard or args.project_memory or args.memory_raw or args.session_history or args.nebula in ('normal', 'dense'),
+                     memory_enabled=args.preview_bookmarks or args.dashboard or args.project_memory or args.memory_raw or args.session_history or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
-                     cron_enabled=args.scheduled_jobs)
-        if args.nebula == 'normal':
+                     cron_enabled=args.scheduled_jobs, preview_bookmarks=args.preview_bookmarks)
+        if args.nebula == 'normal' or (args.preview_bookmarks and not args.gateway_logs):
             seed_curated_memory(aleph)
         if args.project_memory:
             seed_project_notes(aleph)
@@ -632,7 +633,7 @@ verified = true'''), encoding='utf-8')
             agent_files = aleph / 'agents' / 'main'
             agent_files.mkdir(parents=True)
             (agent_files / 'S5-QA.md').write_text('Synthetic S5 persona contents\n', encoding='utf-8')
-        if args.nebula in ('normal', 'dense'):
+        if args.nebula in ('normal', 'dense') or (args.preview_bookmarks and not args.gateway_logs):
             seed_nebula(aleph, args.nebula == 'dense')
         if args.memory_raw:
             for partition, filename in [('main', 's5-raw-citation'), ('main__u-s5-foreign', 's5-foreign-citation')]:
@@ -756,6 +757,7 @@ verified = true'''), encoding='utf-8')
                     'scheduled_job_editor': args.scheduled_job_editor,
                     'usage': args.usage,
                     'gateway_logs': args.gateway_logs,
+                    'preview_bookmarks': args.preview_bookmarks,
                     'viewport_width': args.viewport_width,
                     'log_member_ticket': log_member_ticket,
                     'download_member_ticket': download_member_ticket,
@@ -910,7 +912,6 @@ verified = true'''), encoding='utf-8')
                             'Default provider was not persisted')
 
                 web_report = json.loads((out / 'web-report.json').read_text(encoding='utf-8'))
-                web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                 if args.execution_settings:
                     limits = next(step for step in web_report['steps'] if step['name'] == 'execution_settings')
                     config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
@@ -956,8 +957,12 @@ verified = true'''), encoding='utf-8')
                     require(bindings == [('p-s5-private', 'C-S5-PRIVATE'), ('p-s5-visible', 'C-S5-ROOM')],
                             'Unbinding did not preserve the two independent fixture conversations')
                 if desktop is not None:
+                    web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                     report['subject_matches_desktop'] = web_key.rsplit(':', 1)[1] == key.rsplit(':', 1)[1]
-                print('PASS web: pairing, modules, layout restore, cookie loss', flush=True)
+                if args.preview_bookmarks and not args.gateway_logs:
+                    print('PASS web: legacy Memory bookmark, pairing, reload and navigation history', flush=True)
+                else:
+                    print('PASS web: pairing, modules, layout restore, cookie loss', flush=True)
             finally:
                 if proxy is not None:
                     report['proxy_exit'] = stop(proxy)
@@ -1092,6 +1097,8 @@ def main():
     parser.add_argument('--scheduled-job-editor', action='store_true', help='create and edit an isolated one-shot job')
     parser.add_argument('--usage', action='store_true', help='verify live Core lane and run-slot occupancy')
     parser.add_argument('--gateway-logs', action='store_true', help='verify filters on a synthetic log file in the fixture profile')
+    parser.add_argument('--preview-bookmarks', action='store_true',
+                        help='test the legacy Memory URL, or the legacy Logs URL with --gateway-logs')
     parser.add_argument('--gateway-behavior', action='store_true', help='verify the Gateway reply mode through Settings and persisted TOML')
     parser.add_argument('--execution-settings', action='store_true', help='verify an execution timeout patch and persisted TOML')
     parser.add_argument('--provider-settings', action='store_true', help='verify redacted provider reads and a persisted default provider switch')
