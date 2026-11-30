@@ -66,6 +66,8 @@ Windows-test 的专用诊断包通过同账户 Named Pipe、并发、EOF、清�
 
 390 px 和 1100 px 双 TLS 已用旧 Leptos 设备凭据显式换取同源 Web v1 Cookie。Core 撤销设备后拒绝旧凭据与原 Cookie 重连。自动迁移与正式入口切换后仍需验收。 / Across both widths and TLS paths, a previously paired Leptos device explicitly exchanged its credential for a same-origin Web v1 cookie. Core rejected both credentials on reconnect after revocation. Automatic migration and behavior after switching the production entry still require acceptance. [回执 / Receipt](../runs/2026-11-30-nsh-s6-preview-bookmarks-receipt.md#旧设备凭据与撤销--legacy-device-exchange-and-revocation)
 
+候选入口实测来源和可信代理准入，覆盖四条入口的拒绝与可信 TLS 正常转发。 / Real requests verified origin and trusted proxy admission in the preview, with denials across four entry points and positive controls through the TLS-terminating proxy. [回执 / Receipt](../runs/2026-11-30-nsh-s6-preview-bookmarks-receipt.md#来源与可信代理准入--origin-and-trusted-proxy-admission)
+
 macOS Local 原生 Chat 已用系统 Open 面板选取真实附件，发送后在 Core 归档复验会话与原始字节。实际 Write/Edit 进入 Chromium 富转录，重启后回到同一会话并复验发送唯一性。 / macOS Local Chat selected a real attachment through the system Open panel and verified the archived session and file bytes in Core. Actual Write/Edit appeared in the rich Chromium transcript, which recovered the same session and verified a single send after restart. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
 
 会话文件面板在 390 px 可信代理 TLS 验证四条记录、Markdown/PNG/JPEG 预览、47 字节下载与成员访问 404。原生会话文件预览和保存按平台单独验收。 / The compact browser conversation file view verified four rows, Markdown/PNG/JPEG previews, exact downloaded bytes and member denial. Native file previews and saves are checked per platform. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#390-px-会话文件--conversation-files-at-390-px)
