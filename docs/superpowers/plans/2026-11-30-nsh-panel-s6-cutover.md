@@ -73,6 +73,8 @@
 - [x] macOS 原生 Chat 的 Write/Edit 与 Chromium 富转录通过真实夹具复验，重启并配对后恢复同一会话且无重复发送。 / Verified native Write/Edit and rich browser history, including reopening the original session after pairing post-restart without a duplicate send. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
 - [x] 独立复验 macOS Local 从设置回到原会话、历史向前分页保留锚点，以及浏览器在 Core 重启复配后恢复。 / Independently verified native Settings return, stable scrollback anchoring, and browser restoration after a Core restart and pairing. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#macos-local-会话连续性--macos-local-session-continuity)
 
+- [x] Ubuntu 原生入口归档使用仓库既有的 NSH GTK 补丁，Debian-test 自然启动一扇正常尺寸窗口，原生 Chat 输入、关闭隐藏及清理实测通过。 / An isolated Ubuntu native-entry archive built with the existing NSH GTK backport passed unadjusted window startup, native Chat input, close-to-hide and cleanup on Debian-test. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#linux-打包入口与内嵌窗口--packaged-linux-entry-and-embedded-window)
+
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
 - [x] Terminal 所有者调用点守卫按现有会话与退出日志的两处比较更新。独立守卫复现修复前失败和修复后通过，重新编译后通过 57 项 Core 测试，另用 macOS 整包 provider 通过两项原生测试。 / The Terminal ownership census covers the live session and exit journal checks. The isolated guard reproduced the previous failure and passed after the update. A fresh build passed 57 Core tests and two separate checks with the macOS release provider. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#terminal-所有者调用点--terminal-ownership-call-sites)
