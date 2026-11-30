@@ -3650,6 +3650,9 @@ async fn start_server_body(
         startup_resources,
     )
     .await;
+    projection_host
+        .mount_channels(channel_registry.clone())
+        .await?;
 
     // ── HITL channel-backed approval & clarification wiring ─────────────
     // Now that `channel_registry` exists, wire the full HITL loop:

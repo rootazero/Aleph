@@ -823,6 +823,7 @@ impl super::ChannelRegistry {
             ) || runtime.forwarder.is_some();
         }
         desired.insert(id.clone(), super::DesiredChannelState::Stopped);
+        self.notify_bound_change();
         Ok(entry)
     }
 
@@ -927,6 +928,7 @@ impl super::ChannelRegistry {
         bound.descriptor_fingerprint = canonical_descriptor_fingerprint(&bound.descriptor);
         channels.insert(id.clone(), candidate);
         desired.insert(id.clone(), super::DesiredChannelState::Stopped);
+        self.notify_bound_change();
         Ok(id.clone())
     }
 
@@ -966,6 +968,7 @@ impl super::ChannelRegistry {
         }
         channels.remove(id);
         desired.remove(id);
+        self.notify_bound_change();
         Ok(())
     }
 
@@ -1013,6 +1016,7 @@ impl super::ChannelRegistry {
         runtime.operation = Some(marker.clone());
         runtime.residual.transport_may_be_live = true;
         drop(runtime);
+        self.notify_bound_change();
         Ok((entry, marker, generation))
     }
 
@@ -1085,6 +1089,7 @@ impl super::ChannelRegistry {
             Err(error) => {
                 let _source = self.lifecycle_sync.lock().await;
                 bound.provider.transition(ProviderState::Failed)?;
+                self.notify_bound_change();
                 return Err(ChannelBindingError::Runtime {
                     phase: ChannelRuntimePhase::Start,
                     error,
@@ -1122,6 +1127,7 @@ impl super::ChannelRegistry {
             };
             if !mounted {
                 bound.provider.transition(ProviderState::Failed)?;
+                self.notify_bound_change();
                 return Err(ChannelBindingError::Runtime {
                     phase: ChannelRuntimePhase::Start,
                     error: "could not publish the bound webhook route".into(),
@@ -1168,7 +1174,9 @@ impl super::ChannelRegistry {
             // until stop joins it (or a later management call observes it).
             desired.insert(id.clone(), super::DesiredChannelState::Running);
             Ok(())
-        })
+        })?;
+        self.notify_bound_change();
+        Ok(())
     }
 
     async fn admit_bound_stop(
@@ -1220,6 +1228,7 @@ impl super::ChannelRegistry {
         desired.insert(id.clone(), super::DesiredChannelState::Stopped);
         drop(runtime);
         drop(desired);
+        self.notify_bound_change();
         Ok((entry, marker))
     }
 
@@ -1362,6 +1371,7 @@ impl super::ChannelRegistry {
             runtime.operation = None;
             runtime.retiring = false;
         }
+        self.notify_bound_change();
         Ok(())
     }
 
