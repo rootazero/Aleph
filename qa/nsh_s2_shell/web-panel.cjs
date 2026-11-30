@@ -960,6 +960,39 @@ async function verifyScheduledJobEditor(page, frames, step, shot) {
     failureAlert: { targets: ['Gateway', 'Memory', 'Webhook'], added: true, preserved: true, cleared: true } });
 }
 
+async function verifyRuntimeBookmark(page, frames, step) {
+  const overview = page.url();
+  const entry = new URL('/dashboard/runtimes', overview);
+  const destination = new URL('/v1/panel/#/dashboard/runtimes', overview);
+  const response = await page.goto(entry.href);
+  assert.equal(response?.request().redirectedFrom()?.url(), entry.href);
+  await page.waitForURL(destination.href);
+  await page.getByText('Install git', { exact: true }).click();
+  const path = page.getByText(/\/git$/);
+  await path.waitFor();
+  const ready = frames.findLast(({ request }) => request.method === 'runtimes.list')?.response.result;
+  const git = ready?.runtimes.find(runtime => runtime.name === 'git');
+  assert.equal(git?.status, 'ready');
+  const renderedPath = await path.evaluate((line, expected) => {
+    const compact = (text) => text.replace(/\s/g, '');
+    for (let element = line; element && element !== document.body; element = element.parentElement) {
+      if (compact(element.textContent).includes(compact(expected))) return true;
+    }
+    return false;
+  }, git.bin_path);
+  assert.ok(renderedPath, 'expected the path reported by the Gateway in the runtime view');
+  await page.reload();
+  await page.getByText(/\/git$/).waitFor();
+  await page.goBack();
+  await page.waitForURL(overview);
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.goForward();
+  await page.waitForURL(destination.href);
+  await page.getByText(/\/git$/).waitFor();
+  step('legacy_dashboard_runtimes_bookmark', { width: await page.evaluate(() => innerWidth),
+    path: entry.pathname, history: true, status: git.status });
+}
+
 async function verifyUsageBookmark(page, step) {
   const overview = page.url();
   const entry = new URL('/dashboard/usage', overview);
@@ -2225,6 +2258,11 @@ async function run(fixturePath) {
     }
     await page.getByText(fixture.gateway_logs ? LOG_INFO : 'Gateway: healthy').waitFor({ timeout: 30000 });
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, logRequests, step, shot);
+    if (fixture.preview_bookmarks && fixture.dashboard) {
+      await verifyRuntimeBookmark(page, dashboardFrames.runtimes, step);
+      report.ok = true;
+      return;
+    }
     if (fixture.preview_bookmarks && fixture.usage) {
       await verifyUsageBookmark(page, step);
       report.ok = true;
