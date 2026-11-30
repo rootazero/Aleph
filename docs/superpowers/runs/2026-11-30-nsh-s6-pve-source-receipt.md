@@ -30,6 +30,22 @@
 
 Windows 完整打包、原生 Core 和 Shell 编译、CLI 与守卫基线，以及桌面功能验收仍需各自的运行结果。 / The Windows package, native binaries, CLI and production guard, and desktop feature checks remain open.
 
+## Windows x64 构建、CLI 与生产守卫 / Windows x64 build, CLI and production guard
+
+在 `89c6435e4ce66f094abb80a0253ad2d18acf728c` 的固定检出，以 x64 MSVC 构建 Web、桌面 Panel、release Core 和带 `tsx-panel` 的 release Shell。编译完成后，包装脚本在 PowerShell `Get-FileHash` 管道绑定处退出 1。改用逐个 `-LiteralPath` 校验现有产物，然后运行 CLI 与基线，退出 0。 / The pinned x64 MSVC checkout built Web and desktop Panel assets, release Core and the `tsx-panel` release Shell. The wrapper exited 1 after compilation because of PowerShell `Get-FileHash` input binding. The follow-up hashed the existing outputs by literal path and passed the CLI and production baseline with exit 0.
+
+| 产物 / Artifact | SHA-256 |
+| --- | --- |
+| `aleph-server.exe` | `aeca1264275ff4fcd6416ebebd3494d3476c442fcfdbfe4f20b2d85cfd4177d4` |
+| `aleph-nsh-shell.exe` | `e4d7c151e00ad663d437f6daf9b52f21aa864519752f3e4fd12c755ebe804ffa` |
+| `index.html` | `565ce478537c2fb427e3eca2c82b3da899ffe29bfd20bc567263c1cd6b6fa04c` |
+| `nsh.8f12b044f5.wasm` | `8f12b044f530abe6bc84def14c4553614f3319d928b5482e0b71608900838d02` |
+| `bundle.nshc` | `d41d0c331e284234a176ad8e3fbaa8b8a7d5c90422f64638c855d26233f00dda` |
+| `windows-finish.log`（完整资产清单 / Full artifact manifest） | `433658677eab456756e7c6c2bfcc7c1be92428c2f10f0e7e4ede03e6604eab9e` |
+| `finish-windows.ps1` | `d3f6eca786c7725b4cd80f5030b2b02f208869f63e21f2c04eadd198168cedcc` |
+
+Core CLI 返回 `aleph-server 26.9.1`，Shell `--help` 列出 Remote 与诊断入口。`qa/nsh_desktop_ipc_windows.py baseline` 在管理员 SSH Session 0 验证两端均拒绝 Local IPC，且未创建 pipe、profile 或锁。可见 Remote 窗口和诊断构建的同账户/第二账户判据独立验收。 / Core reported `aleph-server 26.9.1`, and Shell help exposed the Remote and diagnostic commands. In administrator SSH Session 0, the production baseline confirmed both endpoints refuse Local IPC and create no pipe, profile or lock. The visible Remote lifecycle and diagnostic account checks have separate gates.
+
 ## Windows 已授权桌面令牌 / Authorized Windows desktop token
 
 用户指定 `zou`。临时 `Interactive` / `Limited` 任务在活动控制台 Session 1 运行无 profile 探针，`explorer` 在同一会话。令牌完整性为 Medium (`S-1-16-8192`)，管理员角色检查为 `false`，`BUILTIN\Administrators` 标记为 `Group used for deny only`。任务已注销。后续可在此会话验收 `zou` 的非提升桌面行为。独立标准账户及第二 SID 的 Named Pipe 验收继续单列。 / The user authorized `zou`. A temporary interactive task ran the no-profile probe in console Session 1 with Explorer present, a medium-integrity token and a deny-only Administrators group. The task was removed. This session can exercise unelevated desktop behavior. A separate standard account and the second-SID Named Pipe check remain separate gates.
