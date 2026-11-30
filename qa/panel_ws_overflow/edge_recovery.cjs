@@ -2,7 +2,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const {isDeepStrictEqual} = require('node:util');
+const {acknowledgedSubscriptions, requireSubscriptionsAt, subscriptionEntry} = require('./subscription_replay.cjs');
+const {launchEdge} = require('./edge_process.cjs');
 const {handshakeHash, listen} = require('./tcp_tap.cjs');
 const {chromium} = require(path.join(process.env.QA_NODE_MODULES, 'playwright-core'));
 const WebSocket = require(path.join(process.env.QA_NODE_MODULES, 'ws'));
@@ -61,28 +62,6 @@ const reply = e => e && frames.find(row => row.socket === e.socket && row.direct
 const history = (socket, key) => firstRequest(socket, 'chat.history', frame => frame.params.session_key === key);
 const running = socket => firstRequest(socket, 'gateway.metrics.run_concurrency');
 const connect = socket => firstRequest(socket, 'connect');
-const subscriptionChanges = socket => frames.filter(row => row.socket === socket && row.direction === 'out'
-  && ['events.subscribe', 'events.unsubscribe'].includes(row.frame.method));
-const subscriptionEntry = (selector, except = []) => ({
-  topic: typeof selector === 'string' ? selector : selector.topic,
-  where: typeof selector === 'string' ? [] : (selector.where ?? []),
-  except: [...new Set(except)].sort(),
-});
-const requestEntries = request => request.frame.params.topics.map(topic => subscriptionEntry(topic, request.frame.params.except));
-const responseEntries = response => response?.frame.result?.entries?.map(entry => subscriptionEntry(entry, entry.except));
-const hasEntry = (entries, entry) => entries?.some(candidate => isDeepStrictEqual(candidate, entry));
-const ack = (socket, entry) => subscriptionChanges(socket).find(request => request.frame.method === 'events.subscribe'
-  && hasEntry(requestEntries(request), entry) && hasEntry(responseEntries(reply(request)), entry));
-
-function subscriptionsAt(socket, requestLimit, responseLimit) {
-  // ACK lists are cumulative and the tap can delay an earlier ACK past a later one.
-  const request = subscriptionChanges(socket).findLast(request => {
-    const response = reply(request);
-    return request.index < requestLimit && response?.index < responseLimit && responseEntries(response);
-  });
-  assert(request, `missing acknowledged subscription state for socket ${socket}`);
-  return {ack: reply(request).index, entries: responseEntries(reply(request))};
-}
 
 function joinedBrowserSocket(socket) {
   const upgrade = upgrades.get(socket);
@@ -193,7 +172,7 @@ function observeUpgrade(disconnect, hash) {
 async function main() {
   const tap = await listen(Number(new URL(origin).port), observeUpgrade, error => { tapError ??= error; });
   const browserOrigin = `http://127.0.0.1:${tap.port}`;
-  let ctx;
+  let edge;
   let page;
   let scenarioError;
   try {
@@ -202,10 +181,8 @@ async function main() {
     delete edgeEnv.QA_PANEL_TICKET;
     delete edgeEnv.QA_CORE_TICKET;
     delete edgeEnv.QA_CORE_AFTER_TICKET;
-    ctx = await chromium.launchPersistentContext(path.join(process.env.QA_CONTROL, 'edge-profile'), {
-      channel: 'msedge', args: ['--disable-extensions', '--disable-crash-reporter', '--no-proxy-server'], env: edgeEnv,
-      viewport: {width: 1280, height: 900}, locale: 'en-US',
-    });
+    edge = await launchEdge(path.join(process.env.QA_CONTROL, 'edge-profile'), out, edgeEnv);
+    const ctx = await edge.connect(chromium);
     page = ctx.pages()[0];
     const cdp = await ctx.newCDPSession(page);
     const {product: browserVersion} = await cdp.send('Browser.getVersion');
@@ -290,34 +267,20 @@ async function main() {
       const authorization = reply(connect(socket));
       const metricsRpc = running(socket);
       assert.equal(authorization?.frame.result?.authorized, true);
-      const acknowledgments = base.map(topic => {
-        const entry = priorSubscriptions.entries.find(entry => entry.topic === topic);
-        const request = entry && ack(socket, entry);
-        assert(request, `missing replay ACK for ${topic}`);
-        const response = reply(request);
-        assert(authorization.index < request.index && request.index < response.index && response.index < metricsRpc.index, `${topic} order`);
-        return {topic, request: request.index, ack: response.index};
-      });
-      const streamEntry = priorSubscriptions.entries.find(entry => entry.topic === 'stream.*');
-      const streamRequest = streamEntry && ack(socket, streamEntry);
-      assert(streamRequest, 'missing component stream replay ACK');
-      const streamAck = reply(streamRequest);
+      const snapshotExpected = priorSubscriptions.entries.filter(entry => base.includes(entry.topic));
+      for (const topic of base) {
+        assert(snapshotExpected.some(entry => entry.topic === topic), `missing old ACK for ${topic}`);
+      }
+      assert(priorSubscriptions.entries.some(entry => entry.topic === 'stream.*'), 'missing old component stream ACK');
+      const snapshot = requireSubscriptionsAt(frames, socket, reply, authorization, metricsRpc, snapshotExpected, base);
+      const replayed = requireSubscriptionsAt(frames, socket, reply, authorization, historyRpc, priorSubscriptions.entries);
+      const streamAck = Math.max(...replayed.acknowledgments.filter(item => item.topic === 'stream.*').map(item => item.ack));
       const result = reply(metricsRpc);
       const historyReply = reply(historyRpc);
-      assert(authorization.index < streamRequest.index && streamRequest.index < streamAck.index);
-      assert(metricsRpc.index < result.index && result.index < historyRpc.index && streamAck.index < historyRpc.index);
+      assert(metricsRpc.index < result.index && result.index < historyRpc.index && historyRpc.index < historyReply.index);
       assert(Number.isSafeInteger(result.frame.result.running_seq), 'the current Gateway must return a versioned running set');
-      const replayed = subscriptionsAt(socket, historyRpc.index, historyReply.index);
-      assert(replayed.entries.every(entry => hasEntry(priorSubscriptions.entries, entry))
-        && priorSubscriptions.entries.every(entry => hasEntry(replayed.entries, entry)),
-      'replayed subscription state must match the old ACK');
-      for (const entry of priorSubscriptions.entries) {
-        const request = ack(socket, entry);
-        assert(request && request.index < historyRpc.index && reply(request).index < historyReply.index,
-          `missing acknowledged replay for ${entry.topic}`);
-      }
-      return {authorization: authorization.index, acknowledgments, streamAck: streamAck.index,
-        subscriptionReplay: {before: priorSubscriptions, after: replayed}, metricsRequest: metricsRpc.index, metricsReply: result.index,
+      return {authorization: authorization.index, acknowledgments: snapshot.acknowledgments, streamAck,
+        subscriptionReplay: {before: priorSubscriptions, snapshot, after: replayed}, metricsRequest: metricsRpc.index, metricsReply: result.index,
         runningSet: result.frame.result.running_sessions, runningSequence: result.frame.result.running_seq,
         historyRequest: historyRpc.index, historyReply: historyReply.index};
     }
@@ -357,7 +320,7 @@ async function main() {
     await until(async () => (await rpc('gateway.metrics.run_concurrency')).running_sessions.includes(key), 'Core active');
     const beforeClose = socketNo;
     assert.equal(beforeClose, initialSocket, 'the active run must start on the original connection');
-    const ordinarySubscriptions = subscriptionsAt(beforeClose, frames.length, frames.length);
+    const ordinarySubscriptions = acknowledgedSubscriptions(frames, beforeClose, reply);
     delayStreamAck = true;
     delayHistory = true;
     add(beforeClose, 'fault', {method: 'transport.close', params: {reason: 'no warning fixture'}});
@@ -443,7 +406,7 @@ async function main() {
     assert((await rpc('gateway.metrics.run_concurrency')).running_sessions.includes(key));
     await comparison.close();
     overflowSocket = activeEpoch;
-    const overflowSubscriptions = subscriptionsAt(overflowSocket, frames.length, frames.length);
+    const overflowSubscriptions = acknowledgedSubscriptions(frames, overflowSocket, reply);
     assert(overflowSubscriptions.entries.some(entry => entry.topic === 'stream.*'));
     await fs.writeFile(path.join(process.env.QA_CONTROL, 'overflow.trigger'), '', {flag: 'wx'});
     const oldBrowser = await until(() => {
@@ -529,7 +492,7 @@ async function main() {
   }
   const cleanup = await Promise.allSettled([
     ...clients.map(client => Promise.resolve().then(() => client.terminate())),
-    Promise.resolve().then(() => ctx?.close()),
+    Promise.resolve().then(() => edge?.close()),
     Promise.resolve().then(() => tap.close()),
     fs.writeFile(path.join(out, 'edge-proof.json'), sample(proof)),
     fs.writeFile(path.join(out, 'frames.jsonl'), frames.map(sample).join('\n') + '\n'),
