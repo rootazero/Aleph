@@ -534,14 +534,17 @@ async fn hydrate_session_history(
                 .collect();
             let assistant = live.as_ref().map(|run| format!("assistant-{run}"));
             let intermediate = live.as_ref().map(|run| format!("intermediate-{run}-"));
+            let is_live_assistant_row = |id: &str| {
+                assistant.as_deref() == Some(id)
+                    || intermediate
+                        .as_ref()
+                        .is_some_and(|prefix| id.starts_with(prefix))
+            };
             let tail_rows = chat.messages.with_untracked(|messages| {
                 messages
                     .iter()
                     .filter(|row| {
-                        assistant.as_ref() == Some(&row.id)
-                            || intermediate
-                                .as_ref()
-                                .is_some_and(|prefix| row.id.starts_with(prefix))
+                        is_live_assistant_row(&row.id)
                             || (selection.recovery_epoch.is_some()
                                 && row.id.starts_with("peer-")
                                 && !starting_peers.contains(&row.id)
@@ -751,8 +754,8 @@ async fn hydrate_session_history(
                 messages.retain(|message| tail_rows.iter().all(|row| row.id != message.id));
                 messages.extend(tail_rows);
             });
-            if let Some((run_id, reasoning)) = live.zip(live_reasoning) {
-                chat.active_run_id.set(Some(run_id));
+            if let Some((run_id, reasoning)) = live.as_ref().zip(live_reasoning) {
+                chat.active_run_id.set(Some(run_id.clone()));
                 chat.phase.set(current_phase);
                 chat.reasoning_text.set(reasoning);
             }
@@ -768,7 +771,19 @@ async fn hydrate_session_history(
                 if let Some(row) =
                     attachment_rows.remove(&ChatState::attachment_row_id(&run.run_id))
                 {
-                    chat.messages.update(|messages| messages.push(row));
+                    chat.messages.update(|messages| {
+                        // A queued run admitted during the history request can
+                        // already have assistant output in the preserved tail.
+                        let before_assistant = if live_admitted && live.as_ref() == Some(&run.run_id)
+                        {
+                            messages
+                                .iter()
+                                .position(|message| is_live_assistant_row(&message.id))
+                        } else {
+                            None
+                        };
+                        messages.insert(before_assistant.unwrap_or(messages.len()), row);
+                    });
                 }
             }
             if !live_admitted && active_run.is_none() {
