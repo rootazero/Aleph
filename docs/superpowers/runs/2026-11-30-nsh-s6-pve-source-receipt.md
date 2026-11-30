@@ -46,6 +46,26 @@ Windows 完整打包、原生 Core 和 Shell 编译、CLI 与守卫基线，以�
 
 Core CLI 返回 `aleph-server 26.9.1`，Shell `--help` 列出 Remote 与诊断入口。`qa/nsh_desktop_ipc_windows.py baseline` 在管理员 SSH Session 0 验证两端均拒绝 Local IPC，且未创建 pipe、profile 或锁。可见 Remote 窗口和诊断构建的同账户/第二账户判据独立验收。 / Core reported `aleph-server 26.9.1`, and Shell help exposed the Remote and diagnostic commands. In administrator SSH Session 0, the production baseline confirmed both endpoints refuse Local IPC and create no pipe, profile or lock. The visible Remote lifecycle and diagnostic account checks have separate gates.
 
+## Windows 同源 ZIP 及安装器 / Windows archive and installer
+
+Windows-test 在固定提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 和两个固定 submodule 上，以 x64 MSVC 和 NSH 0.7.2 生成 Windows ZIP。Git Bash 使用同一个已核对的 MSVC 链接器。解包后，Core 和 Terminal provider 与原构建字节一致。该包沿用此提交的 Leptos 默认入口。
+
+主机最初缺少 Inno Setup。按官方发行 SHA-256 校验 Inno Setup 6.7.4 后，在隔离目录启用其 portable 模式，以随包生成的 `Aleph.iss` 编译安装器。在测试账户独立目录实装，核对宿主、Core、provider、manifest 和 CLI 版本，卸载后复核程序与注册项清理。安装器 Authenticode 状态为 `NotSigned`。
+
+Windows-test extracted the shared revision's ZIP and matched its Core and Terminal provider to the x64 MSVC release output. A portable Inno Setup 6.7.4 compiler built the generated recipe. A current-user installation in a unique directory reproduced the expected shell, Core, provider and manifest. The installed CLI reported 26.9.1. Uninstall removed the installed binaries and the fixture registration. This receipt covers an unsigned rehearsal with the existing desktop default. The signed updater path and interactive Remote desktop remain separate gates.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| ZIP | `a33e75faff4d8177bd12852d05d2acfa0bf6008211ea32af8951e02926821007` |
+| Inno Setup 6.7.4 compiler distribution | `a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c` |
+| Generated recipe | `a1779140698bf39e0d6d1b24de0bb2c90b2aa1dd9c4351d4e0c9798ed74712c2` |
+| Aleph-setup.exe | `58315d6e4e7fde3c099f0963f288c95c969e72be83ce29d618299345bd9f9cc5` |
+| Installed shell | `aa893f1065635d4d8d379afd8cabb6e58ffae25d7287afac7a36416014104775` |
+| Installed Core | `32247e99d57cc8ff3b81c2dffa43e67bdddb1c3396b16224d0bbb9d3b91d1222` |
+| Installed provider | `1629768f478346e56cb7d6b5cfd05b899a88adcea7d055e83c345a49d1defd7e` |
+| ZIP verification log | `b9a05149d292a703d140aa200255d304ba6b71c32f009256e6f1cf3ef04afb93` |
+| Installer verification log | `85fb26be8791c492953e63547a36c90de5c2966b944bd7c292761f87de034c67` |
+
 ## Windows 已授权桌面令牌 / Authorized Windows desktop token
 
 用户指定 `zou`。临时 `Interactive` / `Limited` 任务在活动控制台 Session 1 运行无 profile 探针，`explorer` 在同一会话。令牌完整性为 Medium (`S-1-16-8192`)，管理员角色检查为 `false`，`BUILTIN\Administrators` 标记为 `Group used for deny only`。任务已注销。后续可在此会话验收 `zou` 的非提升桌面行为。独立标准账户及第二 SID 的 Named Pipe 验收继续单列。 / The user authorized `zou`. A temporary interactive task ran the no-profile probe in console Session 1 with Explorer present, a medium-integrity token and a deny-only Administrators group. The task was removed. This session can exercise unelevated desktop behavior. A separate standard account and the second-SID Named Pipe check remain separate gates.
