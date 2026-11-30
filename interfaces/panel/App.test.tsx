@@ -2175,6 +2175,33 @@ async function openChat(handlers: ReturnType<typeof gateway>, options: Partial<O
   return app;
 }
 
+test("history tool detail budget counts assistant runs only", async () => {
+  const assistantRuns = Array.from({ length: 12 }, (_, i) => `completed-${i}`);
+  const { handlers } = chatGateway({
+    "chat.history": () => ({
+      session_key: "s-1",
+      active_run: "attachment-only",
+      messages: [
+        ...assistantRuns.map((run_id, i) => ({
+          role: "assistant", content: i === 0 ? "Earlier answer" : `Answer ${i}`,
+          run_id, timestamp: `t${i}`,
+        })),
+        { role: "user", content: "Attached question", run_id: "attachment-only", timestamp: "t12" },
+      ],
+    }),
+    "chat.transcript_details": (params) => ({
+      runs: (params as { run_ids: string[] }).run_ids.map((run_id) => ({ run_id, tools: [], limited: false })),
+      limited: false,
+    }),
+  });
+  const app = await openPanel({ host: { handlers } });
+  await app.waitFor("label:Open Sessions");
+  await app.press("label:Open Sessions");
+  await app.press("label:Open chat Release notes");
+  await app.waitFor("Attached question");
+  expect(rpcParams(app, "chat.transcript_details")).toEqual([{ session_key: "s-1", run_ids: assistantRuns }]);
+});
+
 const questionnaireWrites = (app: Parameters<typeof rpcParams>[0]) =>
   rpcParams(app, "clarification.resolve").map(({ idempotency_key, ...params }) => {
     expect(String(idempotency_key)).toMatch(/^[\da-f]{8}-[\da-f]{4}-4[\da-f]{3}-[89ab][\da-f]{3}-[\da-f]{12}$/);

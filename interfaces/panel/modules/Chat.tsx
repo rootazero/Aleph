@@ -23,7 +23,7 @@ const DETAIL_RUN_LIMIT = 12;
 
 type History = {
   session_key: string;
-  messages?: { run_id?: string }[];
+  messages?: { role: string; run_id?: string }[];
   active_run?: string | null;
   session?: { think_level?: string | null };
   run_observation?:
@@ -177,7 +177,8 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   };
 
   const loadDetails = async (key: string, messages: NonNullable<History["messages"]>, fromTail: boolean) => {
-    const runIds = [...new Set([...messages].reverse().map((message) => message.run_id)
+    const runIds = [...new Set([...messages].reverse().filter((message) => message.role === "assistant")
+      .map((message) => message.run_id)
       .filter((id): id is string => typeof id === "string" && id.length > 0))].reverse();
     const eligible = runIds.filter((id) => fromTail || !detailOwners.has(id));
     const requested = eligible.slice(-DETAIL_RUN_LIMIT);
