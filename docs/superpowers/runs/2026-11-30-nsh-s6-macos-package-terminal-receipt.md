@@ -17,3 +17,17 @@
 - 本机运行正式打包脚本，退出 `0`。从同一归档解包，provider 单独严格校验与应用 `codesign --verify --deep --strict` 均成功。签名类型为 ad hoc。 / The local release packager exited `0`. Strict verification passed for both the provider and the complete extracted app. The bundle uses ad hoc code signing.
 - 从可信用户目录运行发行流程的 `provider_lifecycle.py --native-smoke`，退出 `0`。实际 Core 先报告选定版本 `26.9.1` 且冷态无 provider，然后启动 Terminal 作业，关闭能力后回收两个 provider 进程和一个作业进程。工作盘 `/Volumes/TBU4` 上的解包副本触发了安装路径信任拒绝，可信目录使用同一份归档。 / The release smoke exited `0` from a trusted user-owned install directory. Core reported revision `26.9.1` cold without a provider, then started a Terminal job and reaped both provider processes and its job when disabled. The extraction on `/Volumes/TBU4` failed the install-path trust check, so the same archive was exercised from a trusted directory.
 - 本回执覆盖当前默认 Leptos 的本机 macOS 包与 Terminal 生命周期。三平台更新签名、Developer ID、正式 TSX 包、保留用户数据的升级及整包回退仍待验收。 / This receipt covers a local macOS package with the current Leptos default and the Terminal lifecycle. Cross-platform update signatures, Developer ID, the production TSX package, upgrade with existing data and whole-package rollback remain open.
+
+## 同一归档的 Local 启动 / Local launch of the same archive
+
+重新校验归档后，在用户目录解包并用独立 HOME、ALEPH_HOME 和 XDG 目录启动实际 app。严格 ad hoc 验签成功。显示名为 Aleph 的 1178 × 832 窗口，包内 Core 以该 app 的子进程运行，CLI 输出 `aleph-server 26.9.1`。`127.0.0.1:18790` 的 `/health` 和带内嵌 Leptos 资源的 `/` 均返回 200。在原生菜单选择 `Quit Aleph and Stop Server`，app 退出 0，包内 Core 和端口均清理。初次夹具缺默认 agent，Core 明确拒绝该配置。验收使用包含默认 agent 的独立配置。
+
+After rechecking the archive, the probe extracted it under the current user and launched the actual app with a disposable HOME, ALEPH_HOME and XDG directories. Strict ad hoc verification passed. The app displayed a 1178 × 832 Aleph window and owned the bundled Core child, whose CLI reported `aleph-server 26.9.1`. Loopback `/health` and `/` with the embedded Leptos assets returned 200. The native Quit Aleph and Stop Server action exited the app with status 0 and removed its Core process and listener. The first fixture lacked a default agent and Core rejected its configuration. The passing fixture provided an isolated default agent.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Launch report | `6dd3326fae3ea31f1881ff7bf61153456b24da5c1a641c7a0239acc8ef4faf3b` |
+| Run log | `a2385a6f59d16546c0041c9a14a7e541a573214196e070d8d1d505f753a6103b` |
+| Code-sign verification | `061aebe6f6486be9975e2fb7461eae8cb70da355307954edbce9765a00863819` |
+| Native window | `c942782f135720fc7c93e796958014367d53ba70e6930abbbcf0e7baf0a9bb52` |
+| Fixture Python | `5dc1e155a8b9b056fc88ef6984857eb01faa0920d97890c18ec16d5acc581d5e` |
