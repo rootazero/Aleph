@@ -75,7 +75,7 @@
 
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
-- [x] Terminal 所有者调用点守卫按现有会话与退出日志的两处比较更新，独立重编译原守卫验证修复前失败、修复后通过。 / The Terminal ownership census now covers the live session and exit journal checks. An isolated build of the guard reproduced the previous failure and passed after the update. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#terminal-所有者调用点--terminal-ownership-call-sites)
+- [x] Terminal 所有者调用点守卫按现有会话与退出日志的两处比较更新。独立守卫复现修复前失败和修复后通过，重新编译后通过 57 项 Core 测试，另用 macOS 整包 provider 通过两项原生测试。 / The Terminal ownership census covers the live session and exit journal checks. The isolated guard reproduced the previous failure and passed after the update. A fresh build passed 57 Core tests and two separate checks with the macOS release provider. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#terminal-所有者调用点--terminal-ownership-call-sites)
 
 - [x] 验证 Gateway 方法角色台账和 Terminal 显式注册。锁定构建通过 47 项专项，另复验真实 provider 共享及所有者撤销。 / Verified Gateway RPC role rulings and Terminal registrations in 47 targeted tests, plus two real-provider tests for sharing and owner revocation. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#gateway-方法角色台账复验--gateway-rpc-role-census-reverification)
 

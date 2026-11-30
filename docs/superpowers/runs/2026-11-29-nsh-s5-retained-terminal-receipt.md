@@ -6,11 +6,18 @@
 
 `a14554699` removed the legacy `pty.list` implementation and its ambient actor lookup. The two remaining uses compare ownership for an addressed session and for an exited session in the process journal. The test census now counts two. Running the same guard with the repository scanner reproduced the failure before the update and passed afterward.
 
+A fresh Core build also passed 57 targeted visibility, Terminal and PTY handler tests. The two tests that require a native Terminal provider passed separately using the verified macOS package binary.
+
+重新编译 Core 后，57 项可见性、Terminal 和 PTY handler 测试通过。另用已核验的 macOS 整包 Terminal provider 单独通过两项需要原生可执行文件的测试。
+
 | 证据 / Evidence | SHA-256 |
 |---|---|
 | Test-only patch from `e7edea0a0` | `ca8d1b73922d0c7d3e1ee5bcf4a417bebbf8655ca6662f3e85ba3e505e418045` |
 | Previous census failing | `db2653d5432a0f9ef87db8acaaf471c8dd3aa6150ba740c0175a141888ea1a30` |
 | Updated census passing | `ca666dd62cabc308480d1324377b1c5b89ea879f751d85c1de2dd6a299ef4eef` |
+| Fresh targeted Core suite | `9df8772a6b541381d050020b415a13e43775ae38274ab79ceae3334abf302e29` |
+| Standalone provider tests | `ddc48ab2d6ef2c565f852af5edba9eace5dcc11a1d3804546a823a83e0a6b934` |
+| Extracted macOS Terminal provider | `9477b20540e7a6592bb2050ce0eb9952174b31b978dab79254983de4ff6f51fe` |
 
 ## Terminal 主题守卫复验 / Terminal topic guard verification
 
