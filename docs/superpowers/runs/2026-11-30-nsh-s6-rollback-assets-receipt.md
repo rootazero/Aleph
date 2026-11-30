@@ -34,6 +34,17 @@ macOS 整包已在隔离目录解开。`CFBundleShortVersionString` 为 `26.9.1`
 
 NSH 0.7.2 对隔离配置和三份测试字节生成清单，三项摘要全部与输入匹配。OpenSSL 按 NSH 的域前缀验证 Ed25519 签名。使用同一测试密钥配生产公钥时，NSH 拒绝签名。夹具清单 SHA-256 `85e5882a99242a9e83456215015d0db213334ee22d2cb6108849e7c55286081c`，签名文件 SHA-256 `3651c58898a6acea5d87ec0859125e76db252e24412c8cb26c115b7f0c07d3ee`。 / The isolated test manifest matched all three fixture digests and passed independent Ed25519 verification. NSH rejected the fixture key against the production public key. Hosted execution and production signing remain open.
 
+### 平台归档选择 / Platform archive selection
+
+本地执行发行步骤中的 Bash 归档选择代码。零个匹配和两个 macOS 归档都退出 `1`。只有一个 macOS 归档时，选择同一提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 的实际包并复制到发行资产目录，SHA-256 `b90668965979d2afe0d257b861858004dd3b53209528057ea82149b97afe8d5b`。其他平台包和 Windows 安装器未参与该次选择。`actionlint` 含 ShellCheck 通过。
+
+The workflow's Bash selection step exited `1` with zero or two macOS archive matches. With one match, it selected and copied the actual archive from `a866918b6bc95374ebe410f60c60815c1f67d8c7` to the release assets directory and preserved its SHA-256. The other platform archive and Windows installer did not affect selection. `actionlint` passed with ShellCheck enabled.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Workflow | `a69156ee25f50ff00c469b4512401070dae57974fd95d45ab6c945ff2d5eb3ac` |
+| Bash selection test | `3e92ea5a063ea9b4763ba593571dcbc769711212698998d83505300175c52240` |
+
 ## Windows x64 Core 回退件 / Windows x64 rollback Core payload
 
 在 Debian-test 私有目录中使用 Debian 13 的 7-Zip `25.01+dfsg-1~deb13u2` 从上表已验签 NSIS 安装器提取 `aleph-server.exe`。确认 PE32+ x86-64 后，在 Windows-test 再核验安装器及提取文件的摘要。以独立用户目录和 loopback 端口启动该 Core。`--version` 为 `aleph 26.9.1`，`/health` 与包含旧 Leptos 入口的 `/` 均返回 200，向独立控制台发送 Ctrl-C 后退出 0 且监听关闭。/ The signed NSIS archive yielded a PE32+ x86-64 Core. Windows-test rechecked both SHA-256 values, then ran the Core with an isolated profile and loopback listener. The version was `aleph 26.9.1`, health and the embedded legacy entry returned HTTP 200, and Ctrl-C stopped the process and listener cleanly.

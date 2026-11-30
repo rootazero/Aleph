@@ -17,6 +17,8 @@
 | Alerts · `PhoneAlerts` | 候选 `#/more/alerts` 复用 Core 执行审批，在 390 px 双 TLS 路径通过历史、Core 回执、文件效果及待审批数量更新验收。/ The candidate reuses scoped execution approvals. Both 390 px TLS paths verified history, the Core reply, the file effect and the pending count update. 两条路径还验证 More 和 Alerts 的 Enter、Escape 与 URL 同步。/ Both paths also verified Enter and Escape navigation with URL synchronization. [回执 / Receipt](../runs/2026-11-29-nsh-s5-phone-alerts-receipt.md) | Verify post-cutover URL compatibility, system alerts, Telecom approvals, unread state and native input. |
 | Browser Viewer · Gateway `/viewer/browser` | 真实 Gateway 与 Chrome 已验收同源画面、只读边界、授权撤销及绑定目标关闭。/ Real Gateway and Chrome verified same-origin frames, read-only scope, revocation and bound-target teardown. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md) | macOS 整包在 390/1100 px 验证无效片段清理与刷新，并确认使用共享 Wasm。保留独立入口及其资源。 / The extracted macOS package passed invalid-link and reload checks at both widths and served the shared Wasm. Retain the standalone route and its assets. [Viewer contract](../../reference/BROWSER_LIVE_VIEWER.md) |
 
+发行工作流按平台选择唯一归档，上传与解包校验复用同一文件。本地 Bash 验证缺失、唯一匹配和多重匹配。 / The release workflow uses the same unique platform archive for upload and extraction checks. Local Bash verification covered missing, unique and ambiguous matches. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#平台归档选择--platform-archive-selection)
+
 S6 的候选签名工作流已通过本地夹具校验。正式公钥下的同提交三平台候选仍待验签。 / Local fixtures verified the candidate signing workflow. The three archives from one commit still require a manifest signed by the configured production key. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#候选签名工作流--candidate-signing-workflow)
 
 ## Dashboard 书签 / Dashboard bookmarks
