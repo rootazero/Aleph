@@ -3850,6 +3850,213 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reattach_merges_terminal_reply_trace_and_attachments() {
+        use crate::api::native_credentials::AttemptClock;
+        use crate::state::{canvas::CanvasState, layout::WorkspaceState};
+        use crate::views::chat::{
+            events::subscribe_run_events,
+            state::{ChatPhase, PendingAttachment},
+            ChatState,
+        };
+        use futures::{pin_mut, poll};
+        use serde_json::json;
+        use std::sync::Arc;
+
+        const RUN: &str = "terminal-run";
+        const OLD_ANSWER: &str = "previous durable answer";
+        const PARTIAL: &str = "durable partial text";
+        const FINAL: &str = "latest finished answer";
+        for (terminal, durable_user) in [
+            ("run_error", false),
+            ("run_error", true),
+            ("run_complete", false),
+            ("run_complete", true),
+        ] {
+            let owner = leptos::prelude::Owner::new();
+            owner.with(|| {
+                futures::executor::block_on(async {
+                    let failed = terminal == "run_error";
+                    let (dash, chat, sessions, mut rpc) = recovery_rpc_fixture();
+                    dash.gateway_url.set(RECOVERY_URL.into());
+                    let receipt =
+                        Some(AttemptClock::begin(&Arc::new(AttemptClock::default())).unwrap());
+                    sessions.adopt_session(chat, "main", RECOVERY_SESSION, || "Chat".into());
+                    chat.session_key.set(Some(RECOVERY_SESSION.into()));
+                    let row = chat.push_user_message_with_attachments(
+                        "same question",
+                        &[PendingAttachment {
+                            name: "local.txt".into(),
+                            mime_type: "text/plain".into(),
+                            data_base64: String::new(),
+                            size: 0,
+                        }],
+                    );
+                    chat.bind_attachment_row(&row, RUN);
+                    let workspace = WorkspaceState::new();
+                    let _ = subscribe_run_events(
+                        &dash,
+                        sessions,
+                        chat,
+                        workspace,
+                        CanvasState::new(),
+                        || panic!("no live trace rendering in this fixture"),
+                    );
+                    let emit = |event: &str, mut params: serde_json::Value| {
+                        params["run_id"] = json!(RUN);
+                        params["session_key"] = json!(RECOVERY_SESSION);
+                        assert!(super::dispatch_received_notification(
+                            dash,
+                            &receipt,
+                            RECOVERY_URL,
+                            &json!({"method": format!("stream.{event}"), "params": params})
+                        ));
+                    };
+                    emit("run_accepted", json!({}));
+                    chat.update_tool(RUN, "shared", "write_file", "running", None);
+                    let recovery = crate::state::reattach::reattach_after_connect(
+                        dash,
+                        chat,
+                        sessions,
+                        Some(workspace),
+                        crate::i18n::Locale::en,
+                        7,
+                    );
+                    pin_mut!(recovery);
+                    assert!(poll!(&mut recovery).is_pending());
+                    rpc.try_recv()
+                        .unwrap()
+                        .response_tx
+                        .send(Ok(json!({
+                            "running_seq": 11, "running_sessions": [RECOVERY_SESSION]
+                        })))
+                        .unwrap();
+                    assert!(poll!(&mut recovery).is_pending());
+                    let first = rpc.try_recv().unwrap();
+                    assert_eq!(first.method, "chat.history");
+                    if failed {
+                        emit(terminal, json!({"error": "provider disconnected"}));
+                    } else {
+                        emit(
+                            terminal,
+                            json!({"summary": {
+                                "final_response": FINAL,
+                                "tool_summaries": [{"tool_id": "shared", "tool_name": "write_file",
+                                    "duration_ms": 7, "success": false}],
+                                "errors": [{"tool_id": "shared", "error": "denied"}]
+                            }}),
+                        );
+                    }
+                    sessions.set_server_running(12, Default::default());
+                    first.response_tx.send(Ok(json!({"messages": []}))).unwrap();
+
+                    assert!(poll!(&mut recovery).is_pending());
+                    let retry = rpc.try_recv().unwrap();
+                    assert_eq!(retry.method, "chat.history");
+                    let mut history = vec![
+                        json!({"role": "user", "content": "same question"}),
+                        json!({"role": "assistant", "content": OLD_ANSWER}),
+                        json!({"role": "user", "content": "same question",
+                               "run_id": "terminal-run-next"}),
+                    ];
+                    if durable_user {
+                        history.push(json!({
+                            "role": "user", "content": "persisted question", "run_id": RUN,
+                        }));
+                    }
+                    history.push(json!({
+                        "role": "assistant", "content": "earlier durable step", "run_id": RUN,
+                    }));
+                    history.push(json!({"role": "assistant", "content": PARTIAL, "run_id": RUN}));
+                    retry
+                        .response_tx
+                        .send(Ok(json!({"messages": history})))
+                        .unwrap();
+                    assert!(poll!(&mut recovery).is_pending());
+                    let trace = rpc.try_recv().unwrap();
+                    assert_eq!(trace.method, "trace.by_runs");
+                    assert_eq!(trace.params["run_ids"], json!([RUN]));
+                    let trace_result = json!({"Success": {"output": "trace output"}});
+                    let events = json!([
+                        {"kind": "turn_started", "iteration": 1},
+                        {"kind": "text_emitted", "iteration": 1, "text": "trace-only step"},
+                        {"kind": "tool_call_started", "call": {
+                            "tool_id": "trace-only", "tool_name": "exec", "input": {"command": "pwd"},
+                        }},
+                        {"kind": "tool_call_completed", "call": {
+                            "tool_id": "trace-only", "tool_name": "exec", "duration_ms": 3,
+                        }, "result": trace_result},
+                        {"kind": "tool_call_started", "call": {
+                            "tool_id": "shared", "tool_name": "write_file",
+                        }},
+                        {"kind": "tool_call_completed", "call": {
+                            "tool_id": "shared", "tool_name": "write_file", "duration_ms": 5,
+                        }, "result": {"Success": {"output": "written"}}},
+                        {"kind": "turn_started", "iteration": 2}
+                    ]);
+                    trace
+                        .response_tx
+                        .send(Ok(json!({"runs": {(RUN): events}})))
+                        .unwrap();
+                    assert!(poll!(&mut recovery).is_ready());
+                    assert!(rpc.try_recv().is_err());
+                    assert!(!chat.pending_reattach.get_untracked());
+                    assert_eq!(sessions.route_lookup(RUN), None);
+                    assert_eq!(chat.active_run_id.get_untracked(), None);
+                    assert_eq!(
+                        chat.phase.get_untracked(),
+                        if failed { ChatPhase::Error } else { ChatPhase::Idle },
+                    );
+
+                    let rows = chat.messages.get_untracked();
+                    assert_eq!(rows.len(), 7, "{terminal}, durable user: {durable_user}");
+                    assert!(rows[0].attachments.is_empty());
+                    assert_eq!(rows[1].content, OLD_ANSWER);
+                    assert!(rows[2].attachments.is_empty());
+                    assert_eq!(rows[3].id, ChatState::attachment_row_id(RUN));
+                    assert_eq!(
+                        rows[3].content,
+                        if durable_user { "persisted question" } else { "same question" },
+                    );
+                    assert_eq!(rows[3].attachments.len(), 1);
+                    assert_eq!(rows[3].attachments[0].name, "local.txt");
+                    assert_eq!(rows[4].content, "earlier durable step");
+                    let step = &rows[5];
+                    assert_eq!(step.iteration, Some(1));
+                    assert_eq!(step.content, "trace-only step");
+                    assert_eq!(step.tool_calls.len(), 2);
+                    assert_eq!(step.tool_calls[0].tool_id, "trace-only");
+                    assert_eq!(step.tool_calls[0].status, "completed");
+                    let shared = &step.tool_calls[1];
+                    assert_eq!(shared.tool_id, "shared");
+                    assert_eq!(shared.status, if failed { "completed" } else { "failed" });
+                    assert_eq!(shared.duration_ms, Some(if failed { 5 } else { 7 }));
+                    let answer = &rows[6];
+                    assert_eq!(answer.id, "assistant-terminal-run");
+                    assert_eq!(answer.iteration, Some(2));
+                    assert_eq!(answer.content, if failed { PARTIAL } else { FINAL });
+                    assert_eq!(
+                        answer.error.as_deref(),
+                        failed.then_some("provider disconnected"),
+                    );
+                    assert!(answer.tool_calls.is_empty());
+                    assert!(answer.is_final);
+                    assert!(!answer.is_streaming);
+                    let trace_payload = workspace.get_tool_payload(RUN, "trace-only").unwrap();
+                    assert_eq!(trace_payload.args, Some(json!({"command": "pwd"})));
+                    assert_eq!(trace_payload.result, Some(trace_result));
+                    let shared_payload = workspace.get_tool_payload(RUN, "shared").unwrap();
+                    assert_eq!(shared_payload.result, Some(if failed {
+                        json!({"Success": {"output": "written"}})
+                    } else {
+                        json!({"Error": {"error": "denied"}})
+                    }));
+                })
+            });
+            owner.cleanup();
+        }
+    }
+
+    #[test]
     fn reattach_recovers_replaced_run_with_or_without_live_admission() {
         use crate::api::native_credentials::AttemptClock;
         use crate::state::{canvas::CanvasState, layout::WorkspaceState};
