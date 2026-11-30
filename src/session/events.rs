@@ -30,6 +30,8 @@ pub type Timestamp = i64; // unix milliseconds
 pub type EventSeq = u64;
 pub type TurnId = uuid::Uuid;
 
+use crate::session::tool_execution::{ToolExecutionAttempt, ToolExecutionKey, ToolExecutionSettlement};
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TurnTrigger {
@@ -633,6 +635,23 @@ pub enum SessionEvent {
         identity: Option<ToolCallIdentity>,
         at: Timestamp,
     },
+    /// Fence marker. Appended in the same batch immediately after its request.
+    ToolExecutionTracked {
+        key: ToolExecutionKey,
+        parent: Option<ToolExecutionKey>,
+        at: Timestamp,
+    },
+    ToolExecutionAdmitted {
+        key: ToolExecutionKey,
+        attempt: ToolExecutionAttempt,
+        at: Timestamp,
+    },
+    ToolExecutionSettled {
+        key: ToolExecutionKey,
+        attempt_id: uuid::Uuid,
+        settlement: ToolExecutionSettlement,
+        at: Timestamp,
+    },
     /// The durable post-guardrail input that actually reached the tool handler
     /// for a dispatched call (Phase 2B safe-replay marker). Written by the
     /// harness AFTER the tool-call guardrail, the before-tool hooks, and the
@@ -862,6 +881,9 @@ pub const fn durability_of(event: &SessionEvent) -> Durability {
     match event {
         SessionEvent::ToolCallRequested { .. }
         | SessionEvent::ToolCallEffectiveInput { .. }
+        | SessionEvent::ToolExecutionTracked { .. }
+        | SessionEvent::ToolExecutionAdmitted { .. }
+        | SessionEvent::ToolExecutionSettled { .. }
         | SessionEvent::RunStarted { .. }
         | SessionEvent::ResumeAttempted { .. }
         | SessionEvent::UserMessage { .. } => Durability::Barrier,

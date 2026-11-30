@@ -44,6 +44,10 @@ pub use reduction::{
 };
 pub use service::{SessionError, SessionHandle, SessionId, SessionService};
 pub use store::SessionEventStore;
+pub use tool_execution::{
+    ToolExecutionAttempt, ToolExecutionCommit, ToolExecutionInputEvidence, ToolExecutionKey,
+    ToolExecutionSettlement, ToolExecutionState,
+};
 pub use tool_trace::with_session_scope;
 
 /// Re-export of the `SESSION_ID` task-local defined in `sandbox::context`.
