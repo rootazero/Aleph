@@ -175,6 +175,24 @@ def pick_attachment(desktop, pid, path):
     native_input(desktop, pid, 'click', composer)
 
 
+def verify_image_preview(attachment, screenshot):
+    from io import BytesIO
+    from PIL import Image, ImageChops, ImageCms
+
+    with Image.open(attachment) as source, Image.open(screenshot) as captured:
+        frame = captured.convert('RGB')
+        if profile := captured.info.get('icc_profile'):
+            frame = ImageCms.profileToProfile(frame, BytesIO(profile), ImageCms.createProfile('sRGB'))
+        for x in (source.width // 4, 3 * source.width // 4):
+            sample = source.convert('RGB').getpixel((x, source.height // 2))
+            delta = ImageChops.difference(frame, Image.new('RGB', frame.size, sample))
+            red, green, blue = delta.split()
+            worst = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+            count = sum(worst.histogram()[:6])
+            s2.require(count >= 256, f'{attachment.name}: only {count} pixels match {sample}')
+            print(f'{attachment.name}: {count} preview pixels match {sample}', flush=True)
+
+
 def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=None):
     """Keystrokes into the frontmost shell window (the Chat composer has
     focus). Under an input method the first Return commits the composition
@@ -216,8 +234,12 @@ def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=
             for shot, label in [('files', 'Files'), ('preview', 'Preview')]:
                 row = native_text(desktop, pid, f'desktop-file-{shot}', re.compile(f'^{label}$'), words=True)
                 native_input(desktop, pid, 'click', row)
-            expected_content = attachment.read_text(encoding='utf-8').strip()
-            native_text(desktop, pid, 'desktop-file-content', re.compile(re.escape(expected_content), re.I))
+            if attachment.suffix == '.txt':
+                expected_content = attachment.read_text(encoding='utf-8').strip()
+                native_text(desktop, pid, 'desktop-file-content', re.compile(re.escape(expected_content), re.I))
+            else:
+                native_text(desktop, pid, 'desktop-file-content', re.compile('Back to files', re.I))
+                verify_image_preview(attachment, desktop.out / 'desktop-file-content.png')
             for shot, label in [('back', 'Back to files'), ('close', 'Close')]:
                 row = native_text(desktop, pid, f'desktop-file-{shot}', re.compile(f'^{label}$'),
                                   words=label == 'Close')
@@ -329,8 +351,15 @@ def receipt(args):
         shell_env = {**env, 'ALEPH_SHELL_PANEL': 'tsx', 'ALEPH_SHELL_HOTKEY': 'disabled'}
         attachment = None
         if args.attachment:
-            attachment = root / 'native-fixture.txt'
-            attachment.write_bytes(b'NSH desktop attachment QA\n')
+            if args.attachment == 'text':
+                attachment = root / 'native-fixture.txt'
+                attachment.write_bytes(b'NSH desktop attachment QA\n')
+            else:
+                from PIL import Image
+                attachment = root / f'native-fixture.{args.attachment}'
+                image = Image.new('RGB', (96, 72), (220, 49, 122))
+                image.paste((35, 179, 96), (48, 0, 96, 72))
+                image.save(attachment)
         desktop = s2.Desktop(args.shell, args.winlist, root, shell_env, out)
         if args.continuity or attachment is not None:
             desktop.native_view = root / 'native-view'
@@ -406,7 +435,8 @@ def main():
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     parser.add_argument('--rich', action='store_true', help='exercise actual Write/Edit via a loopback scripted provider')
     parser.add_argument('--continuity', action='store_true', help='verify Chat survives reconnect and preserves the selected session without a send')
-    parser.add_argument('--attachment', action='store_true', help='run native picker and Core archive QA only')
+    parser.add_argument('--attachment', nargs='?', const='text', choices=['text', 'png', 'jpeg'],
+                        help='run native picker, archive and preview QA (image modes require Pillow)')
     args = parser.parse_args()
     if args.attachment and (args.rich or args.continuity):
         parser.error('--attachment has its own fixture and cannot be combined with --rich or --continuity')

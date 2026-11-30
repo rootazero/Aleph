@@ -93,6 +93,18 @@ A separate `qa/nsh_s3_chat/run.py --continuity` used the exact Core, native shel
 | Browser report | `6a679469c73ced9abe812eaf0fdd8039c89db418eab9f218a610f01dba31aed1` |
 | Run log | `180c603b797cddf1aa5c98722f55c7bebc3edcebda17fb25a515a57529bec066` |
 
+## macOS 图片预览 / macOS image preview
+
+macOS arm64 Local 的系统选取框分别打开了 236 字节 PNG 和 780 字节 JPEG。Core 为每个会话归档了一份原图。打开预览后，将窗口截图转换至 sRGB，分别核对原图两块色带，再返回列表和输入框。首次 JPEG 测试因窗口未在前台中止，独立重跑通过。两个通过的夹具均报告 Gateway 退出 0。 / Both fixtures selected an image in the system picker, verified a byte-identical Core archive and matched both decoded color bands in the native preview. Both returned to the file list and composer. The first JPEG run stopped at the window foreground check. A fresh run passed.
+
+| SHA-256 | PNG | JPEG |
+|---|---|---|
+| Archived image | `61b8162175e29beeefc3f5f323c6d61ced86adc8dd82f4829d156f108f82e52a` | `239eed05961d4d537d6f4544ffbc8f100dc2c9a6853d73d9ed150f09760c83ed` |
+| Report | `4dd759171687f64f7217de7ec8ea907dd6c971983566650634f81abe10241328` | `723281698626236ffa1ea1b099ac77c649a87136264bf10d0e5881b9124d8b89` |
+| Preview screenshot | `05992bbea14d139ae4aa53a64c1e6de037ca5b81cd267f4f5dfb219c24512dc9` | `a517266e8e38d52db95f36b5012735f241e4688f378e056cc4cdf9ecf5cece72` |
+
+Core SHA-256 `34dd0f37eebdba2dd142abae98c5cac83a28cef6e91122e199c9ae7151c1ca1d` · TSX host SHA-256 `351bc069ba7f177b65ad672f6e2d01f13e10327c1539f45724294a4e82e7647a`.
+
 ## macOS 会话文件预览 / macOS conversation file preview
 
 macOS arm64 原生 Local 窗口从系统文件选择器发送 `native-fixture.txt`。Core 在 `agent:main:main:s1` 归档 26 字节，SHA-256 `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5`。在同一窗口打开 Files → Preview 后，Vision 读回 `NSH desktop attachment QA`。返回文件列表、关闭面板后，输入框重新可见。 / Native Local Chat sent the file through the system picker. The fixture verified its exact Core archive, read the displayed text in the preview, returned to the list and closed it to the composer. The clean run exited 0.
