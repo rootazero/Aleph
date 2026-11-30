@@ -66,6 +66,8 @@
 
 - [x] 验证旧 `/settings/plugins` 的实际用户流程，包括本地市场注册、索引变更、插件安装和卸载。验收同时确认 member 的 Core 拒绝及旧界面的错误空状态。 / Verified the legacy Settings workflow for local marketplace registration, index refresh, plugin installation and removal. Observed Core refusing member requests and the legacy page showing an incorrect empty state. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#生产插件设置--production-plugin-settings)
 
+- [x] 验证旧 `/extensions` 在宽屏原生 TLS 的披露确认、本地插件安装、停用、启用与移除，核对 Core 结果及列表读回。 / Verified review acknowledgement, local plugin installation, disable, enable, removal and Core readback in the wide legacy catalog over native TLS. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#扩展目录用户管理--extension-catalog-management)
+
 - [x] 在 390 px 可信代理 TLS 复验真实会话文件、Markdown 与图片预览、下载字节及成员和来源拒绝。 / Verified conversation file rendering, byte-identical downloads, and member and origin denials at 390 px over trusted proxy TLS. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#390-px-会话文件--conversation-files-at-390-px)
 
 - [ ] 对照台账逐条核对剩余功能与旧入口。优先独立处理系统和 Telecom Alerts/未读、Dashboard Trace/Heartbeat 及受众、Chat Canvas/Workspace 和原生保存、第三方扩展安装/更新/卸载。每条先定位实际旧渲染点和 Core 策略，再验证真实页面、拒绝与效果。对无生产事实源或尚未支持的表面记录实证及保留路径或获批处置。 / Verify actual legacy behavior, Core audience and outcomes for open rows. Document and approve dispositions for surfaces without a live source or replacement.
