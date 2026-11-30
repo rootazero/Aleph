@@ -81,3 +81,22 @@ Debian 编译、GTK 实机运行和 Ubuntu 24.04 正式候选包复验各需运�
 | `debian-panel-assets-verification.log` | `be9ba2db6e1506c0de2f8d6fd6d245140d412b2739fba4fbc072e60064583bb4` |
 
 首轮 release Core 编译被 Debian 内核 OOM 终止，失败日志 SHA-256 为 `25b00ce26abbb8a470fdb7874391eacfb9bc405774b9c4b44e604e42c3440638`。Core、原生 GTK 和 Ubuntu 24.04 正式候选包另行验收。 / The kernel terminated the first release Core build for memory pressure. Core, native GTK and the Ubuntu 24.04 release candidate on Debian have separate acceptance gates.
+
+## Windows 同账户 Named Pipe / Windows same-account Named Pipe
+
+Windows-test x64 MSVC 在独立 LF 检出的 `89c6435e4ce66f094abb80a0253ad2d18acf728c` 及固定子模块上，仅对诊断编译的 `shared/client/src/local_ipc.rs` 启用 Windows IPC。首次诊断检出受 CRLF 影响，SQLite wire 描述校验拒绝构建。新检出设置 `core.autocrlf=false`，校验 `wire.proto` SHA-256 后，两端 release 构建完成。
+
+On Windows-test x64 MSVC, a separate LF checkout of `89c6435e4ce66f094abb80a0253ad2d18acf728c` and its pinned submodules enabled Windows IPC in `shared/client/src/local_ipc.rs` solely for the diagnostic build. The first checkout failed SQLite wire descriptor verification because Git had converted the proto to CRLF. A fresh checkout with `core.autocrlf=false` verified the wire proto hash and built both release executables.
+
+同一 SSH 账户在隔离临时目录运行 `smoke --local-only`，退出 0。8 个实际 Win32 客户端占满管道，第 9 个返回 `ERROR_PIPE_BUSY` (231)，释放后 NSH 经本地管道读取 Core 健康响应。两轮均由受控 Ctrl-C 正常退出，已连接对端收到 EOF，已删除的管道无法连接，第二轮在相同端点成功重绑。完整默认 smoke 的 SMB 对照返回 64，候选返回 53，故本轮无法按对照证明 SMB 拒绝。运行账户为 `zou`，第二个 SID 仍缺授权。生产守卫以此前 baseline 单独验收。
+
+The same SSH account ran `smoke --local-only` under a disposable profile and exited 0. Eight real Win32 clients filled the pipe and the ninth received `ERROR_PIPE_BUSY` (231). After closing the clients, NSH received Core health through the local pipe. Two controlled Ctrl-C shutdowns exited normally, sent EOF to an established peer and removed the pipe. A fresh Gateway rebound the same endpoint between the two rounds. The full default smoke produced SMB control error 64 and candidate error 53, so this run could not establish rejection against a working SMB control. The account was `zou`. A second SID still requires authorization. The production guard has its separate baseline above.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Diagnostic Core | `1aea26d70daad6507fb057a118fc5d992e14520c18b94b58116b0265a21178d8` |
+| Diagnostic NSH | `1dfadb713096b0aa4f03c4c4e27346abdc911c518656cdb08219b7c7dbfe3a2d` |
+| Local smoke probe | `4dda55844d72c93c79bd6ecbc927ce850a84bf9118aedac29789ae97df1ae607` |
+| Local smoke log | `5c93101bfff1874e0017c0ed68bb0c3ddecc6c0db97de2fb5c86dfbf9fb89c7a` |
+| Local Gateway log | `cb2aa80c014355710973f1fbdc164959308704018c1197ea4e3e04592092a450` |
+| Diagnostic build and SMB comparison log | `4b46c4d76667b4e80b53c80d65f59581a9115ee95060a4c1d3888c3a9646db8a` |
