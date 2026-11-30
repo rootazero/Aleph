@@ -1185,8 +1185,7 @@ pub fn subscribe_run_events(
         };
 
         if matches!(event_type, "run_complete" | "run_error") {
-            chat.live_terminal_revision
-                .update(|revision| *revision = revision.wrapping_add(1));
+            chat.record_live_terminal(run_id);
         }
         match event_type {
             "run_queued" => {

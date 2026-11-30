@@ -312,6 +312,8 @@ pub(crate) enum HistoryLoadOutcome<T> {
 pub(crate) struct HistorySelection {
     pub(crate) key: Option<String>,
     revision: Option<u64>,
+    team_id: Option<String>,
+    room_project_id: Option<String>,
     limit: usize,
     epoch: u64,
     recovery_epoch: Option<u64>,
@@ -327,6 +329,8 @@ impl HistorySelection {
         Self {
             key: chat.session_key.get_untracked(),
             revision: sessions.selection_revision(),
+            team_id: chat.team_id.get_untracked(),
+            room_project_id: chat.room_project_id.get_untracked(),
             limit: chat.history_limit.get_untracked(),
             epoch: dash.connection_epoch.get_untracked(),
             recovery_epoch,
@@ -345,9 +349,20 @@ impl HistorySelection {
                 .is_none_or(|epoch| dash.current_connection_epoch() == Some(epoch))
             && self.revision.is_some()
             && sessions.selection_revision() == self.revision
+            && chat.team_id.try_with_untracked(|id| id == &self.team_id) == Some(true)
+            && chat
+                .room_project_id
+                .try_with_untracked(|id| id == &self.room_project_id)
+                == Some(true)
             && chat.history_limit.try_get_untracked() == Some(self.limit)
             && chat.session_key.try_with_untracked(|key| key == &self.key) == Some(true)
     }
+}
+
+enum HistoryReadError {
+    Superseded,
+    TerminalChanged,
+    Failed(String),
 }
 
 /// Load and apply the current history window, with best-effort trace enrichment.
@@ -366,9 +381,10 @@ async fn hydrate_session_history(
     if !is_current() {
         return HistoryLoadOutcome::Superseded;
     }
+    let recovery = selection.recovery_epoch.is_some();
+    let observed_terminals = recovery.then(|| chat.observe_recovery_terminals());
     let limit = selection.limit;
     let sends = chat.sends.get_untracked();
-    let terminal_revision = chat.live_terminal_revision.get_untracked();
     let starting_run = chat.active_run_id.get_untracked();
     let starting_routes = selection
         .recovery_epoch
@@ -376,14 +392,29 @@ async fn hydrate_session_history(
         .map(|conv| (conv, sessions.routed_runs_for(conv)));
     let starting_phase = chat.phase.get_untracked();
     let starting_plan = chat.plan.get_untracked();
-    let still_owns_history = || {
-        is_current()
-            && chat.sends.try_get_untracked() == Some(sends)
-            && chat.live_terminal_revision.try_get_untracked() == Some(terminal_revision)
-            && (selection.recovery_epoch.is_some()
-                || chat.active_run_id.try_with_untracked(|current| {
+    let starting_archives = recovery.then(|| {
+        chat.messages.with_untracked(|rows| {
+            rows.iter()
+                .filter(|row| row.plan_archive.is_some())
+                .map(|row| row.id.clone())
+                .collect::<std::collections::HashSet<_>>()
+        })
+    });
+    let check_read = |terminal_revision| {
+        if !is_current()
+            || chat.sends.try_get_untracked() != Some(sends)
+            || (!recovery
+                && chat.active_run_id.try_with_untracked(|current| {
                     starting_run.is_none() || current == &starting_run
-                }) == Some(true))
+                }) != Some(true))
+        {
+            return Err(HistoryReadError::Superseded);
+        }
+        match chat.live_terminal_revision() {
+            Some(revision) if Some(revision) == terminal_revision => Ok(()),
+            Some(_) => Err(HistoryReadError::TerminalChanged),
+            None => Err(HistoryReadError::Superseded),
+        }
     };
     let session_running =
         || selection.recovery_epoch.is_none() || sessions.is_running_session_key_untracked(key);
@@ -393,9 +424,43 @@ async fn hydrate_session_history(
                 .any(|row| row.id.starts_with("peer-") && !starting.contains(&row.id))
         })
     };
+    let read = |terminal_revision| async move {
+        let loaded = ChatApi::history(&dash, key, Some(limit)).await;
+        check_read(terminal_revision)?;
+        let loaded = loaded.map_err(HistoryReadError::Failed)?;
+        let run_ids: Vec<String> = {
+            let mut seen = std::collections::HashSet::new();
+            loaded
+                .messages
+                .iter()
+                .filter(|m| m.role == "assistant")
+                .filter_map(|m| m.run_id.clone())
+                .filter(|r| seen.insert(r.clone()))
+                .collect()
+        };
+        let traces = if run_ids.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            let traces = crate::api::trace::TraceApi::by_runs(&dash, key, run_ids).await;
+            check_read(terminal_revision)?;
+            match traces {
+                Ok(runs) => runs,
+                Err(e) => {
+                    leptos::logging::warn!("trace.by_runs failed: {e}");
+                    std::collections::HashMap::new()
+                }
+            }
+        };
+        Ok((loaded, traces))
+    };
     let load = async {
-        for attempt in 0..2 {
-            let starting_peers = if selection.recovery_epoch.is_some() {
+        let mut retried_terminal = false;
+        let mut retried_peer = false;
+        // Each kind of overlap can request one fresh cut.
+        for _ in 0..3 {
+            let terminal_revision = chat.live_terminal_revision();
+            check_read(terminal_revision)?;
+            let starting_peers = if recovery {
                 chat.messages.with_untracked(|rows| {
                     rows.iter()
                         .filter(|row| row.id.starts_with("peer-"))
@@ -405,65 +470,49 @@ async fn hydrate_session_history(
             } else {
                 std::collections::HashSet::new()
             };
-            let loaded = ChatApi::history(&dash, key, Some(limit)).await?;
-            if !still_owns_history() {
-                return Ok::<_, String>(None);
-            }
-            let run_ids: Vec<String> = {
-                let mut seen = std::collections::HashSet::new();
-                loaded
-                    .messages
-                    .iter()
-                    .filter(|m| m.role == "assistant")
-                    .filter_map(|m| m.run_id.clone())
-                    .filter(|r| seen.insert(r.clone()))
-                    .collect()
-            };
-            let traces = if run_ids.is_empty() {
-                std::collections::HashMap::new()
-            } else {
-                match crate::api::trace::TraceApi::by_runs(&dash, key, run_ids).await {
-                    Ok(runs) => runs,
-                    Err(e) => {
-                        leptos::logging::warn!("trace.by_runs failed: {e}");
-                        std::collections::HashMap::new()
-                    }
+            let (loaded, traces) = match read(terminal_revision).await {
+                Err(HistoryReadError::TerminalChanged) if recovery && !retried_terminal => {
+                    retried_terminal = true;
+                    continue;
                 }
+                result => result?,
             };
-            if !still_owns_history() {
-                return Ok(None);
-            }
             // Older Core replies cannot identify an attributed row. Take one
             // fresh cut after the observed overlap, keeping the live view if
             // another peer arrives while that cut is in flight.
             let unidentified_peer = loaded.messages.iter().any(|row| {
                 row.role == "user" && row.author_user_id.is_some() && row.source_seq.is_none()
             });
-            if selection.recovery_epoch.is_some()
-                && unidentified_peer
-                && crossed_peer_rows(&starting_peers)
-            {
-                if attempt == 0 {
-                    continue;
+            if recovery && unidentified_peer && crossed_peer_rows(&starting_peers) {
+                if retried_peer {
+                    return Err(HistoryReadError::Superseded);
                 }
-                return Ok(None);
+                retried_peer = true;
+                continue;
             }
-            return Ok(Some((loaded, traces, starting_peers)));
+            return Ok((loaded, traces, starting_peers));
         }
-        unreachable!("the second history request returns an outcome")
+        unreachable!("each overlap can only retry once")
     };
-    let loaded = if selection.recovery_epoch.is_some() {
+    let loaded = if recovery {
         Some(load.await)
     } else {
         await_current_history(dash, chat, key, load).await
     };
-    if !still_owns_history() {
-        return HistoryLoadOutcome::Superseded;
-    }
     match loaded {
-        Some(Ok(Some((loaded, traces, starting_peers)))) => {
-            let active_run = loaded.active_run;
-            let pending = loaded.pending;
+        Some(Ok((loaded, traces, starting_peers))) => {
+            let terminal_runs = observed_terminals
+                .map(|runs| std::mem::take(&mut *runs.lock().unwrap()))
+                .unwrap_or_default();
+            let crossed_terminal = !terminal_runs.is_empty();
+            // The running set can still describe the cut before a terminal
+            // frame. A history reply must never rebind that settled run.
+            let active_run = loaded.active_run.filter(|id| !terminal_runs.contains(id));
+            let pending: Vec<_> = loaded
+                .pending
+                .into_iter()
+                .filter(|run| !terminal_runs.contains(&run.run_id))
+                .collect();
             let history = loaded.messages;
             // Persisted rows omit the in-flight assistant output. Replay can
             // also change the active run as it reconstructs older turns.
@@ -477,7 +526,11 @@ async fn hydrate_session_history(
             // A different live admission since the request owns the view.
             // The pre-request route can instead be the run that ended offline.
             if let Some((conv, routes)) = starting_routes {
-                if live.is_none() && current_run != starting_run {
+                let starting_run_settled = current_run.is_none()
+                    && starting_run
+                        .as_ref()
+                        .is_some_and(|id| terminal_runs.contains(id));
+                if live.is_none() && current_run != starting_run && !starting_run_settled {
                     return HistoryLoadOutcome::Superseded;
                 }
                 for run_id in routes.into_iter().filter(|id| !is_reported_run(id)) {
@@ -514,14 +567,17 @@ async fn hydrate_session_history(
                 && (current_phase == ChatPhase::Streaming
                     || (current_phase == ChatPhase::Thinking
                         && (current_run != starting_run || current_phase != starting_phase)));
-            let live_usage = live.as_ref().and(chat.context_usage.get_untracked());
+            let preserve_run_state = live.is_some() || crossed_terminal;
+            let live_usage = preserve_run_state
+                .then(|| chat.context_usage.get_untracked())
+                .flatten();
             let current_plan = chat.plan.get_untracked();
-            let preserve_plan =
-                live.is_some() && (current_plan != starting_plan || loaded.plan.is_none());
-            let live_cache = live.as_ref().map(|_| chat.live_cache_pct.get_untracked());
-            let live_retry = live.as_ref().map(|_| chat.provider_retry.get_untracked());
+            let preserve_plan = crossed_terminal
+                || (live.is_some() && (current_plan != starting_plan || loaded.plan.is_none()));
+            let live_cache = preserve_run_state.then(|| chat.live_cache_pct.get_untracked());
+            let live_retry = preserve_run_state.then(|| chat.provider_retry.get_untracked());
             let unseen_artifacts = workspace.map(|ws| {
-                if live.is_some() {
+                if preserve_run_state {
                     ws.unseen_artifacts.get_untracked()
                 } else {
                     0
@@ -545,6 +601,11 @@ async fn hydrate_session_history(
                     .iter()
                     .filter(|row| {
                         is_live_assistant_row(&row.id)
+                            || (crossed_terminal
+                                && row.plan_archive.is_some()
+                                && starting_archives
+                                    .as_ref()
+                                    .is_some_and(|ids| !ids.contains(&row.id)))
                             || (selection.recovery_epoch.is_some()
                                 && row.id.starts_with("peer-")
                                 && !starting_peers.contains(&row.id)
@@ -553,7 +614,21 @@ async fn hydrate_session_history(
                     .cloned()
                     .collect::<Vec<_>>()
             });
-            let live_reasoning = live.as_ref().map(|_| chat.reasoning_text.get_untracked());
+            let terminal_rows = if crossed_terminal {
+                chat.messages.with_untracked(|messages| {
+                    messages
+                        .iter()
+                        .filter(|row| row.role == "assistant")
+                        .filter_map(|row| {
+                            let run = crate::views::chat::messages::run_id_from_message_id(&row.id);
+                            terminal_runs.contains(&run).then(|| (run, row.clone()))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            } else {
+                Vec::new()
+            };
+            let live_reasoning = preserve_run_state.then(|| chat.reasoning_text.get_untracked());
             // What sits above the window we are about to render. `total` is
             // the server counting its own rows; the page length is the
             // fallback guess for a core that does not report it. Derived in
@@ -578,7 +653,29 @@ async fn hydrate_session_history(
                 chat.context_usage.set(Some(real));
             }
             chat.messages.set(Vec::new());
+            if crossed_terminal {
+                chat.plan.set(None);
+            }
+            let mut rendered_terminals = std::collections::HashSet::new();
             for (i, m) in history.iter().enumerate() {
+                if m.role == "assistant" {
+                    if let Some(run) = m.run_id.as_ref().filter(|run| {
+                        terminal_rows
+                            .iter()
+                            .any(|(id, row)| id == *run && (row.is_final || row.error.is_some()))
+                    }) {
+                        if rendered_terminals.insert(run.clone()) {
+                            chat.messages.update(|rows| {
+                                rows.extend(
+                                    terminal_rows
+                                        .iter()
+                                        .filter_map(|(id, row)| (id == run).then(|| row.clone())),
+                                );
+                            });
+                        }
+                        continue;
+                    }
+                }
                 let ts = m
                     .timestamp
                     .as_deref()
@@ -752,10 +849,17 @@ async fn hydrate_session_history(
             }
             chat.messages.update(|messages| {
                 messages.retain(|message| tail_rows.iter().all(|row| row.id != message.id));
+                messages.extend(terminal_rows.into_iter().filter_map(|(run, row)| {
+                    (!rendered_terminals.contains(&run)
+                        && !history
+                            .iter()
+                            .any(|m| m.role == "assistant" && m.run_id.as_ref() == Some(&run)))
+                    .then_some(row)
+                }));
                 messages.extend(tail_rows);
             });
-            if let Some((run_id, reasoning)) = live.as_ref().zip(live_reasoning) {
-                chat.active_run_id.set(Some(run_id.clone()));
+            if let Some(reasoning) = live_reasoning {
+                chat.active_run_id.set(live.clone());
                 chat.phase.set(current_phase);
                 chat.reasoning_text.set(reasoning);
             }
@@ -819,7 +923,7 @@ async fn hydrate_session_history(
             let _ = needs_estimate;
             HistoryLoadOutcome::Applied((active_run, pending))
         }
-        Some(Err(e)) => {
+        Some(Err(HistoryReadError::Failed(e))) => {
             leptos::logging::error!("Failed to load history: {e}");
             HistoryLoadOutcome::Failed
         }
