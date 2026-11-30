@@ -543,6 +543,7 @@ def receipt(args):
         'web_transport': 'tls_terminating_proxy' if args.reverse_proxy else 'native_tls',
         'web_index_sha256': sha256(args.web / 'index.html'),
     }
+    preview_memory = args.preview_bookmarks and not (args.gateway_logs or args.legacy_credentials)
     with ExitStack() as resources:
         directory = resources.enter_context(tempfile.TemporaryDirectory(
             prefix='aleph-s2-', dir=None if args.web_only else '/tmp'))
@@ -552,10 +553,11 @@ def receipt(args):
         aleph.mkdir(mode=0o700)
         port = fixture_port()
         write_config(aleph, port, args.web,
-                     memory_enabled=args.preview_bookmarks or args.dashboard or args.project_memory or args.memory_raw or args.session_history or args.nebula in ('normal', 'dense'),
+                     memory_enabled=args.preview_bookmarks or args.dashboard or args.project_memory or args.memory_raw
+                     or args.session_history or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
                      cron_enabled=args.scheduled_jobs, preview_bookmarks=args.preview_bookmarks)
-        if args.nebula == 'normal' or (args.preview_bookmarks and not args.gateway_logs):
+        if args.nebula == 'normal' or preview_memory:
             seed_curated_memory(aleph)
         if args.project_memory:
             seed_project_notes(aleph)
@@ -633,7 +635,7 @@ verified = true'''), encoding='utf-8')
             agent_files = aleph / 'agents' / 'main'
             agent_files.mkdir(parents=True)
             (agent_files / 'S5-QA.md').write_text('Synthetic S5 persona contents\n', encoding='utf-8')
-        if args.nebula in ('normal', 'dense') or (args.preview_bookmarks and not args.gateway_logs):
+        if args.nebula in ('normal', 'dense') or preview_memory:
             seed_nebula(aleph, args.nebula == 'dense')
         if args.memory_raw:
             for partition, filename in [('main', 's5-raw-citation'), ('main__u-s5-foreign', 's5-foreign-citation')]:
@@ -738,8 +740,16 @@ verified = true'''), encoding='utf-8')
                 identity_file = aleph / 'agents' / 'main' / 'IDENTITY.md'
                 if args.agent_file_create and identity_file.exists():
                     identity_file.rename(root / 'generated-identity.md')
+                legacy_credentials = None
+                if args.legacy_credentials:
+                    token = subprocess.run(
+                        [str(args.server), 'bootstrap-token'], cwd=root, env=env,
+                        check=True, capture_output=True, text=True, timeout=30,
+                    ).stdout.strip()
+                    legacy_credentials = {'token': token, 'ticket': pairing_ticket(args.server, root, env)}
                 fixture = {
                     'origin': f'https://127.0.0.1:{web_port}',
+                    'legacy_credentials': legacy_credentials,
                     'certificate': certificate.read_text(encoding='utf-8'),
                     'ticket': pairing_ticket(args.server, root, env),
                     'out': str(out),
@@ -959,7 +969,9 @@ verified = true'''), encoding='utf-8')
                 if desktop is not None:
                     web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                     report['subject_matches_desktop'] = web_key.rsplit(':', 1)[1] == key.rsplit(':', 1)[1]
-                if args.preview_bookmarks and not args.gateway_logs:
+                if args.legacy_credentials:
+                    print('PASS web: legacy ticket and shared token, stored credentials and same-origin NSH pairing', flush=True)
+                elif preview_memory:
                     print('PASS web: legacy Memory bookmark, pairing, reload and navigation history', flush=True)
                 else:
                     print('PASS web: pairing, modules, layout restore, cookie loss', flush=True)
@@ -1086,6 +1098,8 @@ def main():
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--shell', type=Path, help='aleph-nsh-shell built with --features tsx-panel')
     parser.add_argument('--web-only', action='store_true', help='skip macOS desktop; run real Chromium Web v1')
+    parser.add_argument('--legacy-credentials', action='store_true',
+                        help='verify the legacy credential URLs and candidate pairing on the same origin')
     parser.add_argument('--viewport-width', type=int, choices=(390, 1100),
                         help='set the initial Chromium viewport independently of the test scenario')
     parser.add_argument('--reverse-proxy', action='store_true', help='terminate HTTPS at a local Go proxy')
@@ -1150,6 +1164,8 @@ def main():
     args.scheduled_job_toggle = args.scheduled_job_toggle or args.scheduled_job_action == 'run'
     args.scheduled_jobs = (args.scheduled_jobs or args.scheduled_job_toggle
                            or args.scheduled_job_action is not None or args.scheduled_job_editor)
+    if args.legacy_credentials and (not args.web_only or not args.preview_bookmarks):
+        parser.error('--legacy-credentials requires --web-only and --preview-bookmarks')
     if not args.web_only and (sys.platform != 'darwin' or not (args.shell and args.winlist)):
         parser.error('desktop QA requires macOS, --shell and --winlist; use --web-only otherwise')
     for name in ('server', 'shell', 'web', 'winlist', 'native_view', 'node_modules'):

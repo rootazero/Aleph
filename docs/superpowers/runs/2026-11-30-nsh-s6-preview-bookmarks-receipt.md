@@ -24,4 +24,17 @@
 | Memory, proxy TLS, 390 px | `96b36a915c412b044f95f6ea74a084f448b664ecec7bef6164e42284951d1446` |
 | Memory, proxy TLS, 1100 px | `602691eabac0576963cb7041759efb5e2c946a9c95ca8423def6aba4d07af213` |
 
-正式 URL 矩阵仍按旧入口台账验收，包括其他书签、查询、配对深链、会话和独立消费者。 / The formal URL matrix still tracks other bookmarks, queries, pairing links, sessions and independent consumers.
+## 旧凭据与同源配对 / Legacy credentials and same-origin pairing
+
+同一 Core 的四组 Chrome 运行均退出 0。浏览器打开生成的 `/?bt=…` 和带共享 `?token=…` 的 `/dashboard/logs`，收到 Leptos 200 和旧 `/ws` 的 `connect.authorized = true`。凭据从地址栏清除。关闭页面后，同一浏览器上下文重新打开旧 `/dashboard/overview`，分别用已保存的设备凭据与共享 Token 完成新的连接。 / Four Chrome runs against the same Core exited 0. The generated pairing link and the token-bearing Logs bookmark each served Leptos and authorized a legacy WebSocket. The browser scrubbed both URLs, then presented the corresponding stored credential on a new legacy connection.
+
+独立浏览器上下文从同源 `/v1/panel/` 加载 Wasm，向 `/v1/session` 提交新票据，收到 Secure、HttpOnly 的 `__Host-aleph-v1` Cookie，并通过 `/v1/ws` 的真实 `system.hello` 取得已配对主体。首轮在清理查询后直接刷新 Logs，命中了预览跳转。复验用另一条旧路径确认已存凭据，再单独验证候选 WebSocket 的主体。 / A fresh context loaded same-origin Wasm, posted a fresh ticket to `/v1/session`, received the Secure, HttpOnly cookie, and read the paired subject through `system.hello` on `/v1/ws`. The first trial reloaded the scrubbed Logs URL and entered the preview. The final test reopened a legacy route to verify stored credentials and checked the candidate socket independently.
+
+| 浏览器报告 / Browser report | SHA-256 |
+| --- | --- |
+| Native TLS, 390 px | `4aa8776955fbdcf652801936b069bbc19644404e4699402a4562e701fcbe14b8` |
+| Native TLS, 1100 px | `14fb4b70565cb7cd9720ded2e83c7afde0ded7b8ea821a44ca8570811ffbf63e` |
+| Proxy TLS, 390 px | `d073abd0dd5b8768212d91a29a89669ee8286f0f3efcd986b4a288d80906534b` |
+| Proxy TLS, 1100 px | `23163099c5a875beb77c6876d7f21d5e1a586d66450d9554e447a8c3e6ae8dea` |
+
+正式 URL 矩阵继续跟踪其他书签、查询语义、会话、设备凭据迁移和独立消费者。 / The formal URL matrix still tracks other bookmarks, query semantics, sessions, device credential migration and independent consumers.
