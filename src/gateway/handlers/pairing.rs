@@ -135,6 +135,12 @@ pub async fn handle_approve(
         }
     };
 
+    // Keep the active-user check and approval write in the same order as the
+    // deactivation commit and credential sweep.
+    let _user_guard = match user_id.as_deref() {
+        Some(uid) => Some(super::users::role_update_guard(uid).lock_owned().await),
+        None => None,
+    };
     if let Some(ref uid) = user_id {
         match users.get_user(uid) {
             // Active only. A deactivated principal is walled everywhere else
@@ -441,13 +447,22 @@ mod tests {
         );
 
         // Verify approved
-        assert!(store.is_approved("imessage", "+15551234567").await.unwrap());
+        assert!(
+            store
+                .approved_sender("imessage", "+15551234567")
+                .await
+                .unwrap()
+                .is_some()
+        );
         // ...and adopted by the owner, unchanged from before the parameter
         // existed.
         assert_eq!(
             store
-                .sender_user("imessage", "+15551234567")
+                .approved_sender("imessage", "+15551234567")
                 .await
+                .unwrap()
+                .unwrap()
+                .user_id
                 .as_deref(),
             Some(crate::gateway::security::store::OWNER_USER_ID)
         );
@@ -478,24 +493,27 @@ mod tests {
                 crate::gateway::security::store::UserRole::Member,
             )
             .unwrap();
-        users
-            .update_user("u-bob", None, None, Some(UserStatus::Deactivated))
-            .unwrap();
-
         let (code, _) = store
             .upsert("telegram", "tg-bob", HashMap::new())
             .await
             .unwrap();
-        let response = handle_approve(
+        let guard = super::super::users::role_update_guard("u-bob").lock_owned().await;
+        let approval = handle_approve(
             JsonRpcRequest::new(
                 "pairing.approve",
                 Some(json!({"channel": "telegram", "code": code, "user_id": "u-bob"})),
                 Some(json!(1)),
             ),
             store.clone(),
-            users,
-        )
-        .await;
+            users.clone(),
+        );
+        tokio::pin!(approval);
+        assert!(futures::poll!(&mut approval).is_pending());
+        users
+            .update_user("u-bob", None, None, Some(UserStatus::Deactivated))
+            .unwrap();
+        drop(guard);
+        let response = approval.await;
 
         assert!(
             response.is_error(),
@@ -605,7 +623,13 @@ mod tests {
         assert_eq!(response.result.unwrap()["user_id"], json!(alice));
 
         assert_eq!(
-            store.sender_user("telegram", "tg-42").await.as_deref(),
+            store
+                .approved_sender("telegram", "tg-42")
+                .await
+                .unwrap()
+                .unwrap()
+                .user_id
+                .as_deref(),
             Some(alice),
             "without this binding the sender's turns are filed under the operator"
         );
@@ -636,7 +660,13 @@ mod tests {
         assert!(response.error.unwrap().message.contains("no such user"));
 
         // And the request is untouched — a refused approval must not half-apply.
-        assert!(!store.is_approved("telegram", "tg-43").await.unwrap());
+        assert!(
+            store
+                .approved_sender("telegram", "tg-43")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -661,7 +691,13 @@ mod tests {
         assert!(response.is_success());
 
         // Verify NOT approved
-        assert!(!store.is_approved("imessage", "+15551234567").await.unwrap());
+        assert!(
+            store
+                .approved_sender("imessage", "+15551234567")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     /// The startup banner claims these methods answer. This asserts they do.

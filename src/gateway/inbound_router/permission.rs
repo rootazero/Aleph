@@ -99,6 +99,7 @@ impl InboundMessageRouter {
             }
         }
 
+        let mut requires_pairing = false;
         if ctx.message.is_group {
             // Group message permission check
             match channel_config.group_policy {
@@ -160,28 +161,40 @@ impl InboundMessageRouter {
                     }
                 }
                 DmPolicy::Pairing => {
-                    // Check allowlist first
-                    if self.is_in_allowlist(&ctx.sender_normalized, &channel_config.allow_from) {
-                        // Already approved via config
-                    } else if self
-                        .pairing_store
-                        .is_approved(channel_id, &ctx.sender_normalized)
-                        .await?
-                    {
-                        // Approved via pairing
-                    } else {
-                        // Need pairing
-                        self.send_pairing_request(&ctx).await?;
-                        return Err(RoutingError::PermissionDenied(
-                            "Pairing required".to_string(),
-                        ));
-                    }
+                    requires_pairing =
+                        !self.is_in_allowlist(&ctx.sender_normalized, &channel_config.allow_from);
                 }
             }
         }
 
-        ctx = ctx.authorize();
-        Ok(ctx)
+        let approval = self
+            .pairing_store
+            .approved_sender(ctx.message.channel_id.as_str(), &ctx.sender_normalized)
+            .await?;
+        if requires_pairing && approval.is_none() {
+            self.send_pairing_request(&ctx).await?;
+            return Err(RoutingError::PermissionDenied("Pairing required".into()));
+        }
+
+        let sender_user_id = approval.and_then(|approval| approval.user_id);
+        if let Some(user_id) = sender_user_id.as_deref() {
+            use crate::gateway::security::store::UserStatus;
+
+            let store = self.security_store.as_ref().ok_or_else(|| {
+                RoutingError::PermissionDenied("Channel user authority unavailable".into())
+            })?;
+            let user = store.get_user(user_id).map_err(|error| {
+                warn!(%error, "Failed to resolve linked channel user");
+                RoutingError::PermissionDenied("Channel user authority unavailable".into())
+            })?;
+            if !user.is_some_and(|user| user.status == UserStatus::Active) {
+                return Err(RoutingError::PermissionDenied(
+                    "Linked channel user is inactive or missing".into(),
+                ));
+            }
+        }
+        ctx.sender_user_id = sender_user_id;
+        Ok(ctx.authorize())
     }
 
     /// Check if sender is in allowlist
