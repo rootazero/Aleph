@@ -1,5 +1,19 @@
 # S5 Terminal 保留入口验收 / Retained Terminal verification
 
+## Terminal 主题守卫复验 / Terminal topic guard verification
+
+扩大的 Gateway 回归发现 `PtyManager` 的动态事件参数让主题守卫无法解析原有两个发布点。将 `PTY_SCREEN_TOPIC` 和 `PTY_EXIT_TOPIC` 直接传给原有事件总线，沿用已有载荷、发布顺序和所有者分类。从 `692f1ba75` 应用下列补丁后重新编译，Terminal 管理器、事件分类、连接准入和 v1 路由共 70 项通过。默认忽略的一项真实 Chromium WebSocket 测试单独执行通过。
+
+The broader Gateway suite found that the dynamic argument in `PtyManager` hid two existing publications from the source census. Both publications now pass the protocol topic constants directly to the same event bus, with the existing payloads, publication order and owner classification. A fresh build from `692f1ba75` plus the patch below passed 70 Terminal manager, event visibility, connection admission and v1 routing tests. The Chromium WebSocket test, ignored by default, passed when run separately.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| `src/gateway/pty/manager.rs` patch | `5ba52e247c84e7bb201e6a7160754550b40b25f630334b7a7e6021d549dab818` |
+| Targeted Core suite | `abf04c97b83948bb6206f62c0ce44143d16fef397211938d855007d2b289511e` |
+| Live Chromium WebSocket test | `e8fbb2039869fb57009cd57269858abe98c7339444fc1b402b1bc75cf38cda95` |
+
+## Lima ARM64 浏览器验收 / Lima ARM64 browser verification
+
 在专用 Lima `qa-min` Ubuntu 24.04 ARM64 上，对实际 Gateway 和生产 Leptos `/terminal` 入口做了有界浏览器验收，并独立检查 Core 历史记录授权。测试使用隔离的 Gateway、HOME 和工作区，Gateway 在各轮结束时退出。/ These checks exercised the production Leptos terminal in the dedicated Lima guest and checked Core history authorization separately. Each run used a disposable Gateway, home and workspace.
 
 | 项目 / Check | 结果 / Result |

@@ -73,6 +73,8 @@
 
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
+- [x] Terminal 和 Gateway 扩大回归实际通过 70 项，另单跑默认忽略的真实 Chromium WebSocket 准入检查通过。 / A fresh Core build passed 70 Terminal and Gateway tests and the separately invoked live Chromium WebSocket admission test. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#terminal-主题守卫复验--terminal-topic-guard-verification)
+
 - [x] 候选运行时从干净目录下载并安装 Obscura v0.2.7，验证就绪、可执行文件摘要及 member 隔离。 / The candidate downloaded and installed Obscura v0.2.7 from a clean runtime directory, verified its executable hash and showed Ready only to the operator. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选实际安装-obscura--candidate-installs-obscura)
 
 - [x] 显式候选 Runtimes 在两种 TLS、390/1100 px 均通过现有 Git 探测、实时更新和 member 隔离。 / The staged runtime card resolved an existing Git installation and updated live for the operator only in all four Chromium cases. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选运行时安装--candidate-runtime-installation)
