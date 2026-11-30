@@ -110,3 +110,24 @@ Real requests exercised the Wasm asset, legacy Logs bookmark, `/v1/session` and 
 | Native TLS 1100 px | `bebc100dbd1190122865af4ea3fe022323158dfa054db300f638c70f4e243cd7` |
 | Proxy TLS 390 px | `e3120ae5d128ef3d2fd4701134835472ecb0cdd1333d1d67a992878cb3f9fdf3` |
 | Proxy TLS 1100 px | `b0392f1e03dbbdcf1889f7c265aea3ff6969dd8f17469002b5930c4bd472fc68` |
+
+## 供应商设置书签 / Provider settings bookmarks
+
+显式启用 `panel_web_preview_bookmarks` 的隔离 Gateway 为无查询参数的 `/settings/providers` 和 `/settings/embedding-providers` 返回同源 `307` 和 `Cache-Control: no-store`，分别进入候选页。带查询参数或尾部斜线的旧 URL 继续使用旧入口。 / In staging, the two exact queryless provider bookmarks redirect to their candidate views. The legacy entry retains query-bearing URLs and trailing-slash variants.
+
+8 组真实 Chromium 用例覆盖两个入口、390 px 与 1100 px、原生 TLS 与可信代理终止 TLS。页面经旧地址直达，验证后退、前进、刷新。从模型供应商页面保存 Core 的默认选择 `s5-secondary`，从嵌入供应商页面保存 `s5-embed-secondary`。实际读回与 fixture 配置文件确认写入，供应商 RPC 回包未露出 API key。 / The eight browser cases exercised both bookmarks over both TLS paths and viewport widths. Each verified direct entry, back, forward and reload, and changed the actual Core selection. The browser checked the returned selection and redacted credentials. The runner separately verified persisted settings.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core 路由补丁 / Core routing patch from `c62a3eacb21f4a421a2bbd1bf8a45b54bf0f8d5d` | `af5a8e787d3b0ed50d8f54762cdef0f39be779770d5df817072b22f3bd79a772` |
+| Core | `e57a165f78b7bc12100efe94708a77e629917b5208fb30b46c8447d8ad9a292a` |
+| NSH Wasm | `ced07a7ad2ccc99b60236ab602b891b8b38ce6d4cd98f2c4dceb9ffee338b8fd` |
+| Model native TLS 390 px | `4f92517dfe2060e51bdc90929fe08671234628aecb2b42729e9c51312421fd73` |
+| Model native TLS 1100 px | `b55ef8a8dd13d4e822e3c80ad69a963a5973b24d13d3792ce2659bb21e54f2a7` |
+| Model proxy TLS 390 px | `2b2a321e90f97813c72b735ea1064c757d80ed07af8ec28af5d0d2be83b59330` |
+| Model proxy TLS 1100 px | `821084ff6123c86f54603b054d194ab35c9d30d511071a0543c7e761547b8cfd` |
+| Embedding native TLS 390 px | `f853e7ba18c67539ba8d4218c28e7f22d503361e5056a6fbec8e3cf2dcf94e58` |
+| Embedding native TLS 1100 px | `5a62949a5a61f7dc67a0dfe10790d23b9b7189a4f3e9abe2430e73483e827f83` |
+| Embedding proxy TLS 390 px | `b3b4cdf8eedfdc79d7d8443794619365be8e5ad7d4c8a9193ee2ec3b8b9e50dd` |
+| Focused Core router test, 1 passed | `f75bf052a69f2d1e6fcba934c6c9ef9341c4b956651e632f5c70f74486fe55c3` |
+| Embedding proxy TLS 1100 px | `9baceb8e965b810ba36f07ba5d1d4ec0ad3959520b45f41bf3ec1254c0325903` |

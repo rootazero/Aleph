@@ -544,7 +544,10 @@ def receipt(args):
         'web_index_sha256': sha256(args.web / 'index.html'),
     }
     preview_behavior = args.preview_bookmarks and args.gateway_behavior
-    preview_memory = args.preview_bookmarks and not (args.gateway_logs or args.legacy_credentials or preview_behavior)
+    preview_provider = args.preview_bookmarks and (args.provider_settings or args.embedding_settings)
+    preview_memory = args.preview_bookmarks and not (
+        args.gateway_logs or args.legacy_credentials or preview_behavior or preview_provider
+    )
     with ExitStack() as resources:
         directory = resources.enter_context(tempfile.TemporaryDirectory(
             prefix='aleph-s2-', dir=None if args.web_only else '/tmp'))
@@ -974,6 +977,8 @@ verified = true'''), encoding='utf-8')
                     print('PASS web: legacy ticket and shared token, stored credentials and same-origin NSH pairing', flush=True)
                 elif preview_behavior:
                     print('PASS web: legacy Behavior bookmark, navigation history and persisted reply delivery', flush=True)
+                elif preview_provider:
+                    print('PASS web: legacy provider bookmark, navigation history and persisted selection', flush=True)
                 elif preview_memory:
                     print('PASS web: legacy Memory bookmark, pairing, reload and navigation history', flush=True)
                 else:
@@ -1115,7 +1120,7 @@ def main():
     parser.add_argument('--usage', action='store_true', help='verify live Core lane and run-slot occupancy')
     parser.add_argument('--gateway-logs', action='store_true', help='verify filters on a synthetic log file in the fixture profile')
     parser.add_argument('--preview-bookmarks', action='store_true',
-                        help='test the legacy Memory URL, or the legacy Logs URL with --gateway-logs')
+                        help='test the legacy URL for the selected preview surface, defaulting to Memory')
     parser.add_argument('--gateway-behavior', action='store_true', help='verify the Gateway reply mode through Settings and persisted TOML')
     parser.add_argument('--execution-settings', action='store_true', help='verify an execution timeout patch and persisted TOML')
     parser.add_argument('--provider-settings', action='store_true', help='verify redacted provider reads and a persisted default provider switch')

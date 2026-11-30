@@ -164,6 +164,16 @@ pub(in crate::gateway::server) fn routes(
                     "/settings/behavior",
                     get(|query| preview_bookmark(query, "/v1/panel/#/settings/behavior")),
                 )
+                .route(
+                    "/settings/providers",
+                    get(|query| preview_bookmark(query, "/v1/panel/#/settings/providers")),
+                )
+                .route(
+                    "/settings/embedding-providers",
+                    get(|query| {
+                        preview_bookmark(query, "/v1/panel/#/settings/embedding-providers")
+                    }),
+                )
                 .route_layer(crate::gateway::middleware::RedactQueryLayer::new()),
         )
     } else {

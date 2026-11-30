@@ -618,17 +618,26 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
     };
     let default = get_panel(build_router(&gateway), "/dashboard/logs").await;
     assert!(!default.headers().contains_key(header::LOCATION));
-    let behavior_default = get_panel(build_router(&gateway), "/settings/behavior").await;
-    assert_eq!(behavior_default.status(), default.status());
-    assert!(!behavior_default.headers().contains_key(header::LOCATION));
-
-    gateway.config.panel_web_preview_bookmarks = true;
-    let app = build_router(&gateway);
-    for (url, destination) in [
+    let bookmarks = [
         ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
         ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
         ("/settings/behavior", "/v1/panel/#/settings/behavior"),
-    ] {
+        ("/settings/providers", "/v1/panel/#/settings/providers"),
+        (
+            "/settings/embedding-providers",
+            "/v1/panel/#/settings/embedding-providers",
+        ),
+    ];
+    let legacy = build_router(&gateway);
+    for (url, _) in bookmarks {
+        let response = get_panel(legacy.clone(), url).await;
+        assert_eq!(response.status(), default.status(), "{url}");
+        assert!(!response.headers().contains_key(header::LOCATION), "{url}");
+    }
+
+    gateway.config.panel_web_preview_bookmarks = true;
+    let app = build_router(&gateway);
+    for (url, destination) in bookmarks {
         let response = get_panel(app.clone(), url).await;
         assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
         assert_eq!(response.headers()[header::LOCATION], destination);
@@ -640,6 +649,10 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
         "/settings/behavior?bt=fixture",
         "/settings/behavior?view=fixture",
         "/settings/behavior/",
+        "/settings/providers?bt=fixture",
+        "/settings/providers/",
+        "/settings/embedding-providers?view=fixture",
+        "/settings/embedding-providers/",
         "/dashboard/trace",
     ] {
         let response = get_panel(app.clone(), url).await;
