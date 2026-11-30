@@ -1168,13 +1168,7 @@ impl AgentHarness {
             if let Some(rest) = text.get(sent..).filter(|rest| !rest.is_empty()) {
                 callback.on_delta(rest);
             }
-            self.emit(|| crate::harness::trace::LoopTraceEvent::TextEmitted {
-                iteration: iterations,
-                stream: crate::harness::trace::LoopTraceTextKind::Final,
-                text: text.clone(),
-            });
         }
-        self.emit_reasoning(iterations, response.thinking.as_deref());
         let assistant_event = SessionEvent::AssistantMessage {
             turn_id,
             content: crate::session::projection::project_assistant_response(
@@ -1188,10 +1182,21 @@ impl AgentHarness {
             model_provider: serving_provider,
             model_generation: serving_generation,
         };
-        self.deps
+        let assistant_seq = self
+            .deps
             .session
             .emit_event(session_id, assistant_event)
-            .await?;
+            .await;
+        if !text.is_empty() {
+            self.emit(|| crate::harness::trace::LoopTraceEvent::TextEmitted {
+                iteration: iterations,
+                stream: crate::harness::trace::LoopTraceTextKind::Final,
+                text: text.clone(),
+                assistant_source_seq: assistant_seq.as_ref().ok().copied(),
+            });
+        }
+        self.emit_reasoning(iterations, response.thinking.as_deref());
+        assistant_seq?;
 
         // Record activity after Think completes so a long Think doesn't
         // falsely trip the stall detector on the next iteration.
@@ -1622,13 +1627,15 @@ impl AgentHarness {
         };
         // Token accounting already happened via `account_intermediate_tokens`
         // right after the LLM call, so the early-return paths are counted too.
-        if let Err(e) = self.deps.session.emit_event(session_id, grace_event).await {
+        let assistant_seq = self.deps.session.emit_event(session_id, grace_event).await;
+        if let Err(e) = &assistant_seq {
             tracing::warn!(?session_id, ?e, "grace turn assistant emit failed");
         }
         self.emit(|| crate::harness::trace::LoopTraceEvent::TextEmitted {
             iteration: iterations,
             stream: crate::harness::trace::LoopTraceTextKind::Final,
             text,
+            assistant_source_seq: assistant_seq.ok(),
         });
         self.emit_reasoning(iterations, resp.thinking.as_deref());
     }

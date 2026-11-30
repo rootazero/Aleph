@@ -1048,6 +1048,21 @@ impl ChatState {
 
     /// Which sink trigger is calling — decides the archive gate.
     pub fn archive_active_plan(&self, gate: ArchiveGate) {
+        self.archive_plan(gate, None);
+    }
+
+    pub(crate) fn archive_scratchpad_plan(&self, run_id: &str, tool_id: &str) {
+        // The length prefix keeps the two opaque IDs unambiguous.
+        let id = (!run_id.is_empty() && !tool_id.is_empty()).then(|| {
+            format!(
+                "plan-archive-scratchpad-{}:{run_id}:{tool_id}",
+                run_id.len()
+            )
+        });
+        self.archive_plan(ArchiveGate::Activity, id);
+    }
+
+    fn archive_plan(&self, gate: ArchiveGate, archive_id: Option<String>) {
         let Some(p) = self.plan.get_untracked() else {
             return;
         };
@@ -1058,11 +1073,17 @@ impl ChatState {
         if !should {
             return; // leave the slot for the caller to overwrite/hide
         }
-        let seq = self.next_msg_id.get_untracked();
-        self.next_msg_id.set(seq + 1);
+        let id = archive_id.unwrap_or_else(|| {
+            let seq = self.next_msg_id.get_untracked();
+            self.next_msg_id.set(seq + 1);
+            format!("plan-archive-{seq}")
+        });
         self.messages.update(|msgs| {
+            if msgs.iter().any(|message| message.id == id) {
+                return;
+            }
             msgs.push(ChatMessage {
-                id: format!("plan-archive-{seq}"),
+                id,
                 role: "assistant".into(),
                 content: String::new(),
                 attachments: Vec::new(),
@@ -1611,22 +1632,26 @@ impl ChatState {
     /// carrying the matching iteration tag — the live `assistant-{run_id}`
     /// bubble or an already-finalized `intermediate-{run_id}-{n}` bubble for
     /// this run — so late `text_emitted` events still land correctly.
-    pub fn set_step_text(&self, run_id: &str, iteration: usize, text: &str) {
+    /// Returns the updated row's position for the current replay.
+    pub fn set_step_text(&self, run_id: &str, iteration: usize, text: &str) -> Option<usize> {
         let assistant_id = format!("assistant-{run_id}");
         let intermediate_prefix = format!("intermediate-{run_id}-");
-        self.messages.update(|msgs| {
-            if let Some(m) = msgs.iter_mut().rev().find(|m| {
-                m.iteration == Some(iteration)
-                    && (m.id == assistant_id || m.id.starts_with(&intermediate_prefix))
-            }) {
-                m.content = text.to_string();
+        self.messages
+            .try_update(|msgs| {
+                let index = msgs.iter().rposition(|m| {
+                    m.iteration == Some(iteration)
+                        && (m.id == assistant_id || m.id.starts_with(&intermediate_prefix))
+                })?;
+                let row = &mut msgs[index];
+                row.content = text.to_string();
                 // Authoritative per-turn text has landed: lock this bubble so a
                 // late streamed `response_chunk` preview can't `push_str` a
                 // duplicate copy on top of it (the two arrive on independent
                 // async pipelines and can race).
-                m.text_finalized = true;
-            }
-        });
+                row.text_finalized = true;
+                Some(index)
+            })
+            .flatten()
     }
 
     /// Set model info on the current assistant message for the given run.

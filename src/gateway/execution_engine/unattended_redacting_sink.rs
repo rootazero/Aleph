@@ -48,11 +48,7 @@ use crate::harness::TraceSink;
 /// `None` when the event has no live redaction policy and must be dropped.
 pub(crate) fn mask_trace_event(masker: &SecretMasker, event: &mut LoopTraceEvent) -> Option<bool> {
     match event {
-        LoopTraceEvent::TextEmitted {
-            iteration: _,
-            stream: _,
-            text,
-        } => Some(mask_in_place(masker, text)),
+        LoopTraceEvent::TextEmitted { text, .. } => Some(mask_in_place(masker, text)),
         LoopTraceEvent::ReasoningEmitted { iteration: _, text } => {
             Some(mask_in_place(masker, text))
         }
@@ -270,6 +266,7 @@ mod tests {
             iteration: 1,
             stream: LoopTraceTextKind::Final,
             text: "the key is sk-ant-api03-AAAABBBBCCCCDDDD".into(),
+            assistant_source_seq: None,
         });
         let events = cap.events.lock().unwrap();
         match &events[0] {
@@ -316,6 +313,7 @@ mod tests {
             iteration: 1,
             stream: LoopTraceTextKind::Final,
             text: "just a normal sentence".into(),
+            assistant_source_seq: None,
         });
         let events = cap.events.lock().unwrap();
         match &events[0] {
@@ -481,6 +479,7 @@ mod tests {
                 iteration: 1,
                 stream: LoopTraceTextKind::Final,
                 text: format!("the key is {KEY}"),
+                assistant_source_seq: None,
             },
             LoopTraceEvent::ReasoningEmitted {
                 iteration: 1,

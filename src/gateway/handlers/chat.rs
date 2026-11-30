@@ -201,7 +201,7 @@ pub struct ChatMessage {
     /// Stable projection row ID, emitted only on an opt-in history read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
-    /// Event sequence shared with the live room-member message notification.
+    /// Projected event sequence used to join room-member messages and assistant traces.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_seq: Option<u64>,
     /// Message role (user, assistant, system)
@@ -693,7 +693,9 @@ pub async fn handle_history(
                     let meta = m.metadata;
                     let field = |k: &str| meta.as_ref().and_then(|mt| mt.get(k))?.as_str();
                     let author_user_id = field("author_user_id").map(String::from);
-                    let source_seq = if m.role == "user" && author_user_id.is_some() {
+                    let source_seq = if m.role == "assistant"
+                        || (m.role == "user" && author_user_id.is_some())
+                    {
                         crate::session::projection::parse_source_seq(&m.id, &canonical)
                     } else {
                         None
@@ -1339,6 +1341,55 @@ mod tests {
             None,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn chat_history_exposes_the_sequence_of_canonical_assistant_projections() {
+        use crate::gateway::session_store::types::MessageRecord;
+        use crate::session::projection::row_id;
+
+        let temp = tempfile::tempdir().unwrap();
+        let (store, key) = scrollback_file_fixture(&temp, &[]).await;
+        let canonical = key.to_key_string();
+        for (index, (role, id)) in [
+            ("assistant", row_id(&canonical, 7)),
+            ("assistant", row_id("agent:other:main", 8)),
+            ("assistant", "legacy-assistant".into()),
+            ("user", row_id(&canonical, 10)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            store
+                .append_message(
+                    &key,
+                    MessageRecord {
+                        id,
+                        role: role.into(),
+                        content: format!("row {index}"),
+                        timestamp: 1_700_000_000 + index as i64,
+                        metadata: None,
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        tool_call_id: None,
+                        tool_name: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let response = history_response(&store, json!({"session_key": canonical})).await;
+        let result = response.result.unwrap();
+        let rows = result["messages"].as_array().unwrap();
+        assert_eq!(rows.len(), 4);
+        let projected = rows.iter().find(|row| row["content"] == "row 0").unwrap();
+        assert_eq!(projected["source_seq"], 7);
+        assert!(projected.get("run_id").is_none());
+        assert!(rows.iter().all(|row| row.get("message_id").is_none()));
+        assert!(rows
+            .iter()
+            .filter(|row| row["content"] != "row 0")
+            .all(|row| row.get("source_seq").is_none()));
     }
 
     #[tokio::test]

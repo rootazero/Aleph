@@ -67,6 +67,7 @@ fn full_run_trace_with(text_first: bool, salvage: bool) -> Vec<AgentTraceEvent> 
         iteration: 2,
         stream: AgentTraceTextKind::Final,
         text: "Fixed the timezone handling.".into(),
+        assistant_source_seq: None,
     };
     if text_first {
         rows.extend([text, thinking]);
@@ -520,6 +521,7 @@ fn a_final_text_an_earlier_step_already_recorded_is_not_repeated() {
             iteration: 1,
             stream: AgentTraceTextKind::Final,
             text: "A".into(),
+            assistant_source_seq: None,
         },
     ];
     rows.extend(bash_call(1, "t1"));

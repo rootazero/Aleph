@@ -7,6 +7,8 @@ use futures::FutureExt;
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
 
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crate::api::chat::ChatApi;
@@ -367,6 +369,41 @@ enum HistoryReadError {
     Failed(String),
 }
 
+/// Join the durable and live cuts of one failed reply, keeping either cut's
+/// missing portion. Without overlap the durable text precedes the live tail.
+fn merge_failed_reply_text(durable: &mut String, live: String) {
+    fn suffix_overlap(first: &str, second: &str) -> usize {
+        let start = first.len().saturating_sub(second.len());
+        first
+            .char_indices()
+            .skip_while(|&(offset, _)| offset < start)
+            .find_map(|(offset, _)| {
+                second
+                    .starts_with(&first[offset..])
+                    .then_some(first.len() - offset)
+            })
+            .unwrap_or_default()
+    }
+
+    if durable.contains(&live) {
+        return;
+    }
+    if live.contains(durable.as_str()) {
+        *durable = live;
+        return;
+    }
+    let durable_overlap = suffix_overlap(durable, &live);
+    let live_overlap = suffix_overlap(&live, durable);
+    if live_overlap > durable_overlap {
+        durable.replace_range(..live_overlap, &live);
+    } else {
+        if durable_overlap == 0 {
+            durable.push_str("\n\n");
+        }
+        durable.push_str(&live[durable_overlap..]);
+    }
+}
+
 /// Overlay the observed terminal reply on the rows just rebuilt by history.
 /// Intermediate IDs contain a transcript offset, so matching steps use their iteration.
 fn merge_terminal_reply<'a>(
@@ -407,11 +444,13 @@ fn merge_terminal_reply<'a>(
             }
         });
         if let Some(durable) = matched {
-            if !live.content.trim().is_empty()
-                && (live.is_final || durable.content.trim().is_empty())
-            {
-                durable.content = live.content;
-                durable.text_finalized = live.text_finalized;
+            if !live.content.trim().is_empty() {
+                if live.is_final || durable.content.trim().is_empty() {
+                    durable.content = live.content;
+                    durable.text_finalized = live.text_finalized;
+                } else if is_trailing && live.error.is_some() {
+                    merge_failed_reply_text(&mut durable.content, live.content);
+                }
             }
             durable.tool_calls.extend(live.tool_calls);
             durable.error = live.error.or(durable.error.take());
@@ -437,6 +476,80 @@ fn merge_terminal_reply<'a>(
                     .expect("finite transcript has an unused step ID");
             }
             rows.insert(before, live);
+        }
+    }
+}
+
+struct ReplayPlacement {
+    durable: usize,
+    replay: RangeInclusive<usize>,
+}
+
+/// Collect monotonic history anchors. Each one carries the preceding replay
+/// rows that have no durable position of their own.
+fn collect_replay_placements(
+    placements: &mut Vec<ReplayPlacement>,
+    durable_assistants: &HashMap<u64, usize>,
+    rows: &[ChatMessage],
+    replay_start: usize,
+    replayed_text: Vec<(u64, String)>,
+) {
+    let sources: HashMap<_, _> = replayed_text
+        .into_iter()
+        .map(|(seq, id)| (id, seq))
+        .collect();
+    let replay = &rows[replay_start..];
+    // Starting a run can sink the previous run's completed plan.
+    let Some(start) = replay.iter().position(|row| row.plan_archive.is_none()) else {
+        return;
+    };
+    let mut group_start = replay_start + start;
+    let mut previous = placements.last().map(|placement| placement.durable);
+    let mut run_placements = Vec::new();
+    for (offset, row) in replay.iter().enumerate().skip(start) {
+        let Some(&durable) = sources
+            .get(&row.id)
+            .and_then(|seq| durable_assistants.get(seq))
+        else {
+            continue;
+        };
+        if durable >= replay_start || previous.is_some_and(|index| durable <= index) {
+            return;
+        }
+        let end = replay_start + offset;
+        run_placements.push(ReplayPlacement {
+            durable,
+            replay: group_start..=end,
+        });
+        group_start = end + 1;
+        previous = Some(durable);
+    }
+    placements.extend(run_placements);
+}
+
+fn place_replayed_history(rows: &mut Vec<ChatMessage>, placements: Vec<ReplayPlacement>) {
+    let mut original: Vec<_> = rows.drain(..).map(Some).collect();
+    let mut placements = placements.into_iter().peekable();
+    for index in 0..original.len() {
+        if placements
+            .peek()
+            .is_some_and(|placement| placement.durable == index)
+        {
+            let placement = placements.next().expect("placement exists at this row");
+            let timestamp = original[index].take().and_then(|row| row.timestamp);
+            let (anchor, preceding) = original[placement.replay]
+                .split_last_mut()
+                .expect("replay group has an anchor");
+            rows.extend(
+                preceding
+                    .iter_mut()
+                    .map(|row| row.take().expect("replay groups do not overlap")),
+            );
+            let mut anchor = anchor.take().expect("anchor belongs to one group");
+            anchor.timestamp = timestamp.or(anchor.timestamp);
+            rows.push(anchor);
+        } else if let Some(row) = original[index].take() {
+            rows.push(row);
         }
     }
 }
@@ -679,7 +792,7 @@ async fn hydrate_session_history(
                         .as_ref()
                         .is_some_and(|prefix| id.starts_with(prefix))
             };
-            let tail_rows = chat.messages.with_untracked(|messages| {
+            let mut tail_rows = chat.messages.with_untracked(|messages| {
                 messages
                     .iter()
                     .filter(|row| {
@@ -740,6 +853,8 @@ async fn hydrate_session_history(
                 chat.plan.set(None);
             }
             let mut rendered_terminals = std::collections::HashSet::new();
+            let mut durable_assistants = HashMap::new();
+            let mut replay_placements = Vec::new();
             for (i, m) in history.iter().enumerate() {
                 let terminal_run = m
                     .run_id
@@ -761,7 +876,7 @@ async fn hydrate_session_history(
                         .iter()
                         .any(|row| row.role == "assistant" && row.run_id.as_ref() == Some(*run))
                 });
-                let reply_start = terminal_reply.map(|_| chat.messages.with_untracked(Vec::len));
+                let reply_start = chat.messages.with_untracked(Vec::len);
                 let ts = m
                     .timestamp
                     .as_deref()
@@ -775,6 +890,7 @@ async fn hydrate_session_history(
                         .map(|evs| !evs.is_empty())
                         .unwrap_or(false);
 
+                let mut replayed_text = Vec::new();
                 let replayed = if traced {
                     if let (Some(run), Some(ws)) = (m.run_id.as_deref(), workspace) {
                         let evs = traces.get(run).cloned().unwrap_or_default();
@@ -787,8 +903,20 @@ async fn hydrate_session_history(
                                     .collect::<Vec<_>>()
                             })
                         });
-                        crate::views::chat::events::replay_run(
-                            chat, ws, run, &evs, &m.content, locale,
+                        let failed_reply_source = m.source_seq.filter(|_| {
+                            terminal_reply.is_some()
+                                && terminal_rows
+                                    .iter()
+                                    .any(|(id, row)| id == run && row.error.is_some())
+                        });
+                        replayed_text = crate::views::chat::events::replay_run(
+                            chat,
+                            ws,
+                            run,
+                            &evs,
+                            &m.content,
+                            failed_reply_source,
+                            locale,
                         );
                         if let Some(live_payloads) = live_payloads {
                             ws.tool_payloads.update(|payloads| {
@@ -858,6 +986,9 @@ async fn hydrate_session_history(
                 };
                 if !replayed && (!m.content.trim().is_empty() || !attachments.is_empty()) {
                     chat.messages.update(|msgs| {
+                        if let Some(seq) = m.source_seq.filter(|_| m.role == "assistant") {
+                            durable_assistants.insert(seq, msgs.len());
+                        }
                         msgs.push(crate::views::chat::state::ChatMessage {
                             timestamp: ts,
                             id: row_id.unwrap_or_else(|| format!("hist-{i}")),
@@ -880,13 +1011,28 @@ async fn hydrate_session_history(
                         });
                     });
                 }
-                if let Some((run, start)) = terminal_reply.zip(reply_start) {
+                if let Some(run) = terminal_reply {
                     let live_rows = terminal_rows
                         .iter()
                         .filter_map(|(id, row)| (id == run).then_some(row));
                     chat.messages
-                        .update(|rows| merge_terminal_reply(rows, start, run, live_rows));
+                        .update(|rows| merge_terminal_reply(rows, reply_start, run, live_rows));
                 }
+                if !replayed_text.is_empty() {
+                    chat.messages.with_untracked(|rows| {
+                        collect_replay_placements(
+                            &mut replay_placements,
+                            &durable_assistants,
+                            rows,
+                            reply_start,
+                            replayed_text,
+                        );
+                    });
+                }
+            }
+            if !replay_placements.is_empty() {
+                chat.messages
+                    .update(|rows| place_replayed_history(rows, replay_placements));
             }
 
             // Loading an existing session = all activity already "seen";
@@ -977,6 +1123,16 @@ async fn hydrate_session_history(
                 chat.messages.update(|messages| messages.push(row));
             }
             chat.messages.update(|messages| {
+                tail_rows.retain(|row| {
+                    if row.plan_archive.is_some() {
+                        if let Some(replayed) = messages.iter_mut().find(|m| m.id == row.id) {
+                            // Keep the live snapshot at the replayed event's position.
+                            *replayed = row.clone();
+                            return false;
+                        }
+                    }
+                    true
+                });
                 messages.retain(|message| tail_rows.iter().all(|row| row.id != message.id));
                 for (run, row) in terminal_rows {
                     if !rendered_terminals.contains(&run) {

@@ -25,10 +25,12 @@ impl From<LoopTraceEvent> for aleph_protocol::AgentTraceEvent {
                 iteration,
                 stream,
                 text,
+                assistant_source_seq,
             } => Self::TextEmitted {
                 iteration,
                 stream: stream.into(),
                 text,
+                assistant_source_seq,
             },
             LoopTraceEvent::ReasoningEmitted { iteration, text } => {
                 Self::ReasoningEmitted { iteration, text }

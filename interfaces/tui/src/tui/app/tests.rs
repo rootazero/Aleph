@@ -764,6 +764,7 @@ fn handle_agent_trace_text_events_populate_assistant_content_and_reasoning() {
             iteration: 1,
             stream: AgentTraceTextKind::Final,
             text: "Replay loaded".into(),
+            assistant_source_seq: None,
         },
     });
 
@@ -790,6 +791,7 @@ fn handle_agent_trace_session_completed_updates_totals_and_closes_stream() {
             iteration: 1,
             stream: AgentTraceTextKind::Final,
             text: "Replay loaded".into(),
+            assistant_source_seq: None,
         },
     });
 
@@ -1388,6 +1390,7 @@ fn a_streamed_turn_appends_its_text_exactly_once() {
             iteration: 1,
             stream: AgentTraceTextKind::Final,
             text: "Hello, 世界!".into(),
+            assistant_source_seq: None,
         },
     });
 
@@ -1412,6 +1415,7 @@ fn an_unstreamed_turn_still_takes_its_full_final_text() {
             iteration: 1,
             stream: AgentTraceTextKind::Final,
             text: "no deltas for this one".into(),
+            assistant_source_seq: None,
         },
     });
 
@@ -1449,6 +1453,7 @@ fn a_second_turn_is_not_clipped_by_the_first_turns_watermark() {
                 iteration,
                 stream: AgentTraceTextKind::Final,
                 text: format!("turn{iteration} "),
+                assistant_source_seq: None,
             },
         });
     }
@@ -2048,6 +2053,7 @@ fn an_agent_trace_text_event_from_another_sessions_run_is_not_appended() {
             iteration: 1,
             stream: AgentTraceTextKind::Final,
             text: "not for you either".into(),
+            assistant_source_seq: None,
         },
     });
     assert_eq!(state.messages.len(), 0);

@@ -494,6 +494,7 @@ mod tests {
                 iteration: 0,
                 stream: AgentTraceTextKind::Final,
                 text: "hello".to_string(),
+                assistant_source_seq: None,
             },
         );
 
@@ -508,6 +509,7 @@ mod tests {
                 iteration: 0,
                 stream: AgentTraceTextKind::Final,
                 text: "hello".to_string(),
+                assistant_source_seq: None,
             }
         );
     }
@@ -535,6 +537,7 @@ mod tests {
                     iteration: 0,
                     stream: AgentTraceTextKind::Final,
                     text: format!("payload-{i}"),
+                    assistant_source_seq: None,
                 },
             ))
             .await
@@ -581,6 +584,7 @@ mod tests {
                     iteration: 0,
                     stream: AgentTraceTextKind::Final,
                     text: "x".into(),
+                    assistant_source_seq: None,
                 },
                 timestamp: base_ts + i,
             };
@@ -627,6 +631,7 @@ mod tests {
                     iteration: 0,
                     stream: AgentTraceTextKind::Final,
                     text: "x".into(),
+                    assistant_source_seq: None,
                 },
                 timestamp: pinned_ts,
             };
@@ -787,6 +792,7 @@ mod tests {
                 iteration: 0,
                 stream: AgentTraceTextKind::Final,
                 text: "alice said hi".into(),
+                assistant_source_seq: None,
             },
         );
         db.insert_trace(&textual).await.unwrap();
