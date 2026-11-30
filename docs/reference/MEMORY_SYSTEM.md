@@ -41,7 +41,9 @@ Gateway / Agent Loop
  queries: NoteFactRetrieval.retrieve() → ScoredFact<MemoryFact>
 ```
 
-Gateway writes conversation turns to Markdown raw memory through `RawMemoryStore`. `CompressionService` periodically drains pending metadata-index rows, reads their Markdown bodies, asks an LLM to extract durable facts, and writes them back as Markdown notes under `~/.aleph/memory/note/{agent}/{category}/`. `NoteIndexer` keeps the separate SQLite notes side (index, wikilinks, FTS5, per-dimension vec0 tables) in sync on every note write. Offline, the Dream Daemon consolidates clusters, resolves drift, synthesizes insights, lints schemas, decays weak notes, and emits digests. Queries flow through `NoteFactRetrieval` and return `ScoredFact<MemoryFact>` — see [RETRIEVAL.md](memory/RETRIEVAL.md).
+Gateway writes conversation turns to Markdown raw memory through `RawMemoryStore`. The production `MarkdownSessionStore` uses `metadata.db` for file mapping, processing state and correction state. `CompressionService` drains pending rows, reads their Markdown bodies, asks an LLM to extract durable facts, and writes Markdown notes under the Aleph home's `memory/note/{agent}/{category}/`. / Raw 正文存 Markdown，文件映射、处理状态和纠正游标存生产数据库。离线命令 `aleph-migrate import-raw` 将历史 `raw_memories` 逐条送入同一生产存储。 [Raw storage and import](memory/RAW_MEMORY.md)
+
+`NoteIndexer` validates full-document writes before publishing and then maintains the SQLite projections for notes, wikilinks, FTS5 and per-dimension vectors. Raw and Note share Markdown front matter framing. Note reads preserve the body and derive facts and provenance together. Offline, the Dream Daemon consolidates clusters, resolves drift, synthesizes insights, lints schemas, decays weak notes, and emits digests. Queries flow through `NoteFactRetrieval` and return `ScoredFact<MemoryFact>`. / Note 完整编辑先解析再落盘，复用已有索引链路。 [Notes](memory/NOTES.md) · [Retrieval](memory/RETRIEVAL.md)
 
 ### 3.1 Cognitive-layer view (working → episodic → semantic → raw)
 
