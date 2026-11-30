@@ -26,8 +26,10 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::sync::Mutex;
 
+pub(crate) const RUNNING_SET_TOPIC: &str = "run.running_set_changed";
+
 /// The socket loop and the optional QA ingress use the same receipt fence.
-fn dispatch_received_notification(
+pub(crate) fn dispatch_received_notification(
     state: DashboardState,
     receipt: &Option<AttemptReceipt>,
     url: &str,
@@ -55,6 +57,9 @@ fn dispatch_received_notification(
         },
         _ => return false,
     };
+    if event.topic == RUNNING_SET_TOPIC && state.current_connection_epoch().is_none() {
+        return false;
+    }
     state.dispatch_event(event);
     true
 }
@@ -951,26 +956,8 @@ pub struct DashboardState {
     /// Lets the boot gate disengage and the service gate engage — two
     /// surfaces that differ only in "have we ever been live?".
     pub has_connected_once: RwSignal<bool>,
-    /// Bumped once per **successful handshake**, including the first. Any state
-    /// a client derives from a stream of server-sequenced frames is only valid
-    /// within one connection, so this is the edge on which such state must be
-    /// re-based.
-    ///
-    /// It exists because the running-session set was not. `SessionMap::
-    /// set_server_running` discards any `stream.running_set_changed` whose
-    /// `seq` is `<=` the highest it has applied — correct for reordering
-    /// *within* a socket, and quietly fatal across one: a restarted core
-    /// begins its `SessionRunRegistry` seq at 0 again, so every frame from the
-    /// new process was `<=` the old process's last seq and was dropped
-    /// **forever**. The Panel's running dots froze at whatever they showed
-    /// when the old process died, with no error anywhere. The cold-load seed
-    /// could not repair it either: it only applies while `server_seq == 0` and
-    /// only ran once, at mount.
-    ///
-    /// A monotonic counter rather than a server-reported instance id on
-    /// purpose: a reconnect voids the baseline whether or not the core
-    /// restarted (frames sent while we were offline are gone either way), so
-    /// the client already knows everything it needs without a protocol change.
+    /// Bumped once per authorized handshake before the socket is marked
+    /// connected. Server sequence baselines are scoped to this epoch.
     pub connection_epoch: RwSignal<u64>,
     #[cfg(feature = "panel-modular")]
     pub panel_discovery: RwSignal<PanelDiscoveryState>,
@@ -2673,19 +2660,15 @@ impl DashboardState {
                     Handshake::Authorized => {
                         let reconnecting =
                             self.has_connected_once.try_get_untracked() == Some(true);
+                        // Event ingress and reconnect repair must see the new
+                        // epoch as soon as this socket is marked connected.
+                        self.connection_epoch.update(|n| *n += 1);
                         self.is_connected.set(true);
                         self.connection_error.set(None);
                         self.connection_failure.set(None);
                         self.reconnect_count.set(0);
                         self.is_reconnecting.set(false);
                         self.has_connected_once.set(true);
-                        // Bumped in the same place the topic ledger is
-                        // replayed below, and for the same reason: a fresh
-                        // socket starts from nothing. Anything a component
-                        // derived from server-sequenced frames on the previous
-                        // connection is now a baseline that can only cause
-                        // frames to be discarded — see the field's doc.
-                        self.connection_epoch.update(|n| *n += 1);
 
                         #[cfg(feature = "panel-modular")]
                         {

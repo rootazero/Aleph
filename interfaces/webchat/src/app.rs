@@ -45,7 +45,7 @@ use crate::components::right_pane::RightPane;
 use crate::components::service_blocking_gate::ServiceBlockingGate;
 use crate::components::token_wall::TokenWall;
 use crate::components::workspace_panel::WorkspacePanel;
-use crate::context::{DashboardContext, DashboardState};
+use crate::context::{DashboardContext, DashboardState, RUNNING_SET_TOPIC};
 use crate::platform::phone::agents::PhoneAgents;
 use crate::platform::phone::chat::PhoneChat;
 use crate::platform::phone::dashboard::PhoneDashboard;
@@ -73,6 +73,32 @@ use crate::views::chat::ChatState;
 use crate::views::voice::{ImmersiveVoiceView, VoiceMode};
 #[cfg(feature = "panel-modular")]
 use shared_ui_logic::panel::discovery::{PanelDiscoveryState, PanelDiscoveryStatus};
+
+pub(crate) fn subscribe_running_set(state: DashboardState, sessions: SessionMap) {
+    state.subscribe_events(move |event| {
+        if event.topic != RUNNING_SET_TOPIC {
+            return;
+        }
+        let Some(epoch) = state.current_connection_epoch() else {
+            return;
+        };
+        let (Some(seq), Some(running)) = (
+            event.data.get("seq").and_then(serde_json::Value::as_u64),
+            event
+                .data
+                .get("running")
+                .and_then(serde_json::Value::as_array),
+        ) else {
+            return;
+        };
+        let keys = running
+            .iter()
+            .filter_map(|key| key.as_str().map(String::from))
+            .collect();
+        sessions.begin_running_epoch(epoch);
+        sessions.set_server_running(seq, keys);
+    });
+}
 
 #[component]
 #[must_use]
@@ -133,6 +159,8 @@ fn AppContent() -> impl IntoView {
     // the running dot — there is no top tab strip.
     let session_map = SessionMap::new();
     provide_context(session_map);
+    // Both browser and desktop keep receiving the set across layout changes.
+    subscribe_running_set(state, session_map);
 
     // Form-factor (Wide/Phone/Tablet) — read by SettingsRouter to swap the
     // wide `/settings` page for the iOS-native PhoneSettings at <640px.
@@ -210,30 +238,29 @@ fn AppContent() -> impl IntoView {
         // Root-level subscription is app-lifetime; no on_cleanup needed.
     }
 
-    // Reconnect repair, at the root for the same reason the dispatcher above is:
-    // it belongs to the client, not to any one surface. It used to live inside
-    // `ChatSidebar`, which is mounted behind `not_phone` — so a phone (and the
-    // iOS Panel shell, which is always in the phone band) never re-based its
-    // running-set sequence after a core restart, never settled a run whose
-    // terminal frame it missed, and never re-joined the turn the server was
-    // still driving in front of it.
+    // Recover the running set and run routes after each authorized handshake.
     {
         let ws = use_context::<WorkspaceState>();
         let i18n = use_i18n();
         Effect::new(move || {
-            // Tracked for the dependency, not the value: `connection_epoch`
-            // ticks once per successful handshake, so this re-runs even for a
-            // socket replaced without `is_connected` visibly flipping.
-            let _epoch = state.connection_epoch.get();
+            let epoch = state.connection_epoch.get();
             if !state.is_connected.get() {
                 return;
             }
+            // Initial connect can require a token. Register the app-wide topic
+            // once the socket is authorized, independent of recovery's RPC.
+            spawn_local(async move {
+                let _ = state
+                    .subscribe_topic_at_epoch(epoch, "stream.running_set_changed")
+                    .await;
+            });
             leptos::task::spawn_local(crate::state::reattach::reattach_after_connect(
                 state,
                 chat_state,
                 session_map,
                 ws,
                 i18n.get_locale_untracked(),
+                epoch,
             ));
         });
     }

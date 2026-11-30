@@ -984,25 +984,6 @@ pub fn ChatSidebar() -> impl IntoView {
     });
 
     let subscription_id = dashboard.subscribe_events(move |event| {
-        if event.topic == "run.running_set_changed" {
-            let seq = event
-                .data
-                .get("seq")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
-            let running: std::collections::HashSet<String> = event
-                .data
-                .get("running")
-                .and_then(serde_json::Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            session_map.set_server_running(seq, running);
-            return;
-        }
         if event.topic == "team.changed" {
             groups.refetch();
             return;
@@ -1078,7 +1059,6 @@ pub fn ChatSidebar() -> impl IntoView {
             "stream.run_accepted",
             "stream.run_complete",
             "stream.run_error",
-            "stream.running_set_changed",
             "team.changed",
         ] {
             if let Err(e) = dash_for_topic.subscribe_topic(topic).await {
