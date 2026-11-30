@@ -152,6 +152,8 @@
 
 ### Task 5 — 同版本签名包与整包回退 / Verify signed packages and whole-package rollback
 
+- [x] 使用发行脚本制作隔离 macOS 原生入口归档，实际验证内层 AppView、无需 Token 的随包 IPC 和菜单退出清理。该归档通过 ad hoc 校验。 / The isolated macOS native-entry archive passed its ad hoc seal, native AppView, Local IPC and menu shutdown checks. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md#隔离原生入口归档--isolated-native-entry-archive)
+
 - [x] 旧 macOS Core 签发的成员票据可在包内候选兑换，重启后仍解析为原成员。 / The packaged candidate redeemed the old member ticket and recovered the same paired member after restart. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#旧配对票据跨版本接续--pairing-ticket-continuity)
 - [x] Debian 13 对 Linux 新旧整包内的 Core 验证会话续写、停机快照恢复与升级前已配对成员的四次重连。 / Verified conversation continuity, snapshot restoration and the previously paired member across four reconnections on Debian. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#debian-上的-linux-整包数据与身份--packaged-linux-core-data-and-identity-on-debian)
 - [x] 在 Windows-test 复验新旧包内 Core 的会话续写、原地降级、再升级与停机快照恢复。 / Verified five Windows boots with the packaged Cores and SQLite snapshot restoration. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#windows-归档内的-core-迁移--migration-between-packaged-windows-cores)
