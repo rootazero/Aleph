@@ -710,7 +710,7 @@ async fn exercise_desktop_cli_gateway() {
         "{refused}"
     );
     let receipt = invoke(&executor, &reconnect, request(wire::STATUS, receipt_params)).await;
-    assert_eq!(receipt["result"]["data"], acted["result"]["data"]);
+    assert_eq!(receipt["result"]["data"], acted["data"]);
     assert_eq!(fixture.native_actions(), 1);
 
     let opened = invoke(&executor, &panel, request(wire::SESSION_OPEN, json!({}))).await;
