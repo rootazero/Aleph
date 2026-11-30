@@ -1,4 +1,4 @@
-//! Index module: Build metadata.db from Markdown sessions
+//! Index module: Build a migration session index from Markdown sessions
 
 use crate::export::session_dir_name;
 use alephcore::utils::sqlite_open::open_sqlite_safe;
@@ -10,7 +10,15 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 pub fn run_index(sessions_dir: PathBuf, output_db: PathBuf, rebuild_fts: bool) -> Result<()> {
-    log::info!("Starting indexing: Markdown → metadata.db");
+    log::info!("Starting indexing: Markdown → migration session index");
+    if output_db
+        .file_name()
+        .is_some_and(|name| name.to_string_lossy().eq_ignore_ascii_case("metadata.db"))
+    {
+        anyhow::bail!(
+            "refusing to write migration session index to reserved production basename metadata.db"
+        );
+    }
     log::info!("  Sessions directory: {}", sessions_dir.display());
     log::info!("  Output database: {}", output_db.display());
 
@@ -45,14 +53,14 @@ pub fn run_index(sessions_dir: PathBuf, output_db: PathBuf, rebuild_fts: bool) -
     log::info!("  OK");
 
     let stats = collect_stats(&conn)?;
-    // The shared helper opens in WAL mode, but only the main database file is
-    // renamed into place below — a `-wal` sidecar left behind would lose its
-    // content. Switching back to the rollback journal checkpoints the WAL into
-    // the main file first, so the rename carries every row.
+    // The shared helper opens in WAL mode. Switching to the rollback journal
+    // checkpoints the WAL before hard-linking the closed database into place.
     conn.execute_batch("PRAGMA journal_mode=DELETE;")
         .context("Failed to checkpoint the temporary database")?;
     drop(conn);
-    fs::rename(&temp_path, &output_db).context("Failed to replace database")?;
+    fs::hard_link(&temp_path, &output_db)
+        .context("Failed to publish database without replacing an existing output")?;
+    fs::remove_file(&temp_path).context("Failed to remove published staging file")?;
 
     // Print summary
     log::info!("");
@@ -324,9 +332,10 @@ fn validate_attachment_path(file_path: &str) -> Result<()> {
 }
 
 fn build_fts5_index(conn: &Connection, sessions_dir: &Path, rebuild: bool) -> Result<()> {
-    if rebuild {
-        conn.execute("DELETE FROM session_transcripts_fts", [])?;
-    }
+    // The schema is created in a fresh staging database, so it is always empty.
+    // Keep the option for CLI compatibility; per-session deletes below make
+    // incremental behavior idempotent if this function is reused.
+    let _ = rebuild;
 
     // Get all session IDs
     let mut stmt = conn.prepare("SELECT session_id FROM sessions")?;
@@ -401,4 +410,62 @@ fn collect_stats(conn: &Connection) -> Result<IndexStats> {
         attachment_count,
         fts_token_count,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn index_preserves_existing_output() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("raw/sessions");
+        let session = sessions.join("session-test");
+        fs::create_dir_all(&session).unwrap();
+        fs::write(
+            session.join("metadata.json"),
+            r#"{"session_id":"session-test","agent_id":"agent","started_at":1}"#,
+        )
+        .unwrap();
+        fs::write(session.join("transcript.md"), "hello migration index").unwrap();
+
+        let output = root.path().join("migration-session-index.db");
+        fs::write(&output, b"preserve existing bytes").unwrap();
+        let before = fs::read(&output).unwrap();
+        assert!(run_index(sessions.clone(), output.clone(), false).is_err());
+        assert_eq!(fs::read(&output).unwrap(), before);
+
+        let production = root.path().join("metadata.db");
+        fs::write(&production, b"production marker").unwrap();
+        let alias = root.path().join("alias.db");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&production, &alias).unwrap();
+        #[cfg(windows)]
+        std::os::windows::fs::symlink_file(&production, &alias).unwrap();
+        assert!(run_index(sessions.clone(), alias, false).is_err());
+        assert_eq!(fs::read(&production).unwrap(), b"production marker");
+
+        let fresh = root.path().join("successful.db");
+        run_index(sessions.clone(), fresh.clone(), false).unwrap();
+        let conn = open_sqlite_safe(&fresh).unwrap();
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+        drop(conn);
+        crate::verify::run_verify(sessions, fresh, None, false, false).unwrap();
+    }
+
+    #[test]
+    fn index_reserves_production_basename_case_insensitively() {
+        let root = tempfile::tempdir().unwrap();
+        let sessions = root.path().join("sessions");
+        fs::create_dir(&sessions).unwrap();
+        for basename in ["metadata.db", "METADATA.DB"] {
+            let output = root.path().join(basename);
+            fs::write(&output, b"protected").unwrap();
+            assert!(run_index(sessions.clone(), output.clone(), false).is_err());
+            assert_eq!(fs::read(output).unwrap(), b"protected");
+        }
+    }
 }

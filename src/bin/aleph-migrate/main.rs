@@ -109,7 +109,7 @@ enum Commands {
         overwrite: bool,
     },
 
-    /// Build metadata.db from Markdown sessions
+    /// Build an isolated migration session index from Markdown sessions
     Index {
         /// Sessions directory to index
         #[arg(long)]
@@ -204,7 +204,7 @@ fn main() -> Result<()> {
         } => {
             index::run_index(
                 expand_path(sessions_dir.unwrap_or_else(default_sessions_dir))?,
-                expand_path(output.unwrap_or_else(default_metadata_db))?,
+                expand_path(output.unwrap_or_else(default_session_index_db))?,
                 rebuild_fts,
             )
             .context("Index failed")?;
@@ -219,7 +219,7 @@ fn main() -> Result<()> {
         } => {
             verify::run_verify(
                 expand_path(sessions_dir.unwrap_or_else(default_sessions_dir))?,
-                expand_path(metadata_db.unwrap_or_else(default_metadata_db))?,
+                expand_path(metadata_db.unwrap_or_else(default_session_index_db))?,
                 original_db.map(expand_path).transpose()?,
                 fix,
                 remove_orphans,
@@ -263,8 +263,8 @@ fn default_attachments_dir() -> PathBuf {
 }
 
 /// The metadata index of the current layout.
-fn default_metadata_db() -> PathBuf {
-    default_aleph_home().join("metadata.db")
+fn default_session_index_db() -> PathBuf {
+    default_aleph_home().join("migration-session-index.db")
 }
 
 /// Expand ~ and environment variables in paths
@@ -313,7 +313,23 @@ mod tests {
             default_attachments_dir(),
             root.join("raw").join("attachments")
         );
-        assert_eq!(default_metadata_db(), root.join("metadata.db"));
+        assert_eq!(
+            default_session_index_db(),
+            root.join("migration-session-index.db")
+        );
+        let index = Cli::try_parse_from(["aleph-migrate", "index"]).unwrap();
+        let verify = Cli::try_parse_from(["aleph-migrate", "verify"]).unwrap();
+        assert!(matches!(
+            index.command,
+            Commands::Index { output: None, .. }
+        ));
+        assert!(matches!(
+            verify.command,
+            Commands::Verify {
+                metadata_db: None,
+                ..
+            }
+        ));
 
         let cli = Cli::try_parse_from(["aleph-migrate", "export"]).unwrap();
         assert!(matches!(cli.command, Commands::Export { db: None, .. }));
