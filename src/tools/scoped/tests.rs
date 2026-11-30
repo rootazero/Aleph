@@ -4525,12 +4525,11 @@ fn a_side_question_refusal_names_itself_not_the_plan_handoff() {
 /// A file that DEFINES `execute_with_cancel` or `execute_with_cancel_effective`
 /// forwards or implements it (the trait default, the scoped service, the
 /// allowlist / MCP-scope decorators); ORIGINATORS only call it. Today that set
-/// is the harness Act phase and the MCP server face, each call inside a
-/// `with_call_identity(..)` scope — which is what lets
-/// `session::call_log::emit_for_ambient_call` treat a missing identity as a
-/// counted, logged anomaly rather than an expected shape (spec §6.2). Equality
-/// on the originator set, derived from the source: every originator must scope
-/// an identity around its dispatch, or not reach the gate.
+/// is the harness Act phase and the MCP server face. Act supplies an identity
+/// around both tracked and legacy dispatch. MCP uses the journal scope,
+/// which installs the server-generated call identity before polling the
+/// dispatch future. Both let `session::call_log::emit_for_ambient_call`
+/// treat a missing identity as a counted, logged anomaly (spec §6.2).
 ///
 /// The harness Act phase and the MCP server face are both production
 /// originators; the latter creates a fresh request identity because the MCP
@@ -4556,13 +4555,33 @@ fn every_production_dispatch_into_the_scoped_gate_is_scoped_by_a_call_identity()
         let calls = code.matches(".execute_with_cancel(").count()
             + code.matches(".execute_with_cancel_effective(").count();
         if calls > 0 {
-            originators.insert(rel, (calls, code.matches("with_call_identity(").count()));
+            let wrapper = match rel.as_str() {
+                "src/gateway/mcp_face/mod.rs" => "ExecutionJournal::scope(",
+                _ => "with_call_identity(",
+            };
+            originators.insert(rel, (calls, code.matches(wrapper).count()));
         }
     }
     assert_eq!(
         originators.keys().collect::<Vec<_>>(),
         vec!["src/gateway/mcp_face/mod.rs", "src/harness/agent/act.rs"],
         "a new originator must scope a CallIdentity around its dispatch, or not reach the gate: {originators:?}"
+    );
+    let journal = std::fs::read_to_string(root.join("tools/execution_journal.rs")).unwrap();
+    let code = code_text(&production_text(
+        std::path::Path::new("src/tools/execution_journal.rs"),
+        &journal,
+    ));
+    let scope = code
+        .split_once("async fn scope<")
+        .expect("journal dispatch scope exists")
+        .1
+        .split("async fn ")
+        .next()
+        .expect("journal dispatch scope has a body");
+    assert!(
+        scope.contains("with_call_identity(") && scope.contains("JOURNAL.scope(journal,"),
+        "the journal dispatch scope must install the journal's CallIdentity"
     );
     for (path, (calls, scoped)) in originators {
         assert!(calls >= 1, "self-protection: the scan found {path}");

@@ -12,10 +12,14 @@
 //! - `chat.rewind` - Drop the conversation from a given event seq onward
 //!   (server half of edit-and-resend; the client then calls `chat.send`)
 
+use std::collections::{HashMap, HashSet};
+
+use crate::session::events::{EventSeq, SessionEvent, ToolOutput, TurnId};
 use crate::sync_primitives::Arc;
 use aleph_protocol::providers::ChatModelsListResult;
 use aleph_protocol::session_thread::{
-    ChatHistoryScrollbackRequest, ChatHistoryScrollbackResponse, ScrollbackStatus,
+    ChatHistoryScrollbackRequest, ChatHistoryScrollbackResponse, HistoryToolCall,
+    HistoryToolStatus, ScrollbackStatus,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde::{Deserialize, Serialize};
@@ -210,6 +214,9 @@ pub struct ChatMessage {
     /// Optional run ID that generated this message
     #[serde(skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
+    /// Authorized durable tool snapshot, keyed independently of pagination.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call: Option<HistoryToolCall>,
     /// Last-turn context-window occupancy (provider-reported prompt tokens),
     /// persisted on assistant turns so the Panel gauge re-projects on reload.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -230,6 +237,170 @@ pub struct ChatMessage {
     /// resolves at render time for the model's half.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub author_user_id: Option<String>,
+}
+
+type HistoryCallKey<'a> = (TurnId, &'a str);
+
+struct HistoryCall<'a> {
+    run_id: &'a str,
+    name: &'a str,
+    result: Option<&'a ToolOutput>,
+}
+
+/// Index the active log once. A delivery can appear in a different run from
+/// its request after repair, so only the request establishes the display run.
+fn history_tool_calls(
+    snapshot: &crate::session::store::RecoveryEvents,
+    page_rows: &HashSet<EventSeq>,
+) -> HashMap<EventSeq, HistoryToolCall> {
+    use super::chat_presentation::{safe_tool_address, MAX_PRESENTATION_BYTES};
+    use crate::exec::masker::{mask_presentation, SecretMasker};
+    use crate::session::tool_execution::{
+        self, ToolExecutionEvidence, ToolExecutionSettlement, ToolExecutionState,
+    };
+
+    let events = &snapshot.events;
+    let observed_through = events.last().map_or(0, |record| record.seq);
+    let masker = SecretMasker::new();
+
+    let mut run = None;
+    let mut calls = HashMap::<HistoryCallKey<'_>, HistoryCall<'_>>::new();
+    let mut evidence = HashMap::<HistoryCallKey<'_>, ToolExecutionEvidence<'_>>::new();
+    let mut children = HashSet::new();
+    let mut sources = HashMap::new();
+    for record in events {
+        if let Some(key) = tool_execution::call_key(&record.event) {
+            evidence
+                .entry(key)
+                .or_default()
+                .observe(record.seq, &record.event);
+        }
+        if let SessionEvent::ToolExecutionTracked {
+            key,
+            parent: Some(_),
+            ..
+        } = &record.event
+        {
+            children.insert((key.turn_id, key.call_id.as_str()));
+        }
+        let key = match &record.event {
+            SessionEvent::RunStarted { run_id, .. } => {
+                run = Some(run_id.as_str());
+                continue;
+            }
+            SessionEvent::RunFinished { run_id, .. } => {
+                if run == Some(run_id.as_str()) {
+                    run = None;
+                }
+                continue;
+            }
+            SessionEvent::ToolCallRequested {
+                turn_id,
+                call_id,
+                name,
+                ..
+            } => {
+                let Some(run_id) = run else { continue };
+                let key = (*turn_id, call_id.as_str());
+                calls.entry(key).or_insert(HistoryCall {
+                    run_id,
+                    name,
+                    result: None,
+                });
+                key
+            }
+            SessionEvent::ToolResult {
+                turn_id,
+                call_id,
+                output,
+                ..
+            } => {
+                let key = (*turn_id, call_id.as_str());
+                if let Some(call) = calls.get_mut(&key) {
+                    call.result = Some(output);
+                }
+                key
+            }
+            SessionEvent::ToolError {
+                turn_id, call_id, ..
+            } => (*turn_id, call_id.as_str()),
+            _ => continue,
+        };
+        if page_rows.contains(&record.seq) {
+            sources.insert(record.seq, key);
+        }
+    }
+
+    sources
+        .into_iter()
+        .filter_map(|(seq, key)| {
+            let call = calls.get(&key)?;
+            let call_id = key.1;
+            if children.contains(&key)
+                || !safe_tool_address(call.run_id)
+                || !safe_tool_address(call_id)
+            {
+                return None;
+            }
+            let evidence = evidence.get(&key)?;
+            let state =
+                evidence.recovery_state(snapshot.retired_tool_executions.contains(key.0, key.1));
+            let status = match state {
+                ToolExecutionState::Legacy
+                | ToolExecutionState::Unknown
+                | ToolExecutionState::Settled(ToolExecutionSettlement::OutcomeUnknown) => {
+                    HistoryToolStatus::Unknown
+                }
+                ToolExecutionState::Unadmitted => HistoryToolStatus::NotDispatched,
+                ToolExecutionState::Settled(ToolExecutionSettlement::Succeeded) => {
+                    HistoryToolStatus::Succeeded
+                }
+                ToolExecutionState::Settled(ToolExecutionSettlement::Failed) => {
+                    HistoryToolStatus::Failed
+                }
+                ToolExecutionState::Settled(
+                    ToolExecutionSettlement::AuthorizationRefusedBeforeEntry,
+                ) => HistoryToolStatus::AuthorizationRefused,
+                ToolExecutionState::Settled(ToolExecutionSettlement::Cancelled) => {
+                    HistoryToolStatus::Cancelled
+                }
+            };
+            let duration_ms = call.result.map(|result| result.metadata.latency_ms);
+            let mut presentation = call
+                .result
+                .and_then(|result| result.metadata.presentation.clone());
+            let presentation_omitted = presentation.as_mut().is_some_and(|body| {
+                mask_presentation(&masker, body);
+                serde_json::to_vec(body)
+                    .map_or(true, |encoded| encoded.len() > MAX_PRESENTATION_BYTES)
+            });
+            Some((
+                seq,
+                HistoryToolCall {
+                    run_id: call.run_id.into(),
+                    call_id: call_id.into(),
+                    name: if safe_tool_address(call.name) {
+                        call.name
+                    } else {
+                        "tool"
+                    }
+                    .into(),
+                    status,
+                    observed_through,
+                    delivery_missing: presentation_omitted
+                        || ((evidence.delivered()
+                            || matches!(state, ToolExecutionState::Settled(_)))
+                            && !evidence.delivery_available()),
+                    duration_ms,
+                    presentation: if presentation_omitted {
+                        None
+                    } else {
+                        presentation
+                    },
+                },
+            ))
+        })
+        .collect()
 }
 
 // ============================================================================
@@ -676,34 +847,13 @@ pub async fn handle_history(
                     status,
                 }
             });
-            let chat_messages: Vec<ChatMessage> = page
+            let page_tool_rows: HashSet<_> = page
                 .rows
-                .into_iter()
-                .map(|m| {
-                    // Resolved before anything moves out of `m`: the accessor
-                    // needs the whole record (the stored unit is ambiguous —
-                    // see `MessageRecord::timestamp`).
-                    let timestamp = m.rfc3339();
-                    // Occupancy was persisted as string-valued metadata (see
-                    // `agent_instance::build_message_metadata`), so read every
-                    // field as a string and parse the numeric ones back.
-                    let meta = m.metadata;
-                    let field = |k: &str| meta.as_ref().and_then(|mt| mt.get(k))?.as_str();
-                    ChatMessage {
-                        message_id: scrollback.is_some().then_some(m.id),
-                        role: m.role,
-                        content: m.content,
-                        timestamp,
-                        run_id: field("run_id").map(String::from),
-                        context_tokens: field("context_tokens").and_then(|s| s.parse().ok()),
-                        context_window: field("context_window").and_then(|s| s.parse().ok()),
-                        total_tokens: field("total_tokens").and_then(|s| s.parse().ok()),
-                        author_user_id: field("author_user_id").map(String::from),
-                    }
-                })
+                .iter()
+                .filter(|row| row.role == "tool")
+                .filter_map(|row| crate::session::projection::parse_source_seq(&row.id, &canonical))
                 .collect();
-
-            let count = chat_messages.len();
+            let mut tool_calls = HashMap::new();
             // Resolved AFTER the visibility gate above, so it is scoped by the
             // same decision that let the transcript out; a caller who cannot
             // see the session never reaches this line.
@@ -771,10 +921,17 @@ pub async fn handle_history(
             // absence: the log was opened and refused, and the refusal is
             // named under its own tag, as the list face and the doctor name it.
             session_snapshot.last_run = match crate::session::store::global_session_event_store() {
-                Some(events_store) => match events_store.load_all_events(&session_key).await {
-                    Ok(events) => Some(crate::gateway::session_snapshot::last_run_from_events(
-                        &events,
-                    )),
+                Some(events_store) => match events_store.load_recovery_events(&session_key).await {
+                    Ok(snapshot) => {
+                        if !page_tool_rows.is_empty() {
+                            tool_calls = history_tool_calls(&snapshot, &page_tool_rows);
+                        }
+                        Some(
+                            crate::gateway::session_snapshot::last_run_from_recovery_events(
+                                &snapshot,
+                            ),
+                        )
+                    }
                     Err(crate::session::service::SessionError::UndecodableRecord(u)) => {
                         tracing::warn!(
                             session = %canonical,
@@ -796,6 +953,42 @@ pub async fn handle_history(
                 },
                 None => None,
             };
+            let chat_messages: Vec<ChatMessage> = page
+                .rows
+                .into_iter()
+                .map(|m| {
+                    // Resolved before anything moves out of `m`: the accessor
+                    // needs the whole record (the stored unit is ambiguous —
+                    // see `MessageRecord::timestamp`).
+                    let timestamp = m.rfc3339();
+                    let tool_call = crate::session::projection::parse_source_seq(&m.id, &canonical)
+                        .and_then(|seq| tool_calls.remove(&seq));
+                    let content = crate::session::projection::redact_projected_tool_request(
+                        &m.role,
+                        m.tool_name.as_deref(),
+                        m.content,
+                    );
+                    // Occupancy was persisted as string-valued metadata (see
+                    // `agent_instance::build_message_metadata`), so read every
+                    // field as a string and parse the numeric ones back.
+                    let meta = m.metadata;
+                    let field = |k: &str| meta.as_ref().and_then(|mt| mt.get(k))?.as_str();
+                    ChatMessage {
+                        message_id: scrollback.is_some().then_some(m.id),
+                        role: m.role,
+                        content,
+                        timestamp,
+                        run_id: field("run_id").map(String::from),
+                        tool_call,
+                        context_tokens: field("context_tokens").and_then(|s| s.parse().ok()),
+                        context_window: field("context_window").and_then(|s| s.parse().ok()),
+                        total_tokens: field("total_tokens").and_then(|s| s.parse().ok()),
+                        author_user_id: field("author_user_id").map(String::from),
+                    }
+                })
+                .collect();
+
+            let count = chat_messages.len();
             // The lane's waiting messages, by the SAME canonical key and at
             // the same post-gate position as `active_run` and `plan` above,
             // and for the same reason: they are one snapshot with the
@@ -806,6 +999,7 @@ pub async fn handle_history(
             let mut result = json!({
                     "session_key": params.session_key,
                     "messages": chat_messages,
+                    "durable_tool_history": true,
                     "count": count,
                     // Rows in the whole session; `count` is how many of them
                     // this window carries. `null` = a core that predates the
@@ -1782,6 +1976,7 @@ mod tests {
             content: "Hello!".to_string(),
             timestamp: "2024-01-01T12:00:00Z".to_string(),
             run_id: Some("run-789".to_string()),
+            tool_call: None,
             context_tokens: Some(42_000),
             context_window: Some(200_000),
             total_tokens: Some(55_000),
@@ -1806,6 +2001,7 @@ mod tests {
             content: "Hi".to_string(),
             timestamp: "2024-01-01T12:00:00Z".to_string(),
             run_id: None,
+            tool_call: None,
             context_tokens: None,
             context_window: None,
             total_tokens: None,
@@ -2566,6 +2762,167 @@ mod tests {
             // so that fallthrough branch is provably reachable and provably
             // safe, not just assumed.
             assert!(SessionKey::from_key_string("not a real session key").is_none());
+        }
+
+        #[tokio::test]
+        async fn chat_history_tools_repeat_safe_snapshots_across_authorized_pages_without_trace() {
+            use crate::gateway::handlers::session::{handle_history_db, handle_preview_db};
+            use crate::gateway::session_store::types::MessageRecord;
+            use crate::session::events::{RunOutcome, ToolOutputMetadata};
+            use crate::session::projection::row_id;
+            use crate::session::store::{install_test_event_store, SessionEventStore};
+
+            let temp = tempfile::tempdir().unwrap();
+            let store = store(&temp);
+            let key = alice_session(&store).await;
+            let canonical = key.to_key_string();
+            let events = install_test_event_store();
+            let turn_id = uuid::Uuid::new_v4();
+            let private_input = "private-input-only-in-event-log";
+            let start = |run_id: &str| SessionEvent::RunStarted {
+                run_id: run_id.into(),
+                at: 1,
+                project_root: None,
+                envelope: None,
+                telecom_provenance: Default::default(),
+            };
+            let event_rows = [
+                start("original-run"),
+                SessionEvent::ToolCallRequested {
+                    identity: None,
+                    turn_id,
+                    call_id: "call-1".into(),
+                    name: "file_edit".into(),
+                    input: json!({ "path": private_input }),
+                    at: 2,
+                },
+                SessionEvent::RunFinished {
+                    run_id: "original-run".into(),
+                    outcome: RunOutcome::Errored,
+                    at: 3,
+                },
+                start("repair-run"),
+                SessionEvent::ToolResult {
+                    turn_id,
+                    call_id: "call-1".into(),
+                    output: ToolOutput {
+                        value: json!({ "output": "delivery" }),
+                        metadata: ToolOutputMetadata {
+                            latency_ms: 7,
+                            ..Default::default()
+                        },
+                    },
+                    at: 5,
+                },
+            ];
+            for (index, event) in event_rows.iter().enumerate() {
+                let seq = index as u64 + 1;
+                events.append(&key, seq, event, seq as i64).await.unwrap();
+            }
+            for (seq, content, tool_name) in [
+                (2, private_input, Some("file_edit".into())),
+                (5, "delivery", None),
+            ] {
+                store
+                    .append_message(
+                        &key,
+                        MessageRecord {
+                            id: row_id(&canonical, seq),
+                            role: "tool".into(),
+                            content: content.into(),
+                            timestamp: 1_700_000_000 + seq as i64,
+                            metadata: None,
+                            input_tokens: 0,
+                            output_tokens: 0,
+                            tool_call_id: Some("call-1".into()),
+                            tool_name,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                if seq == 2 {
+                    let preview = CALLER_USER
+                        .scope(
+                            Some("u-alice".into()),
+                            handle_preview_db(
+                                request(
+                                    "sessions.preview",
+                                    json!({"session_key": canonical, "limit": 0}),
+                                ),
+                                store.clone(),
+                            ),
+                        )
+                        .await
+                        .result
+                        .unwrap();
+                    assert_eq!(preview["messages"], json!([]));
+                    assert_eq!(preview["meta"]["last_message_preview"], "");
+                    assert!(!preview.to_string().contains(private_input));
+                }
+            }
+            let read = |scrollback| {
+                history_response(
+                    &store,
+                    json!({
+                        "session_key": canonical,
+                        "limit": 1,
+                        "scrollback": scrollback,
+                    }),
+                )
+            };
+            let tail = CALLER_USER
+                .scope(Some("u-alice".into()), read(json!({})))
+                .await
+                .result
+                .unwrap();
+            let cursor = tail["scrollback"]["next_before"].as_str().unwrap();
+            let earlier = CALLER_USER
+                .scope(Some("u-alice".into()), read(json!({"before": cursor})))
+                .await
+                .result
+                .unwrap();
+            let expected = json!({
+                "run_id": "original-run", "call_id": "call-1", "name": "file_edit",
+                "status": "unknown", "observed_through": 5, "duration_ms": 7,
+                "delivery_missing": false,
+            });
+            assert_eq!(tail["messages"][0]["tool_call"], expected);
+            assert_eq!(earlier["messages"][0]["tool_call"], expected);
+            assert_ne!(
+                tail["messages"][0]["message_id"],
+                earlier["messages"][0]["message_id"]
+            );
+            assert_eq!(earlier["messages"][0]["content"], "");
+            assert!(!tail.to_string().contains(private_input));
+            assert!(!earlier.to_string().contains(private_input));
+
+            let (legacy, preview) = CALLER_USER
+                .scope(Some("u-alice".into()), async {
+                    let params = json!({"session_key": canonical, "limit": 2});
+                    let history = handle_history_db(
+                        request("sessions.history", params.clone()),
+                        store.clone(),
+                    )
+                    .await;
+                    let preview =
+                        handle_preview_db(request("sessions.preview", params), store.clone()).await;
+                    (history.result.unwrap(), preview.result.unwrap())
+                })
+                .await;
+            for response in [legacy, preview] {
+                assert_eq!(response["messages"][0]["content"], "");
+                assert_eq!(response["messages"][1]["content"], "delivery");
+                assert!(!response.to_string().contains(private_input));
+            }
+
+            let denied = CALLER_USER
+                .scope(Some("u-bob".into()), read(json!({"before": cursor})))
+                .await;
+            assert_eq!(
+                denied.error.as_ref().map(|err| err.code),
+                Some(RESOURCE_NOT_FOUND)
+            );
+            assert!(denied.result.is_none());
         }
 
         #[tokio::test]

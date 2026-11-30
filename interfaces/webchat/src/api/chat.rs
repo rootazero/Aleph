@@ -82,6 +82,8 @@ pub struct ChatMessage {
     pub timestamp: Option<String>,
     #[serde(default)]
     pub metadata: Option<Value>,
+    #[serde(default)]
+    pub tool_call: Option<aleph_protocol::session_thread::HistoryToolCall>,
     /// Last-turn context-window occupancy persisted on assistant turns, so the
     /// gauge re-projects when a session is reloaded from history.
     #[serde(default)]
@@ -158,6 +160,7 @@ pub struct ContextEstimateResponse {
 #[derive(Debug, Clone)]
 pub struct SessionHistory {
     pub messages: Vec<ChatMessage>,
+    pub durable_tool_history: bool,
     pub active_run: Option<String>,
     pub plan: Option<aleph_protocol::plan::PlanSnapshot>,
     pub pending: Vec<PendingRun>,
@@ -469,6 +472,8 @@ impl ChatApi {
             .unwrap_or(Value::Array(vec![]));
         Ok(SessionHistory {
             messages: serde_json::from_value(messages).map_err(|e| e.to_string())?,
+            durable_tool_history: result.get("durable_tool_history").and_then(Value::as_bool)
+                == Some(true),
             // Absent against a core that predates the field, and `null`
             // whenever nothing is running — both mean "no live turn to join",
             // so one `and_then` covers the skew and the ordinary case.

@@ -64,15 +64,15 @@ impl AgentHarness {
                             "sanitized tool-call args did not reparse as JSON; blocking call (fail-closed)"
                         );
                         let reason = format!("guardrail sanitization produced invalid JSON: {e}");
-                        return Ok(self
+                        return self
                             .settle_blocked_call(
                                 session_id, turn_id, call, started, iteration, callback, reason,
                             )
-                            .await);
+                            .await;
                     }
                 };
                 if crate::builtin_tools::bash_jsonl::is_private(&call.name, &new_args) {
-                    return Ok(self
+                    return self
                         .settle_blocked_call(
                             session_id,
                             turn_id,
@@ -82,16 +82,17 @@ impl AgentHarness {
                             callback,
                             "guardrail rewrite produced a fixed JSONL operation".into(),
                         )
-                        .await);
+                        .await;
                 }
                 tracing::info!(?session_id, tool = %call.name, source = %rep.source, "tool-call args sanitized");
                 Ok(ToolCallGuardOutcome::Sanitize(new_args))
             }
-            crate::guardrails::GuardrailDecision::Block { reason, class: _ } => Ok(self
-                .settle_blocked_call(
+            crate::guardrails::GuardrailDecision::Block { reason, class: _ } => {
+                self.settle_blocked_call(
                     session_id, turn_id, call, started, iteration, callback, reason,
                 )
-                .await),
+                .await
+            }
         }
     }
 
@@ -130,18 +131,20 @@ impl AgentHarness {
         iteration: usize,
         callback: &mut dyn HarnessCallback,
         reason: String,
-    ) -> ToolCallGuardOutcome {
-        callback.on_safety_block(&reason);
+    ) -> Result<ToolCallGuardOutcome, HarnessError> {
         let block_msg = format!("guardrail blocked: {reason}");
         let error_event = SessionEvent::ToolError {
             turn_id,
             call_id: call.id.clone(),
             error: block_msg.clone(),
+            delivery_unavailable: false,
             at: now_ms(),
         };
-        if let Err(e) = self.deps.session.emit_event(session_id, error_event).await {
-            tracing::warn!(?session_id, call_id = %call.id, ?e, "failed to persist guardrail-block ToolError");
-        }
+        self.deps
+            .session
+            .emit_event(session_id, error_event)
+            .await?;
+        callback.on_safety_block(&reason);
         let dur_ms: u64 = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
         callback.on_tool_call_done(&call.id, None, Some(&block_msg), dur_ms);
         let block_msg_for_trace = self.deps.trace_sink.as_ref().map(|_| block_msg.clone());
@@ -167,6 +170,6 @@ impl AgentHarness {
             false,
             Some(block_msg),
         );
-        ToolCallGuardOutcome::Block
+        Ok(ToolCallGuardOutcome::Block)
     }
 }

@@ -51,6 +51,8 @@ mod tests {
             status: status.to_string(),
             duration_ms: None,
             started_at_ms: None,
+            observed_through: None,
+            delivery_missing: false,
         }
     }
 

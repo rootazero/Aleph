@@ -169,6 +169,7 @@ impl ReplayInvoker for PermitInvoker {
                     turn_id,
                     call_id,
                     error: e.to_string(),
+                    delivery_unavailable: false,
                     at,
                 },
             }

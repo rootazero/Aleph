@@ -89,6 +89,7 @@ pub(crate) enum ShellEffectDenied {
     UnverifiedPolicy,
     PolicyBlocked,
     ApprovalRequired,
+    JournalUnavailable,
 }
 
 /// This sealed operation has no arbitrary callback and holds the exact live

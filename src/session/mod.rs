@@ -23,6 +23,7 @@ pub mod replay;
 pub mod service;
 pub mod steer_signal;
 pub mod store;
+pub mod tool_execution;
 pub mod tool_trace;
 pub mod usage_fold;
 
@@ -39,8 +40,8 @@ pub use in_process::InProcessActorSessionService;
 pub use marker_balance::{open_run_after_retire, retire_from_and_close_run, RetireOutcome};
 pub use projection::project_row;
 pub use reduction::{
-    reduce_disposition, reduce_run, validate_slice, DanglingCall, DanglingProvenance,
-    LogContradiction, RunDisposition, RunProgress, RunReduction, RunStartFacts,
+    reduce_disposition, reduce_recovery_run, reduce_run, validate_slice, DanglingCall,
+    DanglingProvenance, LogContradiction, RunDisposition, RunProgress, RunReduction, RunStartFacts,
 };
 pub use service::{SessionError, SessionHandle, SessionId, SessionService};
 pub use store::SessionEventStore;

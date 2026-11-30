@@ -266,6 +266,7 @@ mod tests {
             turn_id: uuid::Uuid::nil(),
             call_id: call_id.to_string(),
             error: msg.to_string(),
+            delivery_unavailable: false,
             at: now_ms(),
         })
     }

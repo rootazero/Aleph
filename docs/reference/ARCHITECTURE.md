@@ -275,6 +275,16 @@ In the Phase 2B preparation slice, production replay was **inert and VerifyOnly*
 
 The two real `ToolCallRequested` producers in `src/harness/agent/act.rs` receive only a read-only lookup through `HarnessDeps`. The startup path passes the existing MCP `ToolHandlerRegistry` explicitly; fixtures and builtin paths without a registry remain `None` and therefore fail closed. This is wiring, not recovery policy: the harness does not decide replay or execute recovery.
 
+### Durable tool execution and recovery / 工具执行持久化与恢复
+
+The SQLite session event stream records the request and its `ToolExecutionTracked` marker in one transaction. The execution owner commits `ToolExecutionAdmitted` at Barrier durability after resolving the actual Capability and effective input. It checks cancellation and current authority again before invoking the handler, then commits `ToolExecutionSettled` before allowing output to leave that boundary. Private input records `Withheld`. Output hooks and policy can change delivery after settlement. `ToolResult` and `ToolError` commit separately at Barrier durability. Parallel calls settle independently and model history pairs deliveries in the originating assistant message's tool-call order. [Tool system](TOOL_SYSTEM.md#durable-execution-boundary--持久执行边界)
+
+SQLite 会话事件流在同一事务提交请求和 `ToolExecutionTracked`。执行方确定实际 Capability 和有效输入后，按 Barrier 耐久度提交 `ToolExecutionAdmitted`，再次检查取消和当前授权，再调用 handler，最后在释放结果前提交 `ToolExecutionSettled`。私密参数记录为 `Withheld`。输出 hook 和授权策略可在结算后改变交付。`ToolResult` 和 `ToolError` 另行按 Barrier 提交。并行调用独立结算，模型历史按原 assistant 消息中的工具调用顺序配对交付。 [工具系统](TOOL_SYSTEM.md#durable-execution-boundary--持久执行边界)
+
+The restart coordinator reads a retirement-aware snapshot. A tracked request without admission can prove that the handler did not enter. An admitted attempt without settlement has an unknown outcome. A settlement whose delivery is missing produces a marked recovery message. Chat history uses that same execution evidence for tool cards and the last-run summary. Legacy rows retain conservative verification semantics. The production replay adapter is mounted, and coordinator preparation supplies `effective_input: None` and refuses execution. These facts establish Aleph's observed state. Exactly-once effects require a separate external contract. [Feature locator](FEATURE_LOCATOR.md#durable-tool-session-recovery--工具会话耐久恢复)
+
+重启协调器读取包含软退休影响的快照。受跟踪请求缺少准入可证明 handler 未进入。已准入但未结算的尝试归为结果未知。有结算但缺交付时，恢复流程生成带标记的消息。聊天历史的工具卡片与最近运行摘要同样依据该执行凭据。旧记录继续使用保守验证语义。生产已挂载 Replay Adapter，协调器准备阶段仍传 `effective_input: None` 并拒绝执行。这些事实描述 Aleph 观察到的状态。外部副作用的 exactly-once 需要独立契约。 [功能定位](FEATURE_LOCATOR.md#durable-tool-session-recovery--工具会话耐久恢复)
+
 ### ACP session lifecycle ownership / ACP 会话生命周期所有权
 
 ACP is a **client** slice: Aleph starts the peer harness child process and keeps a local association between a local key and the remote ACP session ID. The owner of that association is the native `AcpAdapterManager` in `src/acp/manager/`; the Gateway, the model tools and Teams are only callers. There is no daemon, no shared queue and no cross-process lease: the scope is one process lifetime.

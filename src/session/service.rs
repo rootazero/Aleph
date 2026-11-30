@@ -8,6 +8,7 @@ use tokio::sync::broadcast;
 
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::session::events::{EventSeq, Retire, SessionEvent, SessionEventRecord};
+use crate::session::tool_execution::ToolExecutionCommit;
 
 pub type SessionId = crate::routing::session_key::SessionKey;
 
@@ -105,6 +106,19 @@ pub trait SessionService: Send + Sync + 'static {
         ))
     }
 
+    /// Append one admission or settlement with its durable precondition.
+    /// Only a fresh admission or reconciliation of this command's own commit
+    /// grants its execution owner permission to enter the handler.
+    async fn commit_tool_execution(
+        &self,
+        _session: &SessionId,
+        _event: SessionEvent,
+    ) -> Result<ToolExecutionCommit, SessionError> {
+        Err(SessionError::Other(
+            "this SessionService cannot commit tool execution conditionally".into(),
+        ))
+    }
+
     async fn subscribe(
         &self,
         id: &SessionId,
@@ -164,7 +178,7 @@ pub(crate) const SESSION_SERVICE_READERS: &[(&str, &str)] = &[
     ),
     (
         "src/gateway/execution_engine/slash_command.rs",
-        "the L0 fast path runs unjournaled, at `warn` — the tool executes over no dispatch record",
+        "the L0 fast path refuses execution before entering the tool handler",
     ),
     (
         "src/gateway/handlers/mod.rs",
@@ -178,6 +192,10 @@ pub(crate) const SESSION_SERVICE_READERS: &[(&str, &str)] = &[
     (
         "src/session/call_log.rs",
         "the park / approval decision is not persisted, at `warn`",
+    ),
+    (
+        "src/tools/execution_journal.rs",
+        "standalone tool execution is refused before handler entry",
     ),
 ];
 

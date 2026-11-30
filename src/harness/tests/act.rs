@@ -26,6 +26,24 @@ use crate::tools::service::{ToolDefinition, ToolError, ToolService};
 
 // -- Mock SessionService -----------------------------------------------------
 
+async fn durable_session() -> Arc<crate::session::InProcessActorSessionService> {
+    use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    migrate_add_session_events(&conn).unwrap();
+    let service =
+        crate::session::InProcessActorSessionService::new(Arc::new(SqliteEventStore::new(conn)));
+    service
+        .emit_batch(
+            &sample_session_id(),
+            vec![turn_started_event(), user_message_event("do it")],
+            None,
+        )
+        .await
+        .unwrap();
+    Arc::new(service)
+}
+
 #[derive(Default)]
 struct MockSessionInner {
     events: Vec<SessionEventRecord>,
@@ -1006,7 +1024,7 @@ impl ToolService for ScriptedToolsNever {
     }
 }
 
-// -- Regression test for Fix 1: tool-error shadowing -------------------------
+// -- Tool deliverable persistence -------------------------------------------
 
 /// Wraps a `MockSession` but fails ONLY when the emitted event is
 /// `SessionEvent::ToolError`. All other emits succeed as normal.
@@ -1059,7 +1077,7 @@ impl SessionService for ToolErrorFailingSession {
 }
 
 #[tokio::test]
-async fn act_tool_error_emit_failure_does_not_shadow_tool_error() {
+async fn act_stops_when_a_tool_error_cannot_be_persisted() {
     let tool_calls = vec![NativeToolCall {
         thought_signature: None,
         id: "c1".into(),
@@ -1105,13 +1123,13 @@ async fn act_tool_error_emit_failure_does_not_shadow_tool_error() {
     };
     let harness = AgentHarness::new(deps);
 
-    // After Task 2: tool failures are rescued. The session emit failure for
-    // ToolError is swallowed with a warning — run_turn must still return Ok.
-    let state = harness
+    let error = harness
         .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
         .await
-        .expect("run_turn must succeed even when ToolError emit fails");
-    assert_eq!(state, TurnState::Continue, "tool failure → Continue");
+        .expect_err("a missing tool deliverable must stop the model turn");
+    assert!(error
+        .to_string()
+        .contains("simulated storage failure on ToolError"));
 }
 
 // -- Round-trip test for Fix 3: writer/reader agreement ----------------------
@@ -1580,8 +1598,8 @@ async fn g1_does_not_inject_when_not_last_step() {
 ///
 /// 1. Wall-clock: 3 calls × 200ms delay each finish in well under 600ms
 ///    (the serial-path lower bound).
-/// 2. Side-effect ordering: ToolCallRequested + ToolResult events still
-///    interleave in input order, matching the serial-path contract.
+/// 2. Request ordering: ToolCallRequested events preserve model input order
+///    and each call receives a durable result.
 #[tokio::test]
 async fn act_parallel_overlaps_concurrent_safe_calls_and_preserves_order() {
     let tool_calls = vec![
@@ -1660,9 +1678,7 @@ async fn act_parallel_overlaps_concurrent_safe_calls_and_preserves_order() {
         elapsed
     );
 
-    // 2. Side-effect ordering — ToolCallRequested events come out in input
-    //    order, followed by ToolResult events also in input order (per the
-    //    Pass 0 → Pass 1 → Pass 2 contract of act_parallel).
+    // 2. Requests retain their input order. Each has a committed result.
     let events = session.snapshot().await;
     let requested_ids: Vec<String> = events
         .iter()
@@ -1671,13 +1687,14 @@ async fn act_parallel_overlaps_concurrent_safe_calls_and_preserves_order() {
             _ => None,
         })
         .collect();
-    let result_ids: Vec<String> = events
+    let mut result_ids: Vec<String> = events
         .iter()
         .filter_map(|r| match &r.event {
             SessionEvent::ToolResult { call_id, .. } => Some(call_id.clone()),
             _ => None,
         })
         .collect();
+    result_ids.sort();
     assert_eq!(
         requested_ids,
         vec!["p1".to_string(), "p2".to_string(), "p3".to_string()],
@@ -1686,7 +1703,7 @@ async fn act_parallel_overlaps_concurrent_safe_calls_and_preserves_order() {
     assert_eq!(
         result_ids,
         vec!["p1".to_string(), "p2".to_string(), "p3".to_string()],
-        "ToolResult events must be emitted in input order",
+        "every requested call must have a ToolResult",
     );
     let identities = events
         .iter()
@@ -1772,12 +1789,8 @@ impl crate::harness::HarnessCallback for DoneOrderCallback {
     }
 }
 
-/// The live/transcript split: in a parallel batch, the live "done" event for a
-/// FAST call fires as soon as that call resolves — completion order, real
-/// duration — while the persisted `ToolResult` events stay in input order.
-/// Before the completion drive loop, both were head-of-line blocked: the fast
-/// call's live event waited for the slow sibling and reported an inflated
-/// duration (the wait, not the work).
+/// A fast parallel call commits its result and publishes its completion
+/// without waiting for the slow sibling. Its duration reflects its own work.
 #[tokio::test]
 async fn act_parallel_fires_live_done_in_completion_order_with_real_durations() {
     let tool_calls = vec![
@@ -1847,7 +1860,7 @@ async fn act_parallel_fires_live_done_in_completion_order_with_real_durations() 
          waiting (got {fast_dur}ms; the slow sibling sleeps 300ms)",
     );
 
-    // The transcript stays in INPUT order.
+    // Results are committed in completion order.
     let events = session.snapshot().await;
     let result_ids: Vec<String> = events
         .iter()
@@ -1858,8 +1871,8 @@ async fn act_parallel_fires_live_done_in_completion_order_with_real_durations() 
         .collect();
     assert_eq!(
         result_ids,
-        vec!["p-slow".to_string(), "p-fast".to_string()],
-        "ToolResult session events must stay in input order",
+        vec!["p-fast".to_string(), "p-slow".to_string()],
+        "ToolResult session events must follow completion order",
     );
 }
 
@@ -2401,7 +2414,7 @@ async fn overrunning_tool_yields_recoverable_error_not_stalled_turn() {
         std::collections::BTreeSet::new(),
     ));
 
-    let session = MockSession::new(vec![turn_started_event(), user_message_event("do it")]);
+    let session = durable_session().await;
     let deps = HarnessDeps {
         tool_descriptor_lookup: None,
         session: session.clone(),
@@ -2453,8 +2466,9 @@ async fn overrunning_tool_yields_recoverable_error_not_stalled_turn() {
     assert_eq!(executed, 0, "the call timed out, so nothing succeeded");
 
     let errors = session
-        .snapshot()
+        .get_events(&sample_session_id(), None, None)
         .await
+        .unwrap()
         .into_iter()
         .filter(|r| matches!(&r.event, SessionEvent::ToolError { .. }))
         .count();
@@ -2511,7 +2525,7 @@ async fn undeclared_tool_is_not_judged_by_the_harness_turn_timeout() {
         std::collections::BTreeSet::new(),
     ));
 
-    let session = MockSession::new(vec![turn_started_event(), user_message_event("do it")]);
+    let session = durable_session().await;
     let deps = HarnessDeps {
         tool_descriptor_lookup: None,
         session: session.clone(),
@@ -2569,7 +2583,7 @@ async fn undeclared_tool_is_not_judged_by_the_harness_turn_timeout() {
 /// Deps around a real `ScopedToolService`. `turn_timeout` is deliberately set:
 /// it must have no bearing on Act any more — its one legitimate home is
 /// `think.rs::race_llm_call`, where no human stands in front of the future.
-fn scoped_deps(session: Arc<MockSession>, tools: Arc<dyn ToolService>) -> HarnessDeps {
+fn scoped_deps(session: Arc<dyn SessionService>, tools: Arc<dyn ToolService>) -> HarnessDeps {
     HarnessDeps {
         tool_descriptor_lookup: None,
         session,
@@ -2677,7 +2691,7 @@ async fn approved_command_survives_a_slow_operator() {
             .with_confirmation(Arc::new(SlowOperator)),
     );
 
-    let session = MockSession::new(vec![turn_started_event(), user_message_event("do it")]);
+    let session = durable_session().await;
     let harness = AgentHarness::new(scoped_deps(session.clone(), tools));
 
     let executed = harness
@@ -2697,8 +2711,9 @@ async fn approved_command_survives_a_slow_operator() {
         "the operator approved it and the work fit the budget — it must have run",
     );
     let errors = session
-        .snapshot()
+        .get_events(&sample_session_id(), None, None)
         .await
+        .unwrap()
         .into_iter()
         .filter(|r| matches!(&r.event, SessionEvent::ToolError { .. }))
         .count();
@@ -2746,18 +2761,10 @@ impl crate::tools::runtime::LoopTool for FlakySlowTool {
     }
 }
 
-/// A wall-clock timeout must NOT be remembered as a permanent, cross-batch
-/// failure — the identical call has to be allowed to run again next batch.
-///
-/// Regression: the timeout was synthesised as `ToolError::Execution`, whose own
-/// text tells the model to "retry, narrow the query, or switch source/tool", and
-/// the `Err(e)` arm then called `record_failure` unconditionally. So the very
-/// next batch hit the cross-batch dedup preflight and was refused with
-/// `CROSS_BATCH_REFUSED_CAUSE`: the harness wrote a hint it guaranteed it would
-/// reject. It is now a `ToolError::Timeout` — the variant `is_retryable()` reads
-/// — and only non-retryable failures enter the memo.
+/// When a tracked waiter times out, the execution owner can still be running.
+/// An identical call in the next batch must respect the cross-batch refusal.
 #[tokio::test(start_paused = true)]
-async fn a_timed_out_call_may_be_retried_in_the_next_batch() {
+async fn an_unknown_outcome_cannot_be_immediately_retried_in_the_next_batch() {
     let mut registry = crate::tools::runtime::LoopToolRegistry::new();
     registry.register(Box::new(FlakySlowTool {
         calls: std::sync::atomic::AtomicUsize::new(0),
@@ -2767,7 +2774,7 @@ async fn a_timed_out_call_may_be_retried_in_the_next_batch() {
         std::collections::BTreeSet::new(),
     ));
 
-    let session = MockSession::new(vec![turn_started_event(), user_message_event("do it")]);
+    let session = durable_session().await;
     let harness = AgentHarness::new(scoped_deps(session.clone(), tools));
     let sid = sample_session_id();
     let cancel = tokio_util::sync::CancellationToken::new();
@@ -2786,8 +2793,7 @@ async fn a_timed_out_call_may_be_retried_in_the_next_batch() {
         .expect("a budget overrun is recoverable");
     assert_eq!(first, 0, "the first call timed out");
 
-    // Batch 2: the SAME (tool, args). The source has recovered; the harness must
-    // let the model find that out.
+    // Batch 2 requests the same tool and arguments while the first outcome is unknown.
     let second = harness
         .act(
             &sid,
@@ -2798,30 +2804,25 @@ async fn a_timed_out_call_may_be_retried_in_the_next_batch() {
             &cancel,
         )
         .await
-        .expect("the retry must not abort the run");
-    assert_eq!(
-        second, 1,
-        "the identical repeat of a TIMED-OUT call must be re-run, not refused",
-    );
+        .expect("a cross-batch refusal must not abort the run");
+    assert_eq!(second, 0, "a second handler must not run");
 
-    let events = session.snapshot().await;
-    let refused = events.iter().any(|r| matches!(
+    let events = session.get_events(&sid, None, None).await.unwrap();
+    assert!(events.iter().any(|r| matches!(
         &r.event,
         SessionEvent::ToolError { error, .. } if error.contains("already failed earlier in the run")
-    ));
-    assert!(
-        !refused,
-        "cross-batch dedup must not ban a call whose only sin was being slow",
-    );
-    let timed_out = events.iter().any(|r| {
-        matches!(
-            &r.event,
-            SessionEvent::ToolError { error, .. } if error.contains("timed out after")
-        )
-    });
-    assert!(
-        timed_out,
-        "batch 1's overrun must surface as ToolError::Timeout"
+    )));
+    assert!(events.iter().any(|r| matches!(
+        &r.event,
+        SessionEvent::ToolError { error, delivery_unavailable: true, .. }
+            if error.contains("OUTCOME UNKNOWN") && !error.contains("retry, narrow")
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|r| matches!(r.event, SessionEvent::ToolExecutionAdmitted { .. }))
+            .count(),
+        1
     );
 }
 
@@ -3055,7 +3056,7 @@ async fn spilled_result_text(
         name: tool_name.into(),
         arguments: serde_json::json!({}),
     };
-    let session = MockSession::new(vec![turn_started_event(), user_message_event("do it")]);
+    let session = durable_session().await;
     let deps = HarnessDeps {
         tool_descriptor_lookup: None,
         session: session.clone(),
@@ -3091,8 +3092,9 @@ async fn spilled_result_text(
         .expect("run_turn should succeed");
     assert_eq!(state, TurnState::Continue);
     let text = session
-        .snapshot()
+        .get_events(&sample_session_id(), None, None)
         .await
+        .unwrap()
         .iter()
         .find_map(|r| match &r.event {
             SessionEvent::ToolResult { output, .. } => {

@@ -792,7 +792,10 @@ const BUDGETED: [&str; 12] = [
 /// the final integrated surface is 5535 lines across the same 12 files.
 /// No inline-test cut, file-set rule, or production comment was removed to
 /// obtain this reduction. Ratchet down to the measured value.
-const CEILING: usize = 5535;
+/// 2026-11-30 — Durable tool delivery moves receipt and orphan-name projection
+/// into `session::projection`. The branch baseline measured 5610 at a ceiling
+/// of 5535. The final surface measures 5501 across the same 12 files.
+const CEILING: usize = 5501;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -18,8 +18,10 @@ use crate::extension::HookEvent;
 use crate::sandbox::exec_approval::gate::{ApprovalOutcome, ApprovalRequester};
 use crate::sandbox::exec_approval::{denial_ledger, grants, ApprovalAction, Grant, GrantScope};
 use crate::session::events::ToolOutput;
+use crate::session::tool_execution::ToolExecutionInputEvidence;
 use crate::sync_primitives::Arc;
 use crate::tools::descriptor::{ReplayPolicy, ToolCallIdentity, ToolCapabilityDescriptor};
+use crate::tools::execution_journal::ExecutionJournal;
 use crate::tools::registry::{CanonicalEntryLease, RegistryEntry, ToolHandlerRegistry};
 use crate::tools::runtime::LoopTool;
 use crate::tools::service::{RefusedBy, ToolError};
@@ -543,7 +545,19 @@ impl ScopedToolService {
                 name: name.into(),
                 reason: format!("fixed JSONL effect refused ({reason:?})"),
             };
-            let value = match operation {
+            let target = CapabilityId {
+                namespace: TOOL_NAMESPACE.into(),
+                name: name.to_owned(),
+            };
+            use crate::session::tool_execution::ToolExecutionSettlement;
+            ExecutionJournal::invoke_typed(
+                ExecutionJournal::current(),
+                target,
+                ToolExecutionInputEvidence::Withheld,
+                None,
+                || if !self.can_offer_shell_jsonl() || cancel.is_cancelled() { Err(unavailable()) } else { Ok(()) },
+                async {
+                    let (value, settlement) = match operation {
                 Operation::Launch {
                     background,
                     yield_ms,
@@ -578,7 +592,7 @@ impl ScopedToolService {
                             }
                         }
                     }
-                    value
+                    (value, ToolExecutionSettlement::Succeeded)
                 }
                 action => {
                     let (id, action) = match action {
@@ -591,23 +605,33 @@ impl ScopedToolService {
                         .await
                         .map_err(denied)?
                     {
-                        ShellEffectResult::Written(bytes) => {
-                            json!({"process_id": id, "status": "written", "bytes": bytes})
-                        }
-                        ShellEffectResult::Closed => json!({"process_id": id, "status": "closed"}),
-                        ShellEffectResult::AlreadyClosed => {
-                            json!({"process_id": id, "status": "already_closed"})
-                        }
-                        ShellEffectResult::Ambiguous => {
-                            json!({"process_id": id, "status": "outcome_unknown", "stopping": true})
-                        }
+                        ShellEffectResult::Written(bytes) => (
+                            json!({"process_id": id, "status": "written", "bytes": bytes}),
+                            ToolExecutionSettlement::Succeeded,
+                        ),
+                        ShellEffectResult::Closed => (
+                            json!({"process_id": id, "status": "closed"}),
+                            ToolExecutionSettlement::Succeeded,
+                        ),
+                        ShellEffectResult::AlreadyClosed => (
+                            json!({"process_id": id, "status": "already_closed"}),
+                            ToolExecutionSettlement::Succeeded,
+                        ),
+                        ShellEffectResult::Ambiguous => (
+                            json!({"process_id": id, "status": "outcome_unknown", "stopping": true}),
+                            ToolExecutionSettlement::OutcomeUnknown,
+                        ),
                     }
                 }
-            };
-            Ok(ToolOutput {
-                value,
-                metadata: Default::default(),
-            })
+                    };
+                    Ok((ToolOutput { value, metadata: Default::default() }, settlement))
+                },
+                |error| error,
+                |result| match result {
+                    Ok((_, settlement)) => *settlement,
+                    Err(_) => ToolExecutionSettlement::Failed,
+                },
+            ).await.map(|(output, _)| output)
         }
     }
 
@@ -1020,6 +1044,7 @@ impl ScopedToolService {
         *capture = Some(effective_input.clone());
         let admission = Arc::new(GateAdmissionToken::new(approved_by_operator_gate));
 
+        let journaled = ExecutionJournal::current().is_some();
         let mut result = match tokio::time::timeout(
             budget,
             self.route_and_execute(
@@ -1039,6 +1064,9 @@ impl ScopedToolService {
             // variant is what `is_retryable()` reads, and the harness's
             // cross-batch memo now only bans non-retryable failures, so the
             // retry this error invites is actually allowed on the next batch.
+            Err(_) if journaled => Err(ToolError::OutcomeUnknown {
+                name: name.to_owned(),
+            }),
             Err(_) => Err(ToolError::Timeout {
                 name: name.to_string(),
                 elapsed_ms: budget_ms,
@@ -1424,13 +1452,14 @@ impl ScopedToolService {
                         admission.clone(),
                     )
                 };
-                let raw_outcome =
-                    if descriptor.is_some_and(|d| d.replay_policy == ReplayPolicy::Unsafe) {
-                        // Do not even enter the retry helper for an Unsafe contract.
-                        invoke().await
-                    } else {
-                        crate::tools::retry::execute_with_one_shot_backoff(idempotent, invoke).await
-                    };
+                let raw_outcome = if ExecutionJournal::current().is_some()
+                    || descriptor.is_some_and(|d| d.replay_policy == ReplayPolicy::Unsafe)
+                {
+                    // The durable call owns one attempt. A later dispatch needs its own identity.
+                    invoke().await
+                } else {
+                    crate::tools::retry::execute_with_one_shot_backoff(idempotent, invoke).await
+                };
                 match raw_outcome {
                     Ok(output) => Ok(self
                         .apply_layer_two_with_budget(name, output, deadline, explicit)
@@ -1496,6 +1525,8 @@ impl ScopedToolService {
                 reason: "plugin activation requires an exact canonical admission".into(),
             });
         }
+        let journal = ExecutionJournal::current();
+        let journaled = journal.is_some();
         if let RoutingTarget::Canonical(entry, lease, backend_lease, policy_attachment) = &target {
             self.validate_plugin_lease(lease)?;
             let call_id = crate::approval::current_tool_call_id().ok_or_else(|| {
@@ -1560,47 +1591,53 @@ impl ScopedToolService {
                         proof_input,
                         actor,
                         async move {
-                            Self::validate_plugin_capture(registry.as_deref(), &lease)?;
-                            let result = crate::tools::result_processing::with_recovery_tools(
-                                recovery,
-                                crate::tools::adapters::mcp_adapter::invoke_handler(
-                                    &entry.handler,
-                                    &entry.descriptor,
-                                    input,
-                                    cancel,
+                            let (target, generation) = (
+                                backend_lease.descriptor.id.clone(),
+                                backend_lease.owner_generation.0,
+                            );
+                            let evidence = ToolExecutionInputEvidence::PublicJson(input.clone());
+                            let result = ExecutionJournal::invoke(
+                                journal,
+                                target,
+                                evidence,
+                                Some(generation),
+                                || {
+                                    Self::validate_entry_after_journal(
+                                        registry.as_deref(),
+                                        &lease,
+                                        &facade,
+                                        &backend_lease,
+                                        &cancel,
+                                    )
+                                },
+                                crate::tools::result_processing::with_recovery_tools(
+                                    recovery,
+                                    crate::tools::adapters::mcp_adapter::invoke_handler(
+                                        &entry.handler,
+                                        &entry.descriptor,
+                                        input,
+                                        cancel.clone(),
+                                    ),
                                 ),
                             )
                             .await;
                             let result = result?;
-                            Self::validate_plugin_capture(registry.as_deref(), &lease)?;
-                            let (validation_lease, validation_backend) =
-                                if lease.is_cold_declaration() {
-                                    rebind_cold_plugin_capture(
-                                        registry.as_deref().ok_or_else(|| {
-                                            ToolError::PermissionDenied {
-                                                name: entry.descriptor.name.clone(),
-                                                reason: "canonical plugin registry is not mounted"
-                                                    .into(),
-                                            }
-                                        })?,
-                                        &facade,
-                                        &entry.descriptor.name,
-                                        &lease,
-                                        &backend_lease,
-                                    )?
-                                } else {
-                                    (lease.clone(), backend_lease.clone())
-                                };
-                            Self::validate_plugin_capture(registry.as_deref(), &validation_lease)?;
-                            facade
-                                .validate_completion(&validation_backend)
-                                .map_err(|error| ToolError::PermissionDenied {
-                                    name: entry.descriptor.name.clone(),
-                                    reason: format!(
-                                        "canonical capability lease became stale: {error:?}"
-                                    ),
-                                })?;
-                            Ok(result)
+                            let release = (|| {
+                                Self::validate_plugin_capture(registry.as_deref(), &lease)?;
+                                Self::validate_output_authority(
+                                    registry.as_deref(),
+                                    &lease,
+                                    &facade,
+                                    &backend_lease,
+                                    true,
+                                )
+                            })();
+                            Self::release_tool_output(
+                                result,
+                                release,
+                                &entry.descriptor.name,
+                                journaled,
+                            )
                         },
                     )
                     .await;
@@ -1613,9 +1650,15 @@ impl ScopedToolService {
                         name: name.clone(),
                         cause: error.to_string(),
                     })?;
-                return receiver.await.map_err(|_| ToolError::Execution {
-                    name,
-                    cause: "owned memory handler ended without a result".into(),
+                return receiver.await.map_err(|_| {
+                    if journaled {
+                        ToolError::OutcomeUnknown { name }
+                    } else {
+                        ToolError::Execution {
+                            name,
+                            cause: "owned memory handler ended without a result".into(),
+                        }
+                    }
                 })?;
             }
             let entry = entry.clone();
@@ -1708,7 +1751,9 @@ impl ScopedToolService {
                     proof_input,
                     actor,
                     async move {
-                        Self::validate_plugin_capture(registry.as_deref(), &lease)?;
+                        let (target, generation) = (backend_lease.descriptor.id.clone(), backend_lease.owner_generation.0);
+                        let evidence = ToolExecutionInputEvidence::PublicJson(input.clone());
+                        let entry_cancel = settlement_cancel.clone();
                         let invocation = crate::tools::result_processing::with_recovery_tools(
                             recovery,
                             crate::builtin_tools::desktop::operator_approval::scope_desktop_approval(
@@ -1731,42 +1776,24 @@ impl ScopedToolService {
                                 None => invocation.await,
                             }
                         };
-                        let result = match domain_call {
-                            Some(call) => {
-                                crate::capability::special_dispatch::DOMAIN_TOOL_CALL
-                                    .scope(call, invocation)
-                                    .await
+                        let invocation = async move {
+                            match domain_call {
+                                Some(call) => crate::capability::special_dispatch::DOMAIN_TOOL_CALL.scope(call, invocation).await,
+                                None => invocation.await,
                             }
-                            None => invocation.await,
                         };
-                        let result = result?;
-                        let (validation_lease, validation_backend) = if lease.is_cold_declaration()
-                        {
-                            rebind_cold_plugin_capture(
-                                registry
-                                    .as_deref()
-                                    .ok_or_else(|| ToolError::PermissionDenied {
-                                        name: entry.descriptor.name.clone(),
-                                        reason: "canonical plugin registry is not mounted".into(),
-                                    })?,
-                                &facade,
-                                &entry.descriptor.name,
-                                &lease,
-                                &backend_lease,
-                            )?
-                        } else {
-                            (lease.clone(), backend_lease.clone())
-                        };
-                        Self::validate_plugin_capture(registry.as_deref(), &validation_lease)?;
-                        facade
-                            .validate_lease(&validation_backend)
-                            .map_err(|error| ToolError::PermissionDenied {
-                                name: entry.descriptor.name.clone(),
-                                reason: format!(
-                                    "canonical capability lease became stale: {error:?}"
-                                ),
-                            })?;
-                        Ok(result)
+                        let result = ExecutionJournal::invoke(
+                            journal,
+                            target,
+                            evidence,
+                            Some(generation),
+                            || Self::validate_entry_after_journal(registry.as_deref(), &lease, &facade, &backend_lease, &entry_cancel),
+                            invocation,
+                        ).await?;
+                        let release = Self::validate_output_authority(
+                            registry.as_deref(), &lease, &facade, &backend_lease, false,
+                        );
+                        Self::release_tool_output(result, release, &entry.descriptor.name, journaled)
                     },
                 )
                 .await;
@@ -1781,10 +1808,16 @@ impl ScopedToolService {
             let _owner = tokio::spawn(owned);
             tokio::select! {
                 biased;
-                _ = cancel.cancelled() => Err(ToolError::Cancelled { name }),
-                result = receiver => result.map_err(|_| ToolError::Execution {
-                    name,
-                    cause: "owned canonical handler ended without a result".into(),
+                _ = cancel.cancelled() => Err(if journaled { ToolError::OutcomeUnknown { name } } else { ToolError::Cancelled { name } }),
+                result = receiver => result.map_err(|_| {
+                    if journaled {
+                        ToolError::OutcomeUnknown { name }
+                    } else {
+                        ToolError::Execution {
+                            name,
+                            cause: "owned canonical handler ended without a result".into(),
+                        }
+                    }
                 })?,
             }
         } else {
@@ -1800,8 +1833,150 @@ impl ScopedToolService {
                         .into(),
                 });
             }
-            self.invoke_target(target, name, input, cancel).await
+            let capability = CapabilityId {
+                namespace: TOOL_NAMESPACE.into(),
+                name: name.clone(),
+            };
+            let effect_cancel = cancel.child_token();
+            let _caller_interest = effect_cancel.clone().drop_guard();
+            let inner = self.inner.clone();
+            let subagent_tool = self.subagent_tool.clone();
+            let recovery = self.recovery_tools();
+            let policy = self.capability_policy.clone();
+            let invoked_name = name.clone();
+            let invoke = async move {
+                ExecutionJournal::invoke(
+                    journal,
+                    capability.clone(),
+                    ToolExecutionInputEvidence::PublicJson(input.clone()),
+                    None,
+                    || {
+                        if effect_cancel.is_cancelled() {
+                            return Err(ToolError::Cancelled {
+                                name: invoked_name.clone(),
+                            });
+                        }
+                        if policy
+                            .as_ref()
+                            .is_some_and(|p| p.is_configured(&capability))
+                        {
+                            return Err(ToolError::PermissionDenied {
+                                name: invoked_name.clone(),
+                                reason: "configured capability requires controlled dispatch".into(),
+                            });
+                        }
+                        Ok(())
+                    },
+                    async {
+                        let raw = match target {
+                            RoutingTarget::Subagent => {
+                                let agent = subagent_tool.ok_or_else(|| ToolError::NotFound {
+                                    name: invoked_name.clone(),
+                                })?;
+                                agent.execute(input, effect_cancel.clone()).await
+                            }
+                            RoutingTarget::Inner => {
+                                crate::tools::result_processing::with_recovery_tools(
+                                    recovery,
+                                    inner.execute(&invoked_name, input, effect_cancel.clone()),
+                                )
+                                .await
+                            }
+                            RoutingTarget::Missing => {
+                                return Err(ToolError::NotFound {
+                                    name: invoked_name.clone(),
+                                })
+                            }
+                            RoutingTarget::Canonical(..) => {
+                                unreachable!("canonical dispatch owns its own handler")
+                            }
+                        };
+                        Self::tool_result_to_output(&invoked_name, raw)
+                    },
+                )
+                .await
+            };
+            if journaled {
+                let owner = tokio::spawn(crate::memory::runtime::carry(invoke));
+                owner
+                    .await
+                    .map_err(|_| ToolError::OutcomeUnknown { name })?
+            } else {
+                invoke.await
+            }
         }
+    }
+
+    fn validate_output_authority(
+        registry: Option<&ToolHandlerRegistry>,
+        lease: &CanonicalEntryLease,
+        facade: &crate::capability::zahir_facade::ZahirFacade,
+        backend: &BackendLease,
+        memory: bool,
+    ) -> Result<(), ToolError> {
+        let name = &backend.descriptor.id.name;
+        let (lease, backend) = if lease.is_cold_declaration() {
+            rebind_cold_plugin_capture(
+                registry.ok_or_else(|| ToolError::PermissionDenied {
+                    name: name.clone(),
+                    reason: "canonical plugin registry is not mounted".into(),
+                })?,
+                facade,
+                name,
+                lease,
+                backend,
+            )?
+        } else {
+            (lease.clone(), backend.clone())
+        };
+        Self::validate_plugin_capture(registry, &lease)?;
+        let authorized = if memory {
+            facade.validate_completion(&backend)
+        } else {
+            facade.validate_lease(&backend)
+        };
+        authorized.map_err(|error| ToolError::PermissionDenied {
+            name: name.clone(),
+            reason: format!("canonical capability lease became stale: {error:?}"),
+        })
+    }
+
+    fn release_tool_output(
+        output: ToolOutput,
+        authorized: Result<(), ToolError>,
+        name: &str,
+        journaled: bool,
+    ) -> Result<ToolOutput, ToolError> {
+        authorized.map(|()| output).map_err(|error| {
+            if journaled {
+                ToolError::OutputWithheld {
+                    name: name.to_owned(),
+                }
+            } else {
+                error
+            }
+        })
+    }
+
+    fn validate_entry_after_journal(
+        registry: Option<&ToolHandlerRegistry>,
+        lease: &CanonicalEntryLease,
+        facade: &crate::capability::zahir_facade::ZahirFacade,
+        backend: &BackendLease,
+        cancel: &CancellationToken,
+    ) -> Result<(), ToolError> {
+        if cancel.is_cancelled() {
+            return Err(ToolError::Cancelled {
+                name: backend.descriptor.id.name.clone(),
+            });
+        }
+        Self::validate_plugin_capture(registry, lease)?;
+        facade
+            .validate_lease(backend)
+            .map_err(|error| ToolError::PermissionDenied {
+                name: backend.descriptor.id.name.clone(),
+                reason: format!("canonical capability lease is stale: {error:?}"),
+            })
     }
 
     /// Legacy builtin/MCP/static captures keep their cached-call semantics.
@@ -1874,82 +2049,6 @@ impl ScopedToolService {
             });
         }
         Ok(())
-    }
-
-    /// Invoke the already chosen target, never resolve a canonical handler again.
-    async fn invoke_target(
-        &self,
-        target: RoutingTarget,
-        name: String,
-        input: Value,
-        cancel: CancellationToken,
-    ) -> Result<ToolOutput, ToolError> {
-        let raw = match target {
-            RoutingTarget::Canonical(entry, lease, backend_lease, _) => {
-                self.validate_plugin_lease(&lease)?;
-                let facade =
-                    self.canonical_facade
-                        .as_ref()
-                        .ok_or_else(|| ToolError::PermissionDenied {
-                            name: entry.descriptor.name.clone(),
-                            reason: "canonical capability facade is not mounted".into(),
-                        })?;
-                let result = crate::tools::result_processing::with_recovery_tools(
-                    self.recovery_tools(),
-                    crate::tools::adapters::mcp_adapter::invoke_handler(
-                        &entry.handler,
-                        &entry.descriptor,
-                        input,
-                        cancel,
-                    ),
-                )
-                .await;
-                let result = result?;
-                let (validation_lease, validation_backend) = if lease.is_cold_declaration() {
-                    rebind_cold_plugin_capture(
-                        self.canonical_registry.as_deref().ok_or_else(|| {
-                            ToolError::PermissionDenied {
-                                name: entry.descriptor.name.clone(),
-                                reason: "canonical plugin registry is not mounted".into(),
-                            }
-                        })?,
-                        facade,
-                        &entry.descriptor.name,
-                        &lease,
-                        &backend_lease,
-                    )?
-                } else {
-                    (lease.clone(), backend_lease.clone())
-                };
-                self.validate_plugin_lease(&validation_lease)?;
-                facade
-                    .validate_lease(&validation_backend)
-                    .map_err(|error| ToolError::PermissionDenied {
-                        name: entry.descriptor.name.clone(),
-                        reason: format!("canonical capability lease became stale: {error:?}"),
-                    })?;
-                return Ok(result);
-            }
-            RoutingTarget::Subagent => {
-                let st = self
-                    .subagent_tool
-                    .as_ref()
-                    .ok_or_else(|| ToolError::Execution {
-                        name: name.clone(),
-                        cause: "SubagentTool was checked above but is now None".into(),
-                    })?;
-                st.execute(input, cancel).await
-            }
-            RoutingTarget::Inner => {
-                crate::tools::result_processing::with_recovery_tools(
-                    self.recovery_tools(),
-                    self.inner.execute(&name, input, cancel),
-                )
-                .await
-            }
-            RoutingTarget::Missing => return Err(ToolError::NotFound { name }),
-        };
-        Self::tool_result_to_output(&name, raw)
     }
 
     /// Stable session key for the session approval memory *and* the denial
