@@ -72,6 +72,18 @@ Separate Chromium sessions used native HTTP/2 and forced HTTP/1.1. Both received
 | HTTP/2 revoke response and frame types | `bed23c923c8a4f0258ad0c472c80c98cc63f43717e18d9cf325ed20f46b55d83` |
 | HTTP/2 revoke transcript | `ece99858717b5dd000028b03d530e38f1a63d48c49d031e831feffae45084747` |
 
+## Viewer 可信 TLS 反代 / Viewer through a trusted TLS proxy
+
+用上节修复后的同一 Core `bf0718334c39d9a7b874febcc86a63d5b67eb7729531dadc6e12ae3f1fb971e5`，在隔离 loopback 启动 Gateway 和仓库的 TLS 终止反代夹具。Chromium 到反代协商 HTTP/2，实际同源 Viewer 页面、consume 和 exchange 相继返回 200，WebSocket 返回 101 并收到 `auth_ok`。首张 JPEG 可见后关闭精确绑定的标签，Core 发出 `target_closed`，画面随即移除。Chromium 与 Core 均退出 0，夹具以 SIGTERM 停止反代。证书信任限定在测试进程。
+
+The same rebuilt Core ran behind the repository's fixture TLS proxy on isolated loopback. Chromium negotiated HTTP/2 with the proxy. The Viewer page, same-origin consume and exchange each returned 200. The WebSocket upgraded with 101 and delivered `auth_ok`. The first JPEG rendered, then closing the exact bound tab emitted `target_closed` and removed the image. Chromium and Core exited 0. The fixture stopped its proxy with SIGTERM and scoped certificate trust to the test processes.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Proxy fixture source | `119be3ece412f1bbada66654e975de3e6c1b944f8cbe7e249e77cbbe2ff3c88f` |
+| Sanitized response and frame types | `e78b1fb990902f35004f42e96160f563434b7885078183281f840d36b11e8a45` |
+| Viewer close transcript | `7c8043646f5e63ee5bdde18d768465491e35c40c74d5236d17be20118effea41` |
+
 ## 真实 Gateway 发布件 / Live Gateway publication
 
 `build-panel-live.mjs` 构建 `panel-modular` Leptos Shell，`cargo test --locked -p alephcore --test panel_http_publication panel_asset_live_gateway_fixture -- --ignored --nocapture` 启动真实 Gateway，`test-panel-live.mjs` 用 Chromium 连接生产 `/ws` 和 `/tabs` 路由。扩展包由测试夹具发布。/ A fresh `panel-modular` Leptos build and real Gateway served the test publication through the production `/ws` and `/tabs` routes.
