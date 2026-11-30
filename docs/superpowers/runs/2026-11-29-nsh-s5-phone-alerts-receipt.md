@@ -37,3 +37,15 @@
 ## S6 源码复核 / S6 source review
 
 旧版系统告警订阅 `alerts.**`，手机入口与列表共用未读和会话内关闭状态。旧 Telecom 列表只在挂载的视图内轮询，待审批读取和处理沿用 Core 管理准入。候选 Web v1 目前的审批验收覆盖执行审批。系统告警和 Telecom 分别等待事件与 RPC 接线，以及真实状态与权限验收。 / The legacy system-alert subscription uses `alerts.**`, and the phone badge and list share local unread and dismissal state. Telecom polling is limited to the mounted view. Pending and resolve calls use Core admin admission. The tested candidate flow covers execution approvals. System alerts and Telecom still need their own transport and runtime evidence. [生产入口台账 / Production entry ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md)
+
+## S6 旧手机 Telecom 轮询 / S6 legacy phone Telecom polling
+
+390 px Chromium 在原生 TLS 打开旧 `/more/alerts`，由配置有回环测试模型的独立 Gateway 服务。已配对 operator 收到两次 `telecom.approval.pending` 成功返回的空列表。点击页头 More 回到 `/more`，同一浏览器文档保留，后续 9 秒无新增 Telecom 请求。独立 member 上下文成功配对，但实际待审批读取返回 `-32000`。浏览器与 Core 均退出 0。仍需验收候选入口的 Telecom 接线、实际有内容的审批与处理，以及系统告警未读。
+
+At 390 px over native TLS, Chromium opened the legacy `/more/alerts` page on a separate Gateway configured with a loopback fixture model. A paired operator received two successful `telecom.approval.pending` responses with empty lists. Clicking the header's More button navigated to `/more` within the same document, and no further Telecom requests were sent during the next nine seconds. A separate paired member received `-32000` from the pending API. Chromium and Core exited 0. The candidate transport, a populated approval and its resolution, and unread system alerts still require acceptance.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core binary | `5c54a2c0add37ec06809ecee91c66a730c240cd2846696976f80446ec3975955` |
+| Browser report | `be06dd7e660d335e2170cf4bbc66bf8d740483df634e157e70883aab63d30cd5` |
+| Run log | `5d745bd5fe449cce84aecd5dbdb6314134301ede523aa5b1280038c0be2a48bb` |
