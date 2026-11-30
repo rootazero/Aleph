@@ -128,6 +128,16 @@
 - [ ] 从运行入口和资产加载逐项确定可移除的 Leptos 主 Panel 路由、构建与嵌入资产。保留仍有实证消费者的受控兼容能力。按可独立还原的改动提交，每步重跑剩余 URL、Terminal、Viewer、DOM、同源授权与发行检查。 / Retire routes, builds and embedded assets in reversible slices while proving each remaining consumer and release path.
 - [ ] 同步架构、发布、台账、最终回执及 `AGENTS.md` / `CLAUDE.md` 中受影响的入口描述。 / Synchronize the architecture, release docs, ledger, final receipt and affected project entry descriptions.
 
+## S6 切换判定 / S6 cutover decision
+
+正式桌面和 Gateway Web 默认入口仍保留现有 Leptos，Windows Local 继续由生产守卫拒绝。PVE 构建、候选界面与回退资产的已验收部分以上文各切片回执为准。/ The production desktop and Gateway Web entries still serve Leptos. The Windows Local production guard remains in force. The linked receipts identify the verified PVE builds, candidate UI and rollback assets.
+
+| 门槛 / Gate | 待验收证据 / Evidence still required |
+| --- | --- |
+| 原生 Remote 与 Windows IPC / Native Remote and Windows IPC | macOS 与 Windows Remote 按用户决定等待测试 Gateway。Windows `zou` 的非提权前台会话和同账户 Named Pipe 并发、退出已记录。独立标准账户桌面、第二个获授权账户的隔离，以及有效 SMB 控制组仍待验收。 / macOS and Windows Remote are on hold pending the QA Gateway. The unelevated `zou` desktop and same-account pipe capacity and cleanup are documented. An independent standard desktop account, a second authorized identity and a valid SMB control are still needed. |
+| S5 与正式 URL / S5 parity and production URLs | 隔离候选已核验 Logs、Memory、Behavior 书签和旧设备凭据显式交换。完整正式 URL、存续身份切换、未读与已填充告警、Canvas、原生保存及用户管理触发的实际 DOM 挂载清理仍按各台账项验收。 / The staged candidate covered Logs, Memory and Behavior bookmarks and explicit legacy device exchange. The full production URL matrix, continuity for existing identities, populated alerts and unread state, Canvas, native saving and mount cleanup triggered by end-user DOM extension management still have open ledger rows. |
+| 同源签名整包 / Signed packages from one source revision | 同一候选提交的三平台正式签名资产和 Ubuntu 24.04 构建的同一 Linux 安装包仍待交付。产物到齐后，在隔离配置中验证安装、身份和 SQLite 数据升级，以及整包与停机快照回退。 / The officially signed packages must come from one candidate commit, with the exact Ubuntu 24.04 artifact exercised on Debian. Then verify installation, identity and SQLite upgrades, and recovery with the previous package and a stopped-state snapshot. |
+
 ## PVE 只读预检 / PVE read-only preflight
 
 2026-11-30 从开发机使用已知 SSH 主机密钥完成连接。 / Both hosts accepted SSH with existing known host keys on 2026-11-30.
