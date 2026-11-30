@@ -1971,6 +1971,71 @@ async function verifyGatewayLogs(page, frames, requests, step, shot) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function verifyLegacyCredentials(browser, fixture, step, width) {
+  for (const { query, secret, kind, storageKey } of [
+    { query: 'bt', secret: fixture.legacy_credentials.ticket, kind: 'ticket', storageKey: 'aleph_device_token' },
+    { query: 'token', secret: fixture.legacy_credentials.token, kind: 'shared', storageKey: 'aleph_gateway_token' },
+  ]) {
+    const context = await browser.newContext({ viewport: { width, height: 844 } });
+    try {
+      async function verifyPage(visit, expectCredential) {
+        const page = await context.newPage();
+        try {
+          const admitted = new Promise((resolve) => {
+            page.on('websocket', (socket) => {
+              if (new URL(socket.url()).pathname !== '/ws') return;
+              const pending = new Set();
+              socket.on('framesent', ({ payload }) => {
+                const frame = JSON.parse(payload.toString());
+                if (frame.method === 'connect') {
+                  const credentialKey = expectCredential ? (kind === 'ticket' ? 'bootstrap_ticket' : 'token')
+                    : (kind === 'ticket' ? 'device_token' : 'token');
+                  assert.equal(typeof frame.params?.[credentialKey], 'string');
+                  pending.add(frame.id);
+                }
+              });
+              socket.on('framereceived', ({ payload }) => {
+                const frame = JSON.parse(payload.toString());
+                if (pending.delete(frame.id)) resolve(frame.result?.authorized === true);
+              });
+            });
+          });
+          let response;
+          try {
+            response = await page.goto(visit.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+          } catch {
+            throw new Error(`Legacy ${kind} navigation failed`);
+          }
+          assert.equal(response.status(), 200);
+          assert.equal(response.request().redirectedFrom(), null);
+          await page.waitForFunction((key) => localStorage.getItem(key) !== null && !location.search, storageKey,
+            { timeout: 30000 });
+          assert.equal(new URL(page.url()).pathname, visit.pathname);
+          let timeout;
+          try {
+            const expired = new Promise((resolve) => { timeout = setTimeout(resolve, 20000); });
+            assert.equal(await Promise.race([admitted, expired]), true,
+              `Legacy ${kind} ${expectCredential ? 'first visit' : 'return visit'} was not admitted`);
+          } finally {
+            clearTimeout(timeout);
+          }
+        } finally {
+          await page.close();
+        }
+      }
+      const credentialEntry = new URL(kind === 'ticket' ? '/' : '/dashboard/logs', fixture.origin);
+      credentialEntry.searchParams.set(query, secret);
+      await verifyPage(credentialEntry, true);
+      await verifyPage(new URL('/dashboard/overview', fixture.origin), false);
+      step('legacy_url_credential', {
+        kind, width, path: credentialEntry.pathname, scrubbed: true, returnAuthorized: true,
+      });
+    } finally {
+      await context.close();
+    }
+  }
+}
+
 async function run(fixturePath) {
   const fixture = JSON.parse(await fs.readFile(fixturePath, 'utf8'));
   assert.equal(new URL(fixture.origin).hostname, '127.0.0.1');
@@ -1996,6 +2061,7 @@ async function run(fixturePath) {
     const cronFrames = fixture.scheduled_job ? recordRpcFrames(page, 'cron.') : [];
     const usageFrames = fixture.usage ? recordRpcFrames(page, 'gateway.metrics.') : [];
     if (fixture.gateway_logs) logFrames = recordRpcFrames(page, 'daemon.logs', logRequests);
+    const legacyCoexistenceHello = fixture.legacy_credentials ? recordRpcFrames(page, 'system.hello') : [];
     const logHelloFrames = fixture.gateway_logs ? recordRpcFrames(page, 'system.hello') : [];
     const behaviorFrames = fixture.gateway_behavior ? recordRpcFrames(page, 'behavior_config.') : null;
     const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
@@ -2033,6 +2099,7 @@ async function run(fixturePath) {
       }
     });
     const step = (name, detail = {}) => report.steps.push({ name, ...detail });
+    if (fixture.legacy_credentials) await verifyLegacyCredentials(browser, fixture, step, width);
 
     const bookmark = fixture.preview_bookmarks ? '/dashboard/logs' : LOG_BOOKMARK;
     const entry = fixture.gateway_logs ? bookmark : PANEL_PATH;
@@ -2067,8 +2134,24 @@ async function run(fixturePath) {
     step('served_and_unpaired', { status: response.status(), csp, nosniff: response.headers()['x-content-type-options'] });
 
     // 2. Pair with a real ticket, then the three shell modules show real data.
+    const sessionResponse = fixture.legacy_credentials ? page.waitForResponse((candidate) => {
+      const url = new URL(candidate.url());
+      return candidate.request().method() === 'POST' && url.origin === fixture.origin && url.pathname === '/v1/session';
+    }) : null;
     await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.ticket);
     await page.getByText('Pair with ticket').click();
+    if (sessionResponse) {
+      const exchange = await sessionResponse;
+      assert.ok(exchange.ok(), `Same-origin session exchange returned HTTP ${exchange.status()}`);
+      const cookie = (await context.cookies(fixture.origin)).find(({ name }) => name === '__Host-aleph-v1');
+      assert.ok(cookie?.httpOnly && cookie.secure);
+      for (let attempts = 0; legacyCoexistenceHello.length === 0 && attempts < 150; attempts += 1) {
+        await page.waitForTimeout(100);
+      }
+      assert.ok(legacyCoexistenceHello.at(-1)?.response.result?.subject, 'Web v1 socket did not identify the paired subject');
+      step('legacy_coexists_with_v1_pairing', { width, sameOrigin: true, secureHttpOnlyCookie: true, subjectVerified: true });
+      return;
+    }
     await page.getByText(fixture.gateway_logs ? LOG_INFO : 'Gateway: healthy').waitFor({ timeout: 30000 });
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, logRequests, step, shot);
     if (fixture.preview_bookmarks && !fixture.gateway_logs) {
