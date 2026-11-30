@@ -171,6 +171,33 @@ pub trait ScreenCapability: Send + Sync {
         Err(crate::DesktopError::NotImplemented("display_list".into()))
     }
 
+    /// Capture one specific display, optionally cropped to `region`.
+    ///
+    /// `display_id` is an id from [`display_list`]. It is not a hint: an id
+    /// that no display carries is an **error**, never a reason to capture some
+    /// other screen. A caller that asked for display 42 and got the primary
+    /// display's pixels back would have no way to tell — the two frames are
+    /// both "a screenshot", and only the request says which one was wanted.
+    ///
+    /// `region` is in the *target display's own* coordinate space (origin at
+    /// that display's top-left, in points), matching what the capture backend
+    /// expects; it is not global-screen coordinates.
+    ///
+    /// The default stub returns `DesktopError::NotImplemented`; platform
+    /// implementations override it.
+    ///
+    /// [`display_list`]: ScreenCapability::display_list
+    async fn screenshot_display(
+        &self,
+        display_id: u32,
+        region: Option<ScreenRegion>,
+    ) -> Result<Screenshot> {
+        let _ = (display_id, region);
+        Err(crate::DesktopError::NotImplemented(
+            "screenshot_display".into(),
+        ))
+    }
+
     // ── Targeted input rail (pid-scoped, cursor-free) ────────────
     //
     // Every method below is addressed to one process and must NOT touch the
