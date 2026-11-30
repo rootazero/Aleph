@@ -47,11 +47,11 @@ use crate::gateway::event_visibility::EventVisibilityIndex;
 use crate::gateway::events::ChangeKind;
 use crate::gateway::session_store::types::SessionFilter;
 use crate::gateway::session_store::SessionStore;
-use crate::projects::{binding, ChannelBinding, ProjectStore};
+use crate::projects::{binding, ChannelBinding, ProjectError, ProjectStore};
 use crate::routing::session_key::SessionKey;
 use aleph_protocol::projects::{
-    ChannelBindParams, ChannelBindResult, ChannelBindingRow, ChannelListParams, ChannelListResult,
-    ChannelUnbindParams, ChannelUnbindResult, RescopeOutcome,
+    BindingPeerKind, ChannelBindParams, ChannelBindResult, ChannelBindingRow, ChannelListParams,
+    ChannelListResult, ChannelUnbindParams, ChannelUnbindResult, RescopeOutcome,
 };
 
 /// Project a stored binding onto the wire row.
@@ -340,13 +340,6 @@ pub async fn handle_bind(
         Ok(p) => p,
         Err(e) => return e,
     };
-    // `params.peer_kind` needs no hand-validation: it is a typed
-    // `BindingPeerKind`, so `parse_params` already rejected every other
-    // spelling at the deserialization boundary (`aleph_protocol::projects`
-    // pins that with `an_uppercase_peer_kind_is_rejected_at_the_parse_boundary`).
-    // A manual re-check here would be a branch that can never fire, plus a
-    // second author for the accepted spellings.
-
     // Visibility first, exactly like every other addressed `projects.*` verb:
     // a room the caller cannot see must be indistinguishable from one that
     // does not exist.
@@ -355,13 +348,16 @@ pub async fn handle_bind(
         Err(denial) => return denial,
     };
 
+    // The wire still accepts Thread so existing bindings can be read and removed.
+    // Live inbound routing only produces bindable Group conversation keys.
+    if params.peer_kind != BindingPeerKind::Group {
+        return project_error_response(
+            request.id,
+            ProjectError::Invalid("New channel bindings require a group conversation".into()),
+        );
+    }
+
     let actor = crate::gateway::caller_identity::current_caller_user();
-    // `params.peer_kind` goes STRAIGHT through: the store's binding methods
-    // take `aleph_protocol::projects::BindingPeerKind`, the same type the wire
-    // carries. Nothing on this path converts to the routing `PeerKind` at all —
-    // the enumeration compares wire kinds, so no inverse of `binding::to_wire`
-    // is needed anywhere (Ruling AM; the inverse was deleted for having no
-    // consumer).
     let bound = match store.bind_conversation(
         &project.id,
         &params.channel_id,
