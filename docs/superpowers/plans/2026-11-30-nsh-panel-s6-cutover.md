@@ -75,6 +75,8 @@
 
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
+- [x] 验证 Gateway 方法角色台账和 Terminal 显式注册。锁定构建通过 47 项专项，另复验真实 provider 共享及所有者撤销。 / Verified Gateway RPC role rulings and Terminal registrations in 47 targeted tests, plus two real-provider tests for sharing and owner revocation. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#gateway-方法角色台账复验--gateway-rpc-role-census-reverification)
+
 - [x] Core 将 `cron.job.changed` 限于管理员。事件分类、连接准入和 v1 路由 65 项通过，真实 Chromium WebSocket 单跑通过。旧 Cron 管理员跨窗口刷新通过，成员收到零条通知。 / The Core restricts `cron.job.changed` to operators. The focused suite passed 65 tests and the separately run Chromium WebSocket check passed. The legacy Cron browser verified cross-window refresh and zero member notifications. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#core-变更事件范围复验--core-change-event-scope-retest)
 
 - [x] NSH 候选 Cron 在 390/1100 px 双 TLS 实测跨窗口刷新、保留草稿、退出编辑后读回和成员隔离。 / The staged NSH Cron passed cross-window refresh, draft retention, refresh after closing the editor and member isolation in all four width and TLS combinations. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选-cron-跨窗口更新--candidate-cron-cross-window-refresh)
