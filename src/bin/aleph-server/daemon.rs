@@ -3,13 +3,12 @@
 //! This module handles PID file management, process lifecycle,
 //! instance locking, and Unix daemonization.
 
-#[cfg(unix)]
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 #[cfg(unix)]
 use std::time::SystemTime;
 
-use alephcore::cli::endpoint::{read_endpoint, remove_endpoint, IpcEndpoint};
+use alephcore::cli::endpoint::{read_endpoint, remove_endpoint_if_matches, IpcEndpoint};
+use alephcore::utils::instance_lock::{try_acquire, AcquireOutcome};
 
 /// Size cap on the daemon's stdout/stderr redirect file (`gateway.log`) that
 /// forces a rotation regardless of age. The redirect fd cannot be rotated while
@@ -211,14 +210,13 @@ pub fn handle_stop(pid_file: &str) -> Result<(), Box<dyn std::error::Error>> {
             .into());
         }
         println!("Gateway is not running (stale record for PID {pid})");
-        remove_pid_file(pid_file);
+        cleanup_stopped_gateway_best_effort(pid_file, pid, None);
         return Ok(());
     };
 
     if !is_process_running(pid) {
         println!("Gateway is not running (stale record for PID {pid})");
-        remove_pid_file(pid_file);
-        cleanup_endpoint_file();
+        cleanup_stopped_gateway_best_effort(pid_file, pid, Some(&endpoint));
         return Ok(());
     }
 
@@ -232,8 +230,7 @@ pub fn handle_stop(pid_file: &str) -> Result<(), Box<dyn std::error::Error>> {
 
     stop_running_process(pid)?;
     println!("Gateway stopped successfully");
-    remove_pid_file(pid_file);
-    cleanup_endpoint_file();
+    cleanup_stopped_gateway_best_effort(pid_file, pid, Some(&endpoint));
     Ok(())
 }
 
@@ -485,16 +482,39 @@ pub fn handle_status(pid_file: &str, json: bool) -> Result<(), Box<dyn std::erro
     Ok(())
 }
 
-/// Best-effort removal of the IPC endpoint discovery file from the stop path.
-/// A foreground / Windows server writes `.ipc-endpoint.json` but no PID file;
-/// without this, `stop` would leave a stale endpoint behind (liveness probes
-/// still guard `status`, but the lingering file is misleading).
-fn cleanup_endpoint_file() {
+fn cleanup_stopped_gateway_best_effort(pid_file: &str, pid: i32, endpoint: Option<&IpcEndpoint>) {
     if let Ok(dir) = alephcore::utils::paths::get_data_dir() {
-        if let Err(e) = remove_endpoint(&dir) {
-            tracing::debug!("failed to remove endpoint file during stop: {e}");
+        if let Err(error) = cleanup_stopped_gateway(&dir, pid_file, pid, endpoint) {
+            tracing::debug!(%error, "failed to clean up gateway discovery during stop");
         }
     }
+}
+
+fn cleanup_stopped_gateway(
+    data_dir: &Path,
+    pid_file: &str,
+    pid: i32,
+    endpoint: Option<&IpcEndpoint>,
+) -> std::io::Result<()> {
+    // Start holds this same lock through publication and its own teardown. Stop
+    // only tries it after signalling and waiting, since a successor may be up.
+    let AcquireOutcome::Acquired(_lock) = try_acquire(data_dir)? else {
+        return Ok(());
+    };
+    if is_process_running(pid) {
+        return Ok(());
+    }
+    let can_remove_pid = match endpoint {
+        Some(expected) if expected.start_time.is_some_and(|start| start > 0) => {
+            remove_endpoint_if_matches(data_dir, expected)?
+        }
+        Some(_) => false,
+        None => read_endpoint(data_dir)?.is_none(),
+    };
+    if can_remove_pid && read_pid_file(pid_file) == Some(pid) {
+        remove_pid_file(pid_file);
+    }
+    Ok(())
 }
 
 /// Daemonize the current process (Unix only)
@@ -1040,6 +1060,44 @@ mod stop_identity_tests {
             start_time,
             desktop_ipc: None,
         }
+    }
+
+    #[test]
+    fn stopped_gateway_cleanup_preserves_successor_and_removes_matching_stale_record() {
+        use alephcore::cli::endpoint::write_endpoint;
+
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("gateway.pid");
+        let pid_file_arg = pid_file.to_str().unwrap();
+        let stopped_pid = i32::MAX;
+        assert!(!is_process_running(stopped_pid));
+        let mut stale = IpcEndpoint::current("http://127.0.0.1:12345");
+        stale.pid = stopped_pid as u32;
+        stale.start_time = Some(RECORDED_START);
+        let successor = IpcEndpoint::current("http://127.0.0.1:23456");
+
+        write_endpoint(dir.path(), &successor).unwrap();
+        std::fs::write(&pid_file, successor.pid.to_string()).unwrap();
+        cleanup_stopped_gateway(dir.path(), pid_file_arg, stopped_pid, Some(&stale)).unwrap();
+        assert_eq!(
+            read_endpoint(dir.path()).unwrap().as_ref(),
+            Some(&successor)
+        );
+        assert_eq!(read_pid_file(pid_file_arg), Some(successor.pid as i32));
+
+        let AcquireOutcome::Acquired(owner) = try_acquire(dir.path()).unwrap() else {
+            panic!("test fixture must acquire the singleton lock");
+        };
+        write_endpoint(dir.path(), &stale).unwrap();
+        std::fs::write(&pid_file, stopped_pid.to_string()).unwrap();
+        cleanup_stopped_gateway(dir.path(), pid_file_arg, stopped_pid, Some(&stale)).unwrap();
+        assert_eq!(read_endpoint(dir.path()).unwrap().as_ref(), Some(&stale));
+        assert_eq!(read_pid_file(pid_file_arg), Some(stopped_pid));
+        drop(owner);
+
+        cleanup_stopped_gateway(dir.path(), pid_file_arg, stopped_pid, Some(&stale)).unwrap();
+        assert_eq!(read_endpoint(dir.path()).unwrap(), None);
+        assert!(!pid_file.exists());
     }
 
     #[test]
