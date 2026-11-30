@@ -284,7 +284,7 @@ pub(crate) fn InputArea() -> impl IntoView {
         is_sending.set(true);
         input_text.set(String::new());
         attachments.set(Vec::new());
-        chat.push_user_message_with_attachments(&text, &files);
+        let user_row_id = chat.push_user_message_with_attachments(&text, &files);
 
         // Team chat mode: route the requirement to the leader orchestration RPC
         // instead of the single-agent ChatApi::send. Early return skips the
@@ -396,6 +396,13 @@ pub(crate) fn InputArea() -> impl IntoView {
                 Ok(resp) => {
                     if let Some(conv) = send_conv {
                         sessions.bind_run(&resp.run_id, conv, Some(&resp.session_key));
+                    }
+                    if !files.is_empty() {
+                        let target =
+                            send_conv.map_or(Some(chat), |conv| sessions.chat_for(conv, chat));
+                        if let Some(target) = target {
+                            target.bind_attachment_row(&user_row_id, &resp.run_id);
+                        }
                     }
                     chat.session_key.set(Some(resp.session_key));
                 }
@@ -599,18 +606,30 @@ pub(crate) fn InputArea() -> impl IntoView {
                 .await
                 {
                     Ok(resp) => {
-                        if binds_a_real_run {
+                        let bind_receipt = std::mem::take(&mut binds_a_real_run);
+                        if bind_receipt {
                             if let Some(conv) = send_conv {
                                 sessions.bind_run(&resp.run_id, conv, Some(&resp.session_key));
                             }
-                            // Everything after this one steers into it.
-                            binds_a_real_run = false;
                         }
                         // Only now is it a message that was actually sent. The
                         // bubble used to go up first, so a failed send left the
                         // transcript claiming a prompt had been delivered that
                         // the queue had already thrown away.
-                        chat.push_user_message(&entry.text);
+                        let target =
+                            send_conv.map_or(Some(chat), |conv| sessions.chat_for(conv, chat));
+                        if let Some(target) = target {
+                            let row = target.push_user_message_with_attachments(
+                                &entry.text,
+                                &entry.attachments,
+                            );
+                            // Attachments defer to a distinct Core queue entry
+                            // even when an earlier send in this batch owns the
+                            // live stream route.
+                            if !entry.attachments.is_empty() {
+                                target.bind_attachment_row(&row, &resp.run_id);
+                            }
+                        }
                         chat.session_key.set(Some(resp.session_key));
                     }
                     Err(e) => {

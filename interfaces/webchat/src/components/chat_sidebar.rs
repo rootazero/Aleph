@@ -308,6 +308,7 @@ pub(crate) enum HistoryLoadOutcome<T> {
 }
 
 /// Ownership of the visible transcript at the start of a load or reconnect.
+#[derive(Clone)]
 pub(crate) struct HistorySelection {
     pub(crate) key: Option<String>,
     revision: Option<u64>,
@@ -366,9 +367,25 @@ async fn hydrate_session_history(
         return HistoryLoadOutcome::Superseded;
     }
     let limit = selection.limit;
-    let loaded = await_current_history(dash, chat, key, async {
+    let sends = chat.sends.get_untracked();
+    let terminal_revision = chat.live_terminal_revision.get_untracked();
+    let starting_run = chat.active_run_id.get_untracked();
+    let starting_phase = chat.phase.get_untracked();
+    let starting_plan = chat.plan.get_untracked();
+    let still_owns_history = || {
+        is_current()
+            && chat.sends.try_get_untracked() == Some(sends)
+            && chat.live_terminal_revision.try_get_untracked() == Some(terminal_revision)
+            && chat
+                .active_run_id
+                .try_with_untracked(|current| starting_run.is_none() || current == &starting_run)
+                == Some(true)
+    };
+    let session_running =
+        || selection.recovery_epoch.is_none() || sessions.is_running_session_key_untracked(key);
+    let load = async {
         let loaded = ChatApi::history(&dash, key, Some(limit)).await?;
-        if !is_current() {
+        if !still_owns_history() {
             return Ok(None);
         }
         let run_ids: Vec<String> = {
@@ -394,9 +411,13 @@ async fn hydrate_session_history(
                 }
             };
         Ok::<_, String>(Some((loaded, traces)))
-    })
-    .await;
-    if !is_current() {
+    };
+    let loaded = if selection.recovery_epoch.is_some() {
+        Some(load.await)
+    } else {
+        await_current_history(dash, chat, key, load).await
+    };
+    if !still_owns_history() {
         return HistoryLoadOutcome::Superseded;
     }
     match loaded {
@@ -406,12 +427,53 @@ async fn hydrate_session_history(
             let history = loaded.messages;
             // Persisted rows omit the in-flight assistant output. Replay can
             // also change the active run as it reconstructs older turns.
-            let live = chat.active_run_id.get_untracked().filter(|run_id| {
-                (active_run.as_ref() == Some(run_id) || pending.iter().any(|p| &p.run_id == run_id))
-                    && (selection.recovery_epoch.is_none()
-                        || sessions.is_running_session_key_untracked(key))
+            let current_run = chat.active_run_id.get_untracked();
+            let live = current_run.clone().filter(|run_id| {
+                session_running()
+                    && (active_run.as_ref() == Some(run_id)
+                        || pending.iter().any(|p| &p.run_id == run_id))
             });
-            let live_projection = live.map(|run_id| {
+            if selection.recovery_epoch.is_some() && current_run.is_some() && live.is_none() {
+                return HistoryLoadOutcome::Superseded;
+            }
+            let mut attachment_rows = std::collections::HashMap::new();
+            if session_running() {
+                let run_ids = active_run
+                    .iter()
+                    .chain(pending.iter().map(|run| &run.run_id));
+                chat.messages.with_untracked(|messages| {
+                    for run_id in run_ids {
+                        let id = ChatState::attachment_row_id(run_id);
+                        if let Some(row) = messages
+                            .iter()
+                            .find(|row| row.id == id && !row.attachments.is_empty())
+                        {
+                            attachment_rows.insert(id, row.clone());
+                        }
+                    }
+                });
+            }
+            let current_phase = chat.phase.get_untracked();
+            // A run that was queued when history was read may have been
+            // admitted while that reply was in flight.
+            let live_admitted = live.as_ref().filter(|_| {
+                current_phase == ChatPhase::Streaming
+                    || (current_phase == ChatPhase::Thinking && current_phase != starting_phase)
+            });
+            let live_usage = live.as_ref().and(chat.context_usage.get_untracked());
+            let current_plan = chat.plan.get_untracked();
+            let preserve_plan =
+                live.is_some() && (current_plan != starting_plan || loaded.plan.is_none());
+            let live_cache = live.as_ref().map(|_| chat.live_cache_pct.get_untracked());
+            let live_retry = live.as_ref().map(|_| chat.provider_retry.get_untracked());
+            let unseen_artifacts = workspace.map(|ws| {
+                if live.is_some() {
+                    ws.unseen_artifacts.get_untracked()
+                } else {
+                    0
+                }
+            });
+            let live_projection = live.as_ref().map(|run_id| {
                 let assistant = format!("assistant-{run_id}");
                 let intermediate = format!("intermediate-{run_id}-");
                 let rows = chat.messages.with_untracked(|messages| {
@@ -424,9 +486,9 @@ async fn hydrate_session_history(
                         .collect::<Vec<_>>()
                 });
                 (
-                    run_id,
+                    run_id.clone(),
                     rows,
-                    chat.phase.get_untracked(),
+                    current_phase,
                     chat.reasoning_text.get_untracked(),
                 )
             });
@@ -442,8 +504,15 @@ async fn hydrate_session_history(
             // Transcript, metadata and plan commit without an intervening
             // await. The optional gauge estimate must not delay their render.
             let usage = occupancy_from_history(&history);
-            let needs_estimate = usage.is_none();
-            if let Some(real) = usage {
+            let needs_estimate = usage.is_none()
+                && !matches!(
+                    live_usage,
+                    Some(ContextUsage::Current(_) | ContextUsage::Previous(_))
+                );
+            if let Some(real) = live_usage
+                .filter(|usage| matches!(usage, ContextUsage::Current(_)))
+                .or(usage)
+            {
                 chat.context_usage.set(Some(real));
             }
             chat.messages.set(Vec::new());
@@ -489,14 +558,24 @@ async fn hydrate_session_history(
                 // behind (text-less turn) so a trace-less reload doesn't render
                 // blank bubbles. `role="tool"` rows keep their content and
                 // render compactly via the timeline's tool-fallback row.
-                if !replayed && !m.content.trim().is_empty() {
+                let (row_id, attachments) = if m.role == "user" {
+                    let row_id = m.run_id.as_deref().map(ChatState::attachment_row_id);
+                    let attachments = row_id
+                        .as_ref()
+                        .and_then(|id| attachment_rows.remove(id))
+                        .map_or_else(Vec::new, |row| row.attachments);
+                    (row_id, attachments)
+                } else {
+                    (m.run_id.clone(), Vec::new())
+                };
+                if !replayed && (!m.content.trim().is_empty() || !attachments.is_empty()) {
                     chat.messages.update(|msgs| {
                         msgs.push(crate::views::chat::state::ChatMessage {
                             timestamp: ts,
-                            id: m.run_id.clone().unwrap_or_else(|| format!("hist-{i}")),
+                            id: row_id.unwrap_or_else(|| format!("hist-{i}")),
                             role: m.role.clone(),
                             content: m.content.clone(),
-                            attachments: Vec::new(),
+                            attachments,
                             tool_calls: vec![],
                             is_streaming: false,
                             is_intermediate: false,
@@ -518,8 +597,8 @@ async fn hydrate_session_history(
             // Loading an existing session = all activity already "seen";
             // clear the live-only badge + active-iteration marker that
             // replay set.
-            if let Some(ws) = workspace {
-                ws.unseen_artifacts.set(0);
+            if let Some((ws, unseen)) = workspace.zip(unseen_artifacts) {
+                ws.unseen_artifacts.set(unseen);
             }
 
             // The durable execution list, applied AFTER the replay loop.
@@ -546,8 +625,16 @@ async fn hydrate_session_history(
             // one conversation disagreeing is the exact defect this whole
             // wiring exists to remove, so the cold path has to land on the same
             // state, not merely on the same data.
-            if let Some(plan) = loaded.plan {
+            if preserve_plan {
+                chat.plan.set(current_plan);
+            } else if let Some(plan) = loaded.plan {
                 chat.settle_plan(Some(&plan));
+            }
+            if let Some(cache) = live_cache {
+                chat.live_cache_pct.set(cache);
+            }
+            if let Some(retry) = live_retry {
+                chat.provider_retry.set(retry);
             }
 
             // What the PREVIOUS run did, as the last row of the transcript —
@@ -558,6 +645,12 @@ async fn hydrate_session_history(
             if let Some(notice) = loaded
                 .last_run
                 .as_ref()
+                .filter(|last| {
+                    last.disposition() != aleph_protocol::LastRunDisposition::Interrupted
+                        || active_run.is_none()
+                        || last.run_id != active_run
+                        || !session_running()
+                })
                 .and_then(|lr| last_run_notice(lr, locale))
             {
                 chat.messages.update(|msgs| {
@@ -592,7 +685,19 @@ async fn hydrate_session_history(
                 chat.reasoning_text.set(reasoning);
             }
 
-            follow_history_run(chat, sessions, selection, active_run.as_deref(), &pending);
+            for run in pending
+                .iter()
+                .filter(|run| active_run.as_ref() != Some(&run.run_id))
+            {
+                if let Some(row) =
+                    attachment_rows.remove(&ChatState::attachment_row_id(&run.run_id))
+                {
+                    chat.messages.update(|messages| messages.push(row));
+                }
+            }
+            if live_admitted.is_none() {
+                follow_history_run(chat, sessions, selection, active_run.as_deref(), &pending);
+            }
 
             #[cfg(all(target_arch = "wasm32", feature = "runtime-qa"))]
             if let Some(window) = web_sys::window() {
@@ -608,26 +713,19 @@ async fn hydrate_session_history(
                     js_sys::Reflect::set(&window, &"__alephPanelQaHistoryApplied".into(), &applied);
             }
 
+            chat.history_apply_revision
+                .update(|revision| *revision = revision.wrapping_add(1));
+            #[cfg(target_arch = "wasm32")]
             if needs_estimate {
-                // The transcript and route are usable while the optional
-                // estimate runs. Live chunks supersede only this gauge update.
-                let estimate =
-                    await_current_history(dash, chat, key, ChatApi::context_estimate(&dash, key))
-                        .await;
-                if !is_current() {
-                    return HistoryLoadOutcome::Superseded;
-                }
-                if let Some(estimate) = estimate {
-                    chat.context_usage
-                        .set(estimate.ok().flatten().map(|estimate| {
-                            ContextUsage::Estimate(shared_ui_logic::transcript::project_occupancy(
-                                Some(estimate.used_tokens),
-                                Some(estimate.window_tokens),
-                                None,
-                            ))
-                        }));
-                }
+                leptos::task::spawn_local(update_history_estimate(
+                    dash,
+                    chat,
+                    sessions,
+                    selection.clone(),
+                ));
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = needs_estimate;
             HistoryLoadOutcome::Applied((active_run, pending))
         }
         Some(Err(e)) => {
@@ -635,6 +733,43 @@ async fn hydrate_session_history(
             HistoryLoadOutcome::Failed
         }
         _ => HistoryLoadOutcome::Superseded,
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn update_history_estimate(
+    dash: DashboardState,
+    chat: ChatState,
+    sessions: SessionMap,
+    selection: HistorySelection,
+) -> impl std::future::Future<Output = ()> {
+    let apply = chat.history_apply_revision.get_untracked();
+    let sends = chat.sends.get_untracked();
+    let usage = chat.context_usage.get_untracked();
+    async move {
+        let Some(key) = selection.key.as_deref() else {
+            return;
+        };
+        let Ok(estimate) = ChatApi::context_estimate(&dash, key).await else {
+            return;
+        };
+        if selection.is_current(dash, chat, sessions)
+            && chat.history_apply_revision.try_get_untracked() == Some(apply)
+            && chat.sends.try_get_untracked() == Some(sends)
+            && chat.context_usage.try_get_untracked() == Some(usage)
+            && !matches!(
+                usage,
+                Some(ContextUsage::Current(_) | ContextUsage::Previous(_))
+            )
+        {
+            chat.context_usage.set(estimate.map(|estimate| {
+                ContextUsage::Estimate(shared_ui_logic::transcript::project_occupancy(
+                    Some(estimate.used_tokens),
+                    Some(estimate.window_tokens),
+                    None,
+                ))
+            }));
+        }
     }
 }
 

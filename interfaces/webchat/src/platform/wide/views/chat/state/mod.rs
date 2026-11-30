@@ -860,6 +860,10 @@ pub struct ChatState {
     /// allocator shared with `archive_active_plan`: a plan capsule retiring
     /// into the transcript is not a send.
     pub sends: RwSignal<u64>,
+    /// Changes only when the live stream settles a run, including runs that
+    /// start and finish while the same history RPC is pending.
+    pub(crate) live_terminal_revision: RwSignal<u64>,
+    pub(crate) history_apply_revision: RwSignal<u64>,
     /// Team chat mode marker. `Some(team_id)` → render 3-pane team view; composer
     /// routes to teams.chat.send. `None` = single-agent chat (zero regression).
     /// NOTE (MVP): not persisted in SessionSnapshot — team mode is ephemeral and
@@ -952,6 +956,8 @@ impl ChatState {
             pending_reattach: RwSignal::new(false),
             next_msg_id: RwSignal::new(0),
             sends: RwSignal::new(0),
+            live_terminal_revision: RwSignal::new(0),
+            history_apply_revision: RwSignal::new(0),
             team_id: RwSignal::new(None),
             team_members: RwSignal::new(Vec::new()),
             team_tasks: RwSignal::new(Vec::new()),
@@ -1243,7 +1249,7 @@ impl ChatState {
         &self,
         text: &str,
         attachments: &[PendingAttachment],
-    ) {
+    ) -> String {
         let seq = self.next_msg_id.get_untracked();
         self.next_msg_id.set(seq + 1);
         self.sends.update(|n| *n += 1);
@@ -1257,7 +1263,7 @@ impl ChatState {
             .collect();
         self.messages.update(|msgs| {
             msgs.push(ChatMessage {
-                id,
+                id: id.clone(),
                 role: "user".into(),
                 content: text.to_string(),
                 attachments: meta,
@@ -1281,6 +1287,22 @@ impl ChatState {
         // flagged phrasing) left the old red banner pinned above the transcript
         // until the session was cleared, reading as if the fix had failed.
         self.send_error.set(None);
+        id
+    }
+
+    pub(crate) fn bind_attachment_row(&self, row_id: &str, run_id: &str) {
+        self.messages.update(|messages| {
+            if let Some(row) = messages
+                .iter_mut()
+                .find(|row| row.id == row_id && !row.attachments.is_empty())
+            {
+                row.id = Self::attachment_row_id(run_id);
+            }
+        });
+    }
+
+    pub(crate) fn attachment_row_id(run_id: &str) -> String {
+        format!("user-run-{run_id}")
     }
 
     /// Append another human's message, live, from
