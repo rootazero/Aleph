@@ -2011,9 +2011,7 @@ mod projection_tests {
         assert_eq!(sessions.running_count_for(conv), 1);
         resolve_target(&sessions, singleton, "run_complete", "run-a", None);
         assert_eq!(
-            sessions
-                .rejoin_target(&std::collections::HashSet::new())
-                .as_deref(),
+            sessions.meta(conv).unwrap().session_key.as_deref(),
             Some("sk-a")
         );
     }

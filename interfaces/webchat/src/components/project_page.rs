@@ -42,12 +42,13 @@ mod memory;
 mod settings;
 mod workspace;
 
+use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 
 use crate::api::agents::AgentsApi;
 use crate::api::projects::{ProjectInfo, ProjectsApi};
-use crate::components::chat_sidebar::hydrate_and_follow;
+use crate::components::chat_sidebar::{hydrate_and_follow, HistorySelection};
 use crate::context::DashboardState;
 use crate::i18n::{t, t_string, use_i18n, I18nCtx};
 use crate::platform::wide::views::chat::composer::InputArea;
@@ -389,14 +390,17 @@ pub async fn enter_project_room(
         // `hydrate_and_follow`, not the bare hydrate: a room's session is
         // shared, so "somebody else is mid-turn on it right now" is the normal
         // state of a room you have just walked into.
-        spawn_local(hydrate_and_follow(
-            dash,
-            chat,
-            workspace,
-            session_map,
-            key,
-            locale,
-        ));
+        spawn_local(
+            hydrate_and_follow(
+                dash,
+                chat,
+                workspace,
+                session_map,
+                HistorySelection::capture(dash, chat, session_map, None),
+                locale,
+            )
+            .map(|_| ()),
+        );
     }
     if let Some(ws) = workspace {
         ws.reset();

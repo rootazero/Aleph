@@ -9,13 +9,14 @@
 use aleph_protocol::metrics::RunConcurrencyMetrics;
 
 use crate::api::system::SystemApi;
-use crate::components::chat_sidebar::hydrate_and_follow;
+use crate::components::chat_sidebar::{hydrate_and_follow, HistoryLoadOutcome, HistorySelection};
 use crate::context::DashboardState;
 use crate::i18n::Locale;
 use crate::state::layout::WorkspaceState;
 use crate::state::sessions::SessionMap;
 use crate::views::chat::ChatState;
 use leptos::prelude::*;
+use std::collections::HashSet;
 
 /// One initial probe followed by at most two retries.
 pub(crate) const REATTACH_BACKOFF: [std::time::Duration; 2] = [
@@ -32,7 +33,8 @@ pub async fn reattach_after_connect(
     locale: Locale,
     epoch: u64,
 ) {
-    if let Some(key) = reconcile_running_with_sleep(
+    let selection = HistorySelection::capture(dash, chat, sessions, Some(epoch));
+    if reconcile_running_with_sleep(
         dash,
         chat,
         sessions,
@@ -41,8 +43,25 @@ pub async fn reattach_after_connect(
         gloo_timers::future::sleep,
     )
     .await
+    .is_none()
+        || !selection.is_current(dash, chat, sessions)
     {
-        hydrate_and_follow(dash, chat, workspace, sessions, key, locale).await;
+        return;
+    }
+
+    let complete = if selection.key.is_some() {
+        if !dash.await_chat_stream(epoch).await {
+            return;
+        }
+        matches!(
+            hydrate_and_follow(dash, chat, workspace, sessions, selection, locale).await,
+            HistoryLoadOutcome::Applied(_)
+        )
+    } else {
+        true
+    };
+    if complete && dash.current_connection_epoch() == Some(epoch) {
+        chat.pending_reattach.set(false);
     }
 }
 
@@ -53,7 +72,7 @@ async fn reconcile_running_with_sleep<F, Fut, S, Sf>(
     epoch: u64,
     mut probe: F,
     sleep: S,
-) -> Option<String>
+) -> Option<HashSet<String>>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<RunConcurrencyMetrics, String>>,
@@ -98,13 +117,9 @@ where
         return None;
     }
     let live = match outcome {
-        Ok(Some(set)) => {
-            chat.pending_reattach.set(false);
-            set
-        }
+        Ok(Some(set)) => set,
         Ok(None) => return None,
         Err(e) => {
-            chat.pending_reattach.set(true);
             leptos::logging::warn!("reattach: run_concurrency probe failed after retries: {e}");
             return None;
         }
@@ -118,7 +133,7 @@ where
         }
     }
 
-    sessions.rejoin_target(&live)
+    Some(live)
 }
 
 /// Use injected sleep so the bounded retry can be exercised on the native host.
@@ -370,10 +385,10 @@ mod tests {
                         assert!(sessions.is_running_session_key(LIVE));
                         assert!(!sessions.is_running_session_key(OBSOLETE));
                         assert_eq!(sessions.route_lookup("obsolete-run"), None);
-                        assert_eq!(target.as_deref(), Some(LIVE));
+                        assert_eq!(target, Some([LIVE.to_owned()].into()));
                     } else {
                         assert_live_set_and_routes(sessions);
-                        assert_eq!(target, None, "already following the accepted live set");
+                        assert_eq!(target, Some([LIVE.to_owned()].into()));
                     }
                 });
                 owner.cleanup();
@@ -394,7 +409,7 @@ mod tests {
                         || ready(Ok(snapshot(Some(9), LIVE))),
                         |_| ready(()),
                     ));
-                    assert_eq!(target.as_deref(), Some(LIVE));
+                    assert_eq!(target, Some([LIVE.to_owned()].into()));
                     assert!(set_event(dash, &receipt, other_seq, OBSOLETE));
                     assert!(
                         sessions.is_running_session_key(LIVE),
@@ -468,7 +483,7 @@ mod tests {
                     || ready(Ok(snapshot(Some(0), OBSOLETE))),
                     |_| ready(()),
                 ));
-                assert_eq!(target, None);
+                assert_eq!(target, Some([LIVE.to_owned()].into()));
                 assert_live_set_and_routes(sessions);
             });
             owner.cleanup();
@@ -523,8 +538,8 @@ mod tests {
                         delays.into_inner(),
                         REATTACH_BACKOFF[..(attempts - 1) as usize]
                     );
-                    assert_eq!(target, None);
-                    assert_eq!(chat.pending_reattach.get_untracked(), exhaust);
+                    assert_eq!(target, (!exhaust).then(|| [LIVE.to_owned()].into()));
+                    assert!(chat.pending_reattach.get_untracked());
                     if exhaust {
                         assert!(sessions.is_running_session_key(LIVE));
                         assert!(sessions.route_lookup("live-run").is_some());
