@@ -13,7 +13,7 @@ use crate::capability::ownership::{
 use crate::capability::provider::{ProviderCallError, ProviderHandle, ProviderLifecycleError};
 use crate::sync_primitives::{Arc, AtomicBool, MutexGuard, Ordering};
 use crate::tools::descriptor::canonicalize_json;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tracing::warn;
@@ -467,7 +467,10 @@ fn retain_lifecycle_driver(
     handle: tokio::task::JoinHandle<bool>,
 ) -> LifecycleDriver {
     use futures::FutureExt;
-    let driver = handle.map(|result| result.map_err(Arc::new)).boxed().shared();
+    let driver = handle
+        .map(|result| result.map_err(Arc::new))
+        .boxed()
+        .shared();
     entry.runtime.lock().unwrap().driver = Some(driver.clone());
     driver
 }
@@ -1022,7 +1025,7 @@ impl super::ChannelRegistry {
 
     #[cfg(test)]
     pub(crate) async fn start_bound_channel_compat(
-        &self,
+        self: &Arc<Self>,
         id: &super::ChannelId,
     ) -> Result<(), ChannelBindingError> {
         let (entry, marker, generation) = {
@@ -1058,7 +1061,7 @@ impl super::ChannelRegistry {
     }
 
     async fn activate_bound(
-        &self,
+        self: &Arc<Self>,
         id: &super::ChannelId,
         entry: &Arc<ChannelRegistrationEntry>,
         marker: &Arc<()>,
@@ -1070,6 +1073,9 @@ impl super::ChannelRegistry {
             match channel.start().await {
                 Ok(()) => Ok((
                     channel.inbound_subscribe(),
+                    channel
+                        .transport_exit()
+                        .map(|exit| (exit, channel.state().status_handle())),
                     channel.webhook_handler().map(|handler| {
                         (
                             handler,
@@ -1084,7 +1090,7 @@ impl super::ChannelRegistry {
         let super::ChannelRegistration::Bound(bound) = &entry.registration else {
             unreachable!()
         };
-        let (mut inbound, webhook) = match setup {
+        let (mut inbound, exit, webhook) = match setup {
             Ok(setup) => setup,
             Err(error) => {
                 let _source = self.lifecycle_sync.lock().await;
@@ -1126,6 +1132,23 @@ impl super::ChannelRegistry {
                 false
             };
             if !mounted {
+                if exit.is_some() {
+                    drop(_source);
+                    let stop = entry.channel.write().await.stop().await;
+                    let _source = self.lifecycle_sync.lock().await;
+                    bound.provider.transition(ProviderState::Failed)?;
+                    let mut runtime = entry.runtime.lock().unwrap();
+                    runtime.residual.transport_may_be_live = stop.is_err();
+                    self.notify_bound_change();
+                    return Err(ChannelBindingError::Runtime {
+                        phase: ChannelRuntimePhase::Start,
+                        error: stop.err().map_or_else(
+                            || "could not publish the bound webhook route".into(),
+                            |error| error.to_string(),
+                        ),
+                        residual: runtime.residual.clone(),
+                    });
+                }
                 bound.provider.transition(ProviderState::Failed)?;
                 self.notify_bound_change();
                 return Err(ChannelBindingError::Runtime {
@@ -1137,7 +1160,22 @@ impl super::ChannelRegistry {
         }
         let cancel = tokio_util::sync::CancellationToken::new();
         let cancelled = cancel.clone();
+        let source = Arc::downgrade(self);
+        let watched_entry = Arc::downgrade(entry);
+        let watched_id = id.clone();
         let task = tokio::spawn(async move {
+            if let Some((mut exit, status)) = exit {
+                tokio::select! {
+                    biased;
+                    _ = cancelled.cancelled() => {},
+                    _ = async { let _ = exit.wait_for(|lost| *lost).await; } => {
+                        if let (Some(source), Some(entry)) = (source.upgrade(), watched_entry.upgrade()) {
+                            source.fail_bound_transport(&watched_id, &entry, generation, status).await;
+                        }
+                    }
+                }
+                return;
+            }
             loop {
                 tokio::select! {
                     biased;
@@ -1177,6 +1215,39 @@ impl super::ChannelRegistry {
         })?;
         self.notify_bound_change();
         Ok(())
+    }
+
+    async fn fail_bound_transport(
+        &self,
+        id: &super::ChannelId,
+        entry: &Arc<ChannelRegistrationEntry>,
+        generation: u64,
+        status: Arc<tokio::sync::RwLock<super::ChannelStatus>>,
+    ) {
+        use crate::capability::provider::ProviderState;
+        let _source = self.lifecycle_sync.lock().await;
+        let super::ChannelRegistration::Bound(bound) = &entry.registration else {
+            return;
+        };
+        let current = self
+            .channels
+            .read()
+            .await
+            .get(id)
+            .is_some_and(|current| Arc::ptr_eq(current, entry));
+        if !current || bound.provider.snapshot() != (ProviderState::Ready, generation) {
+            return;
+        }
+        if bound.provider.transition(ProviderState::Failed).is_err() {
+            return;
+        }
+        self.desired_state
+            .write()
+            .await
+            .insert(id.clone(), super::DesiredChannelState::Stopped);
+        self.webhook_mounts.unmount_channel(id).await;
+        *status.write().await = super::ChannelStatus::Error;
+        self.notify_bound_change();
     }
 
     async fn admit_bound_stop(

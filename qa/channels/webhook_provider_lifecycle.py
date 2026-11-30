@@ -9,6 +9,8 @@ import itertools
 import json
 import os
 from pathlib import Path
+import platform
+import shutil
 import signal
 import socket
 import subprocess
@@ -73,6 +75,7 @@ class Fixtures:
         self.checked_callbacks = set()
         self.turns = []
         self.paths = []
+        self.drop_callback = None
 
     async def handle(self, reader, writer):
         try:
@@ -89,6 +92,13 @@ class Fixtures:
                 body = await reader.readexactly(int(headers.get("content-length", 0)))
                 if path.startswith("/callback/"):
                     self.callbacks.append((path, headers.get("x-webhook-signature"), body))
+                    if path == "/callback/lost" and self.drop_callback is not None:
+                        assert hmac.compare_digest(headers.get("x-webhook-signature", ""), signature(body))
+                        core_pid, process_id, identity = self.drop_callback
+                        assert owned_providers(core_pid).get(process_id) == identity, "Webhook child identity changed"
+                        os.kill(process_id, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
+                        await reader.read()
+                        return
                     self.respond(writer, b"{}", "application/json")
                 elif path.split("?", 1)[0] == "/v1/messages":
                     request = json.loads(body)
@@ -215,14 +225,50 @@ async def connect(process, port):
     raise RuntimeError(f"Gateway exited with {process.returncode} before accepting connections")
 
 
+def process_table():
+    if os.name == "nt":
+        command = ("$p = Get-CimInstance Win32_Process; "
+                   "ConvertTo-Json -Compress -InputObject @($p | Select-Object "
+                   "ProcessId,ParentProcessId,CreationDate,Name,WorkingSetSize)")
+        result = subprocess.check_output(["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", command],
+                                         text=True, timeout=15)
+        return {row["ProcessId"]: (row["ParentProcessId"], row["Name"],
+                                   int(row["WorkingSetSize"] or 0) // 1024, row["CreationDate"])
+                for row in json.loads(result)}
+    rows = subprocess.check_output(["ps", "-ww", "-axo", "pid=,ppid=,rss=,lstart=,comm="],
+                                   text=True, timeout=5).splitlines()
+    table = {}
+    for row in rows:
+        process, parent, rss, day, month, date, time, year, command = row.split(maxsplit=8)
+        table[int(process)] = (int(parent), Path(command).name, int(rss), f"{day} {month} {date} {time} {year}")
+    return table
+
+
+def owned_providers(core_pid, table=None):
+    if table is None:
+        table = process_table()
+    executable = "aleph-webhook-provider.exe" if os.name == "nt" else "aleph-webhook-provider"
+    providers = {}
+    for pid, (parent, name, _, started) in table.items():
+        if parent != core_pid:
+            continue
+        if platform.system() == "Linux":
+            try:
+                name = Path(os.readlink(f"/proc/{pid}/exe")).name
+            except OSError:
+                continue
+        if name == executable:
+            providers[pid] = started
+    return providers
+
+
 def footprint(pid, started):
-    result = {"ready_ms": round((time.monotonic() - started) * 1000), "core_pid": pid}
-    if os.name == "posix":
-        rows = subprocess.check_output(["ps", "-axo", "pid=,ppid=,rss="], text=True).splitlines()
-        processes = [tuple(map(int, row.split())) for row in rows if row.strip()]
-        result["core_rss_kib"] = next(rss for child, _, rss in processes if child == pid)
-        result["direct_children"] = [child for child, parent, _ in processes if parent == pid]
-    return result
+    ready_ms = round((time.monotonic() - started) * 1000)
+    table = process_table()
+    providers = owned_providers(pid, table)
+    return {"ready_ms": ready_ms, "core_pid": pid, "core_rss_kib": table[pid][2],
+            "direct_children": sorted(child for child, row in table.items() if row[0] == pid),
+            "processes": [{"pid": child, "rss_kib": table[child][2]} for child in sorted(providers)]}
 
 
 async def discover(rpc):
@@ -307,6 +353,54 @@ async def exercise_bound(owner, port, fixture_port, fixtures):
     assert await asyncio.to_thread(http_status, port, DEFAULT_PATH, payload) == 404
 
 
+def stage_provider(providers, binary, revision):
+    directory = providers / revision
+    directory.mkdir(parents=True)
+    executable = directory / f"aleph-webhook-provider{'.exe' if os.name == 'nt' else ''}"
+    shutil.copy2(binary, executable)
+    arch = {"amd64": "x86_64", "arm64": "aarch64"}.get(platform.machine().lower(), platform.machine().lower())
+    with executable.open("rb") as artifact:
+        digest = hashlib.file_digest(artifact, "sha256").hexdigest()
+    system = {"Darwin": "macos"}.get(platform.system(), platform.system().lower())
+    (directory / "manifest.json").write_text(json.dumps({
+        "revision": revision, "platform": f"{system}-{arch}",
+        "protocol": 1, "sha256": digest,
+    }), encoding="utf-8")
+    return executable
+
+
+def select_provider(providers, revision):
+    temporary = providers / "default-revision.staged"
+    temporary.write_text(revision + "\n", encoding="utf-8")
+    temporary.replace(providers / "default-revision")
+
+
+async def webhook_callback_ack_then_child_loss_is_indeterminate(owner, core_pid, port, fixture_port, fixtures):
+    instance = "qa-lost"
+    before = owned_providers(core_pid)
+    created = await owner.result("channel.create", {"id": instance, "type": "webhook", "config": {
+        "path": "/webhook/lost", "secret": SECRET,
+        "callback_url": f"http://{HOST}:{fixture_port}/callback/lost",
+    }})
+    assert created["status"] == "started", created
+    active = owned_providers(core_pid)
+    new_children = active.keys() - before.keys()
+    assert len(new_children) == 1, "Webhook created no independent provider"
+    lost_pid = new_children.pop()
+    fixtures.drop_callback = (core_pid, lost_pid, active[lost_pid])
+    reply = await owner.call("channel.send", {"channel_id": instance, "to": "qa-lost", "text": "Unknown delivery"})
+    assert reply["error"]["code"] == -32603, reply
+    assert reply["error"]["data"]["delivery_outcome"] == "indeterminate", reply
+    async with asyncio.timeout(5):
+        while await asyncio.to_thread(http_status, port, "/webhook/lost", {}) != 404:
+            await asyncio.sleep(0.05)
+    assert instance in await discover(owner)
+    await owner.result("channel.delete", {"id": instance})
+    assert sum(path == "/callback/lost" for path, _, _ in fixtures.callbacks) == 1
+    assert owned_providers(core_pid) == before
+    assert lost_pid not in process_table(), "Webhook child was not reaped"
+
+
 async def run(args, root):
     fixtures = Fixtures()
     async with await asyncio.start_server(fixtures.handle, HOST, 0) as http:
@@ -323,13 +417,20 @@ async def run(args, root):
                     owner = Rpc(ws)
                     await owner.result("connect", {"client_type": "cli"})
                     print(json.dumps(footprint(process.pid, started)), flush=True)
-                    if args.stage == "bound" and not args.disabled:
+                    if args.stage == "provider":
+                        initial = owned_providers(process.pid)
+                        assert len(initial) == (0 if args.disabled else 2), initial
+                    if args.stage in {"bound", "provider"} and not args.disabled:
                         await exercise_bound(owner, port, fixture_port, fixtures)
+                    if args.stage == "provider" and not args.disabled:
+                        assert len(owned_providers(process.pid)) == 1
+                        await webhook_callback_ack_then_child_loss_is_indeterminate(owner, process.pid, port, fixture_port, fixtures)
                     if args.disabled:
                         assert await asyncio.to_thread(http_status, port, DEFAULT_PATH, {}) == 404
-                        if args.stage == "bound":
+                        if args.stage in {"bound", "provider"}:
                             assert await discover(owner) == {"webhook", "qa-second", "qa-disabled"}
                         assert not fixtures.callbacks and not fixtures.turns
+                    before_shutdown = owned_providers(process.pid) if args.stage == "provider" else {}
                     result = await owner.result("daemon.shutdown")
                     assert result["status"] == "shutting_down", result
                 async with asyncio.timeout(45):
@@ -345,18 +446,28 @@ async def run(args, root):
                     print(f"Fixture deliveries: {[(path, json.loads(body)) for path, _, body in fixtures.callbacks]!r}",
                           flush=True)
             assert process.returncode == 0, process.returncode
+            if before_shutdown:
+                assert not (before_shutdown.keys() & process_table().keys()), "server left Webhook children unreaped"
         print(f"Passed {args.stage}, disabled={args.disabled}, graceful server shutdown", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--server", type=Path, required=True)
-    parser.add_argument("--stage", choices=("baseline", "bound"), required=True)
+    parser.add_argument("--stage", choices=("baseline", "bound", "provider"), required=True)
+    parser.add_argument("--companion", type=Path, help="Stage a trusted fixture beside a private copy of the server")
     parser.add_argument("--disabled", action="store_true")
     args = parser.parse_args()
     args.server = args.server.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="aleph-webhook-qa-") as directory:
-        root = Path(directory)
+        root = Path(directory).resolve()
+        if args.companion:
+            install = root / "install"
+            install.mkdir()
+            args.server = Path(shutil.copy2(args.server, install / args.server.name))
+            providers = install / "aleph-providers" / "webhook"
+            stage_provider(providers, args.companion.resolve(strict=True), "qa-v1")
+            select_provider(providers, "qa-v1")
         try:
             asyncio.run(run(args, root))
         except Exception:
