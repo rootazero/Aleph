@@ -1313,24 +1313,28 @@ impl GatewayServer {
         router.layer(SecurityHeadersLayer::new())
     }
 
-    fn spawn_background_tasks(&self, stop: CancellationToken) -> JoinSet<()> {
+    fn spawn_background_tasks(
+        &self,
+        stop: CancellationToken,
+        run_slot: ServingSlot,
+    ) -> JoinSet<()> {
         let mut tasks = JoinSet::new();
         let prune_interval = Duration::from_secs(60);
 
         let rl = self.rate_limiter.clone();
-        spawn_maintenance_worker(&mut tasks, &stop, prune_interval, move || {
+        spawn_maintenance_worker(&mut tasks, &stop, &run_slot, prune_interval, move || {
             rl.prune_stale(Duration::from_secs(300));
         });
 
         let ig = self.idempotency_guard.clone();
-        spawn_maintenance_worker(&mut tasks, &stop, prune_interval, move || {
+        spawn_maintenance_worker(&mut tasks, &stop, &run_slot, prune_interval, move || {
             let pruned = ig.prune();
             if pruned > 0 {
                 debug!("Pruned {} expired idempotency entries", pruned);
             }
         });
 
-        spawn_maintenance_worker(&mut tasks, &stop, prune_interval, || {
+        spawn_maintenance_worker(&mut tasks, &stop, &run_slot, prune_interval, || {
             // Resolve the registry on each tick so this worker sees the installed chain.
             let Some(reg) = crate::gateway::middleware::request_state::get_global_registry() else {
                 return;
@@ -1346,17 +1350,23 @@ impl GatewayServer {
         let sv = self.state_versions.clone();
         let pr = self.presence.clone();
         let st = self.start_time;
-        spawn_maintenance_worker(&mut tasks, &stop, Duration::from_secs(10), move || {
-            let _ = eb.publish_json(&TopicEvent::new(
-                "system.tick",
-                serde_json::json!({
-                    "ts": chrono::Utc::now().timestamp_millis(),
-                    "state_version": sv.snapshot(),
-                    "connections": pr.count(),
-                    "uptime_ms": st.elapsed().as_millis() as u64,
-                }),
-            ));
-        });
+        spawn_maintenance_worker(
+            &mut tasks,
+            &stop,
+            &run_slot,
+            Duration::from_secs(10),
+            move || {
+                let _ = eb.publish_json(&TopicEvent::new(
+                    "system.tick",
+                    serde_json::json!({
+                        "ts": chrono::Utc::now().timestamp_millis(),
+                        "state_version": sv.snapshot(),
+                        "connections": pr.count(),
+                        "uptime_ms": st.elapsed().as_millis() as u64,
+                    }),
+                ));
+            },
+        );
         tasks
     }
 
@@ -1477,7 +1487,7 @@ impl GatewayServer {
                 GatewayError::ConnectionError(format!("Desktop IPC bind failed: {error}"))
             })?;
         #[cfg(not(any(unix, windows)))]
-        let _ = (endpoint, &run_slot);
+        let _ = endpoint;
 
         let stop = CancellationToken::new();
         let handle = axum_server::Handle::new();
@@ -1525,7 +1535,7 @@ impl GatewayServer {
             return Ok(());
         }
 
-        run.maintenance = self.spawn_background_tasks(stop.clone());
+        run.maintenance = self.spawn_background_tasks(stop.clone(), run_slot.clone());
         let (ipc_exited, ipc_exit) = oneshot::channel::<()>();
         #[cfg(any(unix, windows))]
         let ipc_task = local.map(|listener| {
@@ -1610,6 +1620,8 @@ pub struct GatewayRunControl {
     readiness: Option<ReadinessCommit>,
     #[cfg(test)]
     before_ready_commit: Option<BeforeReadyCommit>,
+    #[cfg(test)]
+    before_ready_notification: Option<Box<dyn FnOnce() + Send>>,
 }
 
 struct ReadinessCommit {
@@ -1627,6 +1639,8 @@ impl GatewayRunControl {
             readiness: None,
             #[cfg(test)]
             before_ready_commit: None,
+            #[cfg(test)]
+            before_ready_notification: None,
         }
     }
 
@@ -1646,6 +1660,8 @@ impl GatewayRunControl {
                 readiness: Some(ReadinessCommit { lock, notify }),
                 #[cfg(test)]
                 before_ready_commit: None,
+                #[cfg(test)]
+                before_ready_notification: None,
             },
             ready,
         )
@@ -1666,6 +1682,10 @@ impl GatewayRunControl {
             return false;
         }
         ready.store(true, Ordering::Release);
+        #[cfg(test)]
+        if let Some(before_notify) = self.before_ready_notification.take() {
+            before_notify();
+        }
         if let Some(notify) = notify {
             let _ = notify.send(addr);
         }
@@ -1737,14 +1757,20 @@ async fn join_ipc(task: Option<JoinHandle<std::io::Result<()>>>) -> Result<(), G
         })
 }
 
+type ServingSlot = Arc<tokio::sync::OwnedMutexGuard<()>>;
+
 fn spawn_maintenance_worker(
     tasks: &mut JoinSet<()>,
     stop: &CancellationToken,
+    run_slot: &ServingSlot,
     period: Duration,
     mut tick: impl FnMut() + Send + 'static,
 ) {
     let stop = stop.clone();
+    let run_slot = run_slot.clone();
     tasks.spawn(async move {
+        // An abort cannot interrupt a synchronous tick already in progress.
+        let _run_slot = run_slot;
         let mut interval = tokio::time::interval(period);
         loop {
             tokio::select! {
@@ -2188,6 +2214,20 @@ mod tests {
         for cancel_first in [true, false] {
             let events = gateway.event_bus.subscribe();
             let (stop, mut control, mut ready) = GatewayRunControl::channel();
+            let shutdown_lock = stop.readiness_lock.clone();
+            control.before_ready_notification = Some(Box::new(move || {
+                std::thread::spawn(move || {
+                    assert!(
+                        matches!(
+                            shutdown_lock.try_lock(),
+                            Err(std::sync::TryLockError::WouldBlock)
+                        ),
+                        "shutdown can overtake the final check before the readiness send"
+                    );
+                })
+                .join()
+                .unwrap();
+            }));
             let (before_commit, paused) = oneshot::channel();
             control.before_ready_commit = Some(before_commit);
             let mut serving = Box::pin(gateway.run_with_desktop_ipc_ready(control, None));
@@ -2258,6 +2298,11 @@ mod tests {
             if attempt == 1 {
                 server.abort();
                 assert!(server.await.unwrap_err().is_cancelled());
+                drop(
+                    tokio::time::timeout(Duration::from_secs(5), gateway.run_slot.lock())
+                        .await
+                        .expect("aborted maintenance must release the run slot"),
+                );
             } else {
                 stop.cancel();
                 server.await.unwrap().unwrap();
@@ -2267,12 +2312,66 @@ mod tests {
         }
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn serving_aborted_maintenance_holds_run_slot_until_tick_exits() {
+        let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        let run_slot = Arc::new(gateway.run_slot.clone().try_lock_owned().unwrap());
+        let mut workers = JoinSet::new();
+        let (entered, tick_entered) = oneshot::channel();
+        let (release, tick_release) = std::sync::mpsc::channel();
+        let mut entered = Some(entered);
+        spawn_maintenance_worker(
+            &mut workers,
+            &CancellationToken::new(),
+            &run_slot,
+            Duration::from_secs(60),
+            move || {
+                entered.take().unwrap().send(()).unwrap();
+                tick_release.recv_timeout(Duration::from_secs(5)).unwrap();
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(5), tick_entered)
+            .await
+            .unwrap()
+            .unwrap();
+        // Reproduce outer future drop while a worker is executing synchronous code.
+        drop(workers);
+        drop(run_slot);
+
+        let (_stop, control, rejected_addr) = GatewayRunControl::channel();
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            gateway.run_with_desktop_ipc_ready(control, None),
+        )
+        .await
+        .expect("a running tick must make a concurrent start fail immediately")
+        .unwrap_err();
+        assert!(
+            matches!(error, GatewayError::ConnectionError(message) if message == "Gateway is already running")
+        );
+        assert!(rejected_addr.await.is_err());
+
+        release.send(()).unwrap();
+        drop(
+            tokio::time::timeout(Duration::from_secs(5), gateway.run_slot.lock())
+                .await
+                .expect("run slot must become available when the aborted tick exits"),
+        );
+        let (stop, control, ready) = GatewayRunControl::channel();
+        let (result, ()) = tokio::join!(gateway.run_with_desktop_ipc_ready(control, None), async {
+            assert_ne!(ready.await.unwrap().port(), 0);
+            stop.cancel();
+        });
+        result.unwrap();
+    }
+
     #[tokio::test]
     async fn serving_maintenance_cancellation_joins_each_worker() {
         let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
         let stop = CancellationToken::new();
         let mut events = gateway.event_bus.subscribe();
-        let mut workers = gateway.spawn_background_tasks(stop.clone());
+        let run_slot = Arc::new(gateway.run_slot.clone().try_lock_owned().unwrap());
+        let mut workers = gateway.spawn_background_tasks(stop.clone(), run_slot);
         assert_eq!(workers.len(), 4);
         tokio::time::timeout(Duration::from_secs(2), events.recv())
             .await
