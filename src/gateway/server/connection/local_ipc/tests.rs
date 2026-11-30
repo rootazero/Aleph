@@ -423,6 +423,40 @@ async fn desktop_ipc_cleans_up_when_server_future_is_cancelled() {
     }
 }
 
+#[tokio::test]
+async fn desktop_ipc_exit_withdraws_startup_while_serving_is_unpolled() {
+    let (_root, endpoint) = fixture();
+    let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    let (_stop, mut control, ready) = GatewayRunControl::channel();
+    let (ipc_stop, ipc_started) = oneshot::channel();
+    control.ipc_stop = Some(ipc_stop);
+    let mut serving = Box::pin(gateway.serve_listeners(control, Some(&endpoint)));
+
+    timeout(Duration::from_secs(5), async {
+        let receipt = tokio::select! {
+            biased;
+            receipt = ready => receipt.unwrap(),
+            result = &mut serving => panic!("Gateway exited before delivering readiness: {result:?}"),
+        };
+        assert!(gateway.ready.load(Ordering::Acquire));
+
+        // Cancel only the IPC listener and leave the Gateway future unpolled
+        // until the platform endpoint has retired and the receipt is consumed.
+        ipc_started.await.unwrap().cancel();
+        #[cfg(unix)]
+        while try_connect(&endpoint).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_retired(&endpoint).await;
+        assert_eq!(receipt.publish(|| ()), None);
+        assert!(!gateway.ready.load(Ordering::Acquire));
+
+        serving.await.unwrap();
+    })
+    .await
+    .expect("IPC exit must invalidate startup publication before the serving owner polls");
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn desktop_ipc_caps_unauthenticated_pipes_and_recovers_after_disconnect() {

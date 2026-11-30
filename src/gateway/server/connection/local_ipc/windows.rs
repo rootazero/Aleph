@@ -46,7 +46,7 @@ pub(in crate::gateway::server) async fn serve(
     listener: Listener,
     state: Arc<GatewaySharedState>,
     stop: CancellationToken,
-    exited: oneshot::Sender<()>,
+    exit: ListenerExit,
 ) -> io::Result<()> {
     let Listener {
         endpoint,
@@ -72,7 +72,6 @@ pub(in crate::gateway::server) async fn serve(
                     }
                 }
                 connected = async { pending.as_ref().unwrap().connect().await }, if pending.is_some() => {
-                    let mut stream = pending.take().unwrap();
                     if let Err(error) = connected {
                         if error.raw_os_error() != Some(ERROR_NO_DATA as i32) {
                             break Err(error);
@@ -80,19 +79,20 @@ pub(in crate::gateway::server) async fn serve(
                         // A client closed between CreateFile and ConnectNamedPipe.
                         // Drop before opening the replacement only if another task
                         // owns an instance (required at the kernel instance cap).
-                        let guard = if tasks.is_empty() {
-                            Some(stream)
-                        } else {
-                            drop(stream);
-                            None
-                        };
+                        if !tasks.is_empty() {
+                            drop(pending.take());
+                        }
                         pending = Some(replenish(&account, &endpoint).await?);
-                        drop(guard);
                         continue;
                     }
-                    if tasks.len() + 1 < MAX_CONNECTIONS {
-                        pending = Some(replenish(&account, &endpoint).await?);
-                    }
+                    // Keep the connected instance owned until replenishment succeeds
+                    // or the listener retires, including when cancellation interrupts the wait.
+                    let replacement = if tasks.len() + 1 < MAX_CONNECTIONS {
+                        Some(replenish(&account, &endpoint).await?)
+                    } else {
+                        None
+                    };
+                    let mut stream = std::mem::replace(&mut pending, replacement).unwrap();
                     let state = state.clone();
                     let stop = stop.clone();
                     let account = account.clone();
@@ -132,9 +132,7 @@ pub(in crate::gateway::server) async fn serve(
         _ = stop.cancelled() => Ok(()),
         result = accept => result,
     };
-    drop(pending);
-    // Notify the serving owner before waiting for its peer cancellation.
-    let _ = exited.send(());
+    exit.retire(pending);
     while let Some(completed) = tasks.join_next().await {
         match completed {
             Ok(stream) => drop(stream),
