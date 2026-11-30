@@ -33,3 +33,7 @@
 - Leptos WASM SHA-256 `3f7863865ecc64c183e1aa90fcf550446ff391c5e5119545b98925c9dda3a8bb` · Core SHA-256 `49a34407d885dec62365da69d751e2969be6d8f103ff66791c80bab832ffc1f2`.
 
 切换后的 URL 兼容、系统告警、Telecom 审批、未读和原生键盘仍是独立验收项。/ Post-cutover URL compatibility, system alerts, Telecom approvals, unread state and native keyboard evidence remain separate acceptance items.
+
+## S6 源码复核 / S6 source review
+
+旧版系统告警订阅 `alerts.**`，手机入口与列表共用未读和会话内关闭状态。旧 Telecom 列表只在挂载的视图内轮询，待审批读取和处理沿用 Core 管理准入。候选 Web v1 目前的审批验收覆盖执行审批。系统告警和 Telecom 分别等待事件与 RPC 接线，以及真实状态与权限验收。 / The legacy system-alert subscription uses `alerts.**`, and the phone badge and list share local unread and dismissal state. Telecom polling is limited to the mounted view. Pending and resolve calls use Core admin admission. The tested candidate flow covers execution approvals. System alerts and Telecom still need their own transport and runtime evidence. [生产入口台账 / Production entry ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md)
