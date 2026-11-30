@@ -37,6 +37,8 @@ Windows 新旧包内 Core 的五次启动及快照恢复已通过。原地降级
 
 ## 保留 Web 消费者的资源依赖 / Retained Web consumers and their assets
 
+Ubuntu 整包内的 Core 和 provider 已在 Debian 13.8 完成保留 `/terminal` 全套用例，实测仍加载旧 Wasm。 / The full retained Terminal fixture passed against the extracted Ubuntu archive and still loads the legacy Wasm. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#ubuntu-整包中的-terminal--terminal-from-the-ubuntu-archive)
+
 Ubuntu 24.04 x64 产出的 Core 与 Terminal provider 已在 Debian 13.8 通过动态依赖检查，Core CLI 报告 26.9.1。 / Both Ubuntu-built executables resolved their libraries on Debian 13.8. The Core reported 26.9.1. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md)
 
 macOS 发行验包已在同源归档核对内嵌 Core 与 Terminal provider，CLI 平铺布局单独通过。 / The release payload verifier checked both embedded binaries in the macOS archive and separately accepted the flat CLI layout. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md)
