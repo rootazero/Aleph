@@ -48,7 +48,12 @@ use crate::harness::TraceSink;
 /// `None` when the event has no live redaction policy and must be dropped.
 pub(crate) fn mask_trace_event(masker: &SecretMasker, event: &mut LoopTraceEvent) -> Option<bool> {
     match event {
-        LoopTraceEvent::TextEmitted { text, .. } => Some(mask_in_place(masker, text)),
+        LoopTraceEvent::TextEmitted {
+            iteration: _,
+            stream: _,
+            text,
+            assistant_source_seq: _,
+        } => Some(mask_in_place(masker, text)),
         LoopTraceEvent::ReasoningEmitted { iteration: _, text } => {
             Some(mask_in_place(masker, text))
         }
@@ -74,6 +79,7 @@ pub(crate) fn mask_trace_event(masker: &SecretMasker, event: &mut LoopTraceEvent
                     tool_name,
                     input,
                     duration_ms: _,
+                    scratchpad_completion_seq: _,
                 },
             result,
         } => {
@@ -336,6 +342,7 @@ mod tests {
                     "objective": "rotate key sk-ant-api03-AAAABBBBCCCCDDDD"
                 }),
                 duration_ms: 5,
+                scratchpad_completion_seq: None,
             },
             result: crate::tools::runtime::ToolResult::Success {
                 output: serde_json::json!({
@@ -374,6 +381,7 @@ mod tests {
                 tool_name: "read_file".into(),
                 input: serde_json::json!({"path": "README.md"}),
                 duration_ms: 3,
+                scratchpad_completion_seq: None,
             },
             result: crate::tools::runtime::ToolResult::Success {
                 output: serde_json::json!({"content": "plain text"}),
@@ -500,6 +508,7 @@ mod tests {
                     tool_name: format!("n-{KEY}"),
                     input: serde_json::json!({ "objective": format!("rotate {KEY}") }),
                     duration_ms: 5,
+                    scratchpad_completion_seq: None,
                 },
                 result: crate::tools::runtime::ToolResult::Error {
                     error: format!("failed using {KEY}"),

@@ -262,7 +262,10 @@ pub(crate) fn apply_trace_event(
                 // not archive. Gated on `has_activity` so a pristine refinement
                 // is silently replaced.
                 if action == "set_plan" || action == "clear" {
-                    chat.archive_scratchpad_plan(run_id, tool_id);
+                    let completion_seq = call
+                        .and_then(|c| c.get("scratchpad_completion_seq"))
+                        .and_then(serde_json::Value::as_u64);
+                    chat.archive_scratchpad_plan(run_id, completion_seq);
                 }
                 chat.apply_plan_update(super::plan::scratchpad_plan_update(action, snapshot));
             }

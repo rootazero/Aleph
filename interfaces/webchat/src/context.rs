@@ -3851,6 +3851,34 @@ pub(crate) mod tests {
 
     #[test]
     fn reattach_merges_terminal_reply_trace_and_attachments() {
+        assert_terminal_reply_recovery("run_error", false, false, false, "more live text");
+        assert_terminal_reply_recovery("run_error", true, false, false, "text continues live");
+        assert_terminal_reply_recovery("run_complete", false, false, false, "");
+        assert_terminal_reply_recovery("run_complete", true, false, false, "");
+    }
+
+    #[test]
+    fn reattach_places_attachment_before_the_first_anchored_step_in_a_history_slice() {
+        assert_terminal_reply_recovery("run_complete", false, true, true, "");
+    }
+
+    #[test]
+    fn reattach_renders_failure_without_a_preview_after_a_recovered_think() {
+        assert_terminal_reply_recovery("run_error", true, true, false, "");
+    }
+
+    #[test]
+    fn reattach_renders_failure_with_a_preview_and_tools_after_a_recovered_think() {
+        assert_terminal_reply_recovery("run_error", true, true, false, "new Think preview");
+    }
+
+    fn assert_terminal_reply_recovery(
+        terminal: &str,
+        durable_user: bool,
+        earlier_source: bool,
+        paged: bool,
+        preview: &str,
+    ) {
         use crate::api::native_credentials::AttemptClock;
         use crate::state::{canvas::CanvasState, layout::WorkspaceState};
         use crate::views::chat::{
@@ -3866,15 +3894,8 @@ pub(crate) mod tests {
         const OLD_ANSWER: &str = "previous durable answer";
         const PARTIAL: &str = "durable partial text";
         const FINAL: &str = "latest finished answer";
-        for (terminal, durable_user, earlier_source) in [
-            ("run_error", false, false),
-            ("run_error", true, false),
-            ("run_complete", false, false),
-            ("run_complete", true, false),
-            ("run_error", true, true),
-        ] {
-            let owner = leptos::prelude::Owner::new();
-            owner.with(|| {
+        let owner = leptos::prelude::Owner::new();
+        owner.with(|| {
                 futures::executor::block_on(async {
                     let failed = terminal == "run_error";
                     let (dash, chat, sessions, mut rpc) = recovery_rpc_fixture();
@@ -3942,15 +3963,13 @@ pub(crate) mod tests {
                                 crate::i18n::Locale::en,
                             );
                         }
-                        let preview = if earlier_source {
-                            "new Think preview"
-                        } else if durable_user {
-                            "text continues live"
-                        } else {
-                            "more live text"
-                        };
-                        emit("response_chunk", json!({"delta": preview}));
+                        if !preview.is_empty() {
+                            emit("response_chunk", json!({"delta": preview}));
+                        }
                         assert_eq!(chat.assistant_text_for_run(RUN), preview);
+                        if earlier_source && !preview.is_empty() {
+                            chat.update_tool(RUN, "tail-tool", "exec", "running", None);
+                        }
                         emit(terminal, json!({"error": "provider disconnected"}));
                     } else {
                         emit(
@@ -3980,19 +3999,29 @@ pub(crate) mod tests {
                             "role": "user", "content": "persisted question", "run_id": RUN,
                         }));
                     }
-                    if !earlier_source {
+                    if paged {
+                        history.extend([
+                            json!({"role": "assistant", "content": PARTIAL, "source_seq": 29}),
+                            json!({"role": "user", "content": "peer steer", "source_seq": 30,
+                                   "author_user_id": "peer"}),
+                        ]);
+                    } else if !earlier_source {
                         history.push(json!({
                             "role": "assistant", "content": "earlier durable step", "run_id": RUN,
                         }));
                     }
                     let mut last = json!({"role": "assistant", "content": PARTIAL, "run_id": RUN});
-                    if earlier_source {
+                    if paged {
+                        last["content"] = json!(FINAL);
+                        last["source_seq"] = json!(31);
+                    } else if earlier_source {
                         last["source_seq"] = json!(29);
                     }
                     history.push(last);
+                    let total = if paged { history.len() + 1 } else { history.len() };
                     retry
                         .response_tx
-                        .send(Ok(json!({"messages": history})))
+                        .send(Ok(json!({"messages": history, "total": total})))
                         .unwrap();
                     assert!(poll!(&mut recovery).is_pending());
                     let trace = rpc.try_recv().unwrap();
@@ -4038,8 +4067,9 @@ pub(crate) mod tests {
                     );
 
                     let rows = chat.messages.get_untracked();
-                    assert_eq!(rows.len(), if earlier_source { 6 } else { 7 },
+                    assert_eq!(rows.len(), if earlier_source && !paged { 6 } else { 7 },
                         "{terminal}, durable user: {durable_user}, prior source: {earlier_source}");
+                    assert_eq!(chat.history_has_more.get_untracked(), paged);
                     assert!(rows[0].attachments.is_empty());
                     assert_eq!(rows[1].content, OLD_ANSWER);
                     assert!(rows[2].attachments.is_empty());
@@ -4050,7 +4080,10 @@ pub(crate) mod tests {
                     );
                     assert_eq!(rows[3].attachments.len(), 1);
                     assert_eq!(rows[3].attachments[0].name, "local.txt");
-                    if !earlier_source {
+                    if paged {
+                        assert_eq!(rows[5].content, "peer steer");
+                        assert_eq!(rows[5].author_user_id.as_deref(), Some("peer"));
+                    } else if !earlier_source {
                         assert_eq!(rows[4].content, "earlier durable step");
                     }
                     let step = &rows[if earlier_source { 4 } else { 5 }];
@@ -4066,19 +4099,31 @@ pub(crate) mod tests {
                     let answer = rows.last().unwrap();
                     assert_eq!(answer.id, "assistant-terminal-run");
                     assert_eq!(answer.iteration, Some(2));
-                    assert_eq!(answer.content, if earlier_source { "new Think preview" } else {
-                        match (failed, durable_user) {
-                            (true, true) => "durable partial text continues live",
-                            (true, false) => "durable partial text\n\nmore live text",
-                            (false, _) => FINAL,
-                        }
+                    assert_eq!(answer.content, match (failed, earlier_source, durable_user) {
+                        (true, true, _) => preview,
+                        (true, false, true) => "durable partial text continues live",
+                        (true, false, false) => "durable partial text\n\nmore live text",
+                        (false, _, _) => FINAL,
                     });
                     assert_eq!(
                         answer.error.as_deref(),
                         failed.then_some("provider disconnected"),
                     );
-                    assert!(answer.tool_calls.is_empty());
-                    assert_eq!(answer.is_final, !earlier_source);
+                    let failed_after_tools = failed && earlier_source && !preview.is_empty();
+                    assert_eq!(answer.tool_calls.len(), usize::from(failed_after_tools));
+                    if failed_after_tools {
+                        assert_eq!(answer.tool_calls[0].tool_id, "tail-tool");
+                    }
+                    if failed {
+                        use crate::views::chat::timeline::{build_rows, TimelineRow};
+                        let timeline = build_rows(&rows, |_| 0, |_| String::new(), |_| String::new());
+                        assert!(matches!(timeline.last(), Some(TimelineRow::Message {
+                            id, role, has_plan_archive: false, tool_call_count, ..
+                        }) if id == &answer.id && role == "assistant" && *tool_call_count == answer.tool_calls.len()),
+                            "failed reply with preview {preview:?} and {} tools needs a message bubble: {timeline:?}",
+                            answer.tool_calls.len());
+                    }
+                    assert_eq!(answer.is_final, !failed || !earlier_source);
                     assert!(!answer.is_streaming);
                     let trace_payload = workspace.get_tool_payload(RUN, "trace-only").unwrap();
                     assert_eq!(trace_payload.args, Some(json!({"command": "pwd"})));
@@ -4091,15 +4136,14 @@ pub(crate) mod tests {
                     }));
                 })
             });
-            owner.cleanup();
-        }
+        owner.cleanup();
     }
 
     // Reconnect through the terminal retry, then replay the trace returned by Core.
     fn recover_completed_trace(
         history: serde_json::Value,
         trace: &[serde_json::Value],
-        observe_live_trace: bool,
+        live_trace: &[serde_json::Value],
     ) -> Vec<crate::views::chat::state::ChatMessage> {
         use crate::api::native_credentials::AttemptClock;
         use crate::state::{canvas::CanvasState, layout::WorkspaceState};
@@ -4158,17 +4202,8 @@ pub(crate) mod tests {
                 assert!(poll!(&mut recovery).is_pending());
                 let first = rpc.try_recv().unwrap();
                 assert_eq!(first.method, "chat.history");
-                if observe_live_trace {
-                    for event in trace {
-                        apply_trace_event(chat, workspace, "live", event, locale);
-                    }
-                    assert_eq!(
-                        chat.messages.with_untracked(|rows| rows
-                            .iter()
-                            .filter(|row| row.plan_archive.is_some())
-                            .count()),
-                        3
-                    );
+                for event in live_trace {
+                    apply_trace_event(chat, workspace, "live", event, locale);
                 }
                 emit(
                     "run_complete",
@@ -4237,7 +4272,7 @@ pub(crate) mod tests {
                 json!({"kind": "text_emitted", "iteration": 5, "stream": "final",
                    "text": "final", "assistant_source_seq": 29}),
             ],
-            false,
+            &[],
         );
         let visible: Vec<_> = rows
             .iter()
@@ -4264,14 +4299,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn reattach_coalesces_only_archives_from_the_same_scratchpad_call() {
+    fn reattach_coalesces_only_archives_from_the_same_scratchpad_completion() {
         use serde_json::json;
 
-        let scratchpad = |tool_id: &str| {
-            let mut call = json!({"tool_name": "scratchpad", "duration_ms": 1,
-                                  "input": {"action": "set_plan"}});
-            if !tool_id.is_empty() {
-                call["tool_id"] = json!(tool_id);
+        let scratchpad = |completion_seq: Option<u64>| {
+            let mut call = json!({"tool_id": "sk-***REDACTED***", "tool_name": "scratchpad",
+                                  "duration_ms": 1, "input": {"action": "set_plan"}});
+            if let Some(seq) = completion_seq {
+                call["scratchpad_completion_seq"] = json!(seq);
             }
             json!({"kind": "tool_call_completed", "iteration": 1, "call": call,
                 "result": {"Success": {"output": json!({"success": true, "message": "ok",
@@ -4281,33 +4316,32 @@ pub(crate) mod tests {
                 }).to_string()}}
             })
         };
-        let trace = [
-            scratchpad("seed"),
-            scratchpad("plan-1"),
-            scratchpad("plan-2"),
-            scratchpad(""),
+        let live = [scratchpad(Some(1)), scratchpad(Some(2)), scratchpad(None)];
+        let persisted = [
+            scratchpad(Some(1)),
+            scratchpad(Some(2)),
+            scratchpad(Some(3)),
+            scratchpad(None),
         ];
         let rows = recover_completed_trace(
             json!([
                 {"role": "assistant", "content": "final", "run_id": "live"}
             ]),
-            &trace,
-            true,
+            &persisted,
+            &live,
         );
         let archives: Vec<_> = rows
             .iter()
             .filter(|row| row.plan_archive.is_some())
             .collect();
-        // Both known calls have one card each. The two legacy observations have no shared identity.
+        // Completions 2 and 3 each retired a plan. Completion 2 appeared on both legs.
+        // Each legacy observation has a plan to archive but no shared event identity.
         assert_eq!(archives.len(), 4);
-        assert_eq!(
-            archives
-                .iter()
-                .map(|row| &row.id)
-                .collect::<std::collections::HashSet<_>>()
-                .len(),
-            4
-        );
+        let archive_ids: std::collections::HashSet<_> =
+            archives.iter().map(|row| row.id.as_str()).collect();
+        assert_eq!(archive_ids.len(), 4);
+        assert!(archive_ids.contains("plan-archive-scratchpad-4:live:2"));
+        assert!(archive_ids.contains("plan-archive-scratchpad-4:live:3"));
         assert!(archives
             .iter()
             .all(|r| r.plan_archive == archives[0].plan_archive));

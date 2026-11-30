@@ -483,6 +483,7 @@ fn merge_terminal_reply<'a>(
 struct ReplayPlacement {
     durable: usize,
     replay: RangeInclusive<usize>,
+    fallback_user: Option<usize>,
 }
 
 /// Collect monotonic history anchors. Each one carries the preceding replay
@@ -492,6 +493,7 @@ fn collect_replay_placements(
     durable_assistants: &HashMap<u64, usize>,
     rows: &[ChatMessage],
     replay_start: usize,
+    mut fallback_user: Option<usize>,
     replayed_text: Vec<(u64, String)>,
 ) {
     let sources: HashMap<_, _> = replayed_text
@@ -520,6 +522,9 @@ fn collect_replay_placements(
         run_placements.push(ReplayPlacement {
             durable,
             replay: group_start..=end,
+            // The durable user can be outside this window. Move only its
+            // local attachment fallback, with the first accepted anchor.
+            fallback_user: fallback_user.take().filter(|&user| user > durable),
         });
         group_start = end + 1;
         previous = Some(durable);
@@ -536,6 +541,9 @@ fn place_replayed_history(rows: &mut Vec<ChatMessage>, placements: Vec<ReplayPla
             .is_some_and(|placement| placement.durable == index)
         {
             let placement = placements.next().expect("placement exists at this row");
+            if let Some(user) = placement.fallback_user {
+                rows.push(original[user].take().expect("fallback user has one anchor"));
+            }
             let timestamp = original[index].take().and_then(|row| row.timestamp);
             let (anchor, preceding) = original[placement.replay]
                 .split_last_mut()
@@ -854,6 +862,7 @@ async fn hydrate_session_history(
             }
             let mut rendered_terminals = std::collections::HashSet::new();
             let mut durable_assistants = HashMap::new();
+            let mut fallback_terminal_users = HashMap::new();
             let mut replay_placements = Vec::new();
             for (i, m) in history.iter().enumerate() {
                 let terminal_run = m
@@ -865,7 +874,10 @@ async fn hydrate_session_history(
                         if let Some(row) =
                             attachment_rows.remove(&ChatState::attachment_row_id(run))
                         {
-                            chat.messages.update(|rows| rows.push(row));
+                            chat.messages.update(|rows| {
+                                fallback_terminal_users.insert(run, rows.len());
+                                rows.push(row);
+                            });
                         }
                     }
                 }
@@ -1025,6 +1037,8 @@ async fn hydrate_session_history(
                             &durable_assistants,
                             rows,
                             reply_start,
+                            terminal_reply
+                                .and_then(|run| fallback_terminal_users.get(run).copied()),
                             replayed_text,
                         );
                     });

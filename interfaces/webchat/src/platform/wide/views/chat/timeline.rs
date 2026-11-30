@@ -93,11 +93,9 @@ pub fn build_rows(
     let mut acc: Option<ExploreAcc> = None;
 
     for m in messages {
-        // A step is any iteration-tagged assistant bubble that is NOT the
-        // run's final answer — this includes the still-streaming current turn
-        // (`assistant-{run}` is stamped as step 1 in `start_assistant_message`).
-        // Its narration text and tool calls are derived into separate rows
-        // below instead of folding the whole bubble into one strip.
+        // Nonterminal step narration and tools render as separate rows.
+        // The streaming current turn gets an iteration from
+        // `start_assistant_message`.
         if is_step(m) {
             let run = run_id_of(m);
             if acc.as_ref().is_some_and(|a| a.run_id != run) {
@@ -246,11 +244,11 @@ fn is_final_answer(m: &ChatMessage) -> bool {
         && (m.tool_calls.is_empty() || m.is_final)
 }
 
-/// Whether this bubble folds into the step strip: any iteration-tagged
-/// assistant turn that isn't the final answer (finalized intermediates, the
-/// streaming current step, tool-only or empty placeholder turns).
+/// Whether this bubble folds into the step strip: an iteration-tagged
+/// assistant turn with no final answer or error. Failed replies use the
+/// message bubble to show the error alongside any preview and tools.
 fn is_step(m: &ChatMessage) -> bool {
-    m.role == "assistant" && m.iteration.is_some() && !is_final_answer(m)
+    m.role == "assistant" && m.iteration.is_some() && m.error.is_none() && !is_final_answer(m)
 }
 
 /// Stable `<For>` key for a timeline row.

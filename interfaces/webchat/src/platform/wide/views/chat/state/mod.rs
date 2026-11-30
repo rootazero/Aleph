@@ -1051,14 +1051,10 @@ impl ChatState {
         self.archive_plan(gate, None);
     }
 
-    pub(crate) fn archive_scratchpad_plan(&self, run_id: &str, tool_id: &str) {
-        // The length prefix keeps the two opaque IDs unambiguous.
-        let id = (!run_id.is_empty() && !tool_id.is_empty()).then(|| {
-            format!(
-                "plan-archive-scratchpad-{}:{run_id}:{tool_id}",
-                run_id.len()
-            )
-        });
+    pub(crate) fn archive_scratchpad_plan(&self, run_id: &str, completion_seq: Option<u64>) {
+        let id = completion_seq
+            .filter(|_| !run_id.is_empty())
+            .map(|seq| format!("plan-archive-scratchpad-{}:{run_id}:{seq}", run_id.len()));
         self.archive_plan(ArchiveGate::Activity, id);
     }
 

@@ -54,6 +54,7 @@ impl From<LoopTraceEvent> for aleph_protocol::AgentTraceEvent {
                     tool_name: call.tool_name,
                     input: call.input,
                     duration_ms: call.duration_ms,
+                    scratchpad_completion_seq: call.scratchpad_completion_seq,
                     // `LoopTraceEvent` carries no presentation, so a trace row
                     // never stores one. `trace.by_runs` fills this hole at
                     // replay time from the session event store, joining on
@@ -338,6 +339,7 @@ mod tests {
                 tool_name: "bash".into(),
                 input: serde_json::json!({"command": "ls"}),
                 duration_ms: 12,
+                scratchpad_completion_seq: None,
             },
             result: crate::tools::runtime::ToolResult::Error {
                 error: "boom".into(),
