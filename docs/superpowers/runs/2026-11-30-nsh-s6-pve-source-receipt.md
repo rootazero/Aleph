@@ -152,6 +152,27 @@ Ubuntu 24.04 x86_64 从 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 及其锁定�
 | Accessibility tree | `00472b13ce2dd8c49d7510dfa1290a99207fe6bf6dd6c1665ea5af9adf512f5f` |
 | Window screenshot | `048a0f24464a76292e07aa98cfad5879672d5b40ae7ea80a3f06462230827335` |
 
+## Linux 原生入口归档演练 / Linux native-entry archive rehearsal
+
+在 Debian-test 上用 Ubuntu 24.04 amd64 容器运行发行打包脚本。源提交为 `a866918b6bc95374ebe410f60c60815c1f67d8c7`，子模块保持该提交的锁定版本。隔离副本启用 TSX，提前注册原生组件，加载完整 UI 注册表，并让随包 Core 使用本地 IPC。归档构建退出码 0。Debian 13.8 的独立 Xvfb、D-Bus、Openbox 和 loopback 网络会话使用 GTK 4.18.6，未启动 Secret Service。缩短磁盘上的 `TMPDIR` 后，随包 Core 的 `/health` 返回成功，Panel 通过 `desktop-ipc` 显示 `Connected`。
+
+The release packaging script ran in an Ubuntu 24.04 amd64 container on Debian-test. The isolated overlay enabled the native TSX entry on the pinned source and submodules. The package build exited 0. The extracted package ran under Debian 13.8 with GTK 4.18.6, a private Xvfb/Openbox desktop, D-Bus and loopback, and no Secret Service. A short disk-backed `TMPDIR` allowed the bundled Core to start and the Panel connected over `desktop-ipc`.
+
+两个启动样本中，同一个 Aleph PID 同时拥有一扇空白大窗口和一扇 1 × 1 像素的窗口。手动放大后者可见 Overview，AT-SPI 可打开 Chat，读到 `Message Aleph` 和 `No messages yet`。输入探针选中了不实现 AT-SPI Text 接口的分组后失败。随后一次复测在等待启动时退出 124，按可执行文件与 `ALEPH_HOME` 确认归属后停止遗留进程。默认窗口、真实输入和正常退出验收仍待完成。
+
+Two launches each exposed a large blank window and a 1 × 1 window for the same Aleph PID. Resizing the latter made Overview visible. The accessible Chat pane exposed the composer label and empty history. The input probe selected a grouping without the AT-SPI Text interface, and a subsequent launch timed out. The remaining owned processes were stopped after checking their paths and fixture environment. Default window presentation, input and normal shutdown remain open.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Isolated source patch | `1c01a3c2b9fa33ba535aa9ed8db8935de6a998ab85c34648755820c2a3825fe1` |
+| Build transcript | `efec3b5759d9ba2c4002215055aed563c04b66db8404fbbc1cc1af215354d1d8` |
+| Ubuntu x64 native-entry archive | `05c750b9e7bef86a8128fde66b0d249ae689451f6d8e6960cb1de9b9bd6bb919` |
+| Extracted Aleph launcher | `1e1c5807fb68f70fc16038f118db6ec9059defb22c2dd2b58dbb77f11148bdfd` |
+| Extracted Core | `14e4cff864f2a93026e2036f58382bebedcae134055531acffb92ea89a564076` |
+| Debian measured-window transcript | `838a0b50b8b70c297b04f0bc43acb4ba7db5e5492b0a9a769f0a133588ad2d5a` |
+| Debian accessible Chat | `05e68bcbdfce73982c91bc0540d7818cc5d8da59518ea92894b7dc8fadffcb35` |
+| Debian screenshot after manual resize | `8f322f39c194f3107d7989127e102b5957fe10b560e2f6118d0987a61188572c` |
+
 ## Debian x86_64 原生编译 / Debian x86_64 native build
 
 Debian 13.8 在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 和已核对子模块上，以 Rust 1.99.1 单任务运行 `cargo build --locked --release -p alephcore --bin aleph-server` 和 `cargo build --locked --release -p aleph-nsh-shell --features tsx-panel`。Core 用时 39m 04s，宿主用时 17m 55s，两条命令均退出 0。编译期间启用隔离 ext4 临时文件的 12 GiB swap，结束后停用并删除。随后 `swapon --show` 为空。 / Debian 13.8 built the pinned Core and TSX host with Rust 1.99.1, one Cargo job and the original locked release profile. Both commands exited 0. A temporary 12 GiB swap file on ext4 was disabled and removed afterward, and `swapon --show` returned no entries.
