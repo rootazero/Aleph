@@ -460,6 +460,16 @@ def main():
                 if attachment is not None:
                     evidence = fixture_provider.verify_archived_attachment(aleph, attachment)
                     print('PASS GTK attachment:', json.dumps(evidence), flush=True)
+                    activate(shell.pid, 'Open conversation files')
+                    activate(shell.pid, f'Preview {attachment.name}')
+                    content = attachment.read_text(encoding='utf-8').strip()
+                    observe(shell.pid, lambda item: (item.name or '').strip() == content,
+                            'archived text preview')
+                    activate(shell.pid, 'Back to files')
+                    observe(shell.pid, lambda item: item.name == f'Preview {attachment.name}',
+                            'archived file after leaving preview')
+                    activate(shell.pid, 'Close conversation files')
+                    observe(shell.pid, lambda item: item.name == 'Message', 'composer after closing files')
                 if args.observation:
                     exercise_observation(shell.pid, aleph)
                 if args.team_details:
