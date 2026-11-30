@@ -18,4 +18,21 @@ macOS 整包已在隔离目录解开。`CFBundleShortVersionString` 为 `26.9.1`
 
 在 Debian-test 13.8 x86_64 重新校验上表 AppImage 的 SHA-256。原文件以 `APPIMAGE_EXTRACT_AND_RUN=1` 在隔离 HOME、Xvfb、D-Bus 与 Openbox 中运行，X11 列出 `Aleph` 窗口，包内 Core 在 loopback 的 `/health` 和带旧 Panel 资源的 `/` 返回 200，夹具清理后端口关闭。首轮遇到窗口管理器尚未初始化的竞态，第二轮等候 Window Manager 并通过。运行日志 SHA-256 为 `e5d0f586ede45c5c60e0d17f88695ec4aae2a634f12deb96e6671fa0f1622c53`。 / The exact verified AppImage launched on Debian 13.8 x86-64 in an isolated desktop session. The Aleph X11 window was visible, the bundled Core served health and the legacy Panel root, and the fixture confirmed listener cleanup. The successful retry allowed the window manager to initialize.
 
-macOS 与 Windows 的旧整包实装、三平台正式 NSH 候选验签与升级，以及整包和 SQLite 数据回退仍需验收。 / Installed launches of the old macOS and Windows packages, the signed NSH upgrade on all three platforms, and whole-package and SQLite rollback remain open.
+## macOS Core 与 SQLite 快照 / macOS Core and SQLite snapshot
+
+在独立 macOS arm64 配置下，用上述旧归档的 Core 创建有真实回复的会话 `agent:main:main:s1`。正常退出后复制整份资料，再切到候选 Core `5c54a2c0add37ec06809ecee91c66a730c240cd2846696976f80446ec3975955`。候选读回旧消息，并在同一会话提交和读回第二轮。候选构建来源见[预览回执 / Preview receipt](2026-11-30-nsh-s6-preview-bookmarks-receipt.md)。
+
+The Core from the old arm64 archive created `agent:main:main:s1` with a real reply in an isolated profile. After shutdown, the fixture copied the full profile and started the identified candidate Core, which read the old turn and committed and read a second turn in the same session.
+
+- 旧 Core 直接打开升级后的资料只读到旧轮次。`security.db` 的 `user_version` 在旧版为 17，候选启动后为 19，旧 Core 直接重开后为 17。再启动候选，仍能在同一会话读回两轮。 / The old Core on the upgraded profile returned only the old turn. The observed `security.db` versions were 17 with the old Core, 19 after the candidate, and 17 after the in-place downgrade. Reopening the candidate still returned both turns.
+- 保存升级后的隔离副本，再恢复升级前快照，从旧 Core 读回原会话及回复。五次进程退出均为 0，监听均释放，记录的 SQLite 文件均通过只读 `PRAGMA quick_check`，恢复后各库版本与升级前一致。 / The fixture kept the upgraded profile separately and restored the pre-upgrade snapshot. The old Core returned the original conversation and reply. All five processes exited 0 and closed their listeners. The checked databases passed read-only `PRAGMA quick_check`, and their restored user versions matched the pre-upgrade values.
+- 早期试验在会话尚未提交时读到 `-32009`，另一次旧 Core 停止超时，夹具随后清理了进程。最终夹具等候已提交的回复和空闲会话。 / An early read raced session creation and returned `-32009`. A separate old-Core shutdown timed out, and the fixture cleaned up the process. The passing run waited for committed replies and an idle session.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Round-trip result | `38a34d31f8220b3d1f080e5138d7fd2d576c37c6d4141b3eeb15d13f509d426b` |
+| Passing run log | `8b3358b5db59097e5122922be95075fb6770778ac09c204dda29d176ececadb5` |
+| First in-place downgrade finding | `96ca06827f73f14c2f6a62fa26b83b28b777acff6be130f684e7bcd60c8ad74d` |
+| Fixture Python | `f5251a3f99d43e8f7c119d7c8dfce1b0ae3925c1494d9c9cff64e0832c929d0c` |
+
+此回执证明独立 Core 对会话与快照的行为。macOS 和 Windows 旧整包实装、正式三平台 NSH 候选验签与升级、已配对设备迁移及实装整包回退仍待验收。 / This receipt covers standalone Core behavior for the fixture conversation and snapshot. Old macOS and Windows installed launches, signed NSH upgrades across three platforms, installed device identity continuity, and installed whole-package rollback remain open.
