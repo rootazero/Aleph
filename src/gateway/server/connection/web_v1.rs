@@ -49,6 +49,7 @@ use crate::{
     gateway::{
         handlers::system_hello,
         lane::ChannelClass,
+        origin_policy::{one_header, request_authority},
         protocol::{
             JsonRpcRequest, JsonRpcResponse, AUTH_REQUIRED, INTERNAL_ERROR, METHOD_NOT_FOUND,
         },
@@ -247,32 +248,12 @@ fn panel_routes(dir: &Path) -> Router {
         ))
 }
 
-fn one_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
-    let mut values = headers.get_all(name).iter();
-    let value = values.next()?.to_str().ok()?;
-    values.next().is_none().then_some(value)
-}
-
 fn same_origin<'a>(headers: &'a HeaderMap, uri: &Uri) -> Option<&'a str> {
     if uri.query().is_some() {
         return None;
     }
     let origin = one_header(headers, header::ORIGIN)?;
-    let host = one_header(headers, header::HOST);
-    if headers.contains_key(header::HOST) && host.is_none() {
-        return None;
-    }
-    let authority = uri.authority().map(|authority| authority.as_str());
-    if let (Some(host), Some(authority)) = (host, authority) {
-        if !host.eq_ignore_ascii_case(authority) {
-            return None;
-        }
-    }
-    let authority = authority.or(host)?;
-    // A URL's authority must not be interpreted as a path or username.
-    if authority.contains(['@', '/', '\\', '?', '#']) {
-        return None;
-    }
+    let authority = request_authority(headers, uri)?;
     let expected = url::Url::parse(&format!("https://{authority}/")).ok()?;
     (expected.origin().ascii_serialization() == origin).then_some(origin)
 }
