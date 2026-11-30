@@ -52,3 +52,9 @@ Debian 13.8 的 Rust 1.99.1 报告 `x86_64-unknown-linux-gnu`，已安装 WASM t
 | `debian-resumed-preflight.log` | `db754c729a38b966bd63cb9a46d4e4618fa68a5fce8d6c4470d734ab6653f6be` |
 
 Debian 编译、GTK 实机运行和 Ubuntu 24.04 正式候选包复验各需运行回执。 / Debian builds, GTK runtime and the Ubuntu 24.04 release candidate on Debian each require runtime evidence.
+
+在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 的固定检出上，`just panel-tsx-test` 通过 NSH 173 项、Node Web host 46 项和 `nsh check`。紧接的 `panel-tsx-web` 在 `zstd-sys` 找不到 `llvm-ar` 时退出 1。系统已有 `/usr/lib/llvm-19/bin/llvm-ar`，版本 19.1.7。复跑仅在隔离构建进程的 PATH 加入该目录，GTK QA 等待新的构建退出码。 / The pinned checkout passed 173 NSH tests, 46 Node Web host tests and `nsh check`. The subsequent Web build exited 1 when `zstd-sys` could not find `llvm-ar` by name. Debian already supplied LLVM 19.1.7. The retry adds its binary directory to the build process PATH and queues GTK QA on the new build result.
+
+| 文件 / File | SHA-256 |
+| --- | --- |
+| `debian-build-missing-archiver.log` | `c0929c8a7f5716b153af3ad56c23771aa330613e2d995880dc8d0bbe4dcfc002` |
