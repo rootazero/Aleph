@@ -30,6 +30,7 @@ pub mod explain;
 pub mod extensions;
 pub mod flush;
 pub mod insights;
+mod markdown_frontmatter;
 pub mod namespace;
 pub mod note_retrieval;
 pub mod notes;
@@ -61,8 +62,8 @@ pub use compression::{
     CompressionScheduler, CompressionService, CompressionTrigger, SchedulerConfig,
 };
 pub use context::{
-    compute_parent_path, CognitiveLayer, CompressionResult, FactSource, FactSpecificity,
-    MemoryCategory, MemoryFact, MemoryLayer, NoteType, TemporalScope,
+    CognitiveLayer, CompressionResult, FactSource, FactSpecificity, MemoryCategory, MemoryFact,
+    MemoryLayer, NoteType, TemporalScope, compute_parent_path,
 };
 pub use context_comptroller::{
     ArbitratedContext, ComptrollerConfig, ContextComptroller, TokenBudget,
@@ -70,10 +71,11 @@ pub use context_comptroller::{
 pub use dreaming::{DailyInsight, DreamStatus};
 pub use embedding_manager::EmbeddingManager;
 pub use embedding_provider::{
-    create_provider as create_embedding_provider, truncate_and_normalize, EmbeddingProvider,
-    RemoteEmbeddingProvider,
+    EmbeddingProvider, RemoteEmbeddingProvider, create_provider as create_embedding_provider,
+    truncate_and_normalize,
 };
 pub use events::{
+    EventActor, MemoryEvent, MemoryEventEnvelope,
     commands::{
         ConsolidateCommand, CreateNoteCommand, DeleteNoteCommand, InvalidateNoteCommand,
         RecordNoteAccessCommand, RestoreNoteCommand, UpdateContentCommand,
@@ -81,19 +83,18 @@ pub use events::{
     handler::{DivergentFact, MemoryCommandHandler, ReconcileReport},
     projector::fold_events_to_note,
     traveler::MemoryTimeTraveler,
-    EventActor, MemoryEvent, MemoryEventEnvelope,
 };
 pub use explain::{ExplainedEvent, FactExplanation};
-pub use insights::{aggregate_tool_usage, ToolBreakdown, ToolUsageReport};
+pub use insights::{ToolBreakdown, ToolUsageReport, aggregate_tool_usage};
 pub use namespace::NamespaceScope;
 pub use ripple::{RippleConfig, RippleResult, RippleTask};
 pub use scratchpad::{PlanItem, PlanItemStatus, ScratchpadManager, ScratchpadSnapshot};
-pub use streaming_scrubber::{StreamingContextScrubber, DEFAULT_CLOSE_TAG, DEFAULT_OPEN_TAG};
+pub use streaming_scrubber::{DEFAULT_CLOSE_TAG, DEFAULT_OPEN_TAG, StreamingContextScrubber};
 pub use transcript_indexer::{TranscriptIndexer, TranscriptIndexerConfig};
 // SQLite store types (Phase 3)
+pub use store::MemoryBackend;
 pub use store::sqlite::SqliteMemoryBackend;
 pub use store::types::ScoredFact;
-pub use store::MemoryBackend;
 // Workspace types are now canonical in gateway::agent_env; re-export for backward compatibility
 pub use crate::gateway::agent_env::{AgentEnv, AgentEnvContext, AgentEnvFilter, DEFAULT_AGENT};
 pub use session_compactor::{CompressResult, SessionCompactor, SessionCompactorConfig};

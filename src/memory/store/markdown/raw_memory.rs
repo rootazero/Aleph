@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use rusqlite::{
-    params, params_from_iter, types::Value, Connection, OptionalExtension, TransactionBehavior,
+    Connection, OptionalExtension, TransactionBehavior, params, params_from_iter, types::Value,
 };
 
 use crate::error::AlephError;
@@ -16,8 +16,8 @@ use crate::memory::store::raw_memory::{
     CorrectionStatusCursor, RawMemory, RawMemorySource, RawMemoryStore, SequencedCorrection,
 };
 
-use super::utils::compute_sha256;
 use super::MarkdownSessionStore;
+use super::utils::compute_sha256;
 
 fn storage_error(error: impl std::fmt::Display) -> AlephError {
     AlephError::other(format!("Markdown raw memory: {error}"))
@@ -146,10 +146,13 @@ fn read_memory(
     let path = memory_file(base, agent, file_id)?;
     let text = std::fs::read_to_string(&path)
         .map_err(|e| storage_error(format!("read {}: {e}", path.display())))?;
-    let (header, body) = text
-        .strip_prefix("---\n")
-        .and_then(|text| text.split_once("\n---\n"))
-        .ok_or_else(|| storage_error(format!("invalid frontmatter in {}", path.display())))?;
+    let (header, body) =
+        crate::memory::markdown_frontmatter::split_frontmatter(&text).map_err(|error| {
+            storage_error(format!(
+                "invalid frontmatter in {}: {error:?}",
+                path.display()
+            ))
+        })?;
     let mut metadata: serde_json::Value = crate::yaml::from_str(header).map_err(storage_error)?;
     let fields = metadata
         .as_object_mut()
@@ -266,7 +269,9 @@ impl MarkdownSessionStore {
             return Ok(Vec::new());
         }
         let order = if newest_first { "DESC" } else { "ASC" };
-        let mut sql = format!("SELECT id, agent_id, file_id, is_processed FROM raw_memory_index WHERE {predicate} ORDER BY created_at {order}, rowid {order}");
+        let mut sql = format!(
+            "SELECT id, agent_id, file_id, is_processed FROM raw_memory_index WHERE {predicate} ORDER BY created_at {order}, rowid {order}"
+        );
         if needle.is_none() {
             sql.push_str(" LIMIT ?");
             values.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
