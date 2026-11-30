@@ -116,6 +116,8 @@
 
 ### Task 4 — 在隔离候选证明正式 Web 入口 / Prove production URLs in staging
 
+- [x] 候选 Cron 在两种 TLS、390/1100 px 实测任务历史、新建、改名和告警编辑，报告记录业务页面的实际视口。 / Verified candidate Cron history, creation, rename and alert editing at measured 390/1100 px over both TLS paths. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选-cron-双视口--candidate-cron-at-both-widths)
+
 - [x] 旧 `/dashboard/cron` 在宽屏核验 operator 历史和改名持久化、member 拒绝，在 390 px 核验 Dashboard 菜单。 / Verified the legacy Cron history and rename for the operator, member denial at wide width, and the Dashboard menu at 390 px. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-cron-入口--legacy-cron-entry)
 
 - [x] 验证开启候选书签时旧 Usage 与 Runtimes 仍提供团队选择和实际刷新。 / Verified the legacy Usage team selector and Runtimes rescan with preview bookmarks enabled on native TLS at 1100 px. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
