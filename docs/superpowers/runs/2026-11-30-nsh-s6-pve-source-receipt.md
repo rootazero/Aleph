@@ -80,7 +80,20 @@ Debian 编译、GTK 实机运行和 Ubuntu 24.04 正式候选包复验各需运�
 | `panel-assets.sha256`（125 文件 / files） | `5e790bd2936519f926633316377bac48c85be17572f41b01b26b1dcdaf3d38f8` |
 | `debian-panel-assets-verification.log` | `be9ba2db6e1506c0de2f8d6fd6d245140d412b2739fba4fbc072e60064583bb4` |
 
-首轮 release Core 编译被 Debian 内核 OOM 终止，失败日志 SHA-256 为 `25b00ce26abbb8a470fdb7874391eacfb9bc405774b9c4b44e604e42c3440638`。Core、原生 GTK 和 Ubuntu 24.04 正式候选包另行验收。 / The kernel terminated the first release Core build for memory pressure. Core, native GTK and the Ubuntu 24.04 release candidate on Debian have separate acceptance gates.
+首轮 release Core 编译被 Debian 内核 OOM 终止，失败日志 SHA-256 为 `25b00ce26abbb8a470fdb7874391eacfb9bc405774b9c4b44e604e42c3440638`。 / The Debian kernel killed the first release Core build for running out of memory.
+
+## Debian x86_64 原生编译 / Debian x86_64 native build
+
+Debian 13.8 在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 和已核对子模块上，以 Rust 1.99.1 单任务运行 `cargo build --locked --release -p alephcore --bin aleph-server` 和 `cargo build --locked --release -p aleph-nsh-shell --features tsx-panel`。Core 用时 39m 04s，宿主用时 17m 55s，两条命令均退出 0。编译期间启用隔离 ext4 临时文件的 12 GiB swap，结束后停用并删除。随后 `swapon --show` 为空。 / Debian 13.8 built the pinned Core and TSX host with Rust 1.99.1, one Cargo job and the original locked release profile. Both commands exited 0. A temporary 12 GiB swap file on ext4 was disabled and removed afterward, and `swapon --show` returned no entries.
+
+| 验证项 / Evidence | SHA-256 |
+| --- | --- |
+| `aleph-server`，x86-64 ELF PIE，`aleph-server 26.9.1` | `e310ed230c0cedc36b1c5fc534282aec5fa592dd6e33c970a6e1f0bfa6cc4a0e` |
+| `aleph-nsh-shell`，x86-64 ELF PIE | `e9f129a436623834f20de8e7e7a22a151d1236e66fdc3f0ff88eb718c36b9dc5` |
+| `swap-release-build.log` | `50345428fc8a1cf7cf813bc1cc2ba266d69199eefd46b789ec752ff9d4de06b9` |
+| `debian-swap-release-build.sh` | `4d737d17e93ec7c8c942c0d54e66f8bdb0156a927902ebdec2645a8654eb2293` |
+
+原生 GTK 首轮的 fixture 目录允许同组写入（`0775`），Core 拒绝绑定 IPC。IME 也在设定引擎前未连上 IBus。两者各自复验中。Ubuntu 24.04 正式候选包的 Debian 实装另列。 / The first GTK fixture used a group-writable `0775` ancestor, so Core refused to bind IPC. The IME fixture also failed to connect to IBus before setting the engine. Both are being retested independently. Installation of the Ubuntu 24.04 release candidate on Debian remains a separate gate.
 
 ## Windows 同账户 Named Pipe / Windows same-account Named Pipe
 
