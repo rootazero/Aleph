@@ -45,6 +45,8 @@ use crate::session::events::{
     EventSeq, ParkReason, RunEnvelopeSnapshot, SessionEvent, SessionEventRecord, Timestamp, TurnId,
 };
 use crate::session::store::{MarkerSlice, UndecodableRecord};
+use crate::session::store::{RecoveryEvents, RetiredToolExecutions};
+use crate::session::tool_execution::{self, ToolExecutionEvidence, ToolExecutionState};
 use crate::tools::descriptor::ToolCallIdentity;
 
 /// One thing a session log says that it must not say.
@@ -305,6 +307,7 @@ pub enum DanglingProvenance {
 /// A tool call that crossed the dispatch line and never got a receipt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DanglingCall {
+    pub execution: ToolExecutionState,
     pub call_id: String,
     pub tool_name: String,
     pub turn_id: TurnId,
@@ -611,6 +614,34 @@ struct Dispatch<'a> {
 /// a log with no `RunStarted` holds exactly one run's worth of events, so the
 /// whole log IS the scope). Provenance is decided against `open_run`.
 pub fn reduce_run(events: &[SessionEventRecord]) -> Result<RunReduction, LogContradiction> {
+    reduce_run_with_retirement(events, &RetiredToolExecutions::default())
+}
+
+/// Fold a recovery snapshot without bringing retired payloads into the run.
+pub fn reduce_recovery_run(snapshot: &RecoveryEvents) -> Result<RunReduction, LogContradiction> {
+    reduce_run_with_retirement(&snapshot.events, &snapshot.retired_tool_executions)
+}
+
+fn reduce_run_with_retirement(
+    events: &[SessionEventRecord],
+    retired: &RetiredToolExecutions,
+) -> Result<RunReduction, LogContradiction> {
+    let mut execution = std::collections::HashMap::<_, ToolExecutionEvidence<'_>>::new();
+    for record in events {
+        if let Some(key) = tool_execution::call_key(&record.event) {
+            execution
+                .entry(key)
+                .or_default()
+                .observe(record.seq, &record.event);
+        }
+    }
+    let state_for = |turn_id, call_id| {
+        execution
+            .get(&(turn_id, call_id))
+            .map_or(ToolExecutionState::Legacy, |e| {
+                e.recovery_state(retired.contains(turn_id, call_id))
+            })
+    };
     validate_slice(events)?;
 
     let mut contradictions: Vec<LogContradiction> = Vec::new();
@@ -711,12 +742,15 @@ pub fn reduce_run(events: &[SessionEventRecord]) -> Result<RunReduction, LogCont
                 if after_finish_without_start && saw_run_started && unmarked_first.is_none() {
                     unmarked_first = Some(record.seq);
                 }
-                if dispatches.iter().any(|d| d.call_id == call_id) {
-                    let prior: Vec<EventSeq> = dispatches
-                        .iter()
-                        .filter(|d| d.call_id == call_id)
-                        .map(|d| d.seq)
-                        .collect();
+                let same_call = |d: &&Dispatch<'_>| {
+                    d.call_id == call_id
+                        && (d.turn_id == *turn_id
+                            || (state_for(d.turn_id, d.call_id) == ToolExecutionState::Legacy
+                                && state_for(*turn_id, call_id) == ToolExecutionState::Legacy))
+                };
+                let prior: Vec<EventSeq> =
+                    dispatches.iter().filter(same_call).map(|d| d.seq).collect();
+                if !prior.is_empty() {
                     note_duplicate(
                         &mut contradictions,
                         call_id,
@@ -792,8 +826,22 @@ pub fn reduce_run(events: &[SessionEventRecord]) -> Result<RunReduction, LogCont
                     d.parked = None;
                 }
             }
-            SessionEvent::ToolResult { call_id, .. } | SessionEvent::ToolError { call_id, .. } => {
-                match dispatches.iter_mut().rev().find(|d| d.call_id == call_id) {
+            SessionEvent::ToolResult {
+                turn_id, call_id, ..
+            }
+            | SessionEvent::ToolError {
+                turn_id, call_id, ..
+            } => {
+                let state = state_for(*turn_id, call_id);
+                let dispatch = dispatches.iter_mut().rev().find(|d| {
+                    d.call_id == call_id
+                        && if state == ToolExecutionState::Legacy {
+                            state_for(d.turn_id, d.call_id) == ToolExecutionState::Legacy
+                        } else {
+                            d.turn_id == *turn_id
+                        }
+                });
+                match dispatch {
                     None => contradictions.push(LogContradiction::ReceiptWithoutDispatch {
                         call_id: call_id.clone(),
                         seq: record.seq,
@@ -860,6 +908,15 @@ pub fn reduce_run(events: &[SessionEventRecord]) -> Result<RunReduction, LogCont
     let open_seq = open_run.as_ref().map(|facts| facts.seq);
     let mut dangling = Vec::new();
     for d in dispatches.iter().filter(|d| d.answered.is_none()) {
+        let execution_state = state_for(d.turn_id, d.call_id);
+        if execution_state != ToolExecutionState::Legacy
+            && execution
+                .get(&(d.turn_id, d.call_id))
+                .and_then(ToolExecutionEvidence::request)
+                != Some(d.seq)
+        {
+            continue;
+        }
         let provenance = match open_seq {
             Some(open) if d.seq > open => DanglingProvenance::ThisRestart,
             _ => DanglingProvenance::EarlierRun,
@@ -875,7 +932,12 @@ pub fn reduce_run(events: &[SessionEventRecord]) -> Result<RunReduction, LogCont
             tool_name: d.tool_name.to_string(),
             turn_id: d.turn_id,
             identity: d.identity,
-            effective_input: d.effective_input.clone(),
+            effective_input: if execution_state == ToolExecutionState::Legacy {
+                d.effective_input.clone()
+            } else {
+                None
+            },
+            execution: execution_state,
             seq: d.seq,
             provenance,
             denied: d.denied,

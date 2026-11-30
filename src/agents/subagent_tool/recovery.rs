@@ -1541,6 +1541,7 @@ mod tests {
 
     fn dangling(tool_name: &str, denied: bool) -> DanglingCall {
         DanglingCall {
+            execution: crate::session::ToolExecutionState::Legacy,
             call_id: format!("call-{tool_name}"),
             tool_name: tool_name.to_string(),
             turn_id: TurnId::new_v4(),
