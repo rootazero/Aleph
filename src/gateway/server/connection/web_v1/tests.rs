@@ -1175,3 +1175,79 @@ async fn v1_event_bus_overflow_warns_and_closes() {
     server.abort();
     outcome.expect("receiver should warn and close after the live bus overruns");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn legacy_ws_event_bus_overflow_warns_and_closes() {
+    use futures::{SinkExt, StreamExt};
+    use serde_json::{json, Value};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::{
+        client_async,
+        tungstenite::{protocol::frame::coding::CloseCode, Message},
+    };
+
+    let (mut gateway, _, manager) = fixture(false);
+    gateway.config.ping_interval_secs = 1;
+    let bus = gateway.event_bus.clone();
+    let stop = CancellationToken::new();
+    let app = gateway.network_router(gateway.build_shared_state(), stop.clone(), false);
+    let ticket = manager
+        .create_bootstrap_ticket(None, Some("member-fixture"))
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        let (mut socket, _) = client_async(format!("ws://{addr}/ws"), TcpStream::connect(addr).await.unwrap()).await.unwrap();
+        socket.send(Message::Text(json!({"jsonrpc":"2.0", "id":1, "method":"connect", "params":{
+            "device_id":"legacy-overflow-fixture", "device_name":"Legacy WS fixture", "bootstrap_ticket":ticket
+        }}).to_string().into())).await.unwrap();
+        let connected = loop {
+            if let Message::Text(text) = socket.next().await.unwrap().unwrap() {
+                let value: Value = serde_json::from_str(&text).unwrap();
+                if value["id"] == 1 { break value; }
+            }
+        };
+        assert_eq!(connected["result"]["authorized"], true);
+        let event = json!({"jsonrpc":"2.0", "method":"stream.run_accepted", "params":{
+            "type":"run_accepted", "run_id":"legacy-lag-fixture", "session_key":"agent:main:main:qa"
+        }}).to_string();
+        for _ in 0..2048 {
+            assert!(bus.publish(&event) > 0);
+        }
+        let mut warning = None;
+        while let Some(frame) = socket.next().await {
+            match frame.unwrap() {
+                Message::Text(text) => {
+                    let value: Value = serde_json::from_str(&text).unwrap();
+                    if value["params"]["topic"] == "connection.warning" {
+                        warning = Some(value["params"]["data"].clone());
+                    }
+                }
+                Message::Close(Some(close)) => {
+                    assert_eq!(close.code, CloseCode::Policy);
+                    assert_eq!(close.reason, "slow consumer");
+                    let warning = warning.expect("warning precedes the close frame");
+                    assert_eq!(warning["reason"], "events_overflow");
+                    assert_eq!(warning["advice"], "reconnect");
+                    assert!(warning["dropped"].as_u64().unwrap() > 0);
+                    assert_eq!(warning["total_overflow"], warning["dropped"]);
+                    eprintln!("real /ws receiver warning {warning}; close {close:?}");
+                    return;
+                }
+                _ => {}
+            }
+        }
+        panic!("legacy /ws closed without the policy close frame");
+    }).await;
+    stop.cancel();
+    server.abort();
+    outcome.expect("legacy /ws overflow watchdog must warn and close");
+}
