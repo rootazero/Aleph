@@ -3527,7 +3527,14 @@ pub(crate) mod tests {
         use futures::{pin_mut, poll};
         use serde_json::json;
 
-        for supersession in ["window", "selection", "selection ABA", "epoch", "failure"] {
+        for supersession in [
+            "window",
+            "selection",
+            "selection ABA",
+            "mode",
+            "epoch",
+            "failure",
+        ] {
             let owner = leptos::prelude::Owner::new();
             owner.with(|| {
                 futures::executor::block_on(async {
@@ -3566,6 +3573,7 @@ pub(crate) mod tests {
                                 sessions.activate(chat, conv);
                             }
                         }
+                        "mode" => chat.room_project_id.set(Some("room".into())),
                         "epoch" => dash.connection_epoch.set(8),
                         "failure" => {}
                         _ => unreachable!(),
@@ -3578,7 +3586,8 @@ pub(crate) mod tests {
                         }]}))
                     };
                     history.response_tx.send(response).unwrap();
-                    recovery.await;
+                    assert!(poll!(&mut recovery).is_ready(), "{supersession}");
+                    assert!(rpc.try_recv().is_err(), "{supersession}");
                     let expected = if supersession == "selection" {
                         "new selection transcript"
                     } else {
@@ -3609,7 +3618,14 @@ pub(crate) mod tests {
         use serde_json::json;
         use std::sync::Arc;
 
-        for interruption in [None, Some("history"), Some("trace")] {
+        for (interruption, supersession) in [
+            (None, None),
+            (Some("history"), None),
+            (Some("trace"), None),
+            (Some("history"), Some("selection")),
+            (Some("trace"), Some("epoch")),
+            (Some("history"), Some("second terminal")),
+        ] {
             let owner = leptos::prelude::Owner::new();
             owner.with(|| {
                 futures::executor::block_on(async {
@@ -3631,7 +3647,9 @@ pub(crate) mod tests {
                         || panic!("no live trace rendering in this fixture"),
                     );
                     let emit = |event: &str, mut params: serde_json::Value| {
-                        params["run_id"] = json!("live");
+                        if params.get("run_id").is_none() {
+                            params["run_id"] = json!("live");
+                        }
                         params["session_key"] = json!(RECOVERY_SESSION);
                         assert!(super::dispatch_received_notification(
                             dash,
@@ -3666,8 +3684,21 @@ pub(crate) mod tests {
                     let finish = || {
                         emit(
                             "run_complete",
-                            json!({"summary": {"final_response": "new terminal response"}}),
-                        )
+                            json!({"summary": {
+                                "final_response": "new terminal response",
+                                "context_tokens": 73, "context_window": 100
+                            }}),
+                        );
+                        match supersession {
+                            Some("selection") => {
+                                const OTHER: &str = "agent:main:main:elsewhere";
+                                sessions.adopt_session(chat, "main", OTHER, || "Elsewhere".into());
+                                chat.session_key.set(Some(OTHER.into()));
+                                chat.push_user_message("new selection transcript");
+                            }
+                            Some("epoch") => dash.connection_epoch.set(8),
+                            _ => {}
+                        }
                     };
                     if interruption == Some("history") {
                         finish();
@@ -3680,12 +3711,13 @@ pub(crate) mod tests {
                                           "run_id": "old", "context_tokens": 10}]
                         })))
                         .unwrap();
-                    if poll!(&mut recovery).is_pending() {
+                    if interruption != Some("history") {
+                        assert!(poll!(&mut recovery).is_pending());
                         let trace = rpc.try_recv().unwrap();
                         assert_eq!(trace.method, "trace.by_runs");
                         if interruption == Some("trace") {
                             finish();
-                        } else if interruption.is_none() {
+                        } else {
                             emit("response_chunk", json!({"delta": "trace "}));
                             emit("reasoning", json!({"content": "current thoughts"}));
                             emit(
@@ -3694,19 +3726,104 @@ pub(crate) mod tests {
                             );
                         }
                         trace.response_tx.send(Ok(json!({"runs": {}}))).unwrap();
-                        assert!(poll!(&mut recovery).is_ready());
+                    }
+                    if let Some(supersession @ ("selection" | "epoch")) = supersession {
+                        assert!(poll!(&mut recovery).is_ready(), "{supersession}");
+                        assert!(rpc.try_recv().is_err(), "{supersession}");
+                        assert!(chat.pending_reattach.get_untracked());
+                        let expected = if supersession == "selection" {
+                            "new selection transcript"
+                        } else {
+                            "new terminal response"
+                        };
+                        assert!(chat.messages.with_untracked(|rows| {
+                            rows.iter().any(|row| row.content == expected)
+                        }));
+                        return;
                     }
                     if interruption.is_some() {
+                        assert!(poll!(&mut recovery).is_pending());
+                        let retry = rpc.try_recv().unwrap();
+                        assert_eq!(retry.method, "chat.history");
+                        assert_eq!(
+                            retry.params,
+                            json!({
+                                "session_key": RECOVERY_SESSION,
+                                "limit": chat.history_limit.get_untracked(),
+                            })
+                        );
+                        if supersession == Some("second terminal") {
+                            emit("run_accepted", json!({"run_id": "next"}));
+                            emit(
+                                "run_complete",
+                                json!({
+                                    "run_id": "next",
+                                    "summary": {"final_response": "second terminal response"},
+                                }),
+                            );
+                            retry.response_tx.send(Ok(json!({"messages": []}))).unwrap();
+                            assert!(poll!(&mut recovery).is_ready());
+                            assert!(rpc.try_recv().is_err());
+                            assert!(chat.pending_reattach.get_untracked());
+                            assert_eq!(
+                                chat.assistant_text_for_run("live"),
+                                "new terminal response"
+                            );
+                            assert_eq!(
+                                chat.assistant_text_for_run("next"),
+                                "second terminal response"
+                            );
+                            return;
+                        }
+                        let mut rows = vec![json!({
+                            "role": "assistant", "content": "previous durable answer",
+                            "run_id": "old", "context_tokens": 10,
+                        })];
+                        if interruption == Some("trace") {
+                            rows.push(json!({
+                                "role": "assistant", "content": "older projection of current run",
+                                "run_id": "live",
+                            }));
+                        }
+                        retry
+                            .response_tx
+                            .send(Ok(json!({"active_run": "live", "messages": rows})))
+                            .unwrap();
+                        assert!(poll!(&mut recovery).is_pending());
+                        let trace = rpc.try_recv().unwrap();
+                        assert_eq!(trace.method, "trace.by_runs");
+                        trace
+                            .response_tx
+                            .send(Ok(json!({"runs": {"old": [{}]}})))
+                            .unwrap();
+                    }
+                    assert!(poll!(&mut recovery).is_ready());
+                    assert!(rpc.try_recv().is_err());
+                    assert!(!chat.pending_reattach.get_untracked());
+                    assert!(chat.messages.with_untracked(|rows| {
+                        rows.iter()
+                            .any(|row| row.content == "previous durable answer")
+                    }));
+                    if interruption.is_some() {
                         assert_eq!(sessions.route_lookup("live"), None);
-                        assert_eq!(chat.phase.try_get_untracked(), Some(ChatPhase::Idle));
+                        assert_eq!(chat.active_run_id.get_untracked(), None);
+                        assert_eq!(chat.phase.get_untracked(), ChatPhase::Idle);
                         assert_eq!(chat.assistant_text_for_run("live"), "new terminal response");
+                        assert!(chat.messages.with_untracked(|rows| {
+                            rows.iter()
+                                .all(|row| row.content != "older projection of current run")
+                        }));
+                        assert_eq!(
+                            chat.context_usage.get_untracked(),
+                            Some(crate::views::chat::state::ContextUsage::Current(
+                                shared_ui_logic::transcript::project_occupancy(
+                                    Some(73),
+                                    Some(100),
+                                    None
+                                )
+                            ))
+                        );
                     } else {
-                        assert!(!chat.pending_reattach.get_untracked());
-                        assert!(chat
-                            .messages
-                            .get_untracked()
-                            .iter()
-                            .any(|row| row.content == "previous durable answer"));
                         assert_eq!(chat.assistant_text_for_run("live"), "prefix history trace ");
                         assert_eq!(chat.reasoning_text.get_untracked(), "current thoughts");
                         assert_eq!(

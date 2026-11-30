@@ -862,7 +862,7 @@ pub struct ChatState {
     pub sends: RwSignal<u64>,
     /// Changes only when the live stream settles a run, including runs that
     /// start and finish while the same history RPC is pending.
-    pub(crate) live_terminal_revision: RwSignal<u64>,
+    live_terminal: RwSignal<LiveTerminal>,
     pub(crate) history_apply_revision: RwSignal<u64>,
     /// Team chat mode marker. `Some(team_id)` → render 3-pane team view; composer
     /// routes to teams.chat.send. `None` = single-agent chat (zero regression).
@@ -911,7 +911,36 @@ impl Default for ChatState {
     }
 }
 
+#[derive(Default)]
+struct LiveTerminal {
+    revision: u64,
+    // Only the in-flight recovery owns the observed run IDs.
+    recovery: std::sync::Weak<TerminalRuns>,
+}
+
+pub(crate) type TerminalRuns = std::sync::Mutex<std::collections::HashSet<String>>;
+
 impl ChatState {
+    pub(crate) fn live_terminal_revision(&self) -> Option<u64> {
+        self.live_terminal
+            .try_with_untracked(|state| state.revision)
+    }
+
+    pub(crate) fn observe_recovery_terminals(&self) -> std::sync::Arc<TerminalRuns> {
+        let runs = std::sync::Arc::new(TerminalRuns::default());
+        self.live_terminal
+            .update(|state| state.recovery = std::sync::Arc::downgrade(&runs));
+        runs
+    }
+
+    pub(super) fn record_live_terminal(&self, run_id: &str) {
+        self.live_terminal.update(|state| {
+            state.revision = state.revision.wrapping_add(1);
+            if let Some(runs) = state.recovery.upgrade() {
+                runs.lock().unwrap().insert(run_id.to_owned());
+            }
+        });
+    }
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -956,7 +985,7 @@ impl ChatState {
             pending_reattach: RwSignal::new(false),
             next_msg_id: RwSignal::new(0),
             sends: RwSignal::new(0),
-            live_terminal_revision: RwSignal::new(0),
+            live_terminal: RwSignal::new(LiveTerminal::default()),
             history_apply_revision: RwSignal::new(0),
             team_id: RwSignal::new(None),
             team_members: RwSignal::new(Vec::new()),
