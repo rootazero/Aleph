@@ -54,4 +54,13 @@ Gateway 测试与浏览器脚本均通过。构建脚本的出处清单采用共
 | 日志 / Log | `b871f3ec1df964a02cfea43827ca42e2e31029b1c0853286d71a5cc3791128b8` |
 | RPC 结果及界面状态 / RPC results and UI state | `f60b583d07ec7529e1c2e4d938c9fdaecd5dc808a5c271cf7f467f4cf2266ba0` |
 
-独立 `/extensions` 审核、已安装版本就地升级和安装后 DOM 发布仍待实测。保留独立 Viewer 资源及 Leptos DOM loader。 / The separate `/extensions` review flow, in-place plugin upgrade and post-install DOM publication remain open. Retain the standalone Viewer assets and Leptos DOM loader. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
+## 扩展目录用户管理 / Extension catalog management
+
+在独立 operator 浏览器会话中，以 1100 px 和原生 TLS 打开旧 `/extensions`。使用上节所列 Core 与内嵌 Leptos WASM，启动时配置本地测试市场，并刷新其索引。Community 项首次 `extensions.install` 返回 `needs_ack: true`。勾选披露确认后继续，Core 返回 `verify.ok: true`，目录与已安装列表均显示该项。用户从抽屉停用、重新启用并确认移除。Core 依次返回 `disabled`、`loaded` 与成功卸载，列表读回为空。浏览器验收与 Core 均退出 `0`。 / An isolated operator opened the legacy catalog at 1100 px over native TLS with the Core and embedded Leptos Wasm above. The fixture was configured as a local marketplace at startup and its index was later refreshed. Core required acknowledgement before installing the Community entry. The catalog and installed drawer showed the installed entry. Drawer actions produced the Core states `disabled` and `loaded`, followed by a successful uninstall and an empty installed readback. Browser QA and Core exited `0`.
+
+独立尝试只在 Gateway 启动后通过 Settings 注册并刷新该本地市场。目录仍要求披露确认，确认后 Core 安装返回 `-32603` 和 `Plugin 'qa-catalog-s6' not found. Try 'al plugin marketplace update' first.`。已验收生命周期使用启动时配置的来源。手机版、扩展页 member、就地升级以及真实 DOM 插件的安装后发布与移除后资产撤回仍待各自验收。 / Registering and refreshing the fixture only after startup reached the same disclosure prompt, followed by Core error `-32603` and a plugin-not-found response. The validated lifecycle used a startup-configured source. Compact layout, member admission on the catalog, in-place upgrade, and publication and retraction driven by an actual DOM plugin install and removal remain open. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| 浏览器操作与退出日志 / Browser interaction and shutdown log | `9c5a5f61bdf6f4652cada788be70ccab0a7febd75ab9a8ba3c243dbe29a5c8c3` |
+| Core RPC 结果 / Core RPC results | `915497d640faea2490f7a7eda9447855599174cefa06feadcb7c719ac4b3d4b5` |
