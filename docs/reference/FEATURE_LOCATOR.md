@@ -4120,6 +4120,8 @@ not assert post-stop resource reclamation. See [GATEWAY.md](GATEWAY.md#cold-decl
 
 ### 5.26 Gateway 深度加固轮：40 条已验证缺陷 (Gateway Hardening · openclaw 对照 · 2026-08-29)
 
+当前入口、监听与关停顺序见 [Gateway serving lifecycle](GATEWAY.md#serving-lifecycle--监听生命周期)。历史对照记录如下。 / See the Gateway serving lifecycle for current listener and shutdown behavior. This section records the August comparison.
+
 - **口语关键词**：网关全面体检 / openclaw 对照 / 反代之后每个人都是 operator / fs.read_file 读得到 ~/.ssh / connect 握手被幂等键拒 / Slack 限频不重试 / Discord 消息发不出去 / `/undo` 没反应 / `aleph cron list` 永远说没有 / `aleph tools list` 报错 / trace list 打不出来 / 修好一处又冒出一处
 - **代码锚点**：`src/gateway/{trusted_proxy,lane,method_authz,method_census}.rs` · `src/gateway/handlers/{fs,chat,clarification,gateway_metrics,general_config,execution_config,trace_replay,cron/real,commands}.rs` · `src/gateway/server/{handler,mod,metrics_endpoint}.rs` · `src/gateway/{event_visibility,delivery_queue,channel_registry,channel}.rs` · `src/gateway/reply_emitter/**` · `src/gateway/interfaces/slack/errors.rs`（新）· `src/gateway/execution_engine/{unattended_redacting_sink,steering,gate,slash_command,helpers}.rs` · `src/gateway/event_emitter/redacting.rs` · `src/gateway/session_store/**` · `src/gateway/session_manager/**` · `src/routing/session_key.rs::rolls_to_new_epoch` · `shared/protocol/src/{trace_replay,cron,commands}.rs`（新）· `src/config/tests/save_incremental.rs`
 - **规模**：13 个只读审计面（9 个 Aleph 子域 + 4 个 openclaw 差距映射）→ 每面一个**对抗验证器**（默认 REFUTED，必须自己打开文件、自己引 file:line）→ 44 条存活 → 5 个**文件互斥**的实施集群，每条修复自带一条**被变异证伪过**的守卫 → 每个集群一个**独立复审**读真 diff 而不是读报告。**33 条修复 + 7 条 DEFER + 主会话 3 条 + 复审 blocking 4 条**。
@@ -4399,6 +4401,8 @@ CUT：`StateDatabase::list_trace_tasks`（零调用者）· Panel `TraceApi::lis
 
 ### 6.6 团队看板 Panel (Teams Kanban Board) ✅
 
+Panel 的 Teams 功能开关要求 `teams.list` 与 `teams.list_tasks` 都已挂载真实处理器。直接调用仍可得到原有占位响应，RPC 方法存在性仍按可分派入口计算。 / The Teams feature flag requires both real handlers. Direct callers retain the existing fallback response and method presence still reflects dispatchability. [Gateway Capability reads](GATEWAY.md#runtime-capability-reads--运行时能力读取)
+
 - **口语关键词**：团队看板、kanban 板、任务板、拖拽换列、drag and drop、卡片快捷动作、任务卡片、看板列、状态筛选、CoordTask 面板
 - **代码锚点**：`interfaces/webchat/src/platform/wide/views/teams/`——`mod.rs`（Teams tab 五子视图 Overview/Kanban/Plan/Replay/Workers + `TeamsTabState`）、`kanban.rs`（`KanbanView` 编排：team 选择/搜索/StatsChips/DnD apply 路径/`ConfirmMoveDialog` 破坏性确认/`move_error` 面）、`components/`——**`lifecycle.rs`（单一源：`TaskAction`/`actions_for_status`/`primary_actions`/`action_label` + 类型安全 `resolve_move(from,to_col)->Option<TaskMove>` + `apply_move` 共享 RPC 派发 + host 单测）**、`board_columns.rs`（单一源：`BOARD_COLUMNS` 表 + `Tone` + `column_label`/`tasks_for_column`/`count_for_column`/`column_matches` unsatisfiable 折入 blocked + host 单测）、`board.rs`（`KanbanBoard` + `KanbanDnd` context + `DragCard`/`DropRequest`）、`column.rs`（`KanbanColumn` tone dot + 拖拽落区）、`task_card.rs`（拖拽源 + 优先级色条/live-dot/owner 头像/依赖·review 徽章 + 悬停快捷动作）、`task_drawer.rs`（详情抽屉 + 全生命周期动作，现复用 `lifecycle.rs`）；后端 `src/gateway/handlers/teams/tasks.rs`（`teams.update_task` 只设 5 态）+ `workflow.rs`（`teams.task.pause/resume/skip/retry` + `teams.workflow.approve_step/reject_step`）；核心 `src/agents/swarm/tasks/mod.rs::CoordTaskStatus`（10 变体，blocked/unsatisfiable 派生不存储）
 - **职责**：Panel 侧团队任务看板——9 列按存储状态分组 CoordTask，卡片可拖拽换列 / 悬停快捷动作触发生命周期迁移，全走已有后端动词（R4 纯 I/O，后端为唯一真相）。
@@ -4502,6 +4506,8 @@ CUT：`StateDatabase::list_trace_tasks`（零调用者）· Panel `TraceApi::lis
 > ⚠️ **同族但未修的预存 bug（2026-07-27 QA 发现，另立一轮）**：会话级 `SessionMetadata.last_active_at` 有**同一个单位病**且比消息级更广。`src/gateway/handlers/session/db_handlers/types.rs` 白纸黑字写 `updated_at` 是「Unix epoch seconds」，而 `query.rs` 直接透传 `m.last_active_at`，磁盘上却是毫秒（`~/.aleph/data/sessions/*/metadata.json` 里 `created_at` 秒、`last_active_at` 毫秒并存）→ Panel 侧栏 `format_session_subtitle` 再 `×1000`，于是今天用过的会话显示「12-13」「05-27」。**三个读取点同病**：`query.rs:83`（侧栏日期）、`builtin_tools/sessions/list_tool.rs:166`（`sessions` 工具的 `updated_at`）、`agent_instance.rs:630`（`from_timestamp(…, 0)`）；外加 `src/gateway/session_store/file_backend/mod.rs` 的 `active_minutes` 过滤把毫秒值和秒阈值直接比大小 ⇒ **该过滤器对毫秒记录恒不生效**。修法与消息级同形（1e11 分界归一 + 三处走同一 helper），但跨 SQLite/file 两个 backend，值得单独一轮。
 
 ### 6.9 多端共享一条线程 · 重连与崩溃后的状态重建 (Multi-Client Thread Sharing & Post-Reconnect State Rebuild)
+
+当前 Leptos Panel 将 `events_overflow` 与意外断线交给同一重连路径。它等待当前连接的应用级订阅确认，再合并 `running_seq` 快照与事件，并在选中会话的 `stream.*` 订阅确认后重读 Core 历史。断线期间从 run A 切到 run B 时，以接受的历史与更新的可信路由决定续接对象。 / The current Panel uses the same reconnect path for `events_overflow` and an unexpected close. It gates recovery on application-level subscription acknowledgements for the current connection, merges the `running_seq` snapshot and live events, then reloads the selected session after its `stream.*` subscription is acknowledged. Accepted history and newer trusted routes govern run changes during the outage. [Panel recovery contract](GATEWAY.md#panel-recovery--panel-恢复)
 
 - **口语关键词**：**`aleph chat history` 说 Total 但明明只显示了一部分** / **翻不到更早的消息 / before 游标返回空** / **打开往期会话前面的消息不见了** / **对话从中间开始** / **我发的一整行显示成好几短行** / 另一个标签页的回答跑到我这来了 / 我下一句发错会话了 / 房间里看不见队友在说话 / 打开一个正在跑的会话什么也不动 / core 重启后红点不动了 / 重启后 Stop 键一直卡着 / 出错的那一轮别的端看不到 / **手机上发了消息什么都不出来** / **iOS Panel 只有我自己的气泡** / **手机上要退出去再进来才看到回答** / **重连之后那一轮再也不动了** / **TUI 里蹦出别的会话的输出** / **TUI attach 上去停不掉正在跑的那一轮**
 
@@ -6893,6 +6899,8 @@ English mirror (B7): B7 reuses the frozen provider lifecycle contract for exactl
 **权威 / Authority:** the new cache bit is derived work state only. `RuntimeOwner::declare_cold` remains the owner/row path; `ToolHandlerRegistry` remains the canonical callable publication source; `ProjectionHost` and `ZahirFacade` remain read-side projections. No second registry, owner map, generation map, cleanup authority or provider lifecycle authority was introduced.
 
 ### Current closure: Tool ProjectionHost mount and Memory Resource evidence / 当前闭合：Tool ProjectionHost 挂载与 Memory Resource 证据（2026-11-03）
+
+当前 Tool 投影游标来自 Tool registry 同一快照的 revision。Special 和 Memory Resource 各通过已有的失效或变更通知更新各自视图。`capabilities.describe` 的 Special 描述、schema 与 cursor 取自同一份 registry 捕获。 / The Tool projection cursor uses the revision captured with the Tool registry snapshot. Special and Memory Resource use their own existing invalidation or change notifications. `capabilities.describe` uses one registry capture for Special descriptors, schemas, and cursor. [Gateway Capability reads](GATEWAY.md#runtime-capability-reads--运行时能力读取)
 
 The provider-neutral production mount is now closed as a bounded Tool-only evidence slice. `src/bin/aleph-server/commands/start/mod.rs` creates one canonical `ToolHandlerRegistry` and one shared `Arc<OwnershipTree>`, passes both to `ProjectionHost::mount_with_memory`, installs the host, and awaits readiness before diagnostics. `src/capability/projection_host.rs` constructs `ZahirFacade::new_with_memory`, subscribes before the initial snapshot, queues the initial snapshot for the default applier, and starts the source/applier workers. `src/bin/aleph-server/commands/start/builder/startup_resources.rs` stops Memory before host close; the host teardown joins both workers.
 
