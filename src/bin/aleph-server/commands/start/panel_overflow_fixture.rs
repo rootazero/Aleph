@@ -1,15 +1,9 @@
 use alephcore::gateway::event_bus::GatewayEventBus;
 use clap::Parser;
 use std::path::PathBuf;
-use std::sync::OnceLock;
 use std::time::Duration;
 
-static CONTROL: OnceLock<PathBuf> = OnceLock::new();
-
-pub(super) fn watch(bus: &GatewayEventBus) {
-    let Some(control) = CONTROL.get() else {
-        return;
-    };
+pub(super) fn watch(bus: &GatewayEventBus, control: PathBuf) {
     let bus = bus.clone();
     tokio::spawn(async move {
         let trigger = control.join("overflow.trigger");
@@ -42,7 +36,6 @@ fn embedded_panel_ws_overflow_fixture() {
     );
     assert!(control.is_dir() && root.join("aleph/config.toml").is_file());
     assert!(!control.join("overflow.trigger").exists());
-    CONTROL.set(control).unwrap();
 
     let port = std::env::var("ALEPH_QA_OVERFLOW_PORT").unwrap();
     assert!(matches!(port.parse::<u16>(), Ok(1024..=65535)) && port != "18790");
@@ -65,7 +58,7 @@ fn embedded_panel_ws_overflow_fixture() {
                 .thread_stack_size(stack_size)
                 .build()
                 .unwrap()
-                .block_on(super::start_server(&args))
+                .block_on(super::start_server_with(&args, Some(control)))
                 .unwrap();
         })
         .unwrap()
