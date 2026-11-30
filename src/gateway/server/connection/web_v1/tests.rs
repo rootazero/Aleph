@@ -623,6 +623,10 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
         ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
         ("/settings/behavior", "/v1/panel/#/settings/behavior"),
         ("/settings/appearance", "/v1/panel/#/settings/appearance"),
+        ("/settings/execution", "/v1/panel/#/settings/execution"),
+        ("/settings/sessions", "/v1/panel/#/settings/sessions"),
+        ("/settings/skills", "/v1/panel/#/settings/skills"),
+        ("/settings/memory", "/v1/panel/#/settings/memory"),
         ("/settings/providers", "/v1/panel/#/settings/providers"),
         (
             "/settings/embedding-providers",
@@ -643,21 +647,14 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
         assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
         assert_eq!(response.headers()[header::LOCATION], destination);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        for suffix in ["?bt=fixture", "?view=fixture", "/"] {
+            let url = format!("{url}{suffix}");
+            let fallback = get_panel(app.clone(), &url).await;
+            assert_eq!(fallback.status(), default.status(), "{url}");
+            assert!(!fallback.headers().contains_key(header::LOCATION), "{url}");
+        }
     }
-    for url in [
-        "/dashboard/logs?bt=fixture",
-        "/dashboard/logs?token=fixture",
-        "/settings/behavior?bt=fixture",
-        "/settings/behavior?view=fixture",
-        "/settings/behavior/",
-        "/settings/appearance?bt=fixture",
-        "/settings/appearance/",
-        "/settings/providers?bt=fixture",
-        "/settings/providers/",
-        "/settings/embedding-providers?view=fixture",
-        "/settings/embedding-providers/",
-        "/dashboard/trace",
-    ] {
+    for url in ["/dashboard/logs?token=fixture", "/dashboard/trace"] {
         let response = get_panel(app.clone(), url).await;
         assert_eq!(response.status(), default.status());
         assert!(!response.headers().contains_key(header::LOCATION));
