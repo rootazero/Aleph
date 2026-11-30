@@ -70,6 +70,8 @@
 
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
+- [x] 验证旧 Usage 的团队汇总、agent 明细及另一主体的空列表。 / Verified populated legacy team usage and the directory visible to a separately paired member. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
+
 - [x] 验证旧 `/settings/plugins` 的实际用户流程，包括本地市场注册、索引变更、插件安装和卸载。验收同时确认 member 的 Core 拒绝及旧界面的错误空状态。 / Verified the legacy Settings workflow for local marketplace registration, index refresh, plugin installation and removal. Observed Core refusing member requests and the legacy page showing an incorrect empty state. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#生产插件设置--production-plugin-settings)
 
 - [x] 验证旧 `/extensions` 在 390 px 和 1100 px 原生 TLS 的披露确认、本地插件安装、停用、启用与移除，核对 Core 结果及列表读回。 / Verified review acknowledgement, local plugin installation, disable, enable, removal and Core readback in the legacy catalog at both widths over native TLS. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#扩展目录用户管理--extension-catalog-management)

@@ -21,6 +21,8 @@ S6 的候选签名工作流已通过本地夹具校验。正式公钥下的同�
 
 ## Dashboard 书签 / Dashboard bookmarks
 
+旧 Usage 已验证一个有数据的团队和独立成员的空列表。 / The legacy Usage table rendered the team's seeded token totals and per-agent row. An independent member received an empty directory. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
+
 候选书签模式下，旧 Usage 的团队选择器与旧 Runtimes 的刷新操作在 1100 px 通过。切换这两个 URL 尚需候选支持团队用量与运行时安装进度。 / The legacy team selector and runtime rescan passed at 1100 px with preview bookmarks enabled. Routing these URLs to the candidate still needs team usage and runtime installation progress. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
 
 ## 保留 Web 消费者的资源依赖 / Retained Web consumers and their assets
