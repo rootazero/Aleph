@@ -20,25 +20,33 @@ def sha256(path):
 
 def verify(installation, assets, triple):
     platform, suffix = PLATFORMS[triple]
-    terminal = installation / 'aleph-providers' / 'terminal'
-    revision = (terminal / 'default-revision').read_text(encoding='utf-8').strip()
-    settings, server_entry, companion_entry = (assets / f'aleph-checksums-{triple}.txt').read_text(encoding='utf-8').splitlines()
-    release_revision, protocol = settings.split()
-    assert revision == release_revision, (revision, release_revision)
-    manifest = json.loads((terminal / revision / 'manifest.json').read_text(encoding='utf-8'))
-    for name, root, entry in (
-        ('aleph-server', installation, server_entry),
-        ('aleph-terminal-provider', terminal / revision, companion_entry),
-    ):
+    settings, server_entry, terminal_entry, webhook_entry = (
+        assets / f'aleph-checksums-{triple}.txt'
+    ).read_text(encoding='utf-8').splitlines()
+    revision, terminal_protocol, webhook_protocol = settings.split()
+
+    def verify_binary(name, root, entry):
         digest, asset = entry.split()
         assert asset == f'{name}-{triple}{suffix}', asset
         assert sha256(assets / asset) == digest, asset
         installed = root / f'{name}{suffix}'
         assert sha256(installed) == digest, installed
         print(f'{digest}  {installed}')
-    assert manifest == {
-        'revision': revision, 'platform': platform, 'protocol': int(protocol), 'sha256': digest,
-    }, manifest
+        return digest
+
+    verify_binary('aleph-server', installation, server_entry)
+    for kind, protocol, entry in (
+        ('terminal', terminal_protocol, terminal_entry),
+        ('webhook', webhook_protocol, webhook_entry),
+    ):
+        provider = installation / 'aleph-providers' / kind
+        assert (provider / 'default-revision').read_text(encoding='utf-8').strip() == revision, provider
+        root = provider / revision
+        digest = verify_binary(f'aleph-{kind}-provider', root, entry)
+        manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
+        assert manifest == {
+            'revision': revision, 'platform': platform, 'protocol': int(protocol), 'sha256': digest,
+        }, manifest
 
 
 if __name__ == '__main__':
