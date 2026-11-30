@@ -159,6 +159,8 @@ Slash 快速路径以原子批处理开启和关闭运行。独立 `tools.invoke
 
 `aleph-server doctor --tool-operation <key> --json` reads status from the local sessions database using server authority. The debug trace at operation creation records the key for correlation. / `aleph-server doctor --tool-operation <key> --json` 使用服务器权限从本地会话数据库读取状态。创建操作时输出的 debug 日志可用于取得关联键。
 
+Native team task controls commit their state transitions through `CoordTaskStore` before returning. The dispatcher reads that persisted task state, and any tool a scheduled run invokes gets the session journal described above. Paired shell input records a child receipt from the pipe effect owner, with an unknown outcome when complete delivery cannot be established. / 团队任务控制通过 `CoordTaskStore` 提交状态转移后返回。调度器以已提交的任务状态为准，后续运行调用工具时走上述会话日志。配对 Shell 的输入由管道执行方提交子调用回执，无法确认完整交付时记录未知结果。 [Team task control](../../src/gateway/handlers/teams/workflow.rs) · [Paired shell effect](../../src/gateway/execution_engine/shell_effect.rs)
+
 ## `tools.invoke` compatibility boundary / 兼容调用边界
 
 Ordinary `tools.invoke` calls still dispatch through raw `ToolRegistry`, even
