@@ -120,6 +120,7 @@ mod tests {
                 }]),
             },
             running_sessions: vec!["agent:main:main:s1".into()],
+            running_seq: None,
             busy_queue: BusyQueueMetrics {
                 total_waiting: 4,
                 per_session: vec![SessionQueueDepth {
@@ -128,10 +129,17 @@ mod tests {
                 }],
             },
         };
-        let wire = serde_json::to_value(&sent).expect("the server's envelope serialises");
+        let mut wire = serde_json::to_value(&sent).expect("the server's envelope serialises");
+        assert!(wire.get("running_seq").is_none());
         let parsed: RunConcurrencyMetrics =
-            serde_json::from_value(wire).expect("and the Panel parses it");
+            serde_json::from_value(wire.clone()).expect("the Panel parses an older response");
         assert_eq!(parsed, sent);
+
+        wire["running_seq"] = serde_json::json!(7);
+        let parsed: RunConcurrencyMetrics =
+            serde_json::from_value(wire.clone()).expect("the Panel parses a versioned response");
+        assert_eq!(parsed.running_seq, Some(7));
+        assert_eq!(serde_json::to_value(parsed).unwrap(), wire);
     }
 
     /// The two answers this gauge must not confuse. `None` is "not shown to

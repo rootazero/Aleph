@@ -88,6 +88,11 @@ where
         Self::running_sessions(self)
     }
 
+    fn running_sessions_snapshot(&self) -> (Option<u64>, Vec<String>) {
+        let (seq, keys) = Self::running_sessions_snapshot(self);
+        (Some(seq), keys)
+    }
+
     fn active_run_for_session(&self, session_key: &str) -> Option<String> {
         Self::active_run_for_session(self, session_key)
     }

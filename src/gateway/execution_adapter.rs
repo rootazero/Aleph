@@ -347,15 +347,18 @@ pub trait ExecutionAdapter: Send + Sync {
         super::execution_engine::ConcurrencySnapshot::default()
     }
 
-    /// Session keys with a run currently in flight (authoritative in-memory
-    /// admission gate). Surfaced beside `concurrency_snapshot` via
-    /// `gateway.metrics.run_concurrency` so Panels can paint per-session
-    /// running indicators.
+    /// Session keys with a run currently in flight.
     ///
     /// Default implementation returns an empty set for adapters that have no
     /// per-session run registry (mocks, `SimpleExecutionEngine`).
     fn running_sessions(&self) -> Vec<String> {
         Vec::new()
+    }
+
+    /// Running session keys and their revision, when captured together by the
+    /// adapter. Adapters without a revision still supply their current keys.
+    fn running_sessions_snapshot(&self) -> (Option<u64>, Vec<String>) {
+        (None, self.running_sessions())
     }
 
     /// The run currently in flight on ONE session key, if any.
