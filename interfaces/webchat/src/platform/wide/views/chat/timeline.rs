@@ -113,7 +113,7 @@ pub fn build_rows(
                 });
             }
             for t in &m.tool_calls {
-                if is_explore_tool(&t.tool_name) {
+                if t.observed_through.is_none() && is_explore_tool(&t.tool_name) {
                     let a = acc.get_or_insert_with(|| ExploreAcc {
                         key: format!("explore:{run}:{}", t.tool_id),
                         run_id: run.clone(),
@@ -280,6 +280,11 @@ fn is_step(m: &ChatMessage) -> bool {
 /// handled reactively (the step→final transition via `is_intermediate`, or a
 /// day/clock change); separators key on their day.
 #[must_use]
+/// Address a tool view by its run and call, including when IDs contain colons.
+pub(crate) fn tool_row_key(run_id: &str, call_id: &str) -> String {
+    format!("tool:{}:{run_id}{call_id}", run_id.len())
+}
+
 pub fn row_key(row: &TimelineRow) -> String {
     match row {
         TimelineRow::DaySeparator { key, .. } => format!("sep:{key}"),
@@ -291,8 +296,10 @@ pub fn row_key(row: &TimelineRow) -> String {
         } => format!("{id}:{is_intermediate}:{clock}"),
         TimelineRow::Narration { id, .. } => format!("narr:{id}"),
         TimelineRow::ToolLine { run_id, tool } => format!(
-            "tool:{run_id}:{}:{}:{:?}",
-            tool.tool_id, tool.status, tool.duration_ms
+            "{}:{}:{:?}",
+            tool_row_key(run_id, &tool.tool_id),
+            tool.status,
+            tool.duration_ms
         ),
         TimelineRow::ExploreGroup {
             key,
@@ -541,6 +548,8 @@ mod tests {
             status: status.into(),
             duration_ms: None,
             started_at_ms: None,
+            observed_through: None,
+            delivery_missing: false,
         }
     }
 
@@ -570,6 +579,8 @@ mod tests {
                 status: "completed".into(),
                 duration_ms: Some(3),
                 started_at_ms: None,
+                observed_through: None,
+                delivery_missing: false,
             }],
             is_streaming: streaming,
             is_intermediate: false,

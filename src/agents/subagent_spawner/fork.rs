@@ -240,6 +240,9 @@ pub(crate) fn is_prompt_bearing(event: &SessionEvent) -> bool {
         | SessionEvent::ToolCallDenied { .. }
         | SessionEvent::ToolCallParked { .. }
         | SessionEvent::ToolCallEffectiveInput { .. }
+        | SessionEvent::ToolExecutionTracked { .. }
+        | SessionEvent::ToolExecutionAdmitted { .. }
+        | SessionEvent::ToolExecutionSettled { .. }
         | SessionEvent::SubagentSpawned { .. }
         | SessionEvent::SubagentReturned { .. }
         | SessionEvent::CompactionPerformed { .. }

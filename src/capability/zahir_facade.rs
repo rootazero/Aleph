@@ -12,7 +12,7 @@
 //! fresh snapshot and emits [`CapabilityChange::Invalidated`] rather than
 //! pretending it delivered every event.
 
-use crate::capability::backend::{CapabilityBackend, TOOL_NAMESPACE, ToolBackendAdapter};
+use crate::capability::backend::{CapabilityBackend, ToolBackendAdapter, TOOL_NAMESPACE};
 use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityId, CapabilityKind, CapabilityRevision, ProjectionMetadata,
     ServiceRelation,
@@ -82,6 +82,15 @@ fn change_id(change: &CapabilityChange) -> Option<&CapabilityId> {
 /// that can tell the two apart can enumerate the sessions on the host, so
 /// both refuse as `Unknown`. The resolve observation still records the true
 /// variant for the audit trail; only the refusal the caller sees is folded.
+fn terminal_journal_failure(error: crate::session::SessionError) -> CapabilityInvocationError {
+    tracing::error!(%error, "terminal execution journal failed");
+    CapabilityInvocationError::Handler(
+        crate::capability::special::CapabilityDispatchError::Execution(
+            "terminal execution journal failed".into(),
+        ),
+    )
+}
+
 fn terminal_denial(error: ResolveError) -> ResolveError {
     match error {
         ResolveError::NotVisible => ResolveError::Unknown,
@@ -1055,15 +1064,75 @@ impl ZahirFacade {
         let call = call
             .with_observation(observation)
             .with_running_call(running);
-        self.specials
-            .dispatch_admitted(AdmittedSpecialCall {
-                capture: capture.clone(),
-                input,
-                call,
-                cancel,
-            })
+        let dispatch = async {
+            self.specials
+                .dispatch_admitted(AdmittedSpecialCall {
+                    capture: capture.clone(),
+                    input,
+                    call,
+                    cancel: cancel.clone(),
+                })
+                .await
+                .map_err(Into::into)
+        };
+        if lease.descriptor.kind != CapabilityKind::Terminal {
+            return dispatch.await;
+        }
+
+        use crate::session::tool_execution::ToolExecutionInputEvidence;
+        use crate::tools::execution_journal::ExecutionJournal;
+        let storage_failure = |error: crate::tools::service::ToolError| {
+            CapabilityInvocationError::Handler(
+                crate::capability::special::CapabilityDispatchError::Execution(error.to_string()),
+            )
+        };
+        let invoke = async {
+            ExecutionJournal::invoke_typed(
+                ExecutionJournal::current(),
+                lease.descriptor.id.clone(),
+                ToolExecutionInputEvidence::Withheld,
+                Some(lease.owner_generation.0),
+                || {
+                    if cancel.is_cancelled() {
+                        return Err(CapabilityInvocationError::Cancelled);
+                    }
+                    self.validate_lease(lease)
+                        .map_err(CapabilityInvocationError::Resolve)
+                },
+                dispatch,
+                storage_failure,
+                |result| match result {
+                    Ok(_) => crate::session::tool_execution::ToolExecutionSettlement::Succeeded,
+                    Err(CapabilityInvocationError::Cancelled) => {
+                        crate::session::tool_execution::ToolExecutionSettlement::Cancelled
+                    }
+                    Err(_) => crate::session::tool_execution::ToolExecutionSettlement::Failed,
+                },
+            )
             .await
-            .map_err(Into::into)
+        };
+        if let Some(parent) = ExecutionJournal::in_handler() {
+            return parent
+                .dispatch_child_typed("terminal_capability", invoke, storage_failure)
+                .await;
+        }
+        if origin != CapabilityInvocationOrigin::GatewayDomain {
+            return invoke.await;
+        }
+        let journal = ExecutionJournal::start_operation(
+            "terminal_capability",
+            crate::gateway::caller_identity::current_caller_verified_user(),
+        )
+        .await
+        .map_err(terminal_journal_failure)?;
+        let result = ExecutionJournal::scope(Some(journal.clone()), invoke)
+            .await
+            .map_err(terminal_journal_failure)?;
+        journal
+            .finish_operation(result.is_ok())
+            .await
+            .map_err(terminal_journal_failure)?;
+        result
     }
 
     /// Prepare restrictions for an exact captured Tool source. Admission later
@@ -2250,7 +2319,7 @@ mod tests {
     use crate::tools::handlers::ToolHandler;
     use crate::tools::service::{ToolDefinition, ToolDefinitionMetadata, ToolError, ToolSource};
     use async_trait::async_trait;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn fake_def(name: &str) -> ToolDefinition {
         ToolDefinition {
@@ -2394,12 +2463,10 @@ mod tests {
             kind: Some(CapabilityKind::Resource),
             ..Default::default()
         });
-        assert!(
-            snapshot
-                .capabilities
-                .iter()
-                .any(|entry| entry.id == provider_id)
-        );
+        assert!(snapshot
+            .capabilities
+            .iter()
+            .any(|entry| entry.id == provider_id));
 
         let lease = host
             .resolve(ref_for(&provider_id))
@@ -2690,8 +2757,8 @@ mod tests {
     #[test]
     fn shell_effect_rejects_same_descriptor_replacement() {
         use crate::sandbox::shell_input::{
-            JsonlFrame, ShellEffectDenied, ShellEffectResult, ShellInputAction, ShellPipeAttempt,
-            nonblocking_test_pipe,
+            nonblocking_test_pipe, JsonlFrame, ShellEffectDenied, ShellEffectResult,
+            ShellInputAction, ShellPipeAttempt,
         };
         use crate::sandbox::shell_lifecycle::ShellLifecycle;
         use std::io::{ErrorKind, Read};
@@ -2785,12 +2852,10 @@ mod tests {
         let snapshot = host.describe(scope_all());
         assert_eq!(snapshot.committed_cursor, Cursor(2));
         assert_eq!(snapshot.capabilities.len(), 2);
-        assert!(
-            snapshot
-                .capabilities
-                .iter()
-                .all(|d| d.kind == crate::capability::descriptor::CapabilityKind::Tool)
-        );
+        assert!(snapshot
+            .capabilities
+            .iter()
+            .all(|d| d.kind == crate::capability::descriptor::CapabilityKind::Tool));
     }
 
     #[test]
@@ -3095,10 +3160,9 @@ mod tests {
         assert_eq!(tree.claim_state(&claim, &id, &vis), ClaimState::Active);
         // The incumbent can still claim; the Runtime reconcile owner cannot.
         assert!(tree.claim(&id, &vis, incumbent, "r2".to_string()).is_some());
-        assert!(
-            tree.claim(&id, &vis, OwnerRef::Runtime, "r3".to_string())
-                .is_none()
-        );
+        assert!(tree
+            .claim(&id, &vis, OwnerRef::Runtime, "r3".to_string())
+            .is_none());
     }
 
     #[test]
@@ -3218,11 +3282,10 @@ mod tests {
             facet: None,
             visibility: VisibilityScope::default(),
         };
-        assert!(
-            host.snapshot_entries_in_scope(&skill_scope)
-                .entries
-                .is_empty()
-        );
+        assert!(host
+            .snapshot_entries_in_scope(&skill_scope)
+            .entries
+            .is_empty());
 
         // Foreign namespace → no entries.
         let foreign = Scope {

@@ -8,9 +8,12 @@
 //! The body never returned an error (the old `Result<_, HarnessError>` was
 //! always `Ok`), so this is now an infallible sync fn.
 
+use std::collections::{HashMap, HashSet};
+
 use crate::providers::message::{ContentBlock, UnifiedMessage};
 use crate::providers::reasoning_replay::ThinkingOrigin;
 use crate::session::events::{RunOutcome, SessionEvent, SessionEventRecord, TurnId};
+use crate::session::projection::{model_tool_reply, resolve_tool_name};
 use crate::thinker::nudges::{orphan_tool_result_note, user_turn_text, INTERRUPTION_NOTE};
 
 /// Build the per-turn message vector handed to the provider. Walks the
@@ -52,31 +55,21 @@ pub(crate) fn build_prompt_with_transient_tail(
     // assistant turn) is never wrapped; later real user messages are.
     let mut assistant_emitted = false;
 
-    // Mid-loop steering ordering guard. The gateway injects a steering message
-    // straight into the live log (`gateway::execution_engine::steering`), so it
-    // can land physically *between* an assistant `tool_use` and its
-    // `tool_result`(s). Replayed verbatim that yields `assistant[tool_use] →
-    // user → tool_result`, where the results no longer immediately follow their
-    // tool_use — Anthropic rejects it (HTTP 400) and lenient OpenAI-compatible
-    // proxies silently return an empty completion (which the empty-response
-    // retry then exhausts → "model returned empty response consecutively"). Hold back any user message
-    // that arrives while the current turn still owes tool results and re-emit it
-    // once they have all landed, keeping the pairing intact. Mechanical /
-    // positional (R10-safe): the prompt is rebuilt fresh each turn and never
-    // persisted, so this reorders only what the model sees, never the log.
-    let mut expected_results: std::collections::HashSet<String> = std::collections::HashSet::new();
-    let mut deferred_user_msgs: Vec<UnifiedMessage> = Vec::new();
-
-    // Pair-integrity guard, mirror image of the orphan-tool_use drop: every
-    // `tool_result` message must reference a `tool_use` that actually made it
-    // into this rebuilt prompt, exactly once. A result whose assistant turn is
-    // missing (failed persist, split-child head) — or a duplicate result for an
-    // already-consumed id — is downgraded to plain user text below instead of
-    // being replayed as a `ToolResult`, which Anthropic-compatible backends
-    // reject with HTTP 400 (hermes orphan-result stripping parity). Ids are
-    // inserted when an assistant turn's surviving tool_use blocks are emitted
-    // and removed when their result is consumed.
-    let mut open_tool_use_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+    // Tool replies can be committed in completion order, with a steering event
+    // between them. Pair them by turn and call ID and emit them immediately
+    // after their assistant message in the assistant's original call order.
+    let mut consumed_replies = HashSet::new();
+    let child_calls: HashSet<_> = events
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::ToolExecutionTracked {
+                key,
+                parent: Some(_),
+                ..
+            } => Some((key.turn_id, key.call_id.as_str())),
+            _ => None,
+        })
+        .collect();
     let current_turn = super::latest_turn_id(events);
 
     // Walk the FULL conversation in order, emitting one message per event.
@@ -94,33 +87,31 @@ pub(crate) fn build_prompt_with_transient_tail(
             SessionEvent::AssistantMessage {
                 turn_id, content, ..
             } => {
-                // A new assistant turn closes any prior turn's result window. If a
-                // user message is still buffered (the prior turn's results never
-                // all landed in this window), flush it now so it is never dropped.
-                if !deferred_user_msgs.is_empty() {
-                    messages.append(&mut deferred_user_msgs);
+                let mut replies = HashMap::new();
+                for (reply_idx, record) in events.iter().enumerate().skip(idx + 1) {
+                    if matches!(&record.event, SessionEvent::AssistantMessage { .. }) {
+                        break;
+                    }
+                    if let Some(call_id) = result_call_id_of_turn(&record.event, *turn_id) {
+                        if !child_calls.contains(&(*turn_id, call_id)) {
+                            replies.entry(call_id).or_insert((reply_idx, &record.event));
+                        }
+                    }
                 }
-                expected_results.clear();
-                // call_ids whose ToolResult/ToolError appears after this turn.
-                // tool_use blocks without one are "orphans" (the turn was
-                // interrupted before `act()` persisted a result) and Anthropic-
-                // compatible backends reject them with HTTP 400 — drop them.
-                let resolved: std::collections::HashSet<&str> = events[idx + 1..]
-                    .iter()
-                    .filter_map(|r| result_call_id_of_turn(&r.event, *turn_id))
-                    .collect();
+                let resolved = replies.keys().copied().collect();
                 let earlier = current_turn.is_some_and(|t| t != *turn_id);
                 if let Some(blocks) = reconstruct_assistant_blocks(content, &resolved, earlier) {
-                    // Record which surviving (non-orphan) tool_use call_ids this
-                    // turn still owes results for, so a user message injected
-                    // before they all land is held back below.
+                    let mut ordered_replies = Vec::new();
                     for block in &blocks {
-                        if let ContentBlock::ToolCall { id, .. } = block {
-                            open_tool_use_ids.insert(id.clone());
-                            expected_results.insert(id.clone());
+                        if let ContentBlock::ToolCall { id, name, .. } = block {
+                            if let Some((reply_idx, event)) = replies.remove(id.as_str()) {
+                                consumed_replies.insert(reply_idx);
+                                ordered_replies.extend(model_tool_reply(event, name, events));
+                            }
                         }
                     }
                     messages.push(UnifiedMessage::Assistant { content: blocks });
+                    messages.extend(ordered_replies);
                     assistant_emitted = true;
                 }
             }
@@ -136,95 +127,38 @@ pub(crate) fn build_prompt_with_transient_tail(
                     assistant_emitted,
                     author_user_id.as_deref(),
                 );
-                // Panel image attachments ride on `content.blocks` — replay them.
-                let msg = UnifiedMessage::user_with_attachments(text, &content.blocks);
-                // While the current assistant turn still owes tool results, this
-                // user message would split the tool_use/tool_result pairing — buffer
-                // it and re-emit once the results have all landed (below).
-                if expected_results.is_empty() {
-                    messages.push(msg);
-                } else {
-                    deferred_user_msgs.push(msg);
-                }
+                messages.push(UnifiedMessage::user_with_attachments(text, &content.blocks));
             }
             SessionEvent::SystemMessage { content, .. } => {
-                // Producers: session_split's `[Context Summary]` head + OpenAI-compat client
-                // system messages. Deferred like a user message; dropping it while the turn
-                // still owes tool results is the bug that erased the split child's summary.
-                let msg = UnifiedMessage::user(content.clone());
-                if expected_results.is_empty() {
-                    messages.push(msg);
-                } else {
-                    deferred_user_msgs.push(msg);
-                }
+                messages.push(UnifiedMessage::user(content.clone()));
             }
             SessionEvent::ToolResult {
-                call_id, output, ..
-            } => {
-                let tool_name = resolve_tool_name(events, idx, call_id).unwrap_or("unknown");
-                if !open_tool_use_ids.remove(call_id) {
-                    // Orphaned (no emitted tool_use) or duplicate result —
-                    // preserve its content as plain user text (R7: the model
-                    // judges relevance) instead of an unpaired ToolResult the
-                    // provider would reject.
-                    let rendered = match &output.value {
-                        serde_json::Value::String(s) => std::borrow::Cow::Borrowed(s.as_str()),
-                        other => std::borrow::Cow::Owned(other.to_string()),
-                    };
-                    messages.push(orphan_result_note(call_id, tool_name, &rendered));
-                    continue;
-                }
-                // Base case: the structured tool output as a JSON block. When
-                // the tool carried out-of-band images (a `desktop` screenshot,
-                // hoisted off the truncation path in `apply_layer_two`), append
-                // them as viewable `Image` blocks so a vision-capable model sees
-                // the screen it just acted on — closing the perceive→act loop
-                // (UI-TARS "screenshot re-injection" parity). Empty for ~all
-                // other tools, leaving the JSON-only result unchanged.
-                let mut content = vec![ContentBlock::Json {
-                    value: output.value.clone(),
-                }];
-                for img in &output.metadata.images {
-                    content.push(ContentBlock::Image {
-                        data: img.data.clone(),
-                        mime_type: img.mime_type.clone(),
-                    });
-                }
-                messages.push(UnifiedMessage::ToolResult {
-                    tool_call_id: call_id.clone(),
-                    tool_name: tool_name.to_string(),
-                    content,
-                    is_error: false,
-                });
-                // This result closes one of the turn's owed call_ids; once they
-                // are all in, release any buffered steering message after them.
-                expected_results.remove(call_id);
-                if expected_results.is_empty() && !deferred_user_msgs.is_empty() {
-                    messages.append(&mut deferred_user_msgs);
-                }
+                turn_id,
+                call_id,
+                output,
+                ..
+            } if !consumed_replies.contains(&idx)
+                && !child_calls.contains(&(*turn_id, call_id.as_str())) =>
+            {
+                let tool_name =
+                    resolve_tool_name(events, idx, *turn_id, call_id).unwrap_or("unknown");
+                let rendered = match &output.value {
+                    serde_json::Value::String(s) => std::borrow::Cow::Borrowed(s.as_str()),
+                    other => std::borrow::Cow::Owned(other.to_string()),
+                };
+                messages.push(orphan_result_note(call_id, tool_name, &rendered));
             }
-            SessionEvent::ToolError { call_id, error, .. } => {
-                let tool_name = resolve_tool_name(events, idx, call_id).unwrap_or("unknown");
-                if !open_tool_use_ids.remove(call_id) {
-                    // Same pair-integrity downgrade as the ToolResult arm.
-                    messages.push(orphan_result_note(call_id, tool_name, error));
-                    continue;
-                }
-                messages.push(UnifiedMessage::ToolResult {
-                    tool_call_id: call_id.clone(),
-                    tool_name: tool_name.to_string(),
-                    content: vec![ContentBlock::Text {
-                        text: error.clone(),
-                        cache_control: None,
-                    }],
-                    is_error: true,
-                });
-                // This error closes one of the turn's owed call_ids; once they
-                // are all in, release any buffered steering message after them.
-                expected_results.remove(call_id);
-                if expected_results.is_empty() && !deferred_user_msgs.is_empty() {
-                    messages.append(&mut deferred_user_msgs);
-                }
+            SessionEvent::ToolError {
+                turn_id,
+                call_id,
+                error,
+                ..
+            } if !consumed_replies.contains(&idx)
+                && !child_calls.contains(&(*turn_id, call_id.as_str())) =>
+            {
+                let tool_name =
+                    resolve_tool_name(events, idx, *turn_id, call_id).unwrap_or("unknown");
+                messages.push(orphan_result_note(call_id, tool_name, error));
             }
             SessionEvent::RunFinished {
                 outcome: RunOutcome::Cancelled,
@@ -239,12 +173,6 @@ pub(crate) fn build_prompt_with_transient_tail(
             // No prompt relevance — bookkeeping only.
             _ => {}
         }
-    }
-
-    // Any user message still buffered (the log ends mid-turn, or the turn's
-    // results were windowed out) is emitted last so it is never silently dropped.
-    if !deferred_user_msgs.is_empty() {
-        messages.append(&mut deferred_user_msgs);
     }
 
     // Everything emitted from here down is transient: recomputed each Think from
@@ -438,48 +366,6 @@ pub(crate) fn parse_tool_use_block(
         arguments,
         thought_signature,
     })
-}
-
-/// Find the tool name for `call_id`, searching strictly BEFORE `before_idx`
-/// (i.e. within `events[..before_idx]`).
-///
-/// Primary source is the `ToolCallRequested` event. Some results legitimately
-/// have none: the cooperative steer checkpoint defers not-yet-started calls
-/// with a synthetic `ToolResult` *before* their request event is ever emitted,
-/// and the stall closure does the same for a batch aborted mid-flight. For
-/// those, fall back to the assistant turn's own `tool_use` block, which
-/// carries the same id + name — providers that key the result on the function
-/// name (Gemini `functionResponse`) reject an "unknown" placeholder.
-fn resolve_tool_name<'a>(
-    events: &'a [SessionEventRecord],
-    before_idx: usize,
-    call_id: &str,
-) -> Option<&'a str> {
-    let upper = before_idx.min(events.len());
-    let slice = &events[..upper];
-    slice
-        .iter()
-        .rev()
-        .find_map(|r| match &r.event {
-            SessionEvent::ToolCallRequested {
-                call_id: id, name, ..
-            } if id == call_id => Some(name.as_str()),
-            _ => None,
-        })
-        .or_else(|| {
-            slice.iter().rev().find_map(|r| match &r.event {
-                SessionEvent::AssistantMessage { content, .. } => {
-                    content.blocks.iter().find_map(|b| {
-                        let obj = b.as_object()?;
-                        (obj.get("type").and_then(serde_json::Value::as_str) == Some("tool_use")
-                            && obj.get("id").and_then(serde_json::Value::as_str) == Some(call_id))
-                        .then(|| obj.get("name").and_then(serde_json::Value::as_str))
-                        .flatten()
-                    })
-                }
-                _ => None,
-            })
-        })
 }
 
 #[cfg(test)]
@@ -968,9 +854,18 @@ mod tests {
     /// "model returned empty response consecutively". The builder must keep every tool result contiguous
     /// with its assistant turn and re-emit the injected user message AFTER them.
     #[test]
-    fn steering_message_mid_tool_turn_keeps_results_contiguous() {
+    fn steering_and_reverse_completions_preserve_model_tool_order() {
+        use crate::session::tool_execution::{
+            ToolExecutionAttempt, ToolExecutionInputEvidence, ToolExecutionKey,
+            ToolExecutionSettlement,
+        };
         let turn = uuid::Uuid::new_v4();
-        let events: Vec<SessionEventRecord> = vec![
+        let attempt_id = uuid::Uuid::new_v4();
+        let key = ToolExecutionKey {
+            turn_id: turn,
+            call_id: "c1".into(),
+        };
+        let mut events: Vec<SessionEventRecord> = vec![
             mk_record(SessionEvent::UserMessage {
                 turn_id: turn,
                 content: MessageContent {
@@ -1000,16 +895,43 @@ mod tests {
                 model_provider: None,
                 model_generation: None,
             }),
+            mk_record(SessionEvent::ToolCallRequested {
+                turn_id: turn,
+                call_id: key.call_id.clone(),
+                name: "tool_a".into(),
+                input: json!({}),
+                identity: None,
+                at: now_ms(),
+            }),
+            mk_record(SessionEvent::ToolExecutionTracked {
+                key: key.clone(),
+                parent: None,
+                operation_owner_user_id: None,
+                at: now_ms(),
+            }),
+            mk_record(SessionEvent::ToolExecutionAdmitted {
+                key: key.clone(),
+                attempt: ToolExecutionAttempt {
+                    attempt_id,
+                    target: crate::capability::descriptor::CapabilityId {
+                        namespace: "tool".into(),
+                        name: "tool_a".into(),
+                    },
+                    input: ToolExecutionInputEvidence::Withheld,
+                    owner_generation: None,
+                },
+                at: now_ms(),
+            }),
             mk_record(SessionEvent::ToolResult {
                 turn_id: turn,
-                call_id: "c1".into(),
+                call_id: "c2".into(),
                 output: ToolOutput {
-                    value: json!("result-1"),
+                    value: json!("result-2"),
                     metadata: ToolOutputMetadata::default(),
                 },
                 at: now_ms(),
             }),
-            // The steering message lands mid-turn, before c2's result.
+            // Steering lands before recovery supplies the missing first reply.
             mk_record(SessionEvent::UserMessage {
                 turn_id: turn,
                 content: MessageContent {
@@ -1022,18 +944,30 @@ mod tests {
                 synthetic: false,
                 author_user_id: None,
             }),
-            mk_record(SessionEvent::ToolResult {
+            mk_record(SessionEvent::ToolError {
                 turn_id: turn,
-                call_id: "c2".into(),
-                output: ToolOutput {
-                    value: json!("result-2"),
-                    metadata: ToolOutputMetadata::default(),
-                },
+                call_id: "c1".into(),
+                error: "The caller stopped waiting before observing settlement.".into(),
+                delivery_unavailable: true,
+                at: now_ms(),
+            }),
+            mk_record(SessionEvent::ToolExecutionSettled {
+                key,
+                attempt_id,
+                settlement: ToolExecutionSettlement::Succeeded,
                 at: now_ms(),
             }),
         ];
+        for (index, event) in events.iter_mut().enumerate() {
+            event.seq = index as u64 + 1;
+        }
 
         let messages = build_prompt(&events, 1);
+        assert!(
+            matches!(&messages[2], UnifiedMessage::ToolResult { content, .. }
+            if matches!(&content[..], [ContentBlock::Text { text, .. }]
+                if text.contains("the execution owner observed success") && text.contains("output is unavailable")))
+        );
 
         // Position of the injected steering message and of each tool result.
         let steer_idx = messages
@@ -1046,21 +980,22 @@ mod tests {
                 _ => false,
             })
             .expect("steering message must survive in the prompt");
-        let tool_result_positions: Vec<usize> = messages
+        let tool_result_positions: Vec<_> = messages
             .iter()
             .enumerate()
-            .filter_map(|(i, m)| matches!(m, UnifiedMessage::ToolResult { .. }).then_some(i))
+            .filter_map(|(i, message)| match message {
+                UnifiedMessage::ToolResult { tool_call_id, .. } => Some((i, tool_call_id.as_str())),
+                _ => None,
+            })
             .collect();
 
-        assert_eq!(
-            tool_result_positions.len(),
-            2,
-            "both tool results must be present; messages={messages:#?}",
-        );
+        assert_eq!(tool_result_positions, [(2, "c1"), (3, "c2")]);
         // The whole point: every tool result precedes the injected user message,
         // so tool_use/tool_result stay paired and the conversation is valid.
         assert!(
-            tool_result_positions.iter().all(|&p| p < steer_idx),
+            tool_result_positions
+                .iter()
+                .all(|&(position, _)| position < steer_idx),
             "steering message must be re-emitted AFTER all tool results; \
              got steer at {steer_idx}, results at {tool_result_positions:?}; \
              messages={messages:#?}",
@@ -1267,6 +1202,7 @@ mod tests {
                 turn_id: turn,
                 call_id: cid,
                 error: "HTTP 429 rate limit exceeded".into(),
+                delivery_unavailable: false,
                 at: now_ms(),
             }));
         }
@@ -1331,6 +1267,7 @@ mod tests {
                 turn_id: turn,
                 call_id: cid,
                 error: "HTTP 429".into(),
+                delivery_unavailable: false,
                 at: now_ms(),
             }));
         }

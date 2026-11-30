@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::session::tool_execution::{
+    ToolExecutionAttempt, ToolExecutionKey, ToolExecutionSettlement,
+};
 use crate::tools::descriptor::ToolCallIdentity;
 
 /// Wire-safe owner identity for durable capability claims.
@@ -29,8 +32,6 @@ pub enum ClaimStateWire {
 pub type Timestamp = i64; // unix milliseconds
 pub type EventSeq = u64;
 pub type TurnId = uuid::Uuid;
-
-use crate::session::tool_execution::{ToolExecutionAttempt, ToolExecutionKey, ToolExecutionSettlement};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -639,6 +640,8 @@ pub enum SessionEvent {
     ToolExecutionTracked {
         key: ToolExecutionKey,
         parent: Option<ToolExecutionKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_owner_user_id: Option<String>,
         at: Timestamp,
     },
     ToolExecutionAdmitted {
@@ -702,6 +705,9 @@ pub enum SessionEvent {
         turn_id: TurnId,
         call_id: String,
         error: String,
+        /// True when this error closes the model reply without the handler's output.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        delivery_unavailable: bool,
         at: Timestamp,
     },
 
@@ -884,6 +890,8 @@ pub const fn durability_of(event: &SessionEvent) -> Durability {
         | SessionEvent::ToolExecutionTracked { .. }
         | SessionEvent::ToolExecutionAdmitted { .. }
         | SessionEvent::ToolExecutionSettled { .. }
+        | SessionEvent::ToolResult { .. }
+        | SessionEvent::ToolError { .. }
         | SessionEvent::RunStarted { .. }
         | SessionEvent::ResumeAttempted { .. }
         | SessionEvent::UserMessage { .. } => Durability::Barrier,
@@ -902,8 +910,6 @@ pub const fn durability_of(event: &SessionEvent) -> Durability {
         // U3: an intent stamp whose LOSS reads "outcome unknown" — the safe
         // direction — so it does not buy an fsync.
         | SessionEvent::ToolCallParked { .. }
-        | SessionEvent::ToolResult { .. }
-        | SessionEvent::ToolError { .. }
         | SessionEvent::SubagentSpawned { .. }
         | SessionEvent::SubagentReturned { .. }
         | SessionEvent::CompactionPerformed { .. }
@@ -1062,6 +1068,49 @@ pub(crate) mod fixtures {
                 },
             ),
             (
+                "ToolExecutionTracked",
+                SessionEvent::ToolExecutionTracked {
+                    key: ToolExecutionKey {
+                        turn_id: t,
+                        call_id: "call-1".into(),
+                    },
+                    parent: None,
+                    operation_owner_user_id: None,
+                    at: 1,
+                },
+            ),
+            (
+                "ToolExecutionAdmitted",
+                SessionEvent::ToolExecutionAdmitted {
+                    key: ToolExecutionKey {
+                        turn_id: t,
+                        call_id: "call-1".into(),
+                    },
+                    attempt: ToolExecutionAttempt {
+                        attempt_id: uuid::Uuid::nil(),
+                        target: crate::capability::descriptor::CapabilityId {
+                            namespace: "aleph/tools".into(),
+                            name: "test".into(),
+                        },
+                        input: crate::session::ToolExecutionInputEvidence::Withheld,
+                        owner_generation: None,
+                    },
+                    at: 1,
+                },
+            ),
+            (
+                "ToolExecutionSettled",
+                SessionEvent::ToolExecutionSettled {
+                    key: ToolExecutionKey {
+                        turn_id: t,
+                        call_id: "call-1".into(),
+                    },
+                    attempt_id: uuid::Uuid::nil(),
+                    settlement: ToolExecutionSettlement::Succeeded,
+                    at: 1,
+                },
+            ),
+            (
                 "ToolCallEffectiveInput",
                 SessionEvent::ToolCallEffectiveInput {
                     turn_id: t,
@@ -1114,6 +1163,7 @@ pub(crate) mod fixtures {
                     turn_id: t,
                     call_id: "c".into(),
                     error: "e".into(),
+                    delivery_unavailable: false,
                     at: 0,
                 },
             ),
@@ -2116,6 +2166,9 @@ mod tests {
                 "RunStarted",
                 "ToolCallEffectiveInput",
                 "ToolCallRequested",
+                "ToolExecutionAdmitted",
+                "ToolExecutionSettled",
+                "ToolExecutionTracked",
                 "UserMessage"
             ]
         ); // U3

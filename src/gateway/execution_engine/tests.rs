@@ -574,10 +574,13 @@ pub(crate) async fn assert_exact_chat_worker_origin(expect_paired: bool) {
             temp.path().join("agents"),
             temp.path().join("trash"),
         )),
-        sessions: Arc::new(FileSessionStore::new(FileSessionStoreConfig {
-            base_dir: temp.path().join("sessions"),
-            ..Default::default()
-        }).unwrap()),
+        sessions: Arc::new(
+            FileSessionStore::new(FileSessionStoreConfig {
+                base_dir: temp.path().join("sessions"),
+                ..Default::default()
+            })
+            .unwrap(),
+        ),
         sandbox: Arc::new(crate::sandbox::NoopSandbox),
     };
     let (observed, mut observations) = tokio::sync::mpsc::unbounded_channel();
@@ -585,7 +588,11 @@ pub(crate) async fn assert_exact_chat_worker_origin(expect_paired: bool) {
         Arc::new(test_engine()),
         request.clone(),
         agent,
-        Arc::new(OriginEmitter { request, observed, events: TestEmitter::new() }),
+        Arc::new(OriginEmitter {
+            request,
+            observed,
+            events: TestEmitter::new(),
+        }),
         BusyQueueConfig::default(),
         Locale::En,
         "Exact chat provenance test",
@@ -2388,7 +2395,7 @@ async fn the_open_batch_is_in_the_log_when_the_tool_body_runs_and_carries_the_ga
     assert_eq!(out, "ran");
     assert_eq!(registry.calls(), 1);
 
-    // What the tool body saw: the open batch, complete, and nothing after it.
+    // The registry observes both the requested call and its committed admission.
     let seen = registry.seen().expect("the tool body ran and read the log");
     let kinds: Vec<&str> = seen.iter().map(|r| event_type_tag(&r.event)).collect();
     assert_eq!(
@@ -2397,7 +2404,9 @@ async fn the_open_batch_is_in_the_log_when_the_tool_body_runs_and_carries_the_ga
             "turn_started",
             "user_message",
             "run_started",
-            "tool_call_requested"
+            "tool_call_requested",
+            "tool_execution_tracked",
+            "tool_execution_admitted",
         ],
         "the dispatch must be durable before the tool starts"
     );
@@ -2434,8 +2443,13 @@ async fn the_open_batch_is_in_the_log_when_the_tool_body_runs_and_carries_the_ga
     let log = svc.get_events(&session, None, None).await.unwrap();
     let kinds: Vec<&str> = log.iter().map(|r| event_type_tag(&r.event)).collect();
     assert_eq!(
-        &kinds[4..],
-        ["tool_result", "assistant_message", "run_finished"]
+        &kinds[6..],
+        [
+            "tool_execution_settled",
+            "tool_result",
+            "assistant_message",
+            "run_finished"
+        ]
     );
 }
 
@@ -2455,27 +2469,28 @@ async fn a_refused_open_batch_means_the_tool_never_runs() {
     let mode = serde_json::json!({"type": "direct_tool", "tool_id": "search", "args": "hello"});
     let refusing: Arc<dyn crate::session::SessionService> = Arc::new(RefusingSessionService);
 
-    let err = engine
-        .execute_direct_tool(
-            "slash-run",
-            &mode,
-            &request,
-            &agent,
-            emitter,
-            Some(refusing),
-            None,
-        )
-        .await
-        .expect_err("a dispatch the log refused to record must not run");
-    assert!(
-        matches!(&err, ExecutionError::Failed(msg) if msg.contains("session log write failed before dispatch")),
-        "the refusal must name its cause, got {err:?}"
-    );
-    assert_eq!(
-        registry.calls(),
-        0,
-        "the tool ran over an unrecorded dispatch — the defect §5.3 exists to close"
-    );
+    for (service, cause) in [
+        (Some(refusing), "session log write failed"),
+        (None, "session service is unavailable"),
+    ] {
+        let err = engine
+            .execute_direct_tool(
+                "slash-run",
+                &mode,
+                &request,
+                &agent,
+                emitter.clone(),
+                service,
+                None,
+            )
+            .await
+            .expect_err("missing execution facts must prevent registry entry");
+        assert!(
+            matches!(&err, ExecutionError::Failed(message) if message.contains(cause)),
+            "the refusal must name its cause, got {err:?}"
+        );
+        assert_eq!(registry.calls(), 0);
+    }
 }
 
 #[tokio::test]

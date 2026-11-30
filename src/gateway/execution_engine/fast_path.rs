@@ -9,20 +9,15 @@ use crate::session::events::{
     ToolOutput, TurnId,
 };
 use crate::session::service::{SessionError, SessionId, SessionService};
+use crate::session::tool_execution::ToolExecutionKey;
 use crate::sync_primitives::Arc;
+use crate::tools::execution_journal::ExecutionJournal;
 use tracing::warn;
 
-/// The L0 fast path's session journal — the same shape the harness leaves:
-/// `[TurnStarted, UserMessage, RunStarted{envelope}, ToolCallRequested]`
-/// BEFORE the tool runs (one batch; its durability is the store's policy
-/// over its members, not a choice made here), `[ToolResult|ToolError,
-/// AssistantMessage, RunFinished]` after. A crash between the two reads
-/// `Interrupted` with one dangling call, and the existing three-arm repair
-/// tells the model the outcome is unknown (§5.3) — no second run shape.
-///
-/// Before this, the fast path wrote its `UserMessage` + `AssistantMessage`
-/// AFTER the tool ran, as two rows with no markers: a crash mid-tool left no
-/// trace of the dispatch at all, and the reducer read a clean log.
+/// Session facts for a direct slash command. The opening batch establishes
+/// the turn, run, request and tracking marker before execution. The handler
+/// commits its receipt separately so a failure delivering the response can
+/// still be recovered from the same session.
 pub(super) struct FastPathJournal {
     svc: Arc<dyn SessionService>,
     session: SessionId,
@@ -61,8 +56,18 @@ impl FastPathJournal {
         }
     }
 
-    /// The open batch: the seed pair, the run marker with the envelope the
-    /// gate resolved, and the dispatch. Written before the tool executes.
+    pub(super) fn execution(&self) -> ExecutionJournal {
+        ExecutionJournal::new(
+            self.svc.clone(),
+            self.session.clone(),
+            ToolExecutionKey {
+                turn_id: self.turn_id,
+                call_id: self.call_id.clone(),
+            },
+        )
+    }
+
+    /// The open batch establishes the request and its recovery contract.
     pub(super) async fn open(
         &self,
         text: String,
@@ -70,8 +75,7 @@ impl FastPathJournal {
         envelope: RunEnvelopeSnapshot,
         input: serde_json::Value,
     ) -> Result<Vec<EventSeq>, SessionError> {
-        // One instant for the whole batch: it is one moment, and four
-        // `now_ms()` calls can straddle a millisecond.
+        // A single timestamp marks the opening transaction.
         let at = now_ms();
         let [turn, user] = SessionEvent::user_turn(
             self.turn_id,
@@ -102,6 +106,7 @@ impl FastPathJournal {
                 input,
                 at,
             },
+            self.execution().marker(None, at),
         ];
         self.svc.emit_batch(&self.session, events, None).await
     }
@@ -138,6 +143,7 @@ impl FastPathJournal {
             turn_id: self.turn_id,
             call_id: self.call_id.clone(),
             error,
+            delivery_unavailable: false,
             at,
         };
         self.close(receipt, reply, RunOutcome::Errored).await
@@ -166,6 +172,7 @@ impl FastPathJournal {
                     turn_id: self.turn_id,
                     call_id: self.call_id.clone(),
                     error,
+                    delivery_unavailable: false,
                     at,
                 },
             });
@@ -465,6 +472,7 @@ mod tests {
             | SessionEvent::UserMessage { at, .. }
             | SessionEvent::RunStarted { at, .. }
             | SessionEvent::ToolCallRequested { at, .. }
+            | SessionEvent::ToolExecutionTracked { at, .. }
             | SessionEvent::ToolResult { at, .. }
             | SessionEvent::ToolError { at, .. }
             | SessionEvent::AssistantMessage { at, .. }
@@ -484,7 +492,7 @@ mod tests {
     }
 
     /// §5.3: the fact lands before the effect. The open batch is ONE batch
-    /// (four consecutive seqs), it has the run's shape, and a process death
+    /// (five consecutive seqs), it has the run's shape, and a process death
     /// right after it reads back as an interrupted run with one dangling
     /// call — exactly what the boundary repair already knows how to tell the
     /// model. Nothing here is a second run shape.
@@ -503,7 +511,7 @@ mod tests {
             )
             .await
             .unwrap();
-        assert_eq!(seqs, vec![1, 2, 3, 4]);
+        assert_eq!(seqs, vec![1, 2, 3, 4, 5]);
         let log = store.load_all_events(&sid).await.unwrap();
         assert_eq!(
             kinds(&log),
@@ -511,7 +519,8 @@ mod tests {
                 "turn_started",
                 "user_message",
                 "run_started",
-                "tool_call_requested"
+                "tool_call_requested",
+                "tool_execution_tracked",
             ]
         );
         // <- the process dies here: the same shape the harness leaves.
@@ -578,7 +587,7 @@ mod tests {
         }
     }
 
-    /// The four seed rows share the journal's one `turn_id`, the marker
+    /// The five seed rows share the journal's one `turn_id`, the marker
     /// carries the envelope the gate resolved, and the dispatch carries the
     /// tool's real input — the run's shape, not a lookalike.
     #[tokio::test]
@@ -600,7 +609,7 @@ mod tests {
         .await
         .unwrap();
         let log = store.load_all_events(&sid).await.unwrap();
-        assert_one_instant(&log[..4]);
+        assert_one_instant(&log[..5]);
         match &log[0].event {
             SessionEvent::TurnStarted { turn_id, .. } => assert_eq!(*turn_id, j.turn_id),
             other => panic!("expected TurnStarted, got {other:?}"),
@@ -665,14 +674,14 @@ mod tests {
             .close_ok(serde_json::json!({"message": "renamed"}), "renamed".into())
             .await
             .unwrap();
-        assert_eq!(seqs, vec![5, 6, 7]);
+        assert_eq!(seqs, vec![6, 7, 8]);
         let log = store.load_all_events(&sid).await.unwrap();
         assert_eq!(
-            &kinds(&log)[4..],
+            &kinds(&log)[5..],
             ["tool_result", "assistant_message", "run_finished"]
         );
-        assert_one_instant(&log[4..]);
-        match &log[6].event {
+        assert_one_instant(&log[5..]);
+        match &log[7].event {
             SessionEvent::RunFinished {
                 run_id, outcome, ..
             } => {
@@ -706,25 +715,25 @@ mod tests {
         j.close_err("boom".into(), "❌ boom".into()).await.unwrap();
         let log = store.load_all_events(&sid).await.unwrap();
         assert_eq!(
-            &kinds(&log)[4..],
+            &kinds(&log)[5..],
             ["tool_error", "assistant_message", "run_finished"]
         );
-        assert_one_instant(&log[4..]);
-        match &log[4].event {
+        assert_one_instant(&log[5..]);
+        match &log[5].event {
             SessionEvent::ToolError { call_id, error, .. } => {
                 assert_eq!(*call_id, j.call_id);
                 assert_eq!(error, "boom");
             }
             other => panic!("expected ToolError, got {other:?}"),
         }
-        match &log[5].event {
+        match &log[6].event {
             SessionEvent::AssistantMessage { content, usage, .. } => {
                 assert_eq!(content.text, "❌ boom");
                 assert!(usage.is_none(), "no LLM call, nothing billed");
             }
             other => panic!("expected AssistantMessage, got {other:?}"),
         }
-        match &log[6].event {
+        match &log[7].event {
             SessionEvent::RunFinished { outcome, .. } => {
                 assert_eq!(*outcome, RunOutcome::Errored);
             }

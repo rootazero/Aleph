@@ -263,6 +263,36 @@ impl McpFace {
         BTreeSet<String>,
     ) {
         let expose = self.expose();
+        let visible = crate::gateway::execution_engine::tool_service_builder::visible_mcp_servers(
+            crate::extension::visibility::VisibilityCtx::default(),
+            crate::extension::try_extension_manager().cloned(),
+        );
+        if self.canonical_registry.is_some() {
+            let mut registry = crate::tools::runtime::LoopToolRegistry::new();
+            let mut allowed = BTreeSet::new();
+            if let Some((source, facade)) = self.canonical_source() {
+                let entries = source.entries_snapshot();
+                registry.bind_canonical_registry(source, visible.clone());
+                if registry.bind_canonical_facade(facade) {
+                    for (name, entry) in entries.iter() {
+                        if !expose.contains(name)
+                            || matches!(&entry.descriptor.source,
+                                crate::tools::service::ToolSource::Mcp { server_id } if !visible(server_id))
+                        {
+                            continue;
+                        }
+                        registry.register(Box::new(
+                            crate::tools::adapters::McpRegistryTool::from_canonical_entry(
+                                entry, &visible,
+                            ),
+                        ));
+                        allowed.insert(name.clone());
+                    }
+                }
+            }
+            return (Arc::new(registry), allowed);
+        }
+
         let mut unified: Vec<UnifiedTool> = self
             .static_tools
             .iter()
@@ -284,24 +314,9 @@ impl McpFace {
             &unified,
         );
         let mut allowed: BTreeSet<String> = unified.iter().map(|t| t.name.clone()).collect();
-        let canonical = self.canonical_source();
-        let mcp_registry = self.canonical_registry.as_ref().or_else(|| {
+        if let Some(reg) =
             crate::gateway::execution_engine::tool_service_builder::mcp_tool_registry()
-        });
-        let visible = crate::gateway::execution_engine::tool_service_builder::visible_mcp_servers(
-            crate::extension::visibility::VisibilityCtx::default(),
-            crate::extension::try_extension_manager().cloned(),
-        );
-        if let Some((canonical_registry, canonical_facade)) = canonical.as_ref() {
-            registry.bind_canonical_registry(Arc::clone(canonical_registry), visible.clone());
-            // `canonical_source` already proved this identity; failure here is
-            // an impossible mismatch, but leave the registry unbound rather
-            // than admitting a descriptorless canonical call.
-            if !registry.bind_canonical_facade(Arc::clone(canonical_facade)) {
-                tracing::error!("MCP canonical facade failed registry identity check");
-            }
-        }
-        if let Some(reg) = mcp_registry {
+        {
             let snapshot = reg.entries_snapshot();
             for (name, entry) in snapshot.iter() {
                 if !expose.contains(name) || registry.get(name).is_some() {
@@ -432,29 +447,32 @@ impl McpFace {
             }
         }
         let svc = self.tool_service(caller, session).await;
-        // §6.2 — every production dispatch into the scoped gate is scoped by a
-        // per-call identity, so the gate's park / decision / memo rows land
-        // under this session's own key instead of being dropped for a missing
-        // identity (session isolation). An MCP `tools/call` has no model turn
-        // and no `call.id`, so the face mints one fresh turn id and one fresh
-        // call id per call — the same per-future scoping the harness Act phase
-        // uses (`with_call_identity`), keyed under the session the service was
-        // built for in `tool_service`.
-        let identity = crate::approval::CallIdentity {
-            turn_id: uuid::Uuid::new_v4(),
-            call_id: format!("mcp:{}:{}", session.id, uuid::Uuid::new_v4()),
-        };
+        let owner = caller.device_id.as_ref().and(caller.user.clone());
+        let journal =
+            match crate::tools::execution_journal::ExecutionJournal::start_operation(name, owner)
+                .await
+            {
+                Ok(journal) => journal,
+                Err(error) => return Ok(operation_persistence_error(name, error)),
+            };
         let outcome = crate::gateway::caller_identity::with_caller_identity(
             Some(caller.role.to_string()),
             caller.user.clone(),
             caller.is_local,
             None,
-            crate::approval::with_call_identity(
-                Some(identity),
+            crate::tools::execution_journal::ExecutionJournal::scope(
+                Some(journal.clone()),
                 svc.execute_with_cancel(name, arguments, cancel),
             ),
         )
         .await;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => return Ok(operation_persistence_error(name, error)),
+        };
+        if let Err(error) = journal.finish_operation(outcome.is_ok()).await {
+            return Ok(operation_persistence_error(name, error));
+        }
         match outcome {
             Ok(output) => Ok(output_to_result(output)),
             Err(ToolError::NotFound { name }) => Err(UnknownTool(name)),
@@ -475,6 +493,14 @@ impl McpFace {
         let delivered = self.sessions.broadcast(&note);
         tracing::debug!(delivered, "mcp_face: tools/list_changed broadcast");
     }
+}
+
+fn operation_persistence_error(name: &str, error: crate::session::SessionError) -> ToolCallResult {
+    tracing::error!(%error, "MCP tools/call could not persist operation");
+    error_to_result(&ToolError::Execution {
+        name: name.into(),
+        cause: "tool operation could not be persisted".into(),
+    })
 }
 
 fn output_to_result(output: ToolOutput) -> ToolCallResult {
@@ -637,6 +663,7 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn face(expose: &[&str], enabled: bool) -> McpFace {
+        crate::session::in_process::install_test_session_service();
         face_with(expose, enabled, false)
     }
 
@@ -926,10 +953,11 @@ mod tests {
             enabled: true,
             expose: vec!["mcp_policy_fixture".into()],
         };
+        crate::session::in_process::install_test_session_service();
         let face = McpFace::new_with_canonical_source(
             &config,
-            StubRegistry::with(vec![]),
-            vec![],
+            StubRegistry::with(vec![("mcp_policy_fixture", Ok(json!("legacy adapter")))]),
+            vec![tool("mcp_policy_fixture")],
             None,
             None,
             Arc::new(|| Box::pin(async { true })),

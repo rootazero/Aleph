@@ -121,6 +121,9 @@ pub enum Command {
         /// Skip these check ids (comma-separated). Ignored when --only is given.
         #[arg(long, value_delimiter = ',')]
         skip: Vec<String>,
+        /// Read the status of one private tool operation using the local sessions database.
+        #[arg(long, conflicts_with_all = ["fix", "only", "skip"])]
+        tool_operation: Option<String>,
     },
     /// Inspect the assembled system-prompt size, broken down per layer.
     ///

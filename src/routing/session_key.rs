@@ -9,6 +9,7 @@ use std::fmt;
 const MAX_SESSION_KEY_LENGTH: usize = 4096;
 const MAX_SESSION_KEY_PARTS: usize = 256;
 const MAX_SESSION_KEY_DEPTH: usize = 64;
+const TOOL_OPERATION_PREFIX: &str = "tool-operation-";
 
 /// DM session isolation strategy
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, schemars::JsonSchema)]
@@ -309,6 +310,17 @@ impl SessionKey {
             agent_id: normalize_agent_id(&agent_id.into()),
             ephemeral_id: uuid::Uuid::new_v4().to_string(),
         }
+    }
+
+    pub(crate) fn tool_operation() -> Self {
+        Self::Ephemeral {
+            agent_id: "main".into(),
+            ephemeral_id: format!("{TOOL_OPERATION_PREFIX}{}", uuid::Uuid::new_v4()),
+        }
+    }
+
+    pub(crate) fn is_tool_operation(&self) -> bool {
+        matches!(self, Self::Ephemeral { ephemeral_id, .. } if ephemeral_id.starts_with(TOOL_OPERATION_PREFIX))
     }
 
     pub fn subagent(parent_key: Self, subagent_id: impl Into<String>) -> Self {
