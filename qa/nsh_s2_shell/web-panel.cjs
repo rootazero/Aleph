@@ -797,8 +797,8 @@ async function verifyDashboard(page, system, memory, runtimes, step, shot) {
     unimplementedRoutesFallBack: ['trace'] });
 }
 
-async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action) {
-  await page.setViewportSize({ width: 390, height: 844 });
+async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action, width = 390) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
   await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/dashboard/tasks`);
   await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
   await page.reload();
@@ -812,6 +812,7 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   await page.getByText('Alert target · Memory', { exact: true }).waitFor();
   await page.getByText('Delivery · Delivered', { exact: true }).waitFor();
   await page.getByText('23 ms', { exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.innerWidth), width);
   assert.deepEqual(frames.map(({ request }) => request.method), ['cron.list', 'cron.list', 'cron.runs']);
   const job = frames[0].response.result.jobs.find(({ id }) => id === jobId);
   assert.deepEqual(job.schedule_kind, { kind: 'at', at: 1893456000000, delete_after_run: false });
@@ -833,7 +834,7 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     assert.deepEqual(toggled.response.result, { job_id: jobId, enabled: true });
     assert.equal(refreshed.response.result.jobs.find(({ id }) => id === jobId).enabled, true);
     await page.screenshot({ path: shot('scheduled-job-enabled-narrow') });
-    step('scheduled_job_enabled', { narrowWidth: 390, jobId });
+    step('scheduled_job_enabled', { width, jobId });
   }
   if (action === 'run') {
     const before = frames.length;
@@ -845,7 +846,7 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     assert.equal(progressed[0].response.result.triggered, jobId);
     assert.equal(progressed[0].response.result.status, 'queued');
     await page.screenshot({ path: shot('scheduled-job-queued-narrow') });
-    step('scheduled_job_queued', { narrowWidth: 390, jobId });
+    step('scheduled_job_queued', { width, jobId });
   }
   if (action === 'delete') {
     const before = frames.length;
@@ -862,7 +863,7 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     assert.deepEqual(progressed[0].response.result, { deleted: jobId });
     assert.equal(progressed[1].response.result.jobs.some(({ id }) => id === jobId), false);
     await page.screenshot({ path: shot('scheduled-job-deleted-narrow') });
-    step('scheduled_job_deleted', { narrowWidth: 390, jobId });
+    step('scheduled_job_deleted', { width, jobId });
   } else {
     await page.getByText('All scheduled jobs', { exact: true }).click();
     const status = toggle ? 'Enabled' : 'Disabled';
@@ -871,14 +872,14 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('scheduled_job_and_run_history', { narrowWidth: 390, jobId, enabled: false, runCount: 1,
+  step('scheduled_job_and_run_history', { width, jobId, enabled: false, runCount: 1,
     bookmark: '#/dashboard/tasks', lastDelivery: job.last_delivery_status,
     failureAlert: { after: job.failure_alert.after, cooldownMs: job.failure_alert.cooldown_ms,
       target: job.failure_alert.target.kind } });
 }
 
-async function verifyScheduledJobEditor(page, frames, step, shot) {
-  await page.setViewportSize({ width: 390, height: 844 });
+async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
   await page.getByText('Open scheduled jobs', { exact: true }).click();
   await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
   await page.getByText('New scheduled job', { exact: true }).click();
@@ -952,11 +953,12 @@ async function verifyScheduledJobEditor(page, frames, step, shot) {
   await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
   await page.getByText('No recorded runs.', { exact: true }).waitFor();
   assert.equal(await page.getByText('Failure alert · After 3 consecutive failures', { exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => window.innerWidth), width);
   await page.getByText('All scheduled jobs', { exact: true }).click();
   await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('scheduled_job_edited', { narrowWidth: 390, jobId: id,
+  step('scheduled_job_edited', { width, jobId: id,
     failureAlert: { targets: ['Gateway', 'Memory', 'Webhook'], added: true, preserved: true, cleared: true } });
 }
 
@@ -2324,9 +2326,11 @@ async function run(fixturePath) {
     }
     if (fixture.scheduled_job) {
       await verifyScheduledJobs(page, fixture.scheduled_job, cronFrames, step, shot,
-        fixture.scheduled_job_toggle, fixture.scheduled_job_action);
+        fixture.scheduled_job_toggle, fixture.scheduled_job_action, fixture.viewport_width ?? undefined);
     }
-    if (fixture.scheduled_job_editor) await verifyScheduledJobEditor(page, cronFrames, step, shot);
+    if (fixture.scheduled_job_editor) {
+      await verifyScheduledJobEditor(page, cronFrames, step, shot, fixture.viewport_width ?? undefined);
+    }
     if (fixture.usage) await verifyUsage(page, usageFrames, step, shot);
     if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot);
     if (fixture.projects) await verifyProjects(page, projectFrames, step, shot, fixture);

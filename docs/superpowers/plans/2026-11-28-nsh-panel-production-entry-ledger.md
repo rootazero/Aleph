@@ -21,6 +21,8 @@ S6 的候选签名工作流已通过本地夹具校验。正式公钥下的同�
 
 ## Dashboard 书签 / Dashboard bookmarks
 
+候选定时任务已在原生和可信代理 TLS 的 390/1100 px 验证历史、新建、改名与失败告警编辑，和 Core 回复及 SQLite 一致。 / Candidate scheduled jobs matched Core replies and SQLite for history, creation, rename and failure-alert editing at both widths over both TLS paths. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选-cron-双视口--candidate-cron-at-both-widths)
+
 旧 `/dashboard/cron` 在 1100 px 提供 Cron 编辑与运行历史，operator 改名持久化，独立 member 读取被 Core 拒绝。390 px 的同一地址显示 Dashboard 菜单。 / The legacy Cron URL exposed its editor and run history at 1100 px. The operator's rename persisted and Core denied the separate member's read. The 390 px layout showed the Dashboard menu. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-cron-入口--legacy-cron-entry)
 
 旧 Usage 已验证一个有数据的团队和独立成员的空列表。 / The legacy Usage table rendered the team's seeded token totals and per-agent row. An independent member received an empty directory. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
