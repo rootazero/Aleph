@@ -1201,15 +1201,7 @@ impl ZahirFacade {
     ) -> FacadeEntriesSnapshot {
         self.reconcile_snapshot(snap);
 
-        // KNOWN DEFECT (2026-11-20 severed-wire audit PH-01): this cursor
-        // MIXES two independent revision domains — the tool registry's
-        // revision and the special registry's — with `max`. A consumer that
-        // compares a registry-only publication cursor against this mixed
-        // value (src/capability/projection_host.rs) therefore drops
-        // publications that are not "new". Giving the two domains separate
-        // cursors changes the snapshot contract, which is larger than this
-        // audit pass; it is left open and documented rather than patched.
-        let registry_cursor = Cursor(snap.revision().max(self.specials.revision()));
+        let registry_cursor = Cursor(snap.revision());
         let registry_closed = snap.is_closed();
 
         // Special records are part of the same facade publication cut, but are
@@ -2109,7 +2101,7 @@ impl Zahir for ZahirFacade {
         capabilities.extend(self.resources_in_scope(&scope));
         CapabilitySnapshot {
             capabilities,
-            committed_cursor: Cursor(source_snapshot.revision().max(self.specials.revision())),
+            committed_cursor: Cursor(source_snapshot.revision()),
         }
     }
 
@@ -2244,6 +2236,7 @@ mod tests {
         ProviderHandle, ProviderId, ProviderLifecycle, ProviderState, ProviderTransport,
     };
     use crate::capability::provider_registry::{ProviderRegistration, ProviderRegistry};
+    use crate::capability::tool_adapters::register_canonical_adapters;
     use crate::session::events::ToolOutput;
     use crate::sync_primitives::Mutex;
     use crate::tools::descriptor::ToolCapabilityDescriptor;
@@ -2799,6 +2792,55 @@ mod tests {
         let stream = host.subscribe(scope_all(), Cursor(0));
         assert_eq!(stream.committed_cursor, Cursor(1));
         assert!(stream.changes.is_empty());
+    }
+
+    #[test]
+    fn tool_stream_cursor_ignores_special_revision() {
+        let registry = ToolHandlerRegistry::new();
+        registry
+            .register(
+                ToolCapabilityDescriptor::from_definition(&fake_def("a"), 0),
+                Arc::new(fake_handler("a")),
+            )
+            .expect("register initial tool");
+        let receiver = registry.subscribe_publications();
+        let tool_revision = registry.revision();
+        let specials = CapabilityHandlerRegistry::new();
+        let ids = register_canonical_adapters(&specials).expect("canonical special adapters");
+        assert!(specials.unregister(&ids[0]).expect("withdraw special"));
+        assert!(specials.revision() > tool_revision + 1);
+        let tree = Arc::new(OwnershipTree::new());
+        tree.register(
+            ids[1].clone(),
+            OwnerRef::Runtime,
+            LifetimeScope::Runtime,
+            VisibilityScope::default(),
+        )
+        .expect("special owner binding");
+        let host = ZahirFacade::new_with_specials(registry.clone(), tree, specials);
+        let scope = scope_all();
+        let snapshot = host.describe(scope.clone());
+        assert!(snapshot.capabilities.iter().any(|d| d.id == tool_id("a")));
+        assert!(snapshot.capabilities.iter().any(|d| d.id == ids[1]));
+        let baseline = snapshot.committed_cursor;
+
+        registry
+            .register(
+                ToolCapabilityDescriptor::from_definition(&fake_def("b"), 0),
+                Arc::new(fake_handler("b")),
+            )
+            .expect("publish next tool");
+        let stream = host.drain_registry(&scope, snapshot, receiver);
+
+        assert_eq!(baseline, Cursor(tool_revision));
+        assert_eq!(stream.committed_cursor, Cursor(tool_revision + 1));
+        assert_eq!(
+            stream.changes,
+            vec![CapabilityChange::Registered {
+                id: tool_id("b"),
+                revision: CapabilityRevision(tool_revision + 1),
+            }]
+        );
     }
 
     #[test]
