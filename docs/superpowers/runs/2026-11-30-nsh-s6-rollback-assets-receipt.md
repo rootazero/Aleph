@@ -52,6 +52,12 @@ Both packaged Cores used one isolated data directory. The candidate read the ori
 | Five-boot report | `32c6627b4a6a3597f5ef7c902be53403c3169a564e32f98da1e73d85cfba8482` |
 | Probe | `702e8eec33267bb6e8ba7128ed21337a2c2ed23de98ec95987320c8e53791ae0` |
 
+## 旧配对票据跨版本接续 / Pairing ticket continuity
+
+同一对 macOS 归档的独立五次启动复验中，旧 Core 创建普通成员并签发其配对票据。新 Core 从原 SQLite 数据接续，兑换票据后 `users.me` 返回原成员 ID 与角色。再次运行旧 Core 并重启候选后，用同一设备凭据重连仍得到该成员。该例覆盖升级前签发、升级后兑换的票据；升级前已兑换的设备与桌面 Remote 链路另行验收。
+
+The previous packaged Core issued a ticket for a fixture member. The candidate exchanged it from the same SQLite data directory and returned the original member ID and role. After the downgrade and candidate restart, the device credential reconnected as that same member. All five processes exited cleanly. Report SHA-256 `750db1f5c7ae8707c5d73a8ada6f929d6b2bceae1c5ab19d810c1bcdd608c624`, probe SHA-256 `a683fe972b5d415223dfd08078661efb3d73cd20dc5f6e3d2a0ba57c7cd41a7d`. The archive and binary digests are in the preceding section.
+
 ## macOS Core 与 SQLite 快照 / macOS Core and SQLite snapshot
 
 在独立 macOS arm64 配置下，用上述旧归档的 Core 创建有真实回复的会话 `agent:main:main:s1`。正常退出后复制整份资料，再切到候选 Core `5c54a2c0add37ec06809ecee91c66a730c240cd2846696976f80446ec3975955`。候选读回旧消息，并在同一会话提交和读回第二轮。候选构建来源见[预览回执 / Preview receipt](2026-11-30-nsh-s6-preview-bookmarks-receipt.md)。
