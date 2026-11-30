@@ -1281,7 +1281,11 @@ The selected session waits for its own `stream.*` subscription acknowledgement, 
 
 选中会话先等待自身的 `stream.*` 订阅确认，再从 Core 重读当前历史窗口。结果写回受连接代次、会话选择和窗口约束。重读时优先使用持久身份对账后续 run 路由和其他客户端的消息。终态事件与历史或 trace 读取交错时，若连接、会话选择和历史窗口仍有效，Panel 补读一次，并将实时终态回复与持久正文、trace 步骤及匹配的本地附件合并。附件回执归属于该 run 的首个有效持久化用户 seed，之后该 seed 退出活跃 prompt 也保留归属。事件流提供实时投递，恢复依赖当前快照和持久历史。
 
-[Leptos connection](../../interfaces/webchat/src/context.rs) · [Run reconciliation](../../interfaces/webchat/src/state/reattach.rs) · [Selected history](../../interfaces/webchat/src/components/chat_sidebar.rs) · [Session projection](../../src/gateway/session_projector.rs) · [Windows Edge fixture](../../qa/panel_ws_overflow/README.md)
+For a Think reply, `chat.history.source_seq` and `TextEmitted.assistant_source_seq` identify the same persisted assistant event when both values are available. The Panel uses that identity to place the replayed step in history and preserves separate steps that happen to have identical text. It keeps failed previews and errors with the failed reply and places a locally retained attachment row before the earliest matched reply for its run. Scratchpad completions carry an optional run-scoped `scratchpad_completion_seq` shared by live and persisted trace across provider retries. The Panel uses it to display one archive for the same completion and keeps distinct completions separate. Older records without correlation fields are retained independently and may show duplicates.
+
+Think 回复成功写入持久事件后，`chat.history.source_seq` 与 `TextEmitted.assistant_source_seq` 可指向同一条 assistant 事件。Panel 据此将回放步骤放回历史中的对应位置，并保留正文相同的独立步骤。失败回复保留已收到的正文和错误，本地保留的附件行排在该 run 最早匹配的回复前。scratchpad 完成事件可携带 run 范围内的 `scratchpad_completion_seq`，实时和持久 trace 共享该序号，provider 重试也沿用同一序号空间。Panel 据此对同一次完成只显示一张归档卡，独立完成各自保留。旧记录缺少关联字段时仍独立保留，可能重复显示。
+
+[Leptos connection](../../interfaces/webchat/src/context.rs) · [Run reconciliation](../../interfaces/webchat/src/state/reattach.rs) · [Selected history](../../interfaces/webchat/src/components/chat_sidebar.rs) · [Session projection](../../src/gateway/session_projector.rs) · [Scratchpad trace identity](../../src/gateway/execution_engine/agent_trace_emit_sink.rs) · [Windows Edge fixture](../../qa/panel_ws_overflow/README.md)
 
 ### `[gateway.rate_limit]` — the per-principal ceilings, from the operator's side
 
