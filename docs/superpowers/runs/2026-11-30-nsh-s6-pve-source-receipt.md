@@ -66,6 +66,19 @@ Windows-test extracted the shared revision's ZIP and matched its Core and Termin
 | ZIP verification log | `b9a05149d292a703d140aa200255d304ba6b71c32f009256e6f1cf3ef04afb93` |
 | Installer verification log | `85fb26be8791c492953e63547a36c90de5c2966b944bd7c292761f87de034c67` |
 
+## Windows 同源归档的可见窗口 / Visible Windows window from the same-source archive
+
+在 Windows-test 已获授权的 `zou` 控制台 Session 1，以 Limited 运行级别从 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 同源 ZIP 的独立解包目录启动。实际 WebView2 文档退出连接遮罩，显示正常状态、Main Agent 和输入框，无 TokenWall。关闭窗口后 Shell 隐藏，Core 仍返回 `/health` 200。清理后确认监听已关闭、一次性任务已移除。早期探针只检查了输入框，最终探针等待实际连接状态。独立标准账户、Remote、第二 SID 和正式签名升级各有未结门槛。
+
+Windows-test launched the extracted same-source ZIP from `a866918b6bc95374ebe410f60c60815c1f67d8c7` under the authorized `zou` console in Session 1 at Limited run level. The WebView2 document left the connection overlay and displayed a healthy status, Main Agent and a composer without a TokenWall. Closing the window hid the Shell while Core still returned `/health` 200. Cleanup closed the listener and removed the one-off scheduled task. The final probe waited for the connected state after an earlier probe accepted the composer alone. The separate standard account, Remote, second SID and signed upgrade gates are open.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| ZIP | `a33e75faff4d8177bd12852d05d2acfa0bf6008211ea32af8951e02926821007` |
+| Desktop report | `00b9de6c29a20ba014bedcc67fb7edf93e1776da0d71902f2c5b88522586d6fe` |
+| SSH transcript | `8e32dad3275d1f79dedf0d4904ad326b86623733a30a3e629d7d06a808c3e179` |
+| Desktop probe | `f4e628cd61c7c0f8d99cf7ecffe8caa4181060bb10a8299c9e23a0015aeb4f79` |
+
 ## Windows 已授权桌面令牌 / Authorized Windows desktop token
 
 用户指定 `zou`。临时 `Interactive` / `Limited` 任务在活动控制台 Session 1 运行无 profile 探针，`explorer` 在同一会话。令牌完整性为 Medium (`S-1-16-8192`)，管理员角色检查为 `false`，`BUILTIN\Administrators` 标记为 `Group used for deny only`。任务已注销。后续可在此会话验收 `zou` 的非提升桌面行为。独立标准账户及第二 SID 的 Named Pipe 验收继续单列。 / The user authorized `zou`. A temporary interactive task ran the no-profile probe in console Session 1 with Explorer present, a medium-integrity token and a deny-only Administrators group. The task was removed. This session can exercise unelevated desktop behavior. A separate standard account and the second-SID Named Pipe check remain separate gates.
