@@ -67,6 +67,10 @@
 | `terminal_bg.wasm` | `b495db15fef2cf346867f91e8e8fdb36a899181d0d53de25dfe47c47445305c8` |
 | `/tmp/aleph-s5-terminal-modular-final.log` | `aed67fa4f46c59eb54deebae68f6aa94ad9e49a0a12b1af7b416de99c39322e7` |
 
+## Ubuntu 整包中的 Terminal / Terminal from the Ubuntu archive
+
+Ubuntu 24.04 x86_64 归档取自提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7`，SHA-256 为 `f978569b479627aa26f2ce7d93ee36b15780b99a15c5bcd70bf0fe214eac39a1`。Debian 13.8 上比对包内 Core 和 provider 与 release 构建的原件，再以包内 Core 运行完整 Chromium 156.0.8078.114 用例。实际加载的 Wasm 为 `10d0d6317cb93404c800113bcd96fc06db9c0dea25f0d705930236e1f7b286e3`。两次创建与两次关闭、输入、历史和恢复均通过。重新 attach 用时 1,005 ms，重新显示用时 1,011 ms。Gateway 退出 0。 / The retained route still loaded the shared Leptos Wasm. The extracted server and provider matched the Ubuntu release build byte for byte. Chromium exercised IME, sizing, history, reattachment and close. The full run transcript SHA-256 is `5f9d68b8e584e0dfab6fa38b851329352feaa99bf6ec59d739fb325edc311329`.
+
 ## S6 Debian x86_64 保留入口 / S6 Debian x86_64 retained entry
 
 Debian 13.8 的 Chromium 156.0.8078.114 在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 的真实嵌入 Leptos 上运行 `qa/terminal/panel_live.py` 完整用例。Core 与 Terminal provider 均来自同一锁定源码，provider 使用发行脚本相同的 `stage_terminal_provider` 与 `select_terminal_provider`。通过显式创建及关闭、IME 提交、历史页、resize、重连和授权检查。回连后 1,001 ms 重新 attach，1,015 ms 收到屏幕更新。浏览器和 Core 均退出 0。 / Chromium ran the full retained `/terminal` fixture on Debian against the pinned Core and embedded Leptos assets. The release installer helpers staged and selected the provider. The probe verified explicit spawn and close, IME, history, resize, reconnect and admission. Reattach took 1,001 ms and repaint 1,015 ms. Browser and Core exited 0.
