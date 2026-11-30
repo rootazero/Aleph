@@ -4382,7 +4382,7 @@ CUT：`StateDatabase::list_trace_tasks`（零调用者）· Panel `TraceApi::lis
 
 - **识别 / Recognition.** `voice.stream.audio` 支持 `ack: true`，回执描述当前调用者流的接纳结果。保存的 WAV 片段在封口后保留到识别决策。流完整且有可用字幕时使用流式结果。缺流、丢帧、空预览或末帧回执超过 250 ms 时，同一回合发一次批式 `voice.transcribe`。/ An opt-in frame acknowledgment reports queue admission for the caller's stream. At seal, one retained clip backs batch recovery if the stream or usable caption is missing, a frame was lost, or admission is still unconfirmed after 250 ms. [采集与播放 / Capture and playback](../../interfaces/webchat/src/platform/wide/views/voice/audio.rs) · [流式 RPC / Streaming RPCs](../../src/gateway/handlers/voice.rs)
 - **投递与撤回 / Delivery and revocation.** `chat.send` 同时携带 `voice_input` 和 `run_only`。退出或打断后，仍可达的原连接只撤回该回执的 run。断线后本地资源释放，应答丢失时显示结果未知。/ Sends opt into exact cancellation. Close and barge-in revoke local ownership and abort only the accepted run on its original live connection. A missing send receipt is treated as an unknown outcome. [回合控制 / Turn controller](../../interfaces/webchat/src/platform/wide/views/voice/session.rs) · [回执投影 / Receipt projection](../../interfaces/webchat/src/state/sessions/voice_receipt.rs)
-- **验证 / Verification.** [2026-11-28 语音重构回执](../superpowers/runs/2026-11-28-voice-conversation-refactor-receipt.md) 记录默认生产浏览器 15/15、TSX 兼容 7/7、真实 provider 的精确取消，以及 NSH 无音频设备边界；[QA 装置与命令](../../../qa/nsh_voice/README.md)。/ The receipt separates production browser effects, opt-in TSX compatibility and native device limits.
+- **验证 / Verification.** [2026-11-28 语音重构回执](../superpowers/runs/2026-11-28-voice-conversation-refactor-receipt.md) 记录默认生产浏览器 15/15、TSX 兼容 7/7、真实 provider 的精确取消，以及 NSH 无音频设备边界；[QA 装置与命令](../../qa/nsh_voice/README.md)。/ The receipt separates production browser effects, opt-in TSX compatibility and native device limits.
 
 **语音运行时组件 / Voice runtime components.**
 
@@ -5279,6 +5279,17 @@ The single `--execute` under the explicit 120-second authorization ran as `dd6f8
 - **打磨话术**：「**一个能力有两套栈时，先问工具接的是哪一套**——`MediaProcessor`（附件，`TranscriptionService`）和 `MediaPipeline`（工具，`MediaProvider`）是两套，中间只有 `AudioMediaProvider` 一座桥；'配了 Whisper 但 audio_transcribe 说没配置' 就是这座桥塌了。**"配没配转写"只有一个答案**：`media::resolve::transcription_service`，别在第二处重写解析。桌面能力的**单一注入点**在 `constructor.rs`（按 OS new Platform）；‘turn 中防休眠’在 `deps.rs` 的 power；平台 OCR 是 daemon 侧**消费者**不是工具——找‘桌面能力被谁用了’来这里。**「人在不在电脑前」不是一个后台广播**，是 `system_tool` 的 `user_idle_time` 动作（曾经的 presence reporter 已 CUT，见附录 A 第 15 条）。」
 
 ---
+
+### 7.7 配对桌面 CLI / Paired desktop CLI
+
+`aleph desktop` 与 `al desktop` 使用现有系统密钥环中的用户绑定运维设备凭据。`status` 返回桌面能力可用性和权限检查。用 `session open` 建立会话，`windows` 查找 PID 和窗口 ID，`snapshot` 获取短期元素引用，`act` 执行引用支持的原生动作或设置值，`verify` 复查状态。`screenshot` 接受显示器 ID，或窗口 ID 与 PID。两种二进制均支持 `--json`。 / Both binaries use a user-bound operator device credential from the OS keyring. The CLI exposes preflight, sessions, window selection, native references, semantic actions, verification and targeted capture. Both binaries support `--json`.
+
+Gateway 通过 `ScopedToolService` 调用已挂载的桌面 Capability。原生提交前重新校验凭据、会话、引用和 Capability lease。需要人工确认时使用现有 Panel 单次审批。动作回执可用 `status --session ID --request-id ID` 跨连接查询。会话最长 30 分钟，关闭或过期后回执保留 5 分钟，重启使两者失效。发现 `pending` 或 `unknown` 时，先用原请求 ID 查询，再观察目标状态。 / Gateway routes through the mounted capability and checks the credential, session, native reference and capability lease before submission. Policy may require a single-use Panel approval. Receipt lookup works across connections. Sessions last up to 30 minutes and receipts remain readable for five minutes after close or expiry. Both are invalidated by restart. Check the existing request ID and observe the target after a pending or unknown result.
+
+Windows 精确窗口验证使用 HWND 与 UI Automation 作用域。其他平台可报告 `window_scope_unsupported`。窗口截图与 PID 限定 OCR 使用属主校验捕获。 / Windows exact-window verification uses HWND-bound UI Automation. Other providers can report `window_scope_unsupported`. Window screenshots and PID-scoped OCR use owner-checked capture.
+
+- CLI 与协议 / CLI and wire · [interfaces/cli/src/commands/desktop.rs](../../interfaces/cli/src/commands/desktop.rs) · [shared/protocol/src/desktop_capability.rs](../../shared/protocol/src/desktop_capability.rs)
+- Gateway 会话与路由 / Gateway sessions and routing · [src/gateway/desktop_capability](../../src/gateway/desktop_capability) · [Desktop Bridge](DESKTOP_BRIDGE.md#paired-desktop-cli--配对桌面-cli)
 
 ## 附录 A. 实现现状体检（⚠️/❌ 清单——打磨时最该先看）
 

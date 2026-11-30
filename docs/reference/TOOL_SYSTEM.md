@@ -179,6 +179,14 @@ for the first two floors only; it does not bypass operator/member/agent checks.
 PTY interaction stays on the dedicated `pty.*` capability surface; this raw
 invocation boundary does not provide a second terminal route.
 
+The paired desktop CLI uses the typed `capabilities.desktop.*` Gateway surface.
+It binds verified operator identity and a server-owned desktop session to the
+canonical `ScopedToolService` call. Native reference mutations use the existing
+Panel approval and expose a session receipt by request ID. / 配对桌面 CLI 使用类型化
+`capabilities.desktop.*` Gateway 入口。服务端校验运维身份，并将桌面会话绑定到规范
+`ScopedToolService` 调用。原生引用动作沿用 Panel 审批，按请求 ID 查询会话回执。
+[Desktop Bridge / 桌面 Bridge](DESKTOP_BRIDGE.md#paired-desktop-cli--配对桌面-cli)
+
 普通 RPC 没有真实 session、有效 exec tier、合并后的 global/agent/channel
 `tool_permissions` 或可路由的 approval context，也不经过 agent-loop hooks / ledger。
 因此保留 raw compatibility 的明确下限，不构造第二个 PermissionManager，也不把
