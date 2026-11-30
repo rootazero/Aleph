@@ -37,6 +37,21 @@ NSH 0.7.2 对隔离配置和三份测试字节生成清单，三项摘要全部�
 
 该轮证据覆盖旧安装器内的独立 Core。安装器执行、桌面启动与实装升级回退继续由整包门槛验收。/ This run covers the Core payload. Installer execution, desktop startup and installed upgrade and rollback remain whole-package checks.
 
+## Windows 归档内的 Core 迁移 / Migration between packaged Windows Cores
+
+Windows-test 使用旧版签名已验证的 NSIS 包（标签提交 `c7ccf17496257d00c8ffdc479210368d257219dc`）与同源 ZIP（提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7`）内的 x64 Core。两份包与两份 Core 均在启动前核对 SHA-256。隔离配置经历五次启动。候选版读取并续写原会话，旧版在升级后的资料上只显示旧轮次，候选版再启动读回两轮。恢复升级前的停机快照后，旧版再次读回原对话。五个进程均经控制台 Ctrl-C 正常退出并释放端口。
+
+The same conversation survived upgrade and continuation. After an in-place downgrade, the old Core displayed the original turn. Reopening the candidate showed both turns. A stopped-state snapshot restored the original history and the same 15 SQLite files and schema versions. SQLite quick checks passed on 15 files before upgrade, 16 after upgrade, 16 after the in-place downgrade and 15 after snapshot restoration. These checks cover packaged Core data compatibility. The signed desktop updater and desktop target restoration still require acceptance.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Previous NSIS | `75329d2c1d40a0e0b15028e78f70315df2aecd7fe5b8d8022d9d9a5f364d7d21` |
+| Previous x64 Core | `78990a2b126cd36d9553c239087e2d46d24cc4a0e16bc0f3afc90bf65b169ac9` |
+| Candidate ZIP | `a33e75faff4d8177bd12852d05d2acfa0bf6008211ea32af8951e02926821007` |
+| Candidate x64 Core | `32247e99d57cc8ff3b81c2dffa43e67bdddb1c3396b16224d0bbb9d3b91d1222` |
+| Windows five-boot report | `179afaa990aea13827d0efd6c8640be894a9dc6bccee05c401cb34d184a5be91` |
+| Windows SSH transcript | `e764a29a78442e52944a0cfd43ad1c89fecccf6ffc8b2ed2da4b67b894e877f8` |
+
 ## macOS 归档内的 Core 迁移 / Migration between packaged macOS Cores
 
 从旧 Tauri v26.9.1 归档和提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 的本地 NSH 归档提取 Core，以同一个隔离账户数据目录启动五次。候选能读取旧会话并继续写入。原地降级时旧 Core 只显示旧消息，重开候选后两条消息均可见。恢复升级前停机快照后，旧 Core 能读取原会话。每次退出码均为 0，端口均关闭，四个阶段记录了 SQLite 检查结果。该结果适用于包内 Core；同版本正式签名整包的安装与更新仍待验证。
