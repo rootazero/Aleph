@@ -64,6 +64,8 @@
 
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
+- [x] 在 390 px 可信代理 TLS 复验真实会话文件、Markdown 与图片预览、下载字节及成员和来源拒绝。 / Verified conversation file rendering, byte-identical downloads, and member and origin denials at 390 px over trusted proxy TLS. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#390-px-会话文件--conversation-files-at-390-px)
+
 - [ ] 对照台账逐条核对剩余功能与旧入口。优先独立处理系统和 Telecom Alerts/未读、Dashboard Trace/Heartbeat 及受众、Chat Canvas/Workspace 和原生保存、第三方扩展安装/更新/卸载。每条先定位实际旧渲染点和 Core 策略，再验证真实页面、拒绝与效果。对无生产事实源或尚未支持的表面记录实证及保留路径或获批处置。 / Verify actual legacy behavior, Core audience and outcomes for open rows. Document and approve dispositions for surfaces without a live source or replacement.
 - [ ] Terminal、Standalone Viewer、DOM 已发布扩展分别记录当前入口、资源、准入、撤销/退出及生命周期。复用已提交回执，按当前候选包补变更影响的场景。 / Reuse existing evidence and retest affected lifecycle and access paths against the selected candidate.
 

@@ -54,3 +54,12 @@
 | --- | --- |
 | `web-report.json` | `ec2709459f3e83cf7713b9aeb6d593baea707a9f7e9384ed8a8af06dd7f1d846` |
 | 原生与浏览器运行日志 / Native and browser run log | `0d532efb97d6e0bdc58cd090b3add4772486dbc2eb248367421f1fc30a32079a` |
+
+## 390 px 会话文件 / Conversation files at 390 px
+
+在同一 `34dd0f37` Core 上，经可信 TLS 终止代理用 Chromium 实测附件提交、供应商收到 PNG，以及原会话里的四条文件记录。真实文件界面渲染 Markdown、PNG、JPEG 预览，文本下载与夹具 47 字节一致。缺少配对、未知或不可见资源和错误来源的请求分别被拒绝，另一个已配对成员读取原文件得到 404。浏览器测试与 Core 退出 `0`，代理由夹具发送 `SIGTERM` 结束（`-15`）。 / Chromium on the same Core exercised real attachment submission and PNG delivery to the fixture provider over the trusted TLS-terminating proxy. The conversation file view displayed four rows, rendered Markdown, PNG and JPEG previews, and downloaded the exact 47 fixture bytes. The route denied unpaired, missing or inaccessible, and wrong-origin requests. A separately paired member received 404 for the owner's file. The browser check and Core exited `0`. The fixture stopped the proxy with `SIGTERM` (`-15`).
+
+| 对象 / Object | SHA-256 |
+| --- | --- |
+| `report.json` | `411bec8904c9177fa64809f75990138fb9d458086502cf003a8d841fc5cd598c` |
+| `web-report.json` | `c85547df73f10a6f6d8aa9ebff67dc547236220768ee3082005618d00693064d` |
