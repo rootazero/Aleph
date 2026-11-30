@@ -45,6 +45,8 @@ macOS 同源归档中的 Core 读取了旧消息并续写；原地降级只显�
 
 候选 Runtimes 从干净目录完成 Obscura v0.2.7 真实下载、安装和就绪渲染。独立 member 收不到安装进度，安装文件与上游归档成员摘要相同。 / The candidate installed Obscura v0.2.7 from a clean directory and displayed Ready. The independently paired member received no progress, and the installed binary matched the upstream archive member. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选实际安装-obscura--candidate-installs-obscura)
 
+显式候选的 `/dashboard/cron` 在双 TLS 与两种宽度通过定时任务历史、导航、跨窗口刷新及成员隔离。 / The staged `/dashboard/cron` passed job history, navigation, cross-window refresh and member isolation at both widths over both TLS paths. [回执 / Receipt](../runs/2026-11-30-nsh-s6-preview-bookmarks-receipt.md#定时任务书签--scheduled-jobs-bookmark)
+
 运行时旧书签也在双 TLS 与两种宽度通过安装探测、重载和前进后退。 / The staged Runtimes bookmark passed install, reload, Back and Forward on both TLS paths at both widths. [回执 / Receipt](../runs/2026-11-30-nsh-s6-preview-bookmarks-receipt.md#运行时书签--runtime-bookmark)
 
 Gateway 有无会话库均按连接角色隔离安装进度。 / Runtime progress stays operator-only with or without a session store. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#无会话库的运行时进度--runtime-progress-without-a-session-store)

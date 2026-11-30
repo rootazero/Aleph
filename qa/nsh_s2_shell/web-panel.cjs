@@ -797,13 +797,39 @@ async function verifyDashboard(page, system, memory, runtimes, step, shot) {
     unimplementedRoutesFallBack: ['trace'] });
 }
 
-async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action, width = 390) {
+async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action, width = 390, preview = false) {
   await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
-  await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/dashboard/tasks`);
-  await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
+  const origin = new URL(page.url()).origin;
+  const bookmark = preview ? '#/dashboard/cron' : '#/dashboard/tasks';
+  const destination = `${origin}${PANEL_PATH}${bookmark}`;
+  const reminder = page.getByText('S5 release reminder · Disabled', { exact: true });
+  let listReads = 2;
+  if (preview) {
+    const overview = `${origin}${PANEL_PATH}#/dashboard/overview`;
+    await page.goto(overview);
+    await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+    const legacy = `${origin}/dashboard/cron`;
+    const response = await page.goto(legacy);
+    const redirect = response?.request().redirectedFrom();
+    assert.equal(redirect?.url(), legacy);
+    const redirectResponse = await redirect.response();
+    assert.equal(redirectResponse?.status(), 307);
+    assert.equal(redirectResponse?.headers()['cache-control'], 'no-store');
+    await page.waitForURL(destination);
+    await reminder.waitFor();
+    await page.goBack();
+    await page.waitForURL(overview);
+    await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+    await page.goForward();
+    await page.waitForURL(destination);
+    listReads += 1;
+  } else {
+    await page.goto(destination);
+  }
+  await reminder.waitFor();
   await page.reload();
-  await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
-  assert.equal(new URL(page.url()).hash, '#/dashboard/tasks');
+  await reminder.waitFor();
+  assert.equal(page.url(), destination);
   await page.getByRole('button', { name: 'Open scheduled job S5 release reminder' }).click();
   await page.getByText(/^Schedule · Once · /).waitFor();
   await page.getByText('Last delivery · Delivered', { exact: true }).waitFor();
@@ -813,15 +839,16 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   await page.getByText('Delivery · Delivered', { exact: true }).waitFor();
   await page.getByText('23 ms', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.innerWidth), width);
-  assert.deepEqual(frames.map(({ request }) => request.method), ['cron.list', 'cron.list', 'cron.runs']);
+  assert.deepEqual(frames.map(({ request }) => request.method), [...Array(listReads).fill('cron.list'), 'cron.runs']);
   const job = frames[0].response.result.jobs.find(({ id }) => id === jobId);
   assert.deepEqual(job.schedule_kind, { kind: 'at', at: 1893456000000, delete_after_run: false });
   assert.equal(job.enabled, false);
   assert.equal(job.last_delivery_status, 'delivered');
   assert.deepEqual(job.failure_alert, { after: 3, cooldown_ms: 90000,
     target: { kind: 'Memory', tags: [], importance: null } });
-  assert.deepEqual(frames[2].request.params, { job_id: jobId, limit: 20 });
-  assert.deepEqual(frames[2].response.result.runs.map(({ id, status, delivery_status }) => [id, status, delivery_status]),
+  const history = frames[listReads];
+  assert.deepEqual(history.request.params, { job_id: jobId, limit: 20 });
+  assert.deepEqual(history.response.result.runs.map(({ id, status, delivery_status }) => [id, status, delivery_status]),
     [['s5-fixture-run', 'ok', 'Delivered']]);
   await page.screenshot({ path: shot('scheduled-job-narrow') });
   if (toggle) {
@@ -873,7 +900,7 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
   step('scheduled_job_and_run_history', { width, jobId, enabled: false, runCount: 1,
-    bookmark: '#/dashboard/tasks', lastDelivery: job.last_delivery_status,
+    bookmark, legacyBookmark: preview, lastDelivery: job.last_delivery_status,
     failureAlert: { after: job.failure_alert.after, cooldownMs: job.failure_alert.cooldown_ms,
       target: job.failure_alert.target.kind } });
 }
@@ -2267,6 +2294,13 @@ async function run(fixturePath) {
     }
     if (fixture.preview_bookmarks && fixture.usage) {
       await verifyUsageBookmark(page, step);
+      report.ok = true;
+      return;
+    }
+    if (fixture.preview_bookmarks && fixture.scheduled_job) {
+      await verifyScheduledJobs(page, fixture.scheduled_job, cronFrames, step, shot,
+        fixture.scheduled_job_toggle, fixture.scheduled_job_action, width, true);
+      if (fixture.scheduled_job_editor) await verifyScheduledJobEditor(page, cronFrames, step, shot, width);
       report.ok = true;
       return;
     }

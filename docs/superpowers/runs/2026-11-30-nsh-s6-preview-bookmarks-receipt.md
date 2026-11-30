@@ -184,6 +184,27 @@ The opt-in bookmark opened the NSH runtime view in all four TLS and viewport com
 | Proxy TLS 390 px | `60f3777cd9508c6755b7eb72bf980e5292bd8cf6b0b41f20d6b45e83b2445fd4` |
 | Proxy TLS 1100 px | `2c761332767b2c3575e6e0b742eec42205471afb2b6b9c40498c980905470756` |
 
+## 定时任务书签 / Scheduled Jobs bookmark
+
+隔离 Gateway 显式启用候选书签后，无查询参数的 `/dashboard/cron` 返回 `307` 和 `Cache-Control: no-store`，跳到同源 NSH Scheduled Jobs。旧地址在 390 px 显示 Dashboard 菜单，候选直接打开定时任务。在原生和可信反代 TLS 各用 390 px 与 1100 px 复验禁用任务、实际运行历史、刷新、返回和前进。另一组四轮验收用两个独立 operator 和一个 member 验证改名跨窗口显示、编辑草稿保留、退出编辑后读回，以及 member 列表被拒且收到零条变更帧。浏览器验收和各轮 Gateway 均退出 0。旧 Core 对照未返回 307，常规候选 `/dashboard/tasks` 的回归通过。
+
+With preview bookmarks enabled, a queryless `/dashboard/cron` returned `307` and `Cache-Control: no-store` and opened same-origin NSH Scheduled Jobs. At 390 px the legacy URL showed the Dashboard menu. The staged URL opens Scheduled Jobs directly. Native TLS and trusted-proxy TLS at both widths verified a disabled job, its actual run history, reload and history traversal. A separate four-case matrix used two paired operators and one member to verify cross-window rename, draft retention, a refresh after leaving the editor, and a denied member list with zero change frames. The browser checks and every Gateway exited 0. The previous Core control did not redirect, and the normal candidate `/dashboard/tasks` test passed.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| 基线 / Source base | `206dd2c4bff58617b8c504836bf1dc8aad8c31d3` |
+| Gateway patch | `56a5e32355909718a193206e4612c99ad071053a76bf00137cf10ffa3e32b9c8` |
+| Core | `858e6113029c1f747e775a9f5609e40cf67ec959bbcfe7495619b7d6aa941ce0` |
+| 路由回归 1 项通过 / Router regression, 1 passed | `0bf21a0f42b3e4051da59df8b265f3100c2ae144f13f78e37b07c52d0e4325e9` |
+| Native TLS 390 px, bookmark and history | `28c4a7beba903ee2d63629cc8d2e8c177b3bcb6ed66be668adaaeeac4afcbf4d` |
+| Native TLS 1100 px, bookmark and history | `592c335db30054f65c4f610854a831033dcaca3faa5dabb8abf20c28d4249c6d` |
+| Proxy TLS 390 px, bookmark and history | `406797fddef993a2de340e0e53c13375be1129d2fc6df4ccf287b7a8f9a150f1` |
+| Proxy TLS 1100 px, bookmark and history | `27da5c07c3112bb607bb5cad0a5f5cf5b0627b1fc84dceafe541b258038eb4c3` |
+| Native TLS 390 px, live update and audience | `f3b6c88b8ff9b92ce2f73fb669b7c38c20d182d59299751f5ff5f7ab04769f70` |
+| Native TLS 1100 px, live update and audience | `74544e5b807d77cc37adeaebcf202a85eb688cfc5b2a3d5d6504311c529791bb` |
+| Proxy TLS 390 px, live update and audience | `756aa0615b524ef683a1728a50bae3d15dbc2e505d06acfb549b67617c64c40f` |
+| Proxy TLS 1100 px, live update and audience | `b5bdd941831678cb474de6d5224929c0eb232d433fbd616cb693ed1800719a10` |
+
 ## 四条设置书签 / Four Settings bookmarks
 
 从四条旧路径分别进入候选，在原生 TLS 和可信代理 TLS 各用 390 px、1100 px 运行。16 次独立 Chromium 运行均通过了后退、前进、刷新和页面操作，Gateway 均退出 0。 / Each of the four legacy paths opened the staged candidate over native TLS and trusted-proxy TLS at 390 and 1100 px. All 16 Chromium runs passed back, forward, reload and the page operation. Every Gateway exited 0.
