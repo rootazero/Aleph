@@ -18,6 +18,12 @@ macOS 整包已在隔离目录解开。`CFBundleShortVersionString` 为 `26.9.1`
 
 在 Debian-test 13.8 x86_64 重新校验上表 AppImage 的 SHA-256。原文件以 `APPIMAGE_EXTRACT_AND_RUN=1` 在隔离 HOME、Xvfb、D-Bus 与 Openbox 中运行，X11 列出 `Aleph` 窗口，包内 Core 在 loopback 的 `/health` 和带旧 Panel 资源的 `/` 返回 200，夹具清理后端口关闭。首轮遇到窗口管理器尚未初始化的竞态，第二轮等候 Window Manager 并通过。运行日志 SHA-256 为 `e5d0f586ede45c5c60e0d17f88695ec4aae2a634f12deb96e6671fa0f1622c53`。 / The exact verified AppImage launched on Debian 13.8 x86-64 in an isolated desktop session. The Aleph X11 window was visible, the bundled Core served health and the legacy Panel root, and the fixture confirmed listener cleanup. The successful retry allowed the window manager to initialize.
 
+## 候选签名工作流 / Candidate signing workflow
+
+工作流 SHA-256 `8d23c71d8ebec77acfa5f3c3523d5bb45edc9afb46fc7b3e900ca1118b238116` 通过 actionlint 1.7.9。配置解析确认签名候选只需 `contents: read`，发布任务另需 `publish`。本地执行工作流的准备步骤，候选缺密钥时退出失败。 / The workflow passed actionlint. The preparation step failed when signing was requested without a key. Only the separate publication job has write access.
+
+NSH 0.7.2 对隔离配置和三份测试字节生成清单，三项摘要全部与输入匹配。OpenSSL 按 NSH 的域前缀验证 Ed25519 签名。使用同一测试密钥配生产公钥时，NSH 拒绝签名。夹具清单 SHA-256 `85e5882a99242a9e83456215015d0db213334ee22d2cb6108849e7c55286081c`，签名文件 SHA-256 `3651c58898a6acea5d87ec0859125e76db252e24412c8cb26c115b7f0c07d3ee`。 / The isolated test manifest matched all three fixture digests and passed independent Ed25519 verification. NSH rejected the fixture key against the production public key. Hosted execution and production signing remain open.
+
 ## Windows x64 Core 回退件 / Windows x64 rollback Core payload
 
 在 Debian-test 私有目录中使用 Debian 13 的 7-Zip `25.01+dfsg-1~deb13u2` 从上表已验签 NSIS 安装器提取 `aleph-server.exe`。确认 PE32+ x86-64 后，在 Windows-test 再核验安装器及提取文件的摘要。以独立用户目录和 loopback 端口启动该 Core。`--version` 为 `aleph 26.9.1`，`/health` 与包含旧 Leptos 入口的 `/` 均返回 200，向独立控制台发送 Ctrl-C 后退出 0 且监听关闭。/ The signed NSIS archive yielded a PE32+ x86-64 Core. Windows-test rechecked both SHA-256 values, then ran the Core with an isolated profile and loopback listener. The version was `aleph 26.9.1`, health and the embedded legacy entry returned HTTP 200, and Ctrl-C stopped the process and listener cleanly.

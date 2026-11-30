@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish all three platform packages to GitHub Releases (off = build-only)"
+        description: "Publish the platform packages to GitHub Releases"
+        type: boolean
+        default: false
+      sign_candidate:
+        description: "Require a signed updater manifest for the three platform archives"
         type: boolean
         default: false
 
@@ -207,13 +211,13 @@ jobs:
           if-no-files-found: error
           path: target/release-assets/
 
-  release:
-    name: Create release
+  prepare:
+    name: Prepare desktop archives
     needs: desktop-app
-    if: inputs.publish
+    if: inputs.publish || inputs.sign_candidate
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
@@ -233,6 +237,7 @@ jobs:
         shell: bash
         env:
           NSH_UPDATE_SECRET_KEY: ${{ secrets.NSH_UPDATE_SECRET_KEY }}
+          SIGN_CANDIDATE: ${{ inputs.sign_candidate }}
         run: |
           version=$(tr -d '[:space:]' < VERSION)
           archives=(
@@ -250,10 +255,33 @@ jobs:
           done
           if [ -n "$NSH_UPDATE_SECRET_KEY" ]; then
             scripts/nsh_update_manifest.sh --out artifacts "${archives[@]}"
+          elif [ "$SIGN_CANDIDATE" = true ]; then
+            echo 'Signing was requested but NSH_UPDATE_SECRET_KEY is unavailable.' >&2
+            exit 1
           else
-            echo 'NSH_UPDATE_SECRET_KEY is unset. Publishing archives without an update manifest.'
+            echo 'Preparing manual downloads without an update manifest.'
           fi
           cp scripts/install.sh scripts/install.ps1 artifacts/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-archives-${{ github.sha }}
+          if-no-files-found: error
+          path: artifacts/
+
+  release:
+    name: Create release
+    needs: prepare
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-archives-${{ github.sha }}
+          path: artifacts
 
       - name: Publish the release
         shell: bash
