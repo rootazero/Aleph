@@ -81,6 +81,7 @@
 
 - [x] 旧手机 Alerts 在 390 px 原生 TLS 核验 operator 待审轮询、同文档离开后停止和已配对 member 的 Core 拒绝。 / The legacy phone Alerts page verified operator polling, polling cleanup on same-document navigation and Core denial for a paired member. [回执 / Receipt](../runs/2026-11-29-nsh-s5-phone-alerts-receipt.md#s6-旧手机-telecom-轮询--s6-legacy-phone-telecom-polling)
 - [x] 旧 `/dashboard/trace` 用实际 Chat run 验证 operator 实时渲染和持久回放、member 收不到该 run 且回放被拒绝。 / Verified the old Trace page against a real Chat run, including live rendering, persisted replay and member isolation. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-dashboard-audience-receipt.md)
+- [x] 旧 Tasks 的 Heartbeat 页用真实定时器生成运行记录，验证 member 读到界面历史而更新被拒，operator 删除后读回空列表。 / Verified a timer-generated run in the legacy Heartbeat page, member read and write boundaries, and operator cleanup. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-dashboard-audience-receipt.md)
 - [ ] 对照台账逐条核对剩余功能与旧入口。优先独立处理系统和 Telecom Alerts/未读、Dashboard Trace/Heartbeat 及受众、Chat Canvas/Workspace 和原生保存、第三方扩展安装/更新/卸载。每条先定位实际旧渲染点和 Core 策略，再验证真实页面、拒绝与效果。对无生产事实源或尚未支持的表面记录实证及保留路径或获批处置。 / Verify actual legacy behavior, Core audience and outcomes for open rows. Document and approve dispositions for surfaces without a live source or replacement.
 - [ ] Terminal、Standalone Viewer、DOM 已发布扩展分别记录当前入口、资源、准入、撤销/退出及生命周期。复用已提交回执，按当前候选包补变更影响的场景。 / Reuse existing evidence and retest affected lifecycle and access paths against the selected candidate.
 
