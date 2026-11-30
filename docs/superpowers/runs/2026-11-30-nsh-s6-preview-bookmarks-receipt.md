@@ -66,4 +66,11 @@ At 1100 px over native TLS, Chromium paired a member through legacy `/dashboard/
 | Browser report | `6b9876b27425c36859b30cc15e1d8b4205560619bf53df4e3d847428c1c96593` |
 | Run log | `5b3bac3eb55ce61ab8c504e246dbd8bd79ae1a6d88f7d9288ed2704ab1fd5ba5` |
 
-本回执范围为单一宽度直连 TLS 的显式交换与撤销。正式入口仍需验证自动迁移、其他宽度和代理路径。 / This run covers explicit exchange and revocation at one viewport over native TLS. The production entry still requires automatic migration and coverage of the other viewport and proxy path.
+同一 Core 随后在直连 TLS 与可信终止代理各跑 390 px、1100 px 四组独立 Chromium 上下文。四组均复验 204、Cookie 属性、`system.hello`、设备撤销、401 和旧 Cookie 握手被拒，Core 与浏览器退出 0。代理按夹具预期以 SIGTERM 退出。正式入口仍需验证自动迁移。 / The same Core then passed four independent Chromium cases, crossing each viewport with native TLS and trusted TLS termination. All verified the 204, cookie attributes, `system.hello`, device revocation, the 401 and refusal of a handshake with the old cookie. Core and the browser exited 0, and the fixture stopped its proxy with SIGTERM. The production entry still requires automatic migration.
+
+| 路径 / Path | Browser report SHA-256 | Run log SHA-256 |
+| --- | --- | --- |
+| Native TLS, 390 px | `70dda2d9b2914085d7539e333cd772a93bb894e46e7c5e94e9286b8fdd8d8959` | `5b3bac3eb55ce61ab8c504e246dbd8bd79ae1a6d88f7d9288ed2704ab1fd5ba5` |
+| Native TLS, 1100 px | `931c7ae5211705f7976283f7117747e7174de25e7009410f841c08aeac0c3a81` | `5b3bac3eb55ce61ab8c504e246dbd8bd79ae1a6d88f7d9288ed2704ab1fd5ba5` |
+| Proxy TLS, 390 px | `6937e838ab916f739b3ed63f9e386ab91eda25882e5e708578fea7ad82f30579` | `6ebc0927977aeaccfaeb0413335d79c737f2230a29fbe4ba878339ef23416b61` |
+| Proxy TLS, 1100 px | `9895a2e9c601cf5a7460f099859742fdd73d7e0f51dd252f76f27b8683931b93` | `6ebc0927977aeaccfaeb0413335d79c737f2230a29fbe4ba878339ef23416b61` |
