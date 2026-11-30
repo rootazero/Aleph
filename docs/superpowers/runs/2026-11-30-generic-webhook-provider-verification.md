@@ -12,18 +12,18 @@
 
 ## 发布构建资源 / Release-build footprint
 
-macOS arm64，同一主机、同一 Cargo release profile、同一隔离配置与 loopback 夹具，交错运行每种组合三次。启用模式配置两个实例，停用模式保留对应声明。Ready 仅读取本地 Gateway 握手时间。Core RSS 与 Webhook RSS 分别在 Ready 时采样，RSS 合计可能重复计入共享页。 / Three interleaved samples per case on the same macOS arm64 host, with the same Cargo release profile and isolated loopback fixture. Enabled cases configure two Webhooks. Disabled cases retain the declarations. Readiness is time to the local Gateway handshake. RSS is sampled at readiness, and a sum of RSS can count shared pages twice.
+macOS arm64，同一主机、同一 Cargo release profile、同一隔离配置与 loopback 夹具，交错运行每种组合三次。启用模式配置两个实例，停用模式保留对应声明。Ready 为约每 50 ms 重试一次的本地 Gateway 握手计时。Core RSS 与 Webhook RSS 分别在 Ready 时采样，RSS 合计可能重复计入共享页。 / Three interleaved samples per case on the same macOS arm64 host, with the same Cargo release profile and isolated loopback fixture. Enabled cases configure two Webhooks. Disabled cases retain the declarations. Readiness measures time to the local Gateway handshake with approximately 50 ms between connection attempts. RSS is sampled at readiness, and a sum of RSS can count shared pages twice.
 
 | 构建 / Build | 模式 / Mode | Ready 中位数（范围）/ median (range), ms | Core RSS 中位数 / median, KiB | Webhook RSS 合计中位数 / combined median, KiB | Core 直接子进程 / direct children |
 |---|---|---:|---:|---:|---:|
-| 原版 / Baseline `ec32aeb0c` | 启用 / Enabled | 298 (277–453) | 89,232 | 0 | 1 |
-| 原版 / Baseline `ec32aeb0c` | 停用 / Disabled | 230 (223–286) | 88,928 | 0 | 1 |
-| Bound `3ed5afd0d` | 启用 / Enabled | 333 (279–449) | 89,856 | 0 | 1 |
-| Bound `3ed5afd0d` | 停用 / Disabled | 219 (169–233) | 90,032 | 0 | 1 |
-| 隔离 / Isolated | 启用 / Enabled | 273 (222–343) | 90,448 | 17,856 | 3 |
-| 隔离 / Isolated | 停用 / Disabled | 294 (222–356) | 88,736 | 0 | 1 |
+| 原版 / Baseline `ec32aeb0c` | 启用 / Enabled | 166 (166–403) | 89,824 | 0 | 1 |
+| 原版 / Baseline `ec32aeb0c` | 停用 / Disabled | 166 (165–166) | 88,640 | 0 | 1 |
+| Bound `3ed5afd0d` | 启用 / Enabled | 166 (166–390) | 89,728 | 0 | 1 |
+| Bound `3ed5afd0d` | 停用 / Disabled | 166 (165–167) | 89,296 | 0 | 1 |
+| 隔离 / Isolated `e9f954dd` | 启用 / Enabled | 220 (219–221) | 90,096 | 17,744 | 3 |
+| 隔离 / Isolated `e9f954dd` | 停用 / Disabled | 221 (220–222) | 89,072 | 0 | 1 |
 
-全部 18 次启动均经 Gateway RPC 正常退出。数据证明停用可回收 Webhook 子进程。启用时两个 Provider 合计 RSS 中位数约 17.4 MiB。本批样本无法证明 Core RSS 或 Ready 时间有稳定改善。 / All 18 runs exited via the Gateway shutdown RPC. Disabling Webhook reclaims its processes. With two enabled Webhooks their combined median RSS was about 17.4 MiB. This sample does not establish a steady improvement in Core RSS or readiness time.
+最终一轮全部 18 次启动均经 Gateway RPC 正常退出。停用时没有 Webhook 子进程。启用两个实例时，Provider 合计 RSS 中位数约 17.3 MiB，Core RSS 与基线接近。本轮隔离版就绪时间中位数比基线高约一个探测间隔。 / All 18 final runs exited via the Gateway shutdown RPC. Disabled runs had no Webhook subprocesses. With two enabled Webhooks their combined median RSS was about 17.3 MiB, and Core RSS was close to baseline. Median readiness for the isolated build was about one probe interval slower than baseline in this run.
 
 ## 发版门禁 / Release gates
 
