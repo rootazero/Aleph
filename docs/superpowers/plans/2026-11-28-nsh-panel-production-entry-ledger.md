@@ -57,6 +57,8 @@ Windows 新旧包内 Core 的五次启动及快照恢复已通过。原地降级
 
 ## 保留 Web 消费者的资源依赖 / Retained Web consumers and their assets
 
+独立 macOS 归档验证原生 AppView 通过随包 IPC 连接并清理。隔离补丁使用 NSH 原生组件注册入口，并为内层视图加载完整 UI 注册表。 / The isolated macOS archive verified bundled IPC and shutdown from a native AppView, using the runner’s native component hook and the complete UI sets for the nested view. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md#隔离原生入口归档--isolated-native-entry-archive)
+
 Terminal 七个 RPC 的注册点显式列名并继续绑定原有能力源。47 项专项与两项真实 provider 测试通过，覆盖共享、所有者撤销及旧代拒绝。 / The seven Terminal RPCs name their methods at registration and bind the existing capability source. The 47 targeted tests and two real-provider tests passed, including sharing, owner revocation and rejection of revoked generations. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#gateway-方法角色台账复验--gateway-rpc-role-census-reverification)
 
 三个构建端已复算同一源码的归档哈希，三平台包内 Core 已完成停机快照恢复。 / All build hosts rehashed the same-source archives, and the packaged Cores passed stopped-state snapshot restoration. [归档与回退 / Archives and rollback](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#同一提交的三平台归档--three-archives-from-one-commit)

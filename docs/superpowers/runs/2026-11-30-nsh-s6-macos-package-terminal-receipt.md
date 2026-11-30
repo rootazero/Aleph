@@ -53,3 +53,24 @@ The workflow passes the extracted app bundle to the payload verifier. The exact 
 | `aleph-terminal-provider` | `9477b20540e7a6592bb2050ce0eb9952174b31b978dab79254983de4ff6f51fe` |
 | `report.json` | `5eaaf59944bc65a62b9a964053c300e2eb67a26d656f3711b71ab7e1e23ea42f` |
 | `window.png` | `0f6fd6b0cae37a464ba781e21d76a8f2992e2e854f9ceb98b059a69d6eced045` |
+
+## 隔离原生入口归档 / Isolated native-entry archive
+
+在 `589979078d9f53f96b49dff135d3f280a9fb92a7` 和上列两个 gitlink 的隔离检出，使用 NSH 0.7.2、`just panel-tsx-bundle` 与 `scripts/nsh_package.sh --target macos` 构建原生入口。检出补丁启用 `tsx-panel`。打包器生成的 Rust runner 先通过 `#[native_components(macos)]` 注册 `aleph/panel-surface`，随后宿主 `App()` 激活随包 IPC，并给内层 AppView 提供完整的 `nsh/base` 与 Aleph UI 注册表。Core 使用同一修复后的 26.9.1 构建，Terminal provider 与 AlephBridge 沿用上节的同摘要二进制。 / An isolated checkout at this revision and the two gitlinks above enabled `tsx-panel` and used the release script. NSH registers the surface through the generated runner before mounting, then the shell enables bundled IPC and supplies the full component sets to the nested AppView. The archive contains the matching repaired Core and the byte-identical Terminal provider and AlephBridge listed above.
+
+首轮在已创建的窗口中才注册组件，日志出现 `no native component is registered as aleph/panel-surface`。第二轮窗口已创建该组件，但 Rust runner 默认只给出 `nsh/base` 核心集合，缺少 `TextView`。第三轮归档解包后通过严格 ad hoc 校验。在干净测试目录中，真实 1180 × 832 窗口显示 `Connected`、`Gateway: healthy` 和 `desktop-ipc`。Core 26.9.1 健康检查通过，无 Token 输入。原生菜单 **Quit Aleph and Stop Server** 使宿主以 0 退出，测试 Core、socket 和监听均已关闭。 / The first two launches exposed late component registration and a missing `TextView` export. The third archive passed strict ad hoc verification and rendered a connected Overview over bundled IPC in a fresh profile. The owned Core reported healthy, and the native quit-and-stop action closed the process, socket and listener.
+
+子 AppView 日志仍有 `application` 权限提示，原生菜单退出实际成功。此回执的签名范围是 macOS ad hoc 封装，正式更新签名、公证、Remote 和其他平台原生归档另行验收。 / The nested AppView logged an application-permission warning. The native menu still completed the recorded shutdown. The seal is ad hoc. Production updater signing, notarization, Remote and the other native platform archives have separate gates.
+
+| 对象 / Evidence | SHA-256 |
+|---|---|
+| 隔离检出补丁 / Isolated checkout patch | `2cebbabd169ff308ba5e069093aefb25b46e0539532553505f3eb0a7b427c684` |
+| `Aleph-26.9.1-macos-aarch64.tar.gz` | `2459da3ca52047bb763e4722f3940485deccffaa67fd751d784dfd382e32debb` |
+| `Aleph` | `0e9dde9913dbce9263293fd52de3a878df90033f2f85a2f677cd0f7618e083af` |
+| `aleph-server` after sealing | `0953eb217c7ac2fd5cbccdf6f1c29a7c8f1f129e6b40c377116af42a6fe3e1f5` |
+| Strict seal verification | `c11d64169e0a71340f9f70e1ee64db750bce97c2ae9d2a9ee909d3dcaccd24a1` |
+| Build transcript | `44f6e82b47098b1d2330889399cf0ac4bb5b122b3cb6243711e34d6ea45184ee` |
+| Test probe | `6e619d4b1eed1a4e018b53ffef43227b3f4010333fa279ed8cf0834b1abbce6b` |
+| `report.json` | `c3068816e2285d0e47eec7e75bb019ec71f9ef80a72ec0c9a1674027bd833859` |
+| `window.png` | `01637a031a149422ddc115e83838e52f5942f49680f1e896254daab9c9ae3750` |
+| First and second startup logs | `99b7784a6dbca51765518c223c81ad476efcdd54083e2012ef51b0acd3f0ef0c`, `47b8ad33ddb268206c7b2462680ae14a93ab1c8839a1bb10de528ba1ea3817a1` |
