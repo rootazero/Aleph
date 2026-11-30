@@ -37,6 +37,21 @@ NSH 0.7.2 对隔离配置和三份测试字节生成清单，三项摘要全部�
 
 该轮证据覆盖旧安装器内的独立 Core。安装器执行、桌面启动与实装升级回退继续由整包门槛验收。/ This run covers the Core payload. Installer execution, desktop startup and installed upgrade and rollback remain whole-package checks.
 
+## macOS 归档内的 Core 迁移 / Migration between packaged macOS Cores
+
+从旧 Tauri v26.9.1 归档和提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 的本地 NSH 归档提取 Core，以同一个隔离账户数据目录启动五次。候选能读取旧会话并继续写入。原地降级时旧 Core 只显示旧消息，重开候选后两条消息均可见。恢复升级前停机快照后，旧 Core 能读取原会话。每次退出码均为 0，端口均关闭，四个阶段记录了 SQLite 检查结果。该结果适用于包内 Core；同版本正式签名整包的安装与更新仍待验证。
+
+Both packaged Cores used one isolated data directory. The candidate read the original conversation and added a turn. The old Core displayed only the original turn on the upgraded state. Reopening the candidate recovered both turns. Restoring the stopped pre-upgrade snapshot recovered the original conversation in the old Core. All five processes exited cleanly and released their listeners.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Tauri archive | `7abe7e87a5ac484ac47bc72b1c5d1d5df8bc944827c134cd30612df89dd88e48` |
+| Tauri Core | `e7cee8b266745dbd4a1c9079abe9d1f4236c8d073952b50a79365c992ac0c040` |
+| NSH archive | `b90668965979d2afe0d257b861858004dd3b53209528057ea82149b97afe8d5b` |
+| NSH Core | `6f23ed955d75405e0e7710580403753630f81f792ed3e3cdec8e782e4cd90c2d` |
+| Five-boot report | `32c6627b4a6a3597f5ef7c902be53403c3169a564e32f98da1e73d85cfba8482` |
+| Probe | `702e8eec33267bb6e8ba7128ed21337a2c2ed23de98ec95987320c8e53791ae0` |
+
 ## macOS Core 与 SQLite 快照 / macOS Core and SQLite snapshot
 
 在独立 macOS arm64 配置下，用上述旧归档的 Core 创建有真实回复的会话 `agent:main:main:s1`。正常退出后复制整份资料，再切到候选 Core `5c54a2c0add37ec06809ecee91c66a730c240cd2846696976f80446ec3975955`。候选读回旧消息，并在同一会话提交和读回第二轮。候选构建来源见[预览回执 / Preview receipt](2026-11-30-nsh-s6-preview-bookmarks-receipt.md)。
