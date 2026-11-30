@@ -41,6 +41,32 @@ fn key_for(consumer: &str, agent_id: &str) -> String {
     format!("dream_watermark__{consumer}__{agent_id}")
 }
 
+/// Read a Dream watermark from an existing connection or read snapshot.
+pub fn read_dream_watermark(
+    conn: &rusqlite::Connection,
+    consumer: &str,
+    agent_id: &str,
+) -> Result<Option<i64>, AlephError> {
+    let key = key_for(consumer, agent_id);
+
+    let mut stmt = conn
+        .prepare("SELECT value FROM compression_metadata WHERE key = ?1")
+        .map_err(|e| AlephError::config(format!("get_dream_watermark prepare: {e}")))?;
+
+    let result = stmt.query_row(params![key], |row| row.get::<_, String>(0));
+
+    match result {
+        Ok(value) => {
+            let ts = value
+                .parse::<i64>()
+                .map_err(|e| AlephError::config(format!("get_dream_watermark parse {key}: {e}")))?;
+            Ok(Some(ts))
+        }
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(AlephError::config(format!("get_dream_watermark: {e}"))),
+    }
+}
+
 fn rejects_key_for(agent_id: &str) -> String {
     format!("distill_rejects__{agent_id}")
 }
@@ -62,28 +88,7 @@ impl SqliteMemoryBackend {
         consumer: &str,
         agent_id: &str,
     ) -> Result<Option<i64>, AlephError> {
-        self.with_connection(|conn| {
-            let key = key_for(consumer, agent_id);
-
-            let mut stmt = conn
-                .prepare("SELECT value FROM compression_metadata WHERE key = ?1")
-                .map_err(|e| AlephError::config(format!("get_dream_watermark prepare: {e}")))?;
-
-            let result = stmt.query_row(params![key], |row| row.get::<_, String>(0));
-
-            match result {
-                Ok(value) => {
-                    let ts = value.parse::<i64>().map_err(|e| {
-                        AlephError::config(format!(
-                            "get_dream_watermark parse {key}={value:?}: {e}"
-                        ))
-                    })?;
-                    Ok(Some(ts))
-                }
-                Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-                Err(e) => Err(AlephError::config(format!("get_dream_watermark: {e}"))),
-            }
-        })
+        self.with_connection(|conn| read_dream_watermark(conn, consumer, agent_id))
     }
 
     /// Persist the watermark for the given consumer/agent pair. Idempotent —

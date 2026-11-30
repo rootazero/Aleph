@@ -562,6 +562,7 @@ dependencies = [
  "rusqlite",
  "rust-embed",
  "rustls",
+ "same-file",
  "schemars 1.2.3",
  "scraper",
  "seccompiler",

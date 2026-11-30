@@ -321,37 +321,36 @@ impl<S: NoteStore> NoteIndexer<S> {
         }
     }
 
-    /// Shared post-write pipeline for a full note write: reparse the on-disk
-    /// markdown, sync the SQLite index, and refresh the vector
-    /// (embed-on-write). Every full-write entry point (`write_note`,
-    /// `write_note_raw`) funnels through here so the index / vector
-    /// side-effects stay in lockstep and no writer can silently forget one.
+    /// Prepare the same Note projection for validation and indexing.
+    fn prepare_write(
+        category: &str,
+        safe_title: &str,
+        content: &str,
+    ) -> Result<KnowledgeNote, AlephError> {
+        let mut note = KnowledgeNote::from_markdown(safe_title, content).map_err(|error| {
+            AlephError::other(format!("validate note {category}/{safe_title}: {error}"))
+        })?;
+        crate::memory::notes::governance::supersession::sync_body_to_frontmatter(
+            &mut note, content,
+        );
+        Ok(note)
+    }
+
+    /// Update the index and vector from the validated document after publication.
     async fn finalize_write(
         &self,
         agent_id: &str,
         category: &str,
-        safe_title: &str,
+        note: &KnowledgeNote,
         content: &str,
     ) -> Result<(), AlephError> {
-        let mut reparsed = KnowledgeNote::from_markdown(safe_title, content).map_err(|e| {
-            AlephError::other(format!("reparse after write {category}/{safe_title}: {e}"))
-        })?;
-        // Promote body-embedded supersession (`## Superseded by [[X]]`) into
-        // `superseded_by` frontmatter before indexing — mirrors `index_file` /
-        // `index_one_file`, so a raw/panel-edited body reflects the relation
-        // immediately instead of waiting for the next `full_rebuild`.
-        crate::memory::notes::governance::supersession::sync_body_to_frontmatter(
-            &mut reparsed,
-            content,
-        );
-        self.store.index_note(&reparsed, agent_id, category).await?;
-
+        self.store.index_note(note, agent_id, category).await?;
         self.finalize_side_effects(
             agent_id,
             category,
-            safe_title,
+            &note.title,
             content,
-            &reparsed.aliases,
+            &note.aliases,
             true,
         )
         .await;
@@ -766,6 +765,8 @@ impl<S: NoteStore> NoteIndexer<S> {
     ) -> Result<PathBuf, AlephError> {
         let _guard = lock_note_corpus(&self.memory_dir, agent_id).await;
         let safe_title = sanitize_title(&note.title)?;
+        let content = render_note(note);
+        let projection = Self::prepare_write(category, &safe_title, &content)?;
         let path = self
             .memory_dir
             .join(agent_id)
@@ -785,25 +786,14 @@ impl<S: NoteStore> NoteIndexer<S> {
                 })?;
         }
 
-        let content = render_note(note);
         atomic_write_file(&path, &content).await?;
-
-        // Sync index + vector immediately so callers don't have to
-        // wait for full_rebuild / reembed_all.
-        self.finalize_write(agent_id, category, &safe_title, &content)
+        self.finalize_write(agent_id, category, &projection, &content)
             .await?;
         Ok(path)
     }
 
-    /// Write RAW markdown content to a note file verbatim, then sync the index.
-    ///
-    /// Unlike `write_note`, this does NOT reconstruct the file from a
-    /// `KnowledgeNote` (which is lossy — `to_markdown` only re-emits frontmatter
-    /// plus bullet facts plus a `Related:` line, dropping prose / headings /
-    /// code blocks). The caller-supplied `content` is the full markdown
-    /// (frontmatter + arbitrary body) and is written byte-for-byte, so
-    /// hand-edited content survives a round-trip. Backs the panel node editor's
-    /// `graph.update_note` RPC.
+    /// Validate the complete document before publishing its exact bytes and
+    /// refreshing the Note index. Backs the Panel's `graph.update_note` RPC.
     ///
     /// `title` is sanitized to prevent path traversal. Returns the written path.
     pub async fn write_note_raw(
@@ -818,10 +808,11 @@ impl<S: NoteStore> NoteIndexer<S> {
             .unwrap_or_else(|_| crate::routing::DEFAULT_AGENT_ID.to_string());
         let safe_category = sanitize_title(category).unwrap_or_else(|_| "other".to_string());
         let _guard = lock_note_corpus(&self.memory_dir, &safe_agent).await;
+        let projection = Self::prepare_write(&safe_category, &safe_title, content)?;
         let path = self
             .memory_dir
-            .join(safe_agent)
-            .join(safe_category)
+            .join(&safe_agent)
+            .join(&safe_category)
             .join(format!("{safe_title}.md"));
 
         if let Some(parent) = path.parent() {
@@ -837,11 +828,7 @@ impl<S: NoteStore> NoteIndexer<S> {
         }
 
         atomic_write_file(&path, content).await?;
-
-        // Sync index + vector immediately so the graph reflects
-        // the edit without waiting for the next full_rebuild. Index under the
-        // path `category` (the file's physical location), mirroring `write_note`.
-        self.finalize_write(agent_id, category, &safe_title, content)
+        self.finalize_write(&safe_agent, &safe_category, &projection, content)
             .await?;
         Ok(path)
     }
@@ -921,15 +908,14 @@ impl<S: NoteStore> NoteIndexer<S> {
 
         // Append facts + links through the body-sync helpers so the verbatim
         // body (prose notes) is extended rather than silently dropped.
-        note.append_facts(new_facts);
+        note.append_facts(new_facts)?;
         note.add_links(new_links);
 
         // Bump updated_at
         note.updated_at = chrono::Utc::now().timestamp();
 
-        // Recompute hash from the new markdown content
         let md = note.to_markdown();
-        note.content_hash = sha2_hash(&md);
+        let note = Self::prepare_write(&safe_cat, &safe_title, &md)?;
 
         // Write file + index. Use the atomic helper (write-temp + rename) like
         // every other note writer (`write_note`, `write_note_raw`,

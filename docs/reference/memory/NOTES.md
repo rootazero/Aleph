@@ -103,11 +103,11 @@ superseded_by: []
 ---
 ```
 
-`relations` and `permanent` are emitted only when non-default, so legacy notes without them serialize byte-for-byte as before those fields existed. Forward-compatible: unknown fields are ignored by the parser.
+`relations` and `permanent` are emitted only when non-default, so legacy notes without them serialize byte-for-byte as before those fields existed. String-keyed fields outside the typed schema are retained in `extra_frontmatter` and re-emitted on save. / 类型化 schema 之外的字符串键保留在 `extra_frontmatter`，并在保存时重新输出。
 
 > **Every frontmatter scalar that can carry model output MUST go through `yaml_scalar` (`src/memory/notes/note/helpers.rs`).** This is a durability rule, not a style preference: an unquoted `title: [wip] plans` makes the whole note permanently unparseable, and *the failure is silent* — `mention_weave` drops the note with `.ok()?`, `note_decay` `continue`s past it, nothing logs above `debug!`, and `load_existing_or_default` hands the next ingest an empty note that overwrites the original's facts. The note simply disappears from the corpus.
 >
-> `title` / `type` / `category` and the arrays (via `yaml_inline_array`) were always quoted; the `relations:` block was not, until 2026-08-01. Both of its fields are raw model input — the ingest prompt tells the model `"to": "<entity path or [P<n>] token>"`, and `rel_type` is an explicitly free-form LLM-chosen verb (R7, no fixed taxonomy) — so `to: [[plan/x]]`, the wikilink form the model sees everywhere else in the note API, parsed as a nested YAML flow sequence and bricked the note.
+> The current writer quotes scalar fields through `yaml_scalar` and serializes string sequences through the YAML backend. It applies the same scalar quoting to relation targets and types. Both relation fields accept model input, including Wikilink targets such as `[[plan/x]]`. / 当前写入器用 `yaml_scalar` 处理标题、类别和关系等字符串字段，字符串列表交给 YAML 后端。关系目标和类型沿用现有的模型输入契约。
 >
 > The paired rule on the ingest side: any new `IngestPlan` field that can hold a path must be added to `RefTable::resolve_plan`'s field policy. `create.relations` / `append.new_relations` were missing from it, so a prompt-instructed `[P<n>]` token reached `Relation.to` verbatim — the exact leak that table exists to prevent.
 
@@ -160,7 +160,7 @@ pub struct KnowledgeNote {
     pub note_type: Option<String>,
     /// Obsidian aliases from frontmatter `aliases:`
     pub aliases: Vec<String>,
-    /// Frontmatter keys this layer does not model, preserved verbatim
+    /// Frontmatter keys this layer does not model, preserving their YAML values
     pub extra_frontmatter: BTreeMap<String, serde_yaml::Value>,
 }
 ```
@@ -171,7 +171,7 @@ pub struct KnowledgeNote {
 
 Collection is a **second parse of the YAML minus a known-key list**, not `#[serde(flatten)]`: flatten routes the whole struct through serde's buffered `Content` representation, which changes what `deserialize_optional_date_string` sees for a native YAML date — a silent behaviour change on the very parse path this module's regression tests exist to pin. `KNOWN_FRONTMATTER_KEYS` is guarded against drift by a source-level scan of the struct that also asserts how many fields it found, because a scanner matching nothing passes vacuously. `source_facts` is in the list even though no field is named that: it is a serde `alias` for `source_notes`, and omitting it would emit the same data under two keys.
 
-**The link footer is a position, not an event.** `add_links` used to append a *new* `Related:` line on every call and `append_facts` appended bullets after it. The nightly link weaver calls `append_to_note` with links and no facts, so a well-connected note grew one footer line per night with facts interleaved between them. Footer targets now merge into a single trailing line (`split_trailing_related` recognises only a trailing run, so `Related:` appearing mid-prose is untouched), facts are inserted above it, and a consecutive run left by the old behaviour collapses on the next weave. A body whose footer needs no change is not rewritten at all — a no-op link add would otherwise churn `content_hash` and, downstream, mark the note's vector stale.
+**The link footer is a position, not an event.** `add_links` used to append a *new* `Related:` line on every call and `append_facts` appended bullets after it. The nightly link weaver calls `append_to_note` with links and no facts, so a well-connected note grew one footer line per night with facts interleaved between them. The writer merges trailing, standalone `Related:` paragraphs containing only plain wikilinks into one footer. It inserts new facts above the footer and preserves authored paragraphs, code and HTML. Before writing, append verifies that the rendered bullets reparse as the intended facts, then indexes the rendered Markdown. / 写入器仅合并末尾独立段落中全部由普通 wikilink 组成的 `Related:` 行，保留正文段落、代码和 HTML。追加操作发布前验证事实可重新解析，随后以实际发布的 Markdown 生成索引。 A body whose footer needs no change is not rewritten at all — a no-op link add would otherwise churn `content_hash` and, downstream, mark the note's vector stale.
 
 Parsing splits frontmatter and body at the `---` fences; the closing fence match is **line-anchored** (a whole line equal to `---`), so a `---` embedded inside a value like `title: phase---2` no longer truncates the YAML mid-line. The body contributes `facts` (top-level `- ` bullets, with indented continuation lines attached) and `links` (via `extract_wikilinks`; see §5). `content_hash` is computed over the entire file content and is how the indexer decides whether a re-scanned file needs to be re-indexed.
 
@@ -237,6 +237,8 @@ Every wikilink target and typed relation is upserted into `notes_links` (§8) as
 
 ### 6.1 Write Flow
 
+Raw and Note share the parser for whole-line `---` boundaries, LF/CRLF and a leading UTF-8 BOM. A parsed Note retains every byte after the closing delimiter line, including blank lines, trailing whitespace and the absence of a final newline. Typed re-rendering preserves these body bytes and round-trips unknown string-keyed YAML values. Facts and provenance come from actual top-level Markdown dash bullets, with legacy indented continuations. Fenced examples, HTML comments and thematic breaks produce no facts. / Raw 和 Note 共用文件边界解析。Note 类型化重写保留正文，未知 YAML 字段按值往返。事实与来源从真实的顶层破折号列表项提取，兼容旧缩进续行。围栏示例、HTML 注释和分隔线不生成事实。 [Shared framing](../../../src/memory/markdown_frontmatter.rs) · [Note parser](../../../src/memory/notes/note/parsing.rs)
+
 `index_file(agent_id, category, path)` is the per-file **reconcile** path — "this file's bytes changed, make the index agree":
 
 ```text
@@ -249,7 +251,7 @@ Every wikilink target and typed relation is upserted into `notes_links` (§8) as
                            +-----------------------------+   +-------+
                            | KnowledgeNote::from_markdown|-->| parse |
                            |   • split_frontmatter       |   | body  |
-                           |   • extract_facts (- lines) |   +-------+
+                           |   • facts and provenance   |   +-------+
                            |   • extract_wikilinks       |       |
                            +-----------------------------+       v
                                                         +------------------+
@@ -271,12 +273,14 @@ Every wikilink target and typed relation is upserted into `notes_links` (§8) as
                                                      +-------------------------+
 ```
 
+Existing notes with matching content hashes retain their prior projection on upgrade. Editing the note or building a fresh index applies the current fact and provenance parser. / 升级时，正文哈希相同的笔记沿用已有投影。编辑笔记或从空索引重建后，才会应用新版事实与来源解析器。
+
 **`index_file` runs the same post-write legs a first-class write does**, and only on the changed path — the skip branch returns before them, so a self-write that already indexed itself costs one hash comparison. It used to be the `index_note` leg alone while its call sites' comments claimed it reconciled "notes_index/FTS/embedding/tags"; the five callers that rewrite a note's bytes without going through `write_note*` (`note_lint` frontmatter fix and link repair, `note_drift` supersede/stale banners, and the vault watcher of §6.4) therefore left each note's **vector describing the pre-edit text**, drift that surfaced only as a `stale_vectors` count at the next boot. `index_one_file` — the free function `reconcile_corpus` calls once per file — deliberately keeps the opposite trade: no embed (a whole corpus's re-embed is a cost the operator asks for via `reembed_all`) and one global `relink_unresolved` instead of a per-file backfill.
 
 Write entry points on `NoteIndexer`:
 
-- `write_note(agent_id, category, &note)` — serializes `KnowledgeNote::to_markdown` (plus the supersession section via `ensure_supersession_section`), writes `{category}/{title}.md` atomically, reparses the written file, indexes it, and notifies orientation. Used by `CompressionService` for fresh notes and by `NoteManageTool` create/update.
-- `write_note_raw(agent_id, category, title, content)` — writes caller-supplied full markdown **byte-for-byte** (no `KnowledgeNote` reconstruction), then reparses and indexes. Backs the panel node editor's `graph.update_note` RPC, so hand-edited content survives untouched.
+- `write_note(agent_id, category, &note)` — renders the Note, prepares the supersession section, and parses the resulting document before atomically publishing `{category}/{title}.md`. The existing indexer uses the parsed Note to update its projections and notify orientation. `CompressionService` and the create/update paths in `NoteManageTool` use this entry point.
+- `write_note_raw(agent_id, category, title, content)` — validates the full submitted Markdown and publishes those bytes atomically. The Panel uses this path through `graph.update_note`. A parse-invalid edit leaves the prior file and index available. / Panel 全文编辑在覆盖文件前校验。校验失败时，原文件和已索引内容仍可读取。 [Note indexer](../../../src/memory/notes/indexer.rs) · [Panel gateway handler](../../../src/gateway/handlers/graph/manage.rs)
 - `append_to_note(agent_id, "category/filename", &facts, &links)` — reads the existing file (or synthesizes an empty `KnowledgeNote`), then extends it through the body-preserving helpers `append_facts` / `add_links` (§4) so a verbatim prose body is extended rather than silently dropped; bumps `updated_at`, writes atomically, and re-indexes.
 - `delete_note(agent_id, category, filename)` — removes the index rows (including any embedding) first, then the markdown file, then notifies orientation. Idempotent: a file already missing on disk is not an error; if the file delete fails after index removal, `full_rebuild` re-indexes the surviving file (self-healing in the safe direction).
 - `rename_note(agent_id, old_title, new_title)` — renames the file, scans every category dir for `[[old_title]]` references, calls `rewrite_wikilinks` on each match, and re-indexes every changed file.
@@ -721,7 +725,7 @@ Commands in `src/memory/events/commands.rs`:
 
 1. Append the `MemoryEventEnvelope` to the SQLite event log (`append_memory_event`).
 2. Fold all events for the affected note path into a projected note via `EventProjector::fold_events_to_note`.
-3. On a present projection, write a `KnowledgeNote` via `NoteIndexer::write_note`. `write_note` already reparses the written file and indexes it with the correct `content_hash` — the redundant second `index_note` call was removed, because indexing the empty-hash struct overwrote the row and defeated the hash-skip on every subsequent rebuild. The projected note preserves the event-log `created_at` (resetting it to projection time lost the original creation date on every fold).
+3. On a present projection, write a `KnowledgeNote` via `NoteIndexer::write_note`. `write_note` parses the serialized Markdown before publication and indexes that projection with the correct `content_hash` — the redundant second `index_note` call was removed, because indexing the empty-hash struct overwrote the row and defeated the hash-skip on every subsequent rebuild. The projected note preserves the event-log `created_at` (resetting it to projection time lost the original creation date on every fold).
 4. On a `None` projection (note deleted), scan `CATEGORY_DIRS` for the file and remove both file and index entry.
 
 This is the "notes dual-write": the event log remains the audit-and-explain source of truth while markdown files are the primary read surface. See `RETRIEVAL.md` §12 for how the event log powers `explain_fact` and time-travel queries.

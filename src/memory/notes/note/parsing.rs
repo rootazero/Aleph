@@ -1,10 +1,13 @@
 //! Markdown parsing helpers for knowledge notes.
 
 use chrono::NaiveDate;
+use pulldown_cmark::{CodeBlockKind, Event, Parser, Tag};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AlephError;
+
+use crate::memory::markdown_frontmatter::{self, FrontmatterFenceError};
 
 use super::types::{FactProvenance, ProvenanceOrigin};
 
@@ -16,45 +19,6 @@ pub static PROVENANCE_RE: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(
         r"<!--\s*(?:src:\s*([^,]+?),\s*)?origin:\s*(raw_source|prior_note|inferred|legacy|system)\s*,\s*inferred:\s*(true|false)\s*-->",
     ).expect("provenance marker regex must compile")
 });
-
-/// Parse a fact-line list and return one `FactProvenance` per fact, defaulting
-/// to `Legacy` when no marker is present on that line.
-pub fn extract_provenance_markers(body: &str, facts: &[String]) -> Vec<FactProvenance> {
-    let mut out: Vec<FactProvenance> = Vec::with_capacity(facts.len());
-    let mut idx = 0;
-    for raw_line in body.lines() {
-        if idx >= facts.len() {
-            break;
-        }
-        let trimmed = raw_line.trim_start();
-        // Only top-level bullets start a fact — mirrors `extract_facts`, which
-        // attaches indented `- ` lines to the parent fact. Counting indented
-        // bullets here shifted every subsequent provenance assignment by one.
-        let indent = raw_line.len() - trimmed.len();
-        if indent == 0 && trimmed.starts_with("- ") {
-            let prov = PROVENANCE_RE
-                .captures(raw_line)
-                .map(|c| FactProvenance {
-                    origin: match c.get(2).map(|m| m.as_str()) {
-                        Some("raw_source") => ProvenanceOrigin::RawSource,
-                        Some("prior_note") => ProvenanceOrigin::PriorNote,
-                        Some("inferred") => ProvenanceOrigin::Inferred,
-                        Some("system") => ProvenanceOrigin::System,
-                        _ => ProvenanceOrigin::Legacy,
-                    },
-                    source_id: c.get(1).map(|m| m.as_str().trim().to_string()),
-                    inferred: c.get(3).is_some_and(|m| m.as_str() == "true"),
-                })
-                .unwrap_or_default();
-            out.push(prov);
-            idx += 1;
-        }
-    }
-    while out.len() < facts.len() {
-        out.push(FactProvenance::default());
-    }
-    out
-}
 
 /// YAML frontmatter parsed from the top of a markdown note.
 #[derive(Debug, Deserialize, Serialize)]
@@ -222,48 +186,27 @@ fn collect_extra_frontmatter(yaml: &str) -> ExtraFrontmatter {
 pub fn split_frontmatter(
     content: &str,
 ) -> Result<(Frontmatter, ExtraFrontmatter, String), AlephError> {
-    let trimmed = content.trim();
-
-    let Some(after_open) = trimmed.strip_prefix("---") else {
-        return Err(AlephError::ConfigError {
-            message: "Note missing YAML frontmatter (must start with ---)".to_string(),
+    let (yaml_str, body) = markdown_frontmatter::split_frontmatter(content).map_err(|error| {
+        AlephError::ConfigError {
+            message: match error {
+                FrontmatterFenceError::MissingOpening => {
+                    "Note missing opening --- for YAML frontmatter"
+                }
+                FrontmatterFenceError::MissingClosing => {
+                    "Note missing closing --- for YAML frontmatter"
+                }
+            }
+            .to_string(),
             suggestion: None,
-        });
-    };
-
-    // Find the closing fence: a whole line equal to `---`. A plain substring
-    // find would cut the YAML mid-line for values containing `---` (e.g.
-    // `title: phase---2`), producing a permanently unparseable note.
-    let mut fence: Option<(usize, usize)> = None; // (yaml_end, body_start)
-    let mut pos = 0usize;
-    for line in after_open.split_inclusive('\n') {
-        if pos > 0 && line.trim_end() == "---" {
-            fence = Some((pos, pos + line.len()));
-            break;
         }
-        pos += line.len();
-    }
-    let (yaml_end, body_start) = fence.ok_or_else(|| AlephError::ConfigError {
-        message: "Note missing closing --- for YAML frontmatter".to_string(),
-        suggestion: None,
     })?;
-
-    let yaml_str = after_open
-        .get(..yaml_end)
-        .ok_or_else(|| AlephError::ConfigError {
-            message: "Invalid UTF-8 boundary in YAML frontmatter".to_string(),
-            suggestion: None,
-        })?;
-    let body = after_open
-        .get(body_start..)
-        .map_or_else(String::new, |b| b.trim().to_string());
 
     let fm: Frontmatter = crate::yaml::from_str(yaml_str).map_err(|e| AlephError::ConfigError {
         message: format!("Failed to parse YAML frontmatter: {e}"),
         suggestion: None,
     })?;
 
-    Ok((fm, collect_extra_frontmatter(yaml_str), body))
+    Ok((fm, collect_extra_frontmatter(yaml_str), body.to_owned()))
 }
 
 /// Parse an optional date string to a unix timestamp. Accepts RFC3339
@@ -300,12 +243,10 @@ pub fn parse_date_to_unix(date: &Option<String>) -> Result<i64, AlephError> {
     Ok(dt.and_utc().timestamp())
 }
 
-/// Per-fact provenance parse — single-fact counterpart of
-/// `extract_provenance_markers`. Returns `Default` (Legacy) when the fact
+/// Parse provenance for one fact line. Returns `Default` (Legacy) when the fact
 /// carries no recognizable marker.
 #[must_use]
 pub fn fact_provenance_for(fact: &str) -> super::types::FactProvenance {
-    use super::types::{FactProvenance, ProvenanceOrigin};
     if let Some(caps) = PROVENANCE_RE.captures(fact) {
         let source_id = caps.get(1).map(|m| m.as_str().trim().to_string());
         let origin = match caps.get(2).map(|m| m.as_str()).unwrap_or("legacy") {
@@ -326,53 +267,120 @@ pub fn fact_provenance_for(fact: &str) -> super::types::FactProvenance {
     }
 }
 
-/// Extract bullet-point facts from the body.
-///
-/// Each top-level bullet (`- `) starts a new fact. Indented lines (indent >= 2)
-/// that follow a bullet are attached to the current fact. A blank line terminates
-/// the current fact. Non-bullet lines at indent 0 also terminate the current fact
-/// and are ignored.
-pub fn extract_facts(body: &str) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    let mut current: Option<String> = None;
-    for raw_line in body.lines() {
-        let trimmed_start = raw_line.trim_start();
-        let indent = raw_line.len() - trimmed_start.len();
-        let is_top_bullet = indent == 0 && trimmed_start.starts_with("- ");
-        let is_blank = raw_line.trim().is_empty();
+/// Find the trailing block that would consume an appended top-level bullet.
+pub(super) fn trailing_literal_block(body: &str) -> Option<usize> {
+    let mut probe = String::with_capacity(body.len() + 5);
+    probe.push_str(body);
+    probe.push_str("\n\n- x");
+    let bullet_start = body.len() + 2;
+    Parser::new(&probe)
+        .into_offset_iter()
+        .find_map(|(event, range)| {
+            (matches!(
+                event,
+                Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(_)) | Tag::HtmlBlock)
+            ) && range.start < bullet_start
+                && range.end > bullet_start)
+                .then(|| body[..range.start].rfind('\n').map_or(0, |i| i + 1))
+        })
+}
 
-        if is_top_bullet {
-            if let Some(c) = current.take() {
-                out.push(c);
-            }
-            let fact_content = trimmed_start.strip_prefix("- ").unwrap_or(trimmed_start);
-            current = Some(fact_content.to_string());
-        } else if is_blank {
-            if let Some(c) = current.take() {
-                out.push(c);
-            }
-        } else if let Some(acc) = current.as_mut() {
-            if indent >= 2 {
-                // attach indented line to current fact
-                acc.push('\n');
-                acc.push_str(raw_line);
-            } else {
-                // non-bullet line at indent 0 ends any current fact and is ignored
-                if let Some(c) = current.take() {
-                    out.push(c);
+/// Locate the complete top-level paragraphs available to the generated footer.
+/// A candidate inside author prose or Markdown markup excludes its whole block.
+pub(super) fn standalone_footer_boundary(body: &str, start: usize) -> usize {
+    let mut boundary = start;
+    let mut depth = 0;
+    let mut block_end = 0;
+    for (event, range) in Parser::new(body).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    block_end = range.end;
+                    if range.start < start || !matches!(tag, Tag::Paragraph) {
+                        boundary = boundary.max(block_end);
+                    }
                 }
+                depth += 1;
             }
-        } else {
-            // non-bullet line at indent 0 ends any current fact and is ignored
-            if let Some(c) = current.take() {
-                out.push(c);
+            Event::End(_) => depth -= 1,
+            Event::Code(_) | Event::InlineHtml(_) if range.end > start => {
+                boundary = boundary.max(block_end);
             }
+            _ => {}
         }
     }
-    if let Some(c) = current.take() {
-        out.push(c);
+    boundary
+}
+
+/// Project top-level dash bullets and their provenance together. Preserve
+/// legacy indented continuations while skipping literal blocks.
+pub(super) fn extract_facts_and_provenance(body: &str) -> (Vec<String>, Vec<FactProvenance>) {
+    let mut item_ranges = Vec::new();
+    let mut literal_blocks = Vec::new();
+    let mut depth = 0;
+    let mut root_unordered_list = false;
+    for (event, range) in Parser::new(body).into_offset_iter() {
+        match event {
+            Event::Start(tag) => {
+                if depth == 0 {
+                    root_unordered_list = matches!(tag, Tag::List(None));
+                } else if depth == 1 && root_unordered_list && matches!(tag, Tag::Item) {
+                    item_ranges.push(range.clone());
+                }
+                if matches!(
+                    tag,
+                    Tag::CodeBlock(CodeBlockKind::Fenced(_)) | Tag::HtmlBlock
+                ) {
+                    literal_blocks.push(range);
+                }
+                depth += 1;
+            }
+            Event::End(_) => depth -= 1,
+            _ => {}
+        }
     }
-    out
+
+    let mut facts: Vec<String> = Vec::new();
+    let mut provenance = Vec::new();
+    let mut in_fact = false;
+    let mut items = item_ranges.into_iter().peekable();
+    let mut literals = literal_blocks.into_iter().peekable();
+    let mut offset = 0;
+    for line in body.split_inclusive('\n') {
+        let start = offset;
+        offset += line.len();
+        let line = line.strip_suffix('\n').unwrap_or(line);
+        let line = line.strip_suffix('\r').unwrap_or(line);
+        let trimmed = line.trim_start();
+        let indent = line.len() - trimmed.len();
+        while literals.peek().is_some_and(|range| range.end <= start) {
+            literals.next();
+        }
+        while items.peek().is_some_and(|item| item.end <= start) {
+            items.next();
+            in_fact = false;
+        }
+        if literals.peek().is_some_and(|range| range.start < offset) {
+            continue;
+        }
+        if let Some(fact) = line
+            .strip_prefix("- ")
+            .filter(|_| items.peek().is_some_and(|item| item.start == start))
+        {
+            facts.push(fact.to_owned());
+            provenance.push(fact_provenance_for(fact));
+            in_fact = true;
+        } else if !trimmed.is_empty() && indent >= 2 && in_fact {
+            let current = facts
+                .last_mut()
+                .expect("in_fact is set after pushing a fact");
+            current.push('\n');
+            current.push_str(line);
+        } else {
+            in_fact = false;
+        }
+    }
+    (facts, provenance)
 }
 
 #[cfg(test)]
