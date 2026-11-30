@@ -63,7 +63,7 @@
 
 - [x] 在 macOS arm64 构建 Core、TSX 桌面和 Web 包，核验 Local Chat 与 Web 历史、实时回复和重启后复配。 / Built arm64 Core, desktop and Web assets and verified native Local Chat and browser recovery. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
 
-- [x] macOS Local 窗口经系统 Open 面板选择真实文件，发送后在 Core 归档核对原生会话和附件原始字节。 / Verified system-picker selection and byte-identical Core attachment archival from native Local Chat. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
+- [x] macOS Local 经系统 Open 面板发送附件，Core 归档字节一致。在同一窗口读回归档正文，再返回文件列表和输入框。 / Native Local Chat selected and sent a file, verified its Core bytes and displayed the archived text before returning to the list and composer. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#macos-会话文件预览--macos-conversation-file-preview)
 
 - [x] macOS 原生 Chat 的 Write/Edit 与 Chromium 富转录通过真实夹具复验，重启并配对后恢复同一会话且无重复发送。 / Verified native Write/Edit and rich browser history, including reopening the original session after pairing post-restart without a duplicate send. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
 - [x] 独立复验 macOS Local 从设置回到原会话、历史向前分页保留锚点，以及浏览器在 Core 重启复配后恢复。 / Independently verified native Settings return, stable scrollback anchoring, and browser restoration after a Core restart and pairing. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#macos-local-会话连续性--macos-local-session-continuity)

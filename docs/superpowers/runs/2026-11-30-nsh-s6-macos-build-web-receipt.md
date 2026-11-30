@@ -92,3 +92,16 @@ A separate `qa/nsh_s3_chat/run.py --continuity` used the exact Core, native shel
 | Native and Gateway report | `326a5500f6d51b95ce4eb21b5a239928ff0d83f4e4802f39e42d40de0d83956c` |
 | Browser report | `6a679469c73ced9abe812eaf0fdd8039c89db418eab9f218a610f01dba31aed1` |
 | Run log | `180c603b797cddf1aa5c98722f55c7bebc3edcebda17fb25a515a57529bec066` |
+
+## macOS 会话文件预览 / macOS conversation file preview
+
+macOS arm64 原生 Local 窗口从系统文件选择器发送 `native-fixture.txt`。Core 在 `agent:main:main:s1` 归档 26 字节，SHA-256 `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5`。在同一窗口打开 Files → Preview 后，Vision 读回 `NSH desktop attachment QA`。返回文件列表、关闭面板后，输入框重新可见。 / Native Local Chat sent the file through the system picker. The fixture verified its exact Core archive, read the displayed text in the preview, returned to the list and closed it to the composer. The clean run exited 0.
+
+| 对象 / Evidence | SHA-256 |
+|---|---|
+| Core (`c95edce7b` Settings router) | `e390caab243c21c67e302893106286c33dcbccb1278943838e22f938755f8d8b` |
+| Native TSX shell | `351bc069ba7f177b65ad672f6e2d01f13e10327c1539f45724294a4e82e7647a` |
+| `report.json` | `003f23e383122c3475838d6ae9de2550c2a5b383328d193e81c36b19630fab99` |
+| `desktop-file-content.png` | `18730f18e45c9495719729f1e008fb6eda48f06a9bff5791a81625c55bd38123` |
+| `desktop-file-composer.png` | `2d0c884f2a9ec457bc6740eda9f9a927dbb338c858b37047939a979a3665b88d` |
+| `run.log` | `3694422b5e8bb06b5aa1768dc1f3043dfde9a9d48e87f9d20bea7775decbeef9` |
