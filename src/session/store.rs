@@ -120,27 +120,48 @@ pub trait SessionEventStore: Send + Sync + 'static {
         to: Option<EventSeq>,
     ) -> Result<Vec<SessionEventRecord>, SessionError>;
 
-    /// The receipt bound by the seed marker to this exact real user turn.
+    /// The receipt on the first persisted attachment user seed for this run.
+    /// Resolve against the event prefix through `user_seq` so a later retry
+    /// cannot change an already projected row, including during rebuild.
     async fn seed_source_run_id(
         &self,
         session_id: &SessionId,
         turn: uuid::Uuid,
         user_seq: EventSeq,
     ) -> Result<Option<String>, SessionError> {
-        Ok(self
-            .load_events_range(session_id, None, Some(user_seq))
+        let mut markers = std::collections::HashMap::new();
+        let mut claimed = std::collections::HashSet::new();
+        for record in self
+            .load_events_range(session_id, None, user_seq.checked_add(1))
             .await?
-            .into_iter()
-            .rev()
-            .find_map(|record| match record.event {
+        {
+            match record.event {
                 SessionEvent::SeedProvenance {
                     turn_id,
                     source_run_id,
                     ..
-                } if turn_id == turn => Some(source_run_id),
-                _ => None,
-            })
-            .flatten())
+                } => {
+                    markers.insert(turn_id, source_run_id.filter(|id| !id.is_empty()));
+                }
+                SessionEvent::UserMessage {
+                    turn_id,
+                    content,
+                    synthetic: false,
+                    ..
+                } if !content.blocks.is_empty() => {
+                    if let Some(Some(receipt)) = markers.get(&turn_id) {
+                        if claimed.insert(receipt.clone())
+                            && record.seq == user_seq
+                            && turn_id == turn
+                        {
+                            return Ok(Some(receipt.clone()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
     }
 
     /// Read the run marker window and its position from a single session cut.
@@ -1682,16 +1703,41 @@ impl SessionEventStore for SqliteEventStore {
         let session_key = session_id_to_string(session_id)?;
         let seq = i64::try_from(user_seq).unwrap_or(i64::MAX);
         let conn = self.conn.lock().await;
+        // A marker can be written even when its seed append fails. Start with
+        // the target's exact preceding marker, then find the earliest real
+        // attachment row bound to that receipt within the same event prefix.
         conn.query_row(
-            "SELECT json_extract(payload_json, '$.source_run_id') FROM session_events
-             WHERE session_id = ?1 AND seq < ?2 AND retired_at IS NULL
-               AND event_type = 'seed_provenance' AND json_extract(payload_json, '$.turn_id') = ?3
-             ORDER BY seq DESC LIMIT 1",
+            "WITH receipt(run_id) AS (
+                 SELECT json_extract(payload_json, '$.source_run_id') FROM session_events
+                 WHERE session_id = ?1 AND seq < ?2 AND retired_at IS NULL
+                   AND event_type = 'seed_provenance' AND json_extract(payload_json, '$.turn_id') = ?3
+                 ORDER BY seq DESC LIMIT 1
+             ), owner(seq, turn_id) AS (
+                 SELECT user.seq, user.turn_id FROM receipt
+                 JOIN session_events AS seed ON seed.session_id = ?1
+                   AND seed.event_type = 'seed_provenance' AND seed.retired_at IS NULL
+                   AND json_extract(seed.payload_json, '$.source_run_id') = receipt.run_id
+                 JOIN session_events AS user ON user.session_id = seed.session_id
+                   AND user.turn_id = json_extract(seed.payload_json, '$.turn_id')
+                   AND user.event_type = 'user_message' AND user.retired_at IS NULL
+                   AND user.seq > seed.seq AND user.seq <= ?2
+                 WHERE receipt.run_id <> ''
+                   AND COALESCE(json_extract(user.payload_json, '$.synthetic'), 0) = 0
+                   AND json_array_length(user.payload_json, '$.content.blocks') > 0
+                   AND NOT EXISTS (
+                       SELECT 1 FROM session_events AS later
+                       WHERE later.session_id = seed.session_id AND later.retired_at IS NULL
+                         AND later.event_type = 'seed_provenance'
+                         AND json_extract(later.payload_json, '$.turn_id') = user.turn_id
+                         AND later.seq > seed.seq AND later.seq < user.seq
+                   )
+                 ORDER BY user.seq LIMIT 1
+             )
+             SELECT receipt.run_id FROM receipt, owner WHERE owner.seq = ?2 AND owner.turn_id = ?3",
             params![session_key, seq, turn.to_string()],
-            |row| row.get::<_, Option<String>>(0),
+            |row| row.get::<_, String>(0),
         )
         .optional()
-        .map(Option::flatten)
         .map_err(recovery_sql_error)
     }
 
