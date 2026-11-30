@@ -138,6 +138,8 @@
 
 ### Task 4 — 在隔离候选证明正式 Web 入口 / Prove production URLs in staging
 
+- [x] 旧 /chat/history 在 390 px 验证会话筛选、选择、返回和刷新，在 1100 px 验证 Chat 编辑区。 / Verified legacy phone history filtering, selection, Back and reload, and the Chat editor at 1100 px. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-chat-历史直达--legacy-chat-history-bookmark)
+
 - [x] 实测旧 Cron 两个管理员窗口间的实时更新，以及成员列表请求被拒后仍收到任务 ID 的边界缺口。 / Observed live refresh across two legacy operator windows and found that the change event could reach a member whose list read was denied. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-cron-跨窗口更新--legacy-cron-cross-window-refresh)
 
 - [x] 实测旧 `/dashboard/overview` 的 390 px 与 1100 px。手机显示一个真实加入事件，页面提前取消通配订阅，离开浏览器事件未到达。宽屏未读活动计数。 / Verified the legacy leaf at both widths, including a rendered join, the early wildcard unsubscribe and the missing departure on phone. The wide leaf made no activity read. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-dashboard-overview--legacy-dashboard-overview)
