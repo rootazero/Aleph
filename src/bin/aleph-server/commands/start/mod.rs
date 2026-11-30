@@ -183,14 +183,33 @@ impl<'a> StartedGateway<'a> {
 
 /// Start the gateway server
 pub async fn start_server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    start_server_with(
+        args,
+        #[cfg(all(test, windows))]
+        None,
+    )
+    .await
+}
+
+async fn start_server_with(
+    args: &Args,
+    #[cfg(all(test, windows))] overflow_control: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut startup_resources = builder::StartupResources::new();
-    let result = start_server_body(args, &mut startup_resources).await;
+    let result = start_server_body(
+        args,
+        &mut startup_resources,
+        #[cfg(all(test, windows))]
+        overflow_control,
+    )
+    .await;
     startup_resources.finish(result).await
 }
 
 async fn start_server_body(
     args: &Args,
     startup_resources: &mut builder::StartupResources,
+    #[cfg(all(test, windows))] overflow_control: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use alephcore::gateway::server::GatewayConfig as ServerConfig;
 
@@ -591,7 +610,9 @@ async fn start_server_body(
 
     let event_bus = server.event_bus().clone();
     #[cfg(all(test, windows))]
-    panel_overflow_fixture::watch(&event_bus);
+    if let Some(control) = overflow_control {
+        panel_overflow_fixture::watch(&event_bus, control);
+    }
 
     // Shared sink that bumps the `config` state-version + broadcasts a
     // `tools.changed` topic event whenever the tool catalog mutates. Boot
