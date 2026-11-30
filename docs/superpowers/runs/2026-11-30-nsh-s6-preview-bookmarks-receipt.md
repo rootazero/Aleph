@@ -247,3 +247,5 @@ With preview enabled on the isolated Core, exact `/chat/history` returns `307` a
 | Native TLS 1100 px | `b85a9aa5339034cddf55f536de048e935f13ac959ea87f429e4b3a049a106918` |
 | Trusted proxy 390 px | `0986ace32ab570e1db12f19e83628f27d9105586dc0b50fbcceab330391e799b` |
 | Trusted proxy 1100 px | `5f61cb64260f4a20a7d6d9e1639984ae81d6acfcf26946b871eba88ea7dcf37c` |
+| Post-commit Web routing, OriginPolicy, Viewer and event admission, 44 passed, 1 ignored | `9a43b243c81d50776e63a2fdbf299e90580e93a37ea0668651eea6821b43b8e6` |
+| Separately invoked live Chromium WebSocket admission, 1 passed | `f61105f540f0b00a8973485410b9b5129f55f2cf02c5e01601a35d32156b7afd` |

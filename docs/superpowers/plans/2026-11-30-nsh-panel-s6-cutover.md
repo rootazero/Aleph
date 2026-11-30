@@ -219,7 +219,7 @@
 
 ## S6 切换判定 / S6 cutover decision
 
-正式桌面和 Gateway Web 默认入口仍保留现有 Leptos，Windows Local 继续由生产守卫拒绝。PVE 构建、候选界面与回退资产的已验收部分以上文各切片回执为准。/ The production desktop and Gateway Web entries still serve Leptos. The Windows Local production guard remains in force. The linked receipts identify the verified PVE builds, candidate UI and rollback assets.
+正式桌面和 Gateway Web 默认入口仍使用 Leptos。Windows Local 沿用已验收的 WebView2，生产守卫继续拒绝原生 Named Pipe 通道。PVE 构建、候选界面与回退资产的已验收部分以上文各切片回执为准。 / The production desktop and Gateway Web entries still use Leptos. Windows Local uses the verified WebView2 path, and the production guard continues to deny the native named-pipe transport. The linked receipts identify the verified PVE builds, candidate UI and rollback assets.
 
 | 门槛 / Gate | 待验收证据 / Evidence still required |
 | --- | --- |
