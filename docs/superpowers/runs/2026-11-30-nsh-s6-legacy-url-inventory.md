@@ -25,6 +25,29 @@ The legacy card retained its initial Missing state after the install progress an
 | Chromium report | `125822626a14c543c5aac8c1b3a47bf93f6323db7cb6c5c1d0629583358bc98a` |
 | Run transcript | `383d95c1e30dba6de0fa285f269bdd3c040a2259ef985700dbabbb06274f1d4d` |
 
+## 候选运行时安装 / Candidate runtime installation
+
+在显式候选入口同时连接 operator 与 member。operator 点击 Install git 后，Core 探测到现有 Git。页面收到 `started` 和 `done`，再读清单并直接显示可执行路径。member 的清单和刷新均返回 -32000，整次连接收到零条进度事件。四组浏览器与 Gateway 均正常退出。远程下载安装仍待验收。
+
+The candidate rendered the transition from Missing to Ready without reloading. All four cases used an existing Git executable and paired two distinct subjects on the same Gateway. The operator received both progress frames while the member saw a permission message. The Panel suite passed 176 tests and the Web host passed 48.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Core | `cc714261139d6a54b40826addee305bd5e149e4c92aa19a347d7ba89bf6b573b` |
+| Native TLS · 390 px | `0a6caa97fe5e674922adb81660b8995eb325ba542553d92fc372ffaca73a6155` |
+| Native TLS · 1100 px | `66a35b7d79425740cca33e46ef8ab3c4b30c5908c0930c007ce8cb065b2a2197` |
+| Trusted proxy TLS · 390 px | `e61c78598857902c1732afa89acc32d31c1b63842f596076a473e589d6680ccc` |
+| Trusted proxy TLS · 1100 px | `9244f291d78d5e5d9a52d15b60a0b29f23eb1f014105e877d3d1af17fefcbca1` |
+
+另在临时 `ALEPH_HOME` 以普通文件占用 obscura 的安装目录。四组测试都观察到 Core 的 `started`、`failed`，operator 页面显示真实文件系统错误，安装按钮重新可用。member 的连接在此期间收到零条进度。 / Reserving the install directory with a file exercised an actual bootstrap failure before the network fetch. Chromium rendered the filesystem diagnostic and re-enabled Install in each case.
+
+| 失败报告 / Failure report | SHA-256 |
+|---|---|
+| Native TLS · 390 px | `8cb795b99dc1c2416b552fad2e97a31c859324bcaca9af231b4e745b1c39c498` |
+| Native TLS · 1100 px | `822fd385c10ef2b4860c7c846c1667f29c5423798d5cc193bafb79910e5dc9c2` |
+| Trusted proxy TLS · 390 px | `7ff72bd613b8dcd27fc8f37d0429fb0063b76c83ffc0e6a16a5d9a1077f3e4a6` |
+| Trusted proxy TLS · 1100 px | `e0bb87c1dc1f57d01aba805deee16aac177ac273b8cff02697fb583091890cc1` |
+
 ## 有数据的团队用量 / Populated team usage
 
 使用上表 Core、独立 SQLite 和本机测试 provider，在已初始化的库写入一条合成 `provider_usage` 事件。operator 在旧 `/dashboard/usage` 选择 `S5 Agent team`，真实 `teams.usage` 返回一个成员、一次调用，页面 `main` 行逐列显示输入 382、输出 176、缓存读 7、缓存写 2、推理 19。独立配对的 member 收到 `teams.list` 空列表，界面上没有该团队和用量行。浏览器与 Core 均退出 0。
