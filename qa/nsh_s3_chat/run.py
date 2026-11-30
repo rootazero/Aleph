@@ -42,7 +42,7 @@ def keys(pid, body):
     subprocess.run(['osascript', '-e', script], check=True, capture_output=True, timeout=20)
 
 
-def native_text(desktop, pid, shot, expected, timeout=15):
+def native_text(desktop, pid, shot, expected, timeout=15, *, words=False):
     """Wait for text actually rendered in the owned native window."""
     path = desktop.out / f'{shot}.png'
     deadline = time.monotonic() + timeout
@@ -58,7 +58,7 @@ def native_text(desktop, pid, shot, expected, timeout=15):
                 capture_error = error
             else:
                 # Vision may cold-start its text model while the fixture is building.
-                scan = subprocess.check_output([str(desktop.native_view), 'read', str(path)], timeout=45)
+                scan = subprocess.check_output([str(desktop.native_view), 'words' if words else 'read', str(path)], timeout=45)
                 rows = json.loads(scan)
                 match = next((row for row in rows if expected.search(row['text'])), None)
                 if match:
@@ -212,6 +212,17 @@ def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=
                 release.touch()
         # Let the transcript refetch committed history after the run closes.
         time.sleep(4)
+        if attachment is not None:
+            for shot, label in [('files', 'Files'), ('preview', 'Preview')]:
+                row = native_text(desktop, pid, f'desktop-file-{shot}', re.compile(f'^{label}$'), words=True)
+                native_input(desktop, pid, 'click', row)
+            expected_content = attachment.read_text(encoding='utf-8').strip()
+            native_text(desktop, pid, 'desktop-file-content', re.compile(re.escape(expected_content), re.I))
+            for shot, label in [('back', 'Back to files'), ('close', 'Close')]:
+                row = native_text(desktop, pid, f'desktop-file-{shot}', re.compile(f'^{label}$'),
+                                  words=label == 'Close')
+                native_input(desktop, pid, 'click', row)
+            native_text(desktop, pid, 'desktop-file-composer', re.compile(r'Message Aleph', re.I))
         if continuity is not None:
             marker = re.compile('desktophello$', re.IGNORECASE)
             native_text(desktop, pid, 'desktop-before-settings', marker)
