@@ -100,6 +100,31 @@ pub(crate) fn subscribe_running_set(state: DashboardState, sessions: SessionMap)
     });
 }
 
+pub(crate) fn install_connection_recovery(start: impl Fn(u64) + Send + Sync + 'static) {
+    let state = expect_context::<DashboardState>();
+    let chat = expect_context::<ChatState>();
+    let sessions = expect_context::<SessionMap>();
+    subscribe_running_set(state, sessions);
+
+    let mut pending_epoch = None;
+    let mut started_epoch = None;
+    leptos::reactive::effect::ImmediateEffect::new_mut_scoped(move || {
+        let epoch = state.connection_epoch.get();
+        if !state.is_connected.get() {
+            return;
+        }
+        if pending_epoch != Some(epoch) {
+            pending_epoch = Some(epoch);
+            sessions.begin_running_epoch(epoch);
+            chat.pending_reattach.set(true);
+        }
+        if started_epoch != Some(epoch) && state.recovery_subscriptions_ready(epoch) {
+            started_epoch = Some(epoch);
+            start(epoch);
+        }
+    });
+}
+
 #[component]
 #[must_use]
 pub fn App() -> impl IntoView {
@@ -159,8 +184,6 @@ fn AppContent() -> impl IntoView {
     // the running dot — there is no top tab strip.
     let session_map = SessionMap::new();
     provide_context(session_map);
-    // Both browser and desktop keep receiving the set across layout changes.
-    subscribe_running_set(state, session_map);
 
     // Form-factor (Wide/Phone/Tablet) — read by SettingsRouter to swap the
     // wide `/settings` page for the iOS-native PhoneSettings at <640px.
@@ -242,18 +265,7 @@ fn AppContent() -> impl IntoView {
     {
         let ws = use_context::<WorkspaceState>();
         let i18n = use_i18n();
-        Effect::new(move || {
-            let epoch = state.connection_epoch.get();
-            if !state.is_connected.get() {
-                return;
-            }
-            // Initial connect can require a token. Register the app-wide topic
-            // once the socket is authorized, independent of recovery's RPC.
-            spawn_local(async move {
-                let _ = state
-                    .subscribe_topic_at_epoch(epoch, "stream.running_set_changed")
-                    .await;
-            });
+        install_connection_recovery(move |epoch| {
             leptos::task::spawn_local(crate::state::reattach::reattach_after_connect(
                 state,
                 chat_state,
