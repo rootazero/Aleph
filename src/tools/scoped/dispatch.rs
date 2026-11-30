@@ -1783,7 +1783,7 @@ impl ScopedToolService {
                         let invocation = crate::gateway::desktop_capability::scope_desktop_invocation(
                             desktop_invocation,
                             desktop_capture,
-                            crate::tools::result_processing::with_recovery_tools(
+                            Box::pin(crate::tools::result_processing::with_recovery_tools(
                                 recovery,
                                 crate::builtin_tools::desktop::operator_approval::scope_desktop_approval(
                                     desktop_approval,
@@ -1796,7 +1796,7 @@ impl ScopedToolService {
                                         settlement_cancel,
                                     ),
                                 ),
-                            ),
+                            )),
                         );
                         let invocation = async move {
                             match remote_clarification {

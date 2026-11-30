@@ -120,18 +120,16 @@ impl DesktopInvocation {
     }
 }
 
-pub(crate) async fn scope_desktop_invocation<F: Future>(
+pub(crate) fn scope_desktop_invocation<F: Future>(
     invocation: Option<DesktopInvocation>,
     capture: Option<DesktopApprovalCapture>,
     future: F,
-) -> F::Output {
-    match invocation {
-        Some(mut invocation) => {
-            invocation.capture = capture;
-            DESKTOP_INVOCATION.scope(Some(invocation), future).await
-        }
-        None => future.await,
-    }
+) -> impl Future<Output = F::Output> {
+    let invocation = invocation.map(|mut invocation| {
+        invocation.capture = capture;
+        invocation
+    });
+    DESKTOP_INVOCATION.scope(invocation, future)
 }
 
 pub(crate) fn current_desktop_invocation() -> Option<DesktopInvocation> {
