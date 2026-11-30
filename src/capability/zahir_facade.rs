@@ -33,7 +33,7 @@ use crate::capability::provider_backend::ProviderBackendAdapter;
 use crate::capability::provider_registry::ActivationError;
 use crate::capability::provider_registry::ProviderRegistry;
 use crate::capability::special::{
-    AdmittedSpecialCall, CapabilityHandlerCall, CapabilityHandlerRegistry,
+    AdmittedSpecialCall, CapabilityHandlerCall, CapabilityHandlerRegistry, CapturedSpecialEntry,
 };
 use crate::capability::special_dispatch::{CapabilityInvocationError, CapabilityInvocationOrigin};
 use crate::memory::runtime::{MemoryHandle, MemoryOperation, MemoryRuntime};
@@ -1168,6 +1168,41 @@ impl ZahirFacade {
         }
     }
 
+    /// Discover Special records with their descriptors and source revision.
+    pub(crate) fn describe_special(
+        &self,
+        scope: &Scope,
+    ) -> (Cursor, Vec<(CapabilityDescriptor, CapturedSpecialEntry)>) {
+        let source_snapshot = self.adapter.registry.snapshot_state();
+        let (revision, captures) = self.specials.describe_with_revision(scope);
+        if source_snapshot.is_closed() {
+            return (Cursor(revision), Vec::new());
+        }
+        self.reconcile_snapshot(&source_snapshot);
+        let entries = captures
+            .into_iter()
+            .filter_map(|capture| {
+                let descriptor = self.project_special_descriptor(scope, &capture)?;
+                Some((descriptor, capture))
+            })
+            .collect();
+        (Cursor(revision), entries)
+    }
+
+    fn project_special_descriptor(
+        &self,
+        scope: &Scope,
+        capture: &CapturedSpecialEntry,
+    ) -> Option<CapabilityDescriptor> {
+        let mut descriptor = capture.projected_descriptor()?;
+        descriptor.visibility = scope.visibility.clone();
+        if !ToolBackendAdapter::descriptor_in_scope(&descriptor, scope) {
+            return None;
+        }
+        self.tree.generation(&descriptor.id, &scope.visibility)?;
+        Some(descriptor)
+    }
+
     /// Project the live registry entries, owner generations, and registry state
     /// into one [`FacadeEntriesSnapshot`], reconciling ownership bindings from
     /// the SAME frozen entries.
@@ -2061,17 +2096,7 @@ impl Zahir for ZahirFacade {
             .specials
             .describe(&scope)
             .into_iter()
-            .filter_map(|capture| {
-                let mut descriptor = capture.projected_descriptor()?;
-                descriptor.visibility = scope.visibility.clone();
-                Some(descriptor)
-            })
-            .filter(|descriptor| ToolBackendAdapter::descriptor_in_scope(descriptor, &scope))
-            .filter(|descriptor| {
-                self.tree
-                    .generation(&descriptor.id, &scope.visibility)
-                    .is_some()
-            })
+            .filter_map(|capture| self.project_special_descriptor(&scope, &capture))
             .collect();
         let special_ids: std::collections::HashSet<_> = special_descriptors
             .iter()

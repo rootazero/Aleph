@@ -937,11 +937,16 @@ impl CapabilityHandlerRegistry {
 
     #[must_use]
     pub fn describe(&self, scope: &Scope) -> Vec<CapturedSpecialEntry> {
+        self.describe_with_revision(scope).1
+    }
+
+    /// Capture the registry revision and scoped records under one read lock.
+    pub(crate) fn describe_with_revision(&self, scope: &Scope) -> (u64, Vec<CapturedSpecialEntry>) {
         let state = self
             .state
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        state
+        let records = state
             .entries
             .values()
             .filter(|entry| {
@@ -964,7 +969,8 @@ impl CapabilityHandlerRegistry {
                 observation: entry.capture.observation.clone(),
                 terminal_policy_source: entry.capture.terminal_policy_source.clone(),
             })
-            .collect()
+            .collect();
+        (state.revision, records)
     }
 
     pub(crate) async fn dispatch_admitted(
