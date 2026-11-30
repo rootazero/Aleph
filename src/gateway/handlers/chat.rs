@@ -201,6 +201,9 @@ pub struct ChatMessage {
     /// Stable projection row ID, emitted only on an opt-in history read.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message_id: Option<String>,
+    /// Event sequence shared with the live room-member message notification.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_seq: Option<u64>,
     /// Message role (user, assistant, system)
     pub role: String,
     /// Message content
@@ -689,8 +692,15 @@ pub async fn handle_history(
                     // field as a string and parse the numeric ones back.
                     let meta = m.metadata;
                     let field = |k: &str| meta.as_ref().and_then(|mt| mt.get(k))?.as_str();
+                    let author_user_id = field("author_user_id").map(String::from);
+                    let source_seq = if m.role == "user" && author_user_id.is_some() {
+                        crate::session::projection::parse_source_seq(&m.id, &canonical)
+                    } else {
+                        None
+                    };
                     ChatMessage {
                         message_id: scrollback.is_some().then_some(m.id),
+                        source_seq,
                         role: m.role,
                         content: m.content,
                         timestamp,
@@ -698,7 +708,7 @@ pub async fn handle_history(
                         context_tokens: field("context_tokens").and_then(|s| s.parse().ok()),
                         context_window: field("context_window").and_then(|s| s.parse().ok()),
                         total_tokens: field("total_tokens").and_then(|s| s.parse().ok()),
-                        author_user_id: field("author_user_id").map(String::from),
+                        author_user_id,
                     }
                 })
                 .collect();
@@ -1778,6 +1788,7 @@ mod tests {
     fn test_chat_message_serialization() {
         let message = ChatMessage {
             message_id: None,
+            source_seq: None,
             role: "assistant".to_string(),
             content: "Hello!".to_string(),
             timestamp: "2024-01-01T12:00:00Z".to_string(),
@@ -1802,6 +1813,7 @@ mod tests {
     fn test_chat_message_without_run_id() {
         let message = ChatMessage {
             message_id: None,
+            source_seq: None,
             role: "user".to_string(),
             content: "Hi".to_string(),
             timestamp: "2024-01-01T12:00:00Z".to_string(),

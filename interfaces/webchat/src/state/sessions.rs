@@ -458,6 +458,16 @@ impl SessionMap {
         self.route.with_untracked(|m| m.get(run_id).copied())
     }
 
+    pub(crate) fn routed_runs_for(&self, conv: ConvId) -> Vec<String> {
+        self.route.with_untracked(|routes| {
+            routes
+                .iter()
+                .filter(|(_, bound)| **bound == conv)
+                .map(|(run, _)| run.clone())
+                .collect()
+        })
+    }
+
     /// Reactive read of the double-bind witness — see `Self::running`.
     ///
     /// **Not** the answer to "is this session running": that is

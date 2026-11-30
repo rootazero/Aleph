@@ -1305,6 +1305,10 @@ impl ChatState {
         format!("user-run-{run_id}")
     }
 
+    pub(crate) fn peer_message_row_id(seq: u64) -> String {
+        format!("peer-{seq}")
+    }
+
     /// Append another human's message, live, from
     /// `run.session_user_message`.
     ///
@@ -1352,7 +1356,7 @@ impl ChatState {
                 && m.tool_calls.is_empty()
         }
 
-        let id = format!("peer-{seq}");
+        let id = Self::peer_message_row_id(seq);
         self.messages.update(|msgs| {
             if msgs.iter().any(|m| m.id == id) {
                 return;

@@ -96,6 +96,9 @@ pub struct ChatMessage {
     /// `gateway::handlers::chat::ChatMessage::author_user_id` on the wire.
     #[serde(default)]
     pub author_user_id: Option<String>,
+    /// Event sequence shared with the live room-member message notification.
+    #[serde(default)]
+    pub source_seq: Option<u64>,
 }
 
 /// Response from chat.send
