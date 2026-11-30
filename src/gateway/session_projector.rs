@@ -2034,74 +2034,151 @@ mod tests {
     async fn attachment_seed_receipt_projects_by_exact_turn_after_rebuild() {
         use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker;
         use crate::session::events::TurnTrigger;
+        use crate::session::store::test_support::CountingStore;
 
         let temp = tempdir().unwrap();
         let store = sqlite_store(temp.path(), "attachment-projector.db");
         let id = SessionId::ephemeral("projector-attachment-seed");
         store.get_or_create(&id).await.unwrap();
-        let turn = uuid::Uuid::new_v4();
-        let earlier = uuid::Uuid::new_v4();
-        let message = |turn_id, synthetic| SessionEvent::UserMessage {
+        let legacy = uuid::Uuid::new_v4();
+        let dangling = uuid::Uuid::new_v4();
+        let failed = uuid::Uuid::new_v4();
+        let first = uuid::Uuid::new_v4();
+        let retry = uuid::Uuid::new_v4();
+        let marker = |turn_id, source_run_id: Option<&str>, telecom_provenance| {
+            SessionEvent::SeedProvenance {
+                turn_id,
+                source_run_id: source_run_id.map(String::from),
+                telecom_provenance,
+                at: 0,
+            }
+        };
+        let message = |turn_id, synthetic, with_attachment| SessionEvent::UserMessage {
             turn_id,
             content: MessageContent {
-                blocks: vec![serde_json::json!({"type":"text", "text":"fixture attachment"})],
+                blocks: if with_attachment {
+                    vec![serde_json::json!({"type":"text", "text":"fixture attachment"})]
+                } else {
+                    Vec::new()
+                },
                 ..msg_content("same question")
             },
             at: 0,
             synthetic,
             author_user_id: Some("room-member".into()),
         };
+        let receipt = Some("accepted-receipt");
+        let ordinary = PersistedTelecomMarker::Ordinary;
+        let other_session = SessionId::ephemeral("projector-attachment-other-session");
         let events = [
+            (1, marker(legacy, None, PersistedTelecomMarker::Legacy)),
+            (2, message(legacy, false, true)),
+            (3, marker(dangling, receipt, ordinary.clone())),
+            (4, marker(failed, receipt, ordinary.clone())),
+            (5, message(failed, true, true)),
+            (6, message(failed, false, false)),
+            (7, marker(first, receipt, ordinary.clone())),
             (
-                1,
-                SessionEvent::SeedProvenance {
-                    turn_id: earlier,
-                    source_run_id: None,
-                    telecom_provenance: PersistedTelecomMarker::Legacy,
-                    at: 0,
-                },
-            ),
-            (2, message(earlier, false)),
-            (
-                3,
-                SessionEvent::SeedProvenance {
-                    turn_id: turn,
-                    source_run_id: Some("accepted-receipt".into()),
-                    telecom_provenance: PersistedTelecomMarker::Ordinary,
-                    at: 0,
-                },
-            ),
-            (
-                4,
+                8,
                 SessionEvent::TurnStarted {
-                    turn_id: turn,
+                    turn_id: first,
                     trigger: TurnTrigger::UserMessage,
                     at: 0,
                 },
             ),
-            (5, message(uuid::Uuid::new_v4(), false)),
-            (6, message(turn, false)),
-            (7, message(turn, true)),
+            (9, message(uuid::Uuid::new_v4(), false, true)),
+            (10, message(first, false, true)),
+            (11, message(first, false, true)),
+            (12, marker(retry, receipt, ordinary)),
+            (13, message(retry, false, true)),
         ];
-        let log = own_event_log(&id, &events).await;
-        let projector = MessageProjector::with_event_store(store.clone(), None, Some(log));
-        assert_eq!(projector.request_repair(&id).await.holes_filled, 4);
-        let rows = store.get_history(&id, None).await.unwrap();
-        let source = |index: usize| {
-            rows[index]
-                .metadata
-                .as_ref()
-                .unwrap()
-                .get("run_id")
-                .and_then(|id| id.as_str())
-        };
+        let log = CountingStore::in_memory();
+        log.append(
+            &other_session,
+            1,
+            &marker(first, receipt, PersistedTelecomMarker::Ordinary),
+            0,
+        )
+        .await
+        .unwrap();
+        log.append(&other_session, 2, &message(first, false, true), 0)
+            .await
+            .unwrap();
+        let projector =
+            MessageProjector::with_event_store(store.clone(), None, Some(log.inner.clone()));
+        for (seq, event) in &events {
+            log.append(&id, *seq, event, 0).await.unwrap();
+            projector.on_appended(&id, &rec(*seq, event.clone()));
+            if *seq == 7 {
+                for event_store in [&*log as &dyn SessionEventStore, &*log.inner] {
+                    assert_eq!(
+                        event_store
+                            .seed_source_run_id(&id, first, 10)
+                            .await
+                            .unwrap(),
+                        None
+                    );
+                }
+            }
+        }
+        let expected = [None, None, None, None, receipt, None, None];
+        projector
+            .flush(std::time::Duration::from_secs(5))
+            .await
+            .unwrap();
+        let rebuilt = sqlite_store(temp.path(), "attachment-rebuilt.db");
+        rebuilt.get_or_create(&id).await.unwrap();
+        let replay =
+            MessageProjector::with_event_store(rebuilt.clone(), None, Some(log.inner.clone()));
         assert_eq!(
-            (source(0), source(1), source(2), source(3)),
-            (None, None, Some("accepted-receipt"), None)
+            replay.request_repair(&id).await.holes_filled,
+            expected.len()
         );
-        assert!(rows.iter().all(|row| row.content == "same question"
-            && row.metadata.as_ref().unwrap()["author_user_id"] == "room-member"));
-        assert!(projector.request_repair(&id).await.up_to_date);
+        for projection in [&store, &rebuilt] {
+            let rows = projection.get_history(&id, None).await.unwrap();
+            let actual: Vec<_> = rows
+                .iter()
+                .map(|row| {
+                    let metadata = row.metadata.as_ref().unwrap();
+                    assert_eq!(metadata["author_user_id"], "room-member");
+                    metadata.get("run_id").and_then(|id| id.as_str())
+                })
+                .collect();
+            assert_eq!(actual, expected);
+        }
+        for event_store in [&*log as &dyn SessionEventStore, &*log.inner] {
+            assert_eq!(
+                event_store
+                    .seed_source_run_id(&id, first, 10)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                receipt
+            );
+            assert_eq!(
+                event_store
+                    .seed_source_run_id(&id, first, 11)
+                    .await
+                    .unwrap(),
+                None
+            );
+            assert_eq!(
+                event_store
+                    .seed_source_run_id(&id, retry, 13)
+                    .await
+                    .unwrap(),
+                None
+            );
+            assert_eq!(
+                event_store
+                    .seed_source_run_id(&other_session, first, 2)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                receipt
+            );
+        }
+        assert!(replay.request_repair(&id).await.up_to_date);
     }
 
     #[tokio::test]
