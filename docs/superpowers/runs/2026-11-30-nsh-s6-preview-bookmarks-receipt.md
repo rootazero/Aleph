@@ -167,6 +167,23 @@ Chromium followed the old bookmark to the staged NSH route, reloaded it, returne
 | Proxy TLS 390 px | `7702e2b141a0efb133735624f412b871b39888569f7d98473f0b6a859278e20c` |
 | Proxy TLS 1100 px | `b9ff9adff6b349555b5ef48bff9ff80aec0c850684c91b69bd8321cbbc483ad1` |
 
+## 运行时书签 / Runtime bookmark
+
+在显式候选配置下，无查询参数的 `/dashboard/runtimes` 进入 NSH 运行时页。在直连 TLS 和可信反代 TLS 各用 390 px 与 1100 px 启动独立 Chromium 与 Gateway。点击安装触发 Core 探测已有的 Git，读取实时版本与路径，随后复验刷新、返回与前进。所有 Gateway 均正常退出。以未接入此书签的 Core 作对照时，旧入口没有重定向。
+
+The opt-in bookmark opened the NSH runtime view in all four TLS and viewport combinations. Install triggered the actual Core probe of existing Git, and the case verified the Ready status and executable path across reload and history traversal. At 390 px NSH split the path across multiple DOM elements, so the test verifies the complete normalized text and the path from Core. This probe reused Git already installed on the host.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| 基线 / Source base | `5d0a8fd4a3cbc919b487cb02173214ef5eed6c7f` |
+| 路由回归 1 项通过 / Router regression, 1 passed | `56eca7a18cc77238c81a2bc71e2a2c181df2c420e07df1f4d95a0b252bb8870e` |
+| Gateway patch including storeless audience enforcement | `be1c4d7739b87cf3fcaba18402ed78bac7ea7c5d0c616320fba1198ca9667431` |
+| Core | `01c04c7ad7b944096e1d032be1b3ea0cf582e83d2ff4e51c744ce969e37c830a` |
+| Native TLS 390 px | `153cefa7f03c3d64d793033a78ecbee603be1ad69109701de1309cedcaafc9dd` |
+| Native TLS 1100 px | `84bdeef77ac0ffa3bbbda382756d3533359fa32888b37939452e89beb8f5b6e5` |
+| Proxy TLS 390 px | `60f3777cd9508c6755b7eb72bf980e5292bd8cf6b0b41f20d6b45e83b2445fd4` |
+| Proxy TLS 1100 px | `2c761332767b2c3575e6e0b742eec42205471afb2b6b9c40498c980905470756` |
+
 ## 四条设置书签 / Four Settings bookmarks
 
 从四条旧路径分别进入候选，在原生 TLS 和可信代理 TLS 各用 390 px、1100 px 运行。16 次独立 Chromium 运行均通过了后退、前进、刷新和页面操作，Gateway 均退出 0。 / Each of the four legacy paths opened the staged candidate over native TLS and trusted-proxy TLS at 390 and 1100 px. All 16 Chromium runs passed back, forward, reload and the page operation. Every Gateway exited 0.
