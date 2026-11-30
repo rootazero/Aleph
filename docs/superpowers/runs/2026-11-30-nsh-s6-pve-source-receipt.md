@@ -95,6 +95,19 @@ Debian 13.8 在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 和已核对子模块
 
 原生 GTK 首轮的 fixture 目录允许同组写入（`0775`），Core 拒绝绑定 IPC。IME 也在设定引擎前未连上 IBus。两者各自复验中。Ubuntu 24.04 正式候选包的 Debian 实装另列。 / The first GTK fixture used a group-writable `0775` ancestor, so Core refused to bind IPC. The IME fixture also failed to connect to IBus before setting the engine. Both are being retested independently. Installation of the Ubuntu 24.04 release candidate on Debian remains a separate gate.
 
+## Debian GTK 本地与远程交互 / Debian GTK Local and Remote interaction
+
+以上述相同二进制在 Debian 13.8 运行四套独立的 Xvfb、D-Bus、Openbox、AT-SPI 用例，临时目录位于 ext4 且祖先目录不可组写。GTK 4.18 对选取器、模块和授权按钮报告 `button`，旧夹具只接受 `push button`。夹具现在识别两种实际角色。 / Four independent Xvfb, D-Bus, Openbox and AT-SPI cases ran the same binaries on Debian 13.8 in private disk-backed paths. GTK 4.18 exposes the affected controls as `button`. The fixture now accepts both names.
+
+| 真实效果 / Observed effect | 退出 / Exit | 日志 SHA-256 / Log SHA-256 |
+| --- | --- | --- |
+| Local Chat、跨连接运行观察、观察过期后的任务板 / Local Chat, run observation across connections and task board after observation expiry | 0 | `ebb59a51551750ce09a87160f060c73adab5a2eddd4de3b182f44ee87fcba327` |
+| Teams 任务状态与受限重命名、Agent 目录配置写入、项目 workspace 绑定 / Team tasks and scoped rename, Agent directory write and project workspace binding | 0 | `36c72ed95b75d16649dbef722ffb0e3b1daff412e7a4c1c9338e2642bf9c192a` |
+| GTK 选取附件、发送和 Core 归档 26 字节 / Native file picker, send and 26 archived bytes | 0 | `275350c877722a0c5bf4035a12eb5dfa1c84e86ab20d1c8ddc4ebba7c97a6994` |
+| Remote TLS 票据与共享 Token、Chat、重连、保存和切换目标、loopback 免凭据 / Remote TLS pairing by ticket and shared token, Chat, reconnect, saved target, target switching and credential-free loopback | 0 | `53c9bfaa1e1b7bb0353ec56f8dd68049ed0252dc1875bd9e8b290156373723b6` |
+
+夹具补丁 SHA-256 `c551daf8c454334e6a52de94fd343b76df57bfcb64a9cea65b163b10f4b83e58`。附件 `native-fixture.txt` 的 Core 归档摘要为 `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5`。Remote 检查同时确认 Core Token 在 SQLite 中为哈希。IBus 用例仍在引擎选择阶段失败。 / The recorded fixture patch produced these runs. The Core archive hash for `native-fixture.txt` is shown above. The Remote fixture also verified a hashed Core token in SQLite. The separate IBus case still fails at engine selection.
+
 ## Windows 同账户 Named Pipe / Windows same-account Named Pipe
 
 Windows-test x64 MSVC 在独立 LF 检出的 `89c6435e4ce66f094abb80a0253ad2d18acf728c` 及固定子模块上，仅对诊断编译的 `shared/client/src/local_ipc.rs` 启用 Windows IPC。首次诊断检出受 CRLF 影响，SQLite wire 描述校验拒绝构建。新检出设置 `core.autocrlf=false`，校验 `wire.proto` SHA-256 后，两端 release 构建完成。

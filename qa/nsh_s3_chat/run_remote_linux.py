@@ -12,7 +12,7 @@ import tempfile
 from gi.repository import Gio, GLib
 import pyatspi
 
-from run_linux import exercise, fixture_provider, observe, one_window, s2, xdotool
+from run_linux import exercise, fixture_provider, is_button, observe, one_window, s2, xdotool
 from tls_fixture import fixture_config
 
 
@@ -33,7 +33,7 @@ def connect_menu(pid):
 
 
 def press(pid, name):
-    button = observe(pid, lambda node: node.name == name and node.getRoleName() == 'push button', name)
+    button = observe(pid, lambda node: node.name == name and is_button(node), name)
     s2.require(button.queryAction().doAction(0), f'could not invoke {name}')
 
 

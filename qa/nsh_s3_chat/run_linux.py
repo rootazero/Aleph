@@ -102,7 +102,7 @@ def exercise(pid, root, ready, release, observation_endpoint=None, attachment=No
         attach = observe(pid, lambda item: item.name == 'Attach files', 'attachment button')
         action = attach.queryAction()
         s2.require(action.nActions > 0 and action.doAction(0), 'could not open the native picker')
-        observe(pid, lambda item: item.name == 'Open' and item.getRoleName() == 'push button', 'native Open panel')
+        observe(pid, lambda item: item.name == 'Open' and is_button(item), 'native Open panel')
         xdotool('key', 'ctrl+l')
         xdotool('type', '--clearmodifiers', str(attachment.parent) + '/')
         xdotool('key', 'Return')
@@ -112,7 +112,7 @@ def exercise(pid, root, ready, release, observation_endpoint=None, attachment=No
         s2.require(bounds.width > 0 and bounds.height > 0, f'invalid picker row bounds: {bounds}')
         xdotool('mousemove', str(bounds.x + min(60, bounds.width // 2)), str(bounds.y + bounds.height // 2),
                 'click', '1')
-        open_button = observe(pid, lambda item: item.name == 'Open' and item.getRoleName() == 'push button'
+        open_button = observe(pid, lambda item: item.name == 'Open' and is_button(item)
                               and item.getState().contains(pyatspi.STATE_SENSITIVE), 'open selected file')
         action = open_button.queryAction()
         s2.require(action.nActions > 0 and action.doAction(0), 'could not confirm the selected file')
@@ -126,7 +126,7 @@ def exercise(pid, root, ready, release, observation_endpoint=None, attachment=No
             str(bounds.x + bounds.width // 2), str(bounds.y + bounds.height // 2), 'click', '1')
     if attachment is not None:
         xdotool('type', '--clearmodifiers', 'Read the fixture attachment')
-        send = observe(pid, lambda item: item.name == 'Send' and item.getRoleName() == 'push button'
+        send = observe(pid, lambda item: item.name == 'Send' and is_button(item)
                        and item.getState().contains(pyatspi.STATE_SENSITIVE), 'send attachment', 8)
         action = send.queryAction()
         s2.require(action.nActions > 0 and action.doAction(0), 'could not send the attachment')
@@ -286,8 +286,12 @@ def exercise_ime(pid, root):
     print('PASS native GTK Pinyin candidate selection and single persisted Chat message', flush=True)
 
 
+def is_button(item):
+    return item.getRoleName() in ('button', 'push button')
+
+
 def activate(pid, name):
-    button = observe(pid, lambda item: item.name == name and item.getRoleName() == 'push button', name)
+    button = observe(pid, lambda item: item.name == name and is_button(item), name)
     action = button.queryAction()
     s2.require(action.nActions > 0 and action.doAction(0), f'could not activate {name}')
 
