@@ -120,6 +120,29 @@ pub trait SessionEventStore: Send + Sync + 'static {
         to: Option<EventSeq>,
     ) -> Result<Vec<SessionEventRecord>, SessionError>;
 
+    /// The receipt bound by the seed marker to this exact real user turn.
+    async fn seed_source_run_id(
+        &self,
+        session_id: &SessionId,
+        turn: uuid::Uuid,
+        user_seq: EventSeq,
+    ) -> Result<Option<String>, SessionError> {
+        Ok(self
+            .load_events_range(session_id, None, Some(user_seq))
+            .await?
+            .into_iter()
+            .rev()
+            .find_map(|record| match record.event {
+                SessionEvent::SeedProvenance {
+                    turn_id,
+                    source_run_id,
+                    ..
+                } if turn_id == turn => Some(source_run_id),
+                _ => None,
+            })
+            .flatten())
+    }
+
     /// Read the run marker window and its position from a single session cut.
     async fn read_run_observation(
         &self,
@@ -1648,6 +1671,28 @@ impl SessionEventStore for SqliteEventStore {
         let conn = self.conn.lock().await;
         fold_strict(query_rows(&conn, &session_key, from_val, to_val)?)
             .map_err(SessionError::UndecodableRecord)
+    }
+
+    async fn seed_source_run_id(
+        &self,
+        session_id: &SessionId,
+        turn: uuid::Uuid,
+        user_seq: EventSeq,
+    ) -> Result<Option<String>, SessionError> {
+        let session_key = session_id_to_string(session_id)?;
+        let seq = i64::try_from(user_seq).unwrap_or(i64::MAX);
+        let conn = self.conn.lock().await;
+        conn.query_row(
+            "SELECT json_extract(payload_json, '$.source_run_id') FROM session_events
+             WHERE session_id = ?1 AND seq < ?2 AND retired_at IS NULL
+               AND event_type = 'seed_provenance' AND json_extract(payload_json, '$.turn_id') = ?3
+             ORDER BY seq DESC LIMIT 1",
+            params![session_key, seq, turn.to_string()],
+            |row| row.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map(Option::flatten)
+        .map_err(recovery_sql_error)
     }
 
     async fn read_run_observation(
