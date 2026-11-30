@@ -66,3 +66,17 @@
 | `manifest.json` | `6279c285d646e3a10137eb5b74568f1b86859c855152ad9c1d329bf6954999b4` |
 | `terminal_bg.wasm` | `b495db15fef2cf346867f91e8e8fdb36a899181d0d53de25dfe47c47445305c8` |
 | `/tmp/aleph-s5-terminal-modular-final.log` | `aed67fa4f46c59eb54deebae68f6aa94ad9e49a0a12b1af7b416de99c39322e7` |
+
+## S6 Debian x86_64 保留入口 / S6 Debian x86_64 retained entry
+
+Debian 13.8 的 Chromium 156.0.8078.114 在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 的真实嵌入 Leptos 上运行 `qa/terminal/panel_live.py` 完整用例。Core 与 Terminal provider 均来自同一锁定源码，provider 使用发行脚本相同的 `stage_terminal_provider` 与 `select_terminal_provider`。通过显式创建及关闭、IME 提交、历史页、resize、重连和授权检查。回连后 1,001 ms 重新 attach，1,015 ms 收到屏幕更新。浏览器和 Core 均退出 0。 / Chromium ran the full retained `/terminal` fixture on Debian against the pinned Core and embedded Leptos assets. The release installer helpers staged and selected the provider. The probe verified explicit spawn and close, IME, history, resize, reconnect and admission. Reattach took 1,001 ms and repaint 1,015 ms. Browser and Core exited 0.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core | `e310ed230c0cedc36b1c5fc534282aec5fa592dd6e33c970a6e1f0bfa6cc4a0e` |
+| Terminal provider | `170c40ddb6e4f8a1359d83fc893965fec3bead82b598c1270c9cfb38d8c1bc9e` |
+| `manifest.json` | `0da19a06cc37881862777d1f064e3401344522d0c5093ab82bbbaba29d623328` |
+| 实际 Wasm / Served Wasm | `10d0d6317cb93404c800113bcd96fc06db9c0dea25f0d705930236e1f7b286e3` |
+| 完整运行日志 / Complete run log | `7e5de8663512a205787c5d78363c9a1d7be4d7ba8d5cebd57075c5a3f0f7cf41` |
+
+早期夹具遗漏 manifest 和选中版本指针，实际 `pty.spawn` 被 Core 拒绝；最终通过发行脚本生成两者。Ubuntu 24.04 正式候选包的 Debian 实装仍待验收。 / Earlier staging attempts omitted the manifest and revision selector and Core refused `pty.spawn`. The passing run used both release helpers. Installation of the Ubuntu 24.04 release candidate on Debian remains open.
