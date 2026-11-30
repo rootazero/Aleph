@@ -2846,6 +2846,18 @@ English mirror: ACP is a client-side slice. Model tools (`acp_delegate`, `acp_se
 > ⚠️ **本节 ② 的按需恢复会用一个新 run id 重新触发那一轮**，所以客户端手里那条老 route 永远等不到终局帧，而新 run 的 `RunAccepted` 在客户端还没连回来的时候就已经播完了。**这两件事各需要一半修复，缺一半就只修好一个方向**：结算死的（§6.9 ④）与重接活的（§6.9 round-2 ②）——后者直到 2026-08-23 才有出口，在那之前红点亮着、服务端在流、而 Panel 的 transcript 一动不动直到那一轮结束。
 
 
+#### Durable tool session recovery / 工具会话耐久恢复
+
+| Boundary / 边界 | Authority and consumer / 权威与消费方 |
+|---|---|
+| Request, admission, and receipt / 请求、准入、回执 | `src/session/tool_execution.rs` folds and validates transitions. `src/session/store.rs` commits conditional changes at Barrier durability. `src/tools/execution_journal.rs` carries the key to the handler owner. / 会话归约和 SQLite 条件写入维护事实，执行日志适配层把调用键传到 handler owner。 |
+| Running state and restart / 运行状态与重启 | `src/session/reduction.rs` reads the retirement-aware snapshot. `src/session/boundary_repair.rs` produces a typed recovery delivery for unknown, unadmitted and settled calls with missing output. / 归约纳入软退休影响，恢复可区分未知、未准入、有结算但无原始交付。 |
+| Model history / 模型历史 | `src/harness/agent/act.rs` stores completed parallel results as they arrive. `src/harness/agent/prompt.rs` pairs by turn and call ID and restores the originating assistant call order. / 并行完成即提交，按原 assistant 调用次序组装模型输入。 |
+| UI / 界面 | `src/gateway/handlers/chat.rs` projects committed state as `HistoryToolCall`. `shared/ui_logic/src/transcript/reducer/tool_rows.rs` merges history and live updates. History hydration requests narration-only trace. / 历史与实时工具卡片按稳定标识归并，trace 回放提供叙述。 |
+| Standalone calls / 独立调用 | Slash, MCP, `tools.invoke` and Gateway Terminal use the same execution boundary. Standalone calls use a private operation key and a principal-checked status reader. / 独立入口使用私有操作键与主体校验的状态读取。 |
+
+Run `qa/resume_boundary/run.sh durable-receipt` to exercise a process killed after a committed handler receipt and before delivery. It checks the model request and `chat.history` after restart. / 该阶段在回执提交后、交付前强制终止进程，并检查重启后的模型请求和 `chat.history`。 [Execution boundary](TOOL_SYSTEM.md#durable-execution-boundary--持久执行边界) · [Architecture](ARCHITECTURE.md#durable-tool-execution-and-recovery--工具执行持久化与恢复)
+
 ### 4.13b 五维自主性加固 (Autonomy Hardening · 2026-08-08，三批)
 
 - **口语关键词**：跨会话记住进度、重启后子代理丢了、后台任务白跑、从失败里学、工具老是失败没人管、定时任务不触发、cron 改了没生效、心跳挂了没人告诉我、并行子代理超时、扇出批量全丢、团队工具认错人、`agent_type="main"` 提权、语料从没被维护过
