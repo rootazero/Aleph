@@ -9,6 +9,7 @@ use std::sync::Arc;
 use crate::cli::Args;
 use crate::daemon::{expand_path, remove_pid_file};
 
+use alephcore::gateway::server::GatewayShutdown;
 use alephcore::gateway::session_store::SessionStore;
 use alephcore::gateway::{GatewayConfig as FullGatewayConfig, SessionManager};
 
@@ -74,14 +75,6 @@ pub(super) async fn validate_bind_address(
         }
     }
     Ok(())
-}
-
-/// Format a bind address + port into a bracketed string safe for IPv6.
-pub(super) fn format_socket_addr(bind: &str, port: u16) -> String {
-    match bind.parse::<std::net::IpAddr>() {
-        Ok(ip) => std::net::SocketAddr::new(ip, port).to_string(),
-        Err(_) => format!("{bind}:{port}"),
-    }
 }
 
 /// Distinctive, grep-friendly token that begins every boot marker line.
@@ -468,22 +461,15 @@ pub(super) async fn initialize_extension_manager(
 pub(super) const ORDERLY_BROWSER_STOP_BUDGET: std::time::Duration =
     std::time::Duration::from_millis(2500);
 
-/// Spawn Ctrl-C and SIGTERM handlers; return the oneshot receiver for `run_until_shutdown`.
-///
-/// Both signals share one graceful path: forensics → remove PID file → signal
-/// `run_until_shutdown` via the oneshot, so the post-run teardown in
-/// `start_server` (memory/health monitor shutdown, endpoint cleanup,
-/// GatewayStop hooks, plugin stop) runs for supervised SIGTERM stops too, not
-/// just interactive Ctrl-C. The owner awaits cleanup before the process returns.
-pub(super) fn setup_graceful_shutdown(
+/// Handle the existing shutdown sources in the same future that cancels the Gateway run.
+pub(super) async fn wait_for_graceful_shutdown(
     args: &Args,
     daemon_shutdown: Arc<tokio::sync::Notify>,
-) -> tokio::sync::oneshot::Receiver<()> {
+    shutdown: GatewayShutdown,
+    stop_admission: impl FnOnce(),
+) {
     use alephcore::gateway::shutdown_forensics::snapshot_shutdown_context;
 
-    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-    let pid_file = args.pid_file.clone();
-    let daemon_mode = args.daemon;
     let (desktop_tx, desktop_rx) = tokio::sync::oneshot::channel();
     if args.desktop_shutdown_stdin {
         // A blocking read on a private pipe must not prevent Tokio shutdown.
@@ -505,69 +491,53 @@ pub(super) fn setup_graceful_shutdown(
             std::future::pending::<()>().await;
         }
     };
-    tokio::spawn(async move {
-        let ctrl_c = async {
-            if let Err(e) = tokio::signal::ctrl_c().await {
-                // Must NOT fall through to the shutdown path on registration
-                // failure: sending on — or even dropping — `shutdown_tx` both
-                // trigger graceful shutdown (`run_until_shutdown` treats a
-                // closed channel as a signal). Park forever to keep the sender
-                // alive; the server just loses Ctrl-C handling.
-                tracing::warn!("Failed to listen for Ctrl-C: {e}; Ctrl-C shutdown disabled");
+    let ctrl_c = async {
+        if let Err(e) = tokio::signal::ctrl_c().await {
+            tracing::warn!("Failed to listen for Ctrl-C: {e}; Ctrl-C shutdown disabled");
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    let sigterm = async {
+        use tokio::signal::unix::{signal, SignalKind};
+        match signal(SignalKind::terminate()) {
+            Ok(mut stream) => {
+                stream.recv().await;
+            }
+            Err(e) => {
+                tracing::warn!("Failed to listen for SIGTERM: {e}; SIGTERM shutdown disabled");
                 std::future::pending::<()>().await;
             }
-        };
-        #[cfg(unix)]
-        let sigterm = async {
-            use tokio::signal::unix::{signal, SignalKind};
-            match signal(SignalKind::terminate()) {
-                Ok(mut stream) => {
-                    stream.recv().await;
-                }
-                Err(e) => {
-                    tracing::warn!("Failed to listen for SIGTERM: {e}; SIGTERM shutdown disabled");
-                    std::future::pending::<()>().await;
-                }
-            }
-        };
-        #[cfg(not(unix))]
-        let sigterm = std::future::pending::<()>();
+        }
+    };
+    #[cfg(not(unix))]
+    let sigterm = std::future::pending::<()>();
 
-        tokio::select! {
-            () = daemon_shutdown.notified() => {
-                let ctx = snapshot_shutdown_context("daemon_rpc", None, false);
-                tracing::warn!("{}", ctx.as_log_line());
-            }
-            () = desktop_stop => {
-                let ctx = snapshot_shutdown_context("desktop_host", None, true);
-                tracing::warn!("{}", ctx.as_log_line());
-            }
-            () = ctrl_c => {
-                // Forensics: capture context before tearing anything down. Skip
-                // `with_parent_command` here — the Ctrl-C path is the interactive
-                // case where the operator already knows who sent it.
-                let ctx = snapshot_shutdown_context("ctrl_c", None, false);
-                tracing::warn!("{}", ctx.as_log_line());
-                if !daemon_mode {
-                    println!("\nShutting down gateway...");
-                }
-            }
-            () = sigterm => {
-                // Forensics: include parent command — SIGTERM usually comes
-                // from launchd / systemd / supervisor scripts and the parent
-                // PID is the diagnostic clue we want.
-                let ctx = snapshot_shutdown_context("SIGTERM", Some(15), true);
-                tracing::warn!("{}", ctx.as_log_line());
+    tokio::select! {
+        () = daemon_shutdown.notified() => {
+            let ctx = snapshot_shutdown_context("daemon_rpc", None, false);
+            tracing::warn!("{}", ctx.as_log_line());
+        }
+        () = desktop_stop => {
+            let ctx = snapshot_shutdown_context("desktop_host", None, true);
+            tracing::warn!("{}", ctx.as_log_line());
+        }
+        () = ctrl_c => {
+            let ctx = snapshot_shutdown_context("ctrl_c", None, false);
+            tracing::warn!("{}", ctx.as_log_line());
+            if !args.daemon {
+                println!("\nShutting down gateway...");
             }
         }
-
-        remove_pid_file(&pid_file);
-        if let Err(e) = shutdown_tx.send(()) {
-            tracing::warn!("Failed to send shutdown signal: {:?}", e);
+        () = sigterm => {
+            let ctx = snapshot_shutdown_context("SIGTERM", Some(15), true);
+            tracing::warn!("{}", ctx.as_log_line());
         }
-    });
+    }
 
-    shutdown_rx
+    remove_pid_file(&args.pid_file);
+    stop_admission();
+    shutdown.cancel();
 }
 
 /// Build an `HttpProvider` from a provider name and config.

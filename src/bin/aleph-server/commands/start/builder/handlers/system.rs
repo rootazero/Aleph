@@ -211,7 +211,7 @@ mod tests {
 
     #[tokio::test]
     async fn registered_daemon_shutdown_settles_terminal_with_open_plain_mcp_stream() {
-        use crate::commands::start::{builder::StartupResources, helpers::setup_graceful_shutdown};
+        use crate::commands::start::builder::StartupResources;
         use alephcore::capability::{
             ownership::OwnershipTree, projection_host::ProjectionHost,
             tool_adapters::TerminalCapabilitySource,
@@ -219,6 +219,7 @@ mod tests {
         use alephcore::gateway::{
             mcp_face::{http::SESSION_HEADER, McpFace, McpFaceConfig},
             security::{DeviceTokenManager, SecurityStore},
+            server::GatewayRunControl,
         };
         use clap::Parser;
         use serde_json::json;
@@ -236,7 +237,8 @@ mod tests {
             .to_string_lossy()
             .into_owned();
         let shutdown = Arc::new(tokio::sync::Notify::new());
-        let shutdown_rx = setup_graceful_shutdown(&args, shutdown.clone());
+        let (stop, control, _ready) = GatewayRunControl::channel();
+        let daemon_shutdown = shutdown.clone();
 
         let tree = Arc::new(OwnershipTree::new());
         let host =
@@ -285,7 +287,7 @@ mod tests {
         let gateway = server.clone();
         let running = tokio::spawn(async move {
             resources
-                .run_gateway(&gateway, shutdown_rx, None)
+                .run_gateway(&gateway, None, (stop, control), &args, daemon_shutdown)
                 .await
                 .unwrap();
             resources.cleanup().await.unwrap();

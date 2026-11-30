@@ -1,8 +1,14 @@
 use alephcore::capability::projection_host::ProjectionHost;
 use alephcore::error::AlephError;
+use alephcore::gateway::server::{GatewayError, GatewayRunControl, GatewayServer, GatewayShutdown};
 use alephcore::memory::runtime::MemoryRuntime;
 use alephcore::sync_primitives::Arc;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::Notify;
+
+use super::super::helpers::wait_for_graceful_shutdown;
+use crate::cli::Args;
 
 /// Keeps acquired startup resources reachable until common cleanup completes.
 pub(in crate::commands::start) struct StartupResources {
@@ -110,26 +116,30 @@ impl StartupResources {
 
     pub(in crate::commands::start) async fn run_gateway(
         &mut self,
-        server: &alephcore::gateway::GatewayServer,
-        shutdown: tokio::sync::oneshot::Receiver<()>,
-        desktop_ipc: Option<&std::path::Path>,
-    ) -> Result<(), alephcore::gateway::server::GatewayError> {
-        let (stop, gateway_shutdown) = tokio::sync::oneshot::channel();
-        let gateway = server.run_with_desktop_ipc(gateway_shutdown, desktop_ipc);
+        server: &GatewayServer,
+        desktop_ipc: Option<&Path>,
+        (shutdown, control): (GatewayShutdown, GatewayRunControl),
+        args: &Args,
+        daemon_shutdown: Arc<Notify>,
+    ) -> Result<(), GatewayError> {
+        let gateway = server.run_with_desktop_ipc_ready(control, desktop_ipc);
+        let policy = self.policy();
+        let shutdown = wait_for_graceful_shutdown(args, daemon_shutdown, shutdown, move || {
+            if let Some(policy) = policy {
+                policy.stop_admission();
+            }
+        });
         tokio::pin!(gateway);
         tokio::select! {
-            result = &mut gateway => result,
-            _ = shutdown => {
-                if let Some(policy) = self.policy() {
-                    policy.stop_admission();
-                }
-                let _ = stop.send(());
+            biased;
+            () = shutdown => {
                 let (result, terminal) = tokio::join!(gateway, self.shutdown_terminal());
                 if let Err(error) = terminal {
                     tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
                 }
                 result
             }
+            result = &mut gateway => result,
         }
     }
 
