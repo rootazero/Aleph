@@ -1511,6 +1511,10 @@ impl GatewayServer {
         tokio::pin!(network);
         let mut run = ServingRun {
             ready: &self.ready,
+            startup_withdrawn: control
+                .readiness
+                .as_ref()
+                .map(|readiness| readiness.withdrawn.clone()),
             stop: stop.clone(),
             handle: handle.clone(),
             maintenance: JoinSet::new(),
@@ -1625,8 +1629,35 @@ pub struct GatewayRunControl {
 }
 
 struct ReadinessCommit {
-    lock: Arc<Mutex<()>>,
-    notify: oneshot::Sender<SocketAddr>,
+    withdrawn: Arc<Mutex<bool>>,
+    notify: oneshot::Sender<GatewayReady>,
+}
+
+/// A run's bound address and its single opportunity to publish startup.
+pub struct GatewayReady {
+    addr: SocketAddr,
+    withdrawn: Arc<Mutex<bool>>,
+}
+
+impl GatewayReady {
+    /// The bound address reported by the listener, including the assigned port.
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Publish startup synchronously while this run still holds the publication right.
+    /// A returned value accepts dispatch of the asynchronous startup hook, which
+    /// runs outside this critical section and may observe shutdown.
+    pub fn publish<T>(self, publish: impl FnOnce() -> T) -> Option<T> {
+        let withdrawn = self
+            .withdrawn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *withdrawn {
+            return None;
+        }
+        Some(publish())
+    }
 }
 
 #[cfg(test)]
@@ -1644,20 +1675,20 @@ impl GatewayRunControl {
         }
     }
 
-    /// Create the shutdown handle, serving control, and actual-address receiver for one run.
-    /// The address receiver closes without a value if the run ends before readiness commits.
-    pub fn channel() -> (GatewayShutdown, Self, oneshot::Receiver<SocketAddr>) {
+    /// Create the shutdown handle, serving control, and startup receipt receiver for one run.
+    /// The receiver closes without a receipt if the run ends before readiness commits.
+    pub fn channel() -> (GatewayShutdown, Self, oneshot::Receiver<GatewayReady>) {
         let (stop, shutdown) = oneshot::channel();
         let (notify, ready) = oneshot::channel();
-        let lock = Arc::new(Mutex::new(()));
+        let withdrawn = Arc::new(Mutex::new(false));
         (
             GatewayShutdown {
                 stop: Some(stop),
-                readiness_lock: lock.clone(),
+                withdrawn: withdrawn.clone(),
             },
             Self {
                 shutdown,
-                readiness: Some(ReadinessCommit { lock, notify }),
+                readiness: Some(ReadinessCommit { withdrawn, notify }),
                 #[cfg(test)]
                 before_ready_commit: None,
                 #[cfg(test)]
@@ -1668,13 +1699,13 @@ impl GatewayRunControl {
     }
 
     fn commit_readiness(&mut self, ready: &AtomicBool, addr: SocketAddr) -> bool {
-        let (lock, notify) = match self.readiness.take() {
-            Some(ReadinessCommit { lock, notify }) => (Some(lock), Some(notify)),
-            None => (None, None),
-        };
-        let _guard = lock
+        let readiness = self.readiness.take();
+        let withdrawn = readiness
             .as_ref()
-            .map(|lock| lock.lock().unwrap_or_else(PoisonError::into_inner));
+            .map(|readiness| readiness.withdrawn.clone());
+        let _guard = withdrawn
+            .as_ref()
+            .map(|withdrawn| withdrawn.lock().unwrap_or_else(PoisonError::into_inner));
         if !matches!(
             self.shutdown.try_recv(),
             Err(oneshot::error::TryRecvError::Empty)
@@ -1686,18 +1717,17 @@ impl GatewayRunControl {
         if let Some(before_notify) = self.before_ready_notification.take() {
             before_notify();
         }
-        if let Some(notify) = notify {
-            let _ = notify.send(addr);
+        if let Some(ReadinessCommit { withdrawn, notify }) = readiness {
+            let _ = notify.send(GatewayReady { addr, withdrawn });
         }
         true
     }
 }
 
-/// Requests shutdown explicitly or when dropped. Cancellation that wins the readiness commit
-/// closes the address receiver without publishing an address.
+/// Requests shutdown explicitly or when dropped and invalidates startup publication.
 pub struct GatewayShutdown {
     stop: Option<oneshot::Sender<()>>,
-    readiness_lock: Arc<Mutex<()>>,
+    withdrawn: Arc<Mutex<bool>>,
 }
 
 impl GatewayShutdown {
@@ -1709,17 +1739,18 @@ impl GatewayShutdown {
 
 impl Drop for GatewayShutdown {
     fn drop(&mut self) {
-        // Closing the channel and publishing readiness are ordered by the same lock.
-        let _guard = self
-            .readiness_lock
+        let mut withdrawn = self
+            .withdrawn
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
+        *withdrawn = true;
         drop(self.stop.take());
     }
 }
 
 struct ServingRun<'a> {
     ready: &'a AtomicBool,
+    startup_withdrawn: Option<Arc<Mutex<bool>>>,
     stop: CancellationToken,
     handle: axum_server::Handle<SocketAddr>,
     maintenance: JoinSet<()>,
@@ -1727,7 +1758,16 @@ struct ServingRun<'a> {
 
 impl ServingRun<'_> {
     fn cancel(&self) {
-        self.ready.store(false, Ordering::Release);
+        {
+            let mut withdrawn = self
+                .startup_withdrawn
+                .as_ref()
+                .map(|withdrawn| withdrawn.lock().unwrap_or_else(PoisonError::into_inner));
+            if let Some(withdrawn) = &mut withdrawn {
+                **withdrawn = true;
+            }
+            self.ready.store(false, Ordering::Release);
+        }
         self.stop.cancel();
     }
 
@@ -2039,7 +2079,8 @@ mod tests {
             let addr = tokio::time::timeout(Duration::from_secs(5), addr)
                 .await
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .addr();
             assert!(addr.ip().is_loopback());
             assert_ne!(addr.port(), 0);
             let url = format!("{scheme}://{addr}");
@@ -2097,7 +2138,7 @@ mod tests {
 
     async fn assert_no_serving_readiness(
         gateway: &GatewayServer,
-        ready: oneshot::Receiver<SocketAddr>,
+        ready: oneshot::Receiver<GatewayReady>,
         mut events: tokio::sync::broadcast::Receiver<String>,
     ) {
         assert!(ready.await.is_err());
@@ -2214,7 +2255,7 @@ mod tests {
         for cancel_first in [true, false] {
             let events = gateway.event_bus.subscribe();
             let (stop, mut control, mut ready) = GatewayRunControl::channel();
-            let shutdown_lock = stop.readiness_lock.clone();
+            let shutdown_lock = stop.withdrawn.clone();
             control.before_ready_notification = Some(Box::new(move || {
                 std::thread::spawn(move || {
                     assert!(
@@ -2236,7 +2277,10 @@ mod tests {
                 pause = paused => pause.unwrap(),
             };
             assert!(!gateway.ready.load(Ordering::Acquire));
-            assert_eq!(ready.try_recv(), Err(oneshot::error::TryRecvError::Empty));
+            assert!(matches!(
+                ready.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
             assert!(std::net::TcpListener::bind(addr).is_err());
 
             if cancel_first {
@@ -2248,7 +2292,7 @@ mod tests {
                 resume.send(()).unwrap();
                 let published = tokio::select! {
                     result = &mut serving => panic!("serving ended before readiness: {result:?}"),
-                    addr = ready => addr.unwrap(),
+                    addr = ready => addr.unwrap().addr(),
                 };
                 assert_eq!(published, addr);
                 assert!(gateway.ready.load(Ordering::Acquire));
@@ -2277,7 +2321,8 @@ mod tests {
             let addr = tokio::time::timeout(Duration::from_secs(5), ready)
                 .await
                 .unwrap()
-                .unwrap();
+                .unwrap()
+                .addr();
             let url = format!("http://{addr}/ready");
             assert_serving_readiness(client.get(&url).send().await.unwrap(), true).await;
 
@@ -2359,7 +2404,7 @@ mod tests {
         );
         let (stop, control, ready) = GatewayRunControl::channel();
         let (result, ()) = tokio::join!(gateway.run_with_desktop_ipc_ready(control, None), async {
-            assert_ne!(ready.await.unwrap().port(), 0);
+            assert_ne!(ready.await.unwrap().addr().port(), 0);
             stop.cancel();
         });
         result.unwrap();
