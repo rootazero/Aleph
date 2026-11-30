@@ -31,7 +31,7 @@ S6 的候选签名工作流已通过本地夹具校验。正式公钥下的同�
 
 旧 Cron 测试验证另一管理员窗口实时读回和显示新名称。首次测试观察到成员列表被拒后仍收到任务 ID。Core 修复后复验，管理员继续收到变更，成员收到零条通知。 / The second legacy operator window displayed the new name without navigating. The first test found a job ID in the member's change event after a denied list read. With the Core fix, the operator still received the change and the member received zero notifications. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-cron-跨窗口更新--legacy-cron-cross-window-refresh)
 
-扩大 Gateway 回归的八项失败及两个独立复现已列入 [S6 切换判定](2026-11-30-nsh-panel-s6-cutover.md#s6-切换判定--s6-cutover-decision)。 / The [S6 cutover decision](2026-11-30-nsh-panel-s6-cutover.md#s6-切换判定--s6-cutover-decision) links the eight wider Gateway failures and the two reproduced in isolation.
+扩大 Gateway 回归的八项基线失败及两个独立复现已列入 [S6 切换判定](2026-11-30-nsh-panel-s6-cutover.md#s6-切换判定--s6-cutover-decision)。后续修复在真实 Chromium `/ws` 验证管理员和成员可发送旧位置参数，命名发送及错误拒绝继续有效。 / The cutover decision records eight baseline failures and two isolated reproductions. The later positional Chat repair passed in live Chromium for both roles, including named sends and invalid input rejection. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-chat-位置参数修复--legacy-positional-chat-repair)
 
 候选 Cron 的实时更新也已在双 TLS 和两种宽度核验。另一个管理员窗口的编辑不会丢掉本窗口草稿，退出编辑后列表只重读一次并显示新名称。四个成员连接均未收到变更事件。 / Candidate Cron also passed live updates at both widths over both TLS paths. A change from another operator preserved the local draft. Closing the editor triggered one list refresh and showed the new name. No change event reached any of the four member connections. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选-cron-跨窗口更新--candidate-cron-cross-window-refresh)
 
