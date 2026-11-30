@@ -2860,6 +2860,8 @@ Linux process-restart checks in `qa/resume_boundary/run.sh` passed on 2026-11-30
 
 A Linux loopback probe with the real Terminal companion verified 16 private operation journals. Each had an admission with input marked `Withheld`, a corresponding settlement and a delivery marker. Local `doctor --tool-operation` read the status from the same SQLite records. The `holes` stage also passed 16 checks for transcript catch-up and pagination. The Panel passed 26 sidebar tests and compiled for `wasm32-unknown-unknown`. / Linux 环回探测通过真实 Terminal companion 核验 16 笔独立操作。每笔都有标为 `Withheld` 的准入输入、对应的结算回执和交付标记。本机 `doctor --tool-operation` 从同一份 SQLite 记录读取状态。`holes` 阶段通过 16 项历史补齐与分页检查。Panel 通过 26 项侧栏测试及 `wasm32-unknown-unknown` 编译检查。
 
+MCP `tools` and `deny` passed 18 live checks on the rebuilt server. The successful operation recorded one admission and settlement with input `Withheld`. The rejected operation recorded its request and refusal without an admission. Terminal paired-device QA passed owner pagination, reconnect cursor restoration and cross-user rejection in an isolated Linux namespace. / 重建后的服务通过 MCP `tools` 和 `deny` 的 18 项实测。成功调用有一条准入和结算，输入标记为 `Withheld`。拒绝调用保存请求和拒绝交付，未记录准入。Terminal 配对设备在隔离 Linux 命名空间内通过所有者分页、重连游标恢复和跨用户拒绝检查。
+
 ### 4.13b 五维自主性加固 (Autonomy Hardening · 2026-08-08，三批)
 
 - **口语关键词**：跨会话记住进度、重启后子代理丢了、后台任务白跑、从失败里学、工具老是失败没人管、定时任务不触发、cron 改了没生效、心跳挂了没人告诉我、并行子代理超时、扇出批量全丢、团队工具认错人、`agent_type="main"` 提权、语料从没被维护过
