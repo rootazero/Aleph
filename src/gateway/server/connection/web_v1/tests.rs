@@ -622,6 +622,7 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
         ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
         ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
         ("/settings/behavior", "/v1/panel/#/settings/behavior"),
+        ("/settings/appearance", "/v1/panel/#/settings/appearance"),
         ("/settings/providers", "/v1/panel/#/settings/providers"),
         (
             "/settings/embedding-providers",
@@ -649,6 +650,8 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
         "/settings/behavior?bt=fixture",
         "/settings/behavior?view=fixture",
         "/settings/behavior/",
+        "/settings/appearance?bt=fixture",
+        "/settings/appearance/",
         "/settings/providers?bt=fixture",
         "/settings/providers/",
         "/settings/embedding-providers?view=fixture",

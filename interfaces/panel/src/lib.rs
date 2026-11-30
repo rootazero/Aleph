@@ -20,7 +20,9 @@ use shared_ui_logic::panel::layout::{
 };
 use shared_ui_logic::panel::projection::PanelProjection;
 use shared_ui_logic::panel::registry::BUILTIN_NAMESPACE;
-use shared_ui_logic::prefs::appearance::{theme_tokens, FontScale};
+use shared_ui_logic::prefs::appearance::{
+    theme_tokens, Accent, Appearance, Density, FontScale, Roundness, ThemeMode,
+};
 use shared_ui_logic::prefs::commands::{
     rank, resolve_bindings, CommandKey, KeyProblem, KeySource, RankItem,
 };
@@ -535,6 +537,22 @@ impl PanelModel {
         })
     }
 
+    /// Import the five appearance axes shared by the existing browser Panels.
+    pub fn legacy_browser_prefs(legacy: JsonValue) -> String {
+        let read = |key: &str| legacy.get(key).and_then(JsonValue::as_str);
+        PanelPrefs {
+            appearance: Appearance {
+                mode: ThemeMode::from_storage(read("mode")),
+                accent: Accent::from_storage(read("accent")),
+                font_scale: FontScale::from_storage(read("fontScale")),
+                roundness: Roundness::from_storage(read("roundness")),
+                density: Density::from_storage(read("density")),
+            },
+            ..PanelPrefs::default()
+        }
+        .to_json()
+    }
+
     /// Set one appearance axis (`mode`, `accent`, `fontScale`, `roundness`,
     /// `density`). Returns the new stored form, or `None` for an unknown axis
     /// or value.
@@ -942,6 +960,28 @@ mod tests {
         let corrupt = PanelModel::prefs(Some("{".into()));
         assert_eq!(corrupt["repair"], "corrupt");
         assert_eq!(corrupt["stored"], default_stored());
+    }
+
+    #[test]
+    fn legacy_browser_preferences_use_existing_storage_values() {
+        let stored = PanelModel::legacy_browser_prefs(json!({
+            "mode": "glass",
+            "accent": "ocean",
+            "fontScale": "1.25",
+            "roundness": "0",
+            "density": "1.25",
+        }));
+        let imported = PanelModel::prefs(Some(stored));
+        assert_eq!(imported["appearance"]["mode"], "dark");
+        assert_eq!(imported["appearance"]["accent"], "ocean");
+        assert_eq!(imported["appearance"]["roundness"], "sharp");
+        assert_eq!(imported["density"], "spacious");
+        assert_eq!(imported["fontFactor"], 1.25);
+        assert_eq!(imported["keybindings"], json!({}));
+        assert_eq!(
+            PanelModel::legacy_browser_prefs(json!({"accent": "unknown", "fontScale": 2})),
+            default_stored(),
+        );
     }
 
     #[test]

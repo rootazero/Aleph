@@ -174,6 +174,10 @@ pub(in crate::gateway::server) fn routes(
                         preview_bookmark(query, "/v1/panel/#/settings/embedding-providers")
                     }),
                 )
+                .route(
+                    "/settings/appearance",
+                    get(|query| preview_bookmark(query, "/v1/panel/#/settings/appearance")),
+                )
                 .route_layer(crate::gateway::middleware::RedactQueryLayer::new()),
         )
     } else {

@@ -66,6 +66,8 @@ Debian GTK 已完成 Local Chat、任务板、Teams/Agent/Project workspace 写�
 
 Debian-test 上的保留 `/terminal` 独立通过完整 Chromium 用例，使用 x86_64 Core、发行布局的 provider 和实际嵌入的 Leptos Wasm，覆盖 PTY 启停、IME、历史分页、重连与权限。 / The retained `/terminal` passed the full Chromium fixture on Debian with x86_64 Core, the release-layout provider and embedded Leptos Wasm, covering PTY lifecycle, IME, paged history, reconnect and admission. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#s6-debian-x86_64-保留入口--s6-debian-x86_64-retained-entry)
 
+外观预览书签也通过双 TLS、双宽度，浏览器首次导入五项旧偏好，新 NSH 选择在刷新与历史导航后继续生效。/ The staged Appearance bookmark passed on both TLS paths and widths. The browser imported five legacy preferences and kept the new NSH choice across reload and history navigation. [回执 / Receipt](../runs/2026-11-30-nsh-s6-preview-bookmarks-receipt.md#外观书签和浏览器偏好--appearance-bookmark-and-browser-preferences)
+
 隔离候选也验证了旧 `/settings/providers` 和 `/settings/embedding-providers` 的双 TLS、双宽度直达、浏览器历史及实际默认供应商设置持久化。 / Both staged provider settings bookmarks passed direct entry, browser history and persisted default selection over both TLS paths and widths. [回执 / Receipt](../runs/2026-11-30-nsh-s6-preview-bookmarks-receipt.md#供应商设置书签--provider-settings-bookmarks)
 
 隔离 Gateway 已验证显式启用的 `/dashboard/logs` 和 `/dashboard/memory` 两条查询空旧书签，390 px 与 1100 px 双 TLS 均读取真实数据。其他正式路径按旧入口台账验收。 / The opt-in staging redirects for the two query-free bookmarks showed real data over both TLS paths at both widths. The legacy URL inventory tracks the other formal paths. [书签回执 / Bookmark receipt](../runs/2026-11-30-nsh-s6-preview-bookmarks-receipt.md)
