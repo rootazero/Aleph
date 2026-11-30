@@ -960,6 +960,39 @@ async function verifyScheduledJobEditor(page, frames, step, shot) {
     failureAlert: { targets: ['Gateway', 'Memory', 'Webhook'], added: true, preserved: true, cleared: true } });
 }
 
+async function verifyUsageBookmark(page, step) {
+  const overview = page.url();
+  const entry = new URL('/dashboard/usage', overview);
+  const destination = new URL('/v1/panel/#/dashboard/usage', overview);
+  const frames = recordRpcFrames(page, 'teams.usage');
+  const response = await page.goto(entry.href);
+  assert.equal(response?.request().redirectedFrom()?.url(), entry.href, 'expected the legacy Usage redirect');
+  await page.waitForURL(destination.href);
+  const agent = page.getByText('main', { exact: true });
+  const team = page.getByRole('button', { name: 'S5 Agent team', exact: true });
+  async function checkTeam() {
+    await team.waitFor();
+    if (await team.isEnabled()) await team.click();
+    await agent.waitFor();
+    await page.getByText('1 calls · 382 input · 176 output', { exact: true }).first().waitFor();
+    const result = frames.findLast(({ response }) => response.result?.team_id === 's5-agent-team')?.response.result;
+    assert.ok(result, 'expected team usage from the paired Gateway');
+    assert.equal(result.total.reasoning_tokens, 19);
+    assert.equal(result.per_agent[0].agent_id, 'main');
+  }
+  await checkTeam();
+  await page.reload();
+  await checkTeam();
+  await page.goBack();
+  await page.waitForURL(overview);
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.goForward();
+  await page.waitForURL(destination.href);
+  await checkTeam();
+  step('legacy_dashboard_usage_bookmark', { width: await page.evaluate(() => innerWidth),
+    path: entry.pathname, history: true, teamId: 's5-agent-team' });
+}
+
 async function verifyUsage(page, frames, step, shot) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByText('Open usage', { exact: true }).click();
@@ -2192,6 +2225,11 @@ async function run(fixturePath) {
     }
     await page.getByText(fixture.gateway_logs ? LOG_INFO : 'Gateway: healthy').waitFor({ timeout: 30000 });
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, logRequests, step, shot);
+    if (fixture.preview_bookmarks && fixture.usage) {
+      await verifyUsageBookmark(page, step);
+      report.ok = true;
+      return;
+    }
     if (fixture.preview_bookmarks && fixture.gateway_behavior) {
       await verifyGatewayBehavior(page, behaviorFrames, step, shot, width);
       report.ok = true;

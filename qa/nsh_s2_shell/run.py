@@ -548,8 +548,9 @@ def receipt(args):
         args.provider_settings, args.embedding_settings, args.execution_settings,
         args.session_history, args.skill_settings, args.memory_settings,
     ))
+    preview_usage = args.preview_bookmarks and args.usage
     preview_memory = args.preview_bookmarks and not (
-        args.gateway_logs or args.legacy_credentials or preview_behavior or preview_settings
+        args.gateway_logs or args.legacy_credentials or preview_behavior or preview_settings or preview_usage
     )
     with ExitStack() as resources:
         directory = resources.enter_context(tempfile.TemporaryDirectory(
@@ -572,7 +573,7 @@ def receipt(args):
             raise RuntimeError('Conversation files verification requires --chat-attachments')
         fixture_chat = (args.project_chat or args.project_board or args.chat_model or args.chat_reasoning
                         or args.chat_approval or args.chat_attachments)
-        if fixture_chat:
+        if fixture_chat or preview_usage:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
             provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
@@ -742,8 +743,18 @@ verified = true'''), encoding='utf-8')
                                    "VALUES ('u-s5-download-member', 'S5 download reader fixture', 'member', 'active', 1700000000)")
                     download_member_ticket = pairing_ticket(args.server, root, env, 'u-s5-download-member')
                 # Web: the same TSX source from /v1/panel/ in Chrome.
-                if args.agent_catalog:
+                if args.agent_catalog or preview_usage:
                     seed_agent_teams(aleph)
+                if preview_usage:
+                    with sqlite3.connect(aleph / 'data' / 'state.db') as state:
+                        state.execute('PRAGMA foreign_keys=ON')
+                        state.execute('''INSERT INTO agent_tasks
+                            (id,parent_session_id,agent_id,task_prompt,status,risk_level,created_at,updated_at)
+                            VALUES ('qa-usage','qa-usage-session','main','QA usage sample','Completed','Low',1,1)''')
+                        sample = dict(agent_id='main', input_tokens=382, output_tokens=176, thinking_tokens=19,
+                                      cache_read_tokens=7, cache_creation_tokens=2)
+                        state.execute('''INSERT INTO task_traces(task_id,step_index,event_kind,event_json,timestamp)
+                            VALUES ('qa-usage',0,'provider_usage',?,1)''', (json.dumps(sample),))
                 identity_file = aleph / 'agents' / 'main' / 'IDENTITY.md'
                 if args.agent_file_create and identity_file.exists():
                     identity_file.rename(root / 'generated-identity.md')
@@ -982,6 +993,8 @@ verified = true'''), encoding='utf-8')
                     print('PASS web: legacy Behavior bookmark, navigation history and persisted reply delivery', flush=True)
                 elif preview_settings:
                     print('PASS web: legacy Settings bookmark, navigation history and scoped Core effects', flush=True)
+                elif preview_usage:
+                    print('PASS web: legacy Usage bookmark, navigation history and scoped team totals', flush=True)
                 elif preview_memory:
                     print('PASS web: legacy Memory bookmark, pairing, reload and navigation history', flush=True)
                 else:
