@@ -8,24 +8,24 @@ use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
 use rusqlite::{
-    Connection, OptionalExtension, TransactionBehavior, params, params_from_iter, types::Value,
+    params, params_from_iter, types::Value, Connection, OptionalExtension, TransactionBehavior,
 };
 
 use crate::error::AlephError;
 use crate::memory::store::raw_memory::{
-    CorrectionStatusCursor, RawMemory, RawMemorySource, RawMemoryStore, SequencedCorrection,
+    is_correction_path, CorrectionStatusCursor, RawMemory, RawMemorySource, RawMemoryStore,
+    SequencedCorrection,
 };
 
-use super::MarkdownSessionStore;
 use super::utils::compute_sha256;
+use super::MarkdownSessionStore;
 
 fn storage_error(error: impl std::fmt::Display) -> AlephError {
     AlephError::other(format!("Markdown raw memory: {error}"))
 }
 
 // A NULL activation sequence means a legacy status read, before activation.
-const CORRECTION_IS_PENDING: &str =
-    "seq.seq > ?2 AND (?3 IS NULL OR (?4 IS NOT NULL AND seq.seq > ?4) OR raw.created_at > ?3)";
+const CORRECTION_IS_PENDING: &str = "seq.seq > ?2 AND COALESCE(NOT seq.legacy_distilled, (?3 IS NULL OR (?4 IS NOT NULL AND seq.seq > ?4) OR raw.created_at > ?3))";
 
 fn correction_fence(
     conn: &Connection,
@@ -188,6 +188,80 @@ fn dashboard_filter(
     (predicate, values, needle)
 }
 
+fn verify_import_target(
+    tx: &Connection,
+    base: &Path,
+    raw: &RawMemory,
+    legacy_distilled: Option<bool>,
+) -> Result<bool, AlephError> {
+    let mut statement = tx
+        .prepare(
+            "SELECT raw.agent_id, raw.file_id, raw.is_processed, raw.session_id, raw.path,
+                    raw.source, raw.created_at, seq.legacy_distilled
+             FROM raw_memory_index AS raw
+             LEFT JOIN raw_correction_sequence AS seq ON seq.raw_id = raw.id
+             WHERE raw.id = ?1",
+        )
+        .map_err(storage_error)?;
+    let mut rows = statement.query([&raw.id]).map_err(storage_error)?;
+    let existing = rows.next().map_err(storage_error)?;
+    if let Some(row) = existing {
+        let agent: String = row.get(0).map_err(storage_error)?;
+        let file_id: String = row.get(1).map_err(storage_error)?;
+        let processed: bool = row.get(2).map_err(storage_error)?;
+        let session: Option<String> = row.get(3).map_err(storage_error)?;
+        let path: Option<String> = row.get(4).map_err(storage_error)?;
+        let source: String = row.get(5).map_err(storage_error)?;
+        let created_at: i64 = row.get(6).map_err(storage_error)?;
+        let target_distilled: Option<bool> = row.get(7).map_err(storage_error)?;
+        if target_distilled != legacy_distilled {
+            return Err(storage_error(
+                "existing Raw ID has different historical correction state",
+            ));
+        }
+        let target = read_memory(base, &raw.id, &agent, &file_id, processed).map_err(|_| {
+            storage_error("existing Raw document is unreadable or has mismatched identity")
+        })?;
+        if target.session_id != session
+            || target.path != path
+            || target.source.as_str() != source
+            || target.created_at != created_at
+        {
+            return Err(storage_error("Raw index and document metadata disagree"));
+        }
+        if target.agent_id != raw.agent_id
+            || target.session_id != raw.session_id
+            || target.path != raw.path
+            || target.source != raw.source
+            || target.created_at != raw.created_at
+            || target.content != raw.content
+            || target.attachment_text != raw.attachment_text
+            || (raw.is_processed && !processed)
+        {
+            return Err(storage_error("existing Raw ID has different data"));
+        }
+    }
+    if let Some(path) = &raw.path {
+        let path_conflict: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM raw_memory_index WHERE agent_id = ?1 AND path = ?2 AND id != ?3)",
+            params![raw.agent_id, path, raw.id],
+            |row| row.get(0),
+        ).map_err(storage_error)?;
+        if path_conflict {
+            return Err(storage_error(
+                "Raw path already belongs to a different ID in this partition",
+            ));
+        }
+    }
+    Ok(existing.is_some())
+}
+
+#[derive(Clone, Copy)]
+enum RawInsert {
+    Live { ignore: bool },
+    Legacy { distilled: Option<bool> },
+}
+
 impl MarkdownSessionStore {
     pub(super) async fn recover_raw_deletions(&self) -> Result<(), AlephError> {
         self.with_raw_db(recover_raw_deletions).await
@@ -207,7 +281,31 @@ impl MarkdownSessionStore {
             .map_err(storage_error)?
     }
 
-    async fn insert_markdown_raw(&self, raw: &RawMemory, ignore: bool) -> Result<(), AlephError> {
+    pub async fn import_legacy_raw(
+        &self,
+        raw: &RawMemory,
+        legacy_distilled: Option<bool>,
+    ) -> Result<bool, AlephError> {
+        let is_correction = raw.path.as_deref().is_some_and(is_correction_path);
+        if is_correction != legacy_distilled.is_some() {
+            return Err(storage_error(
+                "legacy correction status does not match the Raw path",
+            ));
+        }
+        self.insert_markdown_raw(
+            raw,
+            RawInsert::Legacy {
+                distilled: legacy_distilled,
+            },
+        )
+        .await
+    }
+
+    async fn insert_markdown_raw(
+        &self,
+        raw: &RawMemory,
+        mode: RawInsert,
+    ) -> Result<bool, AlephError> {
         let raw = raw.clone();
         self.with_raw_db(move |db, base| {
             // Serializes first-writer-wins across independent store instances,
@@ -215,8 +313,13 @@ impl MarkdownSessionStore {
             let tx = db
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(storage_error)?;
+            if let RawInsert::Legacy { distilled } = mode {
+                if verify_import_target(&tx, base, &raw, distilled)? {
+                    return Ok(false);
+                }
+            }
             let file_id = uuid::Uuid::new_v4().to_string();
-            let sql = if ignore {
+            let sql = if matches!(mode, RawInsert::Live { ignore: true }) {
                 "INSERT OR IGNORE INTO raw_memory_index
                  (id, file_id, agent_id, session_id, path, source, is_processed, created_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)"
@@ -241,7 +344,19 @@ impl MarkdownSessionStore {
                 )
                 .map_err(storage_error)?;
             if inserted == 0 {
-                return Ok(());
+                return Ok(false);
+            }
+            if let RawInsert::Legacy {
+                distilled: Some(distilled),
+            } = mode
+            {
+                let updated = tx.execute(
+                    "UPDATE raw_correction_sequence SET legacy_distilled = ?1 WHERE raw_id = ?2",
+                    params![distilled, raw.id],
+                ).map_err(storage_error)?;
+                if updated != 1 {
+                    return Err(storage_error("missing sequence for imported correction"));
+                }
             }
             let path = memory_file(base, &raw.agent_id, &file_id)?;
             write_memory(&path, &raw)?;
@@ -249,7 +364,8 @@ impl MarkdownSessionStore {
             // A crash/commit failure can leave an unindexed file, never a
             // committed reference to a partially written body. Orphan recovery
             // and index rebuild are intentionally outside this store phase.
-            tx.commit().map_err(storage_error)
+            tx.commit().map_err(storage_error)?;
+            Ok(true)
         })
         .await
     }
@@ -291,7 +407,14 @@ impl MarkdownSessionStore {
                 let agent: String = row.get(1).map_err(storage_error)?;
                 let file_id: String = row.get(2).map_err(storage_error)?;
                 let processed: bool = row.get(3).map_err(storage_error)?;
-                let raw = read_memory(base, &id, &agent, &file_id, processed)?;
+                let raw = match read_memory(base, &id, &agent, &file_id, processed) {
+                    Ok(raw) => raw,
+                    Err(error) if needle.is_some() => {
+                        tracing::warn!(raw_id = %id, %error, "Skipping unreadable Raw document in path search");
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 if needle
                     .as_ref()
                     .is_some_and(|needle| !raw.content.to_ascii_lowercase().contains(needle))
@@ -436,11 +559,15 @@ impl RawMemoryStore for MarkdownSessionStore {
     }
 
     async fn insert_raw_memory(&self, raw: &RawMemory) -> Result<(), AlephError> {
-        self.insert_markdown_raw(raw, false).await
+        self.insert_markdown_raw(raw, RawInsert::Live { ignore: false })
+            .await
+            .map(|_| ())
     }
 
     async fn insert_raw_memory_or_ignore(&self, raw: &RawMemory) -> Result<(), AlephError> {
-        self.insert_markdown_raw(raw, true).await
+        self.insert_markdown_raw(raw, RawInsert::Live { ignore: true })
+            .await
+            .map(|_| ())
     }
 
     async fn get_unprocessed_raw_memories(

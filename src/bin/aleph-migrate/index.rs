@@ -9,7 +9,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
-pub fn run_index(sessions_dir: PathBuf, output_db: PathBuf, rebuild_fts: bool) -> Result<()> {
+pub fn run_index(sessions_dir: PathBuf, output_db: PathBuf, _rebuild_fts: bool) -> Result<()> {
     log::info!("Starting indexing: Markdown → migration session index");
     if output_db
         .file_name()
@@ -49,18 +49,18 @@ pub fn run_index(sessions_dir: PathBuf, output_db: PathBuf, rebuild_fts: bool) -
 
     // Build FTS5 index
     log::info!("[4/4] Building FTS5 index...");
-    build_fts5_index(&conn, &sessions_dir, rebuild_fts)?;
+    build_fts5_index(&conn, &sessions_dir)?;
     log::info!("  OK");
 
     let stats = collect_stats(&conn)?;
     // The shared helper opens in WAL mode. Switching to the rollback journal
-    // checkpoints the WAL before hard-linking the closed database into place.
+    // checkpoints the WAL before publishing the closed database.
     conn.execute_batch("PRAGMA journal_mode=DELETE;")
         .context("Failed to checkpoint the temporary database")?;
     drop(conn);
-    fs::hard_link(&temp_path, &output_db)
+    temp_path
+        .persist_noclobber(&output_db)
         .context("Failed to publish database without replacing an existing output")?;
-    fs::remove_file(&temp_path).context("Failed to remove published staging file")?;
 
     // Print summary
     log::info!("");
@@ -331,12 +331,7 @@ fn validate_attachment_path(file_path: &str) -> Result<()> {
     Ok(())
 }
 
-fn build_fts5_index(conn: &Connection, sessions_dir: &Path, rebuild: bool) -> Result<()> {
-    // The schema is created in a fresh staging database, so it is always empty.
-    // Keep the option for CLI compatibility; per-session deletes below make
-    // incremental behavior idempotent if this function is reused.
-    let _ = rebuild;
-
+fn build_fts5_index(conn: &Connection, sessions_dir: &Path) -> Result<()> {
     // Get all session IDs
     let mut stmt = conn.prepare("SELECT session_id FROM sessions")?;
     let session_ids: Vec<String> = stmt
@@ -354,13 +349,6 @@ fn build_fts5_index(conn: &Connection, sessions_dir: &Path, rebuild: bool) -> Re
             .join(session_dir_name(session_id)?)
             .join("transcript.md");
 
-        // FTS5 tables have no UNIQUE constraint, so `INSERT OR REPLACE` is a
-        // plain insert and every re-index would append a second copy of the
-        // transcript. Remove previous rows even when the transcript was deleted.
-        conn.execute(
-            "DELETE FROM session_transcripts_fts WHERE session_id = ?1",
-            rusqlite::params![session_id],
-        )?;
         if !transcript_path.exists() {
             continue;
         }
@@ -424,10 +412,17 @@ mod tests {
         fs::create_dir_all(&session).unwrap();
         fs::write(
             session.join("metadata.json"),
-            r#"{"session_id":"session-test","agent_id":"agent","started_at":1}"#,
+            serde_json::json!({
+                "session_id": "session-test", "agent_id": "agent",
+                "workspace_id": null, "started_at": 1, "ended_at": null,
+                "message_count": 0, "tool_call_count": 0, "attachment_count": 0,
+                "compression_status": "pending", "tags": [],
+            })
+            .to_string(),
         )
         .unwrap();
         fs::write(session.join("transcript.md"), "hello migration index").unwrap();
+        fs::write(session.join("tool_outputs.md"), "# Tool outputs\n").unwrap();
 
         let output = root.path().join("migration-session-index.db");
         fs::write(&output, b"preserve existing bytes").unwrap();
@@ -438,16 +433,13 @@ mod tests {
         let production = root.path().join("metadata.db");
         fs::write(&production, b"production marker").unwrap();
         let alias = root.path().join("alias.db");
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(&production, &alias).unwrap();
-        #[cfg(windows)]
-        std::os::windows::fs::symlink_file(&production, &alias).unwrap();
+        fs::hard_link(&production, &alias).unwrap();
         assert!(run_index(sessions.clone(), alias, false).is_err());
         assert_eq!(fs::read(&production).unwrap(), b"production marker");
 
         let fresh = root.path().join("successful.db");
         run_index(sessions.clone(), fresh.clone(), false).unwrap();
-        let conn = open_sqlite_safe(&fresh).unwrap();
+        let conn = alephcore::utils::sqlite_open::open_sqlite_readonly(&fresh).unwrap();
         let count: i64 = conn
             .query_row("SELECT COUNT(*) FROM sessions", [], |row| row.get(0))
             .unwrap();
