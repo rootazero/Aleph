@@ -550,7 +550,8 @@ def receipt(args):
     ))
     preview_usage = args.preview_bookmarks and args.usage
     preview_memory = args.preview_bookmarks and not (
-        args.gateway_logs or args.legacy_credentials or preview_behavior or preview_settings or preview_usage or args.dashboard
+        args.gateway_logs or args.legacy_credentials or preview_behavior or preview_settings
+        or preview_usage or args.dashboard or args.scheduled_jobs
     )
     with ExitStack() as resources:
         directory = resources.enter_context(tempfile.TemporaryDirectory(

@@ -153,6 +153,7 @@ pub(in crate::gateway::server) fn routes(
     let router = if panel_web_dir.is_some() && preview_bookmarks {
         let mut bookmarks = Router::new();
         for (path, destination) in [
+            ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
             ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
             ("/dashboard/runtimes", "/v1/panel/#/dashboard/runtimes"),
             ("/dashboard/usage", "/v1/panel/#/dashboard/usage"),
