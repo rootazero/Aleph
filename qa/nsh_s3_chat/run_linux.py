@@ -12,7 +12,11 @@ import sys
 import tempfile
 import time
 
+import gi
 import pyatspi
+
+gi.require_version('GdkPixbuf', '2.0')
+from gi.repository import GdkPixbuf
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'nsh_s2_shell'))
 import run as s2
@@ -54,6 +58,31 @@ def one_window(pid):
     s2.require(len(rows) == 1 and rows[0].endswith(' Aleph'),
                f'expected one titled Aleph window, got {rows}')
     return rows[0].split()[0]
+
+
+def verify_image_preview(pid, root, attachment):
+    observe(pid, lambda item: item.name == f'Image preview for {attachment.name}', 'archived image preview')
+    sample = GdkPixbuf.Pixbuf.new_from_file(str(attachment)).get_pixels()[:3]
+    screenshot = root / 'image-preview.png'
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline:
+        subprocess.run(['scrot', '--focused', '--overwrite', str(screenshot)], check=True, timeout=5)
+        image = GdkPixbuf.Pixbuf.new_from_file(str(screenshot))
+        # Look for a horizontal strip in the unique fixture color, allowing JPEG rounding.
+        pixels = image.get_pixels()
+        channels = image.get_n_channels()
+        stride = image.get_rowstride()
+        for y in range(0, image.get_height(), 4):
+            run = 0
+            for x in range(0, image.get_width(), 4):
+                pos = y * stride + x * channels
+                match = all(abs(pixels[pos + i] - sample[i]) <= 3 for i in range(3))
+                run = run + 1 if match else 0
+                if run >= 8:
+                    print('PASS rendered image pixels:', attachment.name, list(sample), x, y, flush=True)
+                    return
+        time.sleep(0.2)
+    raise RuntimeError(f'fixture image color missing from {screenshot}')
 
 
 def xdotool(*argv):
@@ -106,16 +135,19 @@ def exercise(pid, root, ready, release, observation_endpoint=None, attachment=No
         xdotool('key', 'ctrl+l')
         xdotool('type', '--clearmodifiers', str(attachment.parent) + '/')
         xdotool('key', 'Return')
-        row = observe(pid, lambda item: item.name and item.name.startswith(attachment.name)
-                      and item.getRoleName() == 'table row', 'fixture in native picker')
-        bounds = row.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
-        s2.require(bounds.width > 0 and bounds.height > 0, f'invalid picker row bounds: {bounds}')
-        xdotool('mousemove', str(bounds.x + min(60, bounds.width // 2)), str(bounds.y + bounds.height // 2),
-                'click', '1')
-        open_button = observe(pid, lambda item: item.name == 'Open' and is_button(item)
-                              and item.getState().contains(pyatspi.STATE_SENSITIVE), 'open selected file')
-        action = open_button.queryAction()
-        s2.require(action.nActions > 0 and action.doAction(0), 'could not confirm the selected file')
+        # GTK can complete the only filename while it opens the directory.
+        selection = observe(pid, lambda item: item.name == f'Remove {attachment.name}' and is_button(item)
+                            or (item.name or '').startswith(attachment.name) and item.getRoleName() == 'table row',
+                            'fixture in picker or attached draft')
+        if selection.getRoleName() == 'table row':
+            bounds = selection.queryComponent().getExtents(pyatspi.DESKTOP_COORDS)
+            s2.require(bounds.width > 0 and bounds.height > 0, f'invalid picker row bounds: {bounds}')
+            xdotool('mousemove', str(bounds.x + min(60, bounds.width // 2)), str(bounds.y + bounds.height // 2),
+                    'click', '1')
+            open_button = observe(pid, lambda item: item.name == 'Open' and is_button(item)
+                                  and item.getState().contains(pyatspi.STATE_SENSITIVE), 'open selected file')
+            action = open_button.queryAction()
+            s2.require(action.nActions > 0 and action.doAction(0), 'could not confirm the selected file')
         observe(pid, lambda item: item.name == attachment.name and item.getRoleName() == 'label'
                 and item.parent.getRoleName() != 'table cell', 'attachment draft')
         xdotool('windowactivate', '--sync', window_decimal)
@@ -388,7 +420,8 @@ def main():
     parser.add_argument('--observation', action='store_true', help='also verify native task recovery')
     parser.add_argument('--team-details', action='store_true', help='verify scoped Teams detail and rename in GTK')
     parser.add_argument('--agent-file', action='store_true', help='also verify an Agent workspace edit on disk')
-    parser.add_argument('--attachment', action='store_true', help='also verify GTK file selection and the Core archive')
+    parser.add_argument('--attachment', nargs='?', const='text', choices=['text', 'png', 'jpeg'],
+                        help='verify GTK file selection, exact Core archive bytes and the rendered preview')
     parser.add_argument('--ime', action='store_true', help='verify Pinyin input through an isolated IBus session')
     parser.add_argument('--project-workspace', action='store_true', help='also verify a scoped project workspace')
     args = parser.parse_args()
@@ -412,9 +445,15 @@ def main():
         workspace_file.write_text('Synthetic native persona', encoding='utf-8')
     attachment = None
     if args.attachment:
-        attachment = root / 'picker' / 'native-fixture.txt'
+        suffix = 'txt' if args.attachment == 'text' else args.attachment
+        attachment = root / 'picker' / f'native-fixture.{suffix}'
         attachment.parent.mkdir()
-        attachment.write_bytes(b'NSH desktop attachment QA\n')
+        if args.attachment == 'text':
+            attachment.write_bytes(b'NSH desktop attachment QA\n')
+        else:
+            image = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 96, 72)
+            image.fill(0xDC317AFF)
+            image.savev(str(attachment), args.attachment, [], [])
     ready, release = root / 'reply-ready', root / 'reply-release'
     provider = fixture_provider.install(aleph, ready, release, root / 'unused-web-release',
                                        root / 'provider.log')
@@ -462,9 +501,12 @@ def main():
                     print('PASS GTK attachment:', json.dumps(evidence), flush=True)
                     activate(shell.pid, 'Open conversation files')
                     activate(shell.pid, f'Preview {attachment.name}')
-                    content = attachment.read_text(encoding='utf-8').strip()
-                    observe(shell.pid, lambda item: (item.name or '').strip() == content,
-                            'archived text preview')
+                    if args.attachment == 'text':
+                        content = attachment.read_text(encoding='utf-8').strip()
+                        observe(shell.pid, lambda item: (item.name or '').strip() == content,
+                                'archived text preview')
+                    else:
+                        verify_image_preview(shell.pid, root, attachment)
                     activate(shell.pid, 'Back to files')
                     observe(shell.pid, lambda item: item.name == f'Preview {attachment.name}',
                             'archived file after leaving preview')
