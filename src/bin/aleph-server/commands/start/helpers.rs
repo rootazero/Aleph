@@ -3,8 +3,12 @@
 //! Each function handles one cohesive initialization concern. Visibility is
 //! `pub(super)` so only the orchestrator in `start::mod` can call them.
 
+use std::io::Read;
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+use alephcore::capability::policy::PolicyEngine;
+use tokio::sync::{oneshot, Notify};
 
 use crate::cli::Args;
 use crate::daemon::{expand_path, remove_pid_file};
@@ -461,35 +465,86 @@ pub(super) async fn initialize_extension_manager(
 pub(super) const ORDERLY_BROWSER_STOP_BUDGET: std::time::Duration =
     std::time::Duration::from_millis(2500);
 
-/// Handle the existing shutdown sources in the same future that cancels the Gateway run.
+pub(super) struct ShutdownRequest {
+    gateway: Mutex<Option<GatewayShutdown>>,
+    policy: Option<Arc<PolicyEngine>>,
+}
+
+impl ShutdownRequest {
+    pub(super) fn new(shutdown: GatewayShutdown, policy: Option<Arc<PolicyEngine>>) -> Self {
+        Self {
+            gateway: Mutex::new(Some(shutdown)),
+            policy,
+        }
+    }
+
+    fn stop_admission(&self) {
+        if let Some(policy) = &self.policy {
+            policy.stop_admission();
+        }
+    }
+
+    pub(super) fn spawn_desktop_reader(self: &Arc<Self>) -> oneshot::Receiver<()> {
+        let (notify, received) = oneshot::channel();
+        let request = Arc::downgrade(self);
+        // A blocked read on the private pipe must not hold the run open.
+        let _ = std::thread::Builder::new()
+            .name("aleph-desktop-shutdown".into())
+            .spawn(move || Self::read_desktop_request(std::io::stdin(), &request, notify));
+        received
+    }
+
+    pub(super) fn read_desktop_request(
+        mut input: impl Read,
+        request: &std::sync::Weak<Self>,
+        notify: oneshot::Sender<()>,
+    ) {
+        let mut byte = [0];
+        if input.read_exact(&mut byte).is_err()
+            || byte[0] != aleph_protocol::panel_shell::DESKTOP_SHUTDOWN_BYTE
+        {
+            return; // EOF and invalid input leave the Gateway running.
+        }
+        if let Some(request) = request.upgrade() {
+            let mut gateway = request
+                .gateway
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(shutdown) = gateway.take() {
+                // Arbitrate with listener readiness before acquiring the policy gate.
+                shutdown.cancel();
+                request.stop_admission();
+                // Keep this paired with cancellation even when serving exits before the next poll.
+                let _ = notify.send(());
+            }
+        }
+    }
+
+    /// Retire ingress on listener exit. A desktop request that won already queued its notification.
+    pub(super) fn finish_serving(&self) -> bool {
+        self.gateway
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .is_none()
+    }
+}
+
 pub(super) async fn wait_for_graceful_shutdown(
     args: &Args,
-    daemon_shutdown: Arc<tokio::sync::Notify>,
-    shutdown: GatewayShutdown,
-    stop_admission: impl FnOnce(),
+    daemon_shutdown: Arc<Notify>,
+    request: &ShutdownRequest,
+    desktop_rx: Option<oneshot::Receiver<()>>,
 ) {
     use alephcore::gateway::shutdown_forensics::snapshot_shutdown_context;
 
-    let (desktop_tx, desktop_rx) = tokio::sync::oneshot::channel();
-    if args.desktop_shutdown_stdin {
-        // A blocking read on a private pipe must not prevent Tokio shutdown.
-        let _ = std::thread::Builder::new()
-            .name("aleph-desktop-shutdown".into())
-            .spawn(move || {
-                use std::io::Read;
-                let mut request = [0];
-                if std::io::stdin().read_exact(&mut request).is_ok()
-                    && request[0] == aleph_protocol::panel_shell::DESKTOP_SHUTDOWN_BYTE
-                {
-                    let _ = desktop_tx.send(());
-                }
-            });
-    }
     let desktop_stop = async {
-        // EOF only means the desktop host left. Ordinary Quit keeps the server.
-        if desktop_rx.await.is_err() {
-            std::future::pending::<()>().await;
+        if let Some(received) = desktop_rx {
+            if received.await.is_ok() {
+                return;
+            }
         }
+        std::future::pending::<()>().await;
     };
     let ctrl_c = async {
         if let Err(e) = tokio::signal::ctrl_c().await {
@@ -536,8 +591,14 @@ pub(super) async fn wait_for_graceful_shutdown(
     }
 
     remove_pid_file(&args.pid_file);
-    stop_admission();
-    shutdown.cancel();
+    let mut gateway = request
+        .gateway
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(shutdown) = gateway.take() {
+        request.stop_admission();
+        shutdown.cancel();
+    }
 }
 
 /// Build an `HttpProvider` from a provider name and config.

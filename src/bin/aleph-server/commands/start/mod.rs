@@ -4412,6 +4412,64 @@ mod tests {
     use std::sync::Arc;
 
     #[tokio::test]
+    async fn desktop_shutdown_ingress_wins_between_shutdown_poll_and_readiness() {
+        use super::*;
+        use crate::cli::Args;
+        use clap::Parser;
+        use helpers::{wait_for_graceful_shutdown, ShutdownRequest};
+        use std::time::Duration;
+        use tokio::sync::{oneshot, Notify};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = Args::parse_from(["aleph-server", "--desktop-shutdown-stdin"]);
+        args.pid_file = dir
+            .path()
+            .join("gateway.pid")
+            .to_string_lossy()
+            .into_owned();
+        std::fs::write(&args.pid_file, std::process::id().to_string()).unwrap();
+        let config = FullGatewayConfig::default();
+        let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        let (stop, control, ready) = GatewayRunControl::channel();
+        let request = Arc::new(ShutdownRequest::new(stop, None));
+        let (notify, received) = oneshot::channel();
+        let shutdown =
+            wait_for_graceful_shutdown(&args, Arc::new(Notify::new()), &request, Some(received));
+        tokio::pin!(shutdown);
+        assert!(futures_util::poll!(&mut shutdown).is_pending());
+
+        // Deliver the byte after the shutdown branch was polled. Do not poll it
+        // again before serving attempts readiness, as in the select's next arm.
+        ShutdownRequest::read_desktop_request(
+            &[aleph_protocol::panel_shell::DESKTOP_SHUTDOWN_BYTE][..],
+            &Arc::downgrade(&request),
+            notify,
+        );
+        let (served, started) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                gateway.run_with_desktop_ipc_ready(control, None),
+                StartedGateway::observe_readiness(
+                    ready,
+                    Some(dir.path()),
+                    None,
+                    &config,
+                    args.daemon,
+                    async |event, _| panic!("cancelled startup emitted {event:?}"),
+                ),
+            )
+        })
+        .await
+        .expect("desktop ingress must stop serving without polling the shutdown notification");
+        served.unwrap();
+        assert!(started.is_none());
+        assert_eq!(read_endpoint(dir.path()).unwrap(), None);
+        assert!(std::path::Path::new(&args.pid_file).exists());
+        assert!(request.finish_serving());
+        shutdown.await;
+        assert!(!std::path::Path::new(&args.pid_file).exists());
+    }
+
+    #[tokio::test]
     async fn gateway_start_publication_follows_serving() {
         use super::*;
         use crate::cli::Args;
