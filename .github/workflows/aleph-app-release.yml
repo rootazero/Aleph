@@ -114,9 +114,12 @@ jobs:
           TRIPLE: ${{ matrix.triple }}
           SUFFIX: ${{ matrix.suffix }}
         run: |
-          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TRIPLE"
+          package_platform=${PLATFORM:?}
+          package_triple=${TRIPLE:?}
+          required_nsh_version=${NSH_VERSION:?}
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$package_triple"
           read -r _ nsh_version _ <<< "$(nsh --version)"
-          test "$nsh_version" = "${NSH_VERSION#v}"
+          test "$nsh_version" = "${required_nsh_version#v}"
           source scripts/install.sh
           version=$(tr -d '[:space:]' < VERSION)
           protocol=$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' shared/protocol/src/terminal_provider.rs)
@@ -124,41 +127,47 @@ jobs:
           cargo build --locked --release -p alephcore -p aleph-terminal-provider --bin aleph-server --bin aleph-terminal-provider
           server="target/release/aleph-server$SUFFIX"
           provider="target/release/aleph-terminal-provider$SUFFIX"
-          scripts/nsh_package.sh --target "$PLATFORM" --out target/nsh-out --server "$server" --provider "$provider"
+          scripts/nsh_package.sh --target "$package_platform" --out target/nsh-out --server "$server" --provider "$provider"
+          shopt -s nullglob
+          archives=(target/nsh-out/Aleph-*-"$package_platform"-*)
+          if [ "${#archives[@]}" -ne 1 ]; then
+            printf 'Expected one %s release archive, found %s.\n' "$package_platform" "${#archives[@]}" >&2
+            exit 1
+          fi
           mkdir -p target/release-assets
-          cp target/nsh-out/Aleph-*-"$PLATFORM"-* target/release-assets/
+          cp "${archives[0]}" target/release-assets/
+          archive="target/release-assets/${archives[0]##*/}"
           if [ -f target/nsh-out/Aleph-setup.exe ]; then
             cp target/nsh-out/Aleph-setup.exe target/release-assets/
           fi
-          if [ "$PLATFORM" = macos ]; then
+          if [ "$package_platform" = macos ]; then
             # Publish the finalized nested Mach-O bytes, including their signatures.
             server=target/nsh-out/Aleph.app/Contents/MacOS/aleph-server
             provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/terminal/$version/aleph-terminal-provider"
           fi
-          server_asset="aleph-server-$TRIPLE$SUFFIX"
-          provider_asset="aleph-terminal-provider-$TRIPLE$SUFFIX"
+          server_asset="aleph-server-$package_triple$SUFFIX"
+          provider_asset="aleph-terminal-provider-$package_triple$SUFFIX"
           cp "$server" "target/release-assets/$server_asset"
           cp "$provider" "target/release-assets/$provider_asset"
           printf '%s %s\n' "$version" "$protocol" "$(sha256_file "$server")" "$server_asset" \
-            "$(sha256_file "$provider")" "$provider_asset" > "target/release-assets/aleph-checksums-$TRIPLE.txt"
-          archive=(target/release-assets/Aleph-*-$PLATFORM-*)
+            "$(sha256_file "$provider")" "$provider_asset" > "target/release-assets/aleph-checksums-$package_triple.txt"
           smoke="$RUNNER_TEMP/aleph-archive-smoke"
-          if [ "$PLATFORM" = windows ]; then
+          if [ "$package_platform" = windows ]; then
             smoke="$(cygpath -m "$LOCALAPPDATA")/aleph-archive-smoke"
           fi
           mkdir "$smoke"
           echo "ALEPH_ARCHIVE_SMOKE=$smoke" >> "$GITHUB_ENV"
-          if [ "$PLATFORM" = windows ]; then
-            "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "${archive[0]}" -C "$smoke"
+          if [ "$package_platform" = windows ]; then
+            "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$archive" -C "$smoke"
           else
-            tar -xf "${archive[0]}" -C "$smoke"
+            tar -xf "$archive" -C "$smoke"
           fi
           install="$smoke/Aleph"
-          if [ "$PLATFORM" = macos ]; then
+          if [ "$package_platform" = macos ]; then
             install="$install.app"
             codesign --verify --deep --strict "$install"
           fi
-          python qa/terminal/release_install.py "$install" target/release-assets "$TRIPLE"
+          python qa/terminal/release_install.py "$install" target/release-assets "$package_triple"
 
       - name: Verify the Windows installer payload
         if: runner.os == 'Windows'
