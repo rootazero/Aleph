@@ -74,3 +74,16 @@ The workflow passes the extracted app bundle to the payload verifier. The exact 
 | `report.json` | `c3068816e2285d0e47eec7e75bb019ec71f9ef80a72ec0c9a1674027bd833859` |
 | `window.png` | `01637a031a149422ddc115e83838e52f5942f49680f1e896254daab9c9ae3750` |
 | First and second startup logs | `99b7784a6dbca51765518c223c81ad476efcdd54083e2012ef51b0acd3f0ef0c`, `47b8ad33ddb268206c7b2462680ae14a93ab1c8839a1bb10de528ba1ea3817a1` |
+
+### 桌面 Cargo 配置复验 / Shell Cargo config retest
+
+沿用上述隔离原生入口补丁和内置二进制，加入 `d87eaef1f` 的桌面 Cargo 配置，在 macOS arm64 重新打包。实际解包通过严格 ad hoc 校验，1180 × 832 原生窗口显示 `Connected`、`Gateway: healthy` 和 `desktop-ipc`。从原生菜单退出后，宿主退出码为 0，随包 Core、IPC socket 和监听器均已关闭。 / The macOS arm64 rebuild reused the isolated entry patch and bundled binaries and added the shell Cargo configuration from `d87eaef1f`. The extracted app passed strict ad hoc verification. The native window showed a healthy Gateway over desktop IPC. The native quit-and-stop action exited with status zero and closed the owned Core, socket and listener.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| macOS archive | `f43fe0f39fa245299a20acef8e38fed688a4650338c4e84ef60e9a96741d3f51` |
+| App executable | `9b0e0782d025ed94d7295a87aa5cc047c0f16d76b1f8601904457d78150b545f` |
+| Packaged Core | `0953eb217c7ac2fd5cbccdf6f1c29a7c8f1f129e6b40c377116af42a6fe3e1f5` |
+| Package transcript | `5249a10f2d28e8dabe81ab3d7fc0c37dc4b46a158e0f6e3156d778d71072025c` |
+| Window report | `df9845755fc5d9021ee580260b73beb66c787a415b2c236a75d2163ad19101b2` |
+| Window screenshot | `8af2dfda619192ab5afc80ea1039294e6b48d70a17918d9ec4963a20bc82c5c8` |

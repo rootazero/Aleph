@@ -54,6 +54,8 @@
 
 ### Task 2 — 收齐原生平台证据 / Close native platform gates
 
+- [x] 用桌面 Cargo 配置重建 macOS 隔离原生归档，复验 ad hoc 校验、Local IPC 和菜单退出清理。 / Rebuilt the isolated macOS native archive with the shell Cargo config and verified its ad hoc seal, Local IPC and menu shutdown. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md#桌面-cargo-配置复验--shell-cargo-config-retest)
+
 - [x] Ubuntu 24.04 x86_64 使用桌面 Cargo 配置重建隔离原生入口归档，Debian 13.8 实装复验单窗、Chat 输入、隐藏后 Core 健康及清理。 / Rebuilt the isolated native-entry archive with the shell Cargo config and verified the single GTK window, Chat input, hide behavior and Core cleanup on Debian 13.8. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#ubuntu-归档复验--ubuntu-archive-retest)
 
 - [x] `zou` 的活动 Windows 控制台 Session 1 可运行非提升任务，Medium 完整性与管理员组 deny-only 已实测。/ The authorized `zou` console session ran an unelevated probe with medium integrity and a deny-only Administrators group. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#windows-已授权桌面令牌--authorized-windows-desktop-token)

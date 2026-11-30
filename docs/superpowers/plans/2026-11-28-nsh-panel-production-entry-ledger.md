@@ -63,6 +63,8 @@ Debian-test 对手动恢复的 GTK 窗口通过原生 Chat 输入和关闭隐藏
 
 独立 Ubuntu 24.04 amd64 原生入口归档在 Debian 13.8 通过随包 IPC 连接。扩大 1 × 1 像素窗口后可见 Overview 和原生 Chat，默认启动仍先显示空白窗口。 / The Ubuntu native-entry archive connected over bundled IPC on Debian. Resizing its 1 × 1 window exposed Overview and native Chat. Default launch still showed a blank window. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#linux-原生入口归档演练--linux-native-entry-archive-rehearsal)
 
+使用桌面 Cargo 配置构建的隔离 macOS 归档也通过原生 Local IPC 和退出清理复验。 / The isolated macOS archive rebuilt with the shell Cargo config passed native Local IPC and shutdown checks. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md#桌面-cargo-配置复验--shell-cargo-config-retest)
+
 独立 macOS 归档验证原生 AppView 通过随包 IPC 连接并清理。隔离补丁使用 NSH 原生组件注册入口，并为内层视图加载完整 UI 注册表。 / The isolated macOS archive verified bundled IPC and shutdown from a native AppView, using the runner’s native component hook and the complete UI sets for the nested view. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md#隔离原生入口归档--isolated-native-entry-archive)
 
 Terminal 七个 RPC 的注册点显式列名并继续绑定原有能力源。47 项专项与两项真实 provider 测试通过，覆盖共享、所有者撤销及旧代拒绝。 / The seven Terminal RPCs name their methods at registration and bind the existing capability source. The 47 targeted tests and two real-provider tests passed, including sharing, owner revocation and rejection of revoked generations. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#gateway-方法角色台账复验--gateway-rpc-role-census-reverification)
