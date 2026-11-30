@@ -98,6 +98,8 @@
 
 ### Task 4 — 在隔离候选证明正式 Web 入口 / Prove production URLs in staging
 
+- [x] 验证开启候选书签时旧 Usage 与 Runtimes 仍提供团队选择和实际刷新。 / Verified the legacy Usage team selector and Runtimes rescan with preview bookmarks enabled on native TLS at 1100 px. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
+
 - [x] 逐项核对生产 Router、旧书签生成位置和候选片段，记录各路由的验收范围。 / Audited the production router, legacy link producers and candidate fragment handling. [源码台账 / Source inventory](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
 - [x] 在 `/v1/panel/` 候选路径完成 390 px、1100 px 与双 TLS 四组浏览器测试，复验同源 Wasm MIME 和字节哈希。 / Verified the staged candidate at both widths over both TLS paths, including same-origin Wasm MIME and bytes. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
 - [x] 在 390 px 双 TLS 验证 Gateway Logs 书签的真实筛选、重载、未配对零读取及成员身份的 Core 拒绝。 / Verified filters, reload, no reads before pairing and Core denial for a member in both TLS paths. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
