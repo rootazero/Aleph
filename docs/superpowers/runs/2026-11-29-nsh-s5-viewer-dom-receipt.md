@@ -60,10 +60,17 @@ Gateway 测试与浏览器脚本均通过。构建脚本的出处清单采用共
 
 使用同一 Core 和 Wasm 在 390 px 原生 TLS 独立复验了同一用户流程。真实请求再次依次得到披露确认、成功安装、停用、重启用、卸载与空列表读回，验收和 Core 均退出 `0`。 / A separate native TLS run at 390 px used the same Core and Wasm. It verified acknowledgement, install, disable, enable, uninstall, and empty readback. Browser QA and Core exited `0`.
 
-独立尝试只在 Gateway 启动后通过 Settings 注册并刷新该本地市场。目录仍要求披露确认，确认后 Core 安装返回 `-32603` 和 `Plugin 'qa-catalog-s6' not found. Try 'al plugin marketplace update' first.`。已验收生命周期使用启动时配置的来源。扩展页 member、就地升级以及真实 DOM 插件的安装后发布与移除后资产撤回仍待各自验收。 / Registering and refreshing the fixture only after startup reached the same disclosure prompt, followed by Core error `-32603` and a plugin-not-found response. The validated lifecycle used a startup-configured source. Member admission on the catalog, in-place upgrade, and publication and retraction driven by an actual DOM plugin install and removal remain open. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
+独立尝试只在 Gateway 启动后通过 Settings 注册并刷新该本地市场。目录仍要求披露确认，确认后 Core 安装返回 `-32603` 和 `Plugin 'qa-catalog-s6' not found. Try 'al plugin marketplace update' first.`。已验收生命周期使用启动时配置的来源。就地升级以及真实 DOM 插件的安装后发布与移除后资产撤回仍待各自验收。 / Registering and refreshing the fixture only after startup reached the same disclosure prompt, followed by Core error `-32603` and a plugin-not-found response. The validated lifecycle used a startup-configured source. In-place upgrade and publication and retraction driven by an actual DOM plugin install and removal remain open. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
 
 | 证据 / Evidence | SHA-256 |
 | --- | --- |
 | 浏览器操作与退出日志 / Browser interaction and shutdown log | `9c5a5f61bdf6f4652cada788be70ccab0a7febd75ab9a8ba3c243dbe29a5c8c3` |
 | 宽屏 Core RPC 结果 / Wide Core RPC results | `915497d640faea2490f7a7eda9447855599174cefa06feadcb7c719ac4b3d4b5` |
 | 390 px Core RPC 结果 / Core RPC results at 390 px | `f02ed205c562e733bd44df9f86d09ed26ba287b3f3cf17dc551e227002ed8fc2` |
+
+同一 Core 与 Wasm 在 1100 px 原生 TLS 使用独立 member 配对，`connect.authorized` 为 `true`，真实 `extensions.catalog` 被 Core 以 `-32000` 拒绝。页面未渲染夹具扩展，并同时显示 operator 权限提示及「没有匹配的扩展」。浏览器验收与 Core 均退出 `0`。/ With the same Core and Wasm at 1100 px over native TLS, a distinct member paired successfully and Core denied `extensions.catalog` with `-32000`. The view omitted the fixture and displayed both the operator requirement and the catalog empty state. Browser QA and Core exited `0`.
+
+| member 证据 / Member evidence | SHA-256 |
+| --- | --- |
+| 浏览器操作与退出日志 / Browser interaction and shutdown log | `2be6a969f0ebd7abb635a3cf51e8d1286d7e625b8d4e8c38c86bf138c9cbfcd9` |
+| RPC 及页面正文 / RPC and rendered page text | `e123749fa421f0242377cd0aba96eb752c92087efdecab95d462f30702d7dc3a` |
