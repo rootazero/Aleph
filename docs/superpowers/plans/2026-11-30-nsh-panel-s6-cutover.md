@@ -54,6 +54,8 @@
 
 ### Task 2 — 收齐原生平台证据 / Close native platform gates
 
+- [x] Windows x64 用桌面 Cargo 配置重建 ZIP，在获授权的 Limited 控制台复验现有 Local 窗口、Chat 写入 SQLite、隐藏与清理。 / Rebuilt the Windows x64 ZIP with the shell Cargo config and verified the existing Local window, persisted Chat, hide behavior and cleanup in the authorized Limited console. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#桌面-cargo-配置复验--shell-cargo-config-retest)
+
 - [x] 用桌面 Cargo 配置重建 macOS 隔离原生归档，复验 ad hoc 校验、Local IPC 和菜单退出清理。 / Rebuilt the isolated macOS native archive with the shell Cargo config and verified its ad hoc seal, Local IPC and menu shutdown. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md#桌面-cargo-配置复验--shell-cargo-config-retest)
 
 - [x] Ubuntu 24.04 x86_64 使用桌面 Cargo 配置重建隔离原生入口归档，Debian 13.8 实装复验单窗、Chat 输入、隐藏后 Core 健康及清理。 / Rebuilt the isolated native-entry archive with the shell Cargo config and verified the single GTK window, Chat input, hide behavior and Core cleanup on Debian 13.8. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#ubuntu-归档复验--ubuntu-archive-retest)
