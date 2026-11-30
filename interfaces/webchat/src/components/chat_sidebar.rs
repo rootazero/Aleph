@@ -370,36 +370,56 @@ async fn hydrate_session_history(
     let sends = chat.sends.get_untracked();
     let terminal_revision = chat.live_terminal_revision.get_untracked();
     let starting_run = chat.active_run_id.get_untracked();
+    let starting_routes = selection
+        .recovery_epoch
+        .and_then(|_| sessions.conv_for_session_key(key))
+        .map(|conv| (conv, sessions.routed_runs_for(conv)));
     let starting_phase = chat.phase.get_untracked();
     let starting_plan = chat.plan.get_untracked();
     let still_owns_history = || {
         is_current()
             && chat.sends.try_get_untracked() == Some(sends)
             && chat.live_terminal_revision.try_get_untracked() == Some(terminal_revision)
-            && chat
-                .active_run_id
-                .try_with_untracked(|current| starting_run.is_none() || current == &starting_run)
-                == Some(true)
+            && (selection.recovery_epoch.is_some()
+                || chat.active_run_id.try_with_untracked(|current| {
+                    starting_run.is_none() || current == &starting_run
+                }) == Some(true))
     };
     let session_running =
         || selection.recovery_epoch.is_none() || sessions.is_running_session_key_untracked(key);
+    let crossed_peer_rows = |starting: &std::collections::HashSet<String>| {
+        chat.messages.with_untracked(|rows| {
+            rows.iter()
+                .any(|row| row.id.starts_with("peer-") && !starting.contains(&row.id))
+        })
+    };
     let load = async {
-        let loaded = ChatApi::history(&dash, key, Some(limit)).await?;
-        if !still_owns_history() {
-            return Ok(None);
-        }
-        let run_ids: Vec<String> = {
-            let mut seen = std::collections::HashSet::new();
-            loaded
-                .messages
-                .iter()
-                .filter(|m| m.role == "assistant")
-                .filter_map(|m| m.run_id.clone())
-                .filter(|r| seen.insert(r.clone()))
-                .collect()
-        };
-        let traces: std::collections::HashMap<String, Vec<serde_json::Value>> =
-            if run_ids.is_empty() {
+        for attempt in 0..2 {
+            let starting_peers = if selection.recovery_epoch.is_some() {
+                chat.messages.with_untracked(|rows| {
+                    rows.iter()
+                        .filter(|row| row.id.starts_with("peer-"))
+                        .map(|row| row.id.clone())
+                        .collect()
+                })
+            } else {
+                std::collections::HashSet::new()
+            };
+            let loaded = ChatApi::history(&dash, key, Some(limit)).await?;
+            if !still_owns_history() {
+                return Ok::<_, String>(None);
+            }
+            let run_ids: Vec<String> = {
+                let mut seen = std::collections::HashSet::new();
+                loaded
+                    .messages
+                    .iter()
+                    .filter(|m| m.role == "assistant")
+                    .filter_map(|m| m.run_id.clone())
+                    .filter(|r| seen.insert(r.clone()))
+                    .collect()
+            };
+            let traces = if run_ids.is_empty() {
                 std::collections::HashMap::new()
             } else {
                 match crate::api::trace::TraceApi::by_runs(&dash, key, run_ids).await {
@@ -410,7 +430,27 @@ async fn hydrate_session_history(
                     }
                 }
             };
-        Ok::<_, String>(Some((loaded, traces)))
+            if !still_owns_history() {
+                return Ok(None);
+            }
+            // Older Core replies cannot identify an attributed row. Take one
+            // fresh cut after the observed overlap, keeping the live view if
+            // another peer arrives while that cut is in flight.
+            let unidentified_peer = loaded.messages.iter().any(|row| {
+                row.role == "user" && row.author_user_id.is_some() && row.source_seq.is_none()
+            });
+            if selection.recovery_epoch.is_some()
+                && unidentified_peer
+                && crossed_peer_rows(&starting_peers)
+            {
+                if attempt == 0 {
+                    continue;
+                }
+                return Ok(None);
+            }
+            return Ok(Some((loaded, traces, starting_peers)));
+        }
+        unreachable!("the second history request returns an outcome")
     };
     let loaded = if selection.recovery_epoch.is_some() {
         Some(load.await)
@@ -421,20 +461,34 @@ async fn hydrate_session_history(
         return HistoryLoadOutcome::Superseded;
     }
     match loaded {
-        Some(Ok(Some((loaded, traces)))) => {
+        Some(Ok(Some((loaded, traces, starting_peers)))) => {
             let active_run = loaded.active_run;
             let pending = loaded.pending;
             let history = loaded.messages;
             // Persisted rows omit the in-flight assistant output. Replay can
             // also change the active run as it reconstructs older turns.
             let current_run = chat.active_run_id.get_untracked();
-            let live = current_run.clone().filter(|run_id| {
+            let is_reported_run = |run_id: &str| {
                 session_running()
-                    && (active_run.as_ref() == Some(run_id)
-                        || pending.iter().any(|p| &p.run_id == run_id))
-            });
-            if selection.recovery_epoch.is_some() && current_run.is_some() && live.is_none() {
-                return HistoryLoadOutcome::Superseded;
+                    && (active_run.as_deref() == Some(run_id)
+                        || pending.iter().any(|p| p.run_id == run_id))
+            };
+            let live = current_run.clone().filter(|run_id| is_reported_run(run_id));
+            // A different live admission since the request owns the view.
+            // The pre-request route can instead be the run that ended offline.
+            if let Some((conv, routes)) = starting_routes {
+                if live.is_none() && current_run != starting_run {
+                    return HistoryLoadOutcome::Superseded;
+                }
+                for run_id in routes.into_iter().filter(|id| !is_reported_run(id)) {
+                    if sessions.route_lookup(&run_id) == Some(conv) {
+                        sessions.settle_run(&run_id);
+                    }
+                    chat.settle_abandoned_run(&run_id);
+                }
+                if let Some(run_id) = current_run.as_deref().filter(|id| !is_reported_run(id)) {
+                    chat.settle_abandoned_run(run_id);
+                }
             }
             let mut attachment_rows = std::collections::HashMap::new();
             if session_running() {
@@ -456,10 +510,10 @@ async fn hydrate_session_history(
             let current_phase = chat.phase.get_untracked();
             // A run that was queued when history was read may have been
             // admitted while that reply was in flight.
-            let live_admitted = live.as_ref().filter(|_| {
-                current_phase == ChatPhase::Streaming
-                    || (current_phase == ChatPhase::Thinking && current_phase != starting_phase)
-            });
+            let live_admitted = live.is_some()
+                && (current_phase == ChatPhase::Streaming
+                    || (current_phase == ChatPhase::Thinking
+                        && (current_run != starting_run || current_phase != starting_phase)));
             let live_usage = live.as_ref().and(chat.context_usage.get_untracked());
             let current_plan = chat.plan.get_untracked();
             let preserve_plan =
@@ -473,25 +527,30 @@ async fn hydrate_session_history(
                     0
                 }
             });
-            let live_projection = live.as_ref().map(|run_id| {
-                let assistant = format!("assistant-{run_id}");
-                let intermediate = format!("intermediate-{run_id}-");
-                let rows = chat.messages.with_untracked(|messages| {
-                    messages
-                        .iter()
-                        .filter(|message| {
-                            message.id == assistant || message.id.starts_with(&intermediate)
-                        })
-                        .cloned()
-                        .collect::<Vec<_>>()
-                });
-                (
-                    run_id.clone(),
-                    rows,
-                    current_phase,
-                    chat.reasoning_text.get_untracked(),
-                )
+            let durable_peers: std::collections::HashSet<String> = history
+                .iter()
+                .filter(|row| row.role == "user")
+                .filter_map(|row| row.source_seq.map(ChatState::peer_message_row_id))
+                .collect();
+            let assistant = live.as_ref().map(|run| format!("assistant-{run}"));
+            let intermediate = live.as_ref().map(|run| format!("intermediate-{run}-"));
+            let tail_rows = chat.messages.with_untracked(|messages| {
+                messages
+                    .iter()
+                    .filter(|row| {
+                        assistant.as_ref() == Some(&row.id)
+                            || intermediate
+                                .as_ref()
+                                .is_some_and(|prefix| row.id.starts_with(prefix))
+                            || (selection.recovery_epoch.is_some()
+                                && row.id.starts_with("peer-")
+                                && !starting_peers.contains(&row.id)
+                                && !durable_peers.contains(&row.id))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
             });
+            let live_reasoning = live.as_ref().map(|_| chat.reasoning_text.get_untracked());
             // What sits above the window we are about to render. `total` is
             // the server counting its own rows; the page length is the
             // fallback guess for a core that does not report it. Derived in
@@ -559,12 +618,19 @@ async fn hydrate_session_history(
                 // blank bubbles. `role="tool"` rows keep their content and
                 // render compactly via the timeline's tool-fallback row.
                 let (row_id, attachments) = if m.role == "user" {
-                    let row_id = m.run_id.as_deref().map(ChatState::attachment_row_id);
-                    let attachments = row_id
-                        .as_ref()
-                        .and_then(|id| attachment_rows.remove(id))
-                        .map_or_else(Vec::new, |row| row.attachments);
-                    (row_id, attachments)
+                    let local_id = m.run_id.as_deref().map(ChatState::attachment_row_id);
+                    let local_row = local_id.as_ref().and_then(|id| attachment_rows.remove(id));
+                    let row_id = if local_row.is_some() {
+                        local_id
+                    } else {
+                        m.source_seq
+                            .map(ChatState::peer_message_row_id)
+                            .or(local_id)
+                    };
+                    (
+                        row_id,
+                        local_row.map_or_else(Vec::new, |row| row.attachments),
+                    )
                 } else {
                     (m.run_id.clone(), Vec::new())
                 };
@@ -675,14 +741,24 @@ async fn hydrate_session_history(
                 });
             }
 
-            if let Some((run_id, rows, phase, reasoning)) = live_projection {
-                chat.messages.update(|messages| {
-                    messages.retain(|message| rows.iter().all(|row| row.id != message.id));
-                    messages.extend(rows);
-                });
+            if let Some(row) = active_run
+                .as_deref()
+                .and_then(|run_id| attachment_rows.remove(&ChatState::attachment_row_id(run_id)))
+            {
+                chat.messages.update(|messages| messages.push(row));
+            }
+            chat.messages.update(|messages| {
+                messages.retain(|message| tail_rows.iter().all(|row| row.id != message.id));
+                messages.extend(tail_rows);
+            });
+            if let Some((run_id, reasoning)) = live.zip(live_reasoning) {
                 chat.active_run_id.set(Some(run_id));
-                chat.phase.set(phase);
+                chat.phase.set(current_phase);
                 chat.reasoning_text.set(reasoning);
+            }
+            // An active run's bubble belongs above the later queued messages.
+            if !live_admitted && active_run.is_some() {
+                follow_history_run(chat, sessions, selection, active_run.as_deref(), &pending);
             }
 
             for run in pending
@@ -695,7 +771,7 @@ async fn hydrate_session_history(
                     chat.messages.update(|messages| messages.push(row));
                 }
             }
-            if live_admitted.is_none() {
+            if !live_admitted && active_run.is_none() {
                 follow_history_run(chat, sessions, selection, active_run.as_deref(), &pending);
             }
 
@@ -2453,6 +2529,7 @@ mod gauge_tests {
             context_window: None,
             total_tokens: None,
             author_user_id: None,
+            source_seq: None,
         }
     }
 
@@ -2467,6 +2544,7 @@ mod gauge_tests {
             context_window: window,
             total_tokens: total,
             author_user_id: None,
+            source_seq: None,
         }
     }
 
