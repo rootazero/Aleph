@@ -130,3 +130,17 @@ The same SSH account ran `smoke --local-only` under a disposable profile and exi
 | Local smoke log | `5c93101bfff1874e0017c0ed68bb0c3ddecc6c0db97de2fb5c86dfbf9fb89c7a` |
 | Local Gateway log | `cb2aa80c014355710973f1fbdc164959308704018c1197ea4e3e04592092a450` |
 | Diagnostic build and SMB comparison log | `4b46c4d76667b4e80b53c80d65f59581a9115ee95060a4c1d3888c3a9646db8a` |
+
+## Windows 现有桌面会话和 loopback / Windows console session and loopback
+
+从 SSH 在已有 `WINDOWS11-VIRT\zou` 的 console Session 1 运行临时 `Interactive` / `Limited` 任务。实测进程非提权。沿用上文 `89c6435e4ce66f094abb80a0253ad2d18acf728c` Windows x64 release 产物，启动独立配置的 loopback Core 与 `--connect http://127.0.0.1:<ephemeral>` 原生 Shell。UI Automation 找到可见 `Aleph` 窗口和已连接状态，无 TokenWall。/ SSH invoked a temporary task on the existing console session, which ran unelevated. UI Automation observed the real window connected to the isolated loopback Gateway without a token prompt.
+
+第一次夹具误把窗口关闭等同于进程退出。第二次按实际 close-to-hide 行为验证关闭后窗口隐藏、Shell 存活且独立 Gateway `/health` 仍为 `200`。夹具结束时回收自己的两个进程，确认测试端口关闭，并注销临时任务。本轮范围是现有账户、loopback 和窗口行为。LAN TLS TokenWall、IME、保存目标、重启回连及第二账户的 Named Pipe 仍待独立验收。 / The corrected run observed close-to-hide, a live shell and an independent Gateway still responding. The fixture removed its owned processes and scheduled task and verified the listener closed. LAN TLS pairing, Chat IME, saved targets, restart recovery and a second Named Pipe identity remain separate checks.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core x64 | `aeca1264275ff4fcd6416ebebd3494d3476c442fcfdbfe4f20b2d85cfd4177d4` |
+| NSH Shell x64 | `e4d7c151e00ad663d437f6daf9b52f21aa864519752f3e4fd12c755ebe804ffa` |
+| PowerShell fixture | `b778d64d40f231100413b02d5a6ae3625b136a963ced3448b19e5cc17cbc207e` |
+| Session 1 report | `62af361ed87220e659c323235ee3cd2769dcdd02109e3f7cd27a4a11ba0ac2d5` |
+| SSH log | `eb690d2997cfb5cdb06b5363d81d0ef1b338a70055f4ed9e8902a65d97d71237` |
