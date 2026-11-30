@@ -142,6 +142,50 @@ async fn production_webhook_uses_configured_ids_and_bound_dispatch() {
 }
 
 #[tokio::test]
+async fn shutdown_closes_bound_webhook_admission_before_retirement() {
+    use crate::gateway::webhook_receiver::WebhookReceiver;
+    use axum::http::StatusCode;
+
+    let registry = Arc::new(ChannelRegistry::new());
+    let tree = Arc::new(OwnershipTree::new());
+    let path = "/webhook/shutdown-admission";
+    let id = active_webhook(
+        &registry,
+        &tree,
+        "shutdown-admission",
+        path,
+        "http://127.0.0.1:1/callback",
+    )
+    .await;
+    let capture = registry.capture_bound_channel(&id).await.unwrap();
+    let observation = registry
+        .resolve_bound_channel(capture, &VisibilityScope::default())
+        .await
+        .unwrap();
+    let router = WebhookReceiver::router(registry.webhook_mounts());
+
+    registry.close_channel_admission().await;
+
+    let send = registry
+        .send_bound_once(observation, super::OutboundMessage::text("conv-1", "new send"))
+        .await;
+    let ingress = signed_webhook_status(
+        router,
+        path,
+        "webhook-test-secret",
+        br#"{"message":"new ingress"}"#,
+    )
+    .await;
+    assert!(matches!(send, Err(ChannelBindingError::Retiring)));
+    assert_eq!(ingress, StatusCode::NOT_FOUND);
+    assert!(registry
+        .shutdown_channels()
+        .await
+        .into_iter()
+        .all(|(_, result)| result.is_ok()));
+}
+
+#[tokio::test]
 async fn retired_bound_webhook_cannot_submit() {
     use crate::gateway::channel::{ChannelResult, InboundMessage};
     use crate::gateway::webhook_receiver::{WebhookHandler, WebhookMount, WebhookReceiver};

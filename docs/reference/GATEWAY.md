@@ -1371,7 +1371,13 @@ logging, a correlation feature.
 > global request-state registry on every connect, zeroing the `/metrics`
 > request-lifecycle counters and undercounting in-flight requests.
 
-### Channel webhook ingestion
+### Channel webhook ingestion / 通道 Webhook 入站
+
+Production Generic Webhook uses configured instance IDs in the Bound Channel path. Start mounts the admitted generation on the shared Core listener. Core checks the request HMAC and rechecks admission when the parsed message returns from the private provider. Stop or delete unmounts first, drains admitted work and confirms child exit. Admin sends, agent replies and proactive deliveries use the same generation fence. If a callback may have reached its destination, the Gateway reports `error.data.delivery_outcome = "indeterminate"`. Historical queue rows addressed only by channel ID are ineligible for Bound delivery.
+
+生产 Generic Webhook 使用配置中的实例 ID，走 Bound Channel 路径。启动成功后，共享 Core listener 挂载已准入的 generation。Core 验证请求 HMAC，收到 Provider 解析结果后再次校验准入。停止或删除先卸载路由，再排空已准入工作并确认子进程退出。管理员发送、Agent 回复和主动送达共用 generation 边界。回调可能已经到达时，Gateway 返回 `error.data.delivery_outcome = "indeterminate"`。仅以 channel ID 寻址的历史队列行无法向 Bound 实例派发。
+
+The shared mount table also serves existing adapters that provide their own in-process webhooks. / 共享挂载表也服务提供进程内 webhook 的既有 adapter。
 
 Channels that receive over HTTP POST (`generic webhook`, and future ones)
 return a handler from `Channel::webhook_handler()`. `build_router()` registers

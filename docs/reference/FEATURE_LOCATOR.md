@@ -21,7 +21,7 @@
 
 ## Current state / 当前现状
 
-> Date / 日期: 2026-11-25（capability 模块现状与插件重载预检；其余小节 2026-11-03 起未变 / module map and reload preflight; other subsections unchanged since 2026-11-03）
+> Date / 日期: 2026-11-30（Generic Webhook 生产挂载与 Provider 换版 / Generic Webhook production mount and provider replacement）
 
 > This section is the current-state entry for architecture and lifecycle questions. The historical and round-specific entries below remain evidence indexes; they do not override this section or the owning reference documents.
 > 本节是架构与生命周期问题的当前现状入口。下方历史轮次词条仍是证据索引，不覆盖本节或各事实所属的 reference 文档。
@@ -37,6 +37,12 @@ Capability 是带有 owner、scope、effects、mount/activation 与 revoke 边�
 The production activation slice is bounded to ExtensionManager-managed, tool-only WASM. `ExtensionManager` / `RuntimeOwner` perform discovery, effect execution, and durable enabled-state transitions; `ToolHandlerRegistry` remains the callable authority. `ProviderHandle` publishes committed provider state and generation, while `BackendLease` and call admission reject stale provider or owner generations. Discovery and read-side `describe`, `resolve`, `project`, catalog, observer, and doctor paths do not start or authenticate providers. An exact permitted canonical Tool call may trigger retained single-flight Cold→Starting→Ready activation; the Ready publication and identity/generation checks complete before guest execution. Explicit load/enable/reload paths remain activation boundaries, while transport compatibility remains mounted-only. See [`PLUGIN_SYSTEM.md`](PLUGIN_SYSTEM.md), [`TOOL_SYSTEM.md`](TOOL_SYSTEM.md), [`src/capability/provider.rs`](../../src/capability/provider.rs), and [`src/capability/backend.rs`](../../src/capability/backend.rs).
 
 当前生产 activation 切片只覆盖由 `ExtensionManager` 管理的 tool-only WASM。`ExtensionManager` / `RuntimeOwner` 负责 discovery、effects 执行与 durable enabled-state transition；`ToolHandlerRegistry` 仍是 callable authority。`ProviderHandle` 发布已提交的 provider state 与 generation，`BackendLease` 和 call admission 则拒绝 stale provider 或 owner generation。discovery 以及 read-side 的 `describe`、`resolve`、`project`、catalog、observer、doctor 路径不会启动或认证 provider；精确通过 permission/scope 的 canonical Tool 首次调用可以触发 retained single-flight 的 Cold→Starting→Ready activation，Ready publication 与 identity/generation 校验完成后才执行 guest。显式 load/enable/reload 仍是 activation boundary；transport compatibility 仍只支持 mounted owner。详见 [`PLUGIN_SYSTEM.md`](PLUGIN_SYSTEM.md)、[`TOOL_SYSTEM.md`](TOOL_SYSTEM.md)、[`src/capability/provider.rs`](../../src/capability/provider.rs) 与 [`src/capability/backend.rs`](../../src/capability/backend.rs)。
+
+### Generic Webhook production slice / Generic Webhook 当前生产切片
+
+Configured Generic Webhook instances register as Bound Channels. `ChannelRegistry` owns their source, routes and runtime state. `ProjectionHost` derives the Channel view from that source and the shared `OwnershipTree`. Operator `capabilities.describe` publishes a separate `channel_cursor`. Cold and disabled discovery requires no HTTP client or provider process. Core enforces inbound HMAC, sender policy and effect admission. Each running instance has one trusted `aleph-webhook-provider` child for payload parsing and callback HTTP. Operator `config.reload` preflights the selected revision before retiring a serving generation. [Gateway](GATEWAY.md#channel-webhook-ingestion--通道-webhook-入站) · [Architecture](ARCHITECTURE.md#generic-webhook-production-capability--generic-webhook-生产-capability) · [Release](RELEASE.md#构建与发布--build-and-publish) · [Verification / 验证记录](../superpowers/runs/2026-11-30-generic-webhook-provider-verification.md)
+
+配置的 Generic Webhook 实例通过 Bound Channel 注册。`ChannelRegistry` 持有源、路由和运行态。`ProjectionHost` 基于该源和共享的 `OwnershipTree` 提供 Channel 投影，操作员的 `capabilities.describe` 返回独立的 `channel_cursor`。冷态或停用实例的发现无需创建 HTTP 客户端或进程。Core 执行入站 HMAC、发送者策略和副作用准入。每个运行实例由一个受信的 `aleph-webhook-provider` 子进程解析载荷并发出 HTTP 回调。操作员调用 `config.reload` 时，先预检选定版本，再退役正在服务的 generation。
 
 ### Provider lifecycle boundary / Provider lifecycle 边界
 

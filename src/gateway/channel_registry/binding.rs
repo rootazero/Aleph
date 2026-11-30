@@ -1,6 +1,6 @@
 //! Source-private cold channel declarations; no executable provider admission.
 
-use super::{ChannelHandle, ChannelRegistrationEntry};
+use super::{ChannelHandle, ChannelRegistrationEntry, ChannelRegistry};
 use crate::acp::manager::SessionKey;
 use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityFacet, CapabilityKind, ProjectionMetadata, SchemaRef,
@@ -24,6 +24,14 @@ pub(crate) struct ChannelLifecycleDeclarationV1;
 impl ChannelLifecycleDeclarationV1 {
     #[allow(dead_code)] // Used by the contract constructor pending production opt-in.
     pub(crate) fn schema() -> Value {
+        Self::schema_for("in_process")
+    }
+
+    pub(super) fn bridge_schema() -> Value {
+        Self::schema_for("bridge")
+    }
+
+    fn schema_for(transport: &str) -> Value {
         json!({
             "$schema": "https://json-schema.org/draft/2020-12/schema",
             "$id": "aleph:gateway:channel-lifecycle-declaration:v1",
@@ -33,13 +41,14 @@ impl ChannelLifecycleDeclarationV1 {
             "properties": {
                 "declaration_kind": {"const": "channel-provider-lifecycle"},
                 "channel_id": {"type": "string", "minLength": 1},
-                "provider_transport": {"const": "in_process"},
+                "provider_transport": {"const": transport},
                 "lifecycle_model_version": {"const": 1}
             }
         })
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct ChannelLifecycleContract {
     pub(super) owner: OwnerRef,
     pub(super) lifetime: LifetimeScope,
@@ -48,6 +57,7 @@ pub(crate) struct ChannelLifecycleContract {
     pub(super) lifecycle_schema: Value,
     pub(super) schema: SchemaRef,
     pub(super) metadata: ProjectionMetadata,
+    pub(super) transport: crate::capability::provider::ProviderTransport,
 }
 
 impl ChannelLifecycleContract {
@@ -63,9 +73,16 @@ impl ChannelLifecycleContract {
         canonicalize_json(&lifecycle_schema, &mut canonical);
         let mut expected = Vec::new();
         canonicalize_json(&ChannelLifecycleDeclarationV1::schema(), &mut expected);
-        if canonical != expected {
-            return Err(ChannelBindingError::InvalidContract);
-        }
+        let transport = if canonical == expected {
+            crate::capability::provider::ProviderTransport::InProcess
+        } else {
+            expected.clear();
+            canonicalize_json(&ChannelLifecycleDeclarationV1::bridge_schema(), &mut expected);
+            if canonical != expected {
+                return Err(ChannelBindingError::InvalidContract);
+            }
+            crate::capability::provider::ProviderTransport::Bridge
+        };
         Ok(Self {
             owner,
             lifetime,
@@ -76,6 +93,7 @@ impl ChannelLifecycleContract {
             },
             lifecycle_schema,
             metadata,
+            transport,
         })
     }
 }
@@ -334,7 +352,7 @@ impl ActiveWorkRelease {
 /// An HTTP mount refers to one activation of one source-owned entry.
 pub(crate) struct BoundWebhookIngress {
     entry: std::sync::Weak<ChannelRegistrationEntry>,
-    lifecycle: Arc<super::AsyncMutex<()>>,
+    source: std::sync::Weak<ChannelRegistry>,
     generation: u64,
     owner_generation: crate::capability::ownership::OwnerGeneration,
     health: Arc<tokio::sync::RwLock<super::super::channel::ChannelHealth>>,
@@ -376,7 +394,9 @@ impl BoundWebhookIngress {
         table: &super::super::webhook_receiver::WebhookMountTable,
         path: &str,
     ) -> Option<ActiveWorkRelease> {
-        let _source = self.lifecycle.lock().await;
+        let source = self.source.upgrade()?;
+        let _publication = source.lifecycle_sync.lock().await;
+        source.ensure_channel_admission_open().ok()?;
         table
             .with_current_bound(path, self, || {
                 self.with_ready(|entry, runtime| {
@@ -398,7 +418,9 @@ impl BoundWebhookIngress {
         inbound: &super::super::channel::InboundMessageSender,
         messages: Vec<super::InboundMessage>,
     ) -> Option<usize> {
-        let _source = self.lifecycle.lock().await;
+        let source = self.source.upgrade()?;
+        let _publication = source.lifecycle_sync.lock().await;
+        source.ensure_channel_admission_open().ok()?;
         let mut health = self.health.write().await;
         table
             .with_current_bound(path, self, || {
@@ -567,6 +589,7 @@ impl super::ChannelRegistry {
     ) -> Result<tokio::sync::oneshot::Receiver<BoundCompletion>, ChannelBindingError> {
         use futures::FutureExt;
         let _source = self.lifecycle_sync.lock().await;
+        self.ensure_channel_admission_open()?;
         let entry = self
             .channels
             .read()
@@ -776,9 +799,16 @@ impl super::ChannelRegistry {
         &self,
         id: &super::ChannelId,
     ) -> Result<Arc<ChannelRegistrationEntry>, ChannelBindingError> {
+        let _source = self.lifecycle_sync.lock().await;
+        self.begin_bound_retirement_locked(id).await
+    }
+
+    async fn begin_bound_retirement_locked(
+        &self,
+        id: &super::ChannelId,
+    ) -> Result<Arc<ChannelRegistrationEntry>, ChannelBindingError> {
         use crate::capability::provider::ProviderState;
         use futures::FutureExt;
-        let _source = self.lifecycle_sync.lock().await;
         let entry = self
             .channels
             .read()
@@ -887,9 +917,19 @@ impl super::ChannelRegistry {
         id: &super::ChannelId,
         incumbent: Arc<ChannelRegistrationEntry>,
         marker: Arc<()>,
-        mut candidate: Arc<ChannelRegistrationEntry>,
+        candidate: Arc<ChannelRegistrationEntry>,
     ) -> Result<super::ChannelId, ChannelBindingError> {
         let _source = self.lifecycle_sync.lock().await;
+        self.commit_bound_replacement_locked(id, incumbent, marker, candidate).await
+    }
+
+    async fn commit_bound_replacement_locked(
+        &self,
+        id: &super::ChannelId,
+        incumbent: Arc<ChannelRegistrationEntry>,
+        marker: Arc<()>,
+        mut candidate: Arc<ChannelRegistrationEntry>,
+    ) -> Result<super::ChannelId, ChannelBindingError> {
         let mut channels = self.channels.write().await;
         let current = channels
             .get(id)
@@ -1041,6 +1081,16 @@ impl super::ChannelRegistry {
     ) -> Result<LifecycleResult, ChannelBindingError> {
         let _source = self.lifecycle_sync.lock().await;
         let (entry, marker, generation) = self.admit_bound_start(id).await?;
+        Ok(self.spawn_bound_start(id, &entry, marker, generation))
+    }
+
+    fn spawn_bound_start(
+        self: &Arc<Self>,
+        id: &super::ChannelId,
+        entry: &Arc<ChannelRegistrationEntry>,
+        marker: Arc<()>,
+        generation: u64,
+    ) -> LifecycleResult {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let source = self.clone();
         let id = id.clone();
@@ -1053,11 +1103,11 @@ impl super::ChannelRegistry {
             let _ = sender.send(result);
             succeeded
         });
-        let driver = retain_lifecycle_driver(&entry, driver);
-        Ok(Box::pin(async move {
+        let driver = retain_lifecycle_driver(entry, driver);
+        Box::pin(async move {
             let _ = driver.await;
             receiver.await
-        }))
+        })
     }
 
     async fn activate_bound(
@@ -1111,7 +1161,7 @@ impl super::ChannelRegistry {
             {
                 let ingress = Arc::new(BoundWebhookIngress {
                     entry: Arc::downgrade(entry),
-                    lifecycle: self.lifecycle_sync.clone(),
+                    source: Arc::downgrade(self),
                     generation,
                     owner_generation,
                     health,
@@ -1461,6 +1511,9 @@ impl super::ChannelRegistry {
         }
     }
 }
+
+#[cfg(not(test))]
+mod webhook_reconcile;
 
 #[cfg(test)]
 mod tests {

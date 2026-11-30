@@ -39,7 +39,10 @@ def verify(installation, assets, triple):
         ('terminal', terminal_protocol, terminal_entry),
         ('webhook', webhook_protocol, webhook_entry),
     ):
-        provider = installation / 'aleph-providers' / kind
+        provider_root = installation
+        if installation.name == 'MacOS' and installation.parent.name == 'Contents':
+            provider_root = installation.parent / 'Resources'
+        provider = provider_root / 'aleph-providers' / kind
         assert (provider / 'default-revision').read_text(encoding='utf-8').strip() == revision, provider
         root = provider / revision
         digest = verify_binary(f'aleph-{kind}-provider', root, entry)

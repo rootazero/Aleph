@@ -9,6 +9,7 @@ pub(in crate::commands::start) async fn setup_config_watcher(
     event_bus: &Arc<alephcore::gateway::event_bus::GatewayEventBus>,
     daemon_mode: bool,
     app_config: Option<Arc<tokio::sync::RwLock<alephcore::Config>>>,
+    channels: Arc<alephcore::gateway::channel_registry::ChannelRegistry>,
 ) -> Option<(Arc<ConfigWatcher>, tokio::task::JoinHandle<()>)> {
     let path = config_path?;
 
@@ -35,7 +36,7 @@ pub(in crate::commands::start) async fn setup_config_watcher(
 
             // Register config handlers
             if let Some(ref ac) = app_config {
-                server.register_config_reload_handler(watcher.clone(), ac.clone());
+                server.register_config_reload_handler_with_channels(watcher.clone(), ac.clone(), Some(channels));
             } else {
                 register_handler!(
                     server,

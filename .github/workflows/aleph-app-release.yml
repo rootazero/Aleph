@@ -131,8 +131,8 @@ jobs:
           if [ "$PLATFORM" = macos ]; then
             # Publish the finalized nested Mach-O bytes, including their signatures.
             server=target/nsh-out/Aleph.app/Contents/MacOS/aleph-server
-            provider="target/nsh-out/Aleph.app/Contents/MacOS/aleph-providers/terminal/$version/aleph-terminal-provider"
-            webhook_provider="target/nsh-out/Aleph.app/Contents/MacOS/aleph-providers/webhook/$version/aleph-webhook-provider"
+            provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/terminal/$version/aleph-terminal-provider"
+            webhook_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/webhook/$version/aleph-webhook-provider"
           fi
           server_asset="aleph-server-$TRIPLE$SUFFIX"
           provider_asset="aleph-terminal-provider-$TRIPLE$SUFFIX"
@@ -170,6 +170,7 @@ jobs:
         env:
           PLATFORM: ${{ matrix.platform }}
           SUFFIX: ${{ matrix.suffix }}
+          TRIPLE: ${{ matrix.triple }}
         run: |
           python -m pip install 'websockets>=15,<17'
           install="$ALEPH_ARCHIVE_SMOKE/Aleph"
@@ -177,6 +178,7 @@ jobs:
             install="$install.app/Contents/MacOS"
           fi
           python qa/channels/webhook_provider_lifecycle.py --server "$install/aleph-server$SUFFIX" --stage provider
+          python qa/channels/webhook_provider_lifecycle.py --server "$install/aleph-server$SUFFIX" --stage provider --companion "target/release-assets/aleph-webhook-provider-$TRIPLE$SUFFIX" --replacement
 
       - name: Verify the Windows installer payload
         if: runner.os == 'Windows'
