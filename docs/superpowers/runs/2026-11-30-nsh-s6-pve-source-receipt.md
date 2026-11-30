@@ -156,3 +156,13 @@ Debian 13 x86_64 使用提交 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 的 rel
 | Archived attachment | `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5` |
 | `qa/nsh_s3_chat/run_linux.py` | `a251a1ef2e65e75fe26c07d812c46c6b7a4e205d825085ac7c7f66a1a92be479` |
 | GTK log | `dad119477f29312eaccbcdc08cc62795dd0ee582c5664a16ec18dfd4946021cc` |
+
+同一组 Debian release 二进制（源码 `52d1a3b91542da2d5ec66907a3e3602f008dae56`）分别在三个独立 Xvfb/D-Bus 会话发送 PNG、JPEG 与文本。每次从 GTK 文件选择器选择，核对 Core 原始归档字节，再进入会话文件预览。图片的 AT-SPI 标签与当前窗口截图均已验证，截图含与源图解码值相符的连续采样像素（每通道容差 3）。三个用例均返回列表、输入框，关闭并以 0 退出。 / Three isolated display sessions used the same Debian release binaries. Each exercised the native picker, exact Core archive, preview, list, composer and close. PNG and JPEG checks matched the labeled preview and a strip of decoded fixture color in the window screenshot.
+
+| 用例 / Case | 归档字节与 SHA-256 / Archived bytes and SHA-256 | 截图 SHA-256 / Screenshot | 日志 SHA-256 / Log |
+|---|---|---|---|
+| PNG | 243 · `b305bb5cd26f617851f90d4d8d97f49c33cdf409e1d194288ec1ae3b9ab54928` | `3e44028d0ba104817c906b38a05dd96e346a04b2876f74303621fbd8dedda6a0` | `73349f9147aeed3a344180aff6f7cb2110ea88ed6cad891d5e1d0900b1e02466` |
+| JPEG | 748 · `9b5d9cec95070ed9161bd9d60cb5bfebdfb9e54b73b2b96d8102611cc68aaf39` | `4d4b90c0511f35838a4e27ba33e9af21bb935f2bb276e994d2965611ab341ff3` | `9bd5cece49215ea7afb65a926d690984b995dde876b98b0badca7914818aa749` |
+| Text | 26 · `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5` | AT-SPI 正文 / text assertion | `2977094936ea726aca3a2770b07caed11c1867f807a71a35dd29c5ea19d33cb2` |
+
+验收脚本 / Fixture SHA-256 `e272d48080b70244a80a222a6f3c7f0dd3e75e75de58bbd7cf150f05243c192c`。
