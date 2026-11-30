@@ -7,7 +7,8 @@
 use crate::providers::adapter::ProviderResponse;
 use crate::providers::message::{ContentBlock, UnifiedMessage};
 use crate::providers::reasoning_replay::{ReasoningReplay, ThinkingOrigin};
-use crate::session::events::{ErrorKind, MessageContent, SessionEvent};
+use crate::session::events::{ErrorKind, MessageContent, SessionEvent, SessionEventRecord, TurnId};
+use crate::session::tool_execution::{call_key, ToolExecutionEvidence, ToolExecutionState};
 use serde_json::Value;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +27,120 @@ pub struct ProjectedRow {
     /// `messages` table is what the USER sees, `session_events` is what the
     /// MODEL sees) and neither is derived from the other.
     pub author_user_id: Option<String>,
+}
+
+/// Project a durable reply for the model, including any later execution receipt.
+pub(crate) fn model_tool_reply(
+    event: &SessionEvent,
+    tool_name: &str,
+    events: &[SessionEventRecord],
+) -> Option<UnifiedMessage> {
+    let (call_id, content, is_error) = match event {
+        SessionEvent::ToolResult {
+            call_id, output, ..
+        } => {
+            let mut content = vec![ContentBlock::Json {
+                value: output.value.clone(),
+            }];
+            content.extend(
+                output
+                    .metadata
+                    .images
+                    .iter()
+                    .map(|image| ContentBlock::Image {
+                        data: image.data.clone(),
+                        mime_type: image.mime_type.clone(),
+                    }),
+            );
+            (call_id, content, false)
+        }
+        SessionEvent::ToolError {
+            turn_id,
+            call_id,
+            error,
+            delivery_unavailable,
+            ..
+        } => {
+            let text = if *delivery_unavailable && !error.starts_with("SETTLEMENT RECORDED") {
+                let key = (*turn_id, call_id.as_str());
+                let mut evidence = ToolExecutionEvidence::default();
+                for row in events
+                    .iter()
+                    .filter(|row| call_key(&row.event) == Some(key))
+                {
+                    evidence.observe(row.seq, &row.event);
+                }
+                match evidence.recovery_state(false) {
+                    ToolExecutionState::Settled(settlement) => {
+                        crate::session::boundary_repair::settlement_without_output(
+                            tool_name, settlement,
+                        )
+                        .map_or_else(
+                            || error.clone(),
+                            |receipt| format!("{receipt}\nAt the time of delivery: {error}"),
+                        )
+                    }
+                    _ => error.clone(),
+                }
+            } else {
+                error.clone()
+            };
+            (
+                call_id,
+                vec![ContentBlock::Text {
+                    text,
+                    cache_control: None,
+                }],
+                true,
+            )
+        }
+        _ => return None,
+    };
+    Some(UnifiedMessage::ToolResult {
+        tool_call_id: call_id.clone(),
+        tool_name: tool_name.to_owned(),
+        content,
+        is_error,
+    })
+}
+
+/// Find the tool name strictly before an orphan reply in the same turn.
+/// An early synthetic reply can have no request, so also consult the assistant
+/// tool-use block. Providers such as Gemini need the actual function name.
+pub(crate) fn resolve_tool_name<'a>(
+    events: &'a [SessionEventRecord],
+    before_idx: usize,
+    turn: TurnId,
+    call_id: &str,
+) -> Option<&'a str> {
+    let upper = before_idx.min(events.len());
+    let slice = &events[..upper];
+    slice
+        .iter()
+        .rev()
+        .find_map(|r| match &r.event {
+            SessionEvent::ToolCallRequested {
+                turn_id,
+                call_id: id,
+                name,
+                ..
+            } if *turn_id == turn && id == call_id => Some(name.as_str()),
+            _ => None,
+        })
+        .or_else(|| {
+            slice.iter().rev().find_map(|r| match &r.event {
+                SessionEvent::AssistantMessage {
+                    turn_id, content, ..
+                } if *turn_id == turn => content.blocks.iter().find_map(|b| {
+                    let obj = b.as_object()?;
+                    (obj.get("type").and_then(serde_json::Value::as_str) == Some("tool_use")
+                        && obj.get("id").and_then(serde_json::Value::as_str) == Some(call_id))
+                    .then(|| obj.get("name").and_then(serde_json::Value::as_str))
+                    .flatten()
+                }),
+                _ => None,
+            })
+        })
 }
 
 /// Project one provider response into the durable assistant content shape.
