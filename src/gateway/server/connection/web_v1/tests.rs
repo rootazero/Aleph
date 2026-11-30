@@ -620,6 +620,7 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
     assert!(!default.headers().contains_key(header::LOCATION));
     let bookmarks = [
         ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
+        ("/dashboard/usage", "/v1/panel/#/dashboard/usage"),
         ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
         ("/settings/behavior", "/v1/panel/#/settings/behavior"),
         ("/settings/appearance", "/v1/panel/#/settings/appearance"),

@@ -23,7 +23,7 @@ S6 的候选签名工作流已通过本地夹具校验。正式公钥下的同�
 
 旧 Usage 已验证一个有数据的团队和独立成员的空列表。 / The legacy Usage table rendered the team's seeded token totals and per-agent row. An independent member received an empty directory. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
 
-候选书签模式下，旧 Usage 的团队选择器与旧 Runtimes 的刷新操作在 1100 px 通过。候选 Usage 已在两种 TLS 和两种宽度通过团队用量与成员可见性验收。旧书签接入和 Runtimes 安装进度仍待验证。 / The legacy team selector and runtime rescan passed at 1100 px. Candidate team usage and member visibility passed on both transports and widths. Bookmark navigation and runtime installation progress remain open. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
+候选书签模式下，旧 Usage 的团队选择器与旧 Runtimes 的刷新操作在 1100 px 通过。候选 Usage 已在两种 TLS 和两种宽度通过团队用量与成员可见性验收。用量旧书签、重载和前进后退在这四组环境通过。Runtimes 的安装与进度仍待验证。 / The legacy team selector and runtime rescan passed at 1100 px. Candidate team usage and member visibility passed on both transports and widths. The Usage bookmark, reload, Back and Forward passed all four cases. [回执 / Receipt](../runs/2026-11-30-nsh-s6-preview-bookmarks-receipt.md#用量书签--usage-bookmark) Runtime installation and progress remain open. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
 
 macOS 同源归档中的 Core 读取了旧消息并续写；原地降级只显示旧消息，升级前快照可恢复原会话。 / The packaged candidate continued the old conversation. An in-place downgrade showed only its old turn, and restoring the pre-upgrade snapshot recovered it. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#macos-归档内的-core-迁移--migration-between-packaged-macos-cores)
 

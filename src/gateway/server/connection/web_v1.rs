@@ -153,6 +153,7 @@ pub(in crate::gateway::server) fn routes(
         let mut bookmarks = Router::new();
         for (path, destination) in [
             ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
+            ("/dashboard/usage", "/v1/panel/#/dashboard/usage"),
             ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
             ("/settings/appearance", "/v1/panel/#/settings/appearance"),
             ("/settings/behavior", "/v1/panel/#/settings/behavior"),

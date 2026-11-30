@@ -151,6 +151,22 @@ Real requests exercised the Wasm asset, legacy Logs bookmark, `/v1/session` and 
 | Core 路由回归测试 / Focused Core router test | `fb7a5ae669ec77474ea765bb4eff48f158a68160d6d104b8df9f81cd433fd21d` |
 | Panel 174 项与 Web host 48 项 / Panel and Web host suites | `d89dd7efab9b314eefe6ff1c198e0c41c85367d03bde07d0e8d40940c075c3af` |
 
+## 用量书签 / Usage bookmark
+
+基于 `fee40682972123238c91a2e7c1da61ad7b9844f9` 的隔离候选在显式开启书签时，将无查询参数的 `/dashboard/usage` 转入 NSH。390 px 与 1100 px 各在直连 TLS 和可信 TLS 代理核对团队数据、刷新、后退与前进。真实 `teams.usage` 返回 1 次调用、382 个输入 token、176 个输出 token 和 19 个推理 token，四个 Gateway 均正常退出。
+
+Chromium followed the old bookmark to the staged NSH route, reloaded it, returned to Overview and moved forward to the same team view. Each run checked the real Gateway response and visible per-agent totals. The previous Core served the legacy view in the negative control.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Usage router regression, 1 passed | `3df7a086f06a288212d0fef6e8c54e7b2d213e158b4653f997abe2a1f91e0950` |
+| Gateway patch | `70f7014a2d9ba8c513d4fbc424953e0820f12e732930dd98e8c6e82aba6682d9` |
+| Core | `dd5d78a3f5b5d9442978e4ec534e87720d72ed2aa0ddecd0f19fc8c4b23ee53a` |
+| Native TLS 390 px | `cef06f1746594d2e133bae6885fcd46daba216c81b68033c53df5a7d7676b1a2` |
+| Native TLS 1100 px | `0be3b8d43e6d27859ea6895127a534312530732a2b6339dd9cf5defe88ab5630` |
+| Proxy TLS 390 px | `7702e2b141a0efb133735624f412b871b39888569f7d98473f0b6a859278e20c` |
+| Proxy TLS 1100 px | `b9ff9adff6b349555b5ef48bff9ff80aec0c850684c91b69bd8321cbbc483ad1` |
+
 ## 四条设置书签 / Four Settings bookmarks
 
 从四条旧路径分别进入候选，在原生 TLS 和可信代理 TLS 各用 390 px、1100 px 运行。16 次独立 Chromium 运行均通过了后退、前进、刷新和页面操作，Gateway 均退出 0。 / Each of the four legacy paths opened the staged candidate over native TLS and trusted-proxy TLS at 390 and 1100 px. All 16 Chromium runs passed back, forward, reload and the page operation. Every Gateway exited 0.
