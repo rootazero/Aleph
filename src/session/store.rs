@@ -5296,7 +5296,9 @@ mod tests {
         };
         let mut candidate = encode_event_row(3, &event, 9).unwrap();
         let lost = || SessionError::AppendOutcomeUnknown("lost commit acknowledgement".into());
-        let verify = |conn, row| reconcile_tool_execution(conn, &session, row, 3, lost());
+        let verify = |conn: &Connection, row: &EncodedRow| {
+            reconcile_tool_execution(conn, &session, row, 3, lost())
+        };
         assert!(matches!(
             verify(&conn, &candidate),
             Err(SessionError::AppendOutcomeUnknown(_))

@@ -14,12 +14,8 @@
 
 use std::collections::{HashMap, HashSet};
 
-#[cfg(test)]
-use crate::session::events::SessionEventRecord;
 use crate::session::events::{EventSeq, SessionEvent, ToolOutput, TurnId};
 use crate::sync_primitives::Arc;
-#[cfg(test)]
-use aleph_protocol::chat_transcript::ChatToolChange;
 use aleph_protocol::providers::ChatModelsListResult;
 use aleph_protocol::session_thread::{
     ChatHistoryScrollbackRequest, ChatHistoryScrollbackResponse, HistoryToolCall,
