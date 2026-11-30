@@ -446,13 +446,16 @@ async fn exercise_desktop_cli_gateway() {
         "mutation":{"kind":"set_value","value":SECRET}})
     };
     let input = action("first");
-    let task = {
+    let mut task = {
         let executor = executor.clone();
         let request = request(wire::ACT, input.clone());
         tokio::spawn(async move { invoke(&executor, &cli, request).await })
     };
     let approval = loop {
-        let event = events.recv().await.unwrap();
+        let event = tokio::select! {
+            event = events.recv() => event.unwrap(),
+            result = &mut task => panic!("desktop action finished before requesting approval: {result:?}"),
+        };
         if let GatewayEventFrame::ApprovalRequested { approval_id, .. } = &event {
             assert!(!format!("{event:?}").contains(SECRET));
             break approval_id.clone();

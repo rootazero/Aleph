@@ -3057,11 +3057,7 @@ pub(super) mod post_observation {
         let data = output.data.unwrap();
         assert_eq!(data["found"], true);
         assert_eq!(data["center"], json!([12.0, 23.0]));
-        platform.assert_calls(&[
-            Call::WindowList,
-            Call::OwnedCapture(WINDOW, PID),
-            Call::Ocr(true),
-        ]);
+        platform.assert_calls(&[Call::OwnedCapture(WINDOW, PID), Call::Ocr(true)]);
     }
 
     pub(crate) struct DesktopRpcFixture(Arc<FakeDesktop>);
