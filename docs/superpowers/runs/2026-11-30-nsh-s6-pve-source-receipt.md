@@ -247,6 +247,21 @@ From `a866918b6bc95374ebe410f60c60815c1f67d8c7` with the same isolated native en
 | Debian window transcript | `9b5346d2c195081ad51a84db36408a8ab41be60688ad35ff4f71e924f36ca39b` |
 | Debian window screenshot | `12959b78bc321d304e6cdceab1c76cb4d457fce9aae4babf7cb0aa30a0b76f9e` |
 
+#### Ubuntu 归档的 Remote / Remote from the Ubuntu archive
+
+Debian-test 从上节已核验的 Ubuntu x86_64 归档解包运行。在独立的网络命名空间、Xvfb、D-Bus、Openbox 和 HOME 中，用仅对测试进程生效的夹具 CA 连接真实 TLS Gateway。桌面从保存的目标启动，显示原生 TokenWall，使用短期配对票据后进入已连接状态。重启使用同一保存目标自动重连，实际 Chat 显示用户消息及流式回复。两次关闭均隐藏窗口并保持 Gateway 运行。Core 退出 0，复查无属于该归档的进程。SQLite 完整性检查通过，且仅有一个设备和一条哈希令牌记录。
+
+Debian-test ran the extracted Ubuntu x86_64 archive from the preceding check in a private network namespace with Xvfb, D-Bus, Openbox and a clean home. The fixture CA applied only to the test processes. The desktop opened the saved TLS target, showed the native TokenWall and connected using a short-lived pairing ticket. Relaunch reconnected to the same saved target and displayed a real Chat message and streamed reply. Both close actions hid the window while the Gateway stayed up. Core exited zero and the process check found no remaining process from the archive. SQLite passed its integrity check and contained one device and one hashed token. This receipt covers the isolated Debian archive and fixture TLS configuration.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Ubuntu archive | `22c1391fe3a0a197ddb0dfe95307032e322d7f38fae8cd6c428312abb1b8333a` |
+| Remote transcript | `9273bcc63a8b2b599a5b60187a894eea78395bffe3421d4ddd070ce3f70c4e0d` |
+| Remote report | `83f2b952e089d012ccc8f08d7ee2c9950dc3073bb334e8c66ecd417c43ff2f71` |
+| Remote Chat screenshot | `8b6a5cd92b1303d15bb71287737647eb56f0a696c0c050263f6a2b13d06081af` |
+| Python probe | `e07a328c805e77c8e76e5e5803038121f1cd522bbdb935ad08e82b351be19d96` |
+| Shell fixture | `fe7782d3f9a9542bdde9084b93ae41dbc72ba046b26a50efc9aaf9964aad4e5c` |
+
 ### 整包拼音输入 / Packaged Pinyin input
 
 用 SHA-256 为 `ef559ea8b6edc6423e6b793faf2ed384d0270eefa4d85dcc529fead3886d9065` 的同一 Ubuntu x86_64 原生入口归档，在 Debian 13.8 的独立 Xvfb、D-Bus 和 Openbox 会话验证 IBus 1.5.32、GTK4 输入模块和 libpinyin 1.15.8。前几轮探针未能选定输入引擎。按原 QA 的启动顺序在 D-Bus 会话内创建 Xvfb，并读取该会话的 IBus 地址后，`ibus engine` 返回 `libpinyin`。Aleph 自然打开一扇 1180 × 775 窗口，进入原生 Chat。实际键入拼音并选词时，草稿显示「中国」，Core 和测试提供方均未收到消息。显式提交后显示回复。退出后只读查询 SQLite 得到一条内容为「中国」的 `user_message`，`PRAGMA quick_check` 返回 `ok`。关闭窗口后 Core 保持健康，最终探针确认属于该会话的宿主、Core 和监听器关闭并退出 0。
