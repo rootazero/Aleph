@@ -173,6 +173,20 @@ Recorded the existing role rules for nine registered RPCs based on their identit
 
 同一构建的全 Gateway 子集为 5135 通过、6 失败、8 忽略。位置参数和角色台账两项基线失败已通过。剩余失败涉及 Capability 事件、后台纠偏、斜杠命令的准入及模型、转录来源、ambient actor 调用点台账。 / The same build's full Gateway subset returned 5,135 passed, 6 failed and 8 ignored. The two previous failures in positional Chat and the role census passed. The remaining failures cover capability events, BTW failure signalling, slash-command admission and model selection, transcript provenance, and the ambient actor caller census.
 
+### 转录来源守卫 / Transcript source guard
+
+从 `c28183652` 重新运行的全 Gateway 子集为 **5136 通过、5 失败、8 忽略**。Terminal 的 ambient actor 台账已通过，五项失败涉及 Capability 事件、后台纠偏通知、斜杠命令准入及模型、转录来源守卫。转录来源守卫要求捕获的 `transcripts` 包围实际 `harness.run`。守卫现按现有的 `CHAT_RUN_ATTEMPT.scope` 嵌套检查这一关系。用相同源码扫描器独立编译，原守卫失败，修订后通过。在隔离的源码副本把 `transcripts` 换成 `None`，修订后的守卫仍会失败。
+
+The full Gateway subset rerun from `c28183652` returned **5,136 passed, 5 failed and 8 ignored**. The Terminal ambient actor census passed. The five failures involved capability events, BTW failure signalling, slash-command admission and model selection, and the transcript source guard. The source guard now checks that the captured `transcripts` encloses the actual `harness.run` across the existing `CHAT_RUN_ATTEMPT.scope`. An isolated build with the same scanner failed before the change and passed after it. Replacing `transcripts` with `None` in an isolated source copy still failed the updated guard.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Full Gateway subset rerun | `0aadb0cc32ec59b90ff842c22ea0590984651665df7f2a2b104123a199c14d09` |
+| Guard patch | `da9505294703c5dae6d1d763491962bc3f3f7f1dbd761dcdad3a3392147142ff` |
+| Original isolated guard | `b57306249b3a00db2ed7f13080955b19c4378ccb9985e5162f6c758746d0dd46` |
+| Updated isolated guard | `1a395e04abfcdcdb21ac9808bbb82eaf67880f11bcb620398c6adc8ead4d8c45` |
+| Missing-source control | `0a4ddefe2b49228727c923c9c06f2b50a9f49ea1a04fa0f2009f4348de0719f3` |
+
 ### 候选 Cron 跨窗口更新 / Candidate Cron cross-window refresh
 
 同一 Core 和下列 Web 构建通过原生 TLS、可信代理 TLS 与 390/1100 px 四组 Chromium 实测。两个独立管理员分别执行改名和观察。观察窗口第一次接到变更后读取并显示新名称，第二次变更到达时保留正在编辑的草稿，退出编辑后仅增一次列表读取并显示第二个名称。配对成员四组均得到 `-32000`，收到的变更帧均为零。Panel 177 项测试、Web host 48 项测试通过。
