@@ -29,6 +29,7 @@ pub mod commands;
 pub mod context_breakdown;
 pub mod cron;
 pub mod desktop_bridge;
+pub mod desktop_capability;
 pub mod devices;
 pub mod dreaming;
 pub mod events;
