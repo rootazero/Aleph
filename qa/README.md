@@ -448,9 +448,15 @@ ESCAPE_ROUTE=system ./qa/browser_dual/run.sh escape   # route 2 — no pin, disc
                                        # PARKED call is answered by the fourth arm ("NOT
                                        # EXECUTED"), whose wording this stage does not assert, so
                                        # the marker (`qa-spawn`) dispatches a foreground `subagent`
-                                       # whose child turn the mock holds 120 s, and `in-flight`
-                                       # after each kill pins that the dangle is genuinely in
-                                       # flight (names `subagent`, no `tool_call_parked` row).
+                                       # whose child turn the mock holds 120 s. Each kill follows
+                                       # a committed admission, and `in-flight` verifies the call
+                                       # names `subagent` and has neither settlement nor park.
+./qa/resume_boundary/run.sh durable-receipt # an approved PostToolUse interceptor holds delivery
+                                       # after the execution owner commits a success receipt.
+                                       # The driver checks the request, track, admission and
+                                       # receipt in SQLite before SIGKILL. After restart, the
+                                       # model sees one repair for the unavailable output and
+                                       # `chat.history` exposes the same status without input.
 ./qa/resume_boundary/run.sh tombstone  # U5: a background `bash` job (`sleep 300`) is a real OS
                                        # process that outlives the server, and the model is told
                                        # what became of it — never handed a pretend kill. Boot 1
