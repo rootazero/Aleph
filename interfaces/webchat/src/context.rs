@@ -3601,6 +3601,325 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reattach_merges_live_output_during_history_and_trace() {
+        use crate::api::native_credentials::AttemptClock;
+        use crate::state::{canvas::CanvasState, layout::WorkspaceState};
+        use crate::views::chat::{events::subscribe_run_events, state::ChatPhase};
+        use futures::{pin_mut, poll};
+        use serde_json::json;
+        use std::sync::Arc;
+
+        for interruption in [None, Some("history"), Some("trace")] {
+            let owner = leptos::prelude::Owner::new();
+            owner.with(|| {
+                futures::executor::block_on(async {
+                    let (dash, chat, sessions, mut rpc) = recovery_rpc_fixture();
+                    dash.gateway_url.set(RECOVERY_URL.into());
+                    let receipt =
+                        Some(AttemptClock::begin(&Arc::new(AttemptClock::default())).unwrap());
+                    let conv =
+                        sessions.adopt_session(chat, "main", RECOVERY_SESSION, || "Chat".into());
+                    chat.session_key.set(Some(RECOVERY_SESSION.into()));
+                    chat.push_user_message("local question");
+                    let workspace = WorkspaceState::new();
+                    let _ = subscribe_run_events(
+                        &dash,
+                        sessions,
+                        chat,
+                        workspace,
+                        CanvasState::new(),
+                        || panic!("no live trace rendering in this fixture"),
+                    );
+                    let emit = |event: &str, mut params: serde_json::Value| {
+                        params["run_id"] = json!("live");
+                        params["session_key"] = json!(RECOVERY_SESSION);
+                        assert!(super::dispatch_received_notification(
+                            dash,
+                            &receipt,
+                            RECOVERY_URL,
+                            &json!({"method": format!("stream.{event}"), "params": params})
+                        ));
+                    };
+                    emit("run_accepted", json!({}));
+                    emit("response_chunk", json!({"delta": "prefix "}));
+                    let recovery = crate::state::reattach::reattach_after_connect(
+                        dash,
+                        chat,
+                        sessions,
+                        Some(workspace),
+                        crate::i18n::Locale::en,
+                        7,
+                    );
+                    pin_mut!(recovery);
+                    assert!(poll!(&mut recovery).is_pending());
+                    rpc.try_recv()
+                        .unwrap()
+                        .response_tx
+                        .send(Ok(json!({
+                            "running_seq": 11, "running_sessions": [RECOVERY_SESSION]
+                        })))
+                        .unwrap();
+                    assert!(poll!(&mut recovery).is_pending());
+                    let history = rpc.try_recv().unwrap();
+                    assert_eq!(history.method, "chat.history");
+                    emit("response_chunk", json!({"delta": "history "}));
+                    let finish = || {
+                        emit(
+                            "run_complete",
+                            json!({"summary": {"final_response": "new terminal response"}}),
+                        )
+                    };
+                    if interruption == Some("history") {
+                        finish();
+                    }
+                    history
+                        .response_tx
+                        .send(Ok(json!({
+                            "active_run": "live",
+                            "messages": [{"role": "assistant", "content": "previous durable answer",
+                                          "run_id": "old", "context_tokens": 10}]
+                        })))
+                        .unwrap();
+                    if poll!(&mut recovery).is_pending() {
+                        let trace = rpc.try_recv().unwrap();
+                        assert_eq!(trace.method, "trace.by_runs");
+                        if interruption == Some("trace") {
+                            finish();
+                        } else if interruption.is_none() {
+                            emit("response_chunk", json!({"delta": "trace "}));
+                            emit("reasoning", json!({"content": "current thoughts"}));
+                            emit(
+                                "context_gauge",
+                                json!({"context_tokens": 42, "context_window": 100}),
+                            );
+                        }
+                        trace.response_tx.send(Ok(json!({"runs": {}}))).unwrap();
+                        assert!(poll!(&mut recovery).is_ready());
+                    }
+                    if interruption.is_some() {
+                        assert_eq!(sessions.route_lookup("live"), None);
+                        assert_eq!(chat.phase.try_get_untracked(), Some(ChatPhase::Idle));
+                        assert_eq!(chat.assistant_text_for_run("live"), "new terminal response");
+                    } else {
+                        assert!(!chat.pending_reattach.get_untracked());
+                        assert!(chat
+                            .messages
+                            .get_untracked()
+                            .iter()
+                            .any(|row| row.content == "previous durable answer"));
+                        assert_eq!(chat.assistant_text_for_run("live"), "prefix history trace ");
+                        assert_eq!(chat.reasoning_text.get_untracked(), "current thoughts");
+                        assert_eq!(
+                            chat.context_usage.get_untracked(),
+                            Some(crate::views::chat::state::ContextUsage::Current(
+                                shared_ui_logic::transcript::project_occupancy(
+                                    Some(42),
+                                    Some(100),
+                                    None
+                                )
+                            ))
+                        );
+                        assert_eq!(sessions.route_lookup("live"), Some(conv));
+                        emit("response_chunk", json!({"delta": "suffix"}));
+                        assert_eq!(
+                            chat.assistant_text_for_run("live"),
+                            "prefix history trace suffix"
+                        );
+                    }
+                })
+            });
+            owner.cleanup();
+        }
+    }
+
+    #[test]
+    fn reattach_shows_only_distinct_or_terminal_interruption_notices() {
+        use futures::{pin_mut, poll};
+        use serde_json::json;
+
+        for (active, previous, notice) in [
+            (Some("live"), "live", false),
+            (Some("live"), "earlier", true),
+            (None, "live", true),
+        ] {
+            let owner = leptos::prelude::Owner::new();
+            owner.with(|| futures::executor::block_on(async {
+                let (dash, chat, sessions, mut rpc) = recovery_rpc_fixture();
+                let conv = sessions.adopt_session(chat, "main", RECOVERY_SESSION, || "Chat".into());
+                chat.session_key.set(Some(RECOVERY_SESSION.into()));
+                if let Some(run) = active {
+                    sessions.bind_run(run, conv, Some(RECOVERY_SESSION));
+                    chat.start_assistant_message(run);
+                }
+                let recovery = crate::state::reattach::reattach_after_connect(
+                    dash, chat, sessions, None, crate::i18n::Locale::en, 7,
+                );
+                pin_mut!(recovery);
+                assert!(poll!(&mut recovery).is_pending());
+                rpc.try_recv().unwrap().response_tx.send(Ok(json!({
+                    "running_seq": 11, "running_sessions": active.map(|_| RECOVERY_SESSION).into_iter().collect::<Vec<_>>()
+                }))).unwrap();
+                assert!(poll!(&mut recovery).is_pending());
+                rpc.try_recv().unwrap().response_tx.send(Ok(json!({
+                    "active_run": active, "session": {"last_run": {"run_id": previous, "disposition": "interrupted"}},
+                    "messages": [{"role": "assistant", "content": "history", "context_tokens": 10}]
+                }))).unwrap();
+                assert!(poll!(&mut recovery).is_ready());
+                assert_eq!(chat.messages.get_untracked().iter().any(|row| row.id == "last-run-notice"), notice);
+            }));
+            owner.cleanup();
+        }
+    }
+
+    #[test]
+    fn reattach_completes_without_waiting_for_optional_context_estimate() {
+        use futures::{pin_mut, poll};
+        use serde_json::json;
+
+        let owner = leptos::prelude::Owner::new();
+        owner.with(|| {
+            futures::executor::block_on(async {
+                let (dash, chat, sessions, mut rpc) = recovery_rpc_fixture();
+                sessions.adopt_session(chat, "main", RECOVERY_SESSION, || "Chat".into());
+                chat.session_key.set(Some(RECOVERY_SESSION.into()));
+                let recovery = crate::state::reattach::reattach_after_connect(
+                    dash,
+                    chat,
+                    sessions,
+                    None,
+                    crate::i18n::Locale::en,
+                    7,
+                );
+                pin_mut!(recovery);
+                assert!(poll!(&mut recovery).is_pending());
+                rpc.try_recv()
+                    .unwrap()
+                    .response_tx
+                    .send(Ok(json!({
+                        "running_seq": 11, "running_sessions": []
+                    })))
+                    .unwrap();
+                assert!(poll!(&mut recovery).is_pending());
+                rpc.try_recv()
+                    .unwrap()
+                    .response_tx
+                    .send(Ok(json!({
+                        "messages": [{"role": "user", "content": "restored question"}]
+                    })))
+                    .unwrap();
+                assert!(poll!(&mut recovery).is_ready());
+                assert!(!chat.pending_reattach.get_untracked());
+                assert_eq!(
+                    chat.messages.get_untracked()[0].content,
+                    "restored question"
+                );
+            })
+        });
+        owner.cleanup();
+    }
+
+    #[test]
+    fn reattach_preserves_attachment_labels_for_exact_active_and_queued_receipts() {
+        use crate::views::chat::state::PendingAttachment;
+        use futures::{pin_mut, poll};
+        use serde_json::json;
+
+        let owner = leptos::prelude::Owner::new();
+        owner.with(|| futures::executor::block_on(async {
+            let (dash, chat, sessions, mut rpc) = recovery_rpc_fixture();
+            let conv = sessions.adopt_session(chat, "main", RECOVERY_SESSION, || "Chat".into());
+            chat.session_key.set(Some(RECOVERY_SESSION.into()));
+            for (run_id, label) in [("active", "active.txt"), ("queued", "queued.txt"), ("different", "unmatched.txt")] {
+                let row = chat.push_user_message_with_attachments("same question", &[PendingAttachment {
+                    name: label.into(), mime_type: "text/plain".into(), data_base64: String::new(), size: 0,
+                }]);
+                chat.bind_attachment_row(&row, run_id);
+            }
+            sessions.bind_run("active", conv, Some(RECOVERY_SESSION));
+            chat.active_run_id.set(Some("active".into()));
+            let recovery = crate::state::reattach::reattach_after_connect(
+                dash, chat, sessions, None, crate::i18n::Locale::en, 7,
+            );
+            pin_mut!(recovery);
+            assert!(poll!(&mut recovery).is_pending());
+            rpc.try_recv().unwrap().response_tx.send(Ok(json!({
+                "running_seq": 11, "running_sessions": [RECOVERY_SESSION]
+            }))).unwrap();
+            assert!(poll!(&mut recovery).is_pending());
+            rpc.try_recv().unwrap().response_tx.send(Ok(json!({
+                "active_run": "active", "pending": [{"run_id": "queued", "ahead": 1}],
+                "messages": [
+                    {"role": "user", "content": "same question"},
+                    {"role": "user", "content": "same question", "run_id": "active", "author_user_id": "member"}
+                ]
+            }))).unwrap();
+            assert!(poll!(&mut recovery).is_ready());
+            assert!(!chat.pending_reattach.get_untracked());
+            let rows = chat.messages.get_untracked();
+            let users = rows.iter().filter(|row| row.role == "user").collect::<Vec<_>>();
+            assert_eq!(users.len(), 3);
+            assert!(users.iter().all(|row| row.content == "same question"));
+            assert!(users[0].attachments.is_empty());
+            assert_eq!(users[1].attachments[0].name, "active.txt");
+            assert_eq!(users[1].author_user_id.as_deref(), Some("member"));
+            assert_eq!(users[2].attachments[0].name, "queued.txt");
+        }));
+        owner.cleanup();
+    }
+
+    #[test]
+    fn delayed_history_estimate_respects_selection_application_and_real_usage() {
+        use crate::components::chat_sidebar::{update_history_estimate, HistorySelection};
+        use crate::views::chat::state::ContextUsage;
+        use futures::{pin_mut, poll};
+        use serde_json::json;
+        use shared_ui_logic::transcript::project_occupancy;
+
+        for change in ["none", "usage", "apply", "window", "epoch"] {
+            let owner = leptos::prelude::Owner::new();
+            owner.with(|| {
+                futures::executor::block_on(async {
+                    let (dash, chat, sessions, mut rpc) = recovery_rpc_fixture();
+                    sessions.adopt_session(chat, "main", RECOVERY_SESSION, || "Chat".into());
+                    chat.session_key.set(Some(RECOVERY_SESSION.into()));
+                    let selection = HistorySelection::capture(dash, chat, sessions, Some(7));
+                    let estimate = update_history_estimate(dash, chat, sessions, selection);
+                    pin_mut!(estimate);
+                    assert!(poll!(&mut estimate).is_pending());
+                    let request = rpc.try_recv().unwrap();
+                    assert_eq!(request.method, "chat.context_estimate");
+                    let real = ContextUsage::Current(project_occupancy(Some(81), Some(100), None));
+                    match change {
+                        "usage" => chat.context_usage.set(Some(real)),
+                        "apply" => chat
+                            .history_apply_revision
+                            .update(|revision| *revision += 1),
+                        "window" => chat.history_limit.update(|limit| *limit += 1),
+                        "epoch" => dash.connection_epoch.set(8),
+                        _ => {}
+                    }
+                    request
+                        .response_tx
+                        .send(Ok(json!({"used_tokens": 8, "window_tokens": 100})))
+                        .unwrap();
+                    assert!(poll!(&mut estimate).is_ready());
+                    let expected = match change {
+                        "none" => Some(ContextUsage::Estimate(project_occupancy(
+                            Some(8),
+                            Some(100),
+                            None,
+                        ))),
+                        "usage" => Some(real),
+                        _ => None,
+                    };
+                    assert_eq!(chat.context_usage.get_untracked(), expected);
+                })
+            });
+            owner.cleanup();
+        }
+    }
+
+    #[test]
     fn reattach_without_selection_only_requires_the_running_snapshot() {
         use futures::{pin_mut, poll};
         use serde_json::json;

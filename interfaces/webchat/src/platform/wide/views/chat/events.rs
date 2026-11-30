@@ -1184,6 +1184,10 @@ pub fn subscribe_run_events(
             return;
         };
 
+        if matches!(event_type, "run_complete" | "run_error") {
+            chat.live_terminal_revision
+                .update(|revision| *revision = revision.wrapping_add(1));
+        }
         match event_type {
             "run_queued" => {
                 // Backfill the key exactly like `run_accepted` does, for the
