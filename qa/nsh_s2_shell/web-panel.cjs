@@ -1684,14 +1684,22 @@ async function verifySubagents(page, frames, step, shot) {
   step('dashboard_subagents', { narrowWidth: 390, reads: frames.length, localFilterAndSort: true });
 }
 
-async function verifyGatewayBehavior(page, frames, step, shot) {
-  await page.setViewportSize({ width: 390, height: 844 });
+async function verifyGatewayBehavior(page, frames, step, shot, legacyWidth) {
+  const width = legacyWidth ?? 390;
+  await page.setViewportSize({ width, height: 844 });
   const entry = new URL('/v1/panel/', page.url());
-  const open = (section) => page.goto(`${entry.href}#/settings/${section}`);
-  await open('appearance');
+  await page.goto(`${entry.href}#/settings/appearance`);
   await page.getByText('Appearance', { exact: true }).waitFor();
   assert.equal(await page.getByText('Shortcuts', { exact: true }).count(), 0);
-  await open('behavior');
+  const behaviorHash = '#/settings/behavior';
+  if (legacyWidth) {
+    const bookmark = new URL('/settings/behavior', entry);
+    const response = await page.goto(bookmark.href);
+    assert.equal(response.request().redirectedFrom()?.url(), bookmark.href);
+    assert.equal(page.url(), `${entry.href}${behaviorHash}`);
+  } else {
+    await page.goto(`${entry.href}${behaviorHash}`);
+  }
   await page.getByRole('button', { name: 'Configure reply delivery', exact: true }).waitFor();
   await page.goBack();
   await page.getByText('Appearance', { exact: true }).waitFor();
@@ -1709,8 +1717,12 @@ async function verifyGatewayBehavior(page, frames, step, shot) {
   assert.deepEqual(frames[1].request.params, { output_mode: 'instant' });
   assert.equal(frames[1].response.result.success, true);
   assert.equal(frames[2].response.result.output_mode, 'instant');
-  await page.screenshot({ path: shot('gateway-behavior-narrow') });
-  step('gateway_behavior', { outputMode: 'instant', narrowWidth: 390, route: '#/settings/behavior', restoredByHistory: true });
+  await page.screenshot({ path: shot(legacyWidth ? 'legacy-gateway-behavior' : 'gateway-behavior-narrow') });
+  if (legacyWidth) {
+    step('legacy_behavior_bookmark', { outputMode: 'instant', width, path: '/settings/behavior', restoredByHistory: true });
+    return;
+  }
+  step('gateway_behavior', { outputMode: 'instant', narrowWidth: 390, route: behaviorHash, restoredByHistory: true });
   await page.getByLabel('Settings', { exact: true }).first().click();
   await page.waitForURL(entry.href);
   await page.setViewportSize({ width: 1100, height: 720 });
@@ -2154,6 +2166,11 @@ async function run(fixturePath) {
     }
     await page.getByText(fixture.gateway_logs ? LOG_INFO : 'Gateway: healthy').waitFor({ timeout: 30000 });
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, logRequests, step, shot);
+    if (fixture.preview_bookmarks && fixture.gateway_behavior) {
+      await verifyGatewayBehavior(page, behaviorFrames, step, shot, width);
+      report.ok = true;
+      return;
+    }
     if (fixture.preview_bookmarks && !fixture.gateway_logs) {
       const memoryPage = await context.newPage();
       const memoryFrames = recordRpcFrames(memoryPage, 'memory.listFacts');

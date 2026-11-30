@@ -160,6 +160,10 @@ pub(in crate::gateway::server) fn routes(
                     "/dashboard/memory",
                     get(|query| preview_bookmark(query, "/v1/panel/#/memory?view=table")),
                 )
+                .route(
+                    "/settings/behavior",
+                    get(|query| preview_bookmark(query, "/v1/panel/#/settings/behavior")),
+                )
                 .route_layer(crate::gateway::middleware::RedactQueryLayer::new()),
         )
     } else {

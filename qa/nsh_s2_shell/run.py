@@ -543,7 +543,8 @@ def receipt(args):
         'web_transport': 'tls_terminating_proxy' if args.reverse_proxy else 'native_tls',
         'web_index_sha256': sha256(args.web / 'index.html'),
     }
-    preview_memory = args.preview_bookmarks and not (args.gateway_logs or args.legacy_credentials)
+    preview_behavior = args.preview_bookmarks and args.gateway_behavior
+    preview_memory = args.preview_bookmarks and not (args.gateway_logs or args.legacy_credentials or preview_behavior)
     with ExitStack() as resources:
         directory = resources.enter_context(tempfile.TemporaryDirectory(
             prefix='aleph-s2-', dir=None if args.web_only else '/tmp'))
@@ -971,6 +972,8 @@ verified = true'''), encoding='utf-8')
                     report['subject_matches_desktop'] = web_key.rsplit(':', 1)[1] == key.rsplit(':', 1)[1]
                 if args.legacy_credentials:
                     print('PASS web: legacy ticket and shared token, stored credentials and same-origin NSH pairing', flush=True)
+                elif preview_behavior:
+                    print('PASS web: legacy Behavior bookmark, navigation history and persisted reply delivery', flush=True)
                 elif preview_memory:
                     print('PASS web: legacy Memory bookmark, pairing, reload and navigation history', flush=True)
                 else:
