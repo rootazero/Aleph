@@ -251,6 +251,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "approval.expired",
     aleph_protocol::artifact::TOPIC,
     crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
+    "cron.job.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
     "connection.warning",

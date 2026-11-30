@@ -75,6 +75,10 @@
 
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
+- [x] Core 将 `cron.job.changed` 限于管理员。事件分类、连接准入和 v1 路由 65 项通过，真实 Chromium WebSocket 单跑通过。旧 Cron 管理员跨窗口刷新通过，成员收到零条通知。 / The Core restricts `cron.job.changed` to operators. The focused suite passed 65 tests and the separately run Chromium WebSocket check passed. The legacy Cron browser verified cross-window refresh and zero member notifications. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#core-变更事件范围复验--core-change-event-scope-retest)
+
+- [x] NSH 候选 Cron 在 390/1100 px 双 TLS 实测跨窗口刷新、保留草稿、退出编辑后读回和成员隔离。 / The staged NSH Cron passed cross-window refresh, draft retention, refresh after closing the editor and member isolation in all four width and TLS combinations. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选-cron-跨窗口更新--candidate-cron-cross-window-refresh)
+
 - [x] Terminal 和 Gateway 扩大回归实际通过 70 项，另单跑默认忽略的真实 Chromium WebSocket 准入检查通过。 / A fresh Core build passed 70 Terminal and Gateway tests and the separately invoked live Chromium WebSocket admission test. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#terminal-主题守卫复验--terminal-topic-guard-verification)
 
 - [x] 候选运行时从干净目录下载并安装 Obscura v0.2.7，验证就绪、可执行文件摘要及 member 隔离。 / The candidate downloaded and installed Obscura v0.2.7 from a clean runtime directory, verified its executable hash and showed Ready only to the operator. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选实际安装-obscura--candidate-installs-obscura)

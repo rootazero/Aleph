@@ -29,7 +29,9 @@ S6 的候选签名工作流已通过本地夹具校验。正式公钥下的同�
 
 旧 `/dashboard/cron` 在 1100 px 提供 Cron 编辑与运行历史，operator 改名持久化，独立 member 读取被 Core 拒绝。390 px 的同一地址显示 Dashboard 菜单。 / The legacy Cron URL exposed its editor and run history at 1100 px. The operator's rename persisted and Core denied the separate member's read. The 390 px layout showed the Dashboard menu. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-cron-入口--legacy-cron-entry)
 
-旧 Cron 测试也验证另一管理员窗口实时读回和显示新名称。已配对成员的列表读取被拒，变更事件仍包含任务 ID。 / The second legacy operator window displayed the new name without navigating. The paired member received a change event with the job ID despite a denied list read. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-cron-跨窗口更新--legacy-cron-cross-window-refresh)
+旧 Cron 测试验证另一管理员窗口实时读回和显示新名称。首次测试观察到成员列表被拒后仍收到任务 ID。Core 修复后复验，管理员继续收到变更，成员收到零条通知。 / The second legacy operator window displayed the new name without navigating. The first test found a job ID in the member's change event after a denied list read. With the Core fix, the operator still received the change and the member received zero notifications. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-cron-跨窗口更新--legacy-cron-cross-window-refresh)
+
+候选 Cron 的实时更新也已在双 TLS 和两种宽度核验。另一个管理员窗口的编辑不会丢掉本窗口草稿，退出编辑后列表只重读一次并显示新名称。四个成员连接均未收到变更事件。 / Candidate Cron also passed live updates at both widths over both TLS paths. A change from another operator preserved the local draft. Closing the editor triggered one list refresh and showed the new name. No change event reached any of the four member connections. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选-cron-跨窗口更新--candidate-cron-cross-window-refresh)
 
 旧 Usage 已验证一个有数据的团队和独立成员的空列表。 / The legacy Usage table rendered the team's seeded token totals and per-agent row. An independent member received an empty directory. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
 

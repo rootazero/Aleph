@@ -515,7 +515,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn runtime_progress_obeys_connection_role_with_or_without_session_store() {
+    async fn operator_notifications_obey_connection_role_with_or_without_session_store() {
         let mut fixture = fixture(false);
         fixture
             .ctx
@@ -525,17 +525,25 @@ mod tests {
             .get_mut("bob")
             .unwrap()
             .caller_role = "operator".into();
-        let frame = json!({
-            "topic": crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
-            "data": {"name": "git", "status": "started"}
-        });
+        let frames = [
+            json!({
+                "topic": crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
+                "data": {"name": "git", "status": "started"}
+            }),
+            json!({
+                "topic": "cron.job.changed",
+                "data": {"job_id": "fixture-job", "change": "updated"}
+            }),
+        ];
         for store in [Some(fixture.store.clone()), None] {
             fixture.ctx.session_store = store;
-            assert_eq!(admit(&fixture, "alice", &frame).await, EventVerdict::Skip);
-            assert!(matches!(
-                admit(&fixture, "bob", &frame).await,
-                EventVerdict::Send(_)
-            ));
+            for frame in &frames {
+                assert_eq!(admit(&fixture, "alice", frame).await, EventVerdict::Skip);
+                assert!(matches!(
+                    admit(&fixture, "bob", frame).await,
+                    EventVerdict::Send(_)
+                ));
+            }
         }
     }
 

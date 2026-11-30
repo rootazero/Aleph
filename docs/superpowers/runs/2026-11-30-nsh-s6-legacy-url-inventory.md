@@ -115,6 +115,42 @@ Two independently paired operator browsers and one paired member used the same p
 | Chromium report | `c56b26539bb8807d07b84d1dc73ab8b20026d2b674016d79b227824a289a2f97` |
 | Shutdown transcript | `3d777c1e57bb9b03c8a84970c193aa2d832f419846f9dcd71524df983f053aeb` |
 
+### Core 变更事件范围复验 / Core change event scope retest
+
+从 `91f28a51c` 应用下列 Core 补丁并按锁文件构建发布版。在相同 1100 px 原生 TLS 旧 Cron 操作中，第二个管理员收到一条变更帧并显示改名。成员的列表请求仍返回 `-32000`，收到的变更帧为零。Gateway 正常退出。
+
+The locked release build applied the Core patch below to `91f28a51c`. In the same legacy Cron flow at 1100 px over native TLS, the second operator received one change frame and displayed the new name. The member's list request returned `-32000` and no change frame reached that connection. The Gateway shut down cleanly.
+
+新编译的 Core 针对事件分类、连接准入和 v1 路由共通过 65 项，再单跑默认忽略的真实 Chromium WebSocket 测试通过。连接准入覆盖有会话库和无会话库时的管理员与成员规则。全 Gateway 测试的结果为 5133 通过、8 失败、8 忽略，失败项在 Capability 事件、运行启动、旧 Chat 参数、RPC 方法台账、转录与可见性守卫。
+
+A fresh Core test build passed 65 event visibility, admission and v1 routing tests. The separately invoked Chromium WebSocket test passed. Admission coverage includes operator and member access with and without a session store. The full Gateway subset ended with 5133 passed, 8 failed and 8 ignored, with failures in capability events, run startup, legacy Chat parameters, the RPC method census, transcripts and visibility guards.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core patch | `a586dc64349391ddd5cfe24cbb208d01e20f4a2798a08a8416d0d9e2e2689b73` |
+| Core release executable | `c5ae7567e9e3728357018a9cc6f870fc5fac1f63335e10082f205537191db260` |
+| Chromium report | `f6c821bd90ad61687bfc4336bdeb6c8b96d32572ac8d1f6cb0d0ca938f36e7a8` |
+| Targeted Core admission tests | `3303e02e692b79b77a45d77a9acac9c95ec8a639cb1a534f70633abf095e6aa1` |
+| Final targeted Core suite | `e226ad5144c9e0bbf220cd80066684f5c97e278eec9d43266dbcb91b9ccdb73c` |
+| Final Chromium WebSocket test | `0e24b345f82f5d1cd4414d51ff099a1e4b902a49af8e4667700f782345d18cad` |
+| Full Gateway test transcript | `5a273691578efea62cd4c30b84e78c76e42df6a389d5c54e6ecef1fb030e84b4` |
+
+### 候选 Cron 跨窗口更新 / Candidate Cron cross-window refresh
+
+同一 Core 和下列 Web 构建通过原生 TLS、可信代理 TLS 与 390/1100 px 四组 Chromium 实测。两个独立管理员分别执行改名和观察。观察窗口第一次接到变更后读取并显示新名称，第二次变更到达时保留正在编辑的草稿，退出编辑后仅增一次列表读取并显示第二个名称。配对成员四组均得到 `-32000`，收到的变更帧均为零。Panel 177 项测试、Web host 48 项测试通过。
+
+The same Core and the Web build below passed all four Chromium combinations of native/proxy TLS and 390/1100 px. Two separate operators edited and observed the job. The observing window displayed the first rename after a refresh, kept its draft when the second change arrived and made one additional list read after closing the editor. The paired member received `-32000` and zero change frames in every run. All 177 Panel tests and 48 Web host tests passed.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Panel patch | `1a64c30119fa6ef4dc17c361a57a791d78c21255a93cd596420d6f6eae14ebd1` |
+| Web `index.html` | `2932548a7bc9a0e40486fc8adaccc4020fc7a1d41ebaf9f245c6ba9f222d5aa6` |
+| Panel and Web host tests | `bcd3089ade0326d6340e6772a10c847f2a70010cca5a26f0c8189f4019c42d` |
+| Native TLS, 390 px | `92721b290427fb0d8ea627cd670da6ae6b3f84be4c928b0289be7627c368977e` |
+| Native TLS, 1100 px | `72f64f8b647bdb2021a9cbacf646e537c2c5f03bb1aac5d1e81249f0b6f254fd` |
+| Trusted proxy TLS, 390 px | `9f7c54f121d2de685806e445b2553ce3714c9594e9d19c520aa024913ee6617c` |
+| Trusted proxy TLS, 1100 px | `335a5c933d2a1fcd2dbe265e4e75a9d678aa38a1825f7e22f2aa30e360773d54` |
+
 ## 候选 Cron 双视口 / Candidate Cron at both widths
 
 修正 Chromium 夹具：定时任务详情和编辑从显式视口参数读取宽度，并在业务场景内检测实际 `window.innerWidth`，无参数时沿用 390 px。使用页面片段 `#/dashboard/tasks` 进入候选，在原生 TLS 与可信代理 TLS 各跑 390 和 1100 px。四组均读回禁用任务及已有运行历史，完成新建、改名、保留既有失败告警和清除告警，并通过 Core 与 SQLite 核对。候选表面在显式 `/v1/panel/` 下验收，旧路径改向和独立 Heartbeat 另有门槛。
