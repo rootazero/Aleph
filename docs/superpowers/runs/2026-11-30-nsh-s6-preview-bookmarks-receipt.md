@@ -37,4 +37,19 @@
 | Proxy TLS, 390 px | `d073abd0dd5b8768212d91a29a89669ee8286f0f3efcd986b4a288d80906534b` |
 | Proxy TLS, 1100 px | `23163099c5a875beb77c6876d7f21d5e1a586d66450d9554e447a8c3e6ae8dea` |
 
+## 回复行为书签 / Reply behavior bookmark
+
+在相同显式预览配置下，旧 `/settings/behavior` 的无查询 URL 返回同源临时跳转 `/v1/panel/#/settings/behavior`。四个隔离 Chrome 会话均从旧 URL 直达并验证历史恢复。用户选择完整回复，观察真实 `behavior_config.update` 返回 `output_mode: instant`，重载后重新读到该模式，隔离 `config.toml` 也持久化同一值。查询与末尾斜杠仍走旧入口。 / The explicitly enabled preview temporarily redirects the queryless Behavior bookmark to the same-origin panel route. Four isolated Chrome sessions verified direct entry and browser history. Selecting Complete reply produced `output_mode: instant` in Core, and reload and the fixture `config.toml` both confirmed persistence. Requests with a query or a trailing slash follow the legacy entry.
+
+构建基线 / Build base `3d69f081bec2c89b3df5794610209748184e6ab3`。Gateway 补丁 SHA-256 / Gateway patch SHA-256 `d82d56749471e039ad811eae557dbb33bda0b7a5c782406ec85292312160dfbd`。Core SHA-256 `5c54a2c0add37ec06809ecee91c66a730c240cd2846696976f80446ec3975955`。同源 Wasm SHA-256 / Same-origin Wasm SHA-256 `f568807e32d5a4e70f66960e675183a45c3063e260022782dbf3177c6b2df897`。
+
+| 浏览器报告 / Browser report | SHA-256 |
+| --- | --- |
+| Native TLS, 390 px | `cf23facd3b398547adfeea06e4dabddfb34c632d8cad4e26ac47476ffc688fb3` |
+| Native TLS, 1100 px | `31acc957d6baedd7d606b3205fa576e121575fb0f84408366562ae067fdd26f8` |
+| Proxy TLS, 390 px | `8403e6519ac09b160f90b12a8f810e4fb5722e620b24930f46c89ead3ea9ae25` |
+| Proxy TLS, 1100 px | `620693b463d3d4a78aa08ddd66b56b472bbacdf684d2ce5307d37a1f85bd883d` |
+
+原生路由定向测试 `preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry` 通过 1 项，覆盖默认关闭、启用后同源临时跳转，以及查询与末尾斜杠回落。日志 SHA-256 为 `fd3f91737e90e9a8bace44e413ac70dd102f25b017960cc2960f0e06709c0ab4`。 / The focused native router test passed and covered opt-in, the temporary same-origin redirect, and legacy fallback for query strings and a trailing slash. The log hash is recorded above.
+
 正式 URL 矩阵继续跟踪其他书签、查询语义、会话、设备凭据迁移和独立消费者。 / The formal URL matrix still tracks other bookmarks, query semantics, sessions, device credential migration and independent consumers.

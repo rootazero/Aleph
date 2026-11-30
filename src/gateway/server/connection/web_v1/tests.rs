@@ -559,12 +559,16 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
     };
     let default = get_panel(build_router(&gateway), "/dashboard/logs").await;
     assert!(!default.headers().contains_key(header::LOCATION));
+    let behavior_default = get_panel(build_router(&gateway), "/settings/behavior").await;
+    assert_eq!(behavior_default.status(), default.status());
+    assert!(!behavior_default.headers().contains_key(header::LOCATION));
 
     gateway.config.panel_web_preview_bookmarks = true;
     let app = build_router(&gateway);
     for (url, destination) in [
         ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
         ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
+        ("/settings/behavior", "/v1/panel/#/settings/behavior"),
     ] {
         let response = get_panel(app.clone(), url).await;
         assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
@@ -574,6 +578,9 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
     for url in [
         "/dashboard/logs?bt=fixture",
         "/dashboard/logs?token=fixture",
+        "/settings/behavior?bt=fixture",
+        "/settings/behavior?view=fixture",
+        "/settings/behavior/",
         "/dashboard/trace",
     ] {
         let response = get_panel(app.clone(), url).await;
