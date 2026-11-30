@@ -704,17 +704,30 @@ mod tests {
             assert!(stop_at < teardown_at, "PTY stop must precede {teardown}");
         }
 
+        let terminal_src =
+            include_str!("../../../../capability/tool_adapters.rs").replace('\r', "");
+        let terminal_prefix = alephcore::utils::source_scan::production_prefix(&terminal_src);
+        let terminal = alephcore::utils::source_scan::code_text(&terminal_prefix);
+        let (submit, shutdown) = terminal
+            .split_once("fn submit_terminal_shutdown(")
+            .and_then(|(_, source)| source.split_once("fn shutdown_terminal(&self)"))
+            .expect("the terminal source must own shutdown submission and settlement");
+        assert!(submit.contains(".map(|manager| manager.submit_disable())"));
+        assert!(shutdown.contains(
+            "if let Some(receipt) = self.submit_terminal_shutdown()? {\n            receipt.wait().await?;"
+        ));
+
         let pty_src = include_str!("../../../../gateway/pty/manager.rs").replace('\r', "");
         let pty_prefix = alephcore::utils::source_scan::production_prefix(&pty_src);
         assert!(pty_prefix.len() < pty_src.len());
         let pty = alephcore::utils::source_scan::code_text(&pty_prefix);
-        for stop_edge in [
-            "let cleanup = self.close_all_checked()",
-            "let generation = self.begin_stop()?",
-            "poll_fn(|cx| self.poll_stop(generation, cx)).await",
-            "Pin::new(&mut owned.handle).poll(cx)",
-        ] {
-            assert!(pty.contains(stop_edge), "PTY stop must retain {stop_edge}");
-        }
+        assert!(pty.contains("self.runtime.submit_disable()"));
+
+        let provider_src =
+            include_str!("../../../../gateway/pty/provider/reconcile.rs").replace('\r', "");
+        let provider_prefix = alephcore::utils::source_scan::production_prefix(&provider_src);
+        let provider = alephcore::utils::source_scan::code_text(&provider_prefix);
+        assert!(provider.contains("self.submit_intent(false, None, false)"));
+        assert!(provider.contains("let result = time::timeout(CONFIG_WAIT, self.result).await"));
     }
 }
