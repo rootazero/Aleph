@@ -214,6 +214,34 @@ test("Dashboard reads scoped metrics and rescans the Core runtime inventory", as
   await app.waitFor("Gateway: healthy");
 });
 
+test("Runtimes consumes install progress and reloads the resolved inventory", async () => {
+  const runtime = { name: "git", status: "missing", deps: [], supported_on_current_os: true };
+  const app = await openPanel({ host: { handlers: gateway({
+    "runtimes.list": () => ({ runtimes: [runtime] }),
+    "runtimes.install": params => {
+      expect(params).toEqual({ capability: "git" });
+      return { accepted: true };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open runtimes");
+  await app.waitFor("Install git");
+  await app.press("Install git");
+  await app.waitFor("Installing git…");
+  const progress = (status: string, error?: string) => app.host.send("aleph.event", {
+    topic: "runtimes.install.progress", data: { step: "git", status, error },
+  });
+  await progress("started");
+  await progress("failed", "Fixture install failed");
+  await app.waitFor("Fixture install failed");
+  await app.press("Install git");
+  runtime.status = "ready";
+  await progress("done");
+  await app.waitFor("Ready");
+  expect(app.shows("Install git")).toBe(false);
+  expect(rpcCalls(app, "runtimes.install")).toBe(2);
+});
+
 test("Scheduled jobs shows scoped history and confirms status changes through Core", async () => {
   const job = { id: "job-qa", name: "Release notes", enabled: false, parked: false,
     schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main",

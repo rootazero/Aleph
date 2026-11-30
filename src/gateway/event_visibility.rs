@@ -764,7 +764,6 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         | "extension.reloaded"
         | "memory.reembed.progress"
         | "memory.reembed.completed"
-        | crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC
         | "agent.lifecycle.registered"
         | "agent.lifecycle.deleted"
         | "agent.lifecycle.bound"
@@ -783,6 +782,9 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         | crate::gateway::handlers::generation_providers::GENERATION_PROVIDERS_CHANGED_TOPIC => {
             SessionIdentity::OperatorOnly
         }
+
+        // Installation uses an operator RPC and its progress can contain host diagnostics.
+        crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC => SessionIdentity::OperatorOnly,
 
         // The `workspace.` RPC family is admin-gated in `method_admin.rs` so a
         // member cannot enumerate workspaces; broadcasting the ids on the event
@@ -2874,6 +2876,12 @@ mod tests {
                 "`{topic}` with no payload names nobody; fail closed"
             );
         }
+    }
+
+    #[test]
+    fn runtime_install_progress_is_operator_only() {
+        let topic = crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC;
+        assert_eq!(session_identity_of(topic, None), SessionIdentity::OperatorOnly);
     }
 
     /// The unregistered names below matter more than any real topic would:
