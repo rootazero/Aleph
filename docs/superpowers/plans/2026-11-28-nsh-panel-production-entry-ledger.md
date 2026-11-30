@@ -73,7 +73,7 @@ Debian 13.8 的独立桌面已启动同一 Ubuntu 整包，验证当前 Leptos �
 
 Ubuntu 整包内的 Core 和 provider 已在 Debian 13.8 完成保留 `/terminal` 全套用例，实测仍加载旧 Wasm。 / The full retained Terminal fixture passed against the extracted Ubuntu archive and still loads the legacy Wasm. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#ubuntu-整包中的-terminal--terminal-from-the-ubuntu-archive)
 
-Terminal 所有者守卫独立验证现存两处 actor 比较，分别用于当前会话与退出日志查询。 / The isolated Terminal ownership guard verified the two remaining actor comparisons for live sessions and the exit journal. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#terminal-所有者调用点--terminal-ownership-call-sites)
+Terminal 所有者守卫独立验证现存两处 actor 比较，分别用于当前会话与退出日志查询。新构建通过 57 项 Core 测试与两项整包原生 provider 验证。 / The Terminal ownership guard verified the two actor comparisons for live sessions and the exit journal. The fresh build passed 57 Core tests and two checks with the packaged native provider. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#terminal-所有者调用点--terminal-ownership-call-sites)
 
 Terminal 两个发布点复用协议主题常量，Core 主题守卫重新可解析。Terminal、事件分类、连接准入和 v1 路由 70 项测试通过，另有真实 Chromium WebSocket 检查通过。 / The two Terminal publications use their protocol topic constants directly. The fresh Core suite passed 70 tests and the separate live Chromium WebSocket check passed. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#terminal-主题守卫复验--terminal-topic-guard-verification)
 
