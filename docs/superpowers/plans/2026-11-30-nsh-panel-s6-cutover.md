@@ -8,7 +8,9 @@
 
 **技术栈 / Tech stack** — 锁定 Rust/Cargo、NSH 0.7.2、SQLite、Web v1 TLS、Playwright、GTK/WebKitGTK、Windows MSVC。 / Locked Rust/Cargo, NSH 0.7.2, SQLite, Web v1 TLS, Playwright, GTK/WebKitGTK and Windows MSVC.
 
-**依据 / Specs** — [迁移设计 / Migration design](../specs/2026-11-28-nsh-panel-full-migration-design.md) · [S5 计划 / S5 plan](2026-11-29-nsh-panel-s5-continuation.md) · [生产入口台账 / Entry ledger](2026-11-28-nsh-panel-production-entry-ledger.md) · [发布契约 / Release](../../reference/RELEASE.md)
+**依据 / Specs** — [可行性总纲 / Feasibility assessment](../../research/2026-11-28-nsh-panel-wasm-replacement-feasibility.md) · [迁移设计 / Migration design](../specs/2026-11-28-nsh-panel-full-migration-design.md) · [S5 计划 / S5 plan](2026-11-29-nsh-panel-s5-continuation.md) · [生产入口台账 / Entry ledger](2026-11-28-nsh-panel-production-entry-ledger.md) · [发布契约 / Release](../../reference/RELEASE.md)
+
+**退役范围 / Retirement scope** — 桌面切换后，主 Panel 通过原生 `AppView` 呈现。浏览器使用官方 NSH Web 目标，继续加载 `nsh.wasm`。从整包移除旧 Leptos 资产需要逐一核验 `aleph-server` 提供的正式 Web、Terminal、Viewer 和 DOM 扩展路径。桌面包的 WebView 依赖由仍使用它的窗口和预览单独决定。 / After the desktop cutover, the main Panel will render in native `AppView`. Browsers will continue to load `nsh.wasm` from the official NSH Web target. Removing the legacy Leptos assets from a package requires checking each production Web, Terminal, Viewer and DOM extension path served by `aleph-server`. Desktop WebView dependencies follow the windows and previews that still use them.
 
 ## 约束 / Global constraints
 
