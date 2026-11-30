@@ -385,3 +385,82 @@ impl ExecutionJournal {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::in_process::InProcessActorSessionService;
+    use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+
+    #[tokio::test]
+    async fn missing_admission_and_revoked_authorization_both_prevent_handler_entry() {
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let service = Arc::new(InProcessActorSessionService::new(Arc::new(
+            SqliteEventStore::new(conn),
+        )));
+        let session = SessionId::main("execution-journal-test");
+        let key = ToolExecutionKey {
+            turn_id: Uuid::new_v4(),
+            call_id: "invocation".into(),
+        };
+        let journal = ExecutionJournal::new(service.clone(), session.clone(), key.clone());
+        let invoke = |validate: fn() -> Result<(), ToolError>| {
+            ExecutionJournal::invoke::<()>(
+                Some(journal.clone()),
+                CapabilityId {
+                    namespace: TOOL_NAMESPACE.into(),
+                    name: "fixture".into(),
+                },
+                ToolExecutionInputEvidence::Withheld,
+                Some(3),
+                validate,
+                async { panic!("refused invocation entered its handler") },
+            )
+        };
+
+        let missing = ExecutionJournal::scope(Some(journal.clone()), invoke(|| Ok(()))).await;
+        assert!(missing.is_err());
+        assert!(service
+            .get_events(&session, None, None)
+            .await
+            .unwrap()
+            .is_empty());
+
+        journal
+            .open(SessionEvent::ToolCallRequested {
+                turn_id: key.turn_id,
+                call_id: key.call_id,
+                name: "fixture".into(),
+                input: serde_json::Value::Null,
+                identity: None,
+                at: now_ms(),
+            })
+            .await
+            .unwrap();
+        let refused = ExecutionJournal::scope(
+            Some(journal.clone()),
+            invoke(|| {
+                Err(ToolError::PermissionDenied {
+                    name: "fixture".into(),
+                    reason: "lease revoked".into(),
+                })
+            }),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(refused, Err(ToolError::PermissionDenied { .. })));
+        let events = service.get_events(&session, None, None).await.unwrap();
+        let SessionEvent::ToolExecutionAdmitted { attempt, .. } = &events[2].event else {
+            panic!("admission must precede the refusal without entering the handler");
+        };
+        assert_eq!(attempt.input, ToolExecutionInputEvidence::Withheld);
+        assert!(
+            matches!(&events[3].event, SessionEvent::ToolExecutionSettled {
+            attempt_id,
+            settlement: ToolExecutionSettlement::AuthorizationRefusedBeforeEntry,
+            ..
+        } if *attempt_id == attempt.attempt_id)
+        );
+    }
+}
