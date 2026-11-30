@@ -18,23 +18,19 @@
 //!
 //! # Idempotence
 //!
-//! [`repair_boundary`] appends exactly the repairs its argument reduction
-//! names. It does **not** re-read the log to decide — the caller does, and that
-//! is what makes a second call a no-op: once the first pass appended a
-//! `ToolError` per dangling call, a reduction taken over the re-read log has no
-//! dangling calls left and `repairs_for` returns an empty vector. Reducing
-//! inside would hide a caller that repairs from a stale reduction.
-//!
-//! The append itself is still a read-then-append (`load_head_seq`, then N
-//! appends), so two concurrent repairs of one session would both compute the
-//! same set. Serialising that is the caller's job — `ResumeCoordinator` holds
-//! its `in_flight` slot across the whole candidate, and the team path holds the
-//! dispatcher's task-row lock.
+//! [`repair_boundary`] answers the requests its argument reduction names.
+//! For tracked requests, SQLite rechecks the execution classification and
+//! absence of a deliverable in the same transaction as the repair. A stale
+//! classification refuses repair so the caller can re-read the recovery snapshot.
+//! Legacy repairs rely on their caller's session claim.
 
 use crate::session::events::{now_ms, ParkReason, RunOutcome, SessionEvent};
-use crate::session::reduction::{reduce_run, DanglingProvenance, RunProgress, RunReduction};
+use crate::session::reduction::{
+    reduce_recovery_run, DanglingCall, DanglingProvenance, RunProgress, RunReduction,
+};
 use crate::session::service::{SessionError, SessionId};
 use crate::session::store::SessionEventStore;
+use crate::session::tool_execution::{ToolExecutionSettlement, ToolExecutionState};
 use crate::tools::descriptor::{ReplayPolicy, ToolCallIdentity, ToolDescriptorLookup};
 
 /// One extra true sentence the caller wants every repaired call to carry.
@@ -279,18 +275,43 @@ pub fn repairs_for_with_policy(
         .map(|(i, call)| SessionEvent::ToolError {
             turn_id: call.turn_id,
             call_id: call.call_id.clone(),
-            error: boundary_repair_text_with_policy(
-                &call.tool_name,
-                call.identity.as_ref(),
-                call.provenance,
-                call.denied,
-                call.parked,
-                if i == 0 { degrade } else { None },
-                lookup,
-            ),
+            error: recovery_text(call, if i == 0 { degrade } else { None }, lookup),
             at,
         })
         .collect()
+}
+
+fn recovery_text(
+    call: &DanglingCall,
+    degrade: Option<&DegradeNote>,
+    lookup: Option<&dyn ToolDescriptorLookup>,
+) -> String {
+    let tool = &call.tool_name;
+    let mut body = match call.execution {
+        ToolExecutionState::Legacy => return boundary_repair_text_with_policy(
+            tool, call.identity.as_ref(), call.provenance, call.denied, call.parked, degrade, lookup,
+        ),
+        ToolExecutionState::Unadmitted => format!(
+            "NOT EXECUTED — this `{tool}` call did not cross the protected dispatch boundary. It has no recorded result."
+        ),
+        ToolExecutionState::Unknown => format!(
+            "OUTCOME UNKNOWN — durable evidence for this `{tool}` call could not establish its settlement. Its side effects may have landed. {VERIFY_CLOSE}"
+        ),
+        ToolExecutionState::Settled(settlement) => {
+            let status = match settlement {
+                ToolExecutionSettlement::Succeeded => "the execution owner observed success",
+                ToolExecutionSettlement::Failed => "the execution owner observed failure; side effects may have landed",
+                ToolExecutionSettlement::AuthorizationRefusedBeforeEntry => "authorization was refused before the latest attempt entered the handler",
+                ToolExecutionSettlement::Cancelled => "the execution owner observed cancellation; side effects may have landed",
+            };
+            format!("SETTLEMENT RECORDED — {status} for this `{tool}` call. The deliverable output is unavailable. {VERIFY_CLOSE}")
+        }
+    };
+    if let Some(note) = degrade {
+        body.push(' ');
+        body.push_str(&note.sentence);
+    }
+    body
 }
 
 /// Append a synthetic `ToolError` for every dangling call `reduction` names.
@@ -310,12 +331,8 @@ pub async fn repair_boundary(
     repair_boundary_with_policy(store, session, reduction, degrade, None).await
 }
 
-/// Descriptor-aware variant of [`repair_boundary`].
-///
-/// The lookup is consulted to classify each dangling call's replay
-/// eligibility against its persisted call-time identity, but Phase 2A remains
-/// fail-closed in behavior: eligible or not, the repair writes the same
-/// synthetic unknown-outcome `ToolError` and never executes a Tool.
+/// Descriptor-aware variant of [`repair_boundary`]. Legacy requests use
+/// the existing replay policy and tracked requests use their execution facts.
 pub async fn repair_boundary_with_policy(
     store: &dyn SessionEventStore,
     session: &SessionId,
@@ -330,12 +347,18 @@ pub async fn repair_boundary_with_policy(
         // for. Saying so here rather than silently dropping it.
         return Ok(RepairReport::default());
     }
-    let mut next = store.load_head_seq(session).await?.saturating_add(1);
     let mut appended = 0usize;
-    for ev in repairs {
-        store.append(session, next, &ev, now_ms()).await?;
-        next = next.saturating_add(1);
-        appended += 1;
+    for (call, event) in reduction.dangling.iter().zip(repairs) {
+        if call.execution == ToolExecutionState::Legacy {
+            let next = store.load_head_seq(session).await?.saturating_add(1);
+            store.append(session, next, &event, now_ms()).await?;
+            appended += 1;
+        } else if store
+            .append_tool_execution_repair(session, call.seq, call.execution, &event, now_ms())
+            .await?
+        {
+            appended += 1;
+        }
     }
     Ok(RepairReport { appended })
 }
@@ -393,8 +416,8 @@ pub async fn repair_and_close_abandoned(
     store: &dyn SessionEventStore,
     session: &SessionId,
 ) -> Result<AbandonReport, SessionError> {
-    let events = store.load_all_events(session).await?;
-    let reduction = reduce_run(&events).map_err(|c| SessionError::Other(c.to_string()))?;
+    let events = store.load_recovery_events(session).await?;
+    let reduction = reduce_recovery_run(&events).map_err(|c| SessionError::Other(c.to_string()))?;
     let repaired = repair_boundary(store, session, &reduction, None).await?;
 
     let mut closed_run_id = None;
@@ -411,6 +434,7 @@ pub async fn repair_and_close_abandoned(
     }
 
     let last_assistant = events
+        .events
         .iter()
         .rev()
         .take_while(|record| !matches!(record.event, SessionEvent::RunStarted { .. }))

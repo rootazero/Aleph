@@ -82,6 +82,18 @@ impl InProcessActorSessionService {
         self
     }
 
+    async fn writer_for(&self, id: &SessionId) -> Result<mpsc::Sender<ActorCommand>, SessionError> {
+        if let Some(sender) = self.sender_for(id).await {
+            return Ok(sender);
+        }
+        let wake_lock = self.wake_lock_for(id).await;
+        let _guard = wake_lock.lock().await;
+        match self.sender_for(id).await {
+            Some(sender) => Ok(sender),
+            None => self.spawn_actor(id, None).await,
+        }
+    }
+
     async fn sender_for(&self, id: &SessionId) -> Option<mpsc::Sender<ActorCommand>> {
         self.senders
             .read()
@@ -321,23 +333,30 @@ impl SessionService for InProcessActorSessionService {
         })?
     }
 
+    async fn commit_tool_execution(
+        &self,
+        id: &SessionId,
+        event: SessionEvent,
+    ) -> Result<crate::session::ToolExecutionCommit, SessionError> {
+        let sender = self.writer_for(id).await?;
+        let (tx, rx) = oneshot::channel();
+        sender
+            .send(ActorCommand::CommitToolExecution { event, reply: tx })
+            .await
+            .map_err(|_| SessionError::ActorShutdown)?;
+        // A dropped reply cannot establish which command owned a durable row.
+        rx.await.map_err(|_| {
+            SessionError::AppendOutcomeUnknown("tool execution actor reply dropped".into())
+        })?
+    }
+
     async fn emit_batch(
         &self,
         id: &SessionId,
         events: Vec<SessionEvent>,
         retire: Option<Retire>,
     ) -> Result<Vec<EventSeq>, SessionError> {
-        let sender = match self.sender_for(id).await {
-            Some(s) => s,
-            None => {
-                let wake_lock = self.wake_lock_for(id).await;
-                let _guard = wake_lock.lock().await;
-                match self.sender_for(id).await {
-                    Some(s) => s,
-                    None => self.spawn_actor(id, None).await?,
-                }
-            }
-        };
+        let sender = self.writer_for(id).await?;
         let (tx, rx) = oneshot::channel();
         sender
             .send(ActorCommand::EmitBatch {
