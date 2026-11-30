@@ -87,6 +87,55 @@ test("rejects_oversized_frame", () => {
   assert.throws(() => encodeFrame("", golden.max_payload), /empty/);
 });
 
+test("initial refusal exchanges a legacy device once and waits for verified hello", async () => {
+  const calls = [];
+  const { player, env, socket } = harness({ fetch: async (path, request) => {
+    calls.push({ path, request });
+    return { status: 204 };
+  } });
+  env.localStorage = { getItem: (key) => key === "aleph_device_token" ? "legacy-fixture" : null };
+  const host = await createHost(player, env);
+  const refused = socket();
+  refused.drop();
+  await tick();
+  assert.notEqual(socket(), refused);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, "/v1/session");
+  assert.equal(calls[0].request.credentials, "same-origin");
+  assert.equal(calls[0].request.redirect, "error");
+  assert.deepEqual(JSON.parse(calls[0].request.body), { legacy_device_token: "legacy-fixture" });
+  assert.equal((await host.call("aleph.connection")).subject, null);
+  socket().open();
+  socket().reply(hello());
+  assert.equal((await host.call("aleph.connection")).subject, "0123abcd");
+  socket().drop();
+  await host.call("aleph.connect");
+  socket().drop();
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal((await host.call("aleph.connection")).pairing, true);
+});
+
+test("legacy handoff rejection reaches pairing; a live cookie conflict retries the socket", async () => {
+  for (const status of [401, 409]) {
+    let exchanges = 0;
+    const { player, env, socket } = harness({ fetch: async () => {
+      exchanges++;
+      return { status };
+    } });
+    env.localStorage = { getItem: () => "legacy-fixture" };
+    const host = await createHost(player, env);
+    socket().drop();
+    await tick();
+    if (status === 409) {
+      assert.equal((await host.call("aleph.connection")).state, "connecting");
+      socket().drop();
+    }
+    assert.equal(exchanges, 1);
+    assert.equal((await host.call("aleph.connection")).pairing, true);
+  }
+});
+
 test("first_frame_is_hello", async () => {
   const { player, env, events, socket } = harness();
   await createHost(player, env);
