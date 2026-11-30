@@ -29,6 +29,8 @@ S6 的候选签名工作流已通过本地夹具校验。正式公钥下的同�
 
 macOS 同源归档中的 Core 读取了旧消息并续写；原地降级只显示旧消息，升级前快照可恢复原会话。 / The packaged candidate continued the old conversation. An in-place downgrade showed only its old turn, and restoring the pre-upgrade snapshot recovered it. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#macos-归档内的-core-迁移--migration-between-packaged-macos-cores)
 
+旧 Runtimes 接收安装进度，Core 已判定 Ready 时卡片仍显示安装按钮；刷新页面后可见真实版本和路径。 / The legacy runtime card showed its resolved version and executable after reload. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧运行时安装与进度--legacy-runtime-install-and-progress)
+
 Windows 同源 ZIP 与实装目录的 Core 和 Terminal provider 均通过字节校验，CLI 和卸载通过。 / The Windows ZIP and installer reproduced the release binaries, and the installed CLI and uninstall passed. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#windows-同源-zip-及安装器--windows-archive-and-installer)
 
 Windows 新旧包内 Core 的五次启动及快照恢复已通过。原地降级后旧版只显示旧轮次，候选版再启动可见两轮。 / Windows packaged Core migration preserved both turns for the candidate, and the restored snapshot reproduced the original history. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#windows-归档内的-core-迁移--migration-between-packaged-windows-cores)

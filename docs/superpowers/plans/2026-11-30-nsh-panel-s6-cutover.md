@@ -71,6 +71,7 @@
 
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
+- [x] 旧 Runtimes 的安装按钮触发实际 Core 探测和进度，重载后显示 Ready。 / Verified legacy runtime install, progress delivery and the stale card until reload. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧运行时安装与进度--legacy-runtime-install-and-progress)
 - [x] 候选 Usage 在两种 TLS 和两种视口显示 Core 团队用量和 agent 明细，并遵守成员可见性。 / Verified candidate team usage and member visibility across both TLS transports and widths. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
 - [x] 验证旧 Usage 的团队汇总、agent 明细及另一主体的空列表。 / Verified populated legacy team usage and the directory visible to a separately paired member. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
 

@@ -13,6 +13,18 @@ With preview bookmarks enabled, both queryless URLs served their legacy pages di
 | Usage screenshot | `5c0ccdfd29b47f8933fa8b5cd6b9178c6633d64d88bdef8b55e3892827e8cb9c` |
 | Runtimes screenshot | `d2bc971077617c096cd16ed1b6c6df0c79cc76bcb1250022032615e8aa130249` |
 
+## 旧运行时安装与进度 / Legacy runtime install and progress
+
+在原生 TLS、1100 px Chromium 与隔离 operator 会话中，旧 `/dashboard/runtimes` 报告 Git 缺失。点击安装后，Core 从本机探测到已有 Git，接收 `runtimes.install` 并发送 `started`、`done`。后续清单已返回 Ready，屏幕仍显示安装按钮。重新载入后卡片显示 Git 2.50.1、实际可执行路径和就绪图标。
+
+The legacy card retained its initial Missing state after the install progress and two successful Ready inventory replies. Reload rendered the resolved executable and removed the Install button. The Core reused an existing executable during this run. Download/bootstrap, failure details and candidate live rendering require separate checks.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Gateway Core | `dd5d78a3f5b5d9442978e4ec534e87720d72ed2aa0ddecd0f19fc8c4b23ee53a` |
+| Chromium report | `125822626a14c543c5aac8c1b3a47bf93f6323db7cb6c5c1d0629583358bc98a` |
+| Run transcript | `383d95c1e30dba6de0fa285f269bdd3c040a2259ef985700dbabbb06274f1d4d` |
+
 ## 有数据的团队用量 / Populated team usage
 
 使用上表 Core、独立 SQLite 和本机测试 provider，在已初始化的库写入一条合成 `provider_usage` 事件。operator 在旧 `/dashboard/usage` 选择 `S5 Agent team`，真实 `teams.usage` 返回一个成员、一次调用，页面 `main` 行逐列显示输入 382、输出 176、缓存读 7、缓存写 2、推理 19。独立配对的 member 收到 `teams.list` 空列表，界面上没有该团队和用量行。浏览器与 Core 均退出 0。
