@@ -32,3 +32,14 @@
 | --- | --- |
 | Gateway | `51706e86c414fe23aa6b6e38671ee4c384de53dff2086bdd2da953221a5f379d` |
 | Trusted proxy | `1c842a889f43d2e612cfbf029e65ef417a7ab9f0102de06f27138be408b9a01e` |
+
+## macOS Local 附件 / macOS Local attachment
+
+真实窗口内用 macOS Open 面板选择 `native-fixture.txt`，确认面板关闭且 Chat 草稿显示附件后发送。Core 归档在原生会话 `agent:main:main:s1` 中，26 字节逐字匹配，Core 正常退出。打开对话框的定位方式改为先进入夹具目录的列表视图，再验证关闭和草稿，以免把搜索框内的文件名当作附件。 / Selected the fixture with the macOS Open panel, verified that the panel closed and the draft displayed the attachment, then sent it. Core archived the exact 26 bytes under the native session and shut down cleanly. The fixture uses list view inside the fixture directory and separately checks the draft.
+
+| 对象 / Object | SHA-256 |
+| --- | --- |
+| 夹具内容 / Fixture bytes | `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5` |
+| Core · [预览书签构建 / Preview bookmark build](2026-11-30-nsh-s6-preview-bookmarks-receipt.md) | `34dd0f37eebdba2dd142abae98c5cac83a28cef6e91122e199c9ae7151c1ca1d` |
+| TSX Shell | `351bc069ba7f177b65ad672f6e2d01f13e10327c1539f45724294a4e82e7647a` |
+| 验证日志 / Verification log | `46576d1ba77ca96e0407650f9848c290560d84e0b62650da250223ed129a2a03` |
