@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
-use super::super::helpers::wait_for_graceful_shutdown;
+use super::super::helpers::{wait_for_graceful_shutdown, ShutdownRequest};
 use crate::cli::Args;
 
 /// Keeps acquired startup resources reachable until common cleanup completes.
@@ -124,24 +124,31 @@ impl StartupResources {
         daemon_shutdown: Arc<Notify>,
     ) -> Result<(), GatewayError> {
         let gateway = server.run_with_desktop_ipc_ready(control, desktop_ipc);
-        let policy = self.policy();
-        let shutdown = wait_for_graceful_shutdown(args, daemon_shutdown, shutdown, move || {
-            if let Some(policy) = policy {
-                policy.stop_admission();
-            }
-        });
-        tokio::pin!(gateway);
-        tokio::select! {
+        let request = Arc::new(ShutdownRequest::new(shutdown, self.policy()));
+        let desktop_rx = args
+            .desktop_shutdown_stdin
+            .then(|| request.spawn_desktop_reader());
+        let shutdown = wait_for_graceful_shutdown(args, daemon_shutdown, &request, desktop_rx);
+        tokio::pin!(gateway, shutdown);
+        let (result, terminal) = tokio::select! {
             biased;
-            () = shutdown => {
-                let (result, terminal) = tokio::join!(gateway, self.shutdown_terminal());
-                if let Err(error) = terminal {
-                    tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
-                }
-                result
+            () = &mut shutdown => tokio::join!(gateway, self.shutdown_terminal()),
+            result = &mut gateway => {
+                // The desktop reader can cancel while this select is polling the Gateway.
+                // Finish the shutdown side effects even if serving returned in that poll.
+                let terminal = if request.finish_serving() {
+                    shutdown.await;
+                    self.shutdown_terminal().await
+                } else {
+                    Ok(())
+                };
+                (result, terminal)
             }
-            result = &mut gateway => result,
+        };
+        if let Err(error) = terminal {
+            tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
         }
+        result
     }
 
     pub(in crate::commands::start) fn install_a2a_registry(
