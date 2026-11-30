@@ -78,6 +78,18 @@ The same conversation survived upgrade and continuation. After an in-place downg
 | Windows five-boot report | `179afaa990aea13827d0efd6c8640be894a9dc6bccee05c401cb34d184a5be91` |
 | Windows SSH transcript | `e764a29a78442e52944a0cfd43ad1c89fecccf6ffc8b2ed2da4b67b894e877f8` |
 
+### Windows 升级前已配对设备 / Windows device paired before upgrade
+
+Windows-test 在同一对归档中复用上表的 x64 Core，核验旧版先配对的 member 设备。测试使用隔离数据和随机 loopback 端口，按现有可信代理配置模拟远端来源，另用独立 operator Token 管理测试用户。升级、原地降级、重新升级及恢复旧快照后，仅提交同一设备凭据，`users.me` 均返回原 member ID 和角色。六次启动正常退出并释放端口，旧版与恢复快照各检查 11 个 SQLite 文件，三个中间阶段各检查 16 个。
+
+Windows-test reused the two x64 Core binaries above. The old release paired a member device through the trusted-proxy path on a private loopback listener, with a separate operator token for fixture setup. The original device credential recovered the same member ID and role after upgrade, in-place downgrade, a second upgrade and snapshot restoration. All six processes exited cleanly and released the listener. SQLite quick checks passed on 11 databases before upgrade and after restore, and 16 in each intervening stage. This covers Core pairing state and a modeled proxy hop. Native Remote and the signed updater retain their separate acceptance criteria.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Fixture, verified again on Windows-test | `360327fed5fa1175373c866106f11c993382b2e5fc7179068f33d6e50142870a` |
+| SSH transcript | `7eea2e5bddac38e7d51e8db8255e5698840304fc35f19f25d2f8bc16a63b4912` |
+| Report extracted from the transcript | `1d7352c142d0d8c851c3a2aad0bc1723d810eef5e844688f33a263294bfae0cc` |
+
 ## macOS 归档内的 Core 迁移 / Migration between packaged macOS Cores
 
 从旧 Tauri v26.9.1 归档和提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 的本地 NSH 归档提取 Core，以同一个隔离账户数据目录启动五次。候选能读取旧会话并继续写入。原地降级时旧 Core 只显示旧消息，重开候选后两条消息均可见。恢复升级前停机快照后，旧 Core 能读取原会话。每次退出码均为 0，端口均关闭，四个阶段记录了 SQLite 检查结果。该结果适用于包内 Core；同版本正式签名整包的安装与更新仍待验证。
