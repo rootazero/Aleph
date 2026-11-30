@@ -2864,6 +2864,8 @@ Twelve Linux restart stages passed 220 checks in total. The nine existing passin
 
 MCP `tools` and `deny` passed 18 live checks on the rebuilt server. The successful operation recorded one admission and settlement with input `Withheld`. The rejected operation recorded its request and refusal without an admission. A WebSocket `tools.invoke` probe checked the unchanged success response, its five ordered events and `chat.history` refusal for the private key. Terminal paired-device QA passed owner pagination, reconnect cursor restoration and cross-user rejection in an isolated Linux namespace. / 重建后的服务通过 MCP `tools` 和 `deny` 的 18 项实测。成功调用有一条准入和结算，输入标记为 `Withheld`。拒绝调用保存请求和拒绝交付，未记录准入。WebSocket `tools.invoke` 探测核验了成功响应格式、五条顺序写入的事件，以及 `chat.history` 对私有键的拒绝。Terminal 配对设备在隔离 Linux 命名空间内通过所有者分页、重连游标恢复和跨用户拒绝检查。
 
+On the isolated branch, all 30 Act tests passed. The scoped dispatch suite passed 299 behavioral and structural checks in a serial run, and the updated MCP call-identity census passed separately against the same worktree source. The protocol, shared UI logic and slot API packages passed 1,118 tests with four ignored. / 隔离分支的 30 项 Act 用例全部通过。Scoped 调度串行运行通过 299 项行为与结构检查，更新后的 MCP 调用身份普查使用同一工作树源码单独通过。协议、共享 UI 逻辑和 Slot API 共 1,118 项通过，4 项忽略。
+
 ### 4.13b 五维自主性加固 (Autonomy Hardening · 2026-08-08，三批)
 
 - **口语关键词**：跨会话记住进度、重启后子代理丢了、后台任务白跑、从失败里学、工具老是失败没人管、定时任务不触发、cron 改了没生效、心跳挂了没人告诉我、并行子代理超时、扇出批量全丢、团队工具认错人、`agent_type="main"` 提权、语料从没被维护过
