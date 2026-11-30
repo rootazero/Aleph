@@ -54,6 +54,8 @@
 
 ### Task 2 — 收齐原生平台证据 / Close native platform gates
 
+- [x] Ubuntu 24.04 x86_64 使用桌面 Cargo 配置重建隔离原生入口归档，Debian 13.8 实装复验单窗、Chat 输入、隐藏后 Core 健康及清理。 / Rebuilt the isolated native-entry archive with the shell Cargo config and verified the single GTK window, Chat input, hide behavior and Core cleanup on Debian 13.8. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#ubuntu-归档复验--ubuntu-archive-retest)
+
 - [x] `zou` 的活动 Windows 控制台 Session 1 可运行非提升任务，Medium 完整性与管理员组 deny-only 已实测。/ The authorized `zou` console session ran an unelevated probe with medium integrity and a deny-only Administrators group. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#windows-已授权桌面令牌--authorized-windows-desktop-token)
 
 - [x] Windows 在 PVE 跑 `python qa/nsh_desktop_ipc_windows.py baseline <server.exe> <host.exe>`，生产守卫下两端拒绝且无 pipe/profile/lock 残留。 / The PVE baseline verified that both production endpoints refuse Local IPC without creating a pipe, profile or lock. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#windows-x64-构建cli-与生产守卫--windows-x64-build-cli-and-production-guard)
