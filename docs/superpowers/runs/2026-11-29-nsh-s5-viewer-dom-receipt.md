@@ -20,6 +20,19 @@ Viewer 首轮用 loopback 测试页时，`browser_open` 返回 private-network �
 | `/tmp/aleph-s5-viewer-cases.log` | `1c8abcaa6ca9b14ac6a82ff4ee82cdcea78a59f928b40929e426e9e2b685883a` |
 | `/tmp/aleph-s5-dom-test.log` | `72c21a18559b29098a38630ddbd3430bdb06ad5abab9152f410b429ce38065f8` |
 
+## macOS 整包 Viewer 入口 / Packaged macOS Viewer entry
+
+从提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 的 macOS arm64 整包启动 Core，使用临时资料目录与原生 TLS。390 px 和 1100 px 均从无片段 URL 和无效片段 URL 直达 `/viewer/browser`，分别刷新。四组均返回 200、清除片段、显示无效链接提示，观察到的 WebSocket 连接数和画面元素数均为零。浏览器和 Core 正常退出。有效 grant 的画面和撤销验收见上方独立版本回执。
+
+Chromium tested the bare and malformed-fragment Viewer links, including reload, at both widths against the extracted release-profile Core. Each case rendered the invalid-link notice at the fixed path. The browser loaded the same-origin Leptos Wasm with MIME type `application/wasm`. The valid-grant stream and revocation evidence above was obtained on a different build.
+
+| 产物 / Artifact | SHA-256 |
+| --- | --- |
+| macOS 26.9.1 arm64 归档 / Archive | `b90668965979d2afe0d257b861858004dd3b53209528057ea82149b97afe8d5b` |
+| 解包 Core / Extracted Core | `6f23ed955d75405e0e7710580403753630f81f792ed3e3cdec8e782e4cd90c2d` |
+| 实际资源 / Served `/aleph_panel_bg.wasm` | `10d0d6317cb93404c800113bcd96fc06db9c0dea25f0d705930236e1f7b286e3` |
+| 四组浏览器结果 / Four browser results | `27a5a491991e2a0e8019a73b38dae45381bb6e92d35d0155c159639d18ef35d7` |
+
 ## 真实 Gateway 发布件 / Live Gateway publication
 
 `build-panel-live.mjs` 构建 `panel-modular` Leptos Shell，`cargo test --locked -p alephcore --test panel_http_publication panel_asset_live_gateway_fixture -- --ignored --nocapture` 启动真实 Gateway，`test-panel-live.mjs` 用 Chromium 连接生产 `/ws` 和 `/tabs` 路由。扩展包由测试夹具发布。/ A fresh `panel-modular` Leptos build and real Gateway served the test publication through the production `/ws` and `/tabs` routes.
