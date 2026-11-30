@@ -27,6 +27,8 @@ S6 的候选签名工作流已通过本地夹具校验。正式公钥下的同�
 
 旧 `/dashboard/cron` 在 1100 px 提供 Cron 编辑与运行历史，operator 改名持久化，独立 member 读取被 Core 拒绝。390 px 的同一地址显示 Dashboard 菜单。 / The legacy Cron URL exposed its editor and run history at 1100 px. The operator's rename persisted and Core denied the separate member's read. The 390 px layout showed the Dashboard menu. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-cron-入口--legacy-cron-entry)
 
+旧 Cron 测试也验证另一管理员窗口实时读回和显示新名称。已配对成员的列表读取被拒，变更事件仍包含任务 ID。 / The second legacy operator window displayed the new name without navigating. The paired member received a change event with the job ID despite a denied list read. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-cron-跨窗口更新--legacy-cron-cross-window-refresh)
+
 旧 Usage 已验证一个有数据的团队和独立成员的空列表。 / The legacy Usage table rendered the team's seeded token totals and per-agent row. An independent member received an empty directory. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)
 
 候选书签模式下，旧 Usage 的团队选择器与旧 Runtimes 的刷新操作在 1100 px 通过。候选 Usage 已在两种 TLS 和两种宽度通过团队用量与成员可见性验收。用量旧书签、重载和前进后退在这四组环境通过。候选 Runtimes 在四组环境均完成已有 Git 的安装探测与进度更新，member 的清单和刷新被拒。 / The legacy team selector and runtime rescan passed at 1100 px. Candidate team usage and member visibility passed on both transports and widths. The Usage bookmark, reload, Back and Forward passed all four cases. [回执 / Receipt](../runs/2026-11-30-nsh-s6-preview-bookmarks-receipt.md#用量书签--usage-bookmark) The candidate resolved an existing Git executable and updated the runtime card live in all four cases. The separate member received zero progress frames. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)

@@ -102,6 +102,19 @@ The isolated Gateway used the Core extracted from the macOS archive above with p
 | Gateway fixture | `4c023bd5fa5275c91aa8f1cc2423f8b3088169a09fa8d67f5ed926df3bc229cc` |
 | Browser fixture | `dc15603bab109a3087a81398a7fa0451838fa5da54924cd9ffa06c90d4deea2b` |
 
+## 旧 Cron 跨窗口更新 / Legacy Cron cross-window refresh
+
+用上述 macOS 整包 Core 在原生 TLS 和 1100 px 下运行两个独立管理员浏览器和一个单独配对的成员。一个管理员在实际编辑器改名，另一个收到变更事件，重读 `cron.list` 并在当前页面看见新名称，原任务仍停用。成员的 `cron.list` 返回 `-32000`，同时收到一条包含任务 ID 的变更事件。浏览器和 Gateway 均正常退出。
+
+Two independently paired operator browsers and one paired member used the same packaged macOS Core over native TLS at 1100 px. A rename in the real editor caused the other operator's page to reread `cron.list` and show the new name without navigation. The job stayed disabled. The member's list request returned `-32000`, while the member also received a change event containing the job ID. The browser and Gateway shut down cleanly.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Launch fixture | `4c023bd5fa5275c91aa8f1cc2423f8b3088169a09fa8d67f5ed926df3bc229cc` |
+| Chromium fixture | `1e913b2f7d122df24c48a788bdf3fff9bee5c910ed1c942c53a92d2a4f0dd2e9` |
+| Chromium report | `c56b26539bb8807d07b84d1dc73ab8b20026d2b674016d79b227824a289a2f97` |
+| Shutdown transcript | `3d777c1e57bb9b03c8a84970c193aa2d832f419846f9dcd71524df983f053aeb` |
+
 ## 候选 Cron 双视口 / Candidate Cron at both widths
 
 修正 Chromium 夹具：定时任务详情和编辑从显式视口参数读取宽度，并在业务场景内检测实际 `window.innerWidth`，无参数时沿用 390 px。使用页面片段 `#/dashboard/tasks` 进入候选，在原生 TLS 与可信代理 TLS 各跑 390 和 1100 px。四组均读回禁用任务及已有运行历史，完成新建、改名、保留既有失败告警和清除告警，并通过 Core 与 SQLite 核对。候选表面在显式 `/v1/panel/` 下验收，旧路径改向和独立 Heartbeat 另有门槛。
