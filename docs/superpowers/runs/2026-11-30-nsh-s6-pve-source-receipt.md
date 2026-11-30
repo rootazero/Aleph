@@ -162,6 +162,8 @@ The release packaging script ran in an Ubuntu 24.04 amd64 container on Debian-te
 
 Two launches each exposed a large blank window and a 1 × 1 window for the same Aleph PID. Resizing the latter made Overview visible. The accessible Chat pane exposed the composer label and empty history. The input probe selected a grouping without the AT-SPI Text interface, and a subsequent launch timed out. The remaining owned processes were stopped after checking their paths and fixture environment. Default window presentation, input and normal shutdown remain open.
 
+后续探针独立验证 Core 就绪和窗口呈现。Core 返回 HTTP 200，X11 树中查到两扇 1 × 1 像素的 Aleph 窗口，未出现可用主窗口，探针退出码 1。正常退出卡住后，停止了该夹具的宿主和 Core。 / A follow-up probe checked Core readiness separately from window presentation. Core returned HTTP 200. The X11 tree showed two 1 × 1 Aleph windows and the test exited 1 without a usable main window. The owned shell and Core were stopped after normal shutdown stalled.
+
 | 证据 / Evidence | SHA-256 |
 | --- | --- |
 | Isolated source patch | `1c01a3c2b9fa33ba535aa9ed8db8935de6a998ab85c34648755820c2a3825fe1` |
@@ -172,6 +174,8 @@ Two launches each exposed a large blank window and a 1 × 1 window for the same 
 | Debian measured-window transcript | `838a0b50b8b70c297b04f0bc43acb4ba7db5e5492b0a9a769f0a133588ad2d5a` |
 | Debian accessible Chat | `05e68bcbdfce73982c91bc0540d7818cc5d8da59518ea92894b7dc8fadffcb35` |
 | Debian screenshot after manual resize | `8f322f39c194f3107d7989127e102b5957fe10b560e2f6118d0987a61188572c` |
+| Follow-up Core health response | `a7409a25a690226a923750a1449bb257c611f5abdc0b6199808fb99470647258` |
+| Follow-up startup transcript | `3c99097e1921886c3ecbf987303db619a144e3adec1036d4ffa10712a68a1da3` |
 
 ## Debian x86_64 原生编译 / Debian x86_64 native build
 
