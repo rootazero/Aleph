@@ -65,6 +65,15 @@ func registerAxHandlers(_ router: Router) async {
         return try encodeCodable(await querier.actOnReference(args))
     }
 
+    await router.register("ax.act_on_reference_guarded") { params in
+        try requireAxTrusted()
+        guard let authorize = Server.authorizeReferenceSubmission else {
+            throw AxReferenceRefusal.submissionRefused.rpcError
+        }
+        let args = try decodeCodable(params, as: AxReferenceActionParams.self)
+        return try encodeCodable(await querier.actOnReference(args, authorize: authorize))
+    }
+
     await router.register("ax.set_value") { params in
         try requireAxTrusted()
         let args = try decodeCodable(params, as: SetValueParams.self)

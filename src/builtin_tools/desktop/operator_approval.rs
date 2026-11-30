@@ -8,6 +8,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::approval::OperatorApprovalRequester;
 use crate::capability::facade::{BackendLease, Zahir};
+use crate::capability::policy::PolicyEngine;
+use crate::capability::policy_runtime::{CapabilityCallContext, PolicyAttachment, ResourceUse};
 use crate::capability::zahir_facade::ZahirFacade;
 use crate::sandbox::exec_approval::action::ApprovalAction;
 use crate::sandbox::exec_approval::gate::ApprovalResponse;
@@ -15,11 +17,20 @@ use crate::sync_primitives::Arc;
 use crate::tools::registry::{CanonicalEntryLease, ToolHandlerRegistry};
 use crate::tools::service::ToolError;
 
+#[derive(Clone)]
 pub(crate) struct DesktopApprovalCapture {
     registry: Arc<ToolHandlerRegistry>,
     facade: Arc<ZahirFacade>,
     entry: CanonicalEntryLease,
     backend: BackendLease,
+    submission_policy: Option<SubmissionPolicy>,
+}
+
+#[derive(Clone)]
+struct SubmissionPolicy {
+    engine: Arc<PolicyEngine>,
+    attachment: Option<Arc<PolicyAttachment>>,
+    call: CapabilityCallContext,
 }
 
 impl DesktopApprovalCapture {
@@ -34,7 +45,58 @@ impl DesktopApprovalCapture {
             facade,
             entry,
             backend,
+            submission_policy: None,
         }
+    }
+
+    pub(crate) fn with_submission_policy(
+        mut self,
+        engine: Arc<PolicyEngine>,
+        attachment: Option<Arc<PolicyAttachment>>,
+        call: CapabilityCallContext,
+    ) -> Self {
+        self.submission_policy = Some(SubmissionPolicy {
+            engine,
+            attachment,
+            call,
+        });
+        self
+    }
+
+    pub(crate) fn validate_submission(&self) -> Result<(), ToolError> {
+        if let Some(policy) = &self.submission_policy {
+            // The dispatch owner retains the original admission through settlement.
+            let _recheck = policy
+                .engine
+                .admit_runtime(
+                    &self.backend,
+                    policy.attachment.as_deref(),
+                    &policy.call,
+                    ResourceUse::Existing,
+                )
+                .map_err(|error| ToolError::PermissionDenied {
+                    name: "desktop".into(),
+                    reason: format!("desktop capability submission denied: {error}"),
+                })?;
+        }
+        self.validate()
+    }
+
+    pub(crate) fn validate(&self) -> Result<(), ToolError> {
+        let name = "desktop";
+        let publication = self.registry.canonical_publication();
+        if !self.entry.validate(&publication)
+            || !publication
+                .entry(name)
+                .is_some_and(|current| self.entry.entry().same_published_handler(current))
+            || self.facade.validate_lease(&self.backend).is_err()
+        {
+            return Err(ToolError::PermissionDenied {
+                name: name.into(),
+                reason: "desktop no longer holds the admitted handler and capability lease".into(),
+            });
+        }
+        Ok(())
     }
 }
 
@@ -93,20 +155,7 @@ impl DesktopApprovalInvocation {
                 reason: "desktop capability policy does not allow held approval".into(),
             });
         }
-        let publication = capture.registry.canonical_publication();
-        if !capture.entry.validate(&publication)
-            || !publication
-                .entry(name)
-                .is_some_and(|current| capture.entry.entry().same_published_handler(current))
-            || capture.facade.validate_lease(&capture.backend).is_err()
-        {
-            return Err(ToolError::PermissionDenied {
-                name: name.into(),
-                reason:
-                    "desktop approval no longer holds the admitted handler and capability lease"
-                        .into(),
-            });
-        }
+        capture.validate()?;
         // Recheck the caller's interest after the synchronous registry reads.
         if self.cancel.is_cancelled() || Instant::now() >= self.deadline {
             return Err(ToolError::PermissionDenied {

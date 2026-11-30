@@ -9,12 +9,19 @@
 //! identical dead frames are byte-identical, and would otherwise be reported as
 //! a settled screen.
 //!
+//! The wait is bounded by **one absolute deadline**: the same instant bounds
+//! the capture in flight, the sleep between captures, and the moment a frame
+//! may be accepted as evidence of stability. A capture that never returns is
+//! cut off at the deadline instead of holding the turn, and a frame that
+//! arrives after the deadline cannot prove the screen settled.
+//!
 //! Pure orchestration over the existing `ScreenCapability` — no new trait
 //! methods, no platform impls touched. R10-aligned (thin harness).
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aleph_desktop::{ScreenCapability, ScreenRegion as DesktopRegion};
+use tokio::time::Instant;
 
 use super::types::{DesktopOutput, ScreenRegion};
 
@@ -61,9 +68,32 @@ pub async fn run_wait_visual(
     });
 
     let start = Instant::now();
+    // One absolute deadline for the whole wait: it bounds the capture in
+    // flight, the sleep between captures, and the moment a frame may be
+    // accepted as evidence of stability.
+    let deadline = start + timeout;
     let mut polls: u32 = 0;
     let mut consecutive_hits: u32 = 0;
     let mut last_b64: Option<String> = None;
+
+    // A zero window has nothing to wait for: the answer is "not stabilised",
+    // and it is given at once, without capturing anything.
+    if timeout.is_zero() {
+        return DesktopOutput {
+            success: true,
+            data: Some(serde_json::json!({
+                "stable": false,
+                "polls": 0,
+                "elapsed_ms": 0,
+                "reason": "timeout",
+            })),
+            message: Some(
+                "wait_visual: the window was zero — no time was spent watching, so the \
+                 screen is NOT known to have settled."
+                    .into(),
+            ),
+        };
+    }
 
     // A park owes an arm to a mid-loop steer as well as to the cancel token:
     // the user's message is written to the session log and answered at the
@@ -80,13 +110,35 @@ pub async fn run_wait_visual(
 
     loop {
         polls += 1;
-        let shot = match screen.screenshot(desktop_region).await {
-            Ok(s) => s,
-            Err(e) => {
+        // The capture is bounded by the same absolute deadline as the window: a
+        // helper that never returns must not hold the turn past it.
+        let shot = match tokio::time::timeout_at(deadline, screen.screenshot(desktop_region)).await
+        {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
                 return DesktopOutput {
                     success: false,
                     data: None,
                     message: Some(format!("wait_visual: screenshot failed: {e}")),
+                };
+            }
+            // The capture never came back inside the window: stability is
+            // unknown, and the honest answer is "not stable", not a verdict.
+            Err(_) => {
+                return DesktopOutput {
+                    success: true,
+                    data: Some(serde_json::json!({
+                        "stable": false,
+                        "polls": polls,
+                        "elapsed_ms": start.elapsed().as_millis() as u64,
+                        "reason": "timeout",
+                    })),
+                    message: Some(
+                        "wait_visual: the screen capture did not return within the window — \
+                         stability is unknown, the screen was NOT confirmed stable and NOT \
+                         confirmed still changing."
+                            .into(),
+                    ),
                 };
             }
         };
@@ -113,6 +165,12 @@ pub async fn run_wait_visual(
                         .to_string(),
                 )),
             };
+        }
+
+        // A frame that arrived after the window closed cannot prove that the
+        // screen settled — the capture raced the deadline.
+        if Instant::now() > deadline {
+            return not_stable(polls, start.elapsed(), "timeout");
         }
 
         // Byte equality on the encoded image is enough when the encoder is
@@ -147,21 +205,13 @@ pub async fn run_wait_visual(
 
         last_b64 = Some(shot.image_base64);
 
-        if start.elapsed() >= timeout {
-            return DesktopOutput {
-                success: true,
-                data: Some(serde_json::json!({
-                    "stable": false,
-                    "polls": polls,
-                    "elapsed_ms": start.elapsed().as_millis() as u64,
-                    "reason": "timeout",
-                })),
-                message: Some(
-                    "wait_visual: timed out without stabilization (screen still changing)".into(),
-                ),
-            };
+        if Instant::now() >= deadline {
+            return not_stable(polls, start.elapsed(), "timeout");
         }
 
+        // The sleep is bounded by the deadline too: never rest past the end of
+        // the window.
+        let next = (Instant::now() + poll_interval).min(deadline);
         tokio::select! {
             biased;
             // Polled first, so a steer that landed during the capture above is
@@ -195,8 +245,26 @@ pub async fn run_wait_visual(
                     ),
                 };
             }
-            () = tokio::time::sleep(poll_interval) => {}
+            () = tokio::time::sleep_until(next) => {}
         }
+    }
+}
+
+/// The unstabilised answer: the window closed without two identical frames, so
+/// the screen is NOT known to have settled. A timeout is a valid outcome, not
+/// an error — the caller reads `data.stable`.
+fn not_stable(polls: u32, elapsed: Duration, reason: &str) -> DesktopOutput {
+    DesktopOutput {
+        success: true,
+        data: Some(serde_json::json!({
+            "stable": false,
+            "polls": polls,
+            "elapsed_ms": elapsed.as_millis() as u64,
+            "reason": reason,
+        })),
+        message: Some(
+            "wait_visual: timed out without stabilization (screen still changing)".into(),
+        ),
     }
 }
 
@@ -224,6 +292,10 @@ mod tests {
     struct ScriptedScreen {
         frames: Mutex<Vec<&'static str>>,
         idx: Mutex<usize>,
+        /// A capture that never returns — models a wedged screen helper.
+        hang: bool,
+        /// How many captures were attempted.
+        captures: Mutex<usize>,
     }
 
     impl ScriptedScreen {
@@ -231,13 +303,37 @@ mod tests {
             Self {
                 frames: Mutex::new(frames),
                 idx: Mutex::new(0),
+                hang: false,
+                captures: Mutex::new(0),
             }
+        }
+        /// Make every capture never return.
+        fn hang() -> Self {
+            Self {
+                frames: Mutex::new(vec![FRAME_A]),
+                idx: Mutex::new(0),
+                hang: true,
+                captures: Mutex::new(0),
+            }
+        }
+        /// How many captures were attempted.
+        fn captures(&self) -> usize {
+            *self.captures.lock().unwrap_or_else(|e| e.into_inner())
         }
     }
 
     #[async_trait]
     impl ScreenCapability for ScriptedScreen {
         async fn screenshot(&self, _region: Option<DesktopRegion>) -> Result<Screenshot> {
+            {
+                let mut captures = self.captures.lock().unwrap_or_else(|e| e.into_inner());
+                *captures += 1;
+            }
+            if self.hang {
+                // A helper that never returns: the capture has to be cut off
+                // by the deadline, never waited on.
+                return std::future::pending::<Result<Screenshot>>().await;
+            }
             let mut idx = self.idx.lock().unwrap_or_else(|e| e.into_inner());
             let frames = self.frames.lock().unwrap_or_else(|e| e.into_inner());
             let i = (*idx).min(frames.len() - 1);
@@ -457,6 +553,35 @@ mod tests {
         assert!(
             message.contains("screen-recording"),
             "the recovery hint must name the actionable causes: {message}"
+        );
+    }
+
+    /// A capture that never returns must not hold the turn.
+    ///
+    /// The deadline cuts the in-flight capture off, and the answer is the
+    /// honest one: the screen was NOT confirmed stable and NOT confirmed still
+    /// changing. No second capture is attempted — the window is over.
+    #[tokio::test(start_paused = true)]
+    async fn wait_visual_deadline_bounds_in_flight_capture() {
+        let screen = ScriptedScreen::hang();
+        let out = run_wait_visual(&screen, Some(100), None).await;
+        assert!(out.success, "a cut-off capture is an answer, not a crash");
+        let data = out.data.expect("data present");
+        assert_eq!(
+            data["stable"],
+            serde_json::Value::Bool(false),
+            "a capture that never returned cannot prove the screen settled"
+        );
+        assert_eq!(data["reason"], "timeout");
+        assert_eq!(
+            data["polls"], 1,
+            "the cut-off capture is not retried inside the window"
+        );
+        assert_eq!(screen.captures(), 1, "no second capture after the deadline");
+        let message = out.message.expect("message present");
+        assert!(
+            message.contains("NOT confirmed stable"),
+            "the report must refuse to pass `stable: false` off as a verdict: {message}"
         );
     }
 }

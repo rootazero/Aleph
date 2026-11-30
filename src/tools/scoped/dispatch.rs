@@ -405,7 +405,7 @@ impl ScopedToolService {
                     visibility: VisibilityScope::default(),
                 },
                 captured,
-                &Self::capability_call_context(&format!("{name}/resolve")),
+                &self.capability_call_context(&format!("{name}/resolve")),
             )
             .map_err(|error| match error {
                 crate::capability::facade::ResolveError::DependencyUnavailable {
@@ -800,7 +800,7 @@ impl ScopedToolService {
                         .prepare_tool_policy_for_call(
                             policy,
                             lease,
-                            &Self::capability_call_context(&format!("{name}/prepare")),
+                            &self.capability_call_context(&format!("{name}/prepare")),
                         )
                         .map_err(|error| ToolError::PermissionDenied {
                             name: name.into(),
@@ -1676,7 +1676,7 @@ impl ScopedToolService {
                 entry
                     .domain_policy
                     .map(|_| crate::capability::special_dispatch::DomainToolCall {
-                        context: Self::capability_call_context(&call_id),
+                        context: self.capability_call_context(&call_id),
                         owner_actor: crate::gateway::visibility::ambient_principal().or_else(
                             || {
                                 crate::tools::turn_context::current_agent_id()
@@ -1686,27 +1686,46 @@ impl ScopedToolService {
                         cancel: settlement_cancel.clone(),
                     });
             let _caller_interest = settlement_cancel.clone().drop_guard();
+            use crate::builtin_tools::desktop::operator_approval::{
+                DesktopApprovalCapture, DesktopApprovalInvocation,
+            };
+            let desktop_invocation = self.desktop_invocation.clone();
+            let rpc_window = desktop_invocation
+                .as_ref()
+                .and_then(|call| call.approval_window());
+            let desktop_entry = entry.descriptor.name == "desktop"
+                && matches!(
+                    entry.descriptor.source,
+                    crate::tools::service::ToolSource::Builtin
+                )
+                && entry.descriptor.replay_policy == ReplayPolicy::Unsafe;
+            let desktop_capture = registry.as_ref().filter(|_| desktop_entry).map(|registry| {
+                DesktopApprovalCapture::new(
+                    registry.clone(),
+                    facade.clone(),
+                    lease.clone(),
+                    backend_lease.clone(),
+                )
+            });
+            let approval_window = rpc_window.clone().or_else(|| {
+                let turn = crate::tools::turn_context::current_turn_context()?;
+                (!turn.unattended && !turn.run_id.is_empty() && !turn.side_question).then(|| {
+                    (
+                        settlement_cancel.clone(),
+                        tokio::time::Instant::from_std(deadline),
+                    )
+                })
+            });
             let desktop_approval = match (
                 &self.config_approval_requester,
-                registry.as_ref(),
-                crate::tools::turn_context::current_turn_context(),
+                &desktop_capture,
+                approval_window,
             ) {
                 (
                     Some(super::ConfigApprovalRequester::Operator(requester)),
-                    Some(registry),
-                    Some(turn),
-                ) if entry.descriptor.name == "desktop"
-                    && matches!(
-                        entry.descriptor.source,
-                        crate::tools::service::ToolSource::Builtin
-                    )
-                    && entry.descriptor.replay_policy == ReplayPolicy::Unsafe
-                    && !self.unattended
-                    && !turn.unattended
-                    && !turn.run_id.is_empty()
-                    && !turn.side_question
-                    // An existing reservation is not proof that changing runtime
-                    // conditions are still satisfied after the operator wait.
+                    Some(capture),
+                    Some((cancel, expires)),
+                ) if !self.unattended
                     && self.capability_policy.as_ref().is_none_or(|policy| {
                         !policy.is_configured(&backend_lease.descriptor.id)
                     })
@@ -1714,24 +1733,27 @@ impl ScopedToolService {
                         tier != crate::config::types::policies::ExecTier::Plan
                     }) =>
                 {
-                    use crate::builtin_tools::desktop::operator_approval::{
-                        DesktopApprovalCapture, DesktopApprovalInvocation,
-                    };
                     Some(Box::new(DesktopApprovalInvocation::new(
-                        DesktopApprovalCapture::new(
-                            registry.clone(),
-                            facade.clone(),
-                            lease.clone(),
-                            backend_lease.clone(),
-                        ),
+                        capture.clone(),
                         self.capability_policy.clone(),
                         requester.clone(),
-                        settlement_cancel.clone(),
-                        tokio::time::Instant::from_std(deadline),
+                        cancel,
+                        expires.min(tokio::time::Instant::from_std(deadline)),
                     )))
                 }
                 _ => None,
             };
+            let desktop_capture =
+                rpc_window
+                    .and(desktop_capture)
+                    .map(|capture| match &self.capability_policy {
+                        Some(policy) => capture.with_submission_policy(
+                            policy.clone(),
+                            policy_attachment.clone(),
+                            self.capability_call_context(&call_id),
+                        ),
+                        None => capture,
+                    });
             let remote_clarification = self.remote_clarification.clone().filter(|_| {
                 entry.descriptor.name == "ask_user"
                     && matches!(
@@ -1752,19 +1774,27 @@ impl ScopedToolService {
                     actor,
                     async move {
                         let (target, generation) = (backend_lease.descriptor.id.clone(), backend_lease.owner_generation.0);
-                        let evidence = ToolExecutionInputEvidence::PublicJson(input.clone());
+                        let evidence = if desktop_invocation.as_ref().is_some_and(|call| call.is_mutation()) {
+                            ToolExecutionInputEvidence::Withheld
+                        } else {
+                            ToolExecutionInputEvidence::PublicJson(input.clone())
+                        };
                         let entry_cancel = settlement_cancel.clone();
-                        let invocation = crate::tools::result_processing::with_recovery_tools(
-                            recovery,
-                            crate::builtin_tools::desktop::operator_approval::scope_desktop_approval(
-                                desktop_approval,
-                                settlement_cancel.clone(),
-                                tokio::time::Instant::from_std(deadline),
-                                crate::tools::adapters::mcp_adapter::invoke_handler_to_settlement(
-                                    &entry.handler,
-                                    &entry.descriptor,
-                                    input,
-                                    settlement_cancel,
+                        let invocation = crate::gateway::desktop_capability::scope_desktop_invocation(
+                            desktop_invocation,
+                            desktop_capture,
+                            crate::tools::result_processing::with_recovery_tools(
+                                recovery,
+                                crate::builtin_tools::desktop::operator_approval::scope_desktop_approval(
+                                    desktop_approval,
+                                    settlement_cancel.clone(),
+                                    tokio::time::Instant::from_std(deadline),
+                                    crate::tools::adapters::mcp_adapter::invoke_handler_to_settlement(
+                                        &entry.handler,
+                                        &entry.descriptor,
+                                        input,
+                                        settlement_cancel,
+                                    ),
                                 ),
                             ),
                         );
@@ -1885,7 +1915,7 @@ impl ScopedToolService {
                             RoutingTarget::Missing => {
                                 return Err(ToolError::NotFound {
                                     name: invoked_name.clone(),
-                                })
+                                });
                             }
                             RoutingTarget::Canonical(..) => {
                                 unreachable!("canonical dispatch owns its own handler")
@@ -2021,7 +2051,7 @@ impl ScopedToolService {
         let Some(policy) = &self.capability_policy else {
             return Ok((None, None));
         };
-        let context = Self::capability_call_context(call_id);
+        let context = self.capability_call_context(call_id);
         let running = policy
             .admit_runtime(lease, attachment, &context, ResourceUse::Allocate)
             .map_err(|error| ToolError::PermissionDenied {
@@ -2032,8 +2062,11 @@ impl ScopedToolService {
         Ok((Some(running), observation))
     }
 
-    fn capability_call_context(call_id: &str) -> CapabilityCallContext {
-        CapabilityCallContext::for_current_turn(call_id)
+    fn capability_call_context(&self, call_id: &str) -> CapabilityCallContext {
+        match &self.desktop_invocation {
+            Some(invocation) => invocation.capability_context(call_id),
+            None => CapabilityCallContext::for_current_turn(call_id),
+        }
     }
 
     fn validate_plugin_capture(

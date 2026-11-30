@@ -14,7 +14,10 @@ use aleph_protocol::{
     },
     jsonrpc::{AUTH_REQUIRED, INVALID_PARAMS, METHOD_NOT_FOUND, PERMISSION_DENIED},
 };
-use clap::{error::ErrorKind, Parser};
+use clap::{
+    error::{ContextKind, ContextValue, ErrorKind},
+    Parser,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -45,15 +48,13 @@ pub(crate) fn parse_error(args: &[OsString], error: &clap::Error) -> Option<Exit
         if arg != "desktop" {
             return None;
         }
-        let prefix = crate::Cli::try_parse_from(&args[..index])
-            .ok()
-            .or_else(|| {
-                if args[index - 1] == "help" {
-                    crate::Cli::try_parse_from(&args[..index - 1]).ok()
-                } else {
-                    None
-                }
-            })?;
+        let prefix = parse_global_prefix(&args[..index]).or_else(|| {
+            if args[index - 1] == "help" {
+                parse_global_prefix(&args[..index - 1])
+            } else {
+                None
+            }
+        })?;
         prefix
             .command
             .is_none()
@@ -85,6 +86,29 @@ pub(crate) fn parse_error(args: &[OsString], error: &clap::Error) -> Option<Exit
         _ => "desktop",
     };
     Some(render_error(name, invalid_input(message), true))
+}
+
+fn parse_global_prefix(args: &[OsString]) -> Option<crate::Cli> {
+    let mut args: Vec<_> = args.iter().collect();
+    loop {
+        match crate::Cli::try_parse_from(&args) {
+            Ok(cli) => return Some(cli),
+            Err(error) if error.kind() == ErrorKind::UnknownArgument => {
+                let ContextValue::String(invalid) = error.get(ContextKind::InvalidArg)? else {
+                    return None;
+                };
+                if !invalid.starts_with('-') || invalid == "--" {
+                    return None;
+                }
+                let index = args
+                    .iter()
+                    .skip(1)
+                    .position(|arg| *arg == invalid.as_str())?;
+                args.remove(index + 1);
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 pub(crate) async fn run(

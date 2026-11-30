@@ -29,13 +29,16 @@ use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use aleph_protocol::desktop_bridge::envelope::{Message, Request, RpcError};
+use aleph_protocol::desktop_bridge::envelope::{Message, Notification, Request, RpcError};
 use aleph_protocol::desktop_bridge::errors::{
     ERR_AX_REFERENCE, ERR_BRIDGE_DISABLED, ERR_HELPER_CRASHED, ERR_NOT_IMPLEMENTED,
     ERR_PERMISSION_DENIED, ERR_PLATFORM, ERR_TIMEOUT, ERR_UNSUPPORTED_LANGUAGE,
 };
 use aleph_protocol::desktop_bridge::methods::ax::{
-    AxReferenceError, AxReferenceErrorData, METHOD_ACT_ON_REFERENCE, METHOD_SNAPSHOT_REFERENCES,
+    AxReferenceAction, AxReferenceError, AxReferenceErrorData, AxSubmissionDecision,
+    AxSubmissionReady, METHOD_ACT_ON_REFERENCE, METHOD_ACT_ON_REFERENCE_GUARDED,
+    METHOD_SNAPSHOT_REFERENCES, NOTIFY_REFERENCE_SUBMISSION_DECISION,
+    NOTIFY_REFERENCE_SUBMISSION_READY,
 };
 use aleph_protocol::desktop_bridge::methods::media::{
     METHOD_AUDIO_RECORD, METHOD_AUDIO_RECORD_START, METHOD_CAMERA_CLIP, METHOD_VOICE_CAPTURE_START,
@@ -46,6 +49,7 @@ use aleph_protocol::desktop_bridge::methods::suggested_timeout_ms;
 use super::codec::{decode_line, encode};
 use super::supervisor::{SpawnDecision, SpawnGate};
 use crate::error::{DesktopError, Result};
+use crate::traits::ax::AxSubmissionGuard;
 
 /// Convert a bridge `RpcError` into a `DesktopError`.
 ///
@@ -98,7 +102,10 @@ pub fn map_bridge_error(e: RpcError) -> DesktopError {
 /// Map an older helper's missing reference RPC to an explicit capability refusal.
 pub fn map_bridge_method_error(method: &str, error: RpcError) -> DesktopError {
     if error.code == -32601
-        && matches!(method, METHOD_SNAPSHOT_REFERENCES | METHOD_ACT_ON_REFERENCE)
+        && matches!(
+            method,
+            METHOD_SNAPSHOT_REFERENCES | METHOD_ACT_ON_REFERENCE | METHOD_ACT_ON_REFERENCE_GUARDED
+        )
     {
         return DesktopError::AxReference {
             code: AxReferenceError::ReferenceUnsupported,
@@ -286,6 +293,7 @@ enum ReplyKind {
 struct ReplySlot {
     kind: ReplyKind,
     tx: oneshot::Sender<InflightReply>,
+    submission_ready: Option<oneshot::Sender<()>>,
 }
 
 #[derive(Default)]
@@ -322,7 +330,24 @@ impl GenerationReplies {
                     tracing::warn!(target: "bridge", "parse-error from helper: {}", e.error.message);
                 }
             }
-            Ok(Message::Notification(_)) => {}
+            Ok(Message::Notification(note)) => {
+                if note.jsonrpc == "2.0" && note.method == NOTIFY_REFERENCE_SUBMISSION_READY {
+                    if let Some(ready) = note
+                        .params
+                        .and_then(|params| serde_json::from_value::<AxSubmissionReady>(params).ok())
+                    {
+                        let tx = self
+                            .slots
+                            .lock()
+                            .expect("bridge reply slots lock")
+                            .get_mut(&ready.request_id)
+                            .and_then(|slot| slot.submission_ready.take());
+                        if let Some(tx) = tx {
+                            let _ = tx.send(());
+                        }
+                    }
+                }
+            }
             Err(err) => {
                 // Raw lines can carry OCR, window titles or PIM data.
                 tracing::warn!(target: "bridge", "decode failed: {err}");
@@ -757,6 +782,7 @@ impl BoundBridgeGeneration {
                 params,
                 rpc_timeout_for(method),
                 cancel,
+                None,
                 |reply| {
                     let result = validate(reply);
                     (result.is_ok(), result)
@@ -1100,6 +1126,7 @@ impl SwiftBridge {
         generation: &'a BridgeGeneration,
         id: u64,
         kind: ReplyKind,
+        submission_ready: Option<oneshot::Sender<()>>,
     ) -> Result<PendingReply<'a>> {
         let state = self.state.lock().expect("bridge state lock");
         if !state
@@ -1110,7 +1137,14 @@ impl SwiftBridge {
             return Err(DesktopError::BridgeFailed("bridge not running".into()));
         }
         let (tx, rx) = oneshot::channel();
-        generation.replies.register(id, ReplySlot { kind, tx })?;
+        generation.replies.register(
+            id,
+            ReplySlot {
+                kind,
+                tx,
+                submission_ready,
+            },
+        )?;
         Ok(PendingReply { generation, id, rx })
     }
 
@@ -1224,7 +1258,7 @@ impl SwiftBridge {
         } else {
             ReplyKind::Ordinary
         };
-        let reply = self.register(generation, id, kind)?;
+        let reply = self.register(generation, id, kind, None)?;
         let retry = matches!(attempt, WriteAttempt::OrdinaryRetry);
         generation.write(self, line, attempt).await.map_err(|e| {
             let operation = if retry {
@@ -1276,6 +1310,30 @@ impl SwiftBridge {
                 params,
                 timeout,
                 cancel,
+                None,
+                |reply| (proves_release(&reply), reply),
+            )
+            .await?;
+        Ok(reply)
+    }
+
+    /// Authorize the write only when this helper has completed its native preflight.
+    pub async fn call_bound_ax_guarded(
+        &self,
+        action: AxReferenceAction,
+        timeout: Duration,
+        cancel: &CancellationToken,
+        authorize: AxSubmissionGuard,
+        proves_release: impl FnOnce(&BridgeRemoteReply) -> bool,
+    ) -> Result<BridgeRemoteReply> {
+        let (reply, _) = self
+            .dispatch_bound(
+                BoundTarget::Current,
+                METHOD_ACT_ON_REFERENCE_GUARDED,
+                action,
+                timeout,
+                cancel,
+                Some(authorize),
                 |reply| (proves_release(&reply), reply),
             )
             .await?;
@@ -1298,6 +1356,7 @@ impl SwiftBridge {
                 params,
                 rpc_timeout_for(method),
                 cancel,
+                None,
                 |reply| match classify_activation(reply) {
                     BoundStartReply::Active => (true, Ok(())),
                     BoundStartReply::NotAcquired(err) => (true, Err(err)),
@@ -1325,6 +1384,7 @@ impl SwiftBridge {
         params: P,
         timeout: Duration,
         cancel: &CancellationToken,
+        authorize: Option<AxSubmissionGuard>,
         classify_reply: impl FnOnce(BridgeRemoteReply) -> (bool, T),
     ) -> Result<(T, Option<Arc<BridgeGeneration>>)> {
         let cancelled = || DesktopError::BridgeFailed(format!("'{method}' cancelled"));
@@ -1365,7 +1425,15 @@ impl SwiftBridge {
         if Instant::now() >= deadline {
             return Err(timed_out());
         }
-        let mut pending = self.register(&generation, request.id, ReplyKind::Bound)?;
+        let (submission_ready, ready) = match authorize {
+            Some(guard) => {
+                let (tx, rx) = oneshot::channel();
+                (Some(tx), Some((rx, guard)))
+            }
+            None => (None, None),
+        };
+        let mut pending =
+            self.register(&generation, request.id, ReplyKind::Bound, submission_ready)?;
         let mut dispatch = BoundDispatch {
             bridge: self,
             generation: &generation,
@@ -1385,6 +1453,23 @@ impl SwiftBridge {
                     .write(self, &line, attempt)
                     .await
                     .map_err(|e| DesktopError::BridgeFailed(format!("write stdin: {e}")))?;
+                if let Some((ready, guard)) = ready {
+                    tokio::select! {
+                        biased;
+                        reply = pending.receive() => return reply,
+                        ready = ready => ready.map_err(|_| DesktopError::BridgeFailed("submission readiness dropped".into()))?,
+                    }
+                    let allowed = guard.authorize().await.is_ok();
+                    let params = serde_json::to_value(AxSubmissionDecision { request_id: request.id, allowed })
+                        .map_err(|e| DesktopError::BridgeFailed(format!("serialize submission decision: {e}")))?;
+                    let line = encode(&Notification {
+                        jsonrpc: "2.0".into(),
+                        method: NOTIFY_REFERENCE_SUBMISSION_DECISION.into(),
+                        params: Some(params),
+                    })?;
+                    generation.write(self, &line, WriteAttempt::Bound(&mut dispatch.armed))
+                        .await.map_err(|e| DesktopError::BridgeFailed(format!("write submission decision: {e}")))?;
+                }
                 pending.receive().await
             } => reply,
         };
@@ -1554,6 +1639,62 @@ done
         std::fs::write(&path, body).unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
         path
+    }
+
+    #[tokio::test]
+    async fn guarded_ax_authorizes_only_matching_ready_from_the_bound_helper() {
+        use aleph_protocol::desktop_bridge::methods::ax::{AxMutation, NativeAxReference};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = install_fake(
+            &dir,
+            r#"#!/bin/sh
+while IFS= read -r request; do
+  id=$(printf '%s\n' "$request" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  printf '{"jsonrpc":"2.0","method":"ax.reference_submission_ready","params":{"request_id":%s}}\n' "$((id+500))"
+  printf '{"jsonrpc":"2.0","method":"ax.reference_submission_ready","params":{"request_id":%s}}\n' "$id"
+  IFS= read -r decision || exit 1
+  case "$decision" in
+    *'"method":"ax.reference_submission_decision"'*'"allowed":true'*) allowed=true ;;
+    *'"method":"ax.reference_submission_decision"'*'"allowed":false'*) allowed=false ;;
+    *) exit 1 ;;
+  esac
+  case "$decision" in *"\"request_id\":$id"*) ;; *) exit 1 ;; esac
+  printf '{"jsonrpc":"2.0","id":%s,"result":{"allowed":%s}}\n' "$id" "$allowed"
+done
+"#,
+        );
+        let bridge = SwiftBridge::new(path);
+        let claims = Arc::new(AtomicUsize::new(0));
+        for allowed in [false, true] {
+            let claims = claims.clone();
+            let guard = AxSubmissionGuard::new(move || async move {
+                claims.fetch_add(1, Ordering::SeqCst);
+                allowed
+            });
+            let action = AxReferenceAction {
+                reference: NativeAxReference {
+                    lease: "fake-lease".into(),
+                    index: 0,
+                },
+                mutation: AxMutation::Perform {
+                    action: "AXPress".into(),
+                },
+            };
+            let reply = bridge
+                .call_bound_ax_guarded(
+                    action,
+                    Duration::from_secs(2),
+                    &CancellationToken::new(),
+                    guard,
+                    |_| true,
+                )
+                .await
+                .unwrap();
+            assert_eq!(reply.unwrap()["allowed"], allowed);
+        }
+        assert_eq!(claims.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test]
@@ -3176,7 +3317,16 @@ mod bound_reply_tests {
                 let is_bound = matches!(kind, ReplyKind::Bound);
                 let replies = GenerationReplies::default();
                 let (tx, mut rx) = oneshot::channel();
-                replies.register(7, ReplySlot { kind, tx }).unwrap();
+                replies
+                    .register(
+                        7,
+                        ReplySlot {
+                            kind,
+                            tx,
+                            submission_ready: None,
+                        },
+                    )
+                    .unwrap();
                 replies.route_line(line);
                 let result = rx
                     .try_recv()

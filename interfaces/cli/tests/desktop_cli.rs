@@ -60,6 +60,11 @@ async fn desktop_invalid_input_never_connects() {
     let cases: &[(&[&str], &[u8], &str)] = &[
         (&["--json", "desktop", "nonexistent"], &[], "desktop"),
         (
+            &["--unknown-global", "desktop", "status", "--json"],
+            &[],
+            "status",
+        ),
+        (
             &["desktop", "status", "--unrecognized", "--json"],
             &[],
             "status",
