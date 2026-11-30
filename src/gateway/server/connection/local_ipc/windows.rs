@@ -46,6 +46,7 @@ pub(in crate::gateway::server) async fn serve(
     listener: Listener,
     state: Arc<GatewaySharedState>,
     stop: CancellationToken,
+    exited: oneshot::Sender<()>,
 ) -> io::Result<()> {
     let Listener {
         endpoint,
@@ -131,8 +132,9 @@ pub(in crate::gateway::server) async fn serve(
         _ = stop.cancelled() => Ok(()),
         result = accept => result,
     };
-    stop.cancel();
     drop(pending);
+    // Notify the serving owner before waiting for its peer cancellation.
+    let _ = exited.send(());
     while let Some(completed) = tasks.join_next().await {
         match completed {
             Ok(stream) => drop(stream),
