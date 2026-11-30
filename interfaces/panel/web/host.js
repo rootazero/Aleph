@@ -573,6 +573,16 @@ export async function createHost(player, env = globalThis) {
           player.hostEvent("aleph.route.changed", { section: data.section });
           return Promise.resolve({ result: null });
         }
+        case "aleph.legacyBrowserPrefs": {
+          const storage = env.localStorage;
+          return Promise.resolve({
+            mode: storage?.getItem("aleph-theme"),
+            accent: storage?.getItem("aleph-accent"),
+            fontScale: storage?.getItem("aleph-font-scale"),
+            roundness: storage?.getItem("aleph-roundness"),
+            density: storage?.getItem("aleph-density"),
+          });
+        }
         case "aleph.fontScale":
           return setFontScale(data);
         case "aleph.downloadArtifact":

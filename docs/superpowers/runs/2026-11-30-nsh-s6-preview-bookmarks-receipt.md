@@ -131,3 +131,22 @@ Real requests exercised the Wasm asset, legacy Logs bookmark, `/v1/session` and 
 | Embedding proxy TLS 390 px | `b3b4cdf8eedfdc79d7d8443794619365be8e5ad7d4c8a9193ee2ec3b8b9e50dd` |
 | Focused Core router test, 1 passed | `f75bf052a69f2d1e6fcba934c6c9ef9341c4b956651e632f5c70f74486fe55c3` |
 | Embedding proxy TLS 1100 px | `9baceb8e965b810ba36f07ba5d1d4ec0ad3959520b45f41bf3ec1254c0325903` |
+
+## 外观书签和浏览器偏好 / Appearance bookmark and browser preferences
+
+隔离 Gateway 开启 `panel_web_preview_bookmarks` 后，精确的无查询 `/settings/appearance` 返回同源、`no-store` 307，目标为 `/v1/panel/#/settings/appearance`。带查询、尾斜杠及默认配置继续按旧路由处理。/ The preview flag redirects the exact queryless appearance bookmark to the same-origin NSH route. The legacy router still serves query-bearing and trailing-slash forms and the default configuration.
+
+从真实旧 Leptos 页配对并写入旧浏览器偏好。候选首次加载实际显示 Dark、Ocean、Large、Sharp、Spacious，再把模式改为 Light。重载和前进后退后仍显示 Light，并确认五个旧键原值保留。已有 NSH 偏好优先，桌面不读取浏览器键。旧材料样式和 Pixel Companion 仍无对应 NSH 设置。/ The first NSH visit imported the five supported appearance choices from the paired legacy browser. A subsequent Light selection survived reload and browser history, and all legacy values stayed present. Existing NSH preferences take precedence. Legacy material and Pixel Companion settings remain outside this mapping.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core | `17523b3ecd5f59e23f9ad58a0e27b334822ad9f2d1eeadddd41520994a78dd73` |
+| Core build patch on `1291425516f852893a6c83d5f529ddf8b29e1c48` | `816e1c14fcacb7746dc3380843cda7410fd48e96507d498b56fab94300137780` |
+| Panel build patch on `1291425516f852893a6c83d5f529ddf8b29e1c48` | `4b678f4670a079d1ee9ce084d6c550ccbb97a2566fb83a7435f57123bc89e82e` |
+| NSH Wasm | `09174f7d42a1cfefc3340151b700229a4c9608ef0fdf852e60c8d5e2d6407a89` |
+| Native TLS 390 px | `b2d638439cf60363da7e3377c46fa4d178d2aad13ec652ac355da11f8f1df552` |
+| Native TLS 1100 px | `7af76a7a5e3e0c66517810ecccaeccc076118b6c2ee0611f47f259394f12503e` |
+| Proxy TLS 390 px | `d3fb41e432422fba6925ac22067075a604167dad8ce79c364d9c26eb49bf47f5` |
+| Proxy TLS 1100 px | `4f27aa9794a1aa11b9da7e64ef7b19cb31fff6d3185c7b94aa2420b3ec8e484a` |
+| Core 路由回归测试 / Focused Core router test | `fb7a5ae669ec77474ea765bb4eff48f158a68160d6d104b8df9f81cd433fd21d` |
+| Panel 174 项与 Web host 48 项 / Panel and Web host suites | `d89dd7efab9b314eefe6ff1c198e0c41c85367d03bde07d0e8d40940c075c3af` |
