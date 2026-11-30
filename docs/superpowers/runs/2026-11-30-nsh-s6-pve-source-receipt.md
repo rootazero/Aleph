@@ -204,6 +204,19 @@ The extracted archive opened one 1180 × 775 Aleph window in a private Xvfb, D-B
 | Connected window | `91e3f4ae87c8bbe0d665fe5aebdcab676ab679bf4ecb3837cc13da496ce221c4` |
 | Chat composer | `12959b78bc321d304e6cdceab1c76cb4d457fce9aae4babf7cb0aa30a0b76f9e` |
 
+### 整包拼音输入 / Packaged Pinyin input
+
+用 SHA-256 为 `ef559ea8b6edc6423e6b793faf2ed384d0270eefa4d85dcc529fead3886d9065` 的同一 Ubuntu x86_64 原生入口归档，在 Debian 13.8 的独立 Xvfb、D-Bus 和 Openbox 会话验证 IBus 1.5.32、GTK4 输入模块和 libpinyin 1.15.8。前几轮探针未能选定输入引擎。按原 QA 的启动顺序在 D-Bus 会话内创建 Xvfb，并读取该会话的 IBus 地址后，`ibus engine` 返回 `libpinyin`。Aleph 自然打开一扇 1180 × 775 窗口，进入原生 Chat。实际键入拼音并选词时，草稿显示「中国」，Core 和测试提供方均未收到消息。显式提交后显示回复。退出后只读查询 SQLite 得到一条内容为「中国」的 `user_message`，`PRAGMA quick_check` 返回 `ok`。关闭窗口后 Core 保持健康，最终探针确认属于该会话的宿主、Core 和监听器关闭并退出 0。
+
+The same Ubuntu x86_64 native-entry archive was tested on Debian 13.8 in an isolated Xvfb, D-Bus and Openbox session with IBus 1.5.32, the GTK4 input module and libpinyin 1.15.8. Earlier attempts could not select an engine. Starting Xvfb inside the D-Bus session and reading its IBus address selected `libpinyin`. The archive opened one 1180 × 775 window. Actual Pinyin typing and candidate selection produced a draft containing `中国` before any Core message or provider request. Explicit submission displayed the reply. A read-only SQLite check after shutdown returned exactly one `user_message` containing `中国` and `PRAGMA quick_check` returned `ok`. Closing hid the window and left Core healthy. The probe finished with exit 0 and verified shutdown of the owned host, Core and listener.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Isolated packaged IME probe | `795cfc149b578d09f9f54d302f9cd95ba9710f26d95c59bf20bb26a2e47a96a2` |
+| Packaged IME transcript | `f8932e29fba1a5376da590dae77d1b47a86e48420e7a3e640c8ee7c4d7dd18f4` |
+| Native Chat screenshot | `07703ae1ca5b46dc3a0a99af43b41ebf72d9b8ff6844a68f5670d96ffbeaba80` |
+| Loopback provider transcript | `bd0f3bc604b0e8935d423dd741eb439e97b2cf29bb6de2aa52829dc578457c04` |
+
 ## Debian x86_64 原生编译 / Debian x86_64 native build
 
 Debian 13.8 在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 和已核对子模块上，以 Rust 1.99.1 单任务运行 `cargo build --locked --release -p alephcore --bin aleph-server` 和 `cargo build --locked --release -p aleph-nsh-shell --features tsx-panel`。Core 用时 39m 04s，宿主用时 17m 55s，两条命令均退出 0。编译期间启用隔离 ext4 临时文件的 12 GiB swap，结束后停用并删除。随后 `swapon --show` 为空。 / Debian 13.8 built the pinned Core and TSX host with Rust 1.99.1, one Cargo job and the original locked release profile. Both commands exited 0. A temporary 12 GiB swap file on ext4 was disabled and removed afterward, and `swapon --show` returned no entries.
