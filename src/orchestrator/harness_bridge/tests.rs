@@ -1865,10 +1865,11 @@ async fn trace_frames_keep_their_place_in_the_run_seq_order() {
     use crate::harness::trace::LoopTraceEvent;
     use crate::harness::{NoopTraceSink, TraceSink};
     use crate::orchestrator::flow_event_channel;
+    use crate::sync_primitives::AtomicU64;
 
     let (tx, mut rx) = flow_event_channel();
     let mut cb = super::callback::BroadcastCallback::new(tx.clone(), 200_000);
-    let sink = AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx);
+    let sink = AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx, Arc::new(AtomicU64::new(1)));
 
     cb.on_reasoning("thinking");
     sink.on_trace(&LoopTraceEvent::TurnStarted { iteration: 2 });

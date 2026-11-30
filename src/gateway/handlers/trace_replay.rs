@@ -760,6 +760,7 @@ mod tests {
     use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
     use crate::gateway::session_store::types::MessageRecord;
     use crate::resilience::{AgentTask, RiskLevel, TaskTrace};
+    use crate::sync_primitives::AtomicU64;
     use aleph_protocol::{AgentTraceEvent, AgentTraceTextKind};
     use tempfile::TempDir;
 
@@ -1819,7 +1820,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn scratchpad_completions_keep_distinct_identity_after_tool_id_redaction() {
+    async fn scratchpad_completions_keep_distinct_identity_across_provider_attempts() {
         use crate::harness::trace::{LoopTraceEvent, ToolCallEndEvent};
         use crate::orchestrator::dispatch::FlowStreamEvent;
 
@@ -1835,15 +1836,21 @@ mod tests {
         .unwrap();
         let probe =
             crate::gateway::execution_engine::PersistenceProbe::new(db.clone(), "run-scratchpad");
-        let (tx, mut rx) = crate::orchestrator::flow_event_channel();
-        let sinks =
-            crate::gateway::execution_engine::RunTraceSinks::build(probe.sink(), None, &tx, true);
         let ids = [
             "sk-abcdefghijklmnopqrstuvwxyz0123456789",
             "sk-zyxwvutsrqponmlkjihgfedcba9876543210",
         ];
+        let next_scratchpad_completion = Arc::new(AtomicU64::new(1));
         let mut live = Vec::new();
         for id in ids {
+            let (tx, mut rx) = crate::orchestrator::flow_event_channel();
+            let sinks = crate::gateway::execution_engine::RunTraceSinks::build(
+                probe.sink(),
+                None,
+                &tx,
+                Arc::clone(&next_scratchpad_completion),
+                true,
+            );
             sinks
                 .run_sink()
                 .on_trace(&LoopTraceEvent::ToolCallCompleted {
@@ -1863,9 +1870,9 @@ mod tests {
                 panic!("expected a live tool completion");
             };
             live.push(serde_json::to_value(event).unwrap());
+            assert!(rx.try_recv().is_err());
+            probe.drain().await;
         }
-        assert!(rx.try_recv().is_err());
-        probe.drain().await;
 
         let temp = TempDir::new().unwrap();
         let sessions = session_store(&temp);
@@ -1897,7 +1904,11 @@ mod tests {
                 .as_u64()
                 .expect("scratchpad completion has a numeric run-owned identity")
         };
-        assert_ne!(completion_identity(&live[0]), completion_identity(&live[1]));
+        assert_ne!(
+            completion_identity(&live[0]),
+            completion_identity(&live[1]),
+            "a provider retry must keep allocating scratchpad identities for the same run"
+        );
     }
 
     /// End to end on an unattended run: a PEM-bearing thinking block goes
@@ -1927,8 +1938,13 @@ mod tests {
             "run-reason-secret",
         );
         let (tx, _rx) = crate::orchestrator::flow_event_channel();
-        let sinks =
-            crate::gateway::execution_engine::RunTraceSinks::build(probe.sink(), None, &tx, true);
+        let sinks = crate::gateway::execution_engine::RunTraceSinks::build(
+            probe.sink(),
+            None,
+            &tx,
+            Arc::new(AtomicU64::new(1)),
+            true,
+        );
         let pem =
             "-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----";
         sinks
