@@ -47,7 +47,9 @@ function readWebRoute(route: unknown): WebRoute | null {
     return { section: section as DashboardSection };
   }
   const value = route as { module?: unknown; view?: unknown } | null;
-  if (value?.module === "aleph:projects" && value.view === undefined) return { module: value.module };
+  if ((value?.module === "aleph:projects" || value?.module === "aleph:chat" || value?.module === "aleph:sessions") && value.view === undefined) {
+    return { module: value.module };
+  }
   if (value?.module === "aleph:memory-nebula" && (value.view === undefined || value.view === "table")) {
     return { module: value.module, ...(value.view ? { view: value.view } : {}) };
   }
@@ -124,7 +126,9 @@ export function Shell() {
       webRoute.set(null);
       return false;
     }
-    const target = "section" in route ? OVERVIEW : route.module;
+    const target = "section" in route ? OVERVIEW
+      : route.module === "aleph:sessions" && horizontalSizeClass() !== "compact" ? "aleph:chat"
+      : route.module;
     const navigated = access.navigate(target, "section" in route ? route : undefined);
     if (navigated) webRoute.set(route);
     return navigated;
@@ -216,9 +220,14 @@ export function Shell() {
       const next = PanelModel.view(snapshot, stored) as PanelView;
       if (next.layout.active !== key) return false;
       if (intent && !next.slots.some((slot) => slot.key === key && slot.state === "live")) return false;
+      const route = webRoute();
+      const openedFromHistory = route && "module" in route && route.module === "aleph:sessions"
+        && current.layout.active === "aleph:sessions" && key === "aleph:chat"
+        && typeof intent?.session_key === "string";
       if (intent) intents.set(key, intent);
       view.set(next);
       void Storage.setItem(storageKey, stored);
+      if (openedFromHistory) navigateWeb({ module: "aleph:chat" });
       return true;
     },
     navigateSection(section) {

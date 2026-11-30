@@ -39,6 +39,8 @@ const SETTINGS_ROUTES = new Map(SETTINGS_SECTIONS.map((section) => [
 ]));
 const SETTINGS_PATHS = new Map([...SETTINGS_ROUTES].map(([path, section]) => [section, path]));
 const MODULE_ROUTES = new Map([
+  ["#/chat", { module: "aleph:chat" }],
+  ["#/chat/history", { module: "aleph:sessions" }],
   ["#/dashboard/memory", { module: "aleph:memory-nebula", view: "table" }],
   ["#/memory", { module: "aleph:memory-nebula" }],
   ["#/memory?view=table", { module: "aleph:memory-nebula", view: "table" }],
@@ -549,6 +551,11 @@ export async function createHost(player, env = globalThis) {
         case "aleph.initialRoute":
           return Promise.resolve(currentRoute());
         case "aleph.navigate": {
+          if (data?.module === "aleph:chat") {
+            env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", "/v1/panel/#/chat");
+            player.hostEvent("aleph.route.changed", { module: "aleph:chat" });
+            return Promise.resolve({ result: null });
+          }
           if (data?.overlay === "more" || data?.overlay === "alerts") {
             const path = data.overlay === "alerts" ? "/v1/panel/#/more/alerts" : "/v1/panel/#/more";
             env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);

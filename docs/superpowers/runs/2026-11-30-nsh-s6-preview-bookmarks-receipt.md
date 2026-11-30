@@ -225,3 +225,25 @@ With preview bookmarks enabled, a queryless `/dashboard/cron` returned `307` and
 | Served WASM | `09174f7d42a1cfefc3340151b700229a4c9608ef0fdf852e60c8d5e2d6407a89` |
 | 16 个浏览器报告的校验清单 / Sorted browser report checksum manifest | `85ca9570981f674177ef4acd229e225384aaef028fd1d2c066549b50ab0d5b24` |
 | 路由单测 `preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry`（1 项通过）/ Focused router test log (1 passed) | `d6356fc30a203fd30a5bc6ca6e36b7e169d6eaa271382542a551d834c92cef73` |
+
+## Chat History 书签 / Chat History bookmark
+
+隔离 Core 开启书签预览后，精确 `/chat/history` 返回 `307` 和 `Cache-Control: no-store`，跳转 `/v1/panel/#/chat/history`。关闭预览时，以及带查询或尾斜线时，原页面仍返回 200。原生 TLS 与可信反代 TLS 各跑 390 px 和 1100 px。390 px 从已配对 Core 读取 `sessions.list`，显示归属会话并过滤异主体会话。选择后真实 `chat.history` 读回消息，返回恢复列表，前进恢复所选会话，刷新恢复列表。会话键留在身份作用域内的导航数据中。1100 px 验证 Chat 编辑区和刷新，宽屏辅助列表仍待核验。四次浏览器和 Core 均退出 0。
+
+With preview enabled on the isolated Core, exact `/chat/history` returns `307` and `Cache-Control: no-store` to `/v1/panel/#/chat/history`. Preview disabled, queries and a trailing slash continue to serve the legacy page with status 200. Chromium ran at 390 and 1100 px over native and trusted proxy TLS. At 390 px, the paired Core returned the owned session and excluded the foreign session from `sessions.list`. Selection read messages through `chat.history`, Back restored the list, Forward restored the selected session, and reload restored the list. The session key stays in identity-scoped navigation state. The 1100 px checks covered the Chat editor and reload. The wide auxiliary list remains open. All four browser runs and their Core processes exited 0.
+
+源码基线 / Source base `1d317e7a596075452e86a4ff03595d3f590da369`。
+
+| 项目 / Item | SHA-256 |
+| --- | --- |
+| Source patch | `349977a1f18df69ba8b4a7df8da7dc2641d71cb72986a4f8a5614fccb10ce06b` |
+| Core | `fecf7257ab5d007f7685777e972bcb45b7cf0cb1962d0b8ef96909f1e774cc9c` |
+| Web index | `e6a2f4575cac55873a074fd5b931483c28837ae434c987cc6ca3e5640435a472` |
+| Wasm | `09174f7d42a1cfefc3340151b700229a4c9608ef0fdf852e60c8d5e2d6407a89` |
+| HTTP control | `73c7831073ebef83f5d8ddf8aa858e976f8b57f540d8fb7eda5eb8451049275e` |
+| Focused Core router test, 1 passed | `5b353530f0d5308372446f245df0b942580aaeaefac469b836236bea884b110d` |
+| Panel and Web build, 178 Panel and 48 host tests passed | `cb03b44c9e3d523ba753d1053309de0d9b6dd57cefaae0f71580b141204ede90` |
+| Native TLS 390 px | `8dabafcfb721a9e5675ab51612612a0de6fa9a95e59616043f1a52477a9e7f08` |
+| Native TLS 1100 px | `b85a9aa5339034cddf55f536de048e935f13ac959ea87f429e4b3a049a106918` |
+| Trusted proxy 390 px | `0986ace32ab570e1db12f19e83628f27d9105586dc0b50fbcceab330391e799b` |
+| Trusted proxy 1100 px | `5f61cb64260f4a20a7d6d9e1639984ae81d6acfcf26946b871eba88ea7dcf37c` |
