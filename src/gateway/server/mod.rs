@@ -1510,11 +1510,13 @@ impl GatewayServer {
         };
         tokio::pin!(network);
         let mut run = ServingRun {
-            ready: &self.ready,
-            startup_withdrawn: control
-                .readiness
-                .as_ref()
-                .map(|readiness| readiness.withdrawn.clone()),
+            readiness: ServingReadiness {
+                ready: self.ready.clone(),
+                startup_withdrawn: control
+                    .readiness
+                    .as_ref()
+                    .map(|readiness| readiness.withdrawn.clone()),
+            },
             stop: stop.clone(),
             handle: handle.clone(),
             maintenance: JoinSet::new(),
@@ -1535,7 +1537,7 @@ impl GatewayServer {
             let _ = before_commit.send((addr, resume));
             let _ = resumed.await;
         }
-        if !control.commit_readiness(run.ready, addr) {
+        if !control.commit_readiness(&run.readiness.ready, addr) {
             return Ok(());
         }
 
@@ -1543,11 +1545,17 @@ impl GatewayServer {
         let (ipc_exited, ipc_exit) = oneshot::channel::<()>();
         #[cfg(any(unix, windows))]
         let ipc_task = local.map(|listener| {
+            let stop = stop.child_token();
+            #[cfg(test)]
+            if let Some(ipc_stop) = control.ipc_stop.take() {
+                let _ = ipc_stop.send(stop.clone());
+            }
+            let exit = connection::local_ipc::ListenerExit::new(run.readiness.clone(), ipc_exited);
             let run_slot = run_slot.clone();
             tokio::spawn(async move {
                 // Keep exclusive ownership until admitted peers finish cleanup after outer drop.
                 let _run_slot = run_slot;
-                connection::local_ipc::serve(listener, state, stop, ipc_exited).await
+                connection::local_ipc::serve(listener, state, stop, exit).await
             })
         });
         #[cfg(not(any(unix, windows)))]
@@ -1626,6 +1634,8 @@ pub struct GatewayRunControl {
     before_ready_commit: Option<BeforeReadyCommit>,
     #[cfg(test)]
     before_ready_notification: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(all(test, any(unix, windows)))]
+    ipc_stop: Option<oneshot::Sender<CancellationToken>>,
 }
 
 struct ReadinessCommit {
@@ -1672,6 +1682,8 @@ impl GatewayRunControl {
             before_ready_commit: None,
             #[cfg(test)]
             before_ready_notification: None,
+            #[cfg(all(test, any(unix, windows)))]
+            ipc_stop: None,
         }
     }
 
@@ -1693,6 +1705,8 @@ impl GatewayRunControl {
                 before_ready_commit: None,
                 #[cfg(test)]
                 before_ready_notification: None,
+                #[cfg(all(test, any(unix, windows)))]
+                ipc_stop: None,
             },
             ready,
         )
@@ -1748,26 +1762,35 @@ impl Drop for GatewayShutdown {
     }
 }
 
-struct ServingRun<'a> {
-    ready: &'a AtomicBool,
+#[derive(Clone)]
+struct ServingReadiness {
+    ready: Arc<AtomicBool>,
     startup_withdrawn: Option<Arc<Mutex<bool>>>,
+}
+
+impl ServingReadiness {
+    fn withdraw(&self) {
+        let mut withdrawn = self
+            .startup_withdrawn
+            .as_ref()
+            .map(|withdrawn| withdrawn.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(withdrawn) = &mut withdrawn {
+            **withdrawn = true;
+        }
+        self.ready.store(false, Ordering::Release);
+    }
+}
+
+struct ServingRun {
+    readiness: ServingReadiness,
     stop: CancellationToken,
     handle: axum_server::Handle<SocketAddr>,
     maintenance: JoinSet<()>,
 }
 
-impl ServingRun<'_> {
+impl ServingRun {
     fn cancel(&self) {
-        {
-            let mut withdrawn = self
-                .startup_withdrawn
-                .as_ref()
-                .map(|withdrawn| withdrawn.lock().unwrap_or_else(PoisonError::into_inner));
-            if let Some(withdrawn) = &mut withdrawn {
-                **withdrawn = true;
-            }
-            self.ready.store(false, Ordering::Release);
-        }
+        self.readiness.withdraw();
         self.stop.cancel();
     }
 
@@ -1780,7 +1803,7 @@ impl ServingRun<'_> {
     }
 }
 
-impl Drop for ServingRun<'_> {
+impl Drop for ServingRun {
     fn drop(&mut self) {
         self.cancel();
         self.handle.shutdown();
