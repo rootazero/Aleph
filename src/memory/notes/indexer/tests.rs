@@ -1535,6 +1535,31 @@ async fn append_to_note_preserves_raw_prose_body() {
     assert!(on_disk.contains("- seed fact"));
     assert!(on_disk.contains("- appended fact"));
     assert!(on_disk.contains("[[Peer Note]]"));
+    let parsed = KnowledgeNote::from_markdown("design-doc", &on_disk).unwrap();
+    assert_eq!(parsed.facts, ["seed fact", "appended fact"]);
+
+    let indexed_before = indexer
+        .store
+        .get_note_index("reference/design-doc", AGENT)
+        .await
+        .unwrap()
+        .unwrap();
+    let error = indexer
+        .append_to_note(AGENT, "reference/design-doc", &["---".into()], &[])
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("top-level Markdown facts"));
+    let after = fs::read_to_string(memory_dir.join(AGENT).join("reference/design-doc.md"))
+        .await
+        .unwrap();
+    assert_eq!(after, on_disk);
+    let indexed_after = indexer
+        .store
+        .get_note_index("reference/design-doc", AGENT)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(indexed_before.content_hash, indexed_after.content_hash);
 }
 
 #[tokio::test]

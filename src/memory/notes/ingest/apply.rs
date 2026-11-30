@@ -344,7 +344,7 @@ impl<'a, S: NoteStore + Send + Sync + 'static> CompoundApplyTx<'a, S> {
                     .map(|raw| ensure_origin_marker(raw))
                     .filter(|f| !merged.facts.contains(f))
                     .collect();
-                merged.append_facts(&fresh_facts);
+                merged.append_facts(&fresh_facts)?;
                 merged.add_links(new_links);
                 // Upsert typed relation edges by target: re-stated relation replaces
                 // the existing one with the same `to`; new target is appended.
@@ -425,7 +425,7 @@ impl<'a, S: NoteStore + Send + Sync + 'static> CompoundApplyTx<'a, S> {
                 } else {
                     format!(" (sources: {})", evidence_source_ids.join(", "))
                 };
-                existing.append_facts(&[format!("[contradict {ts}] {new_claim}{ev}")]);
+                existing.append_facts(&[format!("[contradict {ts}] {new_claim}{ev}")])?;
                 existing.updated_at = chrono::Utc::now().timestamp();
                 self.push_staged(&category, &safe, existing, "contradict")
                     .await?;

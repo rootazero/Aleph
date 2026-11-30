@@ -310,7 +310,7 @@ pub async fn handle_delete_note_impl(
 mod tests {
     use super::*;
     use crate::gateway::handlers::graph::test_helpers::make_db;
-    use crate::memory::notes::store::NoteStore;
+    use crate::memory::notes::{store::NoteStore, KnowledgeNote};
 
     fn update_note_request(node_id: &str, content: &str, agent_id: Option<&str>) -> JsonRpcRequest {
         let mut params = serde_json::json!({ "node_id": node_id, "content": content });
@@ -349,6 +349,107 @@ mod tests {
         // And it is indexed so the graph reflects the edit without a full rebuild.
         let entry = db.get_note_index("reference/MyNote", agent).await.unwrap();
         assert!(entry.is_some(), "note must be indexed after update_note");
+    }
+
+    #[tokio::test]
+    async fn invalid_full_edit_preserves_existing_note_and_index() {
+        let (_scratch_dir, memory_dir) = crate::utils::scratch::scratch_root();
+        let (_scratch, db) = make_db();
+        let indexer = Arc::new(NoteIndexer::new(memory_dir.clone(), db.clone()));
+        let agent = crate::routing::DEFAULT_AGENT_ID;
+        let node = "reference/MyNote";
+        let original = "---\ncategory: reference\n---\n\n- originalfact\n";
+        let path = indexer
+            .write_note_raw(agent, "reference", "MyNote", original)
+            .await
+            .unwrap();
+        indexer
+            .write_note_raw(
+                agent,
+                "reference",
+                "Target",
+                "---\ncategory: reference\n---\n- target\n",
+            )
+            .await
+            .unwrap();
+        let before = db.get_note_index(node, agent).await.unwrap().unwrap();
+
+        let invalid = "---\nupdated: invalid-date\n---\n- invalidfact\n";
+        let response = handle_update_note_impl(
+            update_note_request(node, invalid, Some(agent)),
+            indexer.clone(),
+        )
+        .await;
+        assert!(response.error.is_some());
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), original.as_bytes());
+        assert_eq!(
+            db.get_note_index(node, agent)
+                .await
+                .unwrap()
+                .unwrap()
+                .content_hash,
+            before.content_hash
+        );
+        assert_eq!(
+            db.search_notes_fts("originalfact", agent, 5).await.unwrap()[0].path,
+            node
+        );
+        assert!(db
+            .search_notes_fts("invalidfact", agent, 5)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let valid = "\u{feff}---\r\ncategory: reference\r\n---\r\n\r\n```md\r\n- examplefact\r\n```\r\n- replacementfact [[Target]]  ";
+        let response = handle_update_note_impl(
+            update_note_request(node, valid, Some(agent)),
+            indexer.clone(),
+        )
+        .await;
+        assert!(response.is_success(), "{:?}", response.error);
+        assert_eq!(tokio::fs::read(&path).await.unwrap(), valid.as_bytes());
+        let after = db.get_note_index(node, agent).await.unwrap().unwrap();
+        assert_ne!(after.content_hash, before.content_hash);
+
+        let (_rebuild_scratch, rebuilt_db) = make_db();
+        let rebuild_indexer = NoteIndexer::new(memory_dir, rebuilt_db.clone());
+        let stats = rebuild_indexer.full_rebuild(agent).await.unwrap();
+        assert_eq!((stats.indexed, stats.skipped, stats.errors), (2, 0, 0));
+        for db in [&db, &rebuilt_db] {
+            assert_eq!(
+                db.get_note_index(node, agent)
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .content_hash,
+                after.content_hash
+            );
+            assert!(db
+                .search_notes_fts("originalfact", agent, 5)
+                .await
+                .unwrap()
+                .is_empty());
+            assert_eq!(
+                KnowledgeNote::from_markdown(
+                    "MyNote",
+                    &tokio::fs::read_to_string(&path).await.unwrap()
+                )
+                .unwrap()
+                .facts,
+                ["replacementfact [[Target]]  "]
+            );
+            assert_eq!(
+                db.search_notes_fts("replacementfact", agent, 5)
+                    .await
+                    .unwrap()[0]
+                    .path,
+                node
+            );
+            let (_, edges) = db.get_graph_data(agent, 10).await.unwrap();
+            assert!(edges
+                .iter()
+                .any(|edge| edge.from == node && edge.to == "reference/Target"));
+        }
     }
 
     /// A node_id without a `category/` prefix is rejected with an error.
