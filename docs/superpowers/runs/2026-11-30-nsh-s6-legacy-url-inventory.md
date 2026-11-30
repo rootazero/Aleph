@@ -2,9 +2,9 @@
 
 ## Usage 与 Runtimes 的旧书签 / Legacy Usage and Runtimes bookmarks
 
-开启候选书签后，在 1100 px Chromium、Gateway 原生 TLS 和独立 operator 会话中，无查询参数访问 `/dashboard/usage` 和 `/dashboard/runtimes` 均返回 HTTP 200。Usage 渲染团队选择器，收到 `teams.list` 与并发、队列指标。Runtimes 完成首次 `runtimes.list` 后点击刷新，收到 `runtimes.refresh` 成功响应。候选 Usage 尚缺按团队读取的 token 用量，候选 Runtimes 尚缺旧界面的安装及进度。团队非空用量和实际安装仍需验收。
+开启候选书签后，在 1100 px Chromium、Gateway 原生 TLS 和独立 operator 会话中，无查询参数访问 `/dashboard/usage` 和 `/dashboard/runtimes` 均返回 HTTP 200。Usage 渲染团队选择器，收到 `teams.list` 与并发、队列指标。Runtimes 完成首次 `runtimes.list` 后点击刷新，收到 `runtimes.refresh` 成功响应。候选 Usage 尚缺按团队读取的 token 用量，候选 Runtimes 尚缺旧界面的安装及进度。这次刷新验收未触发运行时安装。
 
-With preview bookmarks enabled, both queryless URLs served their legacy pages directly over native Gateway TLS at 1100 px. Chromium rendered the team selector and received the team list and Gateway metrics. After the initial runtime inventory arrived, clicking Refresh returned a successful rescan. The candidate still needs team token usage and runtime installation with progress. Populated team totals and an installation were outside this run.
+With preview bookmarks enabled, both queryless URLs served their legacy pages directly over native Gateway TLS at 1100 px. Chromium rendered the team selector and received the team list and Gateway metrics. After the initial runtime inventory arrived, clicking Refresh returned a successful rescan. The candidate still needs team token usage and runtime installation with progress. Runtime installation still requires a separate run.
 
 | 证据 / Evidence | SHA-256 |
 |---|---|
@@ -12,6 +12,12 @@ With preview bookmarks enabled, both queryless URLs served their legacy pages di
 | Browser report, browser and Core exit 0 | `78b42c2ffa4c0814ff5c16eac2286d81f6dc4b8c520447708f33e0af61c13752` |
 | Usage screenshot | `5c0ccdfd29b47f8933fa8b5cd6b9178c6633d64d88bdef8b55e3892827e8cb9c` |
 | Runtimes screenshot | `d2bc971077617c096cd16ed1b6c6df0c79cc76bcb1250022032615e8aa130249` |
+
+## 有数据的团队用量 / Populated team usage
+
+使用上表 Core、独立 SQLite 和本机测试 provider，在已初始化的库写入一条合成 `provider_usage` 事件。operator 在旧 `/dashboard/usage` 选择 `S5 Agent team`，真实 `teams.usage` 返回一个成员、一次调用，页面 `main` 行逐列显示输入 382、输出 176、缓存读 7、缓存写 2、推理 19。独立配对的 member 收到 `teams.list` 空列表，界面上没有该团队和用量行。浏览器与 Core 均退出 0。
+
+The seeded event exercised the actual SQLite aggregation, legacy Gateway RPC and rendered table on native TLS at 1100 px. The operator selected the team and Chromium matched all seven cells of its agent row. A separately paired member received an empty team list. Report SHA-256 `2a7d717782d520f1fb67e81d599f7ecda4eec649b46ed72bd323eb5ee7fb95ba`.
 
 ## 路由清单 / Route inventory
 
