@@ -60,7 +60,7 @@ Gateway 测试与浏览器脚本均通过。构建脚本的出处清单采用共
 
 使用同一 Core 和 Wasm 在 390 px 原生 TLS 独立复验了同一用户流程。真实请求再次依次得到披露确认、成功安装、停用、重启用、卸载与空列表读回，验收和 Core 均退出 `0`。 / A separate native TLS run at 390 px used the same Core and Wasm. It verified acknowledgement, install, disable, enable, uninstall, and empty readback. Browser QA and Core exited `0`.
 
-独立尝试只在 Gateway 启动后通过 Settings 注册并刷新该本地市场。目录仍要求披露确认，确认后 Core 安装返回 `-32603` 和 `Plugin 'qa-catalog-s6' not found. Try 'al plugin marketplace update' first.`。已验收生命周期使用启动时配置的来源。就地升级以及真实 DOM 插件的安装后发布与移除后资产撤回仍待各自验收。 / Registering and refreshing the fixture only after startup reached the same disclosure prompt, followed by Core error `-32603` and a plugin-not-found response. The validated lifecycle used a startup-configured source. In-place upgrade and publication and retraction driven by an actual DOM plugin install and removal remain open. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
+独立尝试只在 Gateway 启动后通过 Settings 注册并刷新该本地市场。目录仍要求披露确认，确认后 Core 安装返回 `-32603` 和 `Plugin 'qa-catalog-s6' not found. Try 'al plugin marketplace update' first.`。已验收生命周期使用启动时配置的来源。浏览器中已运行模块的管理联动与插件就地升级仍需验收。 / Registering and refreshing the fixture only after startup reached the same disclosure prompt, followed by Core error `-32603` and a plugin-not-found response. The validated lifecycle used a startup-configured source. Lifecycle effects on a running browser module and in-place plugin upgrade remain open. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
 
 | 证据 / Evidence | SHA-256 |
 | --- | --- |
@@ -74,3 +74,13 @@ Gateway 测试与浏览器脚本均通过。构建脚本的出处清单采用共
 | --- | --- |
 | 浏览器操作与退出日志 / Browser interaction and shutdown log | `2be6a969f0ebd7abb635a3cf51e8d1286d7e625b8d4e8c38c86bf138c9cbfcd9` |
 | RPC 及页面正文 / RPC and rendered page text | `e123749fa421f0242377cd0aba96eb752c92087efdecab95d462f30702d7dc3a` |
+
+### 用户管理与 DOM 资产 / User-managed DOM asset publication
+
+同一个 1100 px 原生 TLS 目录流程改用包含真实 `[panel]` 清单的本地插件，使用 Behavior 预览回执所列的 Core `5c54a2c0add37ec06809ecee91c66a730c240cd2846696976f80446ec3975955` 和内嵌 Leptos。浏览器用成功配对所得设备凭据读规范资产路径 `/tabs/qa-catalog-s6/1.0.0/ui/panel.mjs`。安装前为 `404`，安装后为 `200`、`text/javascript` 和匹配字节。匿名、停用和移除后为 `404`，重新启用恢复同一字节。浏览器和 Core 均退出 `0`。此轮跟踪真实管理操作的 HTTP 发布效果，挂载与卸载由上面的模块化浏览器回执覆盖。 / A real manifest with a `[panel]` declaration went through the same legacy catalog flow at 1100 px over native TLS. The tested Core is identified in the Behavior preview receipt. Using its paired device credential, the browser read the canonical asset path. It was absent before installation, served matching JavaScript after installation, returned `404` anonymously and after disable or removal, and returned the original bytes after re-enable. Browser QA and Core exited `0`. This run checked the management UI’s HTTP publication effects. The modular browser run above covers mounting and teardown. [Core 构建 / Core build](2026-11-30-nsh-s6-preview-bookmarks-receipt.md#回复行为书签--reply-behavior-bookmark)
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| 两次可用态的模块字节 / Module bytes in both available states | `0841fcee2ca0a6ed6dcc20b11759943ff61e183a850381cdacbd85ee7f46a9d8` |
+| 管理 RPC 与逐阶段资产响应 / Management RPC and per-phase asset responses | `8e396218b378155a13ca8c49392e52cd2c9d1378fc4d477fe97546a079c4b549` |
+| 浏览器与 Core 退出日志 / Browser and Core shutdown log | `9c5a5f61bdf6f4652cada788be70ccab0a7febd75ab9a8ba3c243dbe29a5c8c3` |
