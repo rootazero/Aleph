@@ -77,6 +77,8 @@ Windows-test 的专用诊断包通过同账户 Named Pipe、并发、EOF、清�
 
 macOS Local 原生 Chat 已用系统 Open 面板选取真实附件，发送后在 Core 归档复验会话与原始字节。实际 Write/Edit 进入 Chromium 富转录，重启后回到同一会话并复验发送唯一性。 / macOS Local Chat selected a real attachment through the system Open panel and verified the archived session and file bytes in Core. Actual Write/Edit appeared in the rich Chromium transcript, which recovered the same session and verified a single send after restart. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
 
+旧 Chat Canvas 已在宽屏原生 TLS 验证工作区入口、operator 创建与改名、刷新读回、独立 member 列表隔离。候选 Canvas 和原生会话文件保存仍需分别验收。 / The wide legacy workspace Canvas verified operator create and rename, reload readback and member list isolation over native TLS. Candidate Canvas and native conversation-file saving remain separate acceptance items. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-canvas-receipt.md)
+
 会话文件面板在 390 px 可信代理 TLS 验证四条记录、Markdown/PNG/JPEG 预览、47 字节下载与成员访问 404。原生会话文件预览和保存按平台单独验收。 / The compact browser conversation file view verified four rows, Markdown/PNG/JPEG previews, exact downloaded bytes and member denial. Native file previews and saves are checked per platform. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#390-px-会话文件--conversation-files-at-390-px)
 
 候选 Web 的 390 px 项目目录预览、归档会话、日期过滤与搜索、会话工具输出均通过原生 TLS 和可信代理入口。旧 URL 和原生目录绑定各自验收。 / Candidate Web project preview, archived sessions, date filtering, search and session tool output passed at 390 px over native and trusted-proxy TLS. Legacy URLs and native bindings have separate gates. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#390-px-项目工作区与会话历史--project-workspace-and-session-history-at-390-px)
