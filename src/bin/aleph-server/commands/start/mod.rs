@@ -827,7 +827,7 @@ async fn start_server_body(
     // Now spawn the deferred MCP manager, injecting a vault-backed secret
     // resolver so `{{secret:NAME}}` env references resolve per-server into the
     // child process only (never the daemon's own env).
-    if let Some(actor) = mcp_actor_pending {
+    let mcp_task = mcp_actor_pending.map(|actor| {
         let resolver = std::sync::Arc::new(alephcore::secrets::VaultSecretResolver::new(
             auth_bundle.auth_ctx.shared_token_mgr.clone(),
         ));
@@ -837,7 +837,7 @@ async fn start_server_body(
         // auto-started server that this host cannot service
         // `sampling/createMessage`. The provider behind it is resolved lazily
         // (registered later, in agent_init).
-        tokio::spawn(
+        let task = tokio::spawn(
             actor
                 .with_secret_resolver(resolver)
                 .with_sampling_bridge()
@@ -846,7 +846,8 @@ async fn start_server_body(
         if !args.daemon {
             println!("MCP Manager spawned");
         }
-    }
+        task
+    });
 
     // Gateway-token RPCs: read the shared token (display / QR) and rotate it
     // (revoke all authorized remotes). Authorized-only — the WS login wall
@@ -4197,6 +4198,76 @@ async fn start_server_body(
             }
         }
     }
+    let quiesce_producers = async {
+        // Cancel config watcher background task if it was spawned
+        if let Some(handle) = config_watcher_handle {
+            handle.abort();
+            if let Err(e) = handle.await {
+                if !e.is_cancelled() {
+                    tracing::warn!("Config watcher task ended with error: {}", e);
+                }
+            }
+        }
+        channel_health_monitor.shutdown().await;
+        let extension_manager = alephcore::extension::try_extension_manager();
+        if let Some(em) = &extension_manager {
+            if let Err(error) = em.stop_watcher() {
+                tracing::warn!(%error, "Extension watcher orderly shutdown failed");
+            }
+        }
+
+        // Signal both timers before awaiting their loops. Plugin services and
+        // timer ticks may still need the MCP manager until that point.
+        if let Some(ref hb_svc) = heartbeat_service {
+            let svc = hb_svc.lock().await;
+            svc.request_shutdown();
+        }
+
+        if let Some(ref cron_svc) = cron_service {
+            let svc = cron_svc.lock().await;
+            svc.request_shutdown();
+        }
+
+        // Join the loops before publishing GatewayStop. Already spawned job
+        // futures have their own budgets and are outside these join handles.
+        if let Some(handle) = cron_timer_handle {
+            match handle.await {
+                Ok(()) => tracing::info!("cron timer loop: drained cleanly"),
+                Err(error) => {
+                    tracing::warn!(%error, "cron timer loop: join error after shutdown");
+                }
+            }
+        }
+        if let Some(handle) = heartbeat_timer_handle {
+            match handle.await {
+                Ok(()) => tracing::info!("heartbeat timer loop: drained cleanly"),
+                Err(error) => {
+                    tracing::warn!(%error, "heartbeat timer loop: join error after shutdown");
+                }
+            }
+        }
+
+        if let Some(em) = extension_manager {
+            let stopped = em.stop_all_services().await;
+            if stopped > 0 {
+                tracing::info!(count = stopped, "plugin services stopped at shutdown");
+            }
+        }
+        if let Some(ref h) = mcp_handle {
+            if let Err(error) = h.shutdown().await {
+                tracing::warn!(%error, "MCP manager orderly shutdown failed");
+            }
+        }
+        // The shutdown reply precedes the actor's final event and exit.
+        if let Some(task) = mcp_task {
+            if let Err(error) = task.await {
+                tracing::warn!(%error, "MCP manager join failed after shutdown");
+            }
+        }
+        if let Some(broadcaster) = auth_bundle.mdns_broadcaster {
+            broadcaster.shutdown();
+        }
+    };
     let gateway_stop = async {
         #[cfg(unix)]
         drop(private_ipc_dir);
@@ -4207,19 +4278,10 @@ async fn start_server_body(
         }
     };
     if let Err(error) = startup_resources
-        .cleanup_with_gateway_stop(gateway_stop)
+        .cleanup_with_gateway_stop(quiesce_producers, gateway_stop)
         .await
     {
         tracing::warn!(%error, "Startup resource cleanup failed; continuing sibling teardown");
-    }
-    // Cancel config watcher background task if it was spawned
-    if let Some(handle) = config_watcher_handle {
-        handle.abort();
-        if let Err(e) = handle.await {
-            if !e.is_cancelled() {
-                tracing::warn!("Config watcher task ended with error: {}", e);
-            }
-        }
     }
     // Dispose the builtin router scope first so it runs before the bash reaper
     // and any other registry-touching teardown. Taking rather than borrowing
@@ -4315,67 +4377,6 @@ async fn start_server_body(
         ),
     }
     memory_monitor.shutdown().await;
-    channel_health_monitor.shutdown().await;
-    // MCP Manager graceful shutdown — sends `McpCommand::Shutdown` so the
-    // actor's `McpManagerEvent::ManagerShutdown` reaches subscribers (the tool
-    // bridge holds one at `mcp/tool_bridge.rs:106`) and running servers get a
-    // stop signal before the process exits.
-    if let Some(ref h) = mcp_handle {
-        if let Err(e) = h.shutdown().await {
-            tracing::warn!(error = %e, "MCP manager orderly shutdown failed");
-        }
-    }
-    // Stop plugin background services (best-effort) — mirrors the
-    // heartbeat/ACP/mDNS teardown below so plugin work is never orphaned.
-    if let Some(em) = alephcore::extension::try_extension_manager() {
-        let stopped = em.stop_all_services().await;
-        if stopped > 0 {
-            tracing::info!(count = stopped, "plugin services stopped at shutdown");
-        }
-    }
-
-    // Graceful shutdown: stop heartbeat, ACP harnesses, and mDNS. Run these
-    // BEFORE propagating `run_result` so a fatal run error still tears down
-    // external resources (ACP subprocesses, mDNS advertisement) instead of
-    // orphaning them — mirroring the memory/channel monitor shutdowns above.
-    if let Some(ref hb_svc) = heartbeat_service {
-        let svc = hb_svc.lock().await;
-        svc.request_shutdown();
-    }
-
-    // Cron's timer loop has always had an `is_shutdown()` exit arm, but nothing
-    // ever set the flag: `ServiceState::request_shutdown` had no caller on the
-    // cron side and `CronService` did not expose it. The loop therefore kept
-    // waking and dispatching jobs while the delivery engine, providers and
-    // stores around it were being torn down.
-    if let Some(ref cron_svc) = cron_service {
-        let svc = cron_svc.lock().await;
-        svc.request_shutdown();
-    }
-
-    // Retain each real loop until it has observed shutdown and completed its
-    // current dispatch. Dropping a timed-out JoinHandle would detach that work
-    // and let it race the resource disposal below.
-    if let Some(handle) = cron_timer_handle.as_mut() {
-        match handle.await {
-            Ok(()) => tracing::info!("cron timer loop: drained cleanly"),
-            Err(error) => {
-                tracing::warn!(%error, "cron timer loop: join error after shutdown");
-            }
-        }
-    }
-    if let Some(handle) = heartbeat_timer_handle.as_mut() {
-        match handle.await {
-            Ok(()) => tracing::info!("heartbeat timer loop: drained cleanly"),
-            Err(error) => {
-                tracing::warn!(%error, "heartbeat timer loop: join error after shutdown");
-            }
-        }
-    }
-
-    if let Some(broadcaster) = auth_bundle.mdns_broadcaster {
-        broadcaster.shutdown();
-    }
 
     // Drain the signed operation ledger LAST — after everything that can still
     // dispatch a tool has been told to stop. Appends are enqueued on a bounded
@@ -5039,7 +5040,7 @@ mod tests {
         let production = alephcore::utils::source_scan::code_text(&production);
 
         let close_at = production
-            .find("startup_resources.cleanup()")
+            .find(".cleanup_with_gateway_stop(quiesce_producers, gateway_stop)\n        .await")
             .expect("the common shutdown funnel must await its source-owned cleanup");
         let owner = include_str!("builder/startup_resources.rs");
         let owner = alephcore::utils::source_scan::code_text(

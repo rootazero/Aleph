@@ -166,11 +166,13 @@ impl StartupResources {
     }
 
     pub(in crate::commands::start) async fn cleanup(&mut self) -> Result<(), AlephError> {
-        self.cleanup_with_gateway_stop(std::future::ready(())).await
+        self.cleanup_with_gateway_stop(std::future::ready(()), std::future::ready(()))
+            .await
     }
 
     pub(in crate::commands::start) async fn cleanup_with_gateway_stop(
         &mut self,
+        quiesce_producers: impl Future<Output = ()>,
         gateway_stop: impl Future<Output = ()>,
     ) -> Result<(), AlephError> {
         if self.cleanup_called.load(Ordering::SeqCst) {
@@ -220,6 +222,8 @@ impl StartupResources {
         }
         let terminal_failure = self.shutdown_terminal().await.err();
         observation_failure = observation_failure.or(terminal_failure);
+        // Join the timers while Memory is available to their dispatch paths.
+        quiesce_producers.await;
         let failure = match &self.memory {
             Some(memory) => memory.stop().await.err(),
             None => None,
@@ -394,8 +398,10 @@ mod tests {
         }));
         let mut observed_stop = false;
 
+        let quiesced = std::cell::Cell::new(false);
         resources
-            .cleanup_with_gateway_stop(async {
+            .cleanup_with_gateway_stop(async { quiesced.set(true) }, async {
+                assert!(quiesced.get());
                 assert_eq!(
                     stopped.try_recv(),
                     Err(oneshot::error::TryRecvError::Closed)
