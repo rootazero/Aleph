@@ -164,6 +164,8 @@ Two launches each exposed a large blank window and a 1 × 1 window for the same 
 
 后续探针独立验证 Core 就绪和窗口呈现。Core 返回 HTTP 200，X11 树中查到两扇 1 × 1 像素的 Aleph 窗口，未出现可用主窗口，探针退出码 1。正常退出卡住后，停止了该夹具的宿主和 Core。 / A follow-up probe checked Core readiness separately from window presentation. Core returned HTTP 200. The X11 tree showed two 1 × 1 Aleph windows and the test exited 1 without a usable main window. The owned shell and Core were stopped after normal shutdown stalled.
 
+等 Openbox 就绪后复跑同一归档，再手动放大第二扇 1 × 1 像素窗口。原生 Chat 接收键盘输入后 Send 变为可用。关闭该窗口将其隐藏，Core 继续健康。夹具随后停止其 Core 与宿主并确认监听端口关闭，退出码 0。自然启动的窗口可用性继续单独验收。 / After Openbox reported ready, the same archive accepted typing in native Chat and enabled Send after the second, 1 × 1 window was manually enlarged. Closing that window hid it and the Core stayed healthy. The fixture then stopped its Core and host, confirmed that the listener closed, and exited 0. Unassisted window presentation remains a separate check.
+
 | 证据 / Evidence | SHA-256 |
 | --- | --- |
 | Isolated source patch | `1c01a3c2b9fa33ba535aa9ed8db8935de6a998ab85c34648755820c2a3825fe1` |
@@ -176,6 +178,9 @@ Two launches each exposed a large blank window and a 1 × 1 window for the same 
 | Debian screenshot after manual resize | `8f322f39c194f3107d7989127e102b5957fe10b560e2f6118d0987a61188572c` |
 | Follow-up Core health response | `a7409a25a690226a923750a1449bb257c611f5abdc0b6199808fb99470647258` |
 | Follow-up startup transcript | `3c99097e1921886c3ecbf987303db619a144e3adec1036d4ffa10712a68a1da3` |
+| Manual recovery probe | `24c830f9a922afa3916c2757ac3488452a9b15152dcb43b4578a2acc305923a6` |
+| Manual recovery transcript | `cc08d0606cae9416558b8d133b22bcc4c5ef3682fff1f51795ccdb45f6063a3b` |
+| Native Chat with typed draft | `411f54f2526a2d45959b2ed01aadbac05c86e4c31562b1f92bbf3981b40f2974` |
 
 ## Debian x86_64 原生编译 / Debian x86_64 native build
 

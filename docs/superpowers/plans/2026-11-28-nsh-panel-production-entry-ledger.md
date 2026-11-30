@@ -57,6 +57,8 @@ Windows 新旧包内 Core 的五次启动及快照恢复已通过。原地降级
 
 ## 保留 Web 消费者的资源依赖 / Retained Web consumers and their assets
 
+Debian-test 对手动恢复的 GTK 窗口通过原生 Chat 输入和关闭隐藏验收。探针确认 Core 仍健康，随后关闭所属进程与监听端口。 / The manually recovered GTK window accepted native Chat input and hid on close. The fixture confirmed that Core stayed healthy, then stopped its processes and listener. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md)
+
 独立 Ubuntu 24.04 amd64 原生入口归档在 Debian 13.8 通过随包 IPC 连接。扩大 1 × 1 像素窗口后可见 Overview 和原生 Chat，默认启动仍先显示空白窗口。 / The Ubuntu native-entry archive connected over bundled IPC on Debian. Resizing its 1 × 1 window exposed Overview and native Chat. Default launch still showed a blank window. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#linux-原生入口归档演练--linux-native-entry-archive-rehearsal)
 
 独立 macOS 归档验证原生 AppView 通过随包 IPC 连接并清理。隔离补丁使用 NSH 原生组件注册入口，并为内层视图加载完整 UI 注册表。 / The isolated macOS archive verified bundled IPC and shutdown from a native AppView, using the runner’s native component hook and the complete UI sets for the nested view. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md#隔离原生入口归档--isolated-native-entry-archive)
