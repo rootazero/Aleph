@@ -60,6 +60,8 @@
 
 - [x] macOS Local 窗口经系统 Open 面板选择真实文件，发送后在 Core 归档核对原生会话和附件原始字节。 / Verified system-picker selection and byte-identical Core attachment archival from native Local Chat. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
 
+- [x] macOS 原生 Chat 的 Write/Edit 与 Chromium 富转录通过真实夹具复验，重启并配对后恢复同一会话且无重复发送。 / Verified native Write/Edit and rich browser history, including reopening the original session after pairing post-restart without a duplicate send. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
+
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
 - [ ] 对照台账逐条核对剩余功能与旧入口。优先独立处理系统和 Telecom Alerts/未读、Dashboard Trace/Heartbeat 及受众、Chat Canvas/Workspace 和原生保存、第三方扩展安装/更新/卸载。每条先定位实际旧渲染点和 Core 策略，再验证真实页面、拒绝与效果。对无生产事实源或尚未支持的表面记录实证及保留路径或获批处置。 / Verify actual legacy behavior, Core audience and outcomes for open rows. Document and approve dispositions for surfaces without a live source or replacement.

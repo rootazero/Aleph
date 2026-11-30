@@ -43,3 +43,14 @@
 | Core · [预览书签构建 / Preview bookmark build](2026-11-30-nsh-s6-preview-bookmarks-receipt.md) | `34dd0f37eebdba2dd142abae98c5cac83a28cef6e91122e199c9ae7151c1ca1d` |
 | TSX Shell | `351bc069ba7f177b65ad672f6e2d01f13e10327c1539f45724294a4e82e7647a` |
 | 验证日志 / Verification log | `46576d1ba77ca96e0407650f9848c290560d84e0b62650da250223ed129a2a03` |
+
+## 富转录与重启 / Rich transcript and restart
+
+同一套 Core、Shell 和 Web 资产完成原生 Chat 的实际 Write/Edit，并核对本地夹具文件的最终字节。Chromium 读回同一会话，在转录中验证 Markdown、Mermaid、diff、Context、读者关闭后焦点、IME Return、实时工具顺序和回到最新消息。重启 Gateway 并重新配对后，夹具校对同一会话 `agent:main:main:s1` 的 `chat.history` 请求，滚动取回早期原生消息，并核对浏览器发送只出现一次。 / The same Core, Shell and Web assets ran actual Write/Edit from native Chat and verified the changed file bytes. Chromium reopened that conversation and exercised rich transcript rendering, reader focus, IME Return and live tool ordering. After a Gateway restart and pairing, it checked the same session key at the RPC boundary, scrolled to the earlier native message and verified a single browser send.
+
+早期复验停在视口外的原生行。更新后的夹具滚动真实转录视口，确认该行出现，再回到末尾核对消息和工具卡。`--rich` 复验退出 `0`。同时使用 `--continuity` 的早期试跑停在原生设置往返前的屏幕定位，该组合仍待复验。 / An earlier run waited on an offscreen native row. The updated fixture scrolls the real transcript into view and returns to the tail before checking the committed message and tool card. The `--rich` rerun exited `0`. The earlier combined `--rich --continuity` attempt stopped at native screen detection before opening Settings, so that combination remains open.
+
+| 对象 / Object | SHA-256 |
+| --- | --- |
+| `web-report.json` | `ec2709459f3e83cf7713b9aeb6d593baea707a9f7e9384ed8a8af06dd7f1d846` |
+| 原生与浏览器运行日志 / Native and browser run log | `0d532efb97d6e0bdc58cd090b3add4772486dbc2eb248367421f1fc30a32079a` |
