@@ -64,7 +64,7 @@
 
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
-- [x] 验证旧 `/settings/plugins` 的实际用户流程，包括本地市场注册、索引变更、插件安装和卸载。 / Verified the legacy Settings workflow for local marketplace registration, index refresh, plugin installation and removal. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#生产插件设置--production-plugin-settings)
+- [x] 验证旧 `/settings/plugins` 的实际用户流程，包括本地市场注册、索引变更、插件安装和卸载。验收同时确认 member 的 Core 拒绝及旧界面的错误空状态。 / Verified the legacy Settings workflow for local marketplace registration, index refresh, plugin installation and removal. Observed Core refusing member requests and the legacy page showing an incorrect empty state. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#生产插件设置--production-plugin-settings)
 
 - [x] 在 390 px 可信代理 TLS 复验真实会话文件、Markdown 与图片预览、下载字节及成员和来源拒绝。 / Verified conversation file rendering, byte-identical downloads, and member and origin denials at 390 px over trusted proxy TLS. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#390-px-会话文件--conversation-files-at-390-px)
 
