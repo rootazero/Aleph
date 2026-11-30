@@ -57,6 +57,8 @@ Windows 新旧包内 Core 的五次启动及快照恢复已通过。原地降级
 
 ## 保留 Web 消费者的资源依赖 / Retained Web consumers and their assets
 
+Terminal 七个 RPC 的注册点显式列名并继续绑定原有能力源。47 项专项与两项真实 provider 测试通过，覆盖共享、所有者撤销及旧代拒绝。 / The seven Terminal RPCs name their methods at registration and bind the existing capability source. The 47 targeted tests and two real-provider tests passed, including sharing, owner revocation and rejection of revoked generations. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#gateway-方法角色台账复验--gateway-rpc-role-census-reverification)
+
 三个构建端已复算同一源码的归档哈希，三平台包内 Core 已完成停机快照恢复。 / All build hosts rehashed the same-source archives, and the packaged Cores passed stopped-state snapshot restoration. [归档与回退 / Archives and rollback](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#同一提交的三平台归档--three-archives-from-one-commit)
 
 三平台的包内 Core 均验证升级前配对的设备跨换版和快照恢复后保留原 member 身份。 / The packaged Cores on all three platforms preserved the member identity of a device paired before upgrade through subsequent boots and snapshot restoration. [macOS](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#macos-升级前已配对设备--macos-device-paired-before-upgrade) · [Windows](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#windows-升级前已配对设备--windows-device-paired-before-upgrade) · [Linux](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#debian-上的-linux-整包数据与身份--packaged-linux-core-data-and-identity-on-debian)

@@ -680,57 +680,47 @@ impl GatewayServer {
         use super::handlers::pty;
         use super::protocol::{JsonRpcRequest, JsonRpcResponse};
 
-        fn register<F, Fut>(
-            handlers: &mut HandlerRegistry,
+        fn terminal_handler<F, Fut>(
             source: &Arc<TerminalCapabilitySource>,
-            method: &str,
             handler: F,
-        ) where
+        ) -> impl Fn(JsonRpcRequest) -> Fut + Send + Sync + 'static
+        where
             F: Fn(JsonRpcRequest, Arc<TerminalCapabilitySource>) -> Fut + Send + Sync + 'static,
             Fut: std::future::Future<Output = JsonRpcResponse> + Send + 'static,
         {
             let source = source.clone();
-            handlers.register(method, move |request| handler(request, source.clone()));
+            move |request| handler(request, source.clone())
         }
 
-        let handlers = self.handlers_mut();
-        register(
-            handlers,
-            &source,
+        let registry: &mut HandlerRegistry = self.handlers_mut();
+        registry.register(
             "pty.spawn",
-            pty::handle_spawn_with_source,
+            terminal_handler(&source, pty::handle_spawn_with_source),
         );
-        register(
-            handlers,
-            &source,
+        registry.register(
             "pty.input",
-            pty::handle_input_with_source,
+            terminal_handler(&source, pty::handle_input_with_source),
         );
-        register(
-            handlers,
-            &source,
+        registry.register(
             "pty.attach",
-            pty::handle_attach_with_source,
+            terminal_handler(&source, pty::handle_attach_with_source),
         );
-        register(
-            handlers,
-            &source,
+        registry.register(
             "pty.history",
-            pty::handle_history_with_source,
+            terminal_handler(&source, pty::handle_history_with_source),
         );
-        register(
-            handlers,
-            &source,
+        registry.register(
             "pty.resize",
-            pty::handle_resize_with_source,
+            terminal_handler(&source, pty::handle_resize_with_source),
         );
-        register(
-            handlers,
-            &source,
+        registry.register(
             "pty.close",
-            pty::handle_close_with_source,
+            terminal_handler(&source, pty::handle_close_with_source),
         );
-        register(handlers, &source, "pty.list", pty::handle_list_with_source);
+        registry.register(
+            "pty.list",
+            terminal_handler(&source, pty::handle_list_with_source),
+        );
         self.terminal_source = Some(source);
     }
 

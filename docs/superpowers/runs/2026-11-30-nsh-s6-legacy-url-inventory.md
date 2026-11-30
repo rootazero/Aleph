@@ -157,6 +157,19 @@ The no-provider `chat.send` fallback now decodes positional arguments using the 
 | Browser and shutdown transcript | `d39cef91f8df60dadf111bfb00ae7c6763fb3404302c5698debdb62ba9a6b0e5` |
 | Core Chat visibility and retired parameter tests, 23 passed | `abb2648345ce300785cff6571bda695a2d52aefbe5e841c71d8d69b66b90cca2` |
 
+### Gateway 方法角色台账复验 / Gateway RPC role census reverification
+
+为九个已注册方法登记现有角色规则，依据各处理器的身份、会话或分区检查。Terminal 七个 RPC 仍复用同一个能力源和处理器，在原注册点显式列出方法名，供源码台账核对。锁定构建的专项共 47 项通过。另用从 `a866918b6` macOS 归档提取的真实 provider 执行默认忽略的两项 Terminal 测试，验证并发首次创建共享 provider、撤销仅影响对应所有者，以及旧代调用被拒绝。
+
+Recorded the existing role rules for nine registered RPCs based on their identity, session or partition checks. The seven Terminal RPCs name their methods at the registration site, binding the same capability source and handlers. The locked build passed 47 targeted tests. Both real-provider tests passed with the companion extracted from the `a866918b6` macOS archive. They exercised concurrent initial opens, owner-specific revocation and rejection of calls to the revoked generation.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Role census and Terminal registration patch | `4a57637af8230832c2c60f9eb1b693a3713c72dda06a309ffd45f85673588f62` |
+| Targeted Core regression | `083e6539681272be54d2cbcc7e2b89d84f4bca93d72068ab051857a77b64279b` |
+| Packaged Terminal provider | `9477b20540e7a6592bb2050ce0eb9952174b31b978dab79254983de4ff6f51fe` |
+| Live provider tests | `b556472404a33b5ccb85a50d29ae4156cb28d6d8da69049690ea5cf9f5910f87` |
+
 ### 候选 Cron 跨窗口更新 / Candidate Cron cross-window refresh
 
 同一 Core 和下列 Web 构建通过原生 TLS、可信代理 TLS 与 390/1100 px 四组 Chromium 实测。两个独立管理员分别执行改名和观察。观察窗口第一次接到变更后读取并显示新名称，第二次变更到达时保留正在编辑的草稿，退出编辑后仅增一次列表读取并显示第二个名称。配对成员四组均得到 `-32000`，收到的变更帧均为零。Panel 177 项测试、Web host 48 项测试通过。
