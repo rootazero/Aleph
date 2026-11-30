@@ -1946,7 +1946,8 @@ async function verifyGatewayLogs(page, frames, requests, step, shot) {
   ]);
   assert.ok(frames.every(({ response }) => response.result.file.endsWith('/aleph-qa-fixture.log')));
   assert.deepEqual(frames.at(-1).response.result.logs, [warning]);
-  await page.screenshot({ path: shot('gateway-logs-narrow') });
+  const width = page.viewportSize().width;
+  await page.screenshot({ path: shot('gateway-logs') });
 
   await page.reload();
   try {
@@ -1959,7 +1960,7 @@ async function verifyGatewayLogs(page, frames, requests, step, shot) {
   assert.equal(requests.length, 4);
   assert.deepEqual(frames[3].request.params, { lines: 100 });
   assert.deepEqual(frames[3].response.result.logs, [info, warning]);
-  step('dashboard_gateway_logs', { narrowWidth: 390, level: 'warn', lines: 50, reopenedOnReload: true });
+  step('dashboard_gateway_logs', { width, level: 'warn', lines: 50, reopenedOnReload: true });
 
   await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/unknown`);
   await page.reload();
@@ -2033,14 +2034,20 @@ async function run(fixturePath) {
     });
     const step = (name, detail = {}) => report.steps.push({ name, ...detail });
 
+    const bookmark = fixture.preview_bookmarks ? '/dashboard/logs' : LOG_BOOKMARK;
+    const entry = fixture.gateway_logs ? bookmark : PANEL_PATH;
     // Observe the runtime's own WASM request during navigation.
     const [wasmResponse, response] = await Promise.all([
       page.waitForResponse((candidate) => {
         const url = new URL(candidate.url());
         return url.origin === fixture.origin && /^\/v1\/panel\/nsh(?:\.[a-f0-9]+)?\.wasm$/.test(url.pathname);
       }, { timeout: 30000 }),
-      page.goto(`${fixture.origin}${fixture.gateway_logs ? LOG_BOOKMARK : PANEL_PATH}`),
+      page.goto(`${fixture.origin}${entry}`),
     ]);
+    if (fixture.preview_bookmarks && fixture.gateway_logs) {
+      assert.equal(page.url(), `${fixture.origin}${LOG_BOOKMARK}`);
+      assert.equal(new URL(response.request().redirectedFrom().url()).pathname, bookmark);
+    }
     const csp = response.headers()['content-security-policy'] || '';
     assert.equal(response.status(), 200);
     assert.match(csp, /script-src 'self' 'wasm-unsafe-eval'/);
@@ -2064,6 +2071,30 @@ async function run(fixturePath) {
     await page.getByText('Pair with ticket').click();
     await page.getByText(fixture.gateway_logs ? LOG_INFO : 'Gateway: healthy').waitFor({ timeout: 30000 });
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, logRequests, step, shot);
+    if (fixture.preview_bookmarks && !fixture.gateway_logs) {
+      const memoryPage = await context.newPage();
+      const memoryFrames = recordRpcFrames(memoryPage, 'memory.listFacts');
+      const navigation = { waitUntil: 'domcontentloaded', timeout: 30000 };
+      const overview = memoryPage.getByText('Gateway: healthy', { exact: true });
+      const vaultPage = memoryPage.getByText('1–30 of 102', { exact: true });
+      await memoryPage.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/overview`, navigation);
+      await overview.waitFor({ timeout: 30000 });
+      const memory = await memoryPage.goto(`${fixture.origin}/dashboard/memory`, navigation);
+      assert.equal(new URL(memory.request().redirectedFrom().url()).pathname, '/dashboard/memory');
+      assert.equal(memoryPage.url(), `${fixture.origin}${PANEL_PATH}#/memory?view=table`);
+      await vaultPage.waitFor({ timeout: 30000 });
+      await memoryPage.reload(navigation);
+      await vaultPage.waitFor({ timeout: 30000 });
+      await memoryPage.goBack(navigation);
+      await overview.waitFor({ timeout: 30000 });
+      await memoryPage.goForward(navigation);
+      await vaultPage.waitFor({ timeout: 30000 });
+      assert.ok(memoryFrames.some(({ response }) => !!response.result));
+      await memoryPage.close();
+      step('legacy_dashboard_memory_bookmark', { width, path: '/dashboard/memory', history: true, vaultRead: true });
+      report.ok = true;
+      return;
+    }
     await page.screenshot({ path: shot('overview') });
     const cookies = (await context.cookies()).map((cookie) => ({
       name: cookie.name, httpOnly: cookie.httpOnly, secure: cookie.secure, sameSite: cookie.sameSite,
@@ -2385,8 +2416,8 @@ async function run(fixturePath) {
     if (fixture.gateway_logs) {
       // End the existing authenticated socket before revisiting the bookmark.
       await page.goto('about:blank');
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page.goto(`${fixture.origin}${LOG_BOOKMARK}`);
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
+      await page.goto(`${fixture.origin}${bookmark}`);
     } else {
       await page.reload();
     }
@@ -2408,7 +2439,7 @@ async function run(fixturePath) {
       assert.equal(await page.getByText(LOG_INFO, { exact: true }).count(), 0);
       assert.equal(await page.getByText(LOG_WARNING, { exact: true }).count(), 0);
       await page.screenshot({ path: shot('gateway-logs-denied') });
-      step('gateway_logs_member_denied', { narrowWidth: 390, changedSubject: true, code: -32000 });
+      step('gateway_logs_member_denied', { width, changedSubject: true, code: -32000 });
     }
     if (attachmentAddress) {
       const memberPage = await context.newPage();

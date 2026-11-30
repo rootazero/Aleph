@@ -550,6 +550,39 @@ async fn panel_route_absent_when_unconfigured() {
 }
 
 #[tokio::test]
+async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
+    let root = tempfile::tempdir().unwrap();
+    let (mut gateway, _, _) = fixture(true);
+    gateway.config.panel_web_dir = Some(root.path().to_path_buf());
+    let build_router = |gateway: &GatewayServer| {
+        gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true)
+    };
+    let default = get_panel(build_router(&gateway), "/dashboard/logs").await;
+    assert!(!default.headers().contains_key(header::LOCATION));
+
+    gateway.config.panel_web_preview_bookmarks = true;
+    let app = build_router(&gateway);
+    for (url, destination) in [
+        ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
+        ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
+    ] {
+        let response = get_panel(app.clone(), url).await;
+        assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+        assert_eq!(response.headers()[header::LOCATION], destination);
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    }
+    for url in [
+        "/dashboard/logs?bt=fixture",
+        "/dashboard/logs?token=fixture",
+        "/dashboard/trace",
+    ] {
+        let response = get_panel(app.clone(), url).await;
+        assert_eq!(response.status(), default.status());
+        assert!(!response.headers().contains_key(header::LOCATION));
+    }
+}
+
+#[tokio::test]
 async fn panel_route_serves_index_with_csp() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("index.html"), "<!doctype html>panel").unwrap();

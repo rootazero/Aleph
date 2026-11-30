@@ -24,7 +24,7 @@ use axum::{
     },
     http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
     Extension, Json, Router,
 };
@@ -116,6 +116,7 @@ pub(in crate::gateway::server) fn routes(
     stop: CancellationToken,
     native_tls: bool,
     panel_web_dir: Option<&Path>,
+    preview_bookmarks: bool,
 ) -> Router {
     let artifacts = panel_web_dir.and_then(|_| {
         crate::artifacts::ArtifactStore::default_root()
@@ -148,10 +149,41 @@ pub(in crate::gateway::server) fn routes(
         Some(dir) => router.merge(panel_routes(dir)),
         None => router,
     };
+    let router = if panel_web_dir.is_some() && preview_bookmarks {
+        router.merge(
+            Router::new()
+                .route(
+                    "/dashboard/logs",
+                    get(|query| preview_bookmark(query, "/v1/panel/#/dashboard/logs")),
+                )
+                .route(
+                    "/dashboard/memory",
+                    get(|query| preview_bookmark(query, "/v1/panel/#/memory?view=table")),
+                )
+                .route_layer(crate::gateway::middleware::RedactQueryLayer::new()),
+        )
+    } else {
+        router
+    };
     router.route_layer(middleware::from_fn_with_state(
         (gateway, native_tls),
         require_https,
     ))
+}
+
+async fn preview_bookmark(
+    query: Option<Extension<crate::gateway::middleware::redact_query::RedactedQuery>>,
+    destination: &'static str,
+) -> Response {
+    // Legacy credential and deep-link queries still belong to the legacy entry.
+    if query.is_some() {
+        return crate::gateway::control_plane::serve_index().await;
+    }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Redirect::temporary(destination),
+    )
+        .into_response()
 }
 
 async fn require_https(
