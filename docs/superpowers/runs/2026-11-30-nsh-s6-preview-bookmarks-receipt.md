@@ -74,3 +74,19 @@ At 1100 px over native TLS, Chromium paired a member through legacy `/dashboard/
 | Native TLS, 1100 px | `931c7ae5211705f7976283f7117747e7174de25e7009410f841c08aeac0c3a81` | `5b3bac3eb55ce61ab8c504e246dbd8bd79ae1a6d88f7d9288ed2704ab1fd5ba5` |
 | Proxy TLS, 390 px | `6937e838ab916f739b3ed63f9e386ab91eda25882e5e708578fea7ad82f30579` | `6ebc0927977aeaccfaeb0413335d79c737f2230a29fbe4ba878339ef23416b61` |
 | Proxy TLS, 1100 px | `9895a2e9c601cf5a7460f099859742fdd73d7e0f51dd252f76f27b8683931b93` | `6ebc0927977aeaccfaeb0413335d79c737f2230a29fbe4ba878339ef23416b61` |
+
+## 来源与可信代理准入 / Origin and trusted proxy admission
+
+在上节相同哈希的 Core 上启动三个隔离 Gateway。原生 TLS 下，缺少或错误的 Origin 让会话交换和 WebSocket 握手返回 403。同一张票据随后由正确来源换到 204 和 Secure、HttpOnly、SameSite=Strict Cookie。该 Cookie 在错误来源仍返回 403，在正确来源完成 101 升级。
+
+Three isolated Gateways used the Core binary above. Over native TLS, a missing or mismatched Origin returned 403 for session exchange and WebSocket upgrade. The same ticket subsequently returned 204 and a Secure, HttpOnly, SameSite=Strict cookie from the correct origin. The wrong origin still returned 403 with that cookie, and the correct origin received 101.
+
+实际请求覆盖 Wasm、旧 Logs 书签、`/v1/session` 和 `/v1/ws`。不受信的对端转发 HTTPS、可信对端没有转发协议、可信对端发送两个协议头，均返回 403，拒绝响应无 Cookie 或重定向。可信对端经真实 TLS 终止代理转发后，Wasm 返回 200 并通过 MIME 和文件头检查，Logs 返回同源 307 和 `no-store`。三个 Core 均退出 0。此验证覆盖显式预览配置，正式入口仍需完整验收。
+
+Real requests exercised the Wasm asset, legacy Logs bookmark, `/v1/session` and `/v1/ws`. An untrusted peer forwarding HTTPS, a trusted peer omitting the forwarded scheme, and a trusted peer supplying two scheme headers all received 403 without a cookie or redirect. The real TLS-terminating proxy returned the Wasm asset with status 200, its expected MIME and header, and the same-origin Logs redirect with 307 and `no-store`. All three Core instances exited 0. The production entry remains subject to the full matrix.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| HTTP report, 21 responses | `b071205bb740654eb0c9382765d914f626245631445e276bb1b5ce67228aa96f` |
+| Run log | `5db889c2eeeefb55ea345ecd8e6a483373c25a8e219392cc810c1086bc0fe004` |
+| Fixture Python | `d7c1bb9373ddbab55c305498c1271d0eeea98cc8325599bdf16f6a743e63cfbb` |
