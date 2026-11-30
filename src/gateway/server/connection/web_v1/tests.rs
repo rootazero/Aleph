@@ -40,6 +40,15 @@ async fn exchange(
     origin: Option<&str>,
     body: serde_json::Value,
 ) -> axum::response::Response {
+    exchange_with_cookie(app, origin, body, None).await
+}
+
+async fn exchange_with_cookie(
+    app: Router,
+    origin: Option<&str>,
+    body: serde_json::Value,
+    cookie: Option<&str>,
+) -> axum::response::Response {
     let mut request = Request::post("/v1/session")
         .header(header::HOST, "localhost:8443")
         .header(header::CONTENT_TYPE, "application/json")
@@ -48,6 +57,9 @@ async fn exchange(
         ));
     if let Some(origin) = origin {
         request = request.header(header::ORIGIN, origin);
+    }
+    if let Some(cookie) = cookie {
+        request = request.header(header::COOKIE, cookie);
     }
     app.oneshot(request.body(Body::from(body.to_string())).unwrap())
         .await
@@ -162,6 +174,53 @@ async fn web_pairing_requires_an_explicit_active_user_without_changing_legacy_pa
         row.user_id.as_deref(),
         Some(crate::gateway::security::store::OWNER_USER_ID)
     );
+}
+
+#[tokio::test]
+async fn legacy_device_handoff_cannot_rebind_a_live_cookie() {
+    let (gateway, store, manager) = fixture(true);
+    store
+        .create_user("old-device-user", "Legacy browser", UserRole::Member)
+        .unwrap();
+    let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
+    let legacy_ticket = manager
+        .create_bootstrap_ticket(None, Some("old-device-user"))
+        .unwrap();
+    let legacy_device = manager
+        .exchange_bootstrap_ticket(&legacy_ticket, None, None, None)
+        .unwrap();
+    let ticket = manager
+        .create_bootstrap_ticket(None, Some("member-fixture"))
+        .unwrap();
+    let origin = Some("https://localhost:8443");
+    let current = exchange(
+        app.clone(),
+        origin,
+        serde_json::json!({"bootstrap_ticket": ticket}),
+    )
+    .await;
+    assert_eq!(current.status(), StatusCode::NO_CONTENT);
+    let cookie = current.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let handoff = serde_json::json!({"legacy_device_token": legacy_device.device_token});
+
+    let conflict = exchange_with_cookie(app.clone(), origin, handoff.clone(), Some(cookie)).await;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert!(!conflict.headers().contains_key(header::SET_COOKIE));
+    let exchanged = exchange(app.clone(), origin, handoff.clone()).await;
+    assert_eq!(exchanged.status(), StatusCode::NO_CONTENT);
+    assert!(exchanged.headers().contains_key(header::SET_COOKIE));
+
+    store
+        .update_user("old-device-user", None, None, Some(UserStatus::Deactivated))
+        .unwrap();
+    let revoked = exchange(app, origin, handoff).await;
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+    assert!(!revoked.headers().contains_key(header::SET_COOKIE));
 }
 
 #[tokio::test]

@@ -275,6 +275,7 @@ fn same_origin<'a>(headers: &'a HeaderMap, uri: &Uri) -> Option<&'a str> {
 #[serde(rename_all = "snake_case")]
 enum Credentials {
     DeviceToken(String),
+    LegacyDeviceToken(String),
     BootstrapTicket(String),
 }
 
@@ -284,7 +285,7 @@ impl Credentials {
         manager: &DeviceTokenManager,
     ) -> Result<crate::gateway::security::store::DeviceTokenRow, StatusCode> {
         let token = match self {
-            Self::DeviceToken(token) if !token.is_empty() => token,
+            Self::DeviceToken(token) | Self::LegacyDeviceToken(token) if !token.is_empty() => token,
             Self::BootstrapTicket(ticket) if !ticket.is_empty() => {
                 manager
                     .exchange_principal_bound_bootstrap_ticket(&ticket)
@@ -319,6 +320,7 @@ async fn exchange(
         .ok_or(StatusCode::FORBIDDEN)?
         .to_owned();
     throttle(&state.gateway, ip)?;
+    let previous_session = cookie_handle(request.headers());
     let Json(credentials) = timeout(
         IO_TIMEOUT,
         Json::<Credentials>::from_request(request, &state),
@@ -346,6 +348,14 @@ async fn exchange(
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     sessions.retain(|_, binding| binding.expires > Instant::now());
+    // A legacy credential can initialize a session, but cannot replace a live binding.
+    if matches!(credentials, Credentials::LegacyDeviceToken(_))
+        && previous_session
+            .and_then(|handle| sessions.get(&handle))
+            .is_some_and(|binding| binding.origin == origin && binding.current_role().is_some())
+    {
+        return Err(StatusCode::CONFLICT);
+    }
     if sessions.len() >= MAX_SESSIONS {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }

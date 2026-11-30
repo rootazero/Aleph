@@ -327,7 +327,28 @@ export async function createHost(player, env = globalThis) {
     pump();
   };
 
-  const connect = () => {
+  const requestLegacySession = async (token) => {
+    const refusedState = state;
+    try {
+      const response = await env.fetch("/v1/session", {
+        method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ legacy_device_token: token }),
+        signal: env.AbortSignal?.timeout?.(5000),
+      });
+      if (state !== refusedState) return;
+      // Another tab may have established a session since our first handshake.
+      if (response.status === 204 || response.status === 409) {
+        connect();
+        return;
+      }
+    } catch {
+      if (state !== refusedState) return;
+    }
+    publish({ state: "unavailable", subject: null, pairing: true });
+  };
+
+  const connect = (allowLegacyHandoff = false) => {
     voice.close("voice connection replaced");
     if (socket) {
       // Detach first: the old socket's close must not report on the new one.
@@ -367,7 +388,14 @@ export async function createHost(player, env = globalThis) {
       voice.close("voice disconnected");
       failAll("disconnected");
       if (state.state === "unavailable") return;
-      // A socket refused before it opened has no (or an expired) session Cookie.
+      if (!opened && allowLegacyHandoff) {
+        let token;
+        try { token = env.localStorage?.getItem("aleph_device_token"); } catch { /* Storage disabled. */ }
+        if (token) {
+          void requestLegacySession(token);
+          return;
+        }
+      }
       publish(opened ? { state: "disconnected" } : { state: "unavailable", subject: null, pairing: true });
     };
     socket = current;
@@ -484,7 +512,7 @@ export async function createHost(player, env = globalThis) {
 
   // Unsupported embeddings start unavailable without a state transition.
   // The initial query reports that state; do not emit a synthetic event.
-  if (supported) connect();
+  if (supported) connect(true);
 
   // The Panel's text size: the player reads it from the root element's font
   // size (16px is 100%), so set that and ask the player to report it again.

@@ -90,3 +90,23 @@ Real requests exercised the Wasm asset, legacy Logs bookmark, `/v1/session` and 
 | HTTP report, 21 responses | `b071205bb740654eb0c9382765d914f626245631445e276bb1b5ce67228aa96f` |
 | Run log | `5db889c2eeeefb55ea345ecd8e6a483373c25a8e219392cc810c1086bc0fe004` |
 | Fixture Python | `d7c1bb9373ddbab55c305498c1271d0eeea98cc8325599bdf16f6a743e63cfbb` |
+
+## 旧设备身份自动接续 / Automatic legacy device handoff
+
+在隔离候选，Chrome 先在真实 Leptos 入口配对，再进入同源 `/v1/panel/`。首次 WebSocket 未建立时，候选从旧存储读取一次设备凭据，经 `/v1/session` 创建 Cookie，重连后以 `system.hello` 验证主体。原生 TLS、可信代理 TLS 各在 390 px 与 1100 px 通过，每轮只有一次旧凭据自动交换。 / Chromium paired through the served Leptos entry, then opened `/v1/panel/` on the same origin. After the initial socket failed to open, the candidate exchanged the stored device credential once and verified the reconnect identity through `system.hello`. Both widths passed on each TLS path.
+
+同源已有有效 Cookie 时，向同一入口提交另一旧设备凭据得到 409，Cookie 与已验证主体保持原值。撤销设备后旧凭据得到 401，旧 Cookie 无法重连，界面显示重新配对。Node host 48 项通过，Core Web v1 14 项通过，另有一项依赖 Chrome 的测试按原配置忽略。 / An existing live same-origin binding returned 409 to a legacy credential exchange and retained its cookie and verified subject. Device revocation produced 401 for the old credential, blocked reconnect with its cookie and restored the pairing screen. The host suite passed 48 tests. The Core Web v1 suite passed 14 with its existing browser-dependent case ignored.
+
+构建基线为 `e18d4690d5273da2421fa400d283b5364e568391`，下列补丁哈希覆盖实际编译的 `interfaces/panel/web/host.js` 和 `src/gateway/server/connection/web_v1.rs`。 / The patch digest covers the Web host and Core ingress sources used for this build.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| 构建补丁 / Build patch | `919159f88771d95ec0f6abe68844cc1d58a08b6ac93be58a8173a3f7ea032d5d` |
+| Core | `ddb740883ff79150d3a1e033d2ce82cf9702ee8bee814608cd8cb05b95c6f351` |
+| NSH Wasm | `ced07a7ad2ccc99b60236ab602b891b8b38ce6d4cd98f2c4dceb9ffee338b8fd` |
+| Web host tests | `17b24d802f8c5786793b2b79451de2ffb035b9631803da941deecdb85b4269f0` |
+| Core Web v1 tests | `fd842d916a5432cddce1adf1806156a6a7ebe30af4e6983dba3da7e82415b560` |
+| Native TLS 390 px | `973a3c83013b1b708e1a4fcdc58d32adb642f814b7717a07b8d3c4503fc01b75` |
+| Native TLS 1100 px | `bebc100dbd1190122865af4ea3fe022323158dfa054db300f638c70f4e243cd7` |
+| Proxy TLS 390 px | `e3120ae5d128ef3d2fd4701134835472ecb0cdd1333d1d67a992878cb3f9fdf3` |
+| Proxy TLS 1100 px | `b0392f1e03dbbdcf1889f7c265aea3ff6969dd8f17469002b5930c4bd472fc68` |
