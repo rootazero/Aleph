@@ -178,7 +178,7 @@ pub(crate) const SESSION_SERVICE_READERS: &[(&str, &str)] = &[
     ),
     (
         "src/gateway/execution_engine/slash_command.rs",
-        "the L0 fast path runs unjournaled, at `warn` — the tool executes over no dispatch record",
+        "the L0 fast path refuses execution before entering the tool handler",
     ),
     (
         "src/gateway/handlers/mod.rs",
@@ -192,6 +192,10 @@ pub(crate) const SESSION_SERVICE_READERS: &[(&str, &str)] = &[
     (
         "src/session/call_log.rs",
         "the park / approval decision is not persisted, at `warn`",
+    ),
+    (
+        "src/tools/execution_journal.rs",
+        "standalone tool execution is refused before handler entry",
     ),
 ];
 

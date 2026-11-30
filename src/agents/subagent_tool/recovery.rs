@@ -1856,6 +1856,7 @@ mod tests {
             turn_id: TurnId::new_v4(),
             call_id: "c1".into(),
             error: long,
+            delivery_unavailable: false,
             at: 1,
         })];
         let tail = child_tail(&events);

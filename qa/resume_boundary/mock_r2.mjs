@@ -90,7 +90,7 @@ const textOf = (content) => {
     .join(" ");
 };
 
-const MARKER = /qa-(dangle|burst|spawn|bg|poll|kill)(?::([\w-]+))?/g;
+const MARKER = /qa-(dangle|burst|spawn|bg|poll|kill|receipt)(?::([\w-]+))?/g;
 
 // `async` because two arms wait: the `slow`-tagged end and the child hold.
 // One handler per request, so a held turn never blocks another session's.
@@ -121,7 +121,7 @@ const decide = async (body) => {
 
   // The boundary repair reached this turn: answer it and let the run END, so
   // the session's `last_run` can be watched settling to `clean`.
-  if (userSide.includes("OUTCOME UNKNOWN") || userSide.includes("NOT EXECUTED")) {
+  if (["OUTCOME UNKNOWN", "NOT EXECUTED", "SETTLEMENT RECORDED"].some((marker) => userSide.includes(marker))) {
     return end("QA: I see the previous call's outcome. Stopping here.");
   }
 
@@ -143,6 +143,9 @@ const decide = async (body) => {
   // `qa-poll:12-a` → process 12; the suffix after the id is only there to
   // keep the marker unique per turn.
   const pid = Number.parseInt(String(arg ?? ""), 10);
+  if (verb === "receipt") {
+    return { kind: "tools", calls: [{ name: "bash", input: { cmd: "echo qa-durable-receipt" } }] };
+  }
   if (verb === "bg") {
     return { kind: "tools", calls: [{ name: "bash", input: { cmd: "sleep 300", background: true } }] };
   }

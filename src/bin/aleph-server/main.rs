@@ -380,8 +380,9 @@ async fn async_main(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             json,
             only,
             skip,
+            tool_operation,
         }) => {
-            return commands::handle_doctor_command(fix, json, only, skip).await;
+            return commands::handle_doctor_command(fix, json, only, skip, tool_operation).await;
         }
         Some(Command::Plugin { action }) => {
             return match action {

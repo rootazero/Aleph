@@ -137,14 +137,9 @@ pub fn project_row(event: &SessionEvent) -> Option<ProjectedRow> {
         }
         // rust-doctor-disable-next-line excessive-clone
         SessionEvent::SystemMessage { content, .. } => Some(plain("system", content.clone())),
-        SessionEvent::ToolCallRequested {
-            call_id,
-            name,
-            input,
-            ..
-        } => Some(ProjectedRow {
+        SessionEvent::ToolCallRequested { call_id, name, .. } => Some(ProjectedRow {
             role: "tool".into(),
-            text: input.to_string(),
+            text: String::new(),
             // rust-doctor-disable-next-line excessive-clone
             tool_call_id: Some(call_id.clone()),
             // rust-doctor-disable-next-line excessive-clone
@@ -200,6 +195,20 @@ pub fn project_row(event: &SessionEvent) -> Option<ProjectedRow> {
 #[must_use]
 pub fn row_id(session_key: &str, seq: u64) -> String {
     format!("{session_key}:{seq}")
+}
+
+/// Older projections kept request arguments in the body. Only request rows
+/// carry a tool name, so their public transcript body must be redacted.
+pub(crate) fn redact_projected_tool_request(
+    role: &str,
+    tool_name: Option<&str>,
+    content: String,
+) -> String {
+    if role == "tool" && tool_name.is_some() {
+        String::new()
+    } else {
+        content
+    }
 }
 
 /// Inverse of [`row_id`]: recover the source event seq from a projected row id.
@@ -490,6 +499,10 @@ mod tests {
         };
         let r = project_row(&call).unwrap();
         assert_eq!(r.role, "tool");
+        assert!(
+            r.text.is_empty(),
+            "tool request input stays in the event log"
+        );
         assert_eq!(r.tool_call_id.as_deref(), Some("c1"));
         assert_eq!(r.tool_name.as_deref(), Some("bash_exec"));
 

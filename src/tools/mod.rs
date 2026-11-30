@@ -96,6 +96,7 @@ pub mod text_tool_call;
 // `tools::registry::ToolHandlerRegistry` + `tools::handlers::*` survive — they are
 // the live target of `mcp::tool_bridge`, which mutates the registry as MCP
 // servers advertise / drop tools.
+pub(crate) mod execution_journal;
 pub mod handlers;
 pub mod mcp_scope_view;
 pub mod null;

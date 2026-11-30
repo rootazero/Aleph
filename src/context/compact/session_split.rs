@@ -1512,6 +1512,7 @@ mod tests {
             turn_id: uuid::Uuid::new_v4(),
             call_id: "call-7".into(),
             error: "file_read: no such file".into(),
+            delivery_unavailable: false,
             at: 0,
         };
 

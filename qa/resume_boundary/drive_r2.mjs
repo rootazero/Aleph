@@ -283,7 +283,7 @@ const userText = (body) =>
 // body). A stage that only wants to know "did the resumed run reach the
 // provider carrying a repair" asks this; a stage that asserts WHICH arm
 // matches the arm's own sentence.
-const REPAIR_MARKERS = ["OUTCOME UNKNOWN", "NOT EXECUTED", "NOT ANSWERED"];
+const REPAIR_MARKERS = ["OUTCOME UNKNOWN", "NOT EXECUTED", "NOT ANSWERED", "SETTLEMENT RECORDED"];
 const carriesRepair = (text) => REPAIR_MARKERS.some((m) => text.includes(m));
 
 const show = (v, max = 700) => (JSON.stringify(v ?? null) ?? "null").slice(0, max);
@@ -508,11 +508,9 @@ const awaitBootLineAfterMark = async (budget = 120_000) => {
  * by the executor; the sleep is what bounds an orphan, not that.
  */
 const SLEEPER_FILE = "qa-resume-sleeper.mjs";
-// The three files `hooks` writes — the one list `hooks off` removes, so a
-// kept root re-used for a later stage does not hold every turn 120–300 s and
-// read as "server slow".
-const HOOK_FILES = [SLEEPER_FILE, "hooks.json", "shell-hooks-allowlist.json"];
-function cmdHooks(ms) {
+const SLEEPER_STARTED = "qa-resume-sleeper-started";
+const HOOK_FILES = [SLEEPER_FILE, SLEEPER_STARTED, "hooks.json", "shell-hooks-allowlist.json"];
+function cmdHooks(ms, event = "BeforeAgentStart") {
   if (ms === "off") {
     const removed = HOOK_FILES.filter((f) => {
       const p = path.join(ALEPH_HOME, f);
@@ -523,12 +521,13 @@ function cmdHooks(ms) {
     log(`hook uninstalled: removed ${removed.length ? removed.join(", ") : "nothing (not installed)"}`);
     return;
   }
-  fs.writeFileSync(path.join(ALEPH_HOME, SLEEPER_FILE), `setTimeout(() => {}, ${Number(ms)});\n`);
+  fs.writeFileSync(path.join(ALEPH_HOME, SLEEPER_FILE),
+    `import { writeFileSync } from "node:fs";\nwriteFileSync(${JSON.stringify(SLEEPER_STARTED)}, "started");\nsetTimeout(() => {}, ${Number(ms)});\n`);
   const command = `node ${SLEEPER_FILE}`;
   fs.writeFileSync(
     path.join(ALEPH_HOME, "hooks.json"),
     JSON.stringify(
-      { hooks: { BeforeAgentStart: [{ hooks: [{ type: "command", command, timeout_secs: 300 }] }] } },
+      { hooks: { [event]: [{ kind: "interceptor", hooks: [{ type: "command", command, timeout_secs: 300 }] }] } },
       null,
       2,
     ),
@@ -551,7 +550,7 @@ function cmdHooks(ms) {
             fingerprint,
             plugin_name: "user:global",
             command,
-            event: "BeforeAgentStart",
+            event,
             status: "approved",
             first_seen: now,
             approved_at: now,
@@ -608,15 +607,15 @@ const sendTurn = async (conn, text, sessionKey, model, tier) => {
  * `parallel` / `undecodable` can name their sessions up front instead of
  * chaining epochs through `SESSION_FILE`.
  */
-async function cmdDangle(marker = "qa-dangle", model = null, tier = null, key = null) {
+async function cmdDangle(marker = "qa-dangle", model = null, tier = null, key = null, requireAdmission = false) {
   const conn = new Conn("driver");
   await conn.open();
-  await dangleOn(conn, marker, model, tier, key);
+  await dangleOn(conn, marker, model, tier, key, requireAdmission);
   conn.close();
 }
 
 /** The body of `cmdDangle`, on a connection the caller owns. */
-async function dangleOn(conn, marker, model = null, tier = null, key = null) {
+async function dangleOn(conn, marker, model = null, tier = null, key = null, requireAdmission = false) {
   const prior = key || (fs.existsSync(SESSION_FILE) ? readSession() : null);
   // Wait for a dispatch NEW relative to what the session already holds — the
   // round-1 driver's `send` mode did this too. A second dangle in a session
@@ -626,13 +625,72 @@ async function dangleOn(conn, marker, model = null, tier = null, key = null) {
   const started = await sendTurn(conn, `${marker} please run the long command`, prior, model, tier);
   fs.writeFileSync(SESSION_FILE, started.session_key);
   const fresh = () => danglingIds(started.session_key).filter((id) => !before.has(id));
-  const landed = await until(() => (fresh().length > 0 ? fresh() : null), 180_000, 400);
+  const landed = await until(() => {
+    const calls = fresh();
+    if (requireAdmission) {
+      const admitted = rowsOfKind(started.session_key, "tool_execution_admitted");
+      return calls.find((id) => admitted.some((row) => row.payload.key?.call_id === id)) ?? null;
+    }
+    return calls.length ? calls : null;
+  }, 180_000, 400);
   if (!landed) {
     console.error("INSTRUMENT FAILURE: no NEW dangling dispatch ever reached the durable log");
     console.error(`  events for ${started.session_key}: ${eventsOf(started.session_key).length}; dangling before: ${[...before].join(",") || "none"}`);
     process.exit(1);
   }
   log(`dangling now on ${started.session_key}: ${danglingIds(started.session_key).join(",")} (new: ${landed.join(",")})`);
+}
+
+async function cmdDurableReceipt(phase) {
+  if (phase === "hold") {
+    const conn = new Conn("driver");
+    await conn.open();
+    const started = await sendTurn(conn, "qa-receipt run the test command");
+    fs.writeFileSync(SESSION_FILE, started.session_key);
+    const key = started.session_key;
+    const request = await until(() => rowsOfKind(key, "tool_call_requested")
+      .find((row) => row.payload.input?.cmd === "echo qa-durable-receipt"));
+    check(Boolean(request), "the fixture's tool request reached the journal", show(request));
+    if (!request) { conn.close(); return; }
+    const call = request.payload.call_id;
+    const forCall = (kind) => rowsOfKind(key, kind)
+      .find((row) => (row.payload.key?.call_id ?? row.payload.call_id) === call);
+    const settled = await until(() => forCall("tool_execution_settled"));
+    const tracked = forCall("tool_execution_tracked");
+    const admitted = forCall("tool_execution_admitted");
+    check(tracked?.seq === request.seq + 1, "request and tracking marker are adjacent", show(tracked));
+    check(admitted?.seq > tracked?.seq, "the matching admission was committed", show(admitted));
+    check(settled?.seq > admitted?.seq && settled.payload.attempt_id === admitted.payload.attempt.attempt_id,
+      "the matching execution receipt was committed", show(settled));
+    check(settled?.payload.settlement === "succeeded", "the execution owner observed success", show(settled));
+    const holding = await until(() => fs.existsSync(path.join(ALEPH_HOME, SLEEPER_STARTED)), 15_000);
+    check(Boolean(holding), "the post-tool interceptor entered its hold window");
+    check(!forCall("tool_result") && !forCall("tool_error"), "delivery is still absent before the kill");
+    conn.close();
+    return;
+  }
+
+  const key = readSession();
+  const expected = "SETTLEMENT RECORDED";
+  const model = await until(() => requests().find((entry) => userText(entry.body).includes(expected)));
+  const text = model ? userText(model.body) : "";
+  check(text.includes("the execution owner observed success") && text.includes("deliverable output is unavailable"),
+    "the resumed model knows execution settled and delivery was lost", text.slice(0, 400));
+  const rootRequests = rowsOfKind(key, "tool_call_requested")
+    .filter((row) => row.payload.input?.cmd === "echo qa-durable-receipt");
+  check(rootRequests.length === 1, "the recovered command was dispatched once", show(rootRequests));
+  const repairs = rowsOfKind(key, "tool_error").filter((row) => row.payload.error?.includes(expected));
+  check(repairs.length === 1 && repairs[0].payload.delivery_unavailable === true,
+    "recovery produced one explicitly marked repair", show(repairs));
+  const conn = new Conn("driver");
+  await conn.open();
+  const history = await conn.ok("chat.history", { session_key: key });
+  const callId = rootRequests[0]?.payload.call_id;
+  const statuses = history.messages.map((row) => row.tool_call).filter((call) => call?.call_id === callId);
+  check(statuses.length > 0 && statuses.every((call) => call.status === "succeeded" && call.delivery_missing),
+    "history exposes the same receipt and missing delivery through a stable call ID", show(statuses));
+  check(!JSON.stringify(statuses).includes("echo qa-durable-receipt"), "history omits raw tool input");
+  conn.close();
 }
 
 /** Dangling call ids that also have a `tool_call_parked` row — the park as a FACT, not a card. */
@@ -674,6 +732,9 @@ async function cmdDangleParked(marker = "qa-dangle") {
     show(eventsOf().slice(-4)),
   );
   if (!landed) process.exit(1);
+  const admitted = rowsOfKind(readSession(), "tool_execution_admitted");
+  check(!admitted.some((row) => landed.includes(row.payload.key?.call_id)),
+    "the parked call has no admission", show(admitted));
   const pending = (await conn.attempt("exec.approvals.pending")).result?.pending ?? [];
   check(
     pending.some((p) => p.record?.tool_call_id === landed[0]),
@@ -2203,6 +2264,12 @@ async function cmdAttribute(sub = "texts", arg) {
       "…with the held child's task — the mock is what keeps it in flight",
       show(dispatches.map((r) => r.payload.input)),
     );
+    const admitted = rowsOfKind(key, "tool_execution_admitted")
+      .filter((row) => ids.includes(row.payload.key?.call_id));
+    const settled = rowsOfKind(key, "tool_execution_settled")
+      .filter((row) => ids.includes(row.payload.key?.call_id));
+    check(admitted.length === n && settled.length === 0,
+      "every dangling call crossed admission and has no receipt", show({ admitted, settled }));
     const parked = rowsOfKind(key, "tool_call_parked").filter((r) => ids.includes(r.payload.call_id));
     check(parked.length === 0, "and none of them is parked at a gate (a parked call would take the NOT EXECUTED arm)", show(parked));
     // "Open" is a predicate, not a word: n `RunStarted` and NO `RunFinished`
@@ -2527,6 +2594,9 @@ const main = async () => {
     case "dangle":
       await cmdDangle(REST[0], REST[1], REST[2], REST[3]);
       break;
+    case "dangle-admitted":
+      await cmdDangle(REST[0], null, null, null, true);
+      break;
     case "dangle-parked":
       await cmdDangleParked(REST[0]);
       break;
@@ -2564,7 +2634,10 @@ const main = async () => {
       await cmdCost();
       break;
     case "hooks":
-      cmdHooks(REST[0] ?? 300_000);
+      cmdHooks(REST[0] ?? 300_000, REST[1]);
+      break;
+    case "durable-receipt":
+      await cmdDurableReceipt(REST[0]);
       break;
     case "boot-mark":
       cmdBootMark();

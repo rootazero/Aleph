@@ -159,7 +159,11 @@ impl ToolErrorKind {
 /// (`Execution`, `Other`). Checked before any content scan, so the read-back
 /// face agrees with `classify_tool_error` (判据 §12).
 fn kind_from_head(lower: &str) -> Option<ToolErrorKind> {
-    const HEADS: [(&str, ToolErrorKind); 9] = [
+    const HEADS: [(&str, ToolErrorKind); 10] = [
+        (
+            "outcome unknown — waiting for tool ",
+            ToolErrorKind::Execution,
+        ),
         ("permission denied for tool ", ToolErrorKind::Permission),
         ("invalid input for tool ", ToolErrorKind::Validation),
         ("tool not found: ", ToolErrorKind::ToolNotFound),
@@ -190,6 +194,10 @@ fn kind_from_head(lower: &str) -> Option<ToolErrorKind> {
         ("timed out after ", ToolErrorKind::Timeout),
         ("transport error: ", ToolErrorKind::Transport),
         ("was cancelled — ", ToolErrorKind::Cancelled),
+        (
+            "returned, but authorization changed",
+            ToolErrorKind::Permission,
+        ),
     ]
     .into_iter()
     .find_map(|(head, kind)| tail.starts_with(head).then_some(kind))
@@ -379,6 +387,8 @@ pub fn classify_tool_error(err: &ToolError) -> ToolErrorKind {
         // classifying *that* would hand the model a routing hint about a
         // failure that never happened.
         ToolError::Cancelled { .. } => ToolErrorKind::Cancelled,
+        ToolError::OutcomeUnknown { .. } => ToolErrorKind::Execution,
+        ToolError::OutputWithheld { .. } => ToolErrorKind::Permission,
         // For Execution / Other, fall through to string-based scan: the
         // upstream HTTP status or "rate limit" / "captcha" / empty-result
         // phrasing lives in the cause string we built when wrapping the
@@ -556,6 +566,8 @@ mod tests {
                 cause: prose.into(),
             },
             ToolError::Cancelled { name: t() },
+            ToolError::OutcomeUnknown { name: t() },
+            ToolError::OutputWithheld { name: t() },
             ToolError::Duplicate { name: t() },
             ToolError::InvalidDescriptor {
                 name: t(),
@@ -589,6 +601,8 @@ mod tests {
                 | ToolError::ApprovalExpired { .. }
                 | ToolError::Transport { .. }
                 | ToolError::Cancelled { .. }
+                | ToolError::OutcomeUnknown { .. }
+                | ToolError::OutputWithheld { .. }
                 | ToolError::Duplicate { .. }
                 | ToolError::InvalidDescriptor { .. }
                 | ToolError::DescriptorMismatch { .. }

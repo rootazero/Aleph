@@ -739,6 +739,9 @@ pub(crate) async fn project_event(
     rec: &SessionEventRecord,
     ctx: &ProjectionCtx<'_>,
 ) -> Projected {
+    if id.is_tool_operation() {
+        return Projected::Nothing;
+    }
     let key = id.to_key_string();
     if (ctx.present)(rec.seq) {
         return Projected::Nothing;

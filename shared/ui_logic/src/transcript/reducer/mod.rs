@@ -31,7 +31,7 @@ use aleph_protocol::{AgentTraceEvent, AgentTraceSessionOutcome, StreamEvent};
 use super::step::{NoteKind, StepStatus};
 use super::view_model::{TranscriptEntry, TuiAttachment};
 use step_ops::RecordCursor;
-pub use tool_rows::trace_result_to_wire;
+pub use tool_rows::{merge_history_tool_calls, trace_result_to_wire};
 
 /// What a fold step changed, by entry id — enough for a keyed re-render.
 #[derive(Debug, Clone, PartialEq, Eq)]

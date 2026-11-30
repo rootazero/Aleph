@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 
-use tracing::{info, warn};
+use tracing::info;
 
 use crate::sync_primitives::Arc;
 
@@ -19,15 +19,8 @@ use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
 
 use super::engine::ExecutionEngine;
 
-async fn close_cancelled(
-    journal: Option<&super::fast_path::FastPathJournal>,
-    result: Option<Result<serde_json::Value, String>>,
-) {
-    if let Some(journal) = journal {
-        if let Err(error) = journal.close_cancelled(result).await {
-            warn!(%error, "fast path: cancelled close batch failed; the dispatch stays open for the boot repair");
-        }
-    }
+fn session_write_failed(error: crate::session::SessionError) -> ExecutionError {
+    ExecutionError::Failed(format!("session log write failed: {error}"))
 }
 
 // Shorthand slash aliases live in the tool-metadata layer
@@ -77,7 +70,7 @@ pub(crate) fn is_continuation_driven_slash(name: &str) -> bool {
 /// request a channel's shared parser has already resolved must still be
 /// checked for `/btw`.
 pub(crate) fn stamp_btw(input: &str, metadata: &mut HashMap<String, String>) {
-    use crate::gateway::btw::{BTW_METADATA_KEY, BtwTurn, PROMOTE_STAMP};
+    use crate::gateway::btw::{BtwTurn, BTW_METADATA_KEY, PROMOTE_STAMP};
     if metadata.contains_key(BTW_METADATA_KEY) {
         return;
     }
@@ -352,8 +345,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
     ///
     /// `session` is the log the dispatch is journaled into (§5.3): the
     /// process-wide slot's handle in production, resolved by the dispatch
-    /// table above; a double in tests. `None` = no log to be durable into,
-    /// the pre-existing degraded shape (tests, the simple engine).
+    /// table above; a double in tests. The tool runs only with a live log.
     /// `pub(super)` for exactly that second caller: `execution_engine::tests`
     /// hands in a refusing service and asserts the registry saw nothing.
     pub(super) async fn execute_direct_tool<E: EventEmitter + Send + Sync + 'static>(
@@ -386,43 +378,27 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             Err(reason) => return Err(ExecutionError::Fallthrough { reason }),
         };
 
-        // §5.3: the fact lands before the effect. No handle = no log to be
-        // durable into, the pre-existing degraded shape; a handle whose write
-        // FAILS is a refusal — running the tool over an unrecorded dispatch is
-        // the defect this closes. Both are pinned behaviourally in
-        // `execution_engine::tests` (a witness registry that reads the log
-        // from inside the tool body; a refusing service that must see zero
-        // dispatches), not only by the source census below.
-        let journal = session.map(|svc| {
-            let mut journal = super::fast_path::FastPathJournal::new_with_telecom_public(
-                svc,
-                request.session_key.clone(),
-                tool_id,
-                request.telecom_public.as_ref(),
-            );
-            if chat_cancellation.is_some() {
-                journal.run_id = run_id.to_owned();
-            }
-            journal
-        });
-        if let Some(journal) = journal.as_ref() {
-            journal
-                .open(
-                    request.input.clone(),
-                    crate::scope::room_author_from_metadata(&request.metadata),
-                    envelope,
-                    arguments.clone(),
-                )
-                .await
-                .map_err(|e| {
-                    ExecutionError::Failed(format!("session log write failed before dispatch: {e}"))
-                })?;
-        } else {
-            warn!(
-                session_key = %request.session_key.to_key_string(),
-                "session/service capability absent; fast path runs unjournaled — see `al doctor`"
-            );
+        let svc = session.ok_or_else(|| {
+            ExecutionError::Failed("session service is unavailable before tool dispatch".into())
+        })?;
+        let mut journal = super::fast_path::FastPathJournal::new_with_telecom_public(
+            svc,
+            request.session_key.clone(),
+            tool_id,
+            request.telecom_public.as_ref(),
+        );
+        if chat_cancellation.is_some() {
+            journal.run_id = run_id.to_owned();
         }
+        journal
+            .open(
+                request.input.clone(),
+                crate::scope::room_author_from_metadata(&request.metadata),
+                envelope,
+                arguments.clone(),
+            )
+            .await
+            .map_err(session_write_failed)?;
 
         // Emit reasoning event
         let _ = emitter
@@ -444,9 +420,39 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // (this path no longer writes the shared handle).
         let fs_scope =
             crate::tools::fs_scope::FsScope::workspace(agent.workspace().join("output/documents"));
-        let execution = crate::tools::fs_scope::with_fs_scope(Some(fs_scope), async {
-            self.tool_registry.execute_tool(tool_id, arguments).await
-        });
+        let execution_journal = journal.execution();
+        let registry = self.tool_registry.clone();
+        let policy = self.capability_policy.clone();
+        let name = tool_id.to_owned();
+        let owner_cancel = tokio_util::sync::CancellationToken::new();
+        let _cancel_on_drop = owner_cancel.clone().drop_guard();
+        let execution = async move {
+            let owner = crate::memory::runtime::carry(crate::tools::fs_scope::with_fs_scope(
+                Some(fs_scope),
+                async move {
+                    execution_journal
+                        .invoke_registry(registry.as_ref(), &name, arguments, || {
+                            if owner_cancel.is_cancelled() {
+                                return Err(crate::tools::service::ToolError::Cancelled {
+                                    name: name.clone(),
+                                });
+                            }
+                            Self::check_fast_path_capability(policy.as_deref(), &name).map_err(
+                                |reason| crate::tools::service::ToolError::PermissionDenied {
+                                    name: name.clone(),
+                                    reason,
+                                },
+                            )
+                        })
+                        .await
+                },
+            ));
+            tokio::spawn(owner).await.map_err(|_| {
+                ExecutionError::Failed(
+                    "tool execution owner ended before reporting its result".into(),
+                )
+            })
+        };
 
         let deadline = request.timeout_secs.map(|timeout_secs| {
             std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs)
@@ -485,16 +491,19 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             } => {
                 Err(ExecutionError::Timeout)
             }
-            exec_result = execution => Ok(exec_result),
+            exec_result = execution => exec_result,
         };
 
         let result = match result {
-            Ok(result) => result,
+            Ok(result) => result.map_err(session_write_failed)?,
             Err(error) => {
                 if let Some(cancellation) = chat_cancellation {
                     let stopped = cancellation.begin_terminal_commit().is_err();
                     if stopped || matches!(error, ExecutionError::Cancelled) {
-                        close_cancelled(journal.as_ref(), None).await;
+                        journal
+                            .close_cancelled(None)
+                            .await
+                            .map_err(session_write_failed)?;
                         return Err(ExecutionError::Cancelled);
                     }
                 }
@@ -548,7 +557,10 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     let already_cancelled = token.is_cancelled();
                     let stopped = cancellation.begin_terminal_commit().is_err();
                     if already_cancelled || stopped {
-                        close_cancelled(journal.as_ref(), Some(Ok(result))).await;
+                        journal
+                            .close_cancelled(Some(Ok(result)))
+                            .await
+                            .map_err(session_write_failed)?;
                         return Err(ExecutionError::Cancelled);
                     }
                 } else {
@@ -557,18 +569,10 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
                 let response = extract_tool_response(&result);
 
-                // The close batch: receipt, reply, `RunFinished`. A failed
-                // close is logged, not raised — the tool ran and the user is
-                // about to see its answer; the open dispatch stays for the
-                // boot repair to read, which is the truth of what happened.
-                if let Some(journal) = journal.as_ref() {
-                    if let Err(e) = journal.close_ok(result.clone(), response.clone()).await {
-                        warn!(
-                            error = %e,
-                            "fast path: close batch failed; the dispatch stays open for the boot repair"
-                        );
-                    }
-                }
+                journal
+                    .close_ok(result, response.clone())
+                    .await
+                    .map_err(session_write_failed)?;
 
                 // Stream response
                 let _ = emitter
@@ -586,14 +590,22 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 Ok(response)
             }
             Err(e) => {
-                let msg = format!("Tool '{tool_id}' execution failed: {e}");
+                let msg = match e {
+                    crate::tools::service::ToolError::Execution { cause, .. } => {
+                        format!("Tool '{tool_id}' execution failed: {cause}")
+                    }
+                    other => format!("Tool '{tool_id}' execution failed: {other}"),
+                };
                 if let Some(cancellation) = chat_cancellation {
                     let already_cancelled = run_cancel_token
                         .as_ref()
                         .is_some_and(|token| token.is_cancelled());
                     let stopped = cancellation.begin_terminal_commit().is_err();
                     if already_cancelled || stopped {
-                        close_cancelled(journal.as_ref(), Some(Err(msg))).await;
+                        journal
+                            .close_cancelled(Some(Err(msg)))
+                            .await
+                            .map_err(session_write_failed)?;
                         return Err(ExecutionError::Cancelled);
                     }
                 }
@@ -603,17 +615,30 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 // `finalize_fast_path_error` this error's `Display`, which
                 // prefixes "Execution failed: ", so the transcript must be
                 // built from the same `Display` or it shows a different line.
-                if let Some(journal) = journal.as_ref() {
-                    if let Err(e2) = journal.close_err(msg, format!("❌ {failed}")).await {
-                        warn!(
-                            error = %e2,
-                            "fast path: close batch failed; the dispatch stays open for the boot repair"
-                        );
-                    }
-                }
+                journal
+                    .close_err(msg, format!("❌ {failed}"))
+                    .await
+                    .map_err(session_write_failed)?;
                 Err(failed)
             }
         }
+    }
+
+    fn check_fast_path_capability(
+        policy: Option<&crate::capability::policy::PolicyEngine>,
+        name: &str,
+    ) -> Result<(), String> {
+        if policy.is_some_and(|policy| {
+            policy.is_configured(&crate::capability::descriptor::CapabilityId {
+                namespace: crate::capability::backend::TOOL_NAMESPACE.to_string(),
+                name: name.to_string(),
+            })
+        }) {
+            return Err(format!(
+                "`/{name}` targets a configured capability and must use the guarded path"
+            ));
+        }
+        Ok(())
     }
 
     /// Why this slash call may not take the fast path (`Err(reason)`), or the
@@ -680,19 +705,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let mode = self.resolve_turn_mode(request).await;
         let think = self.resolve_turn_think_level(request).await;
         let memory = self.resolve_turn_memory_mode(request).await;
-        // A configured canonical capability must not use this raw shortcut.
-        // Returning Fallthrough is deliberate: the guarded full loop remains
-        // the sole place that evaluates facts, approval, and effects.
-        if self.capability_policy.as_ref().is_some_and(|policy| {
-            policy.is_configured(&crate::capability::descriptor::CapabilityId {
-                namespace: crate::capability::backend::TOOL_NAMESPACE.to_string(),
-                name: name.to_string(),
-            })
-        }) {
-            return Err(format!(
-                "`/{name}` targets a configured capability and must use the guarded path"
-            ));
-        }
+        // A configured canonical capability belongs on the controlled path.
+        Self::check_fast_path_capability(self.capability_policy.as_deref(), name)?;
         let caller_role = request.metadata.get("caller_role").map(String::as_str);
         let caller_is_operator = crate::tools::turn_context::role_is_operator(caller_role);
 
@@ -1360,16 +1374,7 @@ mod arg_mapping_tests {
         );
     }
 
-    /// §5.3: every L0 arm that executes a tool journals the dispatch first.
-    /// Derived from the dispatch table — the ONE `execute_tool(` call in this
-    /// file's production text — and equality on its count.
-    ///
-    /// Anchors are matched on a line-joined view of the code: rustfmt breaks
-    /// a method chain at every `.` once it outgrows the line, so
-    /// `journal.open(` is spelled `journal` / `.open(` across two lines in
-    /// the file. Joining trimmed lines with no separator makes the anchor
-    /// independent of how the chain happened to be wrapped, without touching
-    /// the ordering the assertions below are about.
+    /// Every direct slash dispatch reaches the journaled registry adapter.
     #[test]
     fn every_fast_path_dispatch_is_journaled_before_it_runs() {
         use crate::utils::source_scan::{code_text, production_prefix};
@@ -1383,7 +1388,8 @@ mod arg_mapping_tests {
             .lines()
             .map(str::trim)
             .collect();
-        let dispatch_sites = code.matches(".execute_tool(").count();
+        assert!(!code.contains(".execute_tool("));
+        let dispatch_sites = code.matches(".invoke_registry(").count();
         assert_eq!(
             dispatch_sites, 1,
             "the fast path has one dispatch site; a second must journal too"
@@ -1396,7 +1402,7 @@ mod arg_mapping_tests {
             .find("journal.open(")
             .expect("the open batch is written in execute_direct_tool");
         let run = body
-            .find(".execute_tool(")
+            .find(".invoke_registry(")
             .expect("dispatch is in execute_direct_tool");
         assert!(open < run, "the open batch must precede the dispatch");
         assert!(

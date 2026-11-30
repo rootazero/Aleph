@@ -3502,6 +3502,7 @@ mod tests {
             turn_id: tid,
             call_id: "call-2".into(),
             error: "replay failed".into(),
+            delivery_unavailable: false,
             at: at + 1,
         };
         assert!(matches!(
@@ -4697,6 +4698,7 @@ mod tests {
                     turn_id: tid,
                     call_id: "c2".into(),
                     error: "linker failed: undefined symbol".into(),
+                    delivery_unavailable: false,
                     at,
                 },
                 at,

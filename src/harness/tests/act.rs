@@ -1006,7 +1006,7 @@ impl ToolService for ScriptedToolsNever {
     }
 }
 
-// -- Regression test for Fix 1: tool-error shadowing -------------------------
+// -- Tool deliverable persistence -------------------------------------------
 
 /// Wraps a `MockSession` but fails ONLY when the emitted event is
 /// `SessionEvent::ToolError`. All other emits succeed as normal.
@@ -1059,7 +1059,7 @@ impl SessionService for ToolErrorFailingSession {
 }
 
 #[tokio::test]
-async fn act_tool_error_emit_failure_does_not_shadow_tool_error() {
+async fn act_stops_when_a_tool_error_cannot_be_persisted() {
     let tool_calls = vec![NativeToolCall {
         thought_signature: None,
         id: "c1".into(),
@@ -1105,13 +1105,13 @@ async fn act_tool_error_emit_failure_does_not_shadow_tool_error() {
     };
     let harness = AgentHarness::new(deps);
 
-    // After Task 2: tool failures are rescued. The session emit failure for
-    // ToolError is swallowed with a warning — run_turn must still return Ok.
-    let state = harness
+    let error = harness
         .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
         .await
-        .expect("run_turn must succeed even when ToolError emit fails");
-    assert_eq!(state, TurnState::Continue, "tool failure → Continue");
+        .expect_err("a missing tool deliverable must stop the model turn");
+    assert!(error
+        .to_string()
+        .contains("simulated storage failure on ToolError"));
 }
 
 // -- Round-trip test for Fix 3: writer/reader agreement ----------------------
@@ -1580,8 +1580,8 @@ async fn g1_does_not_inject_when_not_last_step() {
 ///
 /// 1. Wall-clock: 3 calls × 200ms delay each finish in well under 600ms
 ///    (the serial-path lower bound).
-/// 2. Side-effect ordering: ToolCallRequested + ToolResult events still
-///    interleave in input order, matching the serial-path contract.
+/// 2. Request ordering: ToolCallRequested events preserve model input order
+///    and each call receives a durable result.
 #[tokio::test]
 async fn act_parallel_overlaps_concurrent_safe_calls_and_preserves_order() {
     let tool_calls = vec![
@@ -1660,9 +1660,7 @@ async fn act_parallel_overlaps_concurrent_safe_calls_and_preserves_order() {
         elapsed
     );
 
-    // 2. Side-effect ordering — ToolCallRequested events come out in input
-    //    order, followed by ToolResult events also in input order (per the
-    //    Pass 0 → Pass 1 → Pass 2 contract of act_parallel).
+    // 2. Requests retain their input order. Each has a committed result.
     let events = session.snapshot().await;
     let requested_ids: Vec<String> = events
         .iter()
@@ -1671,13 +1669,14 @@ async fn act_parallel_overlaps_concurrent_safe_calls_and_preserves_order() {
             _ => None,
         })
         .collect();
-    let result_ids: Vec<String> = events
+    let mut result_ids: Vec<String> = events
         .iter()
         .filter_map(|r| match &r.event {
             SessionEvent::ToolResult { call_id, .. } => Some(call_id.clone()),
             _ => None,
         })
         .collect();
+    result_ids.sort();
     assert_eq!(
         requested_ids,
         vec!["p1".to_string(), "p2".to_string(), "p3".to_string()],
@@ -1686,7 +1685,7 @@ async fn act_parallel_overlaps_concurrent_safe_calls_and_preserves_order() {
     assert_eq!(
         result_ids,
         vec!["p1".to_string(), "p2".to_string(), "p3".to_string()],
-        "ToolResult events must be emitted in input order",
+        "every requested call must have a ToolResult",
     );
     let identities = events
         .iter()
@@ -1772,12 +1771,8 @@ impl crate::harness::HarnessCallback for DoneOrderCallback {
     }
 }
 
-/// The live/transcript split: in a parallel batch, the live "done" event for a
-/// FAST call fires as soon as that call resolves — completion order, real
-/// duration — while the persisted `ToolResult` events stay in input order.
-/// Before the completion drive loop, both were head-of-line blocked: the fast
-/// call's live event waited for the slow sibling and reported an inflated
-/// duration (the wait, not the work).
+/// A fast parallel call commits its result and publishes its completion
+/// without waiting for the slow sibling. Its duration reflects its own work.
 #[tokio::test]
 async fn act_parallel_fires_live_done_in_completion_order_with_real_durations() {
     let tool_calls = vec![
@@ -1847,7 +1842,7 @@ async fn act_parallel_fires_live_done_in_completion_order_with_real_durations() 
          waiting (got {fast_dur}ms; the slow sibling sleeps 300ms)",
     );
 
-    // The transcript stays in INPUT order.
+    // Results are committed in completion order.
     let events = session.snapshot().await;
     let result_ids: Vec<String> = events
         .iter()
@@ -1858,8 +1853,8 @@ async fn act_parallel_fires_live_done_in_completion_order_with_real_durations() 
         .collect();
     assert_eq!(
         result_ids,
-        vec!["p-slow".to_string(), "p-fast".to_string()],
-        "ToolResult session events must stay in input order",
+        vec!["p-fast".to_string(), "p-slow".to_string()],
+        "ToolResult session events must follow completion order",
     );
 }
 

@@ -626,21 +626,35 @@ fn reduce_run_with_retirement(
     events: &[SessionEventRecord],
     retired: &RetiredToolExecutions,
 ) -> Result<RunReduction, LogContradiction> {
-    let mut execution = std::collections::HashMap::<_, ToolExecutionEvidence<'_>>::new();
+    let mut execution = std::collections::HashMap::<
+        TurnId,
+        std::collections::HashMap<&str, ToolExecutionEvidence<'_>>,
+    >::new();
+    let mut child_calls = std::collections::HashSet::new();
     for record in events {
-        if let Some(key) = tool_execution::call_key(&record.event) {
+        if let SessionEvent::ToolExecutionTracked {
+            key,
+            parent: Some(_),
+            ..
+        } = &record.event
+        {
+            child_calls.insert((key.turn_id, key.call_id.as_str()));
+        }
+        if let Some((turn_id, call_id)) = tool_execution::call_key(&record.event) {
             execution
-                .entry(key)
+                .entry(turn_id)
+                .or_default()
+                .entry(call_id)
                 .or_default()
                 .observe(record.seq, &record.event);
         }
     }
-    let state_for = |turn_id, call_id| {
-        execution
-            .get(&(turn_id, call_id))
-            .map_or(ToolExecutionState::Legacy, |e| {
-                e.recovery_state(retired.contains(turn_id, call_id))
-            })
+    let evidence_for =
+        |turn_id, call_id: &str| execution.get(&turn_id).and_then(|calls| calls.get(call_id));
+    let state_for = |turn_id, call_id: &str| {
+        evidence_for(turn_id, call_id).map_or(ToolExecutionState::Legacy, |e| {
+            e.recovery_state(retired.contains(turn_id, call_id))
+        })
     };
     validate_slice(events)?;
 
@@ -739,7 +753,11 @@ fn reduce_run_with_retirement(
                 identity,
                 ..
             } => {
-                if after_finish_without_start && saw_run_started && unmarked_first.is_none() {
+                if after_finish_without_start
+                    && saw_run_started
+                    && unmarked_first.is_none()
+                    && !child_calls.contains(&(*turn_id, call_id.as_str()))
+                {
                     unmarked_first = Some(record.seq);
                 }
                 let same_call = |d: &&Dispatch<'_>| {
@@ -907,12 +925,13 @@ fn reduce_run_with_retirement(
 
     let open_seq = open_run.as_ref().map(|facts| facts.seq);
     let mut dangling = Vec::new();
-    for d in dispatches.iter().filter(|d| d.answered.is_none()) {
+    for d in dispatches
+        .iter()
+        .filter(|d| d.answered.is_none() && !child_calls.contains(&(d.turn_id, d.call_id)))
+    {
         let execution_state = state_for(d.turn_id, d.call_id);
         if execution_state != ToolExecutionState::Legacy
-            && execution
-                .get(&(d.turn_id, d.call_id))
-                .and_then(ToolExecutionEvidence::request)
+            && evidence_for(d.turn_id, d.call_id).and_then(ToolExecutionEvidence::request)
                 != Some(d.seq)
         {
             continue;
@@ -1423,6 +1442,7 @@ mod tests {
             turn_id: TurnId::new_v4(),
             call_id: call.to_string(),
             error: "boom".to_string(),
+            delivery_unavailable: false,
             at: 4,
         }
     }

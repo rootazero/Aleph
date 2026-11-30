@@ -640,6 +640,8 @@ pub enum SessionEvent {
     ToolExecutionTracked {
         key: ToolExecutionKey,
         parent: Option<ToolExecutionKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_owner_user_id: Option<String>,
         at: Timestamp,
     },
     ToolExecutionAdmitted {
@@ -703,6 +705,9 @@ pub enum SessionEvent {
         turn_id: TurnId,
         call_id: String,
         error: String,
+        /// True when this error closes the model reply without the handler's output.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        delivery_unavailable: bool,
         at: Timestamp,
     },
 
@@ -885,6 +890,8 @@ pub const fn durability_of(event: &SessionEvent) -> Durability {
         | SessionEvent::ToolExecutionTracked { .. }
         | SessionEvent::ToolExecutionAdmitted { .. }
         | SessionEvent::ToolExecutionSettled { .. }
+        | SessionEvent::ToolResult { .. }
+        | SessionEvent::ToolError { .. }
         | SessionEvent::RunStarted { .. }
         | SessionEvent::ResumeAttempted { .. }
         | SessionEvent::UserMessage { .. } => Durability::Barrier,
@@ -903,8 +910,6 @@ pub const fn durability_of(event: &SessionEvent) -> Durability {
         // U3: an intent stamp whose LOSS reads "outcome unknown" — the safe
         // direction — so it does not buy an fsync.
         | SessionEvent::ToolCallParked { .. }
-        | SessionEvent::ToolResult { .. }
-        | SessionEvent::ToolError { .. }
         | SessionEvent::SubagentSpawned { .. }
         | SessionEvent::SubagentReturned { .. }
         | SessionEvent::CompactionPerformed { .. }
@@ -1070,6 +1075,7 @@ pub(crate) mod fixtures {
                         call_id: "call-1".into(),
                     },
                     parent: None,
+                    operation_owner_user_id: None,
                     at: 1,
                 },
             ),
@@ -1157,6 +1163,7 @@ pub(crate) mod fixtures {
                     turn_id: t,
                     call_id: "c".into(),
                     error: "e".into(),
+                    delivery_unavailable: false,
                     at: 0,
                 },
             ),
