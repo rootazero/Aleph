@@ -1074,3 +1074,104 @@ async fn blocked_voice_turn_web(cancel: bool) {
     server.abort();
     outcome.expect("blocked Web provider wait must end without releasing the fixture");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn v1_event_bus_overflow_warns_and_closes() {
+    use futures::{SinkExt, StreamExt};
+    use serde_json::{json, Value};
+    use tokio::net::{TcpListener, TcpStream};
+    use tokio_tungstenite::{
+        client_async,
+        tungstenite::{client::IntoClientRequest, Error, Message},
+    };
+
+    let (gateway, _, manager) = fixture(true);
+    let bus = gateway.event_bus.clone();
+    let stop = CancellationToken::new();
+    let app = gateway.network_router(gateway.build_shared_state(), stop.clone(), true);
+    let origin = "https://localhost:8443";
+    let ticket = manager
+        .create_bootstrap_ticket(None, Some("member-fixture"))
+        .unwrap();
+    let session = exchange(
+        app.clone(),
+        Some(origin),
+        json!({"bootstrap_ticket": ticket}),
+    )
+    .await;
+    assert_eq!(session.status(), StatusCode::NO_CONTENT);
+    let cookie = session.headers()[header::SET_COOKIE]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await
+        .unwrap();
+    });
+    let outcome = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        let mut request = "ws://localhost:8443/v1/ws".into_client_request().unwrap();
+        for (name, value) in [
+            (header::ORIGIN, origin),
+            (header::SEC_WEBSOCKET_PROTOCOL, super::SUBPROTOCOL),
+            (header::COOKIE, cookie),
+        ] {
+            request.headers_mut().insert(name, value.parse().unwrap());
+        }
+        let (mut socket, _) = client_async(request, TcpStream::connect(addr).await.unwrap())
+            .await
+            .unwrap();
+        let hello = json!({"jsonrpc":"2.0","id":0,"method":"system.hello","params":{
+            "protocol":{"major":1,"minor":0},
+            "client":{"name":"overflow-fixture","version":"1","platform":"test","ui_runtime":"test"},
+            "features":["live_events"]
+        }}).to_string();
+        let mut request = super::encode_header(hello.len(), super::MAX_MESSAGE).unwrap().to_vec();
+        request.extend_from_slice(hello.as_bytes());
+        socket.send(Message::Binary(request.into())).await.unwrap();
+
+        let decode = |message: Message| {
+            let bytes = message.into_data();
+            let (text, tail) = super::split_frame(&bytes, super::MAX_MESSAGE).unwrap().unwrap();
+            assert!(tail.is_empty());
+            serde_json::from_str::<Value>(text).unwrap()
+        };
+        let hello = decode(socket.next().await.unwrap().unwrap());
+        assert_eq!(hello["result"]["features"], json!(["live_events"]));
+
+        // On the single-threaded runtime the subscribed peer cannot drain the
+        // real event bus until this publish burst yields.
+        let event = json!({"jsonrpc":"2.0","method":"stream.run_accepted","params":{
+            "type":"run_accepted","run_id":"v1-lag-fixture","session_key":"agent:main:main:qa"
+        }}).to_string();
+        for _ in 0..2048 {
+            assert!(bus.publish(&event) > 0);
+        }
+        let warning = decode(socket.next().await.unwrap().unwrap());
+        let data = &warning["params"]["data"];
+        assert_eq!(warning["method"], aleph_protocol::jsonrpc::TOPIC_EVENT_METHOD);
+        assert_eq!(warning["params"]["topic"], "connection.warning");
+        assert_eq!(data["reason"], "events_overflow");
+        assert_eq!(data["advice"], "reconnect");
+        assert!(data["dropped"].as_u64().unwrap() > 0);
+        assert_eq!(data["total_overflow"], data["dropped"]);
+        let closed = socket.next().await;
+        assert!(matches!(
+            closed,
+            None | Some(Ok(Message::Close(_))) | Some(Err(Error::Protocol(
+                tokio_tungstenite::tungstenite::error::ProtocolError::ResetWithoutClosingHandshake
+            )))
+        ), "expected closed peer after overflow, got {closed:?}");
+        eprintln!("real /v1/ws receiver warning {data}; peer closed: {closed:?}");
+    }).await;
+    stop.cancel();
+    server.abort();
+    outcome.expect("receiver should warn and close after the live bus overruns");
+}

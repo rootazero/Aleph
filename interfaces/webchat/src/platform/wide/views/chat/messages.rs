@@ -172,7 +172,7 @@ pub(crate) fn MessageList() -> impl IntoView {
         if loading_earlier.get_untracked() {
             return;
         }
-        let (Some(dash), Some(sessions), Some(key)) =
+        let (Some(dash), Some(sessions), Some(_)) =
             (dash_ctx, sessions_ctx, chat.session_key.get_untracked())
         else {
             return;
@@ -199,6 +199,8 @@ pub(crate) fn MessageList() -> impl IntoView {
         chat.history_limit.update(|n| *n += step);
         loading_earlier.set(true);
         asked_for_earlier.set(true);
+        let selection =
+            crate::components::chat_sidebar::HistorySelection::capture(dash, chat, sessions, None);
         leptos::task::spawn_local(async move {
             // `hydrate_session_history` re-derives `history_has_more` from the
             // page it gets back, so reaching the start needs no read here —
@@ -209,7 +211,7 @@ pub(crate) fn MessageList() -> impl IntoView {
                 chat,
                 workspace_ctx,
                 sessions,
-                key,
+                selection,
                 locale,
             )
             .await;

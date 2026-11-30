@@ -3,6 +3,7 @@
 // Top dropdown selects agent, list shows that agent's sessions.
 // Auto-refreshed via stream.session_updated Gateway events.
 //
+use futures::FutureExt;
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
 
@@ -15,7 +16,7 @@ use crate::i18n::{t, t_string, td_string, use_i18n};
 use crate::state::layout::WorkspaceState;
 use crate::state::sessions::SessionMap;
 use crate::views::chat::agent_identity::agent_color_for_id;
-use crate::views::chat::state::{ChatState, ContextUsage};
+use crate::views::chat::state::{ChatPhase, ChatState, ContextUsage};
 // The topic grammar is the protocol crate's, not a view module's: the server
 // classifies delivery from the same parser (`event_visibility`).
 use aleph_protocol::team_topic::{parse_team_topic, TeamTopicKind};
@@ -299,32 +300,77 @@ pub(crate) fn occupancy_from_history(
     Some(ContextUsage::with_latest(latest, previous))
 }
 
-/// Fetch a session's history (+ persisted run traces) and rebuild the
-/// transcript in `chat.messages`. Shared by session selection and the
-/// external-update live refresh (`run.session_updated` with an
-/// `origin_channel`); callers must already have `chat.session_key`
-/// pointing at `key`.
-///
-/// Returns the run in flight on this session at fetch time, if any, plus the
-/// snapshot's wait lane. Callers that own a [`SessionMap`] should hand both to
-/// [`hydrate_and_follow`] rather than calling this directly — a transcript
-/// loaded while a turn is running is only half the answer, and the lane is
-/// what lets a client that attaches mid-wait repaint the queued phase that a
-/// live client would have learned from `RunQueued` frames it never saw.
-pub(crate) async fn hydrate_session_history(
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HistoryLoadOutcome<T> {
+    Applied(T),
+    Superseded,
+    Failed,
+}
+
+/// Ownership of the visible transcript at the start of a load or reconnect.
+pub(crate) struct HistorySelection {
+    pub(crate) key: Option<String>,
+    revision: Option<u64>,
+    limit: usize,
+    epoch: u64,
+    recovery_epoch: Option<u64>,
+}
+
+impl HistorySelection {
+    pub(crate) fn capture(
+        dash: DashboardState,
+        chat: ChatState,
+        sessions: SessionMap,
+        recovery_epoch: Option<u64>,
+    ) -> Self {
+        Self {
+            key: chat.session_key.get_untracked(),
+            revision: sessions.selection_revision(),
+            limit: chat.history_limit.get_untracked(),
+            epoch: dash.connection_epoch.get_untracked(),
+            recovery_epoch,
+        }
+    }
+
+    pub(crate) fn is_current(
+        &self,
+        dash: DashboardState,
+        chat: ChatState,
+        sessions: SessionMap,
+    ) -> bool {
+        dash.connection_epoch.try_get_untracked() == Some(self.epoch)
+            && self
+                .recovery_epoch
+                .is_none_or(|epoch| dash.current_connection_epoch() == Some(epoch))
+            && self.revision.is_some()
+            && sessions.selection_revision() == self.revision
+            && chat.history_limit.try_get_untracked() == Some(self.limit)
+            && chat.session_key.try_with_untracked(|key| key == &self.key) == Some(true)
+    }
+}
+
+/// Load and apply the current history window, with best-effort trace enrichment.
+async fn hydrate_session_history(
     dash: DashboardState,
     chat: ChatState,
     workspace: Option<WorkspaceState>,
-    key: String,
+    sessions: SessionMap,
+    selection: &HistorySelection,
     locale: crate::i18n::Locale,
-) -> (Option<String>, Vec<PendingRun>) {
-    // Read once, before the await: this is the window THIS hydration asked
-    // for, and "load earlier" may raise the signal again while the fetch is in
-    // flight. Comparing the response against the limit it was actually issued
-    // with is what keeps `history_has_more` honest.
-    let limit = chat.history_limit.get_untracked();
-    let Some(loaded) = await_current_history(dash, chat, &key, async {
-        let loaded = ChatApi::history(&dash, &key, Some(limit)).await?;
+) -> HistoryLoadOutcome<(Option<String>, Vec<PendingRun>)> {
+    let Some(key) = selection.key.as_deref() else {
+        return HistoryLoadOutcome::Superseded;
+    };
+    let is_current = || selection.is_current(dash, chat, sessions);
+    if !is_current() {
+        return HistoryLoadOutcome::Superseded;
+    }
+    let limit = selection.limit;
+    let loaded = await_current_history(dash, chat, key, async {
+        let loaded = ChatApi::history(&dash, key, Some(limit)).await?;
+        if !is_current() {
+            return Ok(None);
+        }
         let run_ids: Vec<String> = {
             let mut seen = std::collections::HashSet::new();
             loaded
@@ -339,25 +385,51 @@ pub(crate) async fn hydrate_session_history(
             if run_ids.is_empty() {
                 std::collections::HashMap::new()
             } else {
-                match crate::api::trace::TraceApi::by_runs(&dash, &key, run_ids).await {
+                match crate::api::trace::TraceApi::by_runs(&dash, key, run_ids).await {
                     Ok(runs) => runs,
                     Err(e) => {
-                        web_sys::console::warn_1(&format!("trace.by_runs failed: {e}").into());
+                        leptos::logging::warn!("trace.by_runs failed: {e}");
                         std::collections::HashMap::new()
                     }
                 }
             };
-        Ok::<_, String>((loaded, traces))
+        Ok::<_, String>(Some((loaded, traces)))
     })
-    .await
-    else {
-        return (None, Vec::new());
-    };
+    .await;
+    if !is_current() {
+        return HistoryLoadOutcome::Superseded;
+    }
     match loaded {
-        Ok((loaded, traces)) => {
+        Some(Ok(Some((loaded, traces)))) => {
             let active_run = loaded.active_run;
             let pending = loaded.pending;
             let history = loaded.messages;
+            // Persisted rows omit the in-flight assistant output. Replay can
+            // also change the active run as it reconstructs older turns.
+            let live = chat.active_run_id.get_untracked().filter(|run_id| {
+                (active_run.as_ref() == Some(run_id) || pending.iter().any(|p| &p.run_id == run_id))
+                    && (selection.recovery_epoch.is_none()
+                        || sessions.is_running_session_key_untracked(key))
+            });
+            let live_projection = live.map(|run_id| {
+                let assistant = format!("assistant-{run_id}");
+                let intermediate = format!("intermediate-{run_id}-");
+                let rows = chat.messages.with_untracked(|messages| {
+                    messages
+                        .iter()
+                        .filter(|message| {
+                            message.id == assistant || message.id.starts_with(&intermediate)
+                        })
+                        .cloned()
+                        .collect::<Vec<_>>()
+                });
+                (
+                    run_id,
+                    rows,
+                    chat.phase.get_untracked(),
+                    chat.reasoning_text.get_untracked(),
+                )
+            });
             // What sits above the window we are about to render. `total` is
             // the server counting its own rows; the page length is the
             // fallback guess for a core that does not report it. Derived in
@@ -510,11 +582,23 @@ pub(crate) async fn hydrate_session_history(
                 });
             }
 
+            if let Some((run_id, rows, phase, reasoning)) = live_projection {
+                chat.messages.update(|messages| {
+                    messages.retain(|message| rows.iter().all(|row| row.id != message.id));
+                    messages.extend(rows);
+                });
+                chat.active_run_id.set(Some(run_id));
+                chat.phase.set(phase);
+                chat.reasoning_text.set(reasoning);
+            }
+
+            follow_history_run(chat, sessions, selection, active_run.as_deref(), &pending);
+
             #[cfg(all(target_arch = "wasm32", feature = "runtime-qa"))]
             if let Some(window) = web_sys::window() {
                 // Observe the production replay commit; the QA driver waits for a frame after it.
                 let applied = js_sys::Object::new();
-                let _ = js_sys::Reflect::set(&applied, &"session_key".into(), &key.as_str().into());
+                let _ = js_sys::Reflect::set(&applied, &"session_key".into(), &key.into());
                 let _ = js_sys::Reflect::set(
                     &applied,
                     &"connection_epoch".into(),
@@ -525,29 +609,32 @@ pub(crate) async fn hydrate_session_history(
             }
 
             if needs_estimate {
-                // Capture a fresh checkpoint after our own synchronous replay.
-                // A newer send/stream must keep its gauge and run-follow state.
-                let Some(estimate) =
-                    await_current_history(dash, chat, &key, ChatApi::context_estimate(&dash, &key))
-                        .await
-                else {
-                    return (None, Vec::new());
-                };
-                chat.context_usage
-                    .set(estimate.ok().flatten().map(|estimate| {
-                        ContextUsage::Estimate(shared_ui_logic::transcript::project_occupancy(
-                            Some(estimate.used_tokens),
-                            Some(estimate.window_tokens),
-                            None,
-                        ))
-                    }));
+                // The transcript and route are usable while the optional
+                // estimate runs. Live chunks supersede only this gauge update.
+                let estimate =
+                    await_current_history(dash, chat, key, ChatApi::context_estimate(&dash, key))
+                        .await;
+                if !is_current() {
+                    return HistoryLoadOutcome::Superseded;
+                }
+                if let Some(estimate) = estimate {
+                    chat.context_usage
+                        .set(estimate.ok().flatten().map(|estimate| {
+                            ContextUsage::Estimate(shared_ui_logic::transcript::project_occupancy(
+                                Some(estimate.used_tokens),
+                                Some(estimate.window_tokens),
+                                None,
+                            ))
+                        }));
+                }
             }
-            (active_run, pending)
+            HistoryLoadOutcome::Applied((active_run, pending))
         }
-        Err(e) => {
-            web_sys::console::error_1(&format!("Failed to load history: {e}").into());
-            (None, Vec::new())
+        Some(Err(e)) => {
+            leptos::logging::error!("Failed to load history: {e}");
+            HistoryLoadOutcome::Failed
         }
+        _ => HistoryLoadOutcome::Superseded,
     }
 }
 
@@ -693,86 +780,66 @@ impl RunBadge {
     }
 }
 
-/// Restore the queued phase for a run this client is now following.
-///
-/// Live clients reach it through `RunQueued`; a client that attached mid-wait
-/// never saw those frames — they fired before its socket existed — so the
-/// snapshot it already fetched is the only place the fact survives.
-///
-/// `mark_queued` is scoped to `active_run_id`, so a lane entry for a sibling
-/// run repaints nothing, and replaying the same value is idempotent.
-fn restore_queued_phase(chat: &ChatState, run_id: &str, pending: &[PendingRun]) {
-    if let Some(entry) = pending.iter().find(|p| p.run_id == run_id) {
-        chat.mark_queued(run_id, entry.ahead);
-    }
-}
-
-/// Hydrate `key`'s transcript and, when a turn is already in flight on it,
-/// **join** that turn instead of watching a frozen transcript.
-///
-/// # The gap this closes
-///
-/// Opening a conversation someone else is currently driving — a second Panel
-/// tab, another member of a project room, a run started from the CLI, a
-/// channel, or cron — used to render a complete-looking transcript that then
-/// never moved. Nothing was wrong with the stream: every `stream.*` frame for
-/// that run reached this client. They were dropped one layer up, because
-/// `resolve_target` routes by `run_id` and this client never saw the
-/// `run_accepted` that would have bound it. Meanwhile the sidebar's re-hydrate
-/// is deliberately suppressed while a session is running, so nothing else
-/// filled the gap either: the viewer waited out the whole turn and only saw it
-/// appear at the end.
-///
-/// Binding the run id here restores the route, so the rest of the turn renders
-/// live from the join point on, and `run_complete` finishes with the
-/// history-authoritative answer — the joiner loses the *animation* of the part
-/// that already happened, never the content.
-///
-/// # Deliberate non-goals
-///
-/// - **No replay of the already-streamed part.** The core does not buffer it,
-///   and inventing a buffer to animate the past would be a second source of
-///   truth for text the transcript already owns.
-/// - **A run that ends between the fetch and the bind leaves a placeholder.**
-///   Self-healing, not ignored: that run's terminal
-///   `run.session_updated` — which since 2026-08-10 fires on the failure path
-///   too — finds the session no longer running and re-hydrates over it.
+/// Load the selected transcript and follow any turn already in flight.
 pub(crate) async fn hydrate_and_follow(
     dash: DashboardState,
     chat: ChatState,
     workspace: Option<WorkspaceState>,
     sessions: SessionMap,
-    key: String,
+    selection: HistorySelection,
     locale: crate::i18n::Locale,
+) -> HistoryLoadOutcome<(Option<String>, Vec<PendingRun>)> {
+    hydrate_session_history(dash, chat, workspace, sessions, &selection, locale).await
+}
+
+fn follow_history_run(
+    chat: ChatState,
+    sessions: SessionMap,
+    selection: &HistorySelection,
+    active_run: Option<&str>,
+    pending: &[PendingRun],
 ) {
-    let (run_id, pending) =
-        hydrate_session_history(dash, chat, workspace, key.clone(), locale).await;
-    let Some(run_id) = run_id else {
+    let Some(key) = selection.key.as_deref() else {
         return;
     };
-    // Already following it — our own send bound it, or `run_accepted` did.
-    // A second bind would leave a residue in the double-bind witness that one
-    // `settle_run` cannot clear (see `SessionMap::running`), and the route is
-    // the thing being established here, so having it already IS the answer.
-    if sessions.route_lookup(&run_id).is_some() {
-        // `active_run_id` is already set on this path, so the phase can be
-        // restored right here — an early return is still a follow path.
-        restore_queued_phase(&chat, &run_id, &pending);
-        return;
-    }
-    // `hydrate_session_history` wrote into the singleton `ChatState`, which is
-    // the ACTIVE conversation's projection. Only bind when the session we just
-    // loaded is in fact the active one, so the route and the bubbles cannot
-    // point at two different conversations.
-    let Some(conv) = sessions.conv_for_session_key(&key) else {
+    let Some(conv) = sessions.conv_for_session_key(key) else {
         return;
     };
-    if sessions.active_conv() != Some(conv) {
+    if sessions.active_conv() != Some(conv)
+        || (selection.recovery_epoch.is_some() && !sessions.is_running_session_key_untracked(key))
+    {
         return;
     }
-    sessions.bind_run(&run_id, conv, Some(&key));
-    chat.start_assistant_message(&run_id);
-    restore_queued_phase(&chat, &run_id, &pending);
+
+    let current = chat.active_run_id.get_untracked();
+    let queued = current
+        .as_deref()
+        .and_then(|id| pending.iter().find(|p| p.run_id == id));
+    let (run_id, ahead) = if let Some(entry) = queued {
+        (entry.run_id.as_str(), Some(entry.ahead))
+    } else if let Some(run_id) = active_run {
+        (run_id, None)
+    } else if let Some(entry) = pending.first() {
+        (entry.run_id.as_str(), Some(entry.ahead))
+    } else {
+        return;
+    };
+    match sessions.route_lookup(run_id) {
+        Some(bound) if bound != conv => return,
+        Some(_) => {}
+        None => sessions.bind_run(run_id, conv, Some(key)),
+    }
+    if let Some(ahead) = ahead {
+        if current.as_deref() != Some(run_id) || selection.recovery_epoch.is_some() {
+            chat.active_run_id.set(Some(run_id.to_string()));
+            chat.phase.set(ChatPhase::Queued { ahead });
+        } else {
+            chat.mark_queued(run_id, ahead);
+        }
+    } else {
+        chat.start_assistant_message(run_id);
+        chat.mark_admitted(run_id);
+    }
 }
 
 #[component]
@@ -1034,14 +1101,17 @@ pub fn ChatSidebar() -> impl IntoView {
         if session_map.is_running_session_key(sk) {
             return;
         }
-        leptos::task::spawn_local(hydrate_and_follow(
-            sub_dash,
-            chat,
-            workspace,
-            session_map,
-            sk.to_string(),
-            i18n.get_locale_untracked(),
-        ));
+        leptos::task::spawn_local(
+            hydrate_and_follow(
+                sub_dash,
+                chat,
+                workspace,
+                session_map,
+                HistorySelection::capture(sub_dash, chat, session_map, None),
+                i18n.get_locale_untracked(),
+            )
+            .map(|_| ()),
+        );
     });
 
     // Ask the Gateway to push stream.session_updated events to this client.
@@ -1154,14 +1224,17 @@ pub fn ChatSidebar() -> impl IntoView {
         // only when there is nothing to preserve, i.e. a conversation being
         // opened here for the first time.
         if chat.messages.with_untracked(Vec::is_empty) {
-            leptos::task::spawn_local(hydrate_and_follow(
-                dash,
-                chat,
-                workspace,
-                session_map,
-                key,
-                i18n.get_locale_untracked(),
-            ));
+            leptos::task::spawn_local(
+                hydrate_and_follow(
+                    dash,
+                    chat,
+                    workspace,
+                    session_map,
+                    HistorySelection::capture(dash, chat, session_map, None),
+                    i18n.get_locale_untracked(),
+                )
+                .map(|_| ()),
+            );
         }
     };
 
@@ -2658,7 +2731,7 @@ mod last_run_face_tests {
             .collect::<Vec<_>>()
             .join("\n");
         let hydrate = production
-            .split("pub(crate) async fn hydrate_session_history")
+            .split("async fn hydrate_session_history(")
             .nth(1)
             .expect("hydrate_session_history must exist");
         let body = hydrate

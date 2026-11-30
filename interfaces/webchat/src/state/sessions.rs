@@ -47,7 +47,9 @@ pub struct SessionMap {
     /// session list, addressed by `session_key`, never by position.
     pub order: RwSignal<Vec<ConvId>>,
     /// Currently focused conversation. `None` = no tabs (boot).
-    pub active: RwSignal<Option<ConvId>>,
+    pub active: ReadSignal<Option<ConvId>>,
+    set_active: WriteSignal<Option<ConvId>>,
+    selection_revision: StoredValue<u64>,
     /// `run_id -> ConvId` routing table (Task 2).
     route: RwSignal<HashMap<String, ConvId>>,
     voice_receipts: StoredValue<VoiceReceipts>,
@@ -93,11 +95,14 @@ impl SessionMap {
     #[must_use]
     pub fn new() -> Self {
         let owner = Owner::current().unwrap_or_default();
+        let (active, set_active) = signal(None);
         Self {
             live: RwSignal::new(HashMap::new()),
             meta: RwSignal::new(HashMap::new()),
             order: RwSignal::new(Vec::new()),
-            active: RwSignal::new(None),
+            active,
+            set_active,
+            selection_revision: StoredValue::new(0),
             route: RwSignal::new(HashMap::new()),
             voice_receipts: StoredValue::new(VoiceReceipts::default()),
             running: RwSignal::new(HashMap::new()),
@@ -230,6 +235,18 @@ impl SessionMap {
         self.active.get_untracked()
     }
 
+    pub(crate) fn selection_revision(&self) -> Option<u64> {
+        self.selection_revision.try_get_value()
+    }
+
+    fn select(&self, conv: Option<ConvId>) {
+        if self.active_conv() != conv {
+            self.selection_revision
+                .update_value(|revision| *revision += 1);
+            self.set_active.set(conv);
+        }
+    }
+
     #[must_use]
     pub fn meta(&self, conv: ConvId) -> Option<ConvMeta> {
         self.meta.with_untracked(|m| m.get(&conv).cloned())
@@ -263,7 +280,7 @@ impl SessionMap {
     /// background state while the group is visible.
     pub fn enter_team(&self, singleton: ChatState, team_id: String) {
         self.stash_active(singleton);
-        self.active.set(None);
+        self.select(None);
         singleton.clear_session();
         singleton.team_id.set(Some(team_id));
     }
@@ -297,7 +314,7 @@ impl SessionMap {
                 o.push(conv);
             }
         });
-        self.active.set(Some(conv));
+        self.select(Some(conv));
     }
 
     /// Close a conversation (discard its background state, meta, running, reclaim its child Owner). If active, focus the left neighbour.
@@ -334,11 +351,11 @@ impl SessionMap {
                 Some(next) => {
                     let bg = self.ensure_background(next);
                     singleton.restore_from(bg.capture_snapshot());
-                    self.active.set(Some(next));
+                    self.select(Some(next));
                 }
                 None => {
                     singleton.restore_from(Default::default());
-                    self.active.set(None);
+                    self.select(None);
                 }
             }
         }
@@ -579,48 +596,6 @@ impl SessionMap {
         doomed
     }
 
-    /// The active session to hydrate after reconnect. Idle sessions need a fresh
-    /// transcript; live sessions need it when this client holds no run route.
-    ///
-    /// The mirror of [`Self::settle_runs_absent_from`], and the half that was
-    /// missing. A reconnect repaired only the negative direction: routes the
-    /// server no longer confirms were settled, so a dead run stopped holding
-    /// the composer on Stop. The positive direction had no exit at all — a run
-    /// the server IS driving on the conversation in front of the user, whose
-    /// `run_accepted` this client missed (it was offline; or the core restarted
-    /// and `resume_coordinator` re-triggered the run with a NEW id before any
-    /// client was back), has no route, so `resolve_target` drops every one of
-    /// its frames. The row's dot lights, the server streams the whole turn, and
-    /// the transcript does not move until the run ends. Re-hydrating on
-    /// `run.session_updated` cannot save it either: that path is deliberately
-    /// suppressed while the session is running.
-    ///
-    /// Scoped to the ACTIVE conversation because the repair it feeds
-    /// (`hydrate_and_follow`) writes into the singleton `ChatState`, which is
-    /// the active conversation's projection. A background conversation
-    /// re-hydrates when the user selects it, through that same call.
-    ///
-    /// Identity comes from [`Self::meta`], not from `ChatState::session_key`:
-    /// the map is what `conv_for_session_key` and the routing table already
-    /// read, so asking it keeps this from becoming a second answer to "which
-    /// session is this tab showing".
-    #[must_use]
-    pub fn rejoin_target(&self, live: &HashSet<String>) -> Option<String> {
-        let conv = self.active_conv()?;
-        let key = self.meta(conv)?.session_key?;
-        // An idle conversation also needs a fresh transcript: it may have
-        // completed while this socket was disconnected.
-        if !live.contains(&key) {
-            return Some(key);
-        }
-        // Already following a run in this conversation: the route is the thing
-        // being re-established, so holding one IS the answer.
-        let followed = self
-            .route
-            .with_untracked(|routes| routes.values().any(|c| *c == conv));
-        (!followed).then_some(key)
-    }
-
     /// Reactive read: whether a backend `session_key` is running (sole entry point for the sidebar row red dot).
     ///
     /// Purely server-authoritative: only reads `server_running`; client refcounts are not consulted.
@@ -631,6 +606,10 @@ impl SessionMap {
     #[must_use]
     pub fn is_running_session_key(&self, sk: &str) -> bool {
         self.server_running.with(|s| s.contains(sk))
+    }
+
+    pub(crate) fn is_running_session_key_untracked(&self, sk: &str) -> bool {
+        self.server_running.with_untracked(|s| s.contains(sk))
     }
 
     /// Reactive read: current count of server-authoritative running sessions VISIBLE TO THIS USER
@@ -1113,59 +1092,6 @@ mod tests {
         });
     }
 
-    /// Reconnect hydrates idle sessions and reattaches unfollowed live runs.
-    #[test]
-    fn rejoin_target_restores_idle_or_unfollowed_live_sessions() {
-        with_owner(|| {
-            let map = SessionMap::new();
-            let singleton = ChatState::new();
-            let conv = map.adopt_session(singleton, "agent-a", "sess-a", || "A".into());
-
-            // Idle sessions still need the history snapshot after reconnect.
-            assert_eq!(
-                map.rejoin_target(&HashSet::new()).as_deref(),
-                Some("sess-a")
-            );
-
-            let live = HashSet::from(["sess-a".to_string()]);
-            assert_eq!(map.rejoin_target(&live).as_deref(), Some("sess-a"));
-
-            // Already following it: holding the route IS the answer, and
-            // re-hydrating would replace live tool rows with fallback bubbles.
-            map.bind_run("run-a", conv, Some("sess-a"));
-            assert_eq!(map.rejoin_target(&live), None);
-
-            // The route settling (a terminal frame, or the negative half of the
-            // repair) re-arms it — this is the crash-recovery shape: the core
-            // restarted and re-triggered the turn under a NEW run id.
-            map.settle_run("run-a");
-            assert_eq!(map.rejoin_target(&live).as_deref(), Some("sess-a"));
-        });
-    }
-
-    /// A conversation with no key is skipped, never joined: "I cannot tell"
-    /// must not read as "the server is running something here".
-    #[test]
-    fn rejoin_target_is_silent_for_a_conversation_with_no_session_key() {
-        with_owner(|| {
-            let map = SessionMap::new();
-            let singleton = ChatState::new();
-            map.start_new(singleton, "agent-a", "New chat");
-            let live = HashSet::from(["sess-a".to_string()]);
-            assert_eq!(map.rejoin_target(&live), None);
-        });
-    }
-
-    /// `bind_run` is idempotent on `run_id` (T2.8).
-    ///
-    /// Three call sites bind a run — the send response, the `run_accepted`
-    /// event arm, and the re-attach path — and each guards against the
-    /// others via `route_lookup` before calling. The guards are
-    /// defence-in-depth, not load-bearing: the method itself must not
-    /// double-count if a guard is ever removed. A duplicate `bind_run` for
-    /// the same `run_id` must leave `running_count_for(c) == 1`, not 2,
-    /// and a subsequent `settle_run` must clear the route and reduce the
-    /// count to 0 (not 1, which would leave a phantom dot).
     #[test]
     fn bind_run_called_twice_does_not_double_count_running() {
         with_owner(|| {
