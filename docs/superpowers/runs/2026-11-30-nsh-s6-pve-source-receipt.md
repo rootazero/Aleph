@@ -79,6 +79,16 @@ Windows-test launched the extracted same-source ZIP from `a866918b6bc95374ebe410
 | SSH transcript | `8e32dad3275d1f79dedf0d4904ad326b86623733a30a3e629d7d06a808c3e179` |
 | Desktop probe | `f4e628cd61c7c0f8d99cf7ecffe8caa4181060bb10a8299c9e23a0015aeb4f79` |
 
+复跑使用同一归档和新资料目录，输入并发送 `S6 Windows packaged Chat fixture`，文本进入聊天时间线且输入框变空。进程关闭后，以只读方式检查 `sessions.db`，`PRAGMA quick_check` 为 `ok`，恰有一条匹配的 `user_message`。操作在该测试窗口的 WebView2 中完成，IME 单列验收。
+
+A rerun used the same archive and a new profile, entered and sent `S6 Windows packaged Chat fixture`, and observed the text in the timeline with an empty composer. After shutdown, a read-only `sessions.db` query found exactly one matching `user_message` and `PRAGMA quick_check` returned `ok`. The input was driven in the test window's WebView2. IME has a separate acceptance gate.
+
+| 复跑证据 / Rerun evidence | SHA-256 |
+|---|---|
+| Chat report | `7c13a839fe955e07b79abfa6ddde24a2129d4160625de46f12f1bc127aca6ffb` |
+| Desktop transcript | `59f41dc57ae17b41f94534a6e936161d247d73161c1e68ebcd6ee550c65717c0` |
+| Read-only SQLite verification | `5c0916617805771a281717384ffe111c24d459c60795938908cf7a323525f2bb` |
+
 ## Windows 已授权桌面令牌 / Authorized Windows desktop token
 
 用户指定 `zou`。临时 `Interactive` / `Limited` 任务在活动控制台 Session 1 运行无 profile 探针，`explorer` 在同一会话。令牌完整性为 Medium (`S-1-16-8192`)，管理员角色检查为 `false`，`BUILTIN\Administrators` 标记为 `Group used for deny only`。任务已注销。后续可在此会话验收 `zou` 的非提升桌面行为。独立标准账户及第二 SID 的 Named Pipe 验收继续单列。 / The user authorized `zou`. A temporary interactive task ran the no-profile probe in console Session 1 with Explorer present, a medium-integrity token and a deny-only Administrators group. The task was removed. This session can exercise unelevated desktop behavior. A separate standard account and the second-SID Named Pipe check remain separate gates.
