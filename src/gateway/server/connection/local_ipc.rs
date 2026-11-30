@@ -74,6 +74,7 @@ pub(in crate::gateway::server) async fn serve(
     listener: UnixListener,
     state: Arc<GatewaySharedState>,
     stop: CancellationToken,
+    exited: oneshot::Sender<()>,
 ) -> io::Result<()> {
     let mut tasks = JoinSet::new();
     let result = loop {
@@ -108,8 +109,9 @@ pub(in crate::gateway::server) async fn serve(
             }
         }
     };
-    stop.cancel();
     drop(listener);
+    // Notify the serving owner before waiting for its peer cancellation.
+    let _ = exited.send(());
     while let Some(completed) = tasks.join_next().await {
         if let Err(error) = completed {
             tracing::warn!(%error, "Desktop IPC connection teardown failed");
