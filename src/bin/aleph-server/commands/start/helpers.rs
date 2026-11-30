@@ -678,7 +678,7 @@ mod tests {
             .contains("startup_resources.install_terminal_source(terminal_source.clone())"));
         assert!(production.contains("startup_resources.finish(result).await"));
         let cleanup_at = production
-            .find("startup_resources.cleanup().await")
+            .find(".cleanup_with_gateway_stop(quiesce_producers, gateway_stop)\n        .await")
             .expect("the orderly path must await owned cleanup");
         let scope_at = production
             .find("builtin_registration_scope.take()")
