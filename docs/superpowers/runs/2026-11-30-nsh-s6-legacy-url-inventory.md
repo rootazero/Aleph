@@ -135,6 +135,14 @@ A fresh Core test build passed 65 event visibility, admission and v1 routing tes
 | Final Chromium WebSocket test | `0e24b345f82f5d1cd4414d51ff099a1e4b902a49af8e4667700f782345d18cad` |
 | Full Gateway test transcript | `5a273691578efea62cd4c30b84e78c76e42df6a389d5c54e6ecef1fb030e84b4` |
 
+全量回归仍有失败。针对旧 `chat.send` 位置参数和 Capability 事件超时单独重跑，两项仍失败。专项 Cron 结果覆盖其事件受众和视图行为。 / The broader regression run still has failures. An isolated rerun reproduced both the legacy positional `chat.send` failure and the capability event timeout. The focused Cron results cover the job event audience and view behavior.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Isolated rerun of two Gateway failures | `c180645c019679f7af3f5b552d5b1789d993242518b2ad07904ffdd90c2e60c7` |
+
+实际 Chrome 通过 `/ws` 分别以管理员与成员复验旧位置参数。`a866918b6` macOS 整包内的 Core 和上述 Cron 复验的 Core 都对 `chat.send ["positional fixture"]` 返回 `-32602`，两种身份均能用命名参数发送，两个 Core 正常退出。两组脱敏结果字节一致，SHA-256 为 `da2d99ea1d4778868180cc2c553496ce53d762b2b6fdd76c95ba05bc02cb88b0`。 / Chromium tested positional Chat through `/ws` with separate operator and member credentials. Both the packaged Core from `a866918b6` and the Cron test Core returned `-32602` for the positional fixture and accepted named sends from both roles. Both Core processes exited cleanly. The sanitized reports have the identical SHA-256 above.
+
 ### 候选 Cron 跨窗口更新 / Candidate Cron cross-window refresh
 
 同一 Core 和下列 Web 构建通过原生 TLS、可信代理 TLS 与 390/1100 px 四组 Chromium 实测。两个独立管理员分别执行改名和观察。观察窗口第一次接到变更后读取并显示新名称，第二次变更到达时保留正在编辑的草稿，退出编辑后仅增一次列表读取并显示第二个名称。配对成员四组均得到 `-32000`，收到的变更帧均为零。Panel 177 项测试、Web host 48 项测试通过。
