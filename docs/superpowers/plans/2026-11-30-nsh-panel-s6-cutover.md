@@ -75,6 +75,8 @@
 
 - [x] Ubuntu 原生入口归档使用仓库既有的 NSH GTK 补丁，Debian-test 自然启动一扇正常尺寸窗口，原生 Chat 输入、关闭隐藏及清理实测通过。 / An isolated Ubuntu native-entry archive built with the existing NSH GTK backport passed unadjusted window startup, native Chat input, close-to-hide and cleanup on Debian-test. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#linux-打包入口与内嵌窗口--packaged-linux-entry-and-embedded-window)
 
+- [x] Debian-test 用同一 Ubuntu 原生入口归档验证真实 IBus 拼音选词、提交前无消息、提交后回复和唯一 SQLite 消息，关闭后完成进程与监听器清理。 / The same isolated Ubuntu native-entry archive passed real Pinyin input on Debian, including an unsent draft, a visible reply, one persisted message and shutdown. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#整包拼音输入--packaged-pinyin-input)
+
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
 - [x] Terminal 所有者调用点守卫按现有会话与退出日志的两处比较更新。独立守卫复现修复前失败和修复后通过，重新编译后通过 57 项 Core 测试，另用 macOS 整包 provider 通过两项原生测试。 / The Terminal ownership census covers the live session and exit journal checks. The isolated guard reproduced the previous failure and passed after the update. A fresh build passed 57 Core tests and two separate checks with the macOS release provider. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#terminal-所有者调用点--terminal-ownership-call-sites)
