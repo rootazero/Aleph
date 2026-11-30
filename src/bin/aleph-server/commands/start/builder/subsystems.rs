@@ -730,6 +730,7 @@ pub(in crate::commands::start) async fn initialize_inbound_router(
     execution_adapter: Option<Arc<dyn alephcore::gateway::ExecutionAdapter>>,
     agent_registry: Option<Arc<AgentRegistry>>,
     pairing_store: Arc<dyn alephcore::gateway::pairing_store::PairingStore>,
+    security_store: Arc<alephcore::gateway::security::SecurityStore>,
     group_chat_orch: alephcore::gateway::handlers::group_chat::SharedOrchestrator,
     group_chat_executor: Option<Arc<alephcore::group_chat::GroupChatExecutor>>,
     workspace_manager: Option<Arc<alephcore::gateway::AgentEnvStore>>,
@@ -793,6 +794,8 @@ pub(in crate::commands::start) async fn initialize_inbound_router(
         )
     }
     .with_channel_policy(policy.clone());
+
+    inbound_router = inbound_router.with_security_store(security_store);
 
     // Wire approval-button callback dispatch (Telegram approve/deny)
     if let Some(sink) = approval_callback_sink {

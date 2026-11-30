@@ -68,6 +68,9 @@ pub struct InboundContext {
     /// Sender's normalized identifier
     pub sender_normalized: String,
 
+    /// Active principal resolved during permission checking, if the sender is linked.
+    pub(super) sender_user_id: Option<String>,
+
     /// Hint that the reply should be delivered as voice (audio) output
     pub voice_reply_hint: bool,
 
@@ -99,6 +102,7 @@ impl InboundContext {
             is_authorized: false,
             is_mentioned: false,
             sender_normalized,
+            sender_user_id: None,
             voice_reply_hint: false,
             transcribed_input: false,
             workspace: None,

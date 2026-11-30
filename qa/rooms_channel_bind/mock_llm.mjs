@@ -22,7 +22,6 @@
 //
 //   qa-note:<id>       -> tool_use note_manage(create, filename=<id>)
 //   qa-delegate:<id>   -> tool_use subagent(run, task="qa-child:<id> …")
-//   qa-bindws:<pid>|<p> -> tool_use project_manage(bind_workspace, …)
 //   anything else      -> end_turn
 //
 // `note_manage` is the fixture's partition probe. It resolves its storage
@@ -33,9 +32,6 @@
 // an `agent_id` column, readable from disk without asking the server anything.
 //
 // Every request body is appended to REQUEST_LOG as one JSON object per line.
-// Turn N+1 carries turn N's tool_result verbatim, so that file is the only
-// oracle for what a tool handed back to the model — which is how addendum A
-// reads the tier refusal out of `project_manage`.
 //
 // Usage: mock_llm.mjs <port> <request-log> <outbound-log>
 import http from "node:http";
@@ -103,7 +99,7 @@ const currentLine = (msgs) => {
  * needs, because the server (not the fixture) decides what order four different
  * conversations' runs reach the provider in.
  */
-const MARKER = /qa-(note|delegate|bindws):([^\s"'\\]+)/g;
+const MARKER = /qa-(note|delegate):([^\s"'\\]+)/g;
 
 /** Markers already answered with a tool call. One answer each, ever. */
 const answered = new Set();
@@ -129,18 +125,6 @@ const decide = (body) => {
 
   if (marker) {
     answered.add(marker);
-    if (verb === "bindws") {
-      const [projectId, wsPath] = marker.split("|");
-      return {
-        kind: "tool",
-        name: "project_manage",
-        input: {
-          action: "bind_workspace",
-          project_id: projectId,
-          path: (wsPath || "").replace(/\+/g, " "),
-        },
-      };
-    }
     if (verb === "delegate") {
       delegated.add(marker);
       return {

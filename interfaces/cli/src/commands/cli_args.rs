@@ -1085,8 +1085,8 @@ pub enum ChannelAction {
         channel_id: String,
         /// The conversation's id in that channel
         peer_id: String,
-        /// `group` (default) or `thread` — exactly as the wire spells them
-        #[arg(long, default_value = "group")]
+        /// Conversation kind. New bindings use `group`.
+        #[arg(long, default_value = "group", value_parser = ["group"])]
         peer_kind: String,
         /// What to call this conversation in listings. Also the right place
         /// for the operator's original spelling: the key components are

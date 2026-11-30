@@ -67,8 +67,8 @@ if (!PORT || !SECRET || !ALEPH_CLI || !ALEPH_HOME) {
 }
 
 const DATA = path.join(ALEPH_HOME, "data");
-const SESSIONS_DB = path.join(DATA, "sessions.db");
-const MEMORY_DB = path.join(DATA, "memory.db");
+const SESSION_DIR = path.join(DATA, "sessions");
+const MEMORY_DB = path.join(ALEPH_HOME, "metadata.db");
 
 const T0 = Date.now();
 const log = (...a) =>
@@ -285,15 +285,15 @@ const noteCount = (partition) => {
   return Number(r.rows[0].n);
 };
 
-/** The stored session row for a key, or null. */
+/** The stored session metadata for a key, or null. */
 const sessionRow = (key) => {
-  const r = query(
-    SESSIONS_DB,
-    "SELECT key, agent_id, owner_user_id, scope_id FROM sessions WHERE key = ?1",
-    [key],
-  );
-  if (r.error || !r.rows || r.rows.length === 0) return null;
-  return r.rows[0];
+  const dir = process.platform === "win32" ? key.replaceAll(":", "_") : key;
+  try {
+    return JSON.parse(fs.readFileSync(path.join(SESSION_DIR, dir, "metadata.json"), "utf8"));
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
 };
 
 /** How many replies the channel has delivered — one line per finished run. */
@@ -337,20 +337,6 @@ const userText = (body) =>
         : (m.content || [])
             .filter((b) => b?.type === "text")
             .map((b) => b.text || "")
-            .join(" "),
-    )
-    .join("\n");
-
-/** Every tool_result text in a request, flattened. */
-const toolResults = (body) =>
-  (body?.messages || [])
-    .flatMap((m) => (Array.isArray(m.content) ? m.content : []))
-    .filter((b) => b && b.type === "tool_result")
-    .map((b) =>
-      typeof b.content === "string"
-        ? b.content
-        : (b.content || [])
-            .map((c) => (typeof c === "string" ? c : c?.text || ""))
             .join(" "),
     )
     .join("\n");
@@ -557,8 +543,7 @@ async function main() {
   // A DM is the only path that mints a pairing code (`DmPolicy::Pairing` is the
   // default and group messages never reach it), so each sender says hello in a
   // DM, is refused, and the operator approves the resulting code ONTO a named
-  // principal. Without the `user_id` half every approved sender resolves to the
-  // machine owner and every scenario below would be measuring the same person.
+  // principal so the router can attribute each admitted sender independently.
   const senders = {
     alice: "wh-alice",
     bob: "wh-bob",
@@ -1053,73 +1038,23 @@ async function main() {
   );
   await op.attempt("channels.set_agent", { channel_id: CHANNEL, agent_id: "main" });
 
-  // ===== addendum A: the tier gate, over a real chat-tier connection ======
-  console.log("\n=== addendum A: require_operator_tier against a live member connection ===");
+  // ===== addendum A: the directory-choice gate on the workspace RPC =======
+  console.log("\n=== addendum A: projects.bind_workspace against a live room owner ===");
   const aliceRoom = (await conns.alice.ok("projects.create", { name: "QA Alice Room" })).project;
-  // The owner must also be on the roster: `project_visible_to` is the roster,
-  // not the owner column, so without this her own run cannot address the room
-  // and the refusal would be `project not found` — an EARLIER refusal, which
-  // proves nothing about the gate.
-  // Added by ALICE, not the operator: `gate_project` is `roster::is_member`,
-  // and an operator's `CALLER_USER` is a real principal id rather than `None`,
-  // so a room they are not on reads as `project not found` to them too.
-  // `projects.create` already put alice on her own room's roster.
-  await conns.alice.ok("projects.member.add", { id: aliceRoom.id, user_id: bob.user_id });
-  const beforeTier = requests().length;
-  const cardsBeforeTier = approvedCards.length;
-  const wsArg = WORKSPACE.replace(/ /g, "+");
-  await conns.alice.ok("chat.send", {
-    message: `qa-bindws:${aliceRoom.id}|${wsArg} point the room at that folder`,
-    // Deliberately explicit: a member may go stricter than the install and
-    // never looser, so `auto` here is the LOOSEST tier this connection can
-    // reach. The refusal below therefore cannot be blamed on the approval
-    // ceiling — it is the tool's own gate or nothing.
-    exec_tier: "auto",
+  const workspace = await conns.alice.attempt("projects.bind_workspace", {
+    id: aliceRoom.id,
+    path: WORKSPACE,
   });
-  const tierResult = await until(async () => {
-    const hit = requests()
-      .slice(beforeTier)
-      .find((r) => /operator-tier session|not the project owner|project not found/.test(toolResults(r.body)));
-    return hit || null;
-  }, 240_000);
-  if (!tierResult) {
-    skip(
-      "the tier gate refuses a chat-tier caller",
-      "no project_manage tool_result reached the model within 240s",
-    );
-  } else {
-    const said = toolResults(tierResult.body);
-    check(
-      said.includes("requires an operator-tier session"),
-      "a chat-tier member's project_manage(bind_workspace) is refused BY THE TIER GATE",
-      said.slice(0, 500),
-    );
-    check(
-      !said.includes("not the project owner") && !said.includes("project not found"),
-      "and it is the tier refusal, not an earlier ownership/visibility one",
-      said.slice(0, 500),
-    );
-    fact("tier refusal, verbatim", said.replace(/\s+/g, " ").slice(0, 300));
-  }
-  // `caller_role` is a task-local inside the server process; it has no wire
-  // face, so this fixture cannot quote it and does not pretend to. What it CAN
-  // observe is the one thing addendum A actually asks about — that the value
-  // was live AT THE MOMENT THE TOOL EXECUTED — and there are two independent
-  // witnesses to that, one turn apart:
-  //
-  //   1. the refusal above, which `require_operator_tier` produced by reading
-  //      `TurnContext::caller_is_operator()` at the tool's own call site; and
-  //   2. that the turn was NOT stopped by anything earlier.
-  //
-  // The turn asked for `exec_tier: "auto"` — the loosest a member can reach,
-  // since the ceiling clamps a non-operator to the install's own posture. So a
-  // card count of zero here is the expected reading and the STRONGER one: the
-  // call reached the tool and the tool refused it, rather than the approval
-  // ceiling stopping it on the way. (That the clamp is live at all on this
-  // build is shown separately, by the card dave's member run does raise.)
-  fact(
-    "cards raised by alice's exec_tier=auto member run (0 ⇒ the tool's own gate refused, not the ceiling)",
-    String(approvedCards.length - cardsBeforeTier),
+  check(
+    workspace.error?.code === -32008 && /choosing a working directory requires config-tier/.test(workspace.error.message),
+    "the chat-tier room owner is refused by the directory-choice gate",
+    JSON.stringify(workspace.error ?? workspace.result),
+  );
+  const unchanged = await conns.alice.ok("projects.get", { id: aliceRoom.id });
+  check(
+    unchanged.project?.id === aliceRoom.id && unchanged.project.workspace_path === null,
+    "the room stays visible to its owner and has no workspace after the refusal",
+    JSON.stringify(unchanged.project),
   );
 
   // ===== addendum E: the write path is classified, not raw ================
@@ -1158,11 +1093,94 @@ async function main() {
     `exit=${afterAttempt.code}\n${afterAttempt.out.slice(0, 400)}`,
   );
 
+  // ===== legacy thread compatibility =====================================
+  console.log("\n=== thread bindings: new writes refused, legacy rows removable ===");
+  const legacyPeer = "qa-old-thread";
+  const rejectedPeer = "qa-new-thread";
+  const threadParams = { project_id: PID, channel_id: CHANNEL, peer_kind: "thread" };
+  const legacyDb = new DatabaseSync(path.join(DATA, "projects.db"));
+  try {
+    legacyDb.prepare(
+      `INSERT INTO project_channel_bindings (project_id, channel_id, peer_kind, peer_id, bound_at)
+       VALUES (?, ?, 'thread', ?, unixepoch())`,
+    ).run(PID, CHANNEL, legacyPeer);
+  } finally {
+    legacyDb.close();
+  }
+  const threadRefusal = await op.attempt("projects.channel.bind", {
+    ...threadParams,
+    peer_id: rejectedPeer,
+  });
+  check(
+    threadRefusal.error?.code === -32602 && /group conversation/.test(threadRefusal.error.message),
+    "creating a thread binding is explicitly rejected",
+    JSON.stringify(threadRefusal.error ?? threadRefusal.result),
+  );
+  const threadList = await op.ok("projects.channel.list", { project_id: PID });
+  check(
+    threadList.bindings.some((b) => b.peer_kind === "thread" && b.peer_id === legacyPeer) &&
+      !threadList.bindings.some((b) => b.peer_id === rejectedPeer),
+    "legacy thread is visible and the rejected request wrote no binding",
+    JSON.stringify(threadList),
+  );
+  const legacyRemoval = await op.ok("projects.channel.unbind", {
+    channel_id: CHANNEL,
+    peer_kind: "thread",
+    peer_id: legacyPeer,
+    expected_project_id: PID,
+  });
+  const afterThreadRemoval = await op.ok("projects.channel.list", { project_id: PID });
+  check(
+    legacyRemoval.unbound && !afterThreadRemoval.bindings.some((b) => b.peer_id === legacyPeer) &&
+      afterThreadRemoval.bindings.some((b) => b.peer_kind === "group" && b.peer_id === C1),
+    "legacy thread can be removed while the group binding remains visible",
+    JSON.stringify(afterThreadRemoval),
+  );
+
+  // ===== current roster controls session and content visibility ============
+  console.log("\n=== current roster: targeted refresh and room content delivery ===");
+  const listHasBoundSession = async (conn) => {
+    const list = await conn.ok("sessions.list", {});
+    return (list.sessions ?? list.items ?? []).some((session) => session.key === C1_KEY);
+  };
+  const receivesTurn = (conn, marker) => conn.frames.some((f) =>
+    f.topic === "stream.session_user_message" && f.data?.session_key === C1_KEY &&
+    f.data?.author_user_id === alice.user_id && f.data?.content?.includes(marker),
+  );
+  const recipients = { alice: conns.alice, bob: conns.bob, dave: conns.dave };
+  const beforeRosterChange = await sayAndSettle(senders.alice, C1, "m-roster-before");
+  check(beforeRosterChange.partition === `main__${PID}`, "pre-removal turn runs in the room", beforeRosterChange.partition);
+  for (const [name, conn] of Object.entries(recipients)) {
+    const admitted = name !== "dave";
+    check(await listHasBoundSession(conn) === admitted, `${name} room session visibility before removal`);
+  }
+  await until(() => receivesTurn(conns.alice, "m-roster-before") &&
+    receivesTurn(conns.bob, "m-roster-before"), 10_000, 100);
+  check(receivesTurn(conns.alice, "m-roster-before") && receivesTurn(conns.bob, "m-roster-before") &&
+    !receivesTurn(conns.dave, "m-roster-before"), "before removal, only room members receive the turn");
+
+  const removal = await op.ok("projects.member.remove", { id: PID, user_id: bob.user_id });
+  check(Array.isArray(removal.member_ids) && !removal.member_ids.includes(bob.user_id) &&
+    removal.member_ids.includes(alice.user_id), "roster removal receipt no longer lists Bob", JSON.stringify(removal));
+  const removalRefresh = (conn) => conn.frames.some((f) => f.topic === "projects.changed" &&
+    f.data?.project_id === PID && f.data?.affected_user === bob.user_id);
+  check(Boolean(await until(() => removalRefresh(conns.bob), 10_000, 100)),
+    "removed member receives the targeted projects.changed refresh");
+  check(!removalRefresh(conns.dave), "unrelated member does not receive the roster refresh");
+  for (const [name, conn] of Object.entries(recipients)) {
+    check(await listHasBoundSession(conn) === (name === "alice"), `${name} room session visibility after removal`);
+  }
+
+  const afterRosterChange = await sayAndSettle(senders.alice, C1, "m-roster-after");
+  check(afterRosterChange.partition === `main__${PID}`, "post-removal turn still runs in the room", afterRosterChange.partition);
+  check(Boolean(await until(() => receivesTurn(conns.alice, "m-roster-after"), 10_000, 100)),
+    "remaining member receives the new room turn");
+  check(!receivesTurn(conns.bob, "m-roster-after") && !receivesTurn(conns.dave, "m-roster-after"),
+    "removed and unrelated members receive no new room turn");
+
   // ===== addendum C: the Unknown arm =====================================
   //
-  // DELIBERATELY LAST, and deliberately destructive: the only way to make a
-  // live sqlite session store fail `list_sessions` is to take the table away
-  // from it. Everything above has already been asserted by this point.
+  // Run last: the file-backed session store needs its directory for listing.
   console.log("\n=== addendum C: driving a real store failure to reach RescopeOutcome::Unknown ===");
   await unknownArm(op, PID);
 
@@ -1176,90 +1194,33 @@ async function main() {
   return report();
 }
 
-/**
- * Reach `RescopeOutcome::Unknown` by degrading the store the handler reads.
- *
- * `classify_rescope`'s doc names `list_sessions` as the reachable `Err`
- * source and says a `FileSessionStore` produces one when its base directory
- * goes away. This install runs the DEFAULT backend (sqlite), where there is no
- * directory to remove — so the equivalent degradation is to rename the table
- * out from under the open connection. SQLite invalidates cached statements on
- * a schema change, so the server's next `SELECT … FROM sessions` re-prepares
- * and fails with "no such table" rather than silently reading stale rows.
- *
- * Renamed, never dropped, and put back immediately: the point is to make one
- * call fail, not to destroy the run's evidence.
- */
+/** Temporarily hide the file store so `list_sessions` returns a read error. */
 async function unknownArm(op, projectId) {
-  const rename = (from, to) => {
-    let db;
-    try {
-      db = new DatabaseSync(SESSIONS_DB);
-      db.exec(`ALTER TABLE ${from} RENAME TO ${to}`);
-      return null;
-    } catch (e) {
-      return e.message;
-    } finally {
-      try {
-        db?.close();
-      } catch {
-        /* ignore */
-      }
-    }
-  };
-
-  const hidErr = rename("sessions", "sessions_qa_hidden");
-  if (hidErr) {
-    skip(
-      "RescopeOutcome::Unknown is produced by a real store failure",
-      `could not degrade the sqlite session store: ${hidErr}`,
-    );
-    return;
-  }
+  const hidden = `${SESSION_DIR}.qa-hidden`;
+  fs.renameSync(SESSION_DIR, hidden);
   try {
-    // The degradation is not observable on the first call. Measured: the bind
-    // immediately after the rename still answered `nothing_to_move`, and the
-    // next one answered `unknown` — SQLite reports a schema change to a cached
-    // statement once and the connection re-prepares, so the failure surfaces on
-    // the following query rather than on that one. Polled rather than
-    // hard-coded to two, and the receipt asserted is the one from the call that
-    // actually failed.
-    let r = { result: undefined, error: undefined };
-    for (let attempt = 0; attempt < 6; attempt += 1) {
-      r = await op.attempt("projects.channel.bind", {
-        project_id: projectId,
-        channel_id: "webhook",
-        peer_kind: "group",
-        peer_id: C9,
-      });
-      if (r.result?.rescoped_session === "unknown" || r.error) break;
-      await sleep(500);
-    }
-    const outcome = r.result?.rescoped_session;
-    fact("bind receipt with the session table missing", JSON.stringify(r.error ?? r.result));
-    if (outcome === undefined) {
-      skip(
-        "RescopeOutcome::Unknown is produced by a real store failure",
-        `the degraded bind returned an error rather than a receipt: ${JSON.stringify(r.error)}`,
-      );
-    } else {
-      check(
-        outcome === "unknown",
-        "a store that cannot be listed yields Unknown — not NothingToMove, and not a failed RPC",
-        `rescoped_session=${JSON.stringify(outcome)}`,
-      );
-      const cliOut = cli(
-        "projects", "channel", "bind", projectId, "webhook", C9, "--peer-kind", "group",
-      );
-      check(
-        /could not be determined/.test(cliOut.out),
-        "and the CLI says `could not be determined` rather than reporting either success or absence",
-        `exit=${cliOut.code}\n${cliOut.out.slice(0, 500)}`,
-      );
-    }
+    const receipt = await op.ok("projects.channel.bind", {
+      project_id: projectId,
+      channel_id: CHANNEL,
+      peer_kind: "group",
+      peer_id: C9,
+    });
+    fact("bind receipt with the session directory missing", JSON.stringify(receipt));
+    check(
+      receipt.rescoped_session === "unknown",
+      "a store that cannot be listed yields Unknown in a successful RPC",
+      `rescoped_session=${JSON.stringify(receipt.rescoped_session)}`,
+    );
+    const cliOut = cli(
+      "projects", "channel", "bind", projectId, CHANNEL, C9, "--peer-kind", "group",
+    );
+    check(
+      cliOut.code === 0 && /could not be determined/.test(cliOut.out),
+      "the CLI reports an undetermined rescope in a successful bind",
+      `exit=${cliOut.code}\n${cliOut.out.slice(0, 500)}`,
+    );
   } finally {
-    const back = rename("sessions_qa_hidden", "sessions");
-    if (back) log(`WARNING: could not restore the sessions table: ${back}`);
+    fs.renameSync(hidden, SESSION_DIR);
   }
 }
 

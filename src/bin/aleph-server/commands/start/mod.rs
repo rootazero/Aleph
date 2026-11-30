@@ -4025,6 +4025,7 @@ async fn start_server_body(
         agent_result.execution_adapter,
         agent_result.agent_registry,
         channel_pairing_store,
+        auth_bundle.security_store.clone(),
         shared_orch,
         gc_executor,
         workspace_manager,

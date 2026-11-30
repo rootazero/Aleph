@@ -83,6 +83,7 @@ fn normalize_phone(phone: &str) -> String {
 pub struct InboundMessageRouter {
     pub(super) channel_registry: Arc<ChannelRegistry>,
     pub(super) pairing_store: Arc<dyn PairingStore>,
+    pub(super) security_store: Option<Arc<crate::gateway::security::SecurityStore>>,
     pub(super) config: RoutingConfig,
     pub(super) channel_policy: Arc<ChannelPolicyProjection>,
     /// Agent registry for looking up agent instances
@@ -168,6 +169,7 @@ impl InboundMessageRouter {
         Self {
             channel_registry,
             pairing_store,
+            security_store: None,
             config,
             channel_policy: Arc::new(ChannelPolicyProjection::default()),
             agent_registry: None,
@@ -212,6 +214,15 @@ impl InboundMessageRouter {
         router.agent_registry = Some(agent_registry);
         router.execution_adapter = Some(execution_adapter);
         router
+    }
+
+    /// Set the user authority used to validate linked channel senders.
+    pub fn with_security_store(
+        mut self,
+        store: Arc<crate::gateway::security::SecurityStore>,
+    ) -> Self {
+        self.security_store = Some(store);
+        self
     }
 
     /// Set the workspace manager for channel-level active agent lookup
@@ -1845,6 +1856,105 @@ mod tests {
                 assert!(ctx.is_authorized);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn channel_admission_distinguishes_unlinked_inactive_and_failed_lookup() {
+        use crate::gateway::inbound_context::{InboundContext, ReplyRoute};
+        use crate::gateway::interfaces::telegram::{TelegramChannel, TelegramConfigV2};
+        use crate::gateway::security::{
+            SecurityStore,
+            store::{UserRole, UserStatus},
+        };
+        use crate::routing::session_key::SessionKey;
+
+        let config: TelegramConfigV2 = serde_json::from_value(serde_json::json!({
+            "accounts": [
+                {"id": "bot", "bot_token": "1:fixture", "dm_policy": "open"},
+                {"id": "paired", "bot_token": "2:fixture", "dm_policy": "pairing"}
+            ]
+        }))
+        .unwrap();
+        let registry = Arc::new(ChannelRegistry::new());
+        registry
+            .register(Box::new(TelegramChannel::new("telegram", config)))
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pairing.db");
+        let pairing = Arc::new(SqlitePairingStore::new(&path).unwrap());
+        let users = Arc::new(SecurityStore::in_memory().unwrap());
+        let router = InboundMessageRouter::new(registry, pairing.clone(), RoutingConfig::default())
+            .with_security_store(users.clone());
+        let context = |account| {
+            let mut message = cb_message();
+            message.sender_id = UserId::new("42");
+            message.raw = Some(serde_json::json!({"_aleph_telegram_account": account}));
+            let route =
+                ReplyRoute::new(message.channel_id.clone(), message.conversation_id.clone());
+            InboundContext::new(message, route, SessionKey::ephemeral("channel-user"))
+        };
+        assert!(
+            router
+                .check_permission(context("bot"))
+                .await
+                .unwrap()
+                .sender_user_id
+                .is_none()
+        );
+
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO approved_senders (channel, sender_id, approved_at)
+                 VALUES ('telegram', '42', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        assert!(
+            router
+                .check_permission(context("paired"))
+                .await
+                .unwrap()
+                .sender_user_id
+                .is_none()
+        );
+
+        users
+            .create_user("u-alice", "Alice", UserRole::Member)
+            .unwrap();
+        let (code, _) = pairing
+            .upsert("telegram", "42", Default::default())
+            .await
+            .unwrap();
+        pairing
+            .approve("telegram", &code, Some("u-alice"))
+            .await
+            .unwrap();
+        assert_eq!(
+            router
+                .check_permission(context("paired"))
+                .await
+                .unwrap()
+                .sender_user_id
+                .as_deref(),
+            Some("u-alice")
+        );
+        users
+            .update_user("u-alice", None, None, Some(UserStatus::Deactivated))
+            .unwrap();
+        assert!(matches!(
+            router.check_permission(context("bot")).await,
+            Err(RoutingError::PermissionDenied(_))
+        ));
+
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TABLE approved_senders")
+            .unwrap();
+        assert!(matches!(
+            router.check_permission(context("bot")).await,
+            Err(RoutingError::Pairing(_))
+        ));
     }
 
     /// Sink stub — intercepts every callback.
