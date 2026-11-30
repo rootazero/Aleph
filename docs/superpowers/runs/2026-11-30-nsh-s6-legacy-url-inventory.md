@@ -143,6 +143,20 @@ A fresh Core test build passed 65 event visibility, admission and v1 routing tes
 
 实际 Chrome 通过 `/ws` 分别以管理员与成员复验旧位置参数。`a866918b6` macOS 整包内的 Core 和上述 Cron 复验的 Core 都对 `chat.send ["positional fixture"]` 返回 `-32602`，两种身份均能用命名参数发送，两个 Core 正常退出。两组脱敏结果字节一致，SHA-256 为 `da2d99ea1d4778868180cc2c553496ce53d762b2b6fdd76c95ba05bc02cb88b0`。 / Chromium tested positional Chat through `/ws` with separate operator and member credentials. Both the packaged Core from `a866918b6` and the Cron test Core returned `-32602` for the positional fixture and accepted named sends from both roles. Both Core processes exited cleanly. The sanitized reports have the identical SHA-256 above.
 
+### 旧 Chat 位置参数修复 / Legacy positional Chat repair
+
+`chat.send` 的无模型回退路径现在用现有的派生字段顺序解析位置参数，位置参数沿用原有路由。命名参数仍经原解析器，配置模型的处理路径继续接受命名参数。新 Core 在真实 Chromium `/ws` 中通过管理员、成员两套配对，同一浏览器用例确认位置和命名发送均被接受，数组内对象和已撤下的 `plan_phase` 各返回 `-32602`。隔离 Core 退出码为 0。
+
+The no-provider `chat.send` fallback now decodes positional arguments using the existing derived field order and retains their established routing. The named-parameter parser and the configured-provider entry retain their existing contract. Fresh Chromium connections over `/ws` verified successful positional and named sends for separately paired operators and members. An object in the positional array and the retired `plan_phase` flag both received `-32602`. The isolated Core exited cleanly.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Fallback source patch from `eef26379c` | `26d11004fb2247872bfcebefdc21f30d75265d6eb4029b5bd464e54b120500ba` |
+| macOS locked release Core | `699850641d07bebd43e5b16c080619b99caded40cab8d6ad51f8875c902ae5fe` |
+| Chromium report | `508df28fb6ae615c28fb09b1b772e239fca992d0ff0ffc4deffd98ebe4933b90` |
+| Browser and shutdown transcript | `d39cef91f8df60dadf111bfb00ae7c6763fb3404302c5698debdb62ba9a6b0e5` |
+| Core Chat visibility and retired parameter tests, 23 passed | `abb2648345ce300785cff6571bda695a2d52aefbe5e841c71d8d69b66b90cca2` |
+
 ### 候选 Cron 跨窗口更新 / Candidate Cron cross-window refresh
 
 同一 Core 和下列 Web 构建通过原生 TLS、可信代理 TLS 与 390/1100 px 四组 Chromium 实测。两个独立管理员分别执行改名和观察。观察窗口第一次接到变更后读取并显示新名称，第二次变更到达时保留正在编辑的草稿，退出编辑后仅增一次列表读取并显示第二个名称。配对成员四组均得到 `-32000`，收到的变更帧均为零。Panel 177 项测试、Web host 48 项测试通过。
