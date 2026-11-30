@@ -144,3 +144,15 @@ The same SSH account ran `smoke --local-only` under a disposable profile and exi
 | PowerShell fixture | `b778d64d40f231100413b02d5a6ae3625b136a963ced3448b19e5cc17cbc207e` |
 | Session 1 report | `62af361ed87220e659c323235ee3cd2769dcdd02109e3f7cd27a4a11ba0ac2d5` |
 | SSH log | `eb690d2997cfb5cdb06b5363d81d0ef1b338a70055f4ed9e8902a65d97d71237` |
+
+## Debian GTK 会话文件预览 / Debian GTK conversation file preview
+
+Debian 13 x86_64 使用提交 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 的 release Core 与 TSX 宿主。GTK 文件选择器提交 `native-fixture.txt`，Core 在会话 `agent:main:main:s1` 归档 26 字节。在同一窗口打开会话文件并选择预览，AT-SPI 读到归档正文 `NSH desktop attachment QA`。返回列表后该文件仍可选，关闭列表后输入框可用，验证进程退出 0。原生另存和图片预览仍待验收。 / The release GTK shell submitted the 26-byte attachment through the native picker. The session file view displayed its archived text, returned to the file list, and closed back to the composer. The runner exited 0. Native saving and image previews have separate acceptance checks.
+
+| 项目 / Item | SHA-256 |
+| --- | --- |
+| Core | `e310ed230c0cedc36b1c5fc534282aec5fa592dd6e33c970a6e1f0bfa6cc4a0e` |
+| TSX shell | `e9f129a436623834f20de8e7e7a22a151d1236e66fdc3f0ff88eb718c36b9dc5` |
+| Archived attachment | `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5` |
+| `qa/nsh_s3_chat/run_linux.py` | `a251a1ef2e65e75fe26c07d812c46c6b7a4e205d825085ac7c7f66a1a92be479` |
+| GTK log | `dad119477f29312eaccbcdc08cc62795dd0ee582c5664a16ec18dfd4946021cc` |
