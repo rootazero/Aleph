@@ -28,4 +28,18 @@
 | `build-windows.ps1` | `aaa8d3505599a43e037915a14a9be06c38ad8f0ddd3802874fe875fdb2acd8ce` |
 | `windows-panel-tests.log` | `67a32fdb1aab006c4545aca62fe630e10595875a3efc9a7adac0fd1dd5fa1079` |
 
-Windows 完整打包、原生 Core 和 Shell 编译、CLI 与守卫基线、交互会话验收仍需各自的运行结果。Debian 的构建、GUI 和正式包复验也需运行回执。 / The Windows package, native binaries, CLI and production guard, and interactive session remain open, along with Debian build, GUI and release-package checks.
+Windows 完整打包、原生 Core 和 Shell 编译、CLI 与守卫基线、交互会话验收仍需各自的运行结果。 / The Windows package, native binaries, CLI and production guard, and interactive session remain open.
+
+## Debian 13 部署后复验 / Debian 13 post-deployment preflight
+
+用户完成工具部署后，重新以严格 SSH 主机校验连接。原隔离目录已清理，从当时本地 `main` 重新传输 `52d1a3b91542da2d5ec66907a3e3602f008dae56`，Git tree 为 `946894a04b621c2ce0a0420e1129120ceb463a50`。两子模块使用上表相同 commit 和 Git tree。接收端校验归档、三个仓库的 `git fsck --full`、检出和 gitlink。 / After deployment, strict SSH host verification was used to restage the then-current `main` in a fresh workspace. Debian verified the transfer, three Git object stores, checkout and pinned submodules.
+
+Debian 13.8 的 Rust 1.99.1 报告 `x86_64-unknown-linux-gnu`，已安装 WASM target。确认 NSH 0.7.2 (`0c29b5e`)、Node 26.13.1、npm 11.20.0、Bun 1.3.14、wasm-bindgen 0.2.129、GTK4 4.18.6、WebKitGTK 2.54.3，以及 Xvfb、独立 D-Bus、AT-SPI Python 绑定、Openbox、IBus libpinyin 和 Chromium。`~/aleph-nsh-s6-resumed` 的源码、Cargo target 与构建临时目录均在 `/dev/sda1` ext4，可用约 178 GiB，`/tmp` 仍为 5.9 GiB tmpfs。 / The preflight verified the x86-64 and WASM Rust targets, the deployed build and GUI tools, and the ext4 source, Cargo target and build temporary directories. The disk had about 178 GiB free.
+
+| 文件 / File | SHA-256 |
+| --- | --- |
+| `source-repos.tar` | `0d705793afde65b3eb7156a03dbdfaa2db6b3d3b49e7e5e212caa3bd6e755587` |
+| `debian-resumed-source.log` | `d142159e98d445af7c805050372c9e22c5a6e64ca7ef37592a4389597d955554` |
+| `debian-resumed-preflight.log` | `db754c729a38b966bd63cb9a46d4e4618fa68a5fce8d6c4470d734ab6653f6be` |
+
+Debian 编译、GTK 实机运行和 Ubuntu 24.04 正式候选包复验各需运行回执。 / Debian builds, GTK runtime and the Ubuntu 24.04 release candidate on Debian each require runtime evidence.
