@@ -72,6 +72,8 @@
 
 - [x] 用独立 operator 与 member 验证旧 Dashboard 的 Heartbeat 读取范围和 Trace 回放拒绝。 / Verified the legacy Heartbeat read audience and Trace replay denial with separate operator and member sessions. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-dashboard-audience-receipt.md)
 
+- [x] 验证 1100 px 原生 TLS 的旧扩展目录对独立 member 拒绝读取，记录页面权限提示和空列表。 / Verified member catalog denial, its visible role requirement, and the empty state at 1100 px over native TLS. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#扩展目录用户管理--extension-catalog-management)
+
 - [ ] 对照台账逐条核对剩余功能与旧入口。优先独立处理系统和 Telecom Alerts/未读、Dashboard Trace/Heartbeat 及受众、Chat Canvas/Workspace 和原生保存、第三方扩展安装/更新/卸载。每条先定位实际旧渲染点和 Core 策略，再验证真实页面、拒绝与效果。对无生产事实源或尚未支持的表面记录实证及保留路径或获批处置。 / Verify actual legacy behavior, Core audience and outcomes for open rows. Document and approve dispositions for surfaces without a live source or replacement.
 - [ ] Terminal、Standalone Viewer、DOM 已发布扩展分别记录当前入口、资源、准入、撤销/退出及生命周期。复用已提交回执，按当前候选包补变更影响的场景。 / Reuse existing evidence and retest affected lifecycle and access paths against the selected candidate.
 
