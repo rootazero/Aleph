@@ -125,6 +125,7 @@
 ### Task 5 — 同版本签名包与整包回退 / Verify signed packages and whole-package rollback
 
 - [x] 旧 macOS Core 签发的成员票据可在包内候选兑换，重启后仍解析为原成员。 / The packaged candidate redeemed the old member ticket and recovered the same paired member after restart. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#旧配对票据跨版本接续--pairing-ticket-continuity)
+- [x] Debian 13 对 Linux 新旧整包内的 Core 验证会话续写、停机快照恢复与升级前已配对成员的四次重连。 / Verified conversation continuity, snapshot restoration and the previously paired member across four reconnections on Debian. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#debian-上的-linux-整包数据与身份--packaged-linux-core-data-and-identity-on-debian)
 - [x] 在 Windows-test 复验新旧包内 Core 的会话续写、原地降级、再升级与停机快照恢复。 / Verified five Windows boots with the packaged Cores and SQLite snapshot restoration. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#windows-归档内的-core-迁移--migration-between-packaged-windows-cores)
 - [x] 用 macOS 新旧归档内的 Core 复验五次启动、原地降级的历史可见性和停机快照恢复。 / Verified five boots across both packaged macOS Cores, including limited downgrade visibility and snapshot recovery. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#macos-归档内的-core-迁移--migration-between-packaged-macos-cores)
 

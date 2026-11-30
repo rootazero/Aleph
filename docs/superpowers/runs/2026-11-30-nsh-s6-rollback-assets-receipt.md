@@ -37,6 +37,22 @@ NSH 0.7.2 对隔离配置和三份测试字节生成清单，三项摘要全部�
 
 该轮证据覆盖旧安装器内的独立 Core。安装器执行、桌面启动与实装升级回退继续由整包门槛验收。/ This run covers the Core payload. Installer execution, desktop startup and installed upgrade and rollback remain whole-package checks.
 
+## Debian 上的 Linux 整包数据与身份 / Packaged Linux Core data and identity on Debian
+
+Debian 13.8 x86_64 使用旧版签名已验证的 AppImage（提交 `c7ccf17496257d00c8ffdc479210368d257219dc`）及 Ubuntu 24.04 x86_64 release 归档（提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7`）内实际的 Core。旧版写入的会话可在升级后续写。原地降级只显示旧轮次；重新打开新版看见两轮。恢复停机快照后，旧版读回原轮次。四个阶段分别有 15、16、16、15 个 SQLite 数据库通过 quick_check，五次进程退出码均为 0。 / The extracted Cores exercised upgrade, in-place downgrade, candidate reopen and restoration of the pre-upgrade profile. Continuing the conversation preserved the original session. Its newer turn became visible again when the candidate reopened the upgraded data.
+
+另一个隔离网络会话中，成员在旧版上完成配对。同一设备凭据在升级、原地降级、再次升级及旧版快照恢复后均通过 `users.me` 核验成员身份，五次进程正常退出。 / A member paired on the previous release before the upgrade. The original device reconnected with the same member identity across all four subsequent boots. The Linux archive uses the current desktop default. Production updater signing and installed whole-application rollback remain open.
+
+| Evidence | SHA-256 |
+|---|---|
+| Tauri AppImage | `8c7b94e15d29333aa7261b25c6f792c627cf8237f668c1afa1d7fcefae60b8d4` |
+| Previous Core | `0e5c4b4551a313bccd8cb980ae2f70206b108c35c2588e46f03ab0c13e2fa60e` |
+| Ubuntu-built archive | `f978569b479627aa26f2ce7d93ee36b15780b99a15c5bcd70bf0fe214eac39a1` |
+| Ubuntu-built Core | `14e4cff864f2a93026e2036f58382bebedcae134055531acffb92ea89a564076` |
+| Conversation report | `c0552cf055ea10ebaa5846b1960c1cd789b9fb56862d44256f0136b75e4620db` |
+| Conversation transcript | `83baeab84097432545db52e6ada0b86bf6b3486bf44d8fc032db44648958108a` |
+| Paired-device transcript | `78c34121fde9d4606b44c563818cae64b42ac5c592a652ab0f96545110851395` |
+
 ## Windows 归档内的 Core 迁移 / Migration between packaged Windows Cores
 
 Windows-test 使用旧版签名已验证的 NSIS 包（标签提交 `c7ccf17496257d00c8ffdc479210368d257219dc`）与同源 ZIP（提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7`）内的 x64 Core。两份包与两份 Core 均在启动前核对 SHA-256。隔离配置经历五次启动。候选版读取并续写原会话，旧版在升级后的资料上只显示旧轮次，候选版再启动读回两轮。恢复升级前的停机快照后，旧版再次读回原对话。五个进程均经控制台 Ctrl-C 正常退出并释放端口。
