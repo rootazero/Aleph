@@ -19,8 +19,10 @@ pub use parsing::{fact_provenance_for, ExtraFrontmatter};
 pub use relation::{is_structural_strong, Relation, STRUCTURAL_STRONG};
 pub use types::{FactProvenance, ProvenanceOrigin, Severity};
 
-use helpers::{sha256_hex, yaml_extra_block, yaml_inline_array, yaml_scalar};
-use parsing::{extract_facts, extract_provenance_markers, parse_date_to_unix, split_frontmatter};
+use helpers::{sha256_hex, yaml_extra_block, yaml_scalar, yaml_string_list};
+use parsing::{
+    extract_facts_and_provenance, parse_date_to_unix, split_frontmatter, trailing_literal_block,
+};
 
 /// Whether any tag marks a note as permanent core knowledge. Recognises
 /// `permanent` and `pinned` (case-insensitive). Shared SSOT used by both
@@ -91,7 +93,7 @@ pub struct KnowledgeNote {
     pub superseded_by: Vec<String>,
     /// Per-fact provenance, one entry per item in `facts` (same order). Empty
     /// for legacy notes that lack inline `\u003c!-- src: ..., origin: ..., inferred: ... --\u003e`
-    /// markers; otherwise populated by `extract_provenance_markers`.
+    /// markers; otherwise extracted from the Markdown fact lines.
     pub fact_provenance: Vec<FactProvenance>,
     /// Permanent core-knowledge marker. When `true`, the note is exempt from
     /// time-decay confidence erosion and low-activity archival (mirrors the
@@ -168,9 +170,8 @@ impl KnowledgeNote {
         let created_at = parse_date_to_unix(&frontmatter.created)?;
         let updated_at = parse_date_to_unix(&frontmatter.updated)?;
 
-        let facts = extract_facts(&body);
+        let (facts, fact_provenance) = extract_facts_and_provenance(&body);
         let links = extract_wikilinks(&body);
-        let fact_provenance = extract_provenance_markers(&body, &facts);
 
         Ok(Self {
             title: title.to_string(),
@@ -235,9 +236,9 @@ impl KnowledgeNote {
         let note_type = self.note_type.as_deref().unwrap_or(&self.category);
         let _ = writeln!(out, "type: {}", yaml_scalar(note_type));
         let _ = writeln!(out, "title: {}", yaml_scalar(&self.title));
-        let _ = writeln!(out, "aliases: {}", yaml_inline_array(&self.aliases));
+        out.push_str(&yaml_string_list("aliases", &self.aliases));
         let _ = writeln!(out, "category: {}", yaml_scalar(&self.category));
-        let _ = writeln!(out, "tags: {}", yaml_inline_array(&self.tags));
+        out.push_str(&yaml_string_list("tags", &self.tags));
         let _ = writeln!(out, "created: \"{created}\"");
         let _ = writeln!(out, "updated: \"{updated}\"");
         let _ = writeln!(out, "confidence: {:.4}", self.confidence);
@@ -248,17 +249,9 @@ impl KnowledgeNote {
             types::Severity::Critical => "critical",
         };
         let _ = writeln!(out, "severity: {severity_str}");
-        let _ = writeln!(
-            out,
-            "source_notes: {}",
-            yaml_inline_array(&self.source_notes)
-        );
-        let _ = writeln!(out, "supersedes: {}", yaml_inline_array(&self.supersedes));
-        let _ = writeln!(
-            out,
-            "superseded_by: {}",
-            yaml_inline_array(&self.superseded_by)
-        );
+        out.push_str(&yaml_string_list("source_notes", &self.source_notes));
+        out.push_str(&yaml_string_list("supersedes", &self.supersedes));
+        out.push_str(&yaml_string_list("superseded_by", &self.superseded_by));
         // Only emit `relations:` when non-empty, so notes without typed edges
         // serialize byte-for-byte as before this field existed (legacy parity).
         if !self.relations.is_empty() {
@@ -282,26 +275,14 @@ impl KnowledgeNote {
         // Passthrough keys last, in deterministic (BTreeMap) order. Empty for
         // notes this layer fully models → byte-identical legacy output.
         out.push_str(&yaml_extra_block(&self.extra_frontmatter));
-        out.push_str("---\n\n");
+        out.push_str("---\n");
 
         if let Some(body) = self.body.as_deref() {
             // Verbatim body — prose / headings / code blocks survive the
             // round-trip. `facts` / `links` are derived index views here.
             out.push_str(body);
-            if !body.is_empty() && !body.ends_with('\n') {
-                out.push('\n');
-            }
         } else {
-            for fact in &self.facts {
-                push_fact_bullet(&mut out, fact);
-            }
-
-            if !self.links.is_empty() {
-                out.push('\n');
-                let link_strs: Vec<String> =
-                    self.links.iter().map(|l| format!("[[{l}]]")).collect();
-                out.push_str(&format!("Related: {}\n", link_strs.join(" ")));
-            }
+            out.push_str(&render_fact_body(&self.facts, &self.links));
         }
 
         out
@@ -311,9 +292,8 @@ impl KnowledgeNote {
     /// `fact_provenance` index views from it.
     pub fn set_body(&mut self, content: impl Into<String>) {
         let content = content.into();
-        self.facts = extract_facts(&content);
+        (self.facts, self.fact_provenance) = extract_facts_and_provenance(&content);
         self.links = extract_wikilinks(&content);
-        self.fact_provenance = extract_provenance_markers(&content, &self.facts);
         self.body = Some(content);
     }
 
@@ -324,21 +304,43 @@ impl KnowledgeNote {
     /// the end interleaved bullets with the link footer, so a note touched by
     /// both the append path and the nightly link weaver degraded into
     /// alternating fact / `Related:` lines.
-    pub fn append_facts(&mut self, new_facts: &[String]) {
+    pub fn append_facts(&mut self, new_facts: &[String]) -> Result<(), AlephError> {
         if new_facts.is_empty() {
-            return;
+            return Ok(());
         }
-        if let Some(body) = self.body.as_mut() {
-            let (mut head, related) = split_trailing_related(body);
-            for fact in new_facts {
-                if !head.is_empty() && !head.ends_with('\n') {
-                    head.push('\n');
-                }
-                push_fact_bullet(&mut head, fact);
+        let rendered;
+        let body = match self.body.as_deref() {
+            Some(body) => body,
+            None => {
+                rendered = render_fact_body(&self.facts, &self.links);
+                &rendered
             }
-            *body = join_body_and_related(&head, &related);
+        };
+        let (head, related, literal) = split_note_tail(body);
+        let mut out = head.to_owned();
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
         }
-        self.facts.extend(new_facts.iter().cloned());
+        let mut expected = extract_facts_and_provenance(body).0;
+        for fact in new_facts {
+            let start = out.len();
+            push_fact_bullet(&mut out, fact);
+            let fact_text = out[start..]
+                .strip_prefix("- ")
+                .and_then(|bullet| bullet.strip_suffix('\n'))
+                .ok_or_else(invalid_appended_fact)?;
+            expected.push(fact_text.to_owned());
+        }
+        let body = join_body_and_related(&out, &related, literal);
+        let (facts, provenance) = extract_facts_and_provenance(&body);
+        if facts != expected {
+            return Err(invalid_appended_fact());
+        }
+        self.links = extract_wikilinks(&body);
+        self.facts = facts;
+        self.fact_provenance = provenance;
+        self.body = Some(body);
+        Ok(())
     }
 
     /// Add wikilink targets (deduped against `links`), merging them into the
@@ -360,7 +362,7 @@ impl KnowledgeNote {
             return;
         }
         if let Some(body) = self.body.as_mut() {
-            let (head, mut related) = split_trailing_related(body);
+            let (head, mut related, literal) = split_note_tail(body);
             // Only the head is checked for an existing mention: a target
             // already named in the prose does not need a footer entry, but one
             // already in the footer is handled by the dedup below.
@@ -379,7 +381,7 @@ impl KnowledgeNote {
             // unnecessary rewrite churns `content_hash` and, downstream, the
             // note's embedding.
             if added_to_footer {
-                *body = join_body_and_related(&head, &related);
+                *body = join_body_and_related(head, &related, literal);
             }
         }
         self.links.extend(fresh);
@@ -452,83 +454,111 @@ fn strip_provenance_marker(s: &str) -> String {
 /// Marker that opens a note body's link footer.
 const RELATED_PREFIX: &str = "Related:";
 
-/// Split a body into its prose head and the wikilink targets of the trailing
-/// `Related:` footer.
-///
-/// Only a *trailing* run of `Related:` lines counts, so the word appearing
-/// mid-prose is never consumed. A run (rather than a single line) is accepted
-/// because notes written before [`KnowledgeNote::add_links`] merged footers
-/// accumulated one line per weave; those collapse on the next write.
-///
-/// The returned head carries no trailing newline — [`join_body_and_related`]
-/// is the inverse and re-establishes the separator.
-fn split_trailing_related(body: &str) -> (String, Vec<String>) {
-    let mut lines: Vec<&str> = body.lines().collect();
-    let mut footer_lines: Vec<&str> = Vec::new();
-
-    while let Some(last) = lines.last() {
-        let trimmed = last.trim();
+/// Detach a trailing literal block before looking for the editable link footer.
+fn split_note_tail(body: &str) -> (&str, Vec<String>, &str) {
+    let (editable, literal) = body.split_at(trailing_literal_block(body).unwrap_or(body.len()));
+    let mut footer_start = editable.len();
+    let mut cursor = editable.len();
+    let mut candidates = Vec::new();
+    for line in editable.split_inclusive('\n').rev() {
+        cursor -= line.len();
+        let trimmed = line.trim();
         if trimmed.is_empty() {
-            // Blank lines are only consumed as separators *inside* a footer we
-            // have already started collecting; a body merely ending in blanks
-            // keeps them.
-            if footer_lines.is_empty() {
-                break;
-            }
-            lines.pop();
             continue;
         }
-        if trimmed.starts_with(RELATED_PREFIX) {
-            footer_lines.push(trimmed);
-            lines.pop();
-            continue;
-        }
-        break;
+        let Some(links) = footer_targets(line) else {
+            break;
+        };
+        footer_start = cursor;
+        candidates.push((cursor, links));
     }
-
-    // Restore document order (the scan ran backwards) before extracting.
-    footer_lines.reverse();
-    let mut targets: Vec<String> = Vec::new();
-    for line in footer_lines {
-        for target in extract_wikilinks(line) {
-            if !targets.contains(&target) {
-                targets.push(target);
+    if candidates.is_empty() {
+        return (editable, Vec::new(), literal);
+    }
+    let boundary = parsing::standalone_footer_boundary(editable, footer_start);
+    let mut footer = candidates
+        .into_iter()
+        .rev()
+        .filter(|(offset, _)| *offset >= boundary)
+        .peekable();
+    let Some(&(start, _)) = footer.peek() else {
+        return (editable, Vec::new(), literal);
+    };
+    let mut unique = Vec::new();
+    for (_, targets) in footer {
+        for target in targets {
+            if !unique.contains(&target) {
+                unique.push(target);
             }
         }
     }
-    (lines.join("\n"), targets)
+    let head = editable[..start].trim_end_matches(['\r', '\n']);
+    (head, unique, literal)
 }
 
-/// Inverse of [`split_trailing_related`]: reattach a single `Related:` footer.
-///
-/// An empty target list returns the head unchanged, so bodies that never had a
-/// footer round-trip byte-for-byte.
-fn join_body_and_related(head: &str, targets: &[String]) -> String {
-    if targets.is_empty() {
-        return head.to_string();
+fn footer_targets(line: &str) -> Option<Vec<String>> {
+    let mut text = line.strip_prefix(RELATED_PREFIX)?.trim();
+    let targets = extract_wikilinks(text);
+    for target in &targets {
+        text = text
+            .trim_start()
+            .strip_prefix("[[")?
+            .strip_prefix(target)?
+            .strip_prefix("]]")?;
     }
-    let mut out = String::with_capacity(head.len() + targets.len() * 32 + 32);
-    if !head.is_empty() {
-        out.push_str(head);
-        if head.ends_with('\n') {
-            out.push('\n');
-        } else {
-            out.push_str("\n\n");
+    (!targets.is_empty() && text.trim().is_empty()).then_some(targets)
+}
+
+/// Reattach the editable footer and any trailing literal block.
+fn join_body_and_related(head: &str, targets: &[String], literal: &str) -> String {
+    let mut out = head.to_owned();
+    if !targets.is_empty() {
+        separate_blocks(&mut out);
+        out.push_str(RELATED_PREFIX);
+        for target in targets {
+            out.push_str(" [[");
+            out.push_str(target);
+            out.push_str("]]");
         }
+        out.push('\n');
     }
-    out.push_str(RELATED_PREFIX);
-    for t in targets {
-        out.push_str(" [[");
-        out.push_str(t);
-        out.push_str("]]");
+    if !literal.is_empty() {
+        separate_blocks(&mut out);
+        out.push_str(literal);
     }
-    out.push('\n');
     out
 }
 
+fn separate_blocks(out: &mut String) {
+    if !out.is_empty() && !out.ends_with("\n\n") && !out.ends_with("\n\r\n") {
+        if !out.ends_with('\n') {
+            out.push('\n');
+        }
+        out.push('\n');
+    }
+}
+
+fn render_fact_body(facts: &[String], links: &[String]) -> String {
+    let mut body = String::from("\n");
+    for fact in facts {
+        push_fact_bullet(&mut body, fact);
+    }
+    if links.is_empty() {
+        body
+    } else {
+        join_body_and_related(&body, links, "")
+    }
+}
+
+fn invalid_appended_fact() -> AlephError {
+    AlephError::ConfigError {
+        message: "Append would not round-trip as top-level Markdown facts".to_owned(),
+        suggestion: None,
+    }
+}
+
 /// Append one fact as a `- ` bullet, indenting continuation lines by two
-/// spaces so `extract_facts` re-attaches them on the next parse (unindented
-/// tails were silently dropped on round-trip).
+/// spaces so the fact projection re-attaches them on the next parse.
 fn push_fact_bullet(out: &mut String, fact: &str) {
     let mut lines = fact.lines();
     let Some(first) = lines.next() else {

@@ -60,7 +60,7 @@ impl ProvenanceOrigin {
 }
 
 /// Per-fact provenance metadata extracted from inline HTML comments.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FactProvenance {
     pub origin: ProvenanceOrigin,
     pub source_id: Option<String>,

@@ -116,7 +116,8 @@ fn init_correction_feed(conn: &Connection) -> rusqlite::Result<()> {
             "CREATE TABLE raw_correction_sequence (
                  seq INTEGER PRIMARY KEY AUTOINCREMENT,
                  raw_id TEXT NOT NULL UNIQUE,
-                 agent_id TEXT NOT NULL
+                 agent_id TEXT NOT NULL,
+                 legacy_distilled INTEGER
              );
              CREATE INDEX idx_raw_correction_agent_seq ON raw_correction_sequence(agent_id, seq);
              CREATE TABLE raw_correction_fences (
@@ -145,6 +146,18 @@ fn init_correction_feed(conn: &Connection) -> rusqlite::Result<()> {
                  DELETE FROM raw_correction_sequence WHERE raw_id = OLD.id;
              END;"
         ))?;
+    }
+    if installed {
+        let has_legacy_distilled: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pragma_table_info('raw_correction_sequence') WHERE name = 'legacy_distilled')",
+            [],
+            |row| row.get(0),
+        )?;
+        if !has_legacy_distilled {
+            tx.execute_batch(
+                "ALTER TABLE raw_correction_sequence ADD COLUMN legacy_distilled INTEGER",
+            )?;
+        }
     }
     tx.commit()
 }

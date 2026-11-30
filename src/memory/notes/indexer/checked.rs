@@ -25,6 +25,16 @@ pub(crate) enum CheckedNoteError {
     Failed(AlephError),
 }
 
+impl CheckedNoteError {
+    fn projection_failure(address: &str, source: AlephError) -> Self {
+        Self::Partial {
+            address: address.to_string(),
+            failed_source: None,
+            source,
+        }
+    }
+}
+
 // Keep one in-flight checked rename per corpus. The plan is published before
 // the move and stays available until all disk and index work has completed.
 const RENAME_PLAN_FILE: &str = ".checked-rename.json";
@@ -187,12 +197,14 @@ impl<S: NoteStore + Send + Sync + 'static> NoteIndexer<S> {
         }
         match action {
             CheckedNoteAction::Update { content } => {
-                // Parsing must succeed before changing the source of truth.
-                KnowledgeNote::from_markdown(title, &content).map_err(CheckedNoteError::Invalid)?;
+                let note = Self::prepare_write(category, title, &content)
+                    .map_err(CheckedNoteError::Invalid)?;
                 atomic_write_file(&path, &content)
                     .await
                     .map_err(CheckedNoteError::Failed)?;
-                self.checked_project(agent_id, node_id, &content).await?;
+                self.project_checked_note(agent_id, node_id, category, &note, &content)
+                    .await
+                    .map_err(|source| CheckedNoteError::projection_failure(node_id, source))?;
                 Ok(node_id.to_string())
             }
             CheckedNoteAction::Delete => {
@@ -434,9 +446,6 @@ impl<S: NoteStore + Send + Sync + 'static> NoteIndexer<S> {
         Ok(())
     }
 
-    /// Force the normal raw-write projection again on failure: a failed store
-    /// write may already have advanced its hash, so incremental hash skipping
-    /// alone cannot repair the remaining link/FTS work. Keep the failure visible.
     async fn checked_project(
         &self,
         agent_id: &str,
@@ -444,13 +453,27 @@ impl<S: NoteStore + Send + Sync + 'static> NoteIndexer<S> {
         content: &str,
     ) -> Result<(), CheckedNoteError> {
         let (category, title) = exact_address(address)?;
-        let parsed =
-            KnowledgeNote::from_markdown(title, content).map_err(CheckedNoteError::Invalid)?;
-        let mut keys = vec![title.to_string(), address.to_string()];
-        keys.extend(parsed.aliases);
-        let result = self
-            .finalize_write(agent_id, category, title, content)
-            .await;
+        let note =
+            Self::prepare_write(category, title, content).map_err(CheckedNoteError::Invalid)?;
+        self.project_checked_note(agent_id, address, category, &note, content)
+            .await
+            .map_err(|source| CheckedNoteError::projection_failure(address, source))
+    }
+
+    /// Force the normal raw-write projection again on failure: a failed store
+    /// write may already have advanced its hash, so incremental hash skipping
+    /// alone cannot repair the remaining link/FTS work. Keep the failure visible.
+    async fn project_checked_note(
+        &self,
+        agent_id: &str,
+        address: &str,
+        category: &str,
+        note: &KnowledgeNote,
+        content: &str,
+    ) -> Result<(), AlephError> {
+        let mut keys = vec![note.title.clone(), address.to_string()];
+        keys.extend(note.aliases.iter().cloned());
+        let result = self.finalize_write(agent_id, category, note, content).await;
         let result = match result {
             Ok(()) => self
                 .store
@@ -460,17 +483,11 @@ impl<S: NoteStore + Send + Sync + 'static> NoteIndexer<S> {
             Err(error) => Err(error),
         };
         if let Err(source) = result {
-            if let Err(repair_error) = self
-                .finalize_write(agent_id, category, title, content)
-                .await
+            if let Err(repair_error) = self.finalize_write(agent_id, category, note, content).await
             {
                 tracing::warn!(%address, %repair_error, "checked mutation projection repair failed");
             }
-            return Err(CheckedNoteError::Partial {
-                address: address.to_string(),
-                failed_source: None,
-                source,
-            });
+            return Err(source);
         }
         Ok(())
     }
