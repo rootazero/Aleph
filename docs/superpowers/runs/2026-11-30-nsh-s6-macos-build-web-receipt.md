@@ -80,3 +80,15 @@ Chromium ran both project and session fixtures against the candidate `/v1/panel/
 | Project · proxy TLS | `2d0729e699f8411265b1b39c5048cd7603fba7864fd97e7b1fb9581e8b726a1c` | `53d682bb44dd07a28d8f1615c593c7e07f9aff5b76a11c7e6f452d4fbed01115` |
 | Session · native TLS | `8107b2093308d67340216be44904576f422c0ecc55cdcf1ad575c9e344b75397` | `ba796aae08b7d5b261a0a1e06f33e64cfce0ff022b2f6a9793e7b8679a065650` |
 | Session · proxy TLS | `1e0dd585c56358bc4059e5ce901be772848f72544cf4302a4a04492f5aa5a6c7` | `53d682bb44dd07a28d8f1615c593c7e07f9aff5b76a11c7e6f452d4fbed01115` |
+
+## macOS Local 会话连续性 / macOS Local session continuity
+
+独立 `qa/nsh_s3_chat/run.py --continuity` 以同节 Core、原生 Shell `351bc069ba7f177b65ad672f6e2d01f13e10327c1539f45724294a4e82e7647a` 和 Web `index.html` `8b2a671d0dd3641554e51113543d71afdd142a6b937e3727465435923bdcb710` 运行。原生 Chat 进入 Settings 后返回并读到原消息，从同一会话加载更早历史时保留滚动锚点，继续到达最早夹具标记。Chromium 在 Gateway 重启和重新配对后恢复 `agent:main:main:s1`。独立用例和 Core 退出 0，夹具按设计终止原生 Shell 进程。
+
+A separate `qa/nsh_s3_chat/run.py --continuity` used the exact Core, native shell and Web index identified above. Native Chat returned from Settings to the original message. Loading earlier history in the same conversation kept the scroll anchor and reached the oldest fixture row. After a Gateway restart and re-pairing, Chromium restored `agent:main:main:s1`. The case and Core exited 0. The fixture terminated each native shell process as part of cleanup.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Native and Gateway report | `326a5500f6d51b95ce4eb21b5a239928ff0d83f4e4802f39e42d40de0d83956c` |
+| Browser report | `6a679469c73ced9abe812eaf0fdd8039c89db418eab9f218a610f01dba31aed1` |
+| Run log | `180c603b797cddf1aa5c98722f55c7bebc3edcebda17fb25a515a57529bec066` |
