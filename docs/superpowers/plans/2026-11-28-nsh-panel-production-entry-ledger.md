@@ -37,7 +37,7 @@ Gateway 有无会话库均按连接角色隔离安装进度。 / Runtime progres
 
 旧 Runtimes 接收安装进度，Core 已判定 Ready 时卡片仍显示安装按钮；刷新页面后可见真实版本和路径。 / The legacy runtime card showed its resolved version and executable after reload. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧运行时安装与进度--legacy-runtime-install-and-progress)
 
-Windows 同源 ZIP 与实装目录的 Core 和 Terminal provider 均通过字节校验，CLI 和卸载通过。ZIP 解包启动的 WebView2 实际进入已连接 Chat，关闭隐藏后 Core 继续健康，清理关闭监听。 / The Windows ZIP and installer reproduced the release binaries, and the installed CLI and uninstall passed. The extracted ZIP reached connected Chat in WebView2, hid on close and kept Core healthy until cleanup closed the listener. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#windows-同源-zip-及安装器--windows-archive-and-installer)
+Windows 同源 ZIP 与实装目录的 Core 和 Terminal provider 均通过字节校验，CLI 和卸载通过。ZIP 解包启动的 WebView2 实际进入已连接 Chat，发送的消息由 SQLite 复验，关闭隐藏后 Core 继续健康，清理关闭监听。 / The Windows ZIP and installer reproduced the release binaries, and the installed CLI and uninstall passed. The extracted ZIP reached connected Chat in WebView2, sent a message verified in SQLite, hid on close and kept Core healthy until cleanup closed the listener. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#windows-同源-zip-及安装器--windows-archive-and-installer)
 
 Windows 新旧包内 Core 的五次启动及快照恢复已通过。原地降级后旧版只显示旧轮次，候选版再启动可见两轮。 / Windows packaged Core migration preserved both turns for the candidate, and the restored snapshot reproduced the original history. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#windows-归档内的-core-迁移--migration-between-packaged-windows-cores)
 
