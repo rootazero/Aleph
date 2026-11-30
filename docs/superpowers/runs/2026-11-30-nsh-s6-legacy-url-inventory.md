@@ -169,6 +169,9 @@ Recorded the existing role rules for nine registered RPCs based on their identit
 | Targeted Core regression | `083e6539681272be54d2cbcc7e2b89d84f4bca93d72068ab051857a77b64279b` |
 | Packaged Terminal provider | `9477b20540e7a6592bb2050ce0eb9952174b31b978dab79254983de4ff6f51fe` |
 | Live provider tests | `b556472404a33b5ccb85a50d29ae4156cb28d6d8da69049690ea5cf9f5910f87` |
+| Full Gateway subset rerun | `268bda6f74bd1316573e79bb93e6a511f36daa4057e67478e114cc051c678187` |
+
+同一构建的全 Gateway 子集为 5135 通过、6 失败、8 忽略。位置参数和角色台账两项基线失败已通过。剩余失败涉及 Capability 事件、后台纠偏、斜杠命令的准入及模型、转录来源、ambient actor 调用点台账。 / The same build's full Gateway subset returned 5,135 passed, 6 failed and 8 ignored. The two previous failures in positional Chat and the role census passed. The remaining failures cover capability events, BTW failure signalling, slash-command admission and model selection, transcript provenance, and the ambient actor caller census.
 
 ### 候选 Cron 跨窗口更新 / Candidate Cron cross-window refresh
 
