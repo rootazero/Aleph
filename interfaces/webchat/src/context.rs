@@ -3736,16 +3736,17 @@ pub(crate) mod tests {
     fn reattach_recovers_replaced_run_with_or_without_live_admission() {
         use crate::api::native_credentials::AttemptClock;
         use crate::state::{canvas::CanvasState, layout::WorkspaceState};
-        use crate::views::chat::events::subscribe_run_events;
+        use crate::views::chat::{events::subscribe_run_events, state::PendingAttachment, ChatState};
         use futures::{pin_mut, poll};
         use serde_json::json;
         use std::sync::Arc;
 
-        for (admission, queued_in_history) in [
-            (None, false),
-            (Some("replacement"), false),
-            (Some("newer"), false),
-            (Some("newer"), true),
+        for (admission, queued_in_history, live_chunk) in [
+            (None, false, false),
+            (Some("replacement"), false, true),
+            (Some("newer"), false, true),
+            (Some("newer"), true, false),
+            (Some("newer"), true, true),
         ] {
             let owner = leptos::prelude::Owner::new();
             owner.with(|| futures::executor::block_on(async {
@@ -3762,6 +3763,12 @@ pub(crate) mod tests {
                     dash, &receipt, RECOVERY_URL,
                     &json!({"method": format!("stream.{event}"), "params": params}),
                 ));
+                if queued_in_history {
+                    let row = chat.push_user_message_with_attachments("question for newer run", &[PendingAttachment {
+                        name: "queued.txt".into(), mime_type: "text/plain".into(), data_base64: String::new(), size: 0,
+                    }]);
+                    chat.bind_attachment_row(&row, "newer");
+                }
                 emit("run_accepted", json!({"run_id": "offline", "session_key": RECOVERY_SESSION}));
                 if !queued_in_history {
                     emit("response_chunk", json!({"run_id": "offline", "delta": "before disconnect"}));
@@ -3783,7 +3790,7 @@ pub(crate) mod tests {
                 assert_eq!(sessions.route_lookup("replacement"), None);
                 if let Some(run_id) = admission {
                     emit("run_accepted", json!({"run_id": run_id, "session_key": RECOVERY_SESSION}));
-                    if !queued_in_history {
+                    if live_chunk {
                         emit("response_chunk", json!({"run_id": run_id, "delta": "live "}));
                     }
                 }
@@ -3809,8 +3816,21 @@ pub(crate) mod tests {
                 if admission == Some("newer") {
                     assert_eq!(sessions.route_lookup("replacement"), None);
                     if queued_in_history {
-                        assert_eq!(chat.phase.get_untracked(), crate::views::chat::state::ChatPhase::Thinking);
+                        if !live_chunk {
+                            assert_eq!(chat.phase.get_untracked(), crate::views::chat::state::ChatPhase::Thinking);
+                        }
                         assert!(!chat.pending_reattach.get_untracked());
+                        emit("response_chunk", json!({"run_id": "newer", "delta": "after history"}));
+                        let rows = chat.messages.get_untracked();
+                        let ids = rows.iter().map(|row| row.id.as_str()).collect::<Vec<_>>();
+                        assert_eq!(ids, [
+                            "offline", &ChatState::attachment_row_id("newer"), "assistant-newer",
+                        ]);
+                        assert_eq!(rows[1].role, "user");
+                        assert_eq!(rows[1].content, "question for newer run");
+                        assert_eq!(rows[1].attachments.len(), 1);
+                        assert_eq!(rows[1].attachments[0].name, "queued.txt");
+                        assert_eq!(rows[2].content, if live_chunk { "live after history" } else { "after history" });
                     } else {
                         assert_eq!(chat.assistant_text_for_run("newer"), "live ");
                     }
