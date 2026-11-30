@@ -205,7 +205,7 @@ async fn desktop_ipc_uses_gateway_and_releases_its_connection() {
             .await
     });
     timeout(Duration::from_secs(5), async {
-        let addr = addr.await.unwrap();
+        let addr = addr.await.unwrap().addr();
         assert_ne!(addr.port(), 0);
         let ready = reqwest::Client::builder()
             .no_proxy()
@@ -387,7 +387,7 @@ async fn desktop_ipc_cleans_up_when_server_future_is_cancelled() {
     let path = endpoint.clone();
     let task = tokio::spawn(async move { gateway.serve_listeners(control, Some(&path)).await });
     timeout(Duration::from_secs(3), async {
-        let addr = addr.await.unwrap();
+        let addr = addr.await.unwrap().addr();
         assert_ne!(addr.port(), 0);
         let mut stream = try_connect(&endpoint).await.unwrap();
         send(&mut stream, hello(1, 1)).await;

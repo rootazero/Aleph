@@ -19,7 +19,7 @@ use alephcore::executor::BuiltinToolRegistry;
 use alephcore::extension::{hooks::fire_global_observer, HookEvent};
 use alephcore::gateway::pairing_store::SqlitePairingStore;
 use alephcore::gateway::router::AgentRouter;
-use alephcore::gateway::server::GatewayRunControl;
+use alephcore::gateway::server::{GatewayReady, GatewayRunControl};
 use alephcore::gateway::session_store::SessionStore;
 use alephcore::gateway::{can_create_provider_from_env, create_provider_registry_from_env};
 use alephcore::gateway::{GatewayConfig as FullGatewayConfig, GatewayServer};
@@ -92,46 +92,51 @@ fn resolve_offline_speech_root() -> Result<PathBuf, String> {
         .map_err(|error| format!("cannot canonicalize data directory: {error}"))
 }
 
+fn announce_gateway_startup(addr: SocketAddr, endpoint_url: &str, config: &FullGatewayConfig) {
+    print_startup_banner(addr, config);
+    let ws_scheme = if config.gateway.tls.enabled {
+        "wss"
+    } else {
+        "ws"
+    };
+    println!();
+    println!("Aleph Server:");
+    println!("  - URL:       {endpoint_url}");
+    println!("  - WebSocket: {ws_scheme}://{addr}/ws");
+    println!("  - Panel UI:  {endpoint_url}/");
+    println!();
+}
+
 struct StartedGateway<'a> {
     publication: Option<(&'a Path, IpcEndpoint)>,
 }
 
 impl<'a> StartedGateway<'a> {
     async fn observe_readiness(
-        ready: tokio::sync::oneshot::Receiver<SocketAddr>,
+        ready: tokio::sync::oneshot::Receiver<GatewayReady>,
         data_dir: Option<&'a Path>,
         private_ipc: Option<DesktopIpcEndpoint>,
         config: &FullGatewayConfig,
-        daemon: bool,
+        announce: impl FnOnce(SocketAddr, &str),
         observe: impl AsyncFnOnce(HookEvent, Vec<(&'static str, String)>),
     ) -> Option<Self> {
-        let addr = ready.await.ok()?;
+        let ready = ready.await.ok()?;
+        let addr = ready.addr();
         let endpoint_url = build_endpoint_url(addr, config.gateway.tls.enabled);
-        if !daemon {
-            print_startup_banner(addr, config);
-            let ws_scheme = if config.gateway.tls.enabled {
-                "wss"
-            } else {
-                "ws"
-            };
-            println!();
-            println!("Aleph Server:");
-            println!("  - URL:       {endpoint_url}");
-            println!("  - WebSocket: {ws_scheme}://{addr}/ws");
-            println!("  - Panel UI:  {endpoint_url}/");
-            println!();
-        }
-
-        let publication = data_dir.and_then(|dir| {
-            let mut endpoint = IpcEndpoint::current(endpoint_url);
+        let endpoint = data_dir.map(|dir| {
+            let mut endpoint = IpcEndpoint::current(&endpoint_url);
             endpoint.desktop_ipc = private_ipc;
-            match write_endpoint(dir, &endpoint) {
-                Ok(()) => Some((dir, endpoint)),
-                Err(error) => {
-                    tracing::warn!(%error, "failed to write IPC endpoint discovery file");
-                    None
-                }
-            }
+            (dir, endpoint)
+        });
+        let publication = ready.publish(|| {
+            announce(addr, &endpoint_url);
+            endpoint
+                .map(|(dir, endpoint)| write_endpoint(dir, &endpoint).map(|()| (dir, endpoint)))
+                .transpose()
+        })?;
+        let publication = publication.unwrap_or_else(|error| {
+            tracing::warn!(%error, "failed to write IPC endpoint discovery file");
+            None
         });
         observe(
             HookEvent::GatewayStart,
@@ -4188,7 +4193,11 @@ async fn start_server_body(
             ipc_data_dir.as_deref(),
             private_ipc.clone(),
             &full_config,
-            args.daemon,
+            |addr, endpoint_url| {
+                if !args.daemon {
+                    announce_gateway_startup(addr, endpoint_url, &full_config);
+                }
+            },
             async |event, env| fire_global_observer(event, "gateway", env).await,
         ),
     );
@@ -4459,7 +4468,7 @@ mod tests {
                     Some(dir.path()),
                     None,
                     &config,
-                    args.daemon,
+                    |_, _| panic!("cancelled startup printed a banner"),
                     async |event, _| panic!("cancelled startup emitted {event:?}"),
                 ),
             )
@@ -4473,6 +4482,67 @@ mod tests {
         assert!(request.finish_serving());
         shutdown.await;
         assert!(!std::path::Path::new(&args.pid_file).exists());
+    }
+
+    #[tokio::test]
+    async fn gateway_start_publication_rejects_withdrawn_receipt() {
+        use super::*;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = FullGatewayConfig::default();
+        for cancel in [true, false] {
+            let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+            let (stop, control, ready) = GatewayRunControl::channel();
+            let mut serving = Box::pin(gateway.run_with_desktop_ipc_ready(control, None));
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while ready.is_empty() {
+                    assert!(futures_util::poll!(&mut serving).is_pending());
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the listener must deliver its address before startup consumes it");
+
+            let serving = if cancel {
+                // Desktop stdin must invalidate a delivered receipt synchronously,
+                // before the serving future can poll shutdown and clear readiness.
+                let request = Arc::new(helpers::ShutdownRequest::new(stop, None));
+                let (notify, received) = tokio::sync::oneshot::channel();
+                helpers::ShutdownRequest::read_desktop_request(
+                    &[aleph_protocol::panel_shell::DESKTOP_SHUTDOWN_BYTE][..],
+                    &Arc::downgrade(&request),
+                    notify,
+                );
+                received.await.unwrap();
+                Some(serving)
+            } else {
+                // Listener teardown also withdraws readiness while ingress is live.
+                drop(serving);
+                None
+            };
+            let mut announced = false;
+            let mut dispatched = false;
+            let started = StartedGateway::observe_readiness(
+                ready,
+                Some(dir.path()),
+                None,
+                &config,
+                |_, _| announced = true,
+                async |_, _| dispatched = true,
+            )
+            .await;
+            assert_eq!(read_endpoint(dir.path()).unwrap(), None);
+            assert!(!announced, "withdrawn startup printed a banner");
+            assert!(!dispatched, "withdrawn startup dispatched GatewayStart");
+            assert!(started.is_none());
+            if let Some(serving) = serving {
+                tokio::time::timeout(Duration::from_secs(5), serving)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+        }
     }
 
     #[tokio::test]
@@ -4508,7 +4578,7 @@ mod tests {
                 Some(dir.path()),
                 None,
                 &config,
-                args.daemon,
+                |_, _| {},
                 async |event, env| {
                     assert_eq!(event, HookEvent::GatewayStart);
                     let port = env
@@ -4593,7 +4663,7 @@ mod tests {
                     Some(dir.path()),
                     None,
                     &config,
-                    args.daemon,
+                    |_, _| panic!("unready startup printed a banner"),
                     async |event, _| panic!("unexpected observer {event:?} before readiness"),
                 ),
             );
@@ -4618,24 +4688,31 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let missing_data_dir = root.path().join("missing");
         let incumbent = IpcEndpoint::current("http://127.0.0.1:12345");
-        let (notify, ready) = tokio::sync::oneshot::channel();
-        notify.send("127.0.0.1:23456".parse().unwrap()).unwrap();
-        let started = StartedGateway::observe_readiness(
-            ready,
-            Some(&missing_data_dir),
-            None,
-            &FullGatewayConfig::default(),
-            true,
-            async |event, _| {
-                assert_eq!(event, HookEvent::GatewayStart);
-                assert!(!missing_data_dir.exists());
-                std::fs::create_dir(&missing_data_dir).unwrap();
-                write_endpoint(&missing_data_dir, &incumbent).unwrap();
-            },
-        )
-        .await
-        .unwrap();
+        let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        let (stop, control, ready) = GatewayRunControl::channel();
+        let config = FullGatewayConfig::default();
+        let (result, started) =
+            tokio::join!(gateway.run_with_desktop_ipc_ready(control, None), async {
+                let started = StartedGateway::observe_readiness(
+                    ready,
+                    Some(&missing_data_dir),
+                    None,
+                    &config,
+                    |_, _| {},
+                    async |event, _| {
+                        assert_eq!(event, HookEvent::GatewayStart);
+                        assert!(!missing_data_dir.exists());
+                        std::fs::create_dir(&missing_data_dir).unwrap();
+                        write_endpoint(&missing_data_dir, &incumbent).unwrap();
+                    },
+                )
+                .await;
+                stop.cancel();
+                started
+            });
+        result.unwrap();
         started
+            .unwrap()
             .observe_stop(async |event, _| {
                 assert_eq!(event, HookEvent::GatewayStop);
                 assert_eq!(
