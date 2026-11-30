@@ -404,6 +404,30 @@ test("Dashboard usage refreshes Core metrics and clears unavailable rows", async
   expect(app.shows("Queued messages · 3")).toBe(true);
 });
 
+test("Dashboard team usage follows the selected team and clears withdrawn rows", async () => {
+  let visible = true;
+  const totals = { call_count: 1, input_tokens: 382, output_tokens: 176, cache_read_tokens: 7,
+    cache_creation_tokens: 2, reasoning_tokens: 19, cache_hit_ratio: 0.018 };
+  const app = await openPanel({ host: { handlers: gateway({
+    "teams.list": () => ({ teams: visible ? [{ id: "one", name: "Editing" }, { id: "two", name: "Review" }] : [] }),
+    "teams.usage": (params) => {
+      const { team_id } = params as { team_id: string };
+      return { team_id, member_count: 1, total: totals, per_agent: [{ ...totals, agent_id: `agent-${team_id}` }] };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open usage");
+  await app.waitFor("agent-one");
+  await app.press("Review");
+  await app.waitFor("agent-two");
+  expect(app.shows("agent-one")).toBe(false);
+  visible = false;
+  await app.press("Refresh usage");
+  await app.waitFor("No visible teams.");
+  expect(app.shows("agent-two")).toBe(false);
+  expect(rpcParams(app, "teams.usage").map((params) => params.team_id)).toEqual(["one", "two"]);
+});
+
 test("an ordinary Web entry preserves the saved active tab", async () => {
   const stored = JSON.stringify({
     version: 1,
