@@ -97,7 +97,15 @@ pub(crate) fn resolve_terminal_provider(
         .collect::<Result<Vec<_>, _>>()?;
     entries.reverse();
     entries.push(VerifiedEntry::open(&server, false, false, &trust)?);
-    let providers = anchor.join("aleph-providers");
+    let provider_root = if cfg!(target_os = "macos") && anchor.ends_with("Contents/MacOS") {
+        let contents = anchor.parent().ok_or(ProviderInstallError::Metadata)?;
+        let resources = contents.join("Resources");
+        entries.push(VerifiedEntry::open(&resources, true, false, &trust)?);
+        resources
+    } else {
+        anchor.to_path_buf()
+    };
+    let providers = provider_root.join("aleph-providers");
     let terminal = providers.join("terminal");
     for path in [&providers, &terminal] {
         entries.push(VerifiedEntry::open(path, true, false, &trust)?);

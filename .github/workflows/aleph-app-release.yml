@@ -129,7 +129,7 @@ jobs:
           if [ "$PLATFORM" = macos ]; then
             # Publish the finalized nested Mach-O bytes, including their signatures.
             server=target/nsh-out/Aleph.app/Contents/MacOS/aleph-server
-            provider="target/nsh-out/Aleph.app/Contents/MacOS/aleph-providers/terminal/$version/aleph-terminal-provider"
+            provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/terminal/$version/aleph-terminal-provider"
           fi
           server_asset="aleph-server-$TRIPLE$SUFFIX"
           provider_asset="aleph-terminal-provider-$TRIPLE$SUFFIX"
