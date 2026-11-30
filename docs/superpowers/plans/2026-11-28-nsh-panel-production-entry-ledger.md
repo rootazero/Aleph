@@ -31,6 +31,8 @@ macOS 同源归档中的 Core 读取了旧消息并续写；原地降级只显�
 
 Windows 同源 ZIP 与实装目录的 Core 和 Terminal provider 均通过字节校验，CLI 和卸载通过。 / The Windows ZIP and installer reproduced the release binaries, and the installed CLI and uninstall passed. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#windows-同源-zip-及安装器--windows-archive-and-installer)
 
+Windows 新旧包内 Core 的五次启动及快照恢复已通过。原地降级后旧版只显示旧轮次，候选版再启动可见两轮。 / Windows packaged Core migration preserved both turns for the candidate, and the restored snapshot reproduced the original history. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#windows-归档内的-core-迁移--migration-between-packaged-windows-cores)
+
 ## 保留 Web 消费者的资源依赖 / Retained Web consumers and their assets
 
 Ubuntu 24.04 x64 产出的 Core 与 Terminal provider 已在 Debian 13.8 通过动态依赖检查，Core CLI 报告 26.9.1。 / Both Ubuntu-built executables resolved their libraries on Debian 13.8. The Core reported 26.9.1. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md)
