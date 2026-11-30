@@ -626,11 +626,13 @@ async function dangleOn(conn, marker, model = null, tier = null, key = null, req
   fs.writeFileSync(SESSION_FILE, started.session_key);
   const fresh = () => danglingIds(started.session_key).filter((id) => !before.has(id));
   const landed = await until(() => {
-    const calls = fresh();
-    if (requireAdmission) {
-      const admitted = rowsOfKind(started.session_key, "tool_execution_admitted");
-      return calls.find((id) => admitted.some((row) => row.payload.key?.call_id === id)) ?? null;
-    }
+    const freshCalls = fresh();
+    const admitted = requireAdmission
+      ? rowsOfKind(started.session_key, "tool_execution_admitted")
+      : [];
+    const calls = requireAdmission
+      ? freshCalls.filter((id) => admitted.some((row) => row.payload.key?.call_id === id))
+      : freshCalls;
     return calls.length ? calls : null;
   }, 180_000, 400);
   if (!landed) {
