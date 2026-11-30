@@ -25,6 +25,8 @@ S6 的候选签名工作流已通过本地夹具校验。正式公钥下的同�
 
 ## 保留 Web 消费者的资源依赖 / Retained Web consumers and their assets
 
+macOS 发行验包已在同源归档核对内嵌 Core 与 Terminal provider，CLI 平铺布局单独通过。 / The release payload verifier checked both embedded binaries in the macOS archive and separately accepted the flat CLI layout. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md)
+
 隔离原生 TLS Gateway 对 `/`、`/terminal` 和 `/viewer/browser` 均返回同一字节的 Leptos HTML（SHA-256 `01ba38ba50b53babbd3a48d42cf51d47f9102b729deb36c64e2a7be60c6b8d43`），均引用 `/aleph_panel.js` 与 `/aleph_panel_bg.wasm`。实际 Wasm 返回 `application/wasm` 且 SHA-256 为 `10d0d6317cb93404c800113bcd96fc06db9c0dea25f0d705930236e1f7b286e3`。Core `5c54a2c0add37ec06809ecee91c66a730c240cd2846696976f80446ec3975955` 正常退出，HTTP 报告 SHA-256 为 `eefd79c41fa52fa4d84f159f0f3298bcbd2acd2ba3cbe04b18e7a967b491db71`。 / The isolated native-TLS Gateway served byte-identical Leptos HTML and the same embedded JS and Wasm dependencies at all three routes. The candidate `/v1/panel/` served its own HTML. [嵌入资产 / Embedded assets](../../../src/gateway/control_plane/assets.rs#L8)
 
 - `/terminal` 由宽屏 Leptos App 挂载。删除旧嵌入资源前，需要实际替代呈现或显式保留该消费者的资产，并复验 PTY 生命周期、审批及权限。 / The wide Leptos App mounts Terminal. Its verified replacement or explicitly retained consumer assets must be in place before deleting the shared embedded files. [Terminal mount](../../../interfaces/webchat/src/app.rs#L813) · [运行回执 / Live receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md)

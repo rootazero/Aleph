@@ -117,6 +117,8 @@
 
 ### Task 5 — 同版本签名包与整包回退 / Verify signed packages and whole-package rollback
 
+- [x] 修复发行工作流对 macOS 解包目录的识别，并比对同源归档内 Core 和 provider 的 SHA-256。 / Verified the release payload checker against the macOS app bundle, flat CLI layout and a mismatched selector. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md)
+
 - [x] 验证候选签名任务与发布权限的分离，以及缺失密钥和错误密钥的失败路径。 / Verified the candidate workflow conditions, release permissions and failures for absent and mismatched keys. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#候选签名工作流--candidate-signing-workflow)
 
 - [x] 本机 macOS 应用包通过 ad hoc 严格验签，解包后的 Core 完成 Terminal 选版、启动和回收。 / The local macOS package passed strict ad hoc verification, and its extracted Core selected, activated and reaped Terminal. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md)

@@ -155,8 +155,8 @@ jobs:
           fi
           install="$smoke/Aleph"
           if [ "$PLATFORM" = macos ]; then
-            codesign --verify --deep --strict "$install.app"
-            install="$install.app/Contents/MacOS"
+            install="$install.app"
+            codesign --verify --deep --strict "$install"
           fi
           python qa/terminal/release_install.py "$install" target/release-assets "$TRIPLE"
 
