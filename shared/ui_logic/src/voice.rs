@@ -97,6 +97,17 @@ pub const CAPTURE_PREROLL_MS: u32 = 320;
 pub const CAPTURE_PREROLL_SAMPLES: usize =
     SAMPLE_RATE_HZ as usize * CAPTURE_PREROLL_MS as usize / 1_000;
 
+/// Number of samples from an incoming callback that fit within a capture cap.
+pub fn bounded_capture_len(
+    current_samples: usize,
+    incoming_samples: usize,
+    max_samples: usize,
+) -> usize {
+    max_samples
+        .saturating_sub(current_samples)
+        .min(incoming_samples)
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CaptureDecision {
     #[default]
@@ -205,6 +216,33 @@ mod capture_tests {
             }
         }
         decision
+    }
+
+    #[test]
+    fn bounded_capture_len_caps_the_same_prefix_at_common_device_rates() {
+        for rate in [44_100usize, 48_000] {
+            let cap = rate * 30;
+            let preroll = rate * CAPTURE_PREROLL_MS as usize / 1_000;
+            let mut accepted = preroll;
+            let callback = rate / 10 + 17;
+            let mut chunks = Vec::new();
+            while accepted < cap {
+                let take = bounded_capture_len(accepted, callback, cap);
+                assert!(take > 0);
+                chunks.push(take);
+                accepted += take;
+            }
+            assert_eq!(accepted, cap);
+            assert_eq!(bounded_capture_len(cap, callback, cap), 0);
+            assert_eq!(chunks.iter().sum::<usize>(), cap - preroll);
+        }
+    }
+
+    #[test]
+    fn bounded_capture_len_handles_empty_and_saturated_ranges() {
+        assert_eq!(bounded_capture_len(0, 0, 30), 0);
+        assert_eq!(bounded_capture_len(31, 8, 30), 0);
+        assert_eq!(bounded_capture_len(28, 8, 30), 2);
     }
 
     #[test]

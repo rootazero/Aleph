@@ -490,6 +490,10 @@ pub(crate) mod tests {
         ("voice.record_start", Class::Open),
         ("voice.record_stop", Class::Open),
         ("voice.stream.audio", Class::Open),
+        (
+            aleph_protocol::panel_voice::VOICE_STREAM_FINISH_METHOD,
+            Class::Open,
+        ),
         ("voice.stream.start", Class::Open),
         ("voice.stream.stop", Class::Open),
         ("voice.synthesize", Class::Open),

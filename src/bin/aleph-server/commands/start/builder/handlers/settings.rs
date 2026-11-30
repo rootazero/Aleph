@@ -688,18 +688,26 @@ pub(in crate::commands::start) fn register_config_handlers(
     // Streaming STT: Panel frames → backend WS → voice.transcribe.delta events.
     // One shared registry tracks all active streams (Arc for the macro's clone).
     let stream_registry = Arc::new(alephcore::gateway::voice::streaming::StreamRegistry::default());
+    let connections = server.connections.clone();
     register_handler!(
         server,
         "voice.stream.start",
         voice::handle_stream_start,
         config,
         event_bus,
-        stream_registry
+        stream_registry,
+        connections
     );
     register_handler!(
         server,
         "voice.stream.audio",
         voice::handle_stream_audio,
+        stream_registry
+    );
+    register_handler!(
+        server,
+        aleph_protocol::panel_voice::VOICE_STREAM_FINISH_METHOD,
+        voice::handle_stream_finish,
         stream_registry
     );
     register_handler!(
