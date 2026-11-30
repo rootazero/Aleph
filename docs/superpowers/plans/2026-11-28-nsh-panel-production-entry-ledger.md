@@ -21,6 +21,8 @@ S6 的候选签名工作流已通过本地夹具校验。正式公钥下的同�
 
 ## Dashboard 书签 / Dashboard bookmarks
 
+`/dashboard/overview` 在 390 px 打开活动概览，1100 px 未见活动统计请求。手机真实显示另一个浏览器加入，但在它关闭前已取消通配订阅，未观察到离开行。该书签保留旧入口，候选活动流的权限范围和生命周期仍待验证。 / The compact legacy leaf rendered a real browser join. It had already unsubscribed before that browser disconnected, and the departure did not render. The wide leaf made no activity read. Keep the legacy route while verifying the audience and lifecycle of a candidate feed. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-dashboard-overview--legacy-dashboard-overview)
+
 候选定时任务已在原生和可信代理 TLS 的 390/1100 px 验证历史、新建、改名与失败告警编辑，和 Core 回复及 SQLite 一致。 / Candidate scheduled jobs matched Core replies and SQLite for history, creation, rename and failure-alert editing at both widths over both TLS paths. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选-cron-双视口--candidate-cron-at-both-widths)
 
 旧 `/dashboard/cron` 在 1100 px 提供 Cron 编辑与运行历史，operator 改名持久化，独立 member 读取被 Core 拒绝。390 px 的同一地址显示 Dashboard 菜单。 / The legacy Cron URL exposed its editor and run history at 1100 px. The operator's rename persisted and Core denied the separate member's read. The 390 px layout showed the Dashboard menu. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧-cron-入口--legacy-cron-entry)
