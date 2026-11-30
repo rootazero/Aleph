@@ -2143,7 +2143,7 @@ mod tests {
     /// is ignorable yet, and `durability_of` has no wildcard arm to hide a
     /// new variant behind.
     #[test]
-    fn durability_barrier_set_is_exactly_the_five_ruled_events() {
+    fn durability_barrier_set_matches_the_durable_event_contract() {
         let sample = fixtures::sample_of_every_kind();
         let mut sampled: Vec<&str> = sample.iter().map(|(n, _)| *n).collect();
         sampled.sort_unstable();
@@ -2166,12 +2166,14 @@ mod tests {
                 "RunStarted",
                 "ToolCallEffectiveInput",
                 "ToolCallRequested",
+                "ToolError",
                 "ToolExecutionAdmitted",
                 "ToolExecutionSettled",
                 "ToolExecutionTracked",
+                "ToolResult",
                 "UserMessage"
             ]
-        ); // U3
+        );
         assert!(
             sample.iter().all(|(_, e)| !ignorable(e)),
             "no event is ignorable this round"
