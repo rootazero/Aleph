@@ -47,6 +47,8 @@
 
 ### Task 2 — 收齐原生平台证据 / Close native platform gates
 
+- [x] `zou` 的活动 Windows 控制台 Session 1 可运行非提升任务，Medium 完整性与管理员组 deny-only 已实测。/ The authorized `zou` console session ran an unelevated probe with medium integrity and a deny-only Administrators group. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#windows-已授权桌面令牌--authorized-windows-desktop-token)
+
 - [ ] Windows 在 PVE 跑 `python qa/nsh_desktop_ipc_windows.py baseline <server.exe> <host.exe>`，核对生产守卫下两端拒绝、无 pipe/profile/lock 残留。以获授权的标准账户，在已登录且可前台交互的桌面运行 Remote 验收。确认真实窗口、TokenWall 配对、Chat 和真实 IME、保存目标、重启回连与关闭。记录身份类别、交互会话和可见证据。 / Run the guarded baseline, then verify the visible Remote lifecycle in an authorized standard-user desktop session.
 - [ ] 根据 [Named Pipe 诊断回执](../runs/2026-11-23-nsh-panel-s1b-windows-named-pipe-verification.md) 使用专用诊断构建和隔离数据运行 `smoke`，验证同账户往返、第二个获授权账户拒绝、并发、退出与 EOF/清理。若会话或账户未获授权，记录阻塞并保留 Windows Local 生产守卫。 / Run the diagnostic smoke with authorized distinct identities. Record missing access as a blocked gate and preserve the production guard.
 - [ ] Debian 通过 SSH 用 `dbus-run-session`、`xvfb-run` 和 AT-SPI 运行 `qa/nsh_s3_chat/run_linux.py` 与 `run_remote_linux.py`，覆盖 Local/Remote、真实 IBus Pinyin、附件文件字节、代表性的 Teams/Workspace 写入和重启。macOS 保留本机可见桌面，按台账补齐当前包缺失证据。 / Run GTK Local/Remote and representative native round trips under virtual X11; use an active macOS desktop for missing evidence.
