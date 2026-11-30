@@ -131,7 +131,28 @@ fn resolve_provider(
         .collect::<Result<Vec<_>, _>>()?;
     entries.reverse();
     entries.push(VerifiedEntry::open(&server, false, false, &trust)?);
-    let providers = anchor.join("aleph-providers");
+    let resources = if cfg!(target_os = "macos") && anchor.ends_with("Contents/MacOS") {
+        anchor
+            .parent()
+            .filter(|contents| {
+                contents.parent().is_some_and(|bundle| {
+                    bundle
+                        .extension()
+                        .is_some_and(|extension| extension == "app")
+                })
+            })
+            .map(|contents| contents.join("Resources"))
+    } else {
+        None
+    };
+    let providers = if let Some(resources) =
+        resources.filter(|path| path.join("aleph-providers").symlink_metadata().is_ok())
+    {
+        entries.push(VerifiedEntry::open(&resources, true, false, &trust)?);
+        resources.join("aleph-providers")
+    } else {
+        anchor.join("aleph-providers")
+    };
     let installation = providers.join(provider);
     for path in [&providers, &installation] {
         entries.push(VerifiedEntry::open(path, true, false, &trust)?);

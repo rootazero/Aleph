@@ -10,10 +10,12 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.error import HTTPError
@@ -30,8 +32,8 @@ AGENT_REPLY = "Webhook QA agent reply"
 CRON_FAILURE_PROMPT = "Fail the local Webhook QA cron run."
 
 
-def signature(body):
-    return "sha256=" + hmac.new(SECRET.encode(), body, hashlib.sha256).hexdigest()
+def signature(body, secret=SECRET):
+    return "sha256=" + hmac.new(secret.encode(), body, hashlib.sha256).hexdigest()
 
 
 def http_status(port, path, payload, valid=True):
@@ -76,6 +78,8 @@ class Fixtures:
         self.turns = []
         self.paths = []
         self.drop_callback = None
+        self.hold_callback = asyncio.Event()
+        self.release_callback = asyncio.Event()
 
     async def handle(self, reader, writer):
         try:
@@ -99,6 +103,9 @@ class Fixtures:
                         os.kill(process_id, signal.SIGTERM if os.name == "nt" else signal.SIGKILL)
                         await reader.read()
                         return
+                    if path == "/callback/second" and b"QA retirement in flight" in body:
+                        self.hold_callback.set()
+                        await self.release_callback.wait()
                     self.respond(writer, b"{}", "application/json")
                 elif path.split("?", 1)[0] == "/v1/messages":
                     request = json.loads(body)
@@ -139,7 +146,7 @@ class Fixtures:
         return "".join(f"event: {kind}\ndata: {json.dumps(fields | {'type': kind})}\n\n"
                        for kind, fields in events).encode()
 
-    async def expect_callback(self, path, conversation, message, *, prefix=False):
+    async def expect_callback(self, path, conversation, message, *, prefix=False, secret=SECRET):
         async with asyncio.timeout(30):
             while True:
                 for index, (actual_path, signed, body) in enumerate(self.callbacks):
@@ -149,7 +156,7 @@ class Fixtures:
                     actual = payload["message"]
                     matches = actual.startswith(message) if prefix else actual == message
                     if actual_path == path and payload["conversation_id"] == conversation and matches:
-                        assert hmac.compare_digest(signed or "", signature(body)), payload
+                        assert hmac.compare_digest(signed or "", signature(body, secret)), payload
                         self.checked_callbacks.add(index)
                         return
                 await asyncio.sleep(0.05)
@@ -401,6 +408,112 @@ async def webhook_callback_ack_then_child_loss_is_indeterminate(owner, core_pid,
     assert lost_pid not in process_table(), "Webhook child was not reaped"
 
 
+async def failed_activation_recovers_current_settings(owner, core_pid, providers, fixtures, config_path):
+    original = config_path.read_text(encoding="utf-8")
+    section = re.search(r'(?m)^\[channels\.(?:qa-second|"qa-second")\][ \t]*\n(?:[^\[\n][^\n]*\n|\n)*', original)
+    assert section is not None, "QA secondary channel disappeared from the persisted config"
+    rotated_secret = "local-webhook-rotated-qa-secret"
+    heading, _, fields = section.group().partition("\n")
+    fields = re.sub(r"(?m)^[ \t]*secret[ \t]*=.*\n?", "", fields)
+    rotated = f'{heading}\nsecret = "{rotated_secret}"\n{fields}\n'
+    config_path.write_text(original[:section.start()] + rotated + original[section.end():], encoding="utf-8")
+    await owner.result("config.reload")
+    await owner.result("channel.start", {"channel_id": "qa-second"})
+
+    # A private fixture passes the real wire preflight, then exits on activation.
+    # The installed provider executable has no test-only modes.
+    fixture = providers.parent.parent / "activate-failure"
+    fixture.write_text(f"#!{sys.executable}\n" + '''
+import json
+import struct
+import sys
+
+def receive():
+    size, = struct.unpack(">I", sys.stdin.buffer.read(4))
+    return json.loads(sys.stdin.buffer.read(size))
+
+request = receive()
+assert request.pop("request")["kind"] == "preflight"
+request["reply"] = {"kind": "prepared"}
+body = json.dumps(request).encode()
+sys.stdout.buffer.write(struct.pack(">I", len(body)) + body)
+sys.stdout.buffer.flush()
+assert receive()["request"]["kind"] == "activate"
+sys.exit(17)
+''', encoding="utf-8")
+    fixture.chmod(0o755)
+    stage_provider(providers, fixture, "qa-activation-failure")
+    select_provider(providers, "qa-activation-failure")
+    incumbent = owned_providers(core_pid)
+    result = await owner.result("config.reload")
+    assert any(item["subsystem"] == "webhook_provider:qa-second" for item in result["failed"]), result
+    recovered = owned_providers(core_pid)
+    assert len(recovered) == 1 and not recovered.keys() & incumbent.keys(), recovered
+    assert not (incumbent.keys() & process_table().keys()), "fallback left the incumbent unreaped"
+    await owner.result("channel.send", {"channel_id": "qa-second", "to": "qa-retire", "text": "After fallback"})
+    await fixtures.expect_callback("/callback/second", "qa-retire", "After fallback", secret=rotated_secret)
+    select_provider(providers, "qa-v2")
+    config_path.write_text(original, encoding="utf-8")
+    await owner.result("config.reload")
+    await owner.result("channel.start", {"channel_id": "qa-second"})
+
+
+async def rolling_replacement(owner, core_pid, port, fixtures, providers, companion, config_path):
+    initial = owned_providers(core_pid)
+    await owner.result("config.reload")
+    assert owned_providers(core_pid) == initial, "same revision restarted a Webhook"
+
+    await owner.result("channel.stop", {"channel_id": "webhook"})
+    incumbent = owned_providers(core_pid)
+    assert len(incumbent) == 1 and incumbent.keys() < initial.keys()
+    for revision, broken in (("qa-bad-digest", "sha256"), ("qa-bad-version", "protocol")):
+        executable = stage_provider(providers, companion, revision)
+        manifest = executable.with_name("manifest.json")
+        metadata = json.loads(manifest.read_text(encoding="utf-8"))
+        metadata[broken] = "0" * 64 if broken == "sha256" else 99
+        manifest.write_text(json.dumps(metadata), encoding="utf-8")
+        select_provider(providers, revision)
+        result = await owner.result("config.reload")
+        assert any(item["subsystem"] == "webhook_provider:qa-second" for item in result["failed"]), result
+        assert owned_providers(core_pid) == incumbent, "rejected candidate displaced the incumbent"
+        await owner.result("channel.send", {"channel_id": "qa-second", "to": "qa-retire", "text": revision})
+        await fixtures.expect_callback("/callback/second", "qa-retire", revision)
+
+    stage_provider(providers, companion, "qa-v2")
+    select_provider(providers, "qa-v2")
+    async with websockets.connect(f"ws://{HOST}:{port}/ws", proxy=None) as ws:
+        sender = Rpc(ws)
+        await sender.result("connect", {"client_type": "cli"})
+        sending = asyncio.create_task(sender.call("channel.send", {
+            "channel_id": "qa-second", "to": "qa-retire", "text": "QA retirement in flight",
+        }))
+        async with asyncio.timeout(10):
+            await fixtures.hold_callback.wait()
+            switching = asyncio.create_task(owner.result("config.reload"))
+            try:
+                # An invalid signature distinguishes a mounted route from an
+                # unmounted route without queuing behind the held callback.
+                while await asyncio.to_thread(http_status, port, "/webhook/qa-second", {}, False) != 404:
+                    assert not switching.done(), switching.result()
+                    await asyncio.sleep(0.05)
+            finally:
+                fixtures.release_callback.set()
+            result = await sending
+            assert result["error"]["data"]["delivery_outcome"] == "indeterminate", result
+            await switching
+
+    replacement = owned_providers(core_pid)
+    assert len(replacement) == 1 and not replacement.keys() & initial.keys()
+    assert not (incumbent.keys() & process_table().keys()), "replacement left the incumbent unreaped"
+    assert await asyncio.to_thread(http_status, port, DEFAULT_PATH, {}) == 404, "reload revived a stopped Webhook"
+    await owner.result("channel.send", {"channel_id": "qa-second", "to": "qa-retire", "text": "After cutover"})
+    await fixtures.expect_callback("/callback/second", "qa-retire", "After cutover")
+    if os.name == "posix":
+        await failed_activation_recovers_current_settings(owner, core_pid, providers, fixtures, config_path)
+    await owner.result("channel.start", {"channel_id": "webhook"})
+    assert len(owned_providers(core_pid)) == 2
+
+
 async def run(args, root):
     fixtures = Fixtures()
     async with await asyncio.start_server(fixtures.handle, HOST, 0) as http:
@@ -420,6 +533,12 @@ async def run(args, root):
                     if args.stage == "provider":
                         initial = owned_providers(process.pid)
                         assert len(initial) == (0 if args.disabled else 2), initial
+                    if args.replacement:
+                        providers = args.server.parent / "aleph-providers" / "webhook"
+                        config_path = Path(env["ALEPH_HOME"]) / "config.toml"
+                        await rolling_replacement(owner, process.pid, port, fixtures, providers, args.companion, config_path)
+                        fixtures.callbacks.clear()
+                        fixtures.checked_callbacks.clear()
                     if args.stage in {"bound", "provider"} and not args.disabled:
                         await exercise_bound(owner, port, fixture_port, fixtures)
                     if args.stage == "provider" and not args.disabled:
@@ -456,8 +575,11 @@ def main():
     parser.add_argument("--server", type=Path, required=True)
     parser.add_argument("--stage", choices=("baseline", "bound", "provider"), required=True)
     parser.add_argument("--companion", type=Path, help="Stage a trusted fixture beside a private copy of the server")
+    parser.add_argument("--replacement", action="store_true", help="Exercise private-fixture provider cutover")
     parser.add_argument("--disabled", action="store_true")
     args = parser.parse_args()
+    if args.replacement and (args.stage != "provider" or not args.companion or args.disabled):
+        parser.error("--replacement requires enabled --stage provider with --companion")
     args.server = args.server.resolve(strict=True)
     with tempfile.TemporaryDirectory(prefix="aleph-webhook-qa-") as directory:
         root = Path(directory).resolve()

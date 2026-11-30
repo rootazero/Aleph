@@ -12,6 +12,7 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, timeout};
+use tokio_util::sync::CancellationToken;
 
 use crate::gateway::channel::{ChannelError, ChannelResult};
 #[cfg(windows)]
@@ -68,9 +69,17 @@ impl Connection {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub(crate) struct WebhookArtifact {
+    pub(crate) revision: String,
+    pub(crate) digest: [u8; 32],
+}
+
 pub(super) struct Process {
+    pub(super) artifact: WebhookArtifact,
     pub(super) connection: Connection,
     driver: Option<JoinHandle<io::Result<()>>>,
+    cancel: CancellationToken,
     cleanup_error: Option<String>,
 }
 
@@ -99,6 +108,10 @@ impl Process {
             .map_err(|error| launch_error(io::Error::other(error)))?;
         #[allow(unused_mut)]
         let mut child = command.spawn().map_err(launch_error)?;
+        let identity = WebhookArtifact {
+            revision: artifact.revision.clone(),
+            digest: artifact.digest,
+        };
         drop(artifact);
         #[cfg(windows)]
         if let Err(error) = child
@@ -111,7 +124,9 @@ impl Process {
         }
         let (requests, incoming) = mpsc::channel(REQUEST_LIMIT);
         let (exited, exit) = watch::channel(false);
+        let cancel = CancellationToken::new();
         let mut process = Self {
+            artifact: identity,
             connection: Connection {
                 requests,
                 exited: exit,
@@ -123,7 +138,9 @@ impl Process {
                 generation,
                 incoming,
                 exited,
+                cancel.clone(),
             ))),
+            cancel,
             cleanup_error: None,
         };
         if let Err(error) = process.preflight().await {
@@ -147,7 +164,12 @@ impl Process {
             if !*self.connection.exited.borrow() {
                 // The driver owns exit observation. An acknowledgement alone
                 // cannot establish that the process was reaped.
-                let _ = self.connection.request(WebhookRequest::Shutdown).await;
+                if !matches!(
+                    self.connection.request(WebhookRequest::Shutdown).await,
+                    Ok(WebhookReply::Stopped)
+                ) {
+                    self.cancel.cancel();
+                }
             }
             self.cleanup_error = match driver.await {
                 Ok(Ok(())) => None,
@@ -161,6 +183,12 @@ impl Process {
                 "could not verify Webhook process exit: {error}"
             )))
         })
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        self.cancel.cancel();
     }
 }
 
@@ -183,6 +211,7 @@ async fn drive(
     generation: u64,
     mut incoming: mpsc::Receiver<Request>,
     exited: watch::Sender<bool>,
+    cancel: CancellationToken,
 ) -> io::Result<()> {
     let mut output = child
         .stdin
@@ -196,6 +225,7 @@ async fn drive(
     let orderly = loop {
         let request = tokio::select! {
             biased;
+            _ = cancel.cancelled() => break false,
             _ = child.wait() => break false,
             request = incoming.recv() => match request {
                 Some(request) => request,
@@ -233,9 +263,14 @@ async fn drive(
                 continue;
             }
         };
-        let reply =
-            tokio::time::timeout_at(deadline, exchange(&mut output, &mut input, &frame, &bytes))
-                .await;
+        let reply = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => {
+                let _ = response.send(Err(connection_lost(sending)));
+                break false;
+            }
+            reply = tokio::time::timeout_at(deadline, exchange(&mut output, &mut input, &frame, &bytes)) => reply,
+        };
         let reply = match reply {
             Ok(Ok(reply)) => reply,
             _ => {

@@ -105,9 +105,11 @@ out="$(cd "$out" && pwd)"
 app="$out/$name"
 if [ "$target" = macos ]; then
     app+=.app
-    server_dir="$app/Contents/MacOS"
+    # Bundle metadata and revision selectors are resources. MacOS/ is
+    # reserved for nested code and rejects the extensionless selectors.
+    provider_dir="$app/Contents/Resources"
 else
-    server_dir="$app"
+    provider_dir="$app"
 fi
 work="$(mktemp -d "$out/.aleph-package.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
@@ -123,10 +125,10 @@ if [ "$target" = macos ]; then
 fi
 provider_hash="$(sha256_file "$provider")"
 webhook_hash="$(sha256_file "$webhook_provider")"
-stage_provider "$server_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash" terminal
-stage_provider "$server_dir" "$work" "$webhook_provider" "$target-$arch" "$version" "$webhook_protocol" "$webhook_hash" webhook
-select_provider "$server_dir" "$work" terminal
-select_provider "$server_dir" "$work" webhook
+stage_provider "$provider_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash" terminal
+stage_provider "$provider_dir" "$work" "$webhook_provider" "$target-$arch" "$version" "$webhook_protocol" "$webhook_hash" webhook
+select_provider "$provider_dir" "$work" terminal
+select_provider "$provider_dir" "$work" webhook
 
 case "$target" in
     macos)

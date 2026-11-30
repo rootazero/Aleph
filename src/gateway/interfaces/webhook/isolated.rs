@@ -10,7 +10,7 @@ use crate::gateway::channel::{
 use crate::gateway::webhook_receiver::{WebhookHandler, WebhookReceiver};
 use crate::sync_primitives::Arc;
 
-use super::process::{resolve_artifact, Connection, Process};
+use super::process::{resolve_artifact, Connection, Process, WebhookArtifact};
 use super::{delivery_hint, webhook_capabilities, WebhookChannelConfig};
 
 /// Core proxy for one Generic Webhook instance. The HTTP listener, signature
@@ -20,6 +20,7 @@ pub struct WebhookChannel {
     config: WebhookChannelConfig,
     state: ChannelState,
     process: Option<Process>,
+    prepared: Option<Process>,
     handler: Option<Arc<Receiver>>,
 }
 
@@ -36,8 +37,52 @@ impl WebhookChannel {
             config,
             state: ChannelState::new(100),
             process: None,
+            prepared: None,
             handler: None,
         }
+    }
+
+    pub(crate) fn running_artifact(&self) -> Option<WebhookArtifact> {
+        self.process
+            .as_ref()
+            .map(|process| process.artifact.clone())
+    }
+
+    pub(crate) fn config(&self) -> &WebhookChannelConfig {
+        &self.config
+    }
+
+    pub(crate) async fn prepare(
+        id: &ChannelId,
+        config: WebhookChannelConfig,
+        incumbent: &WebhookArtifact,
+        fallback: bool,
+    ) -> ChannelResult<Option<Self>> {
+        config.validate().map_err(ChannelError::ConfigError)?;
+        let revision = fallback.then(|| incumbent.revision.clone());
+        let artifact = resolve_artifact(revision).await?;
+        let same_bytes =
+            artifact.revision == incumbent.revision && artifact.digest == incumbent.digest;
+        if fallback && !same_bytes {
+            return Err(ChannelError::ConfigError(
+                "Previous Webhook artifact no longer matches its verified revision and digest"
+                    .into(),
+            ));
+        }
+        if !fallback && same_bytes {
+            return Ok(None);
+        }
+        let mut channel = Self::new(id.as_str(), config);
+        channel.prepared = Some(Process::spawn(artifact).await?);
+        Ok(Some(channel))
+    }
+
+    pub(crate) async fn discard_preflight(&mut self) -> ChannelResult<()> {
+        if let Some(process) = &mut self.prepared {
+            process.stop().await?;
+        }
+        self.prepared = None;
+        Ok(())
     }
 }
 
@@ -49,6 +94,10 @@ impl Channel for WebhookChannel {
 
     fn state(&self) -> &ChannelState {
         &self.state
+    }
+
+    fn as_any(&self) -> Option<&(dyn std::any::Any + Send + Sync)> {
+        Some(self)
     }
 
     async fn start(&mut self) -> ChannelResult<()> {
@@ -64,6 +113,7 @@ impl Channel for WebhookChannel {
 
     async fn stop(&mut self) -> ChannelResult<()> {
         self.handler = None;
+        self.discard_preflight().await?;
         if let Some(process) = &mut self.process {
             process.stop().await?;
         }
@@ -122,8 +172,10 @@ impl WebhookChannel {
                 "Previous Webhook process still belongs to this channel".into(),
             ));
         }
-        let artifact = resolve_artifact(None).await?;
-        self.process = Some(Process::spawn(artifact).await?);
+        self.process = Some(match self.prepared.take() {
+            Some(process) => process,
+            None => Process::spawn(resolve_artifact(None).await?).await?,
+        });
         let process = self
             .process
             .as_ref()

@@ -30,15 +30,10 @@
 //! allowed_senders = []
 //! ```
 //!
-//! ⚠️ Name the instance `webhook` (i.e. after its type) unless you know why not.
-//! [`WebhookChannelFactory::create`] hardcodes the runtime channel id to
-//! `"webhook"` and never sees the configured instance id, while `subsystems.rs`
-//! registers the per-channel policy block (`busy_input_mode`,
-//! `permission_level`, `tool_permissions`, `default_workspace`, slash access)
-//! under the *instance* id. Under any other name the two never meet and the
-//! whole policy block silently does nothing. This is not webhook-specific:
-//! `register_plain_channel!` discards the `ChannelConfig` it is handed, so every
-//! channel registered through it behaves the same way.
+//! Choose a distinct instance ID and route for each webhook declaration.
+//! The Gateway uses the instance ID for the Bound registration and policy.
+//! The public HTTP listener stays in Core. A trusted provider process handles
+//! JSON parsing and callback requests for each running instance.
 
 pub mod config;
 #[cfg(test)]

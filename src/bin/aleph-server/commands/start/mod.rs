@@ -4087,6 +4087,7 @@ async fn start_server_body(
         &event_bus,
         args.daemon,
         Some(app_config_for_reload),
+        channel_registry.clone(),
     )
     .await
     .map(|(_, handle)| handle);

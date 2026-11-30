@@ -37,7 +37,7 @@ use crate::capability::descriptor::{
 };
 use crate::capability::ownership::{OwnershipTree, VisibilityScope};
 use crate::capability::provider::{
-    ProviderHandle, ProviderId, ProviderLifecycle, ProviderState, ProviderTransport,
+    ProviderHandle, ProviderId, ProviderLifecycle, ProviderState,
 };
 use crate::sync_primitives::{Arc, Mutex};
 use binding::{
@@ -947,7 +947,7 @@ impl ChannelRegistry {
         let provider = ProviderHandle::new(ProviderLifecycle::new(
             ProviderId::new(format!("aleph/gateway/channels/{channel_id}"))
                 .map_err(|_| ChannelBindingError::InvalidContract)?,
-            ProviderTransport::InProcess,
+            contract.transport,
         ));
         match initial {
             ChannelInitialState::Discovered => {}
@@ -1035,11 +1035,15 @@ impl ChannelRegistry {
         let ownership = self.webhook_ownership.clone().ok_or_else(|| {
             ChannelError::Internal("Gateway Webhook ownership source unavailable".into())
         })?;
+        #[cfg(test)]
+        let schema = binding::ChannelLifecycleDeclarationV1::schema();
+        #[cfg(not(test))]
+        let schema = binding::ChannelLifecycleDeclarationV1::bridge_schema();
         let contract = ChannelLifecycleContract::new(
             OwnerRef::Runtime,
             LifetimeScope::Runtime,
             VisibilityScope::default(),
-            binding::ChannelLifecycleDeclarationV1::schema(),
+            schema,
             ProjectionMetadata::default(),
         )
         .map_err(|error| ChannelError::Internal(error.to_string()))?;
