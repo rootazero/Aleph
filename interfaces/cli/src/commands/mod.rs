@@ -16,6 +16,7 @@ pub mod config_cmd;
 pub mod connect;
 pub mod cron_cmd;
 pub mod daemon;
+pub(crate) mod desktop;
 pub mod doctor;
 pub mod gateway_cmd;
 pub mod health;
