@@ -1612,8 +1612,8 @@ mod tests {
             // column or a key the way the sites above can.
             ("src/tools/dispatch_verdict.rs", 1, 1),
             // COMPARE only from here on.
-            // PTY: addressed session, session listing and journal tombstone ownership.
-            ("src/gateway/handlers/pty.rs", 3, 0),
+            // PTY: addressed session and journal tombstone ownership.
+            ("src/gateway/handlers/pty.rs", 2, 0),
             ("src/teams/dispatcher/runner.rs", 2, 0),
             ("src/teams/scoped.rs", 1, 0),
             ("src/teams/broadcast/mod.rs", 1, 0),

@@ -1,5 +1,17 @@
 # S5 Terminal 保留入口验收 / Retained Terminal verification
 
+## Terminal 所有者调用点 / Terminal ownership call sites
+
+`a14554699` 移除了旧 `pty.list` 实现及其 ambient actor 调用。保留的两个调用分别比较当前会话所有者和进程日志中退出的会话所有者。测试台账据此从三处更新到两处。使用仓库实际扫描器编译同一个守卫，旧台账复现失败，更新后的台账通过。
+
+`a14554699` removed the legacy `pty.list` implementation and its ambient actor lookup. The two remaining uses compare ownership for an addressed session and for an exited session in the process journal. The test census now counts two. Running the same guard with the repository scanner reproduced the failure before the update and passed afterward.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Test-only patch from `e7edea0a0` | `ca8d1b73922d0c7d3e1ee5bcf4a417bebbf8655ca6662f3e85ba3e505e418045` |
+| Previous census failing | `db2653d5432a0f9ef87db8acaaf471c8dd3aa6150ba740c0175a141888ea1a30` |
+| Updated census passing | `ca666dd62cabc308480d1324377b1c5b89ea879f751d85c1de2dd6a299ef4eef` |
+
 ## Terminal 主题守卫复验 / Terminal topic guard verification
 
 扩大的 Gateway 回归发现 `PtyManager` 的动态事件参数让主题守卫无法解析原有两个发布点。将 `PTY_SCREEN_TOPIC` 和 `PTY_EXIT_TOPIC` 直接传给原有事件总线，沿用已有载荷、发布顺序和所有者分类。从 `692f1ba75` 应用下列补丁后重新编译，Terminal 管理器、事件分类、连接准入和 v1 路由共 70 项通过。默认忽略的一项真实 Chromium WebSocket 测试单独执行通过。
