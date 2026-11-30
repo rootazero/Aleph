@@ -1023,6 +1023,7 @@ fn handle_agent_trace_tool_lifecycle_takes_precedence() {
                 tool_name: "bash".into(),
                 input: serde_json::json!({"command": "ls"}),
                 duration_ms: 120,
+                scratchpad_completion_seq: None,
                 presentation: None,
             },
             result: aleph_protocol::AgentTraceToolResult::Success {

@@ -264,6 +264,7 @@ mod tests {
                 tool_name: "scratchpad".into(),
                 input: serde_json::json!({ "action": "complete_item" }),
                 duration_ms: 5,
+                scratchpad_completion_seq: None,
             },
             result: ToolResult::Success {
                 output: serde_json::json!({ "success": true, "progress": progress }),

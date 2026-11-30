@@ -35,6 +35,7 @@ fn full_run_trace_with(text_first: bool, salvage: bool) -> Vec<AgentTraceEvent> 
                     tool_name: "file_read".into(),
                     input: json!({ "path": path }),
                     duration_ms: ms,
+                    scratchpad_completion_seq: None,
                     presentation: None,
                 },
                 result: AgentTraceToolResult::Success {
@@ -417,6 +418,7 @@ fn a_replayed_run_counts_only_its_own_rows_in_the_turn_summary() {
                     tool_name: "bash".into(),
                     input: json!({"command": "ls"}),
                     duration_ms: 5,
+                    scratchpad_completion_seq: None,
                     presentation: None,
                 },
                 result: AgentTraceToolResult::Success {
@@ -482,6 +484,7 @@ fn bash_call(iteration: usize, id: &str) -> [AgentTraceEvent; 2] {
                 tool_name: "bash".into(),
                 input: json!({"command": "ls"}),
                 duration_ms: 5,
+                scratchpad_completion_seq: None,
                 presentation: None,
             },
             result: AgentTraceToolResult::Success {

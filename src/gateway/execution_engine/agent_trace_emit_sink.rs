@@ -46,8 +46,8 @@
 //!   lost `TurnStarted` (`NeedsResync`), but no client acts on it before Phase T.
 //! * A send with zero receivers (the drain already returned) is ignored,
 //!   exactly as `BroadcastCallback` ignores it.
-//! * It always forwards the original event to the inner sink, so trace
-//!   persistence + scratchpad progress are unaffected.
+//! * It always forwards the event to the inner sink. Scratchpad completions
+//!   get one run-scoped identity before live and persisted delivery.
 //! * On unattended runs `UnattendedRedactingSink` wraps OUTSIDE this sink
 //!   (`run_trace_sinks.rs::RunTraceSinks::build`), so every event is masked
 //!   before it is published; `RedactingEmitter` relies on that and passes
@@ -67,7 +67,7 @@
 //! bare log line before — the one signal in this domain that must not stay
 //! invisible.
 
-use crate::sync_primitives::Arc;
+use crate::sync_primitives::{Arc, AtomicU64, Ordering};
 use tokio::sync::broadcast;
 
 use crate::harness::trace::LoopTraceEvent;
@@ -111,14 +111,15 @@ pub(crate) const fn is_step_event(event: &LoopTraceEvent) -> bool {
 }
 
 /// Decorator over a parent [`TraceSink`] that mirrors step-relevant trace
-/// events onto the run's flow channel, while always forwarding the original
-/// event to the inner sink.
+/// events onto the run's flow channel and forwards every trace event to the
+/// inner sink.
 ///
 /// Holds only a [`broadcast::WeakSender`]: this sink never owns the channel,
 /// so a holder that outlives the run cannot delay the drain's `Closed`.
 pub struct AgentTraceEmitSink {
     inner: Arc<dyn TraceSink>,
     tx: broadcast::WeakSender<FlowStreamEvent>,
+    next_scratchpad_completion: AtomicU64,
 }
 
 impl AgentTraceEmitSink {
@@ -135,12 +136,36 @@ impl AgentTraceEmitSink {
         Self {
             inner,
             tx: tx.downgrade(),
+            next_scratchpad_completion: AtomicU64::new(1),
         }
     }
 }
 
 impl TraceSink for AgentTraceEmitSink {
     fn on_trace(&self, event: &LoopTraceEvent) {
+        let scratchpad_completion;
+        let event = match event {
+            LoopTraceEvent::ToolCallCompleted {
+                iteration,
+                call,
+                result,
+            } if call.tool_name == "scratchpad" => {
+                let mut call = call.clone();
+                // This identity is independent of provider tool IDs, which
+                // can collide after redaction. Delivery order is set downstream.
+                call.scratchpad_completion_seq = Some(
+                    self.next_scratchpad_completion
+                        .fetch_add(1, Ordering::Relaxed),
+                );
+                scratchpad_completion = LoopTraceEvent::ToolCallCompleted {
+                    iteration: *iteration,
+                    call,
+                    result: result.clone(),
+                };
+                &scratchpad_completion
+            }
+            _ => event,
+        };
         if is_step_event(event) {
             // `upgrade` fails once the run's strong senders are gone — the run
             // is over and its drain has (or is about to have) returned, so the

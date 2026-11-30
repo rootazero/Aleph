@@ -1533,6 +1533,7 @@ mod tests {
                     tool_name: "file_edit".into(),
                     input: json!({}),
                     duration_ms: 3,
+                    scratchpad_completion_seq: None,
                     presentation: None,
                 },
                 result: aleph_protocol::AgentTraceToolResult::Success {
@@ -1815,6 +1816,88 @@ mod tests {
         assert_eq!(events[1]["kind"], reasoning.kind());
         assert_eq!(events[1]["iteration"], 1);
         assert_eq!(events[1]["text"], "Checking the timezone handling first.");
+    }
+
+    #[tokio::test]
+    async fn scratchpad_completions_keep_distinct_identity_after_tool_id_redaction() {
+        use crate::harness::trace::{LoopTraceEvent, ToolCallEndEvent};
+        use crate::orchestrator::dispatch::FlowStreamEvent;
+
+        let db = Arc::new(StateDatabase::in_memory().unwrap());
+        db.insert_agent_task(&AgentTask::new(
+            "run-scratchpad",
+            "s",
+            "coder",
+            "x",
+            RiskLevel::Low,
+        ))
+        .await
+        .unwrap();
+        let probe =
+            crate::gateway::execution_engine::PersistenceProbe::new(db.clone(), "run-scratchpad");
+        let (tx, mut rx) = crate::orchestrator::flow_event_channel();
+        let sinks =
+            crate::gateway::execution_engine::RunTraceSinks::build(probe.sink(), None, &tx, true);
+        let ids = [
+            "sk-abcdefghijklmnopqrstuvwxyz0123456789",
+            "sk-zyxwvutsrqponmlkjihgfedcba9876543210",
+        ];
+        let mut live = Vec::new();
+        for id in ids {
+            sinks
+                .run_sink()
+                .on_trace(&LoopTraceEvent::ToolCallCompleted {
+                    iteration: 1,
+                    call: ToolCallEndEvent {
+                        tool_id: id.into(),
+                        tool_name: "scratchpad".into(),
+                        input: json!({"action": "set_plan"}),
+                        duration_ms: 1,
+                        scratchpad_completion_seq: None,
+                    },
+                    result: crate::tools::runtime::ToolResult::Success {
+                        output: json!({"success": true}),
+                    },
+                });
+            let FlowStreamEvent::Trace(event) = rx.try_recv().unwrap() else {
+                panic!("expected a live tool completion");
+            };
+            live.push(serde_json::to_value(event).unwrap());
+        }
+        assert!(rx.try_recv().is_err());
+        probe.drain().await;
+
+        let temp = TempDir::new().unwrap();
+        let sessions = session_store(&temp);
+        let key = SessionKey::main("conv-scratchpad");
+        seed_session(&sessions, &key, "u-alice", &["run-scratchpad"]).await;
+        let response = CALLER_USER
+            .scope(
+                Some("u-alice".into()),
+                handle_by_runs(
+                    req(json!({
+                        "session_key": key.to_key_string(),
+                        "run_ids": ["run-scratchpad"],
+                    })),
+                    db,
+                    sessions,
+                ),
+            )
+            .await;
+        let replayed = response.result.expect("authorized trace replay");
+        assert_eq!(replayed["runs"]["run-scratchpad"], json!(live));
+        let masked_id = &live[0]["call"]["tool_id"];
+        assert_eq!(masked_id, &live[1]["call"]["tool_id"]);
+        assert!(masked_id.as_str().unwrap().contains("REDACTED"));
+        for id in ids {
+            assert!(!replayed.to_string().contains(id));
+        }
+        let completion_identity = |event: &Value| {
+            event["call"]["scratchpad_completion_seq"]
+                .as_u64()
+                .expect("scratchpad completion has a numeric run-owned identity")
+        };
+        assert_ne!(completion_identity(&live[0]), completion_identity(&live[1]));
     }
 
     /// End to end on an unattended run: a PEM-bearing thinking block goes

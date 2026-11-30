@@ -709,6 +709,7 @@ fn a_tool_call_completed_with_a_presentation_lands_it_on_the_row() {
                     tool_name: "file_edit".into(),
                     input: json!({"file_path": "a.rs"}),
                     duration_ms: 9,
+                    scratchpad_completion_seq: None,
                     presentation: Some(Presentation::FileChanges {
                         changes: vec![FileChange::unavailable(
                             "a.rs",

@@ -259,6 +259,9 @@ pub struct ToolCallEndEvent {
     pub tool_name: String,
     pub input: Value,
     pub duration_ms: u64,
+    /// Assigned by the gateway before sending the completion to both trace legs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratchpad_completion_seq: Option<u64>,
 }
 
 #[cfg(test)]

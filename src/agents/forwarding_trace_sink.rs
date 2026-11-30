@@ -250,6 +250,7 @@ mod tests {
                 tool_name: "grep".into(),
                 input: serde_json::json!({}),
                 duration_ms: 42,
+                scratchpad_completion_seq: None,
             },
             result: crate::tools::runtime::ToolResult::Success {
                 output: serde_json::json!({"hits": 3}),

@@ -103,6 +103,7 @@ pub(super) async fn mount_addressed_reads(
                     tool_name: "file_read".into(),
                     input: input.clone(),
                     duration_ms: 3,
+                    scratchpad_completion_seq: None,
                     presentation: None,
                 },
                 result: AgentTraceToolResult::Success {
