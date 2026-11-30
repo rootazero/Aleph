@@ -154,13 +154,22 @@ def pick_attachment(desktop, pid, path):
     keys(pid, f'''
       set focusedField to value of attribute "AXFocusedUIElement"
       if role of focusedField is not "AXTextField" and role of focusedField is not "AXComboBox" then error "Folder path field is not focused"
-      set value of focusedField to {json.dumps(str(path.parent))}
+      set value of focusedField to {json.dumps(str(path.parent) + '/')}
       key code 36
+      delay 0.5
+      key code 19 using {{command down}}
     ''')
-    choice = native_text(desktop, pid, 'desktop-attachment-choice', re.compile(re.escape(path.name), re.I))
+    choice = native_text(desktop, pid, 'desktop-attachment-choice', re.compile(re.escape(path.stem), re.I))
     native_input(desktop, pid, 'click', choice)
     button = native_text(desktop, pid, 'desktop-attachment-open', re.compile(r'^Open$'))
     native_input(desktop, pid, 'click', button)
+    keys(pid, '''
+      repeat 30 times
+        if not (exists sheet 1 of window 1) then exit repeat
+        delay 0.2
+      end repeat
+      if exists sheet 1 of window 1 then error "Open panel remained open after selection"
+    ''')
     native_text(desktop, pid, 'desktop-attachment-draft', re.compile(re.escape(path.name), re.I))
     composer = native_text(desktop, pid, 'desktop-attachment-composer', re.compile(r'Message Aleph', re.I))
     native_input(desktop, pid, 'click', composer)
