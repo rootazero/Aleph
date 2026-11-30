@@ -86,6 +86,8 @@ Windows-test 的专用诊断包通过同账户 Named Pipe、并发、EOF、清�
 
 macOS Local 原生 Chat 已用系统 Open 面板选取真实附件，发送后在 Core 归档复验会话与原始字节。实际 Write/Edit 进入 Chromium 富转录，重启后回到同一会话并复验发送唯一性。 / macOS Local Chat selected a real attachment through the system Open panel and verified the archived session and file bytes in Core. Actual Write/Edit appeared in the rich Chromium transcript, which recovered the same session and verified a single send after restart. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
 
+真实扩展管理操作禁用或移除模块后，资产 URL 返回 `404`。已打开的模块化 DOM 页面在 5 秒观察期内仍保留原内容，`unmount` 为 0。刷新取得新 Core 快照后模块不再挂载。即时撤销仍有缺口。 / The real management action withdrew the asset, while the already mounted DOM remained visible without an unmount callback during the five-second observation. A fresh authenticated snapshot after reload omitted the plugin. Live withdrawal remains open. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#已挂载扩展撤销--withdrawal-of-a-mounted-extension)
+
 旧 Chat Canvas 已在宽屏原生 TLS 验证工作区入口、operator 创建与改名、刷新读回、独立 member 列表隔离。候选 Canvas 和原生会话文件保存仍需分别验收。 / The wide legacy workspace Canvas verified operator create and rename, reload readback and member list isolation over native TLS. Candidate Canvas and native conversation-file saving remain separate acceptance items. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-canvas-receipt.md)
 
 会话文件面板在 390 px 可信代理 TLS 验证四条记录、Markdown/PNG/JPEG 预览、47 字节下载与成员访问 404。原生会话文件预览和保存按平台单独验收。 / The compact browser conversation file view verified four rows, Markdown/PNG/JPEG previews, exact downloaded bytes and member denial. Native file previews and saves are checked per platform. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md#390-px-会话文件--conversation-files-at-390-px)

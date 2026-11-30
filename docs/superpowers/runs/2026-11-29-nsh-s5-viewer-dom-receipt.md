@@ -87,4 +87,22 @@ Gateway 测试与浏览器脚本均通过。构建脚本的出处清单采用共
 | 就地升级 RPC 和版本化资产 / Upgrade RPC and versioned assets | `a74b59e889af94d5641b7ca60439eb6953a48b5cc6944c98ef4e3b48ed29bc76` |
 | 浏览器与 Core 退出日志 / Browser and Core shutdown log | `9c5a5f61bdf6f4652cada788be70ccab0a7febd75ab9a8ba3c243dbe29a5c8c3` |
 
-同一宽屏夹具另测就地升级。更新本地市场索引和清单后，由独立、已配对的 operator WebSocket 调用 `plugin.marketplace.update` 和 `plugin.update`。Core 确认同一 `g:qa-catalog-s6` 从 `1.0.0` 到 `2.0.0`，`runtimeError: null`。旧资产立即返回 `404`，新资产返回 `200` 和匹配字节。再从页面移除，新资产回到 `404`，浏览器和 Core 退出 `0`。旧 Settings 页「刷新索引」调用市场索引 RPC，已验证的就地升级通过插件 RPC 执行。 / A separate wide run exercised in-place upgrade. An independently paired operator connection refreshed the local market and invoked `plugin.update` after the fixture index and manifest advanced. Core reported the same installed selector moving from `1.0.0` to `2.0.0` with no runtime error. The old URL returned `404` and the new URL served the expected bytes. Removing through the UI withdrew the new URL, and browser QA and Core exited `0`. The legacy Settings refresh action invokes the marketplace index RPC. The version replacement was verified through the plugin RPC.
+### 已挂载扩展撤销 / Withdrawal of a mounted extension
+
+在 1100 px Chromium 和隔离的原生 TLS Gateway 中，从正式 `/extensions` 安装本地市场的测试模块。第二个同源页面使用 opt-in `panel-modular` 渲染资产。文档、浏览器配对、`panel.capabilities.snapshot`、模块发布及 SRI 加载使用真实 Gateway。仅测试页面覆盖了 opt-in JS/Wasm 文件并注入 loader 入口。为适配 Playwright 传输限制，测试 Wasm 去除调试节并关闭 compact imports。 / Chromium installed a local fixture module from the served `/extensions` page and opened it in a second same-origin tab using the opt-in modular renderer. The document, authenticated snapshot, publication and module load were exercised against the real Gateway. The fixture overlaid the opt-in assets and installed the loader entry for that tab.
+
+管理页面每次禁用或移除后，规范模块 URL 立即变为 `404`。已打开的第二页在两次各 5 秒的观察期内均保留内容，计数为 `mounts: 1, unmounts: 0`。每次刷新建立新连接后，实际 snapshot 中已无该插件，页面没有再挂载。浏览器和 Core 退出 0。用户操作触发的即时卸载仍是迁移门槛。 / After each disable or removal, the canonical module URL returned `404`. The existing tab retained its content with one mount and zero unmounts in both five-second observation windows. After each reload, a fresh Core snapshot omitted the plugin and the page did not mount it. Browser and Core exited 0. Live teardown after a management action remains a cutover requirement.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core | `e57a165f78b7bc12100efe94708a77e629917b5208fb30b46c8447d8ad9a292a` |
+| 模块化 Shell Wasm / Modular shell Wasm | `1c31e9bfb88ddcb1bebc3de1f704f8eb11819c1df6c7a0e67d8f40391ded12a8` |
+| 管理与资产回执 / Management and asset results | `b8999661a22f748f05d9d806890175541c14858a4cae32f7da417ff522cc1ece` |
+| 实际挂载与卸载计数 / Observed mount and unmount counts | `842f8ba686643d04801d1c5bea500c6a4a68a654331f82c846968fbd79a8ef4e` |
+| Browser log | `9c5a5f61bdf6f4652cada788be70ccab0a7febd75ab9a8ba3c243dbe29a5c8c3` |
+| Python fixture | `218596c761eaf4d3d47f3a3069d3861e7d51dc1e220076953e4d1cd366e3df21` |
+| Browser fixture | `a6ba1ebcf7308e1e29be3e63ca157f7d0a6bf33281fde955099bb2403145262a` |
+
+### 同版本选择器升级 / Upgrade under the same selector
+
+另一个宽屏夹具验证就地升级。更新本地市场索引和清单后，由独立、已配对的 operator WebSocket 调用 `plugin.marketplace.update` 和 `plugin.update`。Core 确认同一 `g:qa-catalog-s6` 从 `1.0.0` 到 `2.0.0`，`runtimeError: null`。旧资产立即返回 `404`，新资产返回 `200` 和匹配字节。再从页面移除，新资产回到 `404`，浏览器和 Core 退出 `0`。旧 Settings 页「刷新索引」调用市场索引 RPC，已验证的就地升级通过插件 RPC 执行。 / A separate wide run exercised in-place upgrade. An independently paired operator connection refreshed the local market and invoked `plugin.update` after the fixture index and manifest advanced. Core reported the same installed selector moving from `1.0.0` to `2.0.0` with no runtime error. The old URL returned `404` and the new URL served the expected bytes. Removing through the UI withdrew the new URL, and browser QA and Core exited `0`. The legacy Settings refresh action invokes the marketplace index RPC. The version replacement was verified through the plugin RPC.
