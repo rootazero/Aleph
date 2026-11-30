@@ -3,7 +3,7 @@
 # aleph-server and its terminal companion.
 #
 #   scripts/nsh_package.sh --target <macos|windows|linux> --out <dir>
-#                          [--server <path> --provider <path>] [--bridge <path>]
+#                          [--server <path> --provider <path> --webhook-provider <path>] [--bridge <path>]
 #
 # Output: `nsh package`'s app (<dir>/Aleph.app on macOS, <dir>/Aleph/ on
 # Windows and Linux) with aleph-server beside the app's executable (on macOS
@@ -12,11 +12,11 @@
 # the helpers and then the app are signed again (ad hoc), keeping the app's
 # entitlements; without that the bundle no longer verifies and the updater
 # refuses to install it. `--server` and `--bridge` use prebuilt binaries
-# instead of building them. A prebuilt server requires a matching `--provider`.
+# instead of building them. A prebuilt server requires matching `--provider` and `--webhook-provider` inputs.
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path>] [--bridge <path>]" >&2
+    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --webhook-provider <path>] [--bridge <path>]" >&2
     exit 2
 }
 
@@ -29,12 +29,14 @@ target=""
 out=""
 server=""
 provider=""
+webhook_provider=""
 bridge=""
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) target="${2:-}"; shift 2 || usage ;;
         --out) out="${2:-}"; shift 2 || usage ;;
         --server) server="${2:-}"; shift 2 || usage ;;
+        --webhook-provider) webhook_provider="${2:-}"; shift 2 || usage ;;
         --provider) provider="${2:-}"; shift 2 || usage ;;
         --bridge) bridge="${2:-}"; shift 2 || usage ;;
         *) usage ;;
@@ -45,7 +47,9 @@ case "$target" in
     *) usage ;;
 esac
 [ -n "$out" ] || usage
-if [[ -n "$server" && -z "$provider" || -z "$server" && -n "$provider" ]]; then usage; fi
+if [[ -n "$server" || -n "$provider" || -n "$webhook_provider" ]]; then
+    [[ -n "$server" && -n "$provider" && -n "$webhook_provider" ]] || usage
+fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 source "$root/scripts/install.sh"
@@ -70,9 +74,10 @@ exe_suffix=""
 
 protocol="$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' "$root/shared/protocol/src/terminal_provider.rs")"
 
+webhook_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-webhook-provider-ipc/src/lib.rs")"
 if [ -z "$server" ]; then
     ALEPH_TERMINAL_PROVIDER_REVISION="$version" cargo build --locked --release \
-        -p alephcore -p aleph-terminal-provider --bin aleph-server --bin aleph-terminal-provider \
+        -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider --bin aleph-server --bin aleph-terminal-provider --bin aleph-webhook-provider \
         --manifest-path "$root/Cargo.toml"
     # The workspace may build into a shared target directory; ask cargo
     # where. JSON escapes Windows backslashes, which Git Bash reads as `/`.
@@ -80,9 +85,11 @@ if [ -z "$server" ]; then
         sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's/\\\\/\//g')"
     server="$target_dir/release/aleph-server$exe_suffix"
     provider="$target_dir/release/aleph-terminal-provider$exe_suffix"
+    webhook_provider="$target_dir/release/aleph-webhook-provider$exe_suffix"
 fi
 [ -f "$server" ] || fail "aleph-server not found at $server"
 [ -f "$provider" ] || fail "aleph-terminal-provider not found at $provider"
+[ -f "$webhook_provider" ] || fail "aleph-webhook-provider not found at $webhook_provider"
 if [ "$target" = "macos" ]; then
     if [ -z "$bridge" ]; then
         (cd "$root/desktop/macos/bridge" && swift build -c release --product AlephBridge)
@@ -110,10 +117,16 @@ if [ "$target" = macos ]; then
     install -m 755 "$provider" "$work/aleph-terminal-provider"
     provider="$work/aleph-terminal-provider"
     codesign --force --sign - --identifier ai.aleph.terminal-provider "$provider"
+    install -m 755 "$webhook_provider" "$work/aleph-webhook-provider"
+    webhook_provider="$work/aleph-webhook-provider"
+    codesign --force --sign - --identifier ai.aleph.webhook-provider "$webhook_provider"
 fi
 provider_hash="$(sha256_file "$provider")"
-stage_terminal_provider "$server_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash"
-select_terminal_provider "$server_dir" "$work"
+webhook_hash="$(sha256_file "$webhook_provider")"
+stage_provider "$server_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash" terminal
+stage_provider "$server_dir" "$work" "$webhook_provider" "$target-$arch" "$version" "$webhook_protocol" "$webhook_hash" webhook
+select_provider "$server_dir" "$work" terminal
+select_provider "$server_dir" "$work" webhook
 
 case "$target" in
     macos)
@@ -164,7 +177,7 @@ case "$target" in
                 (cd "$out" && MSYS2_ARG_CONV_EXCL=/O "$iscc" "/O$installer_dir" "$name.iss")
                 [ -s "$out/$name-setup.exe" ] || fail "Inno Setup did not write $name-setup.exe"
             else
-                echo "nsh_package: removed the installer built without aleph-server (Inno Setup not found)" >&2
+                echo "nsh_package: removed the installer built without aleph-server or its providers (Inno Setup not found)" >&2
             fi
         fi
         ;;
