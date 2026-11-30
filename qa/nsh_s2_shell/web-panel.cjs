@@ -1728,13 +1728,22 @@ async function verifyGatewayBehavior(page, frames, step, shot, legacyWidth) {
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function openSettingsBookmark(page, section, action, { reload = false } = {}) {
-  await page.setViewportSize({ width: 390, height: 844 });
+async function openSettingsBookmark(page, section, action, { reload = false, legacyWidth } = {}) {
+  if (legacyWidth === undefined) await page.setViewportSize({ width: 390, height: 844 });
   const entry = new URL('/v1/panel/#/settings', page.url());
   const bookmark = new URL(`#/settings/${section}`, entry);
   const button = page.getByRole('button', { name: action, exact: true });
   const menu = page.getByLabel('Move Capabilities up', { exact: true });
-  await page.goto(bookmark.href);
+  if (legacyWidth === undefined) {
+    await page.goto(bookmark.href);
+  } else {
+    await page.goto(entry.href);
+    await menu.waitFor();
+    const oldPath = `/settings/${section}`;
+    const response = await page.goto(new URL(oldPath, entry).href);
+    assert.equal(new URL(response.request().redirectedFrom().url()).pathname, oldPath);
+    assert.equal(page.url(), bookmark.href);
+  }
   await button.waitFor();
   assert.equal(await menu.count(), 0, `${section} also rendered the Settings landing page`);
   await page.goBack();
@@ -1748,8 +1757,10 @@ async function openSettingsBookmark(page, section, action, { reload = false } = 
   return bookmark.hash;
 }
 
-async function verifyEmbeddingSettings(page, frames, step, shot) {
-  const route = await openSettingsBookmark(page, 'embedding-providers', 'Open embedding providers');
+async function verifyEmbeddingSettings(page, frames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'embedding-providers', 'Open embedding providers', {
+    reload: legacyWidth !== undefined, legacyWidth,
+  });
   await page.getByText('Primary fixture embedder', { exact: true }).waitFor();
   await page.getByText('s5-secondary-embedding · 8 dimensions', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Set Secondary fixture embedder as active embedding provider' }).click();
@@ -1764,11 +1775,12 @@ async function verifyEmbeddingSettings(page, frames, step, shot) {
   assert.deepEqual(frames[2].response.result.filter(row => row.is_active).map(row => row.id),
     ['s5-embed-secondary']);
   await page.screenshot({ path: shot('embedding-settings-narrow') });
-  step('embedding_settings', { active: 's5-embed-secondary', narrowWidth: 390, credentialRedacted: true, route });
+  const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: legacyWidth, legacyBookmark: true };
+  step('embedding_settings', { active: 's5-embed-secondary', ...viewport, credentialRedacted: true, route });
 }
 
-async function verifyProviderSettings(page, frames, step, shot) {
-  const route = await openSettingsBookmark(page, 'providers', 'Open model providers', { reload: true });
+async function verifyProviderSettings(page, frames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'providers', 'Open model providers', { reload: true, legacyWidth });
   await page.getByText('anthropic · Default', { exact: true }).waitFor();
   await page.getByRole('button', { name: 's5-secondary', exact: true }).click();
   await page.getByText('s5-secondary-model', { exact: true }).waitFor();
@@ -1790,8 +1802,9 @@ async function verifyProviderSettings(page, frames, step, shot) {
     assert.ok(rows.every(row => row.api_key === undefined));
   }
   await page.screenshot({ path: shot('provider-settings-narrow') });
-  step('provider_settings', { defaultProvider: 's5-secondary', narrowWidth: 390, credentialRedacted: true, route, reloaded: true });
-  await page.setViewportSize({ width: 1100, height: 720 });
+  const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: legacyWidth, legacyBookmark: true };
+  step('provider_settings', { defaultProvider: 's5-secondary', ...viewport, credentialRedacted: true, route, reloaded: true });
+  if (legacyWidth === undefined) await page.setViewportSize({ width: 1100, height: 720 });
 }
 
 async function verifyExecutionSettings(page, frames, step, shot) {
@@ -2168,6 +2181,12 @@ async function run(fixturePath) {
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, logRequests, step, shot);
     if (fixture.preview_bookmarks && fixture.gateway_behavior) {
       await verifyGatewayBehavior(page, behaviorFrames, step, shot, width);
+      report.ok = true;
+      return;
+    }
+    if (fixture.preview_bookmarks && (providerSettingsFrames || embeddingSettingsFrames)) {
+      if (providerSettingsFrames) await verifyProviderSettings(page, providerSettingsFrames, step, shot, width);
+      if (embeddingSettingsFrames) await verifyEmbeddingSettings(page, embeddingSettingsFrames, step, shot, width);
       report.ok = true;
       return;
     }
