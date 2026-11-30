@@ -309,6 +309,37 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
   await app.waitFor("No scheduled jobs.");
 });
 
+test("Scheduled job notifications refresh the current job and defer reads while editing", async () => {
+  const job = { id: "cron-live", name: "Original reminder", enabled: false, parked: false,
+    schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main",
+    session_target: "isolated", prompt: "Reminder" };
+  let durationMs = 1200;
+  const app = await openPanel({ host: { handlers: gateway({
+    "cron.list": () => ({ jobs: [{ ...job }] }),
+    "cron.runs": () => ({ runs: [{ id: "run-qa", status: "ok", started_at: 1700000000000, duration_ms: durationMs }] }),
+  }) } });
+  const notify = () => app.host.send("aleph.event", { topic: "cron.job.changed", data: { job_id: job.id } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open scheduled jobs");
+  await app.waitFor("Original reminder · Disabled");
+  await app.press("label:Open scheduled job Original reminder");
+  await app.waitFor("1200 ms");
+  durationMs = 1900;
+  await notify();
+  await app.waitFor("1900 ms");
+  await app.press("Edit scheduled job");
+  await app.waitFor("Save job changes");
+  const before = rpcCalls(app, "cron.list");
+  job.name = "Renamed elsewhere";
+  await notify();
+  await notify();
+  expect(rpcCalls(app, "cron.list")).toBe(before);
+  expect(app.shows("Save job changes")).toBe(true);
+  await app.press("Return to scheduled jobs");
+  await app.waitFor("Renamed elsewhere");
+  expect(rpcCalls(app, "cron.list")).toBe(before + 1);
+});
+
 test("Scheduled job editor preserves a single-time schedule when only the name changes", async () => {
   const created = { id: "new-qa-job", parked: false } as Record<string, unknown>;
   const app = await openPanel({ host: { handlers: gateway({

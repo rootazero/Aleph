@@ -721,7 +721,6 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         | "acp.sessions.changed"
         | "gateway.token.rotated"
         | "gateway.device.revoked"
-        | "cron.job.changed"
         | "heartbeat.task.changed"
         // The 2-segment team-LIST invalidation (`GatewayEventFrame::TeamChanged`,
         // carrying only a team id + change kind): it names no team the grammar
@@ -783,8 +782,10 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
             SessionIdentity::OperatorOnly
         }
 
-        // Installation uses an operator RPC and its progress can contain host diagnostics.
-        crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC => SessionIdentity::OperatorOnly,
+        // These notifications carry data from operator-only RPC families.
+        crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC | "cron.job.changed" => {
+            SessionIdentity::OperatorOnly
+        }
 
         // The `workspace.` RPC family is admin-gated in `method_admin.rs` so a
         // member cannot enumerate workspaces; broadcasting the ids on the event
@@ -3454,10 +3455,10 @@ mod tests {
                 // withholds from a member, so the event plane must not
                 // volunteer them. See the frame's own doc.
                 GatewayEventFrame::WorkspaceChanged { .. } => SessionIdentity::OperatorOnly,
+                GatewayEventFrame::CronJobChanged { .. } => SessionIdentity::OperatorOnly,
                 GatewayEventFrame::AcpSessionsChanged
                 | GatewayEventFrame::TokenRotated
                 | GatewayEventFrame::DeviceRevoked { .. }
-                | GatewayEventFrame::CronJobChanged { .. }
                 | GatewayEventFrame::HeartbeatTaskChanged { .. }
                 | GatewayEventFrame::TeamChanged { .. }
                 | GatewayEventFrame::SurfaceNotify { .. } => SessionIdentity::Global,
