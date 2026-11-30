@@ -33,6 +33,19 @@ Chromium tested the bare and malformed-fragment Viewer links, including reload, 
 | 实际资源 / Served `/aleph_panel_bg.wasm` | `10d0d6317cb93404c800113bcd96fc06db9c0dea25f0d705930236e1f7b286e3` |
 | 四组浏览器结果 / Four browser results | `27a5a491991e2a0e8019a73b38dae45381bb6e92d35d0155c159639d18ef35d7` |
 
+### 有效 grant 与关闭绑定标签 / Valid grant and bound target close
+
+在同一 macOS 归档、解包 Core 和隔离原生 TLS 上，默认 Chromium HTTP/2 的 Viewer 页面返回 200，同源 `POST /viewer/browser/consume` 返回 403。强制 Chromium 使用 HTTP/1.1 的对照完成真实 grant 兑换、WebSocket 101、`auth_ok` 和 JPEG 首帧。驱动只关闭与资源绑定 ID 一致的唯一标签，15 ms 后收到匹配的 `target_closed`，浏览器画面消失。Playwright 和 Core 均退出 0。
+
+With the same archive and extracted Core over isolated native TLS, the default Chromium HTTP/2 connection received 200 for the Viewer page and 403 for the same-origin nonce consume request. For the HTTP/1.1 control, a real grant exchanged successfully and the browser received WebSocket 101, `auth_ok` and a JPEG frame. The driver closed the one matching bound tab. The matching `target_closed` event arrived 15 ms later, and the browser removed the image. Playwright and Core both exited 0.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| HTTP/2 response evidence | `662bbbf64d153dc0d3267d7be997407977ba153bfea2eb4e4b85c527ad524237` |
+| HTTP/1.1 response and frame types | `6b5169efd05b10b4cd7f8f38dbbe97ded2b9ab47f23a39e4bd647b161e6ffc1c` |
+| HTTP/1.1 lifecycle transcript | `0adbc509c096f22f70e3ea31d5a073922997b039119cdac5d23a4770b8592377` |
+| HTTP/1.1 browser entry report | `8f6f4f5120d07076b96ccbd35843450d328fa97e98ad242cb0240eeb77d8b112` |
+
 ## 真实 Gateway 发布件 / Live Gateway publication
 
 `build-panel-live.mjs` 构建 `panel-modular` Leptos Shell，`cargo test --locked -p alephcore --test panel_http_publication panel_asset_live_gateway_fixture -- --ignored --nocapture` 启动真实 Gateway，`test-panel-live.mjs` 用 Chromium 连接生产 `/ws` 和 `/tabs` 路由。扩展包由测试夹具发布。/ A fresh `panel-modular` Leptos build and real Gateway served the test publication through the production `/ws` and `/tabs` routes.
