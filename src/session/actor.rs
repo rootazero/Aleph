@@ -15,13 +15,14 @@ use crate::session::events::{
 };
 use crate::session::observer::SessionEventObserver;
 use crate::session::service::{SessionError, SessionId};
-use crate::session::store::SessionEventStore;
+use crate::session::store::{SessionEventStore, ToolExecutionAppend};
+use crate::session::tool_execution::ToolExecutionCommit;
 
 /// How long an idle actor survives before self-terminating.
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 pub enum ActorCommand {
-    /// The only write command. Append `events` at consecutive seqs and apply
+    /// Append `events` at consecutive seqs and apply
     /// `retire` in ONE store transaction. The reply carries every seq
     /// allocated, in batch order (empty when the batch only retires). A
     /// single event is a batch of one — there is no separate single-event
@@ -30,6 +31,10 @@ pub enum ActorCommand {
         events: Vec<SessionEvent>,
         retire: Option<Retire>,
         reply: oneshot::Sender<Result<Vec<EventSeq>, SessionError>>,
+    },
+    CommitToolExecution {
+        event: SessionEvent,
+        reply: oneshot::Sender<Result<ToolExecutionCommit, SessionError>>,
     },
     GetEvents {
         from: Option<EventSeq>,
@@ -189,6 +194,32 @@ impl SessionActor {
         }
     }
 
+    async fn handle_commit_tool_execution(
+        &mut self,
+        event: SessionEvent,
+        reply: oneshot::Sender<Result<ToolExecutionCommit, SessionError>>,
+    ) -> bool {
+        let at = now_ms();
+        let result = match self.store.append_tool_execution(&self.id, &event, at).await {
+            Ok(ToolExecutionAppend::Committed(seq)) => {
+                self.finish_emitted(seq, event, at);
+                Ok(ToolExecutionCommit::Committed)
+            }
+            Ok(ToolExecutionAppend::Reconciled(seq)) => {
+                self.finish_emitted(seq, event, at);
+                Ok(ToolExecutionCommit::Reconciled)
+            }
+            Ok(ToolExecutionAppend::AlreadyRecorded) => Ok(ToolExecutionCommit::AlreadyRecorded),
+            Err(error) => Err(error),
+        };
+        let wrote = matches!(
+            result,
+            Ok(ToolExecutionCommit::Committed | ToolExecutionCommit::Reconciled)
+        );
+        let _ = reply.send(result);
+        wrote
+    }
+
     /// Common post-append success path, once per appended row, in seq order:
     /// `head_seq`, the observer, the broadcast. The reply is the handler's
     /// job: a batch replies once for all its rows.
@@ -245,6 +276,11 @@ impl SessionActor {
                             idle_deadline = Instant::now() + self.idle_timeout;
                         }
                     }
+                    Some(ActorCommand::CommitToolExecution { event, reply }) => {
+                        if self.handle_commit_tool_execution(event, reply).await {
+                            idle_deadline = Instant::now() + self.idle_timeout;
+                        }
+                    }
                     Some(ActorCommand::GetEvents { from, to, reply }) => {
                         let result = self.store.load_events_range(&self.id, from, to).await;
                         let _ = reply.send(result);
@@ -283,6 +319,9 @@ impl SessionActor {
                             // what keeps it from being forgotten here.
                             ActorCommand::EmitBatch { events, retire, reply } => {
                                 self.handle_emit_batch(events, retire, reply).await;
+                            }
+                            ActorCommand::CommitToolExecution { event, reply } => {
+                                self.handle_commit_tool_execution(event, reply).await;
                             }
                             ActorCommand::GetEvents { from, to, reply } => {
                                 let result =

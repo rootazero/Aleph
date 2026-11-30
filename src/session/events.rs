@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::session::tool_execution::{
+    ToolExecutionAttempt, ToolExecutionKey, ToolExecutionSettlement,
+};
 use crate::tools::descriptor::ToolCallIdentity;
 
 /// Wire-safe owner identity for durable capability claims.
@@ -633,6 +636,23 @@ pub enum SessionEvent {
         identity: Option<ToolCallIdentity>,
         at: Timestamp,
     },
+    /// Fence marker. Appended in the same batch immediately after its request.
+    ToolExecutionTracked {
+        key: ToolExecutionKey,
+        parent: Option<ToolExecutionKey>,
+        at: Timestamp,
+    },
+    ToolExecutionAdmitted {
+        key: ToolExecutionKey,
+        attempt: ToolExecutionAttempt,
+        at: Timestamp,
+    },
+    ToolExecutionSettled {
+        key: ToolExecutionKey,
+        attempt_id: uuid::Uuid,
+        settlement: ToolExecutionSettlement,
+        at: Timestamp,
+    },
     /// The durable post-guardrail input that actually reached the tool handler
     /// for a dispatched call (Phase 2B safe-replay marker). Written by the
     /// harness AFTER the tool-call guardrail, the before-tool hooks, and the
@@ -862,6 +882,9 @@ pub const fn durability_of(event: &SessionEvent) -> Durability {
     match event {
         SessionEvent::ToolCallRequested { .. }
         | SessionEvent::ToolCallEffectiveInput { .. }
+        | SessionEvent::ToolExecutionTracked { .. }
+        | SessionEvent::ToolExecutionAdmitted { .. }
+        | SessionEvent::ToolExecutionSettled { .. }
         | SessionEvent::RunStarted { .. }
         | SessionEvent::ResumeAttempted { .. }
         | SessionEvent::UserMessage { .. } => Durability::Barrier,
@@ -1037,6 +1060,48 @@ pub(crate) mod fixtures {
                     name: "bash".into(),
                     input: serde_json::json!({}),
                     at: 0,
+                },
+            ),
+            (
+                "ToolExecutionTracked",
+                SessionEvent::ToolExecutionTracked {
+                    key: ToolExecutionKey {
+                        turn_id: t,
+                        call_id: "call-1".into(),
+                    },
+                    parent: None,
+                    at: 1,
+                },
+            ),
+            (
+                "ToolExecutionAdmitted",
+                SessionEvent::ToolExecutionAdmitted {
+                    key: ToolExecutionKey {
+                        turn_id: t,
+                        call_id: "call-1".into(),
+                    },
+                    attempt: ToolExecutionAttempt {
+                        attempt_id: uuid::Uuid::nil(),
+                        target: crate::capability::descriptor::CapabilityId {
+                            namespace: "aleph/tools".into(),
+                            name: "test".into(),
+                        },
+                        input: crate::session::ToolExecutionInputEvidence::Withheld,
+                        owner_generation: None,
+                    },
+                    at: 1,
+                },
+            ),
+            (
+                "ToolExecutionSettled",
+                SessionEvent::ToolExecutionSettled {
+                    key: ToolExecutionKey {
+                        turn_id: t,
+                        call_id: "call-1".into(),
+                    },
+                    attempt_id: uuid::Uuid::nil(),
+                    settlement: ToolExecutionSettlement::Succeeded,
+                    at: 1,
                 },
             ),
             (
@@ -2094,6 +2159,9 @@ mod tests {
                 "RunStarted",
                 "ToolCallEffectiveInput",
                 "ToolCallRequested",
+                "ToolExecutionAdmitted",
+                "ToolExecutionSettled",
+                "ToolExecutionTracked",
                 "UserMessage"
             ]
         ); // U3

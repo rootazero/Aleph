@@ -8,6 +8,7 @@ use tokio::sync::broadcast;
 
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::session::events::{EventSeq, Retire, SessionEvent, SessionEventRecord};
+use crate::session::tool_execution::ToolExecutionCommit;
 
 pub type SessionId = crate::routing::session_key::SessionKey;
 
@@ -102,6 +103,19 @@ pub trait SessionService: Send + Sync + 'static {
         Err(SessionError::Other(
             "this SessionService cannot append atomically (only InProcessActorSessionService can)"
                 .into(),
+        ))
+    }
+
+    /// Append one admission or settlement with its durable precondition.
+    /// Only a fresh admission or reconciliation of this command's own commit
+    /// grants its execution owner permission to enter the handler.
+    async fn commit_tool_execution(
+        &self,
+        _session: &SessionId,
+        _event: SessionEvent,
+    ) -> Result<ToolExecutionCommit, SessionError> {
+        Err(SessionError::Other(
+            "this SessionService cannot commit tool execution conditionally".into(),
         ))
     }
 
