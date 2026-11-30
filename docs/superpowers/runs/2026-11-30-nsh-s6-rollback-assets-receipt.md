@@ -18,6 +18,19 @@ macOS 整包已在隔离目录解开。`CFBundleShortVersionString` 为 `26.9.1`
 
 在 Debian-test 13.8 x86_64 重新校验上表 AppImage 的 SHA-256。原文件以 `APPIMAGE_EXTRACT_AND_RUN=1` 在隔离 HOME、Xvfb、D-Bus 与 Openbox 中运行，X11 列出 `Aleph` 窗口，包内 Core 在 loopback 的 `/health` 和带旧 Panel 资源的 `/` 返回 200，夹具清理后端口关闭。首轮遇到窗口管理器尚未初始化的竞态，第二轮等候 Window Manager 并通过。运行日志 SHA-256 为 `e5d0f586ede45c5c60e0d17f88695ec4aae2a634f12deb96e6671fa0f1622c53`。 / The exact verified AppImage launched on Debian 13.8 x86-64 in an isolated desktop session. The Aleph X11 window was visible, the bundled Core served health and the legacy Panel root, and the fixture confirmed listener cleanup. The successful retry allowed the window manager to initialize.
 
+## Windows x64 Core 回退件 / Windows x64 rollback Core payload
+
+在 Debian-test 私有目录中使用 Debian 13 的 7-Zip `25.01+dfsg-1~deb13u2` 从上表已验签 NSIS 安装器提取 `aleph-server.exe`。确认 PE32+ x86-64 后，在 Windows-test 再核验安装器及提取文件的摘要。以独立用户目录和 loopback 端口启动该 Core。`--version` 为 `aleph 26.9.1`，`/health` 与包含旧 Leptos 入口的 `/` 均返回 200，向独立控制台发送 Ctrl-C 后退出 0 且监听关闭。/ The signed NSIS archive yielded a PE32+ x86-64 Core. Windows-test rechecked both SHA-256 values, then ran the Core with an isolated profile and loopback listener. The version was `aleph 26.9.1`, health and the embedded legacy entry returned HTTP 200, and Ctrl-C stopped the process and listener cleanly.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| `aleph-server.exe` | `78990a2b126cd36d9553c239087e2d46d24cc4a0e16bc0f3afc90bf65b169ac9` |
+| 提取日志 / Extraction log | `393956d3ab3ab11dcb3746bfc92ed3a3d6db37aacce19ead97c7f5958aad258a` |
+| Windows 隔离探针 / Windows isolated probe | `25232d26ccb8d73618997184b85469856ad8f5e66e05f17db68d306875e545b1` |
+| Windows 运行日志 / Windows run log | `481688efcd725c6ec031c676b4d03a1a617a3f2d58d92ab95975ce8f9f586c70` |
+
+该轮证据覆盖旧安装器内的独立 Core。安装器执行、桌面启动与实装升级回退继续由整包门槛验收。/ This run covers the Core payload. Installer execution, desktop startup and installed upgrade and rollback remain whole-package checks.
+
 ## macOS Core 与 SQLite 快照 / macOS Core and SQLite snapshot
 
 在独立 macOS arm64 配置下，用上述旧归档的 Core 创建有真实回复的会话 `agent:main:main:s1`。正常退出后复制整份资料，再切到候选 Core `5c54a2c0add37ec06809ecee91c66a730c240cd2846696976f80446ec3975955`。候选读回旧消息，并在同一会话提交和读回第二轮。候选构建来源见[预览回执 / Preview receipt](2026-11-30-nsh-s6-preview-bookmarks-receipt.md)。
