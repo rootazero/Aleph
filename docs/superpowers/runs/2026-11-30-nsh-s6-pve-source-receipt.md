@@ -69,8 +69,15 @@ Debian 13.8 的 Rust 1.99.1 报告 `x86_64-unknown-linux-gnu`，已安装 WASM t
 
 Debian 编译、GTK 实机运行和 Ubuntu 24.04 正式候选包复验各需运行回执。 / Debian builds, GTK runtime and the Ubuntu 24.04 release candidate on Debian each require runtime evidence.
 
-在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 的固定检出上，`just panel-tsx-test` 通过 NSH 173 项、Node Web host 46 项和 `nsh check`。紧接的 `panel-tsx-web` 在 `zstd-sys` 找不到 `llvm-ar` 时退出 1。系统已有 `/usr/lib/llvm-19/bin/llvm-ar`，版本 19.1.7。复跑仅在隔离构建进程的 PATH 加入该目录，GTK QA 等待新的构建退出码。 / The pinned checkout passed 173 NSH tests, 46 Node Web host tests and `nsh check`. The subsequent Web build exited 1 when `zstd-sys` could not find `llvm-ar` by name. Debian already supplied LLVM 19.1.7. The retry adds its binary directory to the build process PATH and queues GTK QA on the new build result.
+在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 的固定检出上，`just panel-tsx-test` 通过 NSH 173 项、Node Web host 46 项和 `nsh check`。紧接的 `panel-tsx-web` 在 `zstd-sys` 找不到 `llvm-ar` 时退出 1。系统已有 `/usr/lib/llvm-19/bin/llvm-ar`，版本 19.1.7。复跑仅在隔离构建进程的 PATH 加入该目录，并成功生成 Web 包和桌面 Panel bundle。 / The pinned checkout passed 173 NSH tests, 46 Node Web host tests and `nsh check`. The subsequent Web build exited 1 when `zstd-sys` could not find `llvm-ar` by name. Debian already supplied LLVM 19.1.7. Adding its binary directory to the isolated build process PATH produced the Web package and desktop Panel bundle.
 
 | 文件 / File | SHA-256 |
 | --- | --- |
 | `debian-build-missing-archiver.log` | `c0929c8a7f5716b153af3ad56c23771aa330613e2d995880dc8d0bbe4dcfc002` |
+| `out-bundle/bundle.nshc` | `d41d0c331e284234a176ad8e3fbaa8b8a7d5c90422f64638c855d26233f00dda` |
+| `out-web/Aleph Panel/index.html` | `678f509d1605b57d581a644d7291be6d6aa5ed4501f7649ad74601fd5c5ff3f4` |
+| `nsh.2968845eec.wasm` | `2968845eecb19a77c759cf5041c3187b359e699ab3b008d2ad8f12ad8060b238` |
+| `panel-assets.sha256`（125 文件 / files） | `5e790bd2936519f926633316377bac48c85be17572f41b01b26b1dcdaf3d38f8` |
+| `debian-panel-assets-verification.log` | `be9ba2db6e1506c0de2f8d6fd6d245140d412b2739fba4fbc072e60064583bb4` |
+
+首轮 release Core 编译被 Debian 内核 OOM 终止，失败日志 SHA-256 为 `25b00ce26abbb8a470fdb7874391eacfb9bc405774b9c4b44e604e42c3440638`。Core、原生 GTK 和 Ubuntu 24.04 正式候选包另行验收。 / The kernel terminated the first release Core build for memory pressure. Core, native GTK and the Ubuntu 24.04 release candidate on Debian have separate acceptance gates.
