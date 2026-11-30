@@ -1,6 +1,12 @@
 /* Loopback TCP observer for the real HTTP upgrade and WebSocket bytes. */
 const assert = require('node:assert/strict');
+const {createHash} = require('node:crypto');
 const net = require('node:net');
+
+const handshakeHash = accept => {
+  assert.match(accept, /^[A-Za-z0-9+/]{27}=$/, 'missing or invalid Sec-WebSocket-Accept');
+  return createHash('sha256').update(accept).digest('hex');
+};
 
 function readHeader(onHeader) {
   let pending = Buffer.alloc(0);
@@ -86,8 +92,10 @@ async function listen(upstreamPort, onUpgrade, onError) {
       assert.equal(rest.length, 0, 'unexpected browser data before upgrade');
       const response = guarded(readHeader((reply, firstFrames) => {
         gateway.off('data', response);
-        assert.match(reply.toString('latin1'), /^HTTP\/1\.1 101(?: |\r)/, 'Gateway upgrade');
-        const onFrame = onUpgrade(disconnect);
+        const headers = reply.toString('latin1');
+        assert.match(headers, /^HTTP\/1\.1 101(?: |\r)/, 'Gateway upgrade');
+        const accept = headers.match(/^sec-websocket-accept:[ \t]*(\S+)[ \t]*\r?$/im)?.[1];
+        const onFrame = onUpgrade(disconnect, handshakeHash(accept ?? ''));
         const inFrames = guarded(readFrames((opcode, payload, raw) =>
           onFrame('in', opcode, payload, raw, bytes => browser.write(bytes)), false));
         const outFrames = guarded(readFrames((opcode, payload, raw) =>
@@ -119,4 +127,4 @@ async function listen(upstreamPort, onUpgrade, onError) {
   };
 }
 
-module.exports = {listen};
+module.exports = {handshakeHash, listen};

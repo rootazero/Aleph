@@ -86,28 +86,70 @@ def pair(binary, root, env):
     return ticket.group()
 
 
-def stop_children(children, receipt):
-    for child, detail in reversed(list(zip(children, receipt["processes"]))):
-        if child.poll() is None:
-            if detail["name"] == "gateway":
+def stop_child(child, detail):
+    name = detail["name"]
+    cleanup = detail["cleanup"] = {"actions": [], "errors": []}
+    actions, errors = cleanup["actions"], cleanup["errors"]
+    try:
+        exit_code = child.poll()
+        if name == "gateway":
+            if exit_code is None:
                 try:
+                    actions.append("stdin-shutdown")
                     child.stdin.write(b"\n")
                     child.stdin.flush()
-                    child.wait(timeout=8)
-                except (BrokenPipeError, subprocess.TimeoutExpired):
-                    pass
-            if child.poll() is None:
-                if detail["name"] == "browser":
-                    # A timed-out Playwright process can still own Edge children.
-                    subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                   timeout=8, check=False)
-                if child.poll() is None:
-                    child.terminate()
+                    exit_code = child.wait(timeout=8)
+                    if exit_code != 0:
+                        errors.append(f"stdin shutdown exited with status {exit_code}")
+                except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+                    errors.append(f"stdin shutdown failed: {error}")
+            else:
+                errors.append(f"exited with status {exit_code} before stdin shutdown")
+        elif name == "browser":
+            if exit_code == 0:
+                actions.append("playwright-closed")
+            elif exit_code is not None:
+                errors.append(f"Playwright exited with status {exit_code}")
+            else:
+                errors.append("Playwright did not exit after browser cleanup")
+                try:
+                    actions.append("taskkill-tree")
+                    result = subprocess.run(["taskkill", "/F", "/T", "/PID", str(child.pid)],
+                                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                            timeout=8, check=False)
+                    if result.returncode != 0:
+                        errors.append(f"taskkill tree exited with status {result.returncode}")
+                except (OSError, subprocess.TimeoutExpired) as error:
+                    errors.append(f"taskkill tree failed: {error}")
+        if child.poll() is None:
+            try:
+                actions.append("terminate")
+                child.terminate()
+            except OSError as error:
+                errors.append(f"terminate failed: {error}")
+            try:
                 child.wait(timeout=8)
-        if child.stdin is not None:
-            child.stdin.close()
-        detail["exit"] = child.returncode
+            except (OSError, subprocess.TimeoutExpired) as error:
+                errors.append(f"wait after termination failed: {error}")
+    finally:
+        try:
+            if child.stdin is not None:
+                child.stdin.close()
+        except (OSError, ValueError) as error:
+            errors.append(f"closing stdin failed: {error}")
+        detail["exit"] = child.poll()
+        if detail["exit"] is None:
+            errors.append("process still running after cleanup")
+
+
+def stop_children(children, receipt):
+    for child, detail in reversed(list(zip(children, receipt["processes"]))):
+        try:
+            stop_child(child, detail)
+        except Exception as error:
+            detail["cleanup"]["errors"].append(f"unexpected cleanup failure: {type(error).__name__}: {error}")
+    return [f"{detail['name']} (PID {detail['pid']}): {error}"
+            for detail in receipt["processes"] for error in detail["cleanup"]["errors"]]
 
 
 def run(args, node, out):
@@ -121,60 +163,65 @@ def run(args, node, out):
         "dist": str(args.dist), "processes": [], "status": "failed",
     }
     children = []
-    with tempfile.TemporaryDirectory(prefix="aleph-panel-overflow-") as directory:
-        root = Path(directory).resolve()
-        try:
-            env = private_environment(root)
-            control = root / "control"
-            control.mkdir()
-            env |= {"ALEPH_QA_OVERFLOW_CONTROL": str(control), "ALEPH_QA_OVERFLOW_PORT": str(port)}
-            (root / "aleph" / "config.toml").write_text(
-                panel_fixture_config(port, provider_port, mid_turn_steering=False, ping_interval_secs=1),
-                encoding="utf-8",
-            )
-            for name, command in [
-                ("provider", [sys.executable, str(SCENARIO / "held_provider.py"),
-                              "--port", str(provider_port), "--out", str(out)]),
-                ("gateway", [str(args.fixture), "--ignored", "--exact", FIXTURE, "--nocapture"]),
-            ]:
-                with (out / f"{name}.log").open("wb") as log:
-                    child = subprocess.Popen(
-                        command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
-                        stdin=subprocess.PIPE if name == "gateway" else subprocess.DEVNULL,
-                    )
-                children.append(child)
-                receipt["processes"].append({"name": name, "pid": child.pid, "argv": command})
-            wait_ready(origin, children)
-            receipt["served_assets"] = capture_panel_assets(origin + "/", open_url=open_loopback_url)
-            receipt["dist_assets"] = {asset: file_sha256(args.dist / asset) for asset in receipt["served_assets"]}
-            for asset, details in receipt["served_assets"].items():
-                if details["sha256"] != receipt["dist_assets"][asset]:
-                    raise RuntimeError(f"served asset differs from candidate dist ({asset})")
-            browser_env = browser_environment(env) | {
-                "QA_ORIGIN": origin, "QA_OUT": str(out), "QA_CONTROL": str(control),
-                "QA_NODE_MODULES": str(args.node_modules), "QA_WASM_SHA256": receipt["dist_assets"]["aleph_panel_bg.wasm"],
-                "QA_PANEL_TICKET": pair(args.pair_binary, root, env),
-                "QA_CORE_TICKET": pair(args.pair_binary, root, env),
-                "QA_CORE_AFTER_TICKET": pair(args.pair_binary, root, env),
-            }
-            browser_command = [node, str(SCENARIO / "edge_recovery.cjs")]
-            with (out / "browser.log").open("wb") as log:
-                browser = subprocess.Popen(
-                    browser_command, cwd=root, env=browser_env, stdout=log, stderr=subprocess.STDOUT,
-                    stdin=subprocess.DEVNULL,
-                )
-            children.append(browser)
-            receipt["processes"].append({"name": "browser", "pid": browser.pid, "argv": browser_command})
-            receipt["browser_exit"] = browser.wait(timeout=155)
-            if receipt["browser_exit"]:
-                raise RuntimeError("Edge scenario failed, see browser.log")
-            receipt["status"] = "passed"
-        finally:
+    try:
+        with tempfile.TemporaryDirectory(prefix="aleph-panel-overflow-") as directory:
+            root = Path(directory).resolve()
             try:
-                stop_children(children, receipt)
+                env = private_environment(root)
+                control = root / "control"
+                control.mkdir()
+                env |= {"ALEPH_QA_OVERFLOW_CONTROL": str(control), "ALEPH_QA_OVERFLOW_PORT": str(port)}
+                (root / "aleph" / "config.toml").write_text(
+                    panel_fixture_config(port, provider_port, mid_turn_steering=False, ping_interval_secs=1),
+                    encoding="utf-8",
+                )
+                for name, command in [
+                    ("provider", [sys.executable, str(SCENARIO / "held_provider.py"),
+                                  "--port", str(provider_port), "--out", str(out)]),
+                    ("gateway", [str(args.fixture), "--ignored", "--exact", FIXTURE, "--nocapture"]),
+                ]:
+                    with (out / f"{name}.log").open("wb") as log:
+                        child = subprocess.Popen(
+                            command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT,
+                            stdin=subprocess.PIPE if name == "gateway" else subprocess.DEVNULL,
+                        )
+                    children.append(child)
+                    receipt["processes"].append({"name": name, "pid": child.pid, "argv": command})
+                wait_ready(origin, children)
+                receipt["served_assets"] = capture_panel_assets(origin + "/", open_url=open_loopback_url)
+                receipt["dist_assets"] = {asset: file_sha256(args.dist / asset) for asset in receipt["served_assets"]}
+                for asset, details in receipt["served_assets"].items():
+                    if details["sha256"] != receipt["dist_assets"][asset]:
+                        raise RuntimeError(f"served asset differs from candidate dist ({asset})")
+                browser_env = browser_environment(env) | {
+                    "QA_ORIGIN": origin, "QA_OUT": str(out), "QA_CONTROL": str(control),
+                    "QA_NODE_MODULES": str(args.node_modules), "QA_WASM_SHA256": receipt["dist_assets"]["aleph_panel_bg.wasm"],
+                    "QA_PANEL_TICKET": pair(args.pair_binary, root, env),
+                    "QA_CORE_TICKET": pair(args.pair_binary, root, env),
+                    "QA_CORE_AFTER_TICKET": pair(args.pair_binary, root, env),
+                }
+                browser_command = [node, str(SCENARIO / "edge_recovery.cjs")]
+                with (out / "browser.log").open("wb") as log:
+                    browser = subprocess.Popen(
+                        browser_command, cwd=root, env=browser_env, stdout=log, stderr=subprocess.STDOUT,
+                        stdin=subprocess.DEVNULL,
+                    )
+                children.append(browser)
+                receipt["processes"].append({"name": "browser", "pid": browser.pid, "argv": browser_command})
+                receipt["browser_exit"] = browser.wait(timeout=155)
+                if receipt["browser_exit"]:
+                    raise RuntimeError("Edge scenario failed, see browser.log")
             finally:
+                receipt["cleanup_errors"] = stop_children(children, receipt)
                 receipt["triggered"] = (root / "control" / "overflow.trigger").exists()
-                (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+        if receipt["cleanup_errors"]:
+            raise RuntimeError("QA process cleanup failed: " + "; ".join(receipt["cleanup_errors"]))
+        receipt["status"] = "passed"
+    except BaseException as error:
+        receipt["error"] = f"{type(error).__name__}: {error}"
+        raise
+    finally:
+        (out / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
 
 
 def main():

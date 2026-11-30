@@ -16,6 +16,24 @@ cargo --config profile.test.package.alephcore.debug=0 test --jobs 2 --features r
 python qa/panel_ws_overflow/run.py --fixture PATH_TO_ALEPH_SERVER_TEST_EXE --pair-binary PATH_TO_ALEPH_SERVER_EXE --dist interfaces/webchat/dist --node-modules PATH_TO_QA_NODE_MODULES --out NEW_EVIDENCE_DIRECTORY
 ```
 
-`receipt.json` records executable and HTTP asset hashes, their comparison with the candidate distribution, and child exit codes. `frames.jsonl` records the upstream upgrade, redacted RPCs, warning and Close bytes as decoded fields, and browser observations with ordered indices and timestamps. `edge-proof.json` ties those indices to ACK replay, Core's selected history, and the recovered DOM. The Gateway test executable uses the production startup, listener, and embedded assets alongside the test-only burst; its executable hash identifies the fixture build. Use an output directory outside the source tree when keeping the evidence.
+`receipt.json` records executable and asset hashes, child exit codes, cleanup actions and cleanup errors. A passing receipt requires Edge to close through Playwright, Gateway to exit with status zero within eight seconds of the stdin shutdown request, and the isolated workspace to be removed. The runner attempts cleanup for every child even if another cleanup fails.
 
-`receipt.json` 记录程序哈希、HTTP 资产和候选分发资产哈希以及子进程退出码。`frames.jsonl` 以索引和时间戳记录上游升级、脱敏 RPC、从原始帧解码的告警及关闭字段与浏览器观察。`edge-proof.json` 将这些索引与订阅 ACK、Core 选中会话历史及恢复后的 DOM 对应。Gateway 测试程序复用正式启动入口、监听器和内嵌资产，并包含测试用的批量事件发布代码，其哈希标识夹具构建。保留验收证据时，请将输出目录放在源码树之外。
+`frames.jsonl` records independent hashes of `Sec-WebSocket-Accept` from the upstream TCP upgrade and Edge CDP. The hash joins each Tap socket with Edge's CDP request ID. The Panel's console message is a page-level observation. `edge-proof.json` uses those records to tie the old warning, 1008 and browser close to the same connection and to identify the new connection's first `connect`. The order checks use the first running snapshot and first history request for the selected session. Replay compares the old and new acknowledged topic selectors with sorted, deduplicated `except` patterns. The logs redact bearer credentials. Use an output directory outside the source tree when keeping the evidence.
+
+`receipt.json` 记录程序和资产哈希、子进程退出码、清理动作及错误。验收通过要求 Playwright 关闭 Edge、Gateway 收到 stdin 关闭请求后八秒内以状态码零退出，并移除隔离工作目录。单个进程清理失败时，运行器仍尝试清理其余进程。
+
+`frames.jsonl` 分别记录上游 TCP 升级响应和 Edge CDP 中 `Sec-WebSocket-Accept` 的哈希，以此关联 Tap 连接与 Edge 的 CDP 请求 ID。Panel console 日志是页面级观察。`edge-proof.json` 据此将旧连接的告警、1008 和浏览器关闭对应到同一条连接，并确定新连接的首个 `connect`。时序检查使用首个运行快照请求与首个选中会话历史请求。重放检查比较新旧连接确认的主题选择器及排序去重后的 `except` 列表。记录中的 bearer 凭证已脱敏。保留验收证据时，请将输出目录放在源码树之外。
+
+## Evidence and separate `/v1/ws` check / 证据与独立 `/v1/ws` 检查
+
+The dry run on the earlier embedded candidate reproduced ordinary active-run recovery in Edge with matching TCP/CDP handshakes, subscription replay, and the first-request order above. The earlier Gateway had no burst fixture. The dry run reached the overflow trigger and timed out waiting for the real warning and 1008. A complete `/ws` receipt requires building and running the ignored Windows fixture against the final candidate assets. This run observes the desktop Panel subscriptions. Any nonempty carve-out coverage depends on the subscriptions the Panel actually sends.
+
+旧版内嵌候选在 Edge 试跑中复现了活动运行的普通断线恢复，TCP/CDP 握手、订阅重放和首个请求顺序均通过。旧版 Gateway 没有总线突发夹具，试跑到达触发步骤后，等待实际告警与 1008 超时。完整 `/ws` 回执需使用最终候选资产编译并运行 Windows 显式夹具。此运行观察桌面 Panel 的实际订阅。非空 `except` 的覆盖取决于 Panel 实际发出的订阅。
+
+The `/v1/ws` overflow test has its own prior receipt. Run it on the final checkout and capture its result separately from the Edge `/ws` receipt.
+
+`/v1/ws` 溢出测试已有先前回执。请在最终检出上重新运行，并与 Edge `/ws` 回执分别记录。
+
+```text
+cargo test --lib v1_event_bus_overflow_warns_and_closes
+```
