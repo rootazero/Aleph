@@ -47,4 +47,11 @@ Gateway 测试与浏览器脚本均通过。构建脚本的出处清单采用共
 | 操作与退出日志 / Interaction and shutdown log | `363f7e0ab2572819275f9750e10e50a7d77cf83867232dc27179faecef92d0e3` |
 | RPC 结果 / RPC results | `e2591008789d4fddff8a396e5b148ac3f636cfa6ac166e044d47666c427b4ad9` |
 
-此回执覆盖市场索引刷新和本地来源插件的安装及卸载。独立 `/extensions` 审核、已安装版本就地升级、成员拒绝和安装后 DOM 发布仍待实测。保留独立 Viewer 资源及 Leptos DOM loader。 / This run covers marketplace index refresh and installing and uninstalling a plugin from a local source. The separate `/extensions` review flow, in-place plugin upgrade, member denial and post-install DOM publication remain open. Retain the standalone Viewer assets and Leptos DOM loader. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
+低权限 member 可连接 Gateway，实际 `plugins.list`、`plugin.marketplace.list` 和 `plugin.marketplace.add` 均由 Core 以 `-32000` 拒绝。页面展示读取和修改的权限提示，也同时误显示「未安装插件」。验收记录该界面缺陷。独立 operator 可随后用同一夹具完成添加、刷新、安装和卸载。浏览器验收和 Core 均退出 `0`。 / A member could connect to the Gateway. Core refused all three management RPCs with `-32000`. The page displayed both permission errors and an incorrect empty state. An operator subsequently registered and refreshed the same fixture, installed the plugin, and uninstalled it. Browser QA and Core exited `0`.
+
+| 成员操作证据 / Member interaction evidence | SHA-256 |
+| --- | --- |
+| 日志 / Log | `b871f3ec1df964a02cfea43827ca42e2e31029b1c0853286d71a5cc3791128b8` |
+| RPC 结果及界面状态 / RPC results and UI state | `f60b583d07ec7529e1c2e4d938c9fdaecd5dc808a5c271cf7f467f4cf2266ba0` |
+
+独立 `/extensions` 审核、已安装版本就地升级和安装后 DOM 发布仍待实测。保留独立 Viewer 资源及 Leptos DOM loader。 / The separate `/extensions` review flow, in-place plugin upgrade and post-install DOM publication remain open. Retain the standalone Viewer assets and Leptos DOM loader. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
