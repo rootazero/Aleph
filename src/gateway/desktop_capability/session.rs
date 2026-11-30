@@ -4,8 +4,8 @@ use std::time::Duration;
 
 use aleph_protocol::desktop_bridge::methods::ax::AxMutation;
 use aleph_protocol::desktop_capability::{
-    DesktopActRequest, DesktopCommandError, DesktopDelivery, DesktopEffect, DesktopErrorCode,
-    DesktopReceipt, DesktopReceiptState, DesktopSessionOpened, MAX_VALUE_BYTES, valid_request_id,
+    valid_request_id, DesktopActRequest, DesktopCommandError, DesktopDelivery, DesktopEffect,
+    DesktopErrorCode, DesktopReceipt, DesktopReceiptState, DesktopSessionOpened, MAX_VALUE_BYTES,
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
@@ -55,6 +55,7 @@ pub(super) enum DesktopActionAdmission {
 pub(super) struct DesktopActionTicket {
     pub(super) session: DesktopSession,
     pub(super) deadline: Instant,
+    pub(super) approval_cancel: CancellationToken,
     receipt: watch::Receiver<DesktopReceipt>,
 }
 
@@ -152,7 +153,8 @@ impl DesktopSessions {
             .actions
             .get(request_id)
             .ok_or(DesktopErrorCode::RequestUnavailable)?;
-        Ok(action.receipt.borrow().clone())
+        let receipt = action.receipt.borrow().clone();
+        Ok(receipt)
     }
 
     pub(super) fn admit_action(
@@ -209,6 +211,7 @@ impl DesktopSessions {
         Ok(DesktopActionAdmission::New(DesktopActionTicket {
             session: self.session(&request.session_id, entry),
             deadline: entry.expires.min(now + PRE_SUBMISSION_LIFETIME),
+            approval_cancel: entry.cancellation.child_token(),
             receipt,
         }))
     }
@@ -275,10 +278,6 @@ impl DesktopActionTicket {
         self.receipt.borrow().clone()
     }
 
-    pub(super) fn cancellation(&self) -> &CancellationToken {
-        &self.session.cancellation
-    }
-
     pub(super) async fn wait(&self, until: Instant) -> DesktopReceipt {
         let mut receipt = self.receipt.clone();
         let _ = tokio::time::timeout_at(
@@ -286,7 +285,8 @@ impl DesktopActionTicket {
             receipt.wait_for(|value| value.state != DesktopReceiptState::Pending),
         )
         .await;
-        receipt.borrow().clone()
+        let value = receipt.borrow().clone();
+        value
     }
 
     pub(super) fn claim_submission(&self) -> Result<(), DesktopErrorCode> {
@@ -319,22 +319,50 @@ impl DesktopActionTicket {
         Ok(())
     }
 
+    pub(super) async fn wait_for_submission_or_settlement(&self) {
+        let _ = self
+            .receipt
+            .clone()
+            .wait_for(|receipt| {
+                receipt.state != DesktopReceiptState::Pending
+                    || receipt.delivery != DesktopDelivery::Undelivered
+            })
+            .await;
+    }
+
+    pub(super) fn refuse_before_submission(&self, error: DesktopCommandError) -> bool {
+        self.finish(DesktopReceiptState::Refused, None, Some(error), true)
+    }
+
     pub(super) fn settle(
         &self,
         state: DesktopReceiptState,
         effect: Option<DesktopEffect>,
         error: Option<DesktopCommandError>,
     ) {
+        self.finish(state, effect, error, false);
+    }
+
+    fn finish(
+        &self,
+        state: DesktopReceiptState,
+        effect: Option<DesktopEffect>,
+        error: Option<DesktopCommandError>,
+        undelivered_only: bool,
+    ) -> bool {
         let Some(authority) = self.session.authority.upgrade() else {
-            return;
+            return false;
         };
         let mut entries = authority.lock().expect("desktop sessions poisoned");
         let Some(entry) = entries.get_mut(&self.session.id) else {
-            return;
+            return false;
         };
         let mut receipt = self.current();
-        if receipt.state != DesktopReceiptState::Pending || state == DesktopReceiptState::Pending {
-            return;
+        if receipt.state != DesktopReceiptState::Pending
+            || state == DesktopReceiptState::Pending
+            || (undelivered_only && receipt.delivery != DesktopDelivery::Undelivered)
+        {
+            return false;
         }
         if receipt.delivery == DesktopDelivery::Submitted && state == DesktopReceiptState::Unknown {
             receipt.delivery = DesktopDelivery::Unknown;
@@ -343,10 +371,11 @@ impl DesktopActionTicket {
         receipt.effect = effect;
         receipt.error = error;
         let Some(action) = entry.actions.get(&receipt.request_id) else {
-            return;
+            return false;
         };
         action.receipt.send_replace(receipt);
         entry.in_flight = None;
+        true
     }
 }
 

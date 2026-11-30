@@ -15,6 +15,20 @@ pub const METHOD_SET_VALUE: &str = "ax.set_value";
 pub const METHOD_PERFORM_ACTION: &str = "ax.perform_action";
 pub const METHOD_SNAPSHOT_REFERENCES: &str = "ax.snapshot_references";
 pub const METHOD_ACT_ON_REFERENCE: &str = "ax.act_on_reference";
+pub const METHOD_ACT_ON_REFERENCE_GUARDED: &str = "ax.act_on_reference_guarded";
+pub const NOTIFY_REFERENCE_SUBMISSION_READY: &str = "ax.reference_submission_ready";
+pub const NOTIFY_REFERENCE_SUBMISSION_DECISION: &str = "ax.reference_submission_decision";
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AxSubmissionReady {
+    pub request_id: u64,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct AxSubmissionDecision {
+    pub request_id: u64,
+    pub allowed: bool,
+}
 pub const NOTIFY_MUTATION: &str = "ax.mutation";
 
 // ── Deadlines ────────────────────────────────────────────────────────────────
@@ -297,6 +311,7 @@ pub enum AxReferenceError {
     ElementDisabled,
     ActionUnsupported,
     ActionPending,
+    SubmissionRefused,
     ActionOutcomeUnknown,
     /// The provider may still be processing an already delivered mutation.
     NativeActionUnsettled,
@@ -311,6 +326,7 @@ impl AxReferenceError {
             Self::ElementDisabled => "element_disabled",
             Self::ActionUnsupported => "action_unsupported",
             Self::ActionPending => "action_pending",
+            Self::SubmissionRefused => "submission_refused",
             Self::ActionOutcomeUnknown => "action_outcome_unknown",
             Self::NativeActionUnsettled => "native_action_unsettled",
         }
@@ -438,6 +454,14 @@ pub struct QueryResult {
     /// exist, and goes off to do something else. Say it out loud instead.
     #[serde(default)]
     pub truncated: bool,
+}
+
+/// One owner-checked observation rooted at an exact native window.
+#[derive(Debug, Clone, Default)]
+pub struct AxWindowObservation {
+    pub tree: QueryResult,
+    pub focused: Option<AxElement>,
+    pub focus_known: bool,
 }
 
 /// Result for `ax.query_by_role`.

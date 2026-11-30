@@ -252,6 +252,34 @@ impl ScreenCapability for NativeScreen {
             .map_err(|e| DesktopError::ScreenCapture(format!("task join error: {e}")))?
     }
 
+    /// Capture one display, named by its id.
+    ///
+    /// The `xcap` backend picks the display by id and fails when no display
+    /// carries it — it never falls back to the primary screen, so the frame
+    /// that comes back is the frame that was asked for.
+    ///
+    /// The id is the same one [`display_list`] reports, and on macOS it is the
+    /// `CGDirectDisplayID` (`xcap`'s macOS `Monitor::id` returns exactly that),
+    /// so the id also names the same screen on the Swift-bridge rail. That
+    /// identity is what makes the macOS limb's bridge→`xcap` fallback target
+    /// the *same* display instead of a different one.
+    ///
+    /// `region` is display-local (origin at that display's top-left), which is
+    /// what `xcap`'s `capture_region` expects.
+    ///
+    /// [`display_list`]: ScreenCapability::display_list
+    async fn screenshot_display(
+        &self,
+        display_id: u32,
+        region: Option<ScreenRegion>,
+    ) -> Result<Screenshot> {
+        tokio::task::spawn_blocking(move || {
+            perception::take_screenshot_display(display_id, region.as_ref())
+        })
+        .await
+        .map_err(|e| DesktopError::ScreenCapture(format!("task join error: {e}")))?
+    }
+
     /// Capture one window, cropped to its visible frame.
     ///
     /// Windows renders the window itself (`PrintWindow`), so an occluded or
@@ -300,5 +328,74 @@ mod tests {
                 panic!("Expected Ok or ScreenCapture error, got: {other:?}");
             }
         }
+    }
+
+    /// An id no display carries must fail — never come back as some other
+    /// screen's pixels.
+    #[tokio::test]
+    async fn screenshot_display_with_an_unknown_id_is_an_error() {
+        let screen = NativeScreen::new();
+        let unknown = u32::MAX;
+        let error = screen
+            .screenshot_display(unknown, None)
+            .await
+            .expect_err("an unknown display id must not capture another display");
+        let DesktopError::ScreenCapture(message) = error else {
+            panic!("expected ScreenCapture error, got: {error:?}");
+        };
+        // Either the enumeration failed (headless host) or the id was looked
+        // up and not found. Both name the requested id.
+        assert!(
+            message.contains(&unknown.to_string()) || message.contains("enumerate"),
+            "error must retain the requested display id: {message}"
+        );
+    }
+
+    /// The trait's own default is an honest refusal, not a silent capture of
+    /// the primary display: a platform that has not wired this rail has to say
+    /// so.
+    #[tokio::test]
+    async fn screenshot_display_default_is_not_implemented() {
+        struct Stub;
+
+        #[async_trait::async_trait]
+        impl ScreenCapability for Stub {
+            async fn screenshot(&self, _region: Option<ScreenRegion>) -> Result<Screenshot> {
+                unreachable!("stub")
+            }
+            async fn ocr(&self, _image_png: Option<&[u8]>) -> Result<OcrResult> {
+                unreachable!("stub")
+            }
+            async fn click(&self, _x: f64, _y: f64, _button: MouseButton) -> Result<()> {
+                unreachable!("stub")
+            }
+            async fn type_text(&self, _text: &str) -> Result<()> {
+                unreachable!("stub")
+            }
+            async fn key_combo(&self, _modifiers: &[String], _key: &str) -> Result<()> {
+                unreachable!("stub")
+            }
+            async fn scroll(&self, _direction: &str, _amount: i32) -> Result<()> {
+                unreachable!("stub")
+            }
+            async fn window_list(&self) -> Result<Vec<WindowInfo>> {
+                unreachable!("stub")
+            }
+            async fn focus_window(&self, _window_id: u64) -> Result<()> {
+                unreachable!("stub")
+            }
+            async fn launch_app(&self, _app_name: &str) -> Result<()> {
+                unreachable!("stub")
+            }
+        }
+
+        let error = Stub
+            .screenshot_display(42, None)
+            .await
+            .expect_err("the default must refuse, not capture");
+        assert!(
+            matches!(error, DesktopError::NotImplemented(_)),
+            "expected NotImplemented, got: {error:?}"
+        );
     }
 }

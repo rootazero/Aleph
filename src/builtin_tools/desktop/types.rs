@@ -89,7 +89,7 @@ pub struct DesktopArgs {
     /// keyboard action it identifies the target process when neither `pid` nor
     /// `app` was given.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub window_id: Option<u32>,
+    pub window_id: Option<u64>,
 
     /// Start X for drag.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -350,7 +350,7 @@ pub struct DesktopBatchAction {
     /// keyboard action it identifies the target process when neither `pid` nor
     /// `app` was given.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub window_id: Option<u32>,
+    pub window_id: Option<u64>,
 
     /// Start X for drag.
     #[serde(skip_serializing_if = "Option::is_none")]

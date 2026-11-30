@@ -118,7 +118,10 @@ async fn assert_shell_origin(_native: bool) {
             let account_store = account_store.clone();
             async move {
                 let captured = current_paired_shell_origin();
-                if matches!(req.id.as_ref().and_then(Value::as_str), Some("attached" | "legacy")) {
+                if matches!(
+                    req.id.as_ref().and_then(Value::as_str),
+                    Some("attached" | "legacy")
+                ) {
                     crate::gateway::execution_engine::assert_exact_chat_worker_origin(
                         captured.is_some(),
                     )
@@ -192,6 +195,492 @@ async fn assert_shell_origin(_native: bool) {
     let second = DispatchPeer::panel(connections, "second".into(), false, Some(store));
     let revoked = invoke(&executor, &second, request("chat.send", "revoked")).await;
     assert_eq!(revoked["result"]["bound"], false, "{revoked}");
+}
+
+#[tokio::test]
+async fn desktop_session_is_owned_across_paired_connections() {
+    use crate::capability::zahir_facade::ZahirFacade;
+    use crate::gateway::security::DeviceTokenManager;
+    use crate::tools::ToolHandlerRegistry;
+    use aleph_protocol::desktop_capability as wire;
+
+    let store = Arc::new(SecurityStore::in_memory().unwrap());
+    let manager = DeviceTokenManager::new(store.clone());
+    let states = ["alice", "bob", "member"].map(|user| {
+        let role = if user == "member" {
+            UserRole::Member
+        } else {
+            UserRole::Admin
+        };
+        store.create_user(user, user, role).unwrap();
+        let ticket = manager.create_bootstrap_ticket(None, Some(user)).unwrap();
+        let pair = manager
+            .exchange_bootstrap_ticket(&ticket, Some(format!("device-{user}")), None, None)
+            .unwrap();
+        let credential = manager
+            .validate_device_token(&pair.device_token)
+            .unwrap()
+            .unwrap();
+        let mut state = fixture_state(user);
+        state.caller_role = role.wire_role().into();
+        state.verified_device_token_id = Some(credential.token_id);
+        (user.to_owned(), state)
+    });
+    let connections = Arc::new(RwLock::new(HashMap::from(states)));
+    let panel =
+        |id: &str| DispatchPeer::panel(connections.clone(), id.into(), false, Some(store.clone()));
+    let mut handlers = HandlerRegistry::new();
+    let registry = ToolHandlerRegistry::new();
+    let facade = ZahirFacade::new(registry.clone(), Default::default());
+    crate::gateway::desktop_capability::register_handlers(
+        &mut handlers,
+        Arc::new(registry),
+        facade,
+        None,
+    );
+    let executor = executor(handlers, Arc::new(RateLimiter::new(Default::default())));
+    let request = |method, params| JsonRpcRequest::with_id(method, Some(params), json!(1));
+    let first = panel("alice");
+    let opened = invoke(&executor, &first, request(wire::SESSION_OPEN, json!({}))).await;
+    let session = opened["result"]["data"]["session_id"]
+        .as_str()
+        .expect("paired session");
+    let other = invoke(
+        &executor,
+        &panel("bob"),
+        request(wire::SESSION_CLOSE, json!({"session_id": session})),
+    )
+    .await;
+    assert_eq!(
+        other["result"]["error"]["code"], "session_unavailable",
+        "{other}"
+    );
+    let member = invoke(
+        &executor,
+        &panel("member"),
+        request(wire::SESSION_OPEN, json!({})),
+    )
+    .await;
+    assert!(member.get("error").is_some(), "{member}");
+    let legacy = DispatchPeer::legacy(connections.clone(), "alice".into(), true);
+    let unpaired = invoke(&executor, &legacy, request(wire::SESSION_OPEN, json!({}))).await;
+    assert_eq!(
+        unpaired["result"]["error"]["code"], "pairing_required",
+        "{unpaired}"
+    );
+    let token_id = {
+        let mut table = connections.write().await;
+        let state = table.remove("alice").unwrap();
+        let token_id = state.verified_device_token_id.clone().unwrap();
+        table.insert("reconnected".into(), state);
+        token_id
+    };
+    let connected = panel("reconnected");
+    let closed = invoke(
+        &executor,
+        &connected,
+        request(wire::SESSION_CLOSE, json!({"session_id": session})),
+    )
+    .await;
+    assert_eq!(closed["result"]["data"]["closed"], true, "{closed}");
+    assert!(store.revoke_device_token(&token_id).unwrap());
+    let revoked = invoke(
+        &executor,
+        &connected,
+        request(wire::SESSION_OPEN, json!({})),
+    )
+    .await;
+    assert_eq!(
+        revoked["result"]["error"]["code"], "pairing_required",
+        "{revoked}"
+    );
+}
+
+#[test]
+fn desktop_cli_gateway_semantic_loop() {
+    std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(|| {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    tokio::time::timeout(Duration::from_secs(15), exercise_desktop_cli_gateway())
+                        .await
+                        .expect("bounded desktop Gateway fixture");
+                });
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+async fn exercise_desktop_cli_gateway() {
+    use crate::approval::OperatorApprovalRequester;
+    use crate::builtin_tools::desktop::DesktopRpcFixture;
+    use crate::capability::{ownership::OwnershipTree, projection_host::ProjectionHost};
+    use crate::exec::ExecApprovalManager;
+    use crate::gateway::event_bus::GatewayEventBus;
+    use crate::gateway::events::GatewayEventFrame;
+    use crate::gateway::security::DeviceTokenManager;
+    use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
+    use crate::tools::ToolHandlerRegistry;
+    use aleph_protocol::desktop_capability as wire;
+
+    let _refs = DesktopRpcFixture::lock_references();
+    let _home = crate::utils::paths::IsolatedAlephHome::new();
+    crate::session::in_process::install_test_session_service();
+    let store = Arc::new(SecurityStore::in_memory().unwrap());
+    store
+        .create_user("operator", "Operator", UserRole::Admin)
+        .unwrap();
+    let tokens = DeviceTokenManager::new(store.clone());
+    let ticket = tokens
+        .create_bootstrap_ticket(None, Some("operator"))
+        .unwrap();
+    let paired = tokens
+        .exchange_bootstrap_ticket(&ticket, Some("device-operator".into()), None, None)
+        .unwrap();
+    let credential = tokens
+        .validate_device_token(&paired.device_token)
+        .unwrap()
+        .unwrap();
+    let paired_state = || {
+        let mut state = fixture_state("operator");
+        state.caller_role = "operator".into();
+        state.verified_device_token_id = Some(credential.token_id.clone());
+        state
+    };
+    let reconnect_ticket = tokens
+        .create_bootstrap_ticket(None, Some("operator"))
+        .unwrap();
+    let reconnect_pair = tokens
+        .exchange_bootstrap_ticket(
+            &reconnect_ticket,
+            Some("device-reconnect".into()),
+            None,
+            None,
+        )
+        .unwrap();
+    let reconnect_credential = tokens
+        .validate_device_token(&reconnect_pair.device_token)
+        .unwrap()
+        .unwrap();
+    let mut reconnect_state = paired_state();
+    reconnect_state.device_id = Some("device-reconnect".into());
+    reconnect_state.verified_device_token_id = Some(reconnect_credential.token_id);
+    let connections = Arc::new(RwLock::new(HashMap::from([
+        ("cli".into(), paired_state()),
+        ("panel".into(), paired_state()),
+        ("reconnect".into(), reconnect_state),
+    ])));
+    let peer =
+        |id: &str| DispatchPeer::panel(connections.clone(), id.into(), false, Some(store.clone()));
+    let (cli, panel, reconnect) = (peer("cli"), peer("panel"), peer("reconnect"));
+    let registry = Arc::new(ToolHandlerRegistry::new());
+    let fixture = DesktopRpcFixture::mount(&registry);
+    let (pid, window_id) = fixture.target();
+    let host = ProjectionHost::mount(registry.as_ref().clone(), Arc::new(OwnershipTree::new()));
+    assert!(host.wait_until_ready().await);
+    let manager = Arc::new(ExecApprovalManager::new());
+    let bus = Arc::new(GatewayEventBus::new());
+    let mut events = bus.subscribe_typed();
+    let approvals = Arc::new(OperatorApprovalRequester::for_config_tier(
+        manager.clone(),
+        bus,
+    ));
+    let tmp = tempfile::tempdir().unwrap();
+    let sessions = FileSessionStore::new(FileSessionStoreConfig {
+        base_dir: tmp.path().to_owned(),
+        ..Default::default()
+    })
+    .unwrap();
+    let mut handlers = HandlerRegistry::new();
+    handlers::exec_approvals::register_handlers(&mut handlers, manager, Arc::new(sessions));
+    crate::gateway::desktop_capability::register_handlers(
+        &mut handlers,
+        registry,
+        host.facade(),
+        Some(approvals),
+    );
+    let executor = Arc::new(executor(
+        handlers,
+        Arc::new(RateLimiter::new(Default::default())),
+    ));
+    let request = |method, params| JsonRpcRequest::with_id(method, Some(params), json!(1));
+    let status = invoke(&executor, &cli, request(wire::STATUS, json!({}))).await;
+    assert_eq!(status["result"]["data"]["available"], true, "{status}");
+    let opened = invoke(&executor, &cli, request(wire::SESSION_OPEN, json!({}))).await;
+    let session = opened["result"]["data"]["session_id"]
+        .as_str()
+        .expect("open desktop session");
+    assert!(
+        opened["result"]["data"]["expires_at"].is_string(),
+        "{opened}"
+    );
+    let windows = invoke(
+        &executor,
+        &cli,
+        request(wire::WINDOWS, json!({"session_id":session})),
+    )
+    .await;
+    assert_eq!(
+        windows["result"]["data"]["windows"][0]["id"], window_id,
+        "{windows}"
+    );
+    let snapshot = invoke(
+        &executor,
+        &cli,
+        request(wire::SNAPSHOT, json!({"session_id":session,"pid":pid})),
+    )
+    .await;
+    let element = snapshot["result"]["data"]["elements"][0]["token"]
+        .as_str()
+        .expect("native reference");
+    assert!(!snapshot.to_string().contains("opaque fixture lease"));
+    assert!(!snapshot.to_string().contains("private fixture value"));
+    const SECRET: &str = "fixture-private-desktop-value";
+    let action = |id| {
+        json!({"session_id":session,"request_id":id,"element":element,
+        "mutation":{"kind":"set_value","value":SECRET}})
+    };
+    let input = action("first");
+    let task = {
+        let executor = executor.clone();
+        let request = request(wire::ACT, input.clone());
+        tokio::spawn(async move { invoke(&executor, &cli, request).await })
+    };
+    let approval = loop {
+        let event = events.recv().await.unwrap();
+        if let GatewayEventFrame::ApprovalRequested { approval_id, .. } = &event {
+            assert!(!format!("{event:?}").contains(SECRET));
+            break approval_id.clone();
+        }
+    };
+    assert_eq!(fixture.native_actions(), 0);
+    let receipt_params = json!({"session_id":session,"request_id":"first"});
+    let pending = invoke(
+        &executor,
+        &reconnect,
+        request(wire::STATUS, receipt_params.clone()),
+    )
+    .await;
+    assert_eq!(pending["result"]["data"]["state"], "pending", "{pending}");
+    let mut conflict = input.clone();
+    conflict["mutation"]["value"] = json!("different");
+    let conflict = invoke(&executor, &reconnect, request(wire::ACT, conflict)).await;
+    assert_eq!(
+        conflict["result"]["error"]["code"], "request_conflict",
+        "{conflict}"
+    );
+    let pending_approvals = invoke(
+        &executor,
+        &panel,
+        request("exec.approvals.pending", json!({})),
+    )
+    .await;
+    assert_eq!(
+        pending_approvals["result"]["pending"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert!(!pending_approvals.to_string().contains(SECRET));
+    let resolved = invoke(
+        &executor,
+        &panel,
+        request(
+            "exec.approval.resolve",
+            json!({
+                "id":approval,"decision":"allow-once","idempotency_key":uuid::Uuid::new_v4(),
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(resolved["result"]["ok"], true, "{resolved}");
+    let acted = task.await.unwrap();
+    assert_eq!(acted["result"]["data"]["state"], "succeeded", "{acted}");
+    assert!(!acted.to_string().contains(SECRET));
+    let replay = invoke(&executor, &reconnect, request(wire::ACT, input)).await;
+    assert_eq!(replay["result"], acted["result"]);
+    assert_eq!(fixture.native_actions(), 1);
+
+    let mut verify = json!({"session_id":session,"pid":pid,"expect":[{"assert":"exists","title":"Saved"}],"timeout_ms":0});
+    let verified = invoke(&executor, &reconnect, request(wire::VERIFY, verify.clone())).await;
+    assert_eq!(
+        verified["result"]["data"]["status"], "satisfied",
+        "{verified}"
+    );
+    verify["window_id"] = json!(window_id);
+    let scoped = invoke(&executor, &reconnect, request(wire::VERIFY, verify)).await;
+    assert_eq!(
+        scoped["result"]["error"]["code"], "window_scope_unsupported",
+        "{scoped}"
+    );
+    for (target, supported) in [
+        (json!({"kind":"display","display_id":42}), true),
+        (json!({"kind":"display","display_id":7}), false),
+        (
+            json!({"kind":"window","window_id":window_id,"pid":pid}),
+            true,
+        ),
+    ] {
+        let shot = invoke(
+            &executor,
+            &reconnect,
+            request(
+                wire::SCREENSHOT,
+                json!({"session_id":session,"target":target}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            shot["result"]["data"]["image_base64"].is_string(),
+            supported,
+            "{shot}"
+        );
+    }
+    assert_eq!(fixture.captures(), (vec![42, 7], vec![(window_id, pid)], 0));
+    fixture.hold_native_preflight();
+    let before_close = {
+        let executor = executor.clone();
+        let request = request(wire::ACT, action("closed-before-submit"));
+        let caller = peer("reconnect");
+        tokio::spawn(async move { invoke(&executor, &caller, request).await })
+    };
+    let late_approval = loop {
+        if let GatewayEventFrame::ApprovalRequested { approval_id, .. } =
+            events.recv().await.unwrap()
+        {
+            break approval_id;
+        }
+    };
+    let resolved = invoke(
+        &executor,
+        &panel,
+        request(
+            "exec.approval.resolve",
+            json!({
+                "id":late_approval,"decision":"allow-once","idempotency_key":uuid::Uuid::new_v4(),
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(resolved["result"]["ok"], true, "{resolved}");
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        fixture.wait_for_native_preflight(),
+    )
+    .await
+    .expect("provider reached native preflight");
+    let closed = invoke(
+        &executor,
+        &panel,
+        request(wire::SESSION_CLOSE, json!({"session_id":session})),
+    )
+    .await;
+    assert_eq!(closed["result"]["data"]["closed"], true, "{closed}");
+    let cancelled = tokio::time::timeout(std::time::Duration::from_secs(2), before_close)
+        .await
+        .expect("receipt settles while the provider is blocked")
+        .unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        fixture.release_native_preflight(),
+    )
+    .await
+    .expect("provider attempts final authorization");
+    assert_eq!(
+        cancelled["result"]["data"]["delivery"], "undelivered",
+        "{cancelled}"
+    );
+    let refused = invoke(
+        &executor,
+        &reconnect,
+        request(wire::ACT, action("after-close")),
+    )
+    .await;
+    assert_eq!(
+        refused["result"]["error"]["code"], "session_unavailable",
+        "{refused}"
+    );
+    let receipt = invoke(&executor, &reconnect, request(wire::STATUS, receipt_params)).await;
+    assert_eq!(receipt["result"]["data"], acted["result"]["data"]);
+    assert_eq!(fixture.native_actions(), 1);
+
+    let opened = invoke(&executor, &panel, request(wire::SESSION_OPEN, json!({}))).await;
+    let session = opened["result"]["data"]["session_id"].as_str().unwrap();
+    let snapshot = invoke(
+        &executor,
+        &panel,
+        request(wire::SNAPSHOT, json!({"session_id":session,"pid":pid})),
+    )
+    .await;
+    let element = snapshot["result"]["data"]["elements"][0]["token"]
+        .as_str()
+        .unwrap();
+    let before_revoke = {
+        let executor = executor.clone();
+        let caller = peer("cli");
+        let request = request(
+            wire::ACT,
+            json!({"session_id":session,"request_id":"revoked-before-submit",
+            "element":element,"mutation":{"kind":"set_value","value":SECRET}}),
+        );
+        tokio::spawn(async move { invoke(&executor, &caller, request).await })
+    };
+    let revoke_approval = loop {
+        if let GatewayEventFrame::ApprovalRequested { approval_id, .. } =
+            events.recv().await.unwrap()
+        {
+            break approval_id;
+        }
+    };
+    let approved = invoke(
+        &executor,
+        &panel,
+        request(
+            "exec.approval.resolve",
+            json!({
+                "id":revoke_approval,"decision":"allow-once","idempotency_key":uuid::Uuid::new_v4(),
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(approved["result"]["ok"], true, "{approved}");
+    tokio::time::timeout(Duration::from_secs(2), fixture.wait_for_native_preflight())
+        .await
+        .expect("provider reached native preflight");
+    assert!(store.revoke_device_token(&credential.token_id).unwrap());
+    let revoked = tokio::time::timeout(Duration::from_secs(2), before_revoke)
+        .await
+        .expect("revocation settles the receipt")
+        .unwrap();
+    let receipt = invoke(
+        &executor,
+        &reconnect,
+        request(
+            wire::STATUS,
+            json!({"session_id":session,"request_id":"revoked-before-submit"}),
+        ),
+    )
+    .await;
+    assert_eq!(revoked["result"]["data"], receipt["result"]["data"]);
+    assert_eq!(
+        receipt["result"]["data"]["delivery"], "undelivered",
+        "{receipt}"
+    );
+    assert_eq!(
+        receipt["result"]["data"]["error"]["code"], "pairing_required",
+        "{receipt}"
+    );
+    tokio::time::timeout(Duration::from_secs(2), fixture.release_native_preflight())
+        .await
+        .expect("revoked provider attempts final authorization");
+    assert_eq!(fixture.native_actions(), 1);
+    host.close_and_await().await;
 }
 
 #[tokio::test]

@@ -83,5 +83,46 @@ async fn desktop_session_serializes_close_and_submission() {
         ticket.claim_submission(),
         Err(DesktopErrorCode::SessionUnavailable)
     );
-    assert!(ticket.cancellation().is_cancelled());
+    assert!(ticket.approval_cancel.is_cancelled());
+}
+
+#[tokio::test(start_paused = true)]
+async fn desktop_session_expiry_precedes_a_delayed_native_claim() {
+    let sessions = DesktopSessions::default();
+    let id = sessions.open("owner").unwrap().session_id;
+    advance(SESSION_LIFETIME - Duration::from_secs(1)).await;
+    let DesktopActionAdmission::New(ticket) = sessions
+        .admit_action("owner", &action(&id, "request-1"))
+        .unwrap()
+    else {
+        panic!("new request did not reserve a receipt");
+    };
+    advance(Duration::from_secs(1)).await;
+    assert_eq!(
+        ticket.claim_submission(),
+        Err(DesktopErrorCode::SessionUnavailable)
+    );
+    assert_eq!(ticket.current().delivery, DesktopDelivery::Undelivered);
+}
+
+#[tokio::test]
+async fn desktop_session_refusal_cannot_overwrite_a_submitted_action() {
+    let sessions = DesktopSessions::default();
+    let id = sessions.open("owner").unwrap().session_id;
+    let DesktopActionAdmission::New(ticket) = sessions
+        .admit_action("owner", &action(&id, "request-1"))
+        .unwrap()
+    else {
+        panic!("new request did not reserve a receipt");
+    };
+    assert!(ticket.claim_submission().is_ok());
+    sessions.close("owner", &id).unwrap();
+    assert!(!ticket.refuse_before_submission(DesktopCommandError {
+        code: DesktopErrorCode::SessionUnavailable,
+        message: "The desktop session is unavailable.".into(),
+        recovery: None,
+    }));
+    assert_eq!(ticket.current().delivery, DesktopDelivery::Submitted);
+    ticket.settle(DesktopReceiptState::Succeeded, None, None);
+    assert_eq!(ticket.current().state, DesktopReceiptState::Succeeded);
 }

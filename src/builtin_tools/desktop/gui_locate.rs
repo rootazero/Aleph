@@ -25,7 +25,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use aleph_desktop::{BoundingBox, ScreenCapability, WindowShot};
 use aleph_protocol::desktop_bridge::methods::ax::{AxElement, QueryTreeParams, DEFAULT_MAX_NODES};
+use base64::Engine;
 
 use crate::error::Result;
 use crate::sync_primitives::Arc;
@@ -47,6 +49,10 @@ pub struct DesktopGuiLocateArgs {
     /// Target process id; `null` means the frontmost app.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<i32>,
+
+    /// Exact window owned by `pid`. If omitted, scoped OCR requires one matching window.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_id: Option<u64>,
 
     /// Optional AX role hint (e.g. `"AXButton"`). When set, candidates with
     /// this role outscore other matches. Ignored on non-macOS.
@@ -124,6 +130,17 @@ impl AlephTool for DesktopGuiLocate {
             }
         };
 
+        if args.pid.is_some_and(|pid| pid <= 0)
+            || args
+                .window_id
+                .is_some_and(|id| id == 0 || args.pid.is_none())
+        {
+            return Ok(scope_error(
+                "invalid_input",
+                "A window requires a valid PID and ID.",
+            ));
+        }
+
         // Stage 1: AX path (skipped on --force_ocr or non-AX platforms).
         if !args.force_ocr {
             if let Some(ax) = platform.ax() {
@@ -132,7 +149,14 @@ impl AlephTool for DesktopGuiLocate {
                     max_depth: SEARCH_MAX_DEPTH,
                     max_nodes: DEFAULT_MAX_NODES,
                 };
-                match ax.query_tree(params).await {
+                let observation = if let (Some(pid), Some(window_id)) = (args.pid, args.window_id) {
+                    ax.query_window_observation(pid, window_id, params)
+                        .await
+                        .map(|observation| observation.tree)
+                } else {
+                    ax.query_tree(params).await
+                };
+                match observation {
                     // A truncated walk needs no special handling here: this
                     // stage already falls through to OCR when it does not find
                     // the target, and "did not find it" is the same outcome
@@ -168,7 +192,27 @@ impl AlephTool for DesktopGuiLocate {
             }
         };
 
-        let ocr_result = match screen.ocr(None).await {
+        let shot = match args.pid {
+            Some(pid) => match capture_scoped(screen, pid, args.window_id).await {
+                Ok(shot) => Some(shot),
+                Err(output) => return Ok(output),
+            },
+            None => None,
+        };
+        let bytes = match shot
+            .as_ref()
+            .map(|shot| base64::engine::general_purpose::STANDARD.decode(&shot.image.image_base64))
+            .transpose()
+        {
+            Ok(bytes) => bytes,
+            Err(_) => {
+                return Ok(scope_error(
+                    "target_unavailable",
+                    "The window capture could not be decoded.",
+                ))
+            }
+        };
+        let mut ocr_result = match screen.ocr(bytes.as_deref()).await {
             Ok(r) => r,
             Err(e) => {
                 return Ok(DesktopOutput {
@@ -181,6 +225,13 @@ impl AlephTool for DesktopGuiLocate {
             }
         };
 
+        if let Some(shot) = &shot {
+            for line in &mut ocr_result.lines {
+                line.bounding_box = line
+                    .bounding_box
+                    .and_then(|bounds| project_window_bounds(shot, bounds));
+            }
+        }
         let ocr_matches = collect_ocr_matches(&ocr_result.lines, needle);
         if let Some(best) = ocr_matches.first() {
             return Ok(success_output_ocr(best, &ocr_matches));
@@ -196,6 +247,104 @@ impl AlephTool for DesktopGuiLocate {
             message: None,
         })
     }
+}
+
+fn scope_error(code: &str, message: &str) -> DesktopOutput {
+    DesktopOutput {
+        success: false,
+        data: Some(json!({"code": code})),
+        message: Some(message.into()),
+    }
+}
+
+async fn capture_scoped(
+    screen: &dyn ScreenCapability,
+    pid: i32,
+    window_id: Option<u64>,
+) -> std::result::Result<WindowShot, DesktopOutput> {
+    let unavailable = || {
+        scope_error(
+            "target_unavailable",
+            "The window is unavailable for this PID.",
+        )
+    };
+    let id = match window_id {
+        Some(id) => id,
+        None => {
+            let windows = screen.window_list().await.map_err(|_| unavailable())?;
+            let mut owned: Vec<_> = windows
+                .into_iter()
+                .filter(|window| i32::try_from(window.pid) == Ok(pid))
+                .map(|window| window.id)
+                .collect();
+            owned.sort_unstable();
+            owned.dedup();
+            match owned.as_slice() {
+                [id] => *id,
+                [] => return Err(unavailable()),
+                _ => {
+                    return Err(DesktopOutput {
+                        success: false,
+                        data: Some(
+                            json!({"code": "ambiguous_target", "candidate_window_ids": owned}),
+                        ),
+                        message: Some("Select a window for this PID.".into()),
+                    })
+                }
+            }
+        }
+    };
+    let shot = screen
+        .screenshot_owned_window(id, pid)
+        .await
+        .map_err(|error| match error {
+            aleph_desktop::DesktopError::NotImplemented(_) => scope_error(
+                "window_scope_unsupported",
+                "The provider cannot capture this exact window.",
+            ),
+            _ => unavailable(),
+        })?;
+    let scaled = shot
+        .image
+        .scale_factor
+        .is_some_and(|scale| scale.is_finite() && scale > 0.0);
+    if shot.window_bounds.is_none()
+        || !scaled
+        || shot.image.format != "png"
+        || aleph_desktop::perception::is_degenerate(&shot.image)
+    {
+        return Err(unavailable());
+    }
+    Ok(shot)
+}
+
+fn project_window_bounds(shot: &WindowShot, pixels: BoundingBox) -> Option<BoundingBox> {
+    let frame = shot.window_bounds?;
+    let scale = shot.image.scale_factor?;
+    let left = pixels.x / scale;
+    let top = pixels.y / scale;
+    let w = pixels.w / scale;
+    let h = pixels.h / scale;
+    if ![frame.x, frame.y, frame.w, frame.h, left, top, w, h]
+        .into_iter()
+        .all(f64::is_finite)
+        || left < 0.0
+        || top < 0.0
+        || w <= 0.0
+        || h <= 0.0
+        || left + w > frame.w
+        || top + h > frame.h
+        || pixels.x + pixels.w > f64::from(shot.image.width)
+        || pixels.y + pixels.h > f64::from(shot.image.height)
+    {
+        return None;
+    }
+    Some(BoundingBox {
+        x: frame.x + left,
+        y: frame.y + top,
+        w,
+        h,
+    })
 }
 
 // ── AX matching ──────────────────────────────────────────────────────────────
@@ -624,6 +773,28 @@ mod tests {
     }
 
     #[test]
+    fn window_ocr_projects_backing_pixels_and_rejects_outside_matches() {
+        let bounds = |x, y, w, h| BoundingBox { x, y, w, h };
+        let shot = WindowShot {
+            image: aleph_desktop::Screenshot {
+                image_base64: String::new(),
+                width: 800,
+                height: 600,
+                format: "png".into(),
+                scale_factor: Some(2.0),
+            },
+            window_bounds: Some(bounds(-400.0, 30.0, 400.0, 300.0)),
+        };
+        let projected = project_window_bounds(&shot, bounds(100.0, 60.0, 80.0, 20.0)).unwrap();
+        assert_eq!(
+            (projected.x, projected.y, projected.w, projected.h),
+            (-350.0, 60.0, 40.0, 10.0)
+        );
+        assert!(project_window_bounds(&shot, bounds(790.0, 60.0, 20.0, 20.0)).is_none());
+        assert!(project_window_bounds(&shot, bounds(-1.0, 60.0, 20.0, 20.0)).is_none());
+    }
+
+    #[test]
     fn ocr_matches_substring() {
         let lines = vec![
             OcrLine {
@@ -670,6 +841,7 @@ mod tests {
             .call(DesktopGuiLocateArgs {
                 target_text: "   ".into(),
                 pid: None,
+                window_id: None,
                 prefer_role: None,
                 force_ocr: false,
             })
@@ -686,6 +858,7 @@ mod tests {
             .call(DesktopGuiLocateArgs {
                 target_text: "Send".into(),
                 pid: None,
+                window_id: None,
                 prefer_role: None,
                 force_ocr: false,
             })

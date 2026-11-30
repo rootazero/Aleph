@@ -4,15 +4,43 @@
 //! Accessibility API, Windows via UI Automation) implement this trait and
 //! return `Some(&self.ax)` from [`crate::DesktopPlatform::ax`].
 
+use std::{future::Future, pin::Pin};
+
 use async_trait::async_trait;
 
 use aleph_protocol::desktop_bridge::methods::ax::{
     AxActionResult, AxElement, AxReferenceAction, AxReferenceError, AxReferenceSnapshot,
-    AxSnapshotRequest, PerformActionParams, QueryByRoleParams, QueryFocusedParams, QueryListResult,
-    QueryResult, QueryTreeParams, SetValueParams,
+    AxSnapshotRequest, AxWindowObservation, PerformActionParams, QueryByRoleParams,
+    QueryFocusedParams, QueryListResult, QueryResult, QueryTreeParams, SetValueParams,
 };
 
 use crate::error::Result;
+
+type SubmissionFuture = Pin<Box<dyn Future<Output = bool> + Send>>;
+
+/// One-shot authority consumed by the provider at its first native write.
+pub struct AxSubmissionGuard(Box<dyn FnOnce() -> SubmissionFuture + Send>);
+
+impl AxSubmissionGuard {
+    pub fn new<F, Fut>(authorize: F) -> Self
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: Future<Output = bool> + Send + 'static,
+    {
+        Self(Box::new(move || Box::pin(authorize())))
+    }
+
+    pub async fn authorize(self) -> Result<()> {
+        if (self.0)().await {
+            Ok(())
+        } else {
+            Err(crate::DesktopError::AxReference {
+                code: AxReferenceError::SubmissionRefused,
+                message: "Desktop submission authority ended".into(),
+            })
+        }
+    }
+}
 
 /// Query the OS accessibility (AX) element tree.
 ///
@@ -60,6 +88,19 @@ pub trait AccessibilityCapability: Send + Sync {
     /// [`QueryResult::truncated`] whenever they stopped early.
     async fn query_tree(&self, params: QueryTreeParams) -> Result<QueryResult>;
 
+    /// Observe one native window without creating actionable reference leases.
+    async fn query_window_observation(
+        &self,
+        _pid: i32,
+        _window_id: u64,
+        _limits: QueryTreeParams,
+    ) -> Result<AxWindowObservation> {
+        Err(crate::DesktopError::AxReference {
+            code: AxReferenceError::WindowScopeUnsupported,
+            message: "Exact window accessibility observation is unavailable".into(),
+        })
+    }
+
     /// Collect all elements whose AX role matches `params.role`.
     ///
     /// `params.pid` selects the process; `None` means "frontmost app". The
@@ -85,6 +126,19 @@ pub trait AccessibilityCapability: Send + Sync {
         Err(crate::DesktopError::AxReference {
             code: AxReferenceError::ReferenceUnsupported,
             message: "The desktop driver does not support native AX references".into(),
+        })
+    }
+
+    /// Validate the native target before asking the owning runtime to authorize
+    /// the write. A provider must implement this boundary explicitly.
+    async fn act_on_reference_guarded(
+        &self,
+        _request: AxReferenceAction,
+        _submission: AxSubmissionGuard,
+    ) -> Result<AxActionResult> {
+        Err(crate::DesktopError::AxReference {
+            code: AxReferenceError::ReferenceUnsupported,
+            message: "The desktop driver does not support guarded AX references".into(),
         })
     }
 

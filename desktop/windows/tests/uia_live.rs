@@ -375,6 +375,16 @@ mod reference_fixture {
             .await
             .expect_err("a mismatching PID must refuse the exact HWND");
         assert_error(wrong_pid, AxReferenceError::WindowScopeUnsupported);
+        let limits = QueryTreeParams {
+            pid: Some(pid),
+            max_depth: 8,
+            max_nodes: 128,
+        };
+        let wrong_owner = ax
+            .query_window_observation(pid + 1, second, limits.clone())
+            .await
+            .expect_err("observation must reject an HWND owned by a different PID");
+        assert_error(wrong_owner, AxReferenceError::WindowScopeUnsupported);
         let child =
             unsafe { GetDlgItem(Some(hwnd(second)), PRESS_ID as i32) }.expect("button HWND");
         let wrong_window = ax
@@ -481,7 +491,23 @@ mod reference_fixture {
             .iter()
             .any(|row| row.element.value.as_deref() == Some("initial")));
 
+        let observation = ax
+            .query_window_observation(pid, second, limits.clone())
+            .await
+            .expect("observe the selected HWND");
+        let tree = observation.tree.element.expect("second window root");
+        let mut observed = Census::default();
+        census(&tree, &mut observed);
+        assert!(observed.nodes > 1, "the exact provider returned a subtree");
+
         fixture.recreate_second_window();
+        if fixture.windows[1] != second {
+            let closed = ax
+                .query_window_observation(pid, second, limits)
+                .await
+                .expect_err("observation must reject the closed HWND");
+            assert_error(closed, AxReferenceError::WindowScopeUnsupported);
+        }
         let stale = ax
             .act_on_reference(press(second_button))
             .await
