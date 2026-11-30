@@ -133,6 +133,7 @@
 - [x] macOS 同源整包 Viewer 在 390/1100 px 通过无 grant 及无效片段直达、刷新和共享资源核对。 / The packaged macOS Viewer passed bare-link and malformed-link checks at both widths, including reload and asset identity. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#macos-整包-viewer-入口--packaged-macos-viewer-entry)
 - [x] macOS 同源整包在原生 TLS 的 HTTP/1.1 对照通过真实 Viewer grant、首帧与关闭绑定标签；记录同包 HTTP/2 兑换返回 403。 / The packaged macOS Viewer passed the native TLS HTTP/1.1 control with a real grant, first frame and bound target close. The same package returned 403 on HTTP/2 consume. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#有效-grant-与关闭绑定标签--valid-grant-and-bound-target-close)
 - [x] 修复 Viewer 原生 TLS HTTP/2 的 authority 解析。重建 Core 后验证 HTTP/2 与 HTTP/1.1 的首帧和绑定标签关闭，并在 HTTP/2 单独验证显式撤销。 / The rebuilt Core passed first-frame and bound-target closure checks over both HTTP versions, plus a separate HTTP/2 grant revocation. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#viewer-的-http2-来源校验--viewer-origin-validation-over-http2)
+- [x] 同一修复 Core 在可信 TLS 反代完成 Viewer 首帧、关闭绑定标签和画面移除。 / The same rebuilt Core passed Viewer frame and target-close checks through the trusted TLS proxy. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#viewer-可信-tls-反代--viewer-through-a-trusted-tls-proxy)
 - [ ] Terminal、Standalone Viewer、DOM 已发布扩展分别记录当前入口、资源、准入、撤销/退出及生命周期。复用已提交回执，按当前候选包补变更影响的场景。 / Reuse existing evidence and retest affected lifecycle and access paths against the selected candidate.
 
 ### Task 4 — 在隔离候选证明正式 Web 入口 / Prove production URLs in staging
