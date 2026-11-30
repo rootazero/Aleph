@@ -46,6 +46,7 @@
 - [x] Debian 的固定检出通过 NSH 173 项与 Web host 46 项测试。Web bundle 初跑缺少 `llvm-ar` 命令，复跑使用已安装的 LLVM 19 路径。 / The pinned Debian checkout passed both Panel test suites. The Web bundle retry uses Debian's installed LLVM 19 archiver. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#debian-13-部署后复验--debian-13-post-deployment-preflight)
 - [x] 在同一 Debian 固定检出完成 `panel-tsx-web` 与 `panel-tsx-bundle`，核对 125 个文件的 SHA-256 和 Wasm 文件头。 / Built the Web and desktop Panel assets on the same pinned Debian checkout and verified the asset manifest and Wasm header. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md)
 - [x] 从同一 Debian 提交以锁定 release profile 构建 x86_64 Core 与 TSX 宿主，并复验 ELF 类型、CLI 版本、二进制 SHA-256 及临时 swap 清理。 / Built the x86_64 Core and TSX host with the locked release profile and verified the ELF types, CLI version, binary hashes and temporary swap cleanup. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#debian-x86_64-原生编译--debian-x86_64-native-build)
+- [x] 在 Debian 13.8 检查 Ubuntu 24.04 x64 release Core、Terminal provider 的 ELF 依赖并运行 Core CLI。 / Verified Ubuntu-built ELF dependencies and the Core CLI on Debian. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md)
 - [ ] 以 Ubuntu 24.04 为正式 Linux 构建基线，在 Debian 安装并运行同一个正式候选包，记录发行版差异及资产哈希。 / Build the formal candidate on Ubuntu 24.04, then install and exercise the same package on Debian and record distribution differences and asset hashes.
 
 ### Task 2 — 收齐原生平台证据 / Close native platform gates

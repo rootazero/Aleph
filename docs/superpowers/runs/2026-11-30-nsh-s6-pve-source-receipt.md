@@ -82,6 +82,18 @@ Debian 编译、GTK 实机运行和 Ubuntu 24.04 正式候选包复验各需运�
 
 首轮 release Core 编译被 Debian 内核 OOM 终止，失败日志 SHA-256 为 `25b00ce26abbb8a470fdb7874391eacfb9bc405774b9c4b44e604e42c3440638`。 / The Debian kernel killed the first release Core build for running out of memory.
 
+## Ubuntu 24.04 构建产物在 Debian 13 的 CLI 检查 / Ubuntu-built CLI on Debian
+
+Ubuntu 24.04 amd64 容器在提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 及其固定 submodule 上，以 locked release 构建 Core 和 Terminal provider。Debian 13.8 x86_64 解析了两份 ELF 的全部动态库，Core 输出 `aleph-server 26.9.1`。两者最高 GLIBC 符号版本均为 2.39。 / On Debian 13.8 both Ubuntu-built executables resolved their dynamic dependencies and the Core returned its version. The desktop archive, installer, and updater signature have separate acceptance gates.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Ubuntu base image digest | `562111b88caa79c71391c0c4d3c2114a7d5c35915c20561fd893cb1e07929e6b` |
+| Local build image ID | `bd3b1d444edb73ca9cd64dffff71a2c41337e9bda92826a4d0f3e0b02733b1f9` |
+| Core | `14e4cff864f2a93026e2036f58382bebedcae134055531acffb92ea89a564076` |
+| Terminal provider | `f2634fb0493f19a31cc50de351b880ef1e696cbe50da449d917bf0e1db4e4fe3` |
+| Source pins, ELF and CLI transcript | `69759069cbe2d8950f9d7ac6f0c4dfbfde966c292b313d23dac5aecac8626e59` |
+
 ## Debian x86_64 原生编译 / Debian x86_64 native build
 
 Debian 13.8 在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 和已核对子模块上，以 Rust 1.99.1 单任务运行 `cargo build --locked --release -p alephcore --bin aleph-server` 和 `cargo build --locked --release -p aleph-nsh-shell --features tsx-panel`。Core 用时 39m 04s，宿主用时 17m 55s，两条命令均退出 0。编译期间启用隔离 ext4 临时文件的 12 GiB swap，结束后停用并删除。随后 `swapon --show` 为空。 / Debian 13.8 built the pinned Core and TSX host with Rust 1.99.1, one Cargo job and the original locked release profile. Both commands exited 0. A temporary 12 GiB swap file on ext4 was disabled and removed afterward, and `swapon --show` returned no entries.
