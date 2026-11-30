@@ -24,8 +24,10 @@ const upgrades = new Map();
 const browserSockets = new Map();
 const disconnects = new Map();
 let delayStreamAck = false;
+let delayTeamAck = false;
 let heldConnect;
 let forwardStreamAck;
+let forwardTeamAck;
 let delayHistory = false;
 let forwardHistory;
 const interrupted = /The previous run was interrupted|上一轮运行被中断/u;
@@ -158,6 +160,13 @@ function observeUpgrade(disconnect, hash) {
         forwardStreamAck = forward;
         return;
       }
+      if (delayTeamAck && request?.method === 'events.subscribe'
+        && request.params.topics.some(topic => subscriptionEntry(topic).topic === 'team.*')) {
+        delayTeamAck = false;
+        add(id, 'held-in', frame);
+        forwardTeamAck = forward;
+        return;
+      }
       if (delayHistory && request?.method === 'chat.history') {
         delayHistory = false;
         add(id, 'held-in', frame);
@@ -272,17 +281,40 @@ async function main() {
         assert(snapshotExpected.some(entry => entry.topic === topic), `missing old ACK for ${topic}`);
       }
       assert(priorSubscriptions.entries.some(entry => entry.topic === 'stream.*'), 'missing old component stream ACK');
+      const historyTopics = [...base, 'stream.*'];
+      const historyExpected = priorSubscriptions.entries.filter(entry => historyTopics.includes(entry.topic));
       const snapshot = requireSubscriptionsAt(frames, socket, reply, authorization, metricsRpc, snapshotExpected, base);
-      const replayed = requireSubscriptionsAt(frames, socket, reply, authorization, historyRpc, priorSubscriptions.entries);
-      const streamAck = Math.max(...replayed.acknowledgments.filter(item => item.topic === 'stream.*').map(item => item.ack));
+      const selected = requireSubscriptionsAt(frames, socket, reply, authorization, historyRpc, historyExpected, historyTopics);
+      const streamAck = Math.max(...selected.acknowledgments.filter(item => item.topic === 'stream.*').map(item => item.ack));
       const result = reply(metricsRpc);
       const historyReply = reply(historyRpc);
       assert(metricsRpc.index < result.index && result.index < historyRpc.index && historyRpc.index < historyReply.index);
       assert(Number.isSafeInteger(result.frame.result.running_seq), 'the current Gateway must return a versioned running set');
       return {authorization: authorization.index, acknowledgments: snapshot.acknowledgments, streamAck,
-        subscriptionReplay: {before: priorSubscriptions, snapshot, after: replayed}, metricsRequest: metricsRpc.index, metricsReply: result.index,
+        subscriptionReplay: {before: priorSubscriptions, snapshot, selected}, metricsRequest: metricsRpc.index, metricsReply: result.index,
         runningSet: result.frame.result.running_sessions, runningSequence: result.frame.result.running_seq,
         historyRequest: historyRpc.index, historyReply: historyReply.index};
+    }
+    async function requireFullReplay(socket, order) {
+      let lastAssertion;
+      try {
+        order.subscriptionReplay.after = await until(() => {
+          const cut = {index: frames.length, frame: {method: 'subscriptions restored'}};
+          try {
+            const replayed = requireSubscriptionsAt(frames, socket, reply, frames[order.authorization], cut,
+              order.subscriptionReplay.before.entries);
+            const confirmed = add(socket, 'subscriptions-restored', {});
+            return {...replayed, confirmed: confirmed.index};
+          } catch (error) {
+            if (!(error instanceof assert.AssertionError)) throw error;
+            lastAssertion = error;
+            return false;
+          }
+        }, 'all previous subscription selectors and except restored');
+      } catch (error) {
+        if (lastAssertion && !tapError) throw new Error(`${error.message}: ${lastAssertion.message}`, {cause: lastAssertion});
+        throw error;
+      }
     }
     const panel = await page.goto(browserOrigin + '/?bt=' + encodeURIComponent(process.env.QA_PANEL_TICKET), {waitUntil: 'commit'});
     assert.equal(panel.status(), 200);
@@ -321,7 +353,9 @@ async function main() {
     const beforeClose = socketNo;
     assert.equal(beforeClose, initialSocket, 'the active run must start on the original connection');
     const ordinarySubscriptions = acknowledgedSubscriptions(frames, beforeClose, reply);
+    assert(ordinarySubscriptions.entries.some(entry => entry.topic === 'team.*'), 'missing old optional team ACK');
     delayStreamAck = true;
+    delayTeamAck = true;
     delayHistory = true;
     add(beforeClose, 'fault', {method: 'transport.close', params: {reason: 'no warning fixture'}});
     // The ordinary disconnect intentionally carries no application diagnostic.
@@ -355,7 +389,13 @@ async function main() {
     forwardHistory = undefined;
     assert(withheld.index < racingFrame.index && racingFrame.index < reply(activeHistory).index);
     const activeOrder = requireOrder(activeEpoch, activeHistory, ordinarySubscriptions);
-    assert(activeOrder.metricsReply < activeOrder.streamAck, 'global reconciliation awaited optional subscribe');
+    assert(activeOrder.metricsReply < activeOrder.streamAck, 'global reconciliation awaited component subscribe');
+    assert(forwardTeamAck, 'selected history must complete while the optional team ACK is held');
+    forwardTeamAck();
+    forwardTeamAck = undefined;
+    await requireFullReplay(activeEpoch, activeOrder);
+    const teamAck = activeOrder.subscriptionReplay.after.acknowledgments.find(entry => entry.topic === 'team.*');
+    assert(teamAck && activeOrder.historyReply < teamAck.ack, 'optional team ACK was not delivered after history');
     assert.equal(reply(activeHistory).frame.result.active_run, active.run_id);
     assert(activeOrder.runningSet.includes(key));
     const activeApplied = await page.waitForFunction(({key}) => {
@@ -450,6 +490,7 @@ async function main() {
     const finishedHistory = await until(() => { const request = history(finishedEpoch, key); return reply(request) && request; }, 'finished history response');
     assert.equal(connect(finishedEpoch).frame.id, newBrowser.connect.frame.id);
     const finishedOrder = requireOrder(finishedEpoch, finishedHistory, overflowSubscriptions);
+    await requireFullReplay(finishedEpoch, finishedOrder);
     assert(!finishedOrder.runningSet.includes(key));
     assert.equal(reply(finishedHistory).frame.result.active_run, null);
     await page.waitForFunction(({key, activeAppliedEpoch}) => {
