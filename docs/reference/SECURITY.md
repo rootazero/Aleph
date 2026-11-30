@@ -2108,45 +2108,26 @@ sees byte-identical behavior before and after.
   `status ∈ {active, deactivated}`, `created_at`. `role` drives the
   admin/member boundary below; `status = deactivated` walls every connection
   bound to that user, immediately (see deactivation below).
-- **Device / pairing linking.** Two independent binding paths feed the same
-  `users` table, both with identical COALESCE semantics ("an unbound rebind
-  never clobbers an existing binding; a still-unbound row after the write
-  defaults to the owner"):
-  - **Panel devices** (`devices.user_id`): `gateway.ticket.create` can bind a
-    bootstrap ticket to a `user_id`; the device that exchanges it
-    (`DeviceTokenManager::exchange_bootstrap_ticket`) inherits the binding via
-    `upsert_device`'s `COALESCE(excluded.user_id, devices.user_id)`, and
-    `set_device_user_if_unbound` defaults a brand-new unbound pairing to the
-    owner.
-  - **Channel senders** (`pairing_store.approved_senders.user_id`): approving
-    a channel sender (`PairingStore::approve`) can bind the same way;
-    `sender_user(channel, sender_id)` resolves it with the same
-    bound-is-sticky / unbound-defaults-to-owner semantics.
+- **Device and channel bindings / 设备与频道绑定。** Both resolve to the same
+  Core users table.
+  - **Panel devices.** WebSocket and `web_v1` exchange bootstrap tickets through
+    `DeviceTokenManager` and `SecurityStore::exchange_panel_ticket`. Ticket validity,
+    device type, effective user's active status, device persistence, token issuance,
+    and ticket consumption share one SQLite write transaction. An unbound WebSocket
+    ticket keeps the stored device user or uses the owner when there is no binding.
+    `web_v1` requires a bound ticket and generates the device ID on the server.
+    / 两个入口共用 SQLite 写事务，任一步失败整体回滚。WebSocket 未绑定票先沿用设备归属，
+    无归属时使用 owner。`web_v1` 要求票据绑定用户，并由服务端生成设备 ID。
+  - **Channel senders.** `PairingStore::approved_sender` supplies one approval
+    record for channel admission and attribution. Inbound routing checks linked
+    users against current Core status. A missing approval can still proceed when
+    the configured channel policy permits it. A read error or an inactive or missing
+    linked user rejects the message. Run metadata uses the resolved user for personal
+    scope and turn author. Explicit `channel.pairing.approve` and `users.update`
+    share the per-user guard around the active check and credential mutation.
+    / 频道准入及会话归属共用一条审批记录。配置允许时，无绑定发送者仍可入站。读取失败、
+    绑定用户停用或不存在时拒绝入站。显式绑定审批与用户停用共用逐用户锁。
 
-    ⚠️ **This half had no producer until 2026-08-09.** The column, the SQL's
-    `COALESCE`, and the consumer (`inbound_router::executor` stamps
-    `ScopeAttribution::personal` from `sender_user` on every inbound turn) all
-    shipped with P0/P1 — while `handlers::pairing::handle_approve` passed
-    `None`, with a comment saying P1 would thread a real id through. P1 landed
-    and did not. Every approved sender on every channel therefore resolved to
-    the owner: a member's Telegram turns were stamped `personal:u-owner`, so
-    their session rows were filed under the operator, their messages ingested
-    into `main__u-owner`, and the OWNER's curated `MEMORY.md` / `USER.md`
-    injected into their prompts.
-
-    `channel.pairing.approve` now takes an optional `user_id`, **validated
-    against the users table before the approval commits** (a binding to a
-    dangling id gives the sender an identity nobody can grant, revoke or list,
-    and surfaces much later as "the wrong person's memory" — same reason
-    `pair --user` validates), and echoes it in the response so the approving
-    surface can say who this sender now is. Omitted still means the owner.
-    Client: the Panel's channel settings, which renders the picker only when a
-    second principal exists.
-
-    **Still unbound by design:** `DmPolicy::Allowlist` / `allow_from` senders
-    never enter `approved_senders` at all, so they stay owner-scoped. If
-    per-user allowlist entries are ever wanted, that is a second producer, not
-    a widening of this one.
 - **Resolved per connection**, not just per credential:
   `handlers/connect.rs::resolve_connection_identity` turns an authorized
   connection into `(Option<user_id>, role)` — loopback and any
@@ -2248,17 +2229,12 @@ sees byte-identical behavior before and after.
   schema v18's `revoked_at`). Ad-hoc cutoff of a single sender is still
   `channel.pairing.revoke`; of a single ticket, `gateway.ticket.revoke`.
 
-  ⚠️ **The ticket leg exists because `exchange_bootstrap_ticket` checks no
-  user status at all** — the status gate sits only on the two MINTING faces. So
-  mint → deactivate → redeem produced a brand-new, un-revoked device **after**
-  the sweep had finished, while the reactivation receipt still asserted "the
-  devices stay revoked — mint a fresh ticket". The count reports **live
-  credentials cut**, so an already-expired ticket is excluded (it is inert;
-  counting it would inflate both the receipt and the audit row), and a revoked
-  ticket's redemption is deliberately indistinguishable from an unknown or
-  already-consumed one. Unbound tickets (`user_id IS NULL`) are untouched by
-  this leg — they belong to no principal, and they are the higher-authority
-  half; `gateway.ticket.revoke` is what reaches them.
+  The ticket sweep reports the live credentials it withdrew. Expired tickets
+  are excluded. Revoked, unknown and consumed tickets all produce the same
+  invalid-ticket response. Unbound tickets remain eligible for independent
+  revocation through `gateway.ticket.revoke`. At exchange, both transports
+  check that the effective user is active before committing the device and token.
+  / 停用回执统计实际撤销的有效票据。两个兑换入口均在事务内检查最终归属用户的状态。
 
   The paragraph that stood here until 2026-08-13 said channel senders were
   *not* revoked, on the reasoning that "`sender_user()` has no consumer yet, so
@@ -2337,8 +2313,7 @@ after (verified by `single_user_fixture_is_byte_identical_after_upgrade`,
 
   1. **Re-establishing the task-local is only half.** `run_loop` rebuilds the
      run's scope from `request.metadata` and nothing else, and
-     `ensure_session_under_request_scope` stamps the session row from the same
-     map — so a spawn that restores the task-local and does not also
+     `prepare_session_for_run` opens the session under the same attribution — so a spawn that restores the task-local and does not also
      `scope::stamp_metadata` still writes a NULL/NULL row. The team fan-out did
      neither for a full round.
   2. **The carrier is one type, not a three-line ritual.**
@@ -2759,10 +2734,9 @@ after (verified by `single_user_fixture_is_byte_identical_after_upgrade`,
   "not found" to `sessions.set_topic`), and the operator-read audit above could
   never fire, because `caller_could_reach` compared against an `effective_owner`
   that was always the operator. Fixed by
-  `run_loop::ensure_session_under_request_scope`, which re-derives the scope
-  from the metadata (not from a captured task-local — `current_scope()` is
-  `None` in the gateway dispatch loop too, so the metadata map is the only
-  place the resolved attribution exists).
+  the run loop. The current `run_loop::prepare_session_for_run` derives the
+  scope from request metadata and establishes it for session creation.
+  / 当前由 `prepare_session_for_run` 从请求元数据恢复归属，供创建会话时使用.
 - **`OPEN_LOOPS.md`'s `proj-` handling is settled, not an open gap.**
   `session_reflection::open_loops_path` resolves through
   `memory::project_scope::session_write_id(agent_id, false, None)`: the legacy
@@ -3064,6 +3038,14 @@ attribution, and a bound workspace as the room's default cwd.
   published by the store inside its own write lock, so the next predicate
   evaluation already excludes them. Pinned by
   `visibility.rs::removing_a_member_revokes_visibility_immediately`.
+  频道绑定只为房间名册中的已归属发送者启用房间作用域。`projects.channel.bind`
+  接受群组会话，历史 `thread` 绑定仍可查看和解绑。移除成员时，
+  `projects.changed` 仍会提醒受影响成员刷新，房间内容投递则应用新名册。
+  A bound channel conversation adopts room scope for an attributed sender when
+  the current roster admits them. Bind creation supports group conversations.
+  Stored thread bindings remain listable and removable. On
+  removal, `projects.changed` tells the affected member to refresh, and room
+  content delivery applies the updated roster.
   Anything needing finer sharing than "in the room / not in the room" is a
   different feature, not a variation of this one.
 

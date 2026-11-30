@@ -15,8 +15,7 @@ use sha2::Digest;
 use uuid::Uuid;
 
 use crate::gateway::security::store::{
-    BootstrapTicketError, ConsumedBootstrapTicket, DeviceRow, DeviceTokenRow, DeviceUpsertData,
-    SecurityStore, OWNER_USER_ID,
+    BootstrapTicketError, DeviceRow, DeviceTokenRow, DeviceUpsertData, SecurityStore,
 };
 use crate::sync_primitives::Arc;
 
@@ -53,7 +52,10 @@ impl From<BootstrapTicketError> for DeviceTokenError {
     fn from(e: BootstrapTicketError) -> Self {
         match e {
             BootstrapTicketError::DeviceIdConflict(id) => Self::DeviceIdConflict(id),
-            _ => Self::InvalidBootstrapTicket,
+            BootstrapTicketError::Store(error) => Self::Storage(error),
+            BootstrapTicketError::Invalid | BootstrapTicketError::Expired => {
+                Self::InvalidBootstrapTicket
+            }
         }
     }
 }
@@ -115,31 +117,8 @@ impl DeviceTokenManager {
         Ok(code)
     }
 
-    /// Exchange a bootstrap ticket for a per-device token.
-    ///
-    /// If `device_id` is not provided, a random UUID is assigned. The device
-    /// record is created with operator role and wildcard scope for the MVP.
-    ///
-    /// `device_id` is **client-asserted** (the Panel keeps it in localStorage),
-    /// and the `devices` table is one flat namespace shared with cluster nodes.
-    /// `upsert_device`'s ON CONFLICT deliberately does not rewrite `device_type`
-    /// — so pairing onto an existing non-Panel row would leave the row typed
-    /// `node`/NULL while `Self::issue_device_token` minted a working operator
-    /// token, producing a credential that [`Self::list_panel_devices`] hides and
-    /// that `revoke_all_panel_devices` (hence `gateway.token.rotate`) cannot
-    /// reach. That is the same shape as the 2026-07-17 "revoked device
-    /// resurrects" bug, one namespace over, so this fails closed **before** the
-    /// ticket is consumed (a collision must not burn the operator's one-time
-    /// ticket, and a ticket holder learns nothing it could not learn by pairing
-    /// successfully and calling `gateway.devices.list`).
-    ///
-    /// TOCTOU note: the namespace check below and `consume_bootstrap_ticket`
-    /// are not atomic, so two concurrent exchanges racing on the same
-    /// `device_id` can both pass the check; the loser then gets
-    /// `Invalid` ("ticket already consumed") instead of `DeviceIdConflict`.
-    /// That is safe — the ticket is single-use, the device row is written
-    /// only once, and no second credential is minted — it is merely a
-    /// confusing error message in a rare race.
+    /// Exchange a bootstrap ticket for a per-device token. An omitted device
+    /// ID gets a new UUID. The store enforces the shared device namespace.
     pub fn exchange_bootstrap_ticket(
         &self,
         ticket: &str,
@@ -147,88 +126,37 @@ impl DeviceTokenManager {
         device_name: Option<String>,
         _public_key: Option<Vec<u8>>,
     ) -> Result<BootstrapExchangeResult, DeviceTokenError> {
-        let device_id = device_id.unwrap_or_else(|| format!("device-{}", Uuid::new_v4()));
-        let device_name = device_name.unwrap_or_else(|| "Remote Panel".to_string());
-
-        // Advisory pre-check: reject a device-id collision before burning the
-        // operator's one-time ticket. Not race-free (see TOCTOU note above),
-        // but preserves the conflict error for the sequential case.
-        if let Some(existing) = self.store.get_device(&device_id)? {
-            if existing.device_type.as_deref() != Some(PANEL_DEVICE_TYPE) {
-                return Err(DeviceTokenError::DeviceIdConflict(device_id));
-            }
-        }
-
-        // Consume the ticket (single-use; a concurrent loser fails here with
-        // `Invalid`, which is safe per the TOCTOU note above).
-        let consumed: ConsumedBootstrapTicket = self
-            .store
-            .consume_bootstrap_ticket(ticket, Some(&device_id))?;
-
-        // Create or update the device record. For the MVP every paired remote
-        // device gets the operator role and wildcard scope. The ticket's user
-        // binding rides through as `Some`/`None` — `upsert_device`'s ON
-        // CONFLICT COALESCEs it against the existing row
-        // (`COALESCE(excluded.user_id, devices.user_id)`), so an unbound
-        // re-pair (`None`) never clobbers an already-bound device. Passing
-        // `Some(OWNER_USER_ID)` unconditionally here would defeat that
-        // COALESCE and silently reassign an already-owned device back to the
-        // owner on an unbound re-pair.
-        self.store.upsert_device(&DeviceUpsertData {
-            device_id: &device_id,
-            device_name: &device_name,
-            device_type: Some(PANEL_DEVICE_TYPE),
-            public_key: b"",
-            fingerprint: &device_id,
-            role: "operator",
-            scopes: &["*".to_string()],
-            user_id: consumed.user_id.as_deref(),
-        })?;
-        // Unbound ticket + still-unbound device after the upsert above (i.e.
-        // a brand-new pairing, not a re-pair of an already-owned device):
-        // default to the owner. Must run strictly after the upsert and be
-        // conditioned on `user_id IS NULL` — see the doc comment above.
-        self.store
-            .set_device_user_if_unbound(&device_id, OWNER_USER_ID)?;
-
-        // Issue the device token.
-        let token_id = format!("dt-{}", Uuid::new_v4());
-        let device_token = format!("aleph-dt-{}", Uuid::new_v4());
-        let token_hash = hash_device_token(&device_token);
-        let expires_at = current_timestamp_ms() + DEFAULT_DEVICE_TOKEN_TTL_MS;
-
-        self.store.issue_device_token(
-            &token_id,
-            &device_id,
-            &token_hash,
-            "operator",
-            &["*".to_string()],
-            expires_at,
-        )?;
-
-        Ok(BootstrapExchangeResult {
-            device_id,
-            device_token,
-        })
+        self.exchange_panel_ticket(ticket, device_id, device_name, false)
     }
 
-    /// Pair a fresh device for an explicit Core principal in one store transaction.
+    /// Pair a fresh device for an explicit Core principal.
     pub(crate) fn exchange_principal_bound_bootstrap_ticket(
         &self,
         ticket: &str,
     ) -> Result<BootstrapExchangeResult, DeviceTokenError> {
-        let device_id = format!("device-{}", Uuid::new_v4());
+        self.exchange_panel_ticket(ticket, None, None, true)
+    }
+
+    fn exchange_panel_ticket(
+        &self,
+        ticket: &str,
+        device_id: Option<String>,
+        device_name: Option<String>,
+        require_bound: bool,
+    ) -> Result<BootstrapExchangeResult, DeviceTokenError> {
+        let device_id = device_id.unwrap_or_else(|| format!("device-{}", Uuid::new_v4()));
+        let device_name = device_name.as_deref().unwrap_or("Remote Panel");
         let token_id = format!("dt-{}", Uuid::new_v4());
         let device_token = format!("aleph-dt-{}", Uuid::new_v4());
         let token_hash = hash_device_token(&device_token);
         let scopes = ["*".to_owned()];
         self.store
-            .exchange_bound_ticket(ticket, &device_id, |tx, user| {
+            .exchange_panel_ticket(ticket, &device_id, require_bound, |tx, user| {
                 SecurityStore::upsert_device_on(
                     tx,
                     &DeviceUpsertData {
                         device_id: &device_id,
-                        device_name: "Remote Panel",
+                        device_name,
                         device_type: Some(PANEL_DEVICE_TYPE),
                         public_key: b"",
                         fingerprint: &device_id,
@@ -374,14 +302,49 @@ mod tests {
     }
 
     #[test]
+    fn exchange_checks_the_effective_user_for_both_ticket_types() {
+        use crate::gateway::security::store::UserStatus;
+
+        let (mgr, store) = manager_fixture();
+        store
+            .create_user("u-alice", "Alice", UserRole::Member)
+            .unwrap();
+        let first = mgr.create_bootstrap_ticket(None, Some("u-alice")).unwrap();
+        mgr.exchange_bootstrap_ticket(&first, Some("dev-a".into()), None, None)
+            .unwrap();
+        let bound = mgr.create_bootstrap_ticket(None, Some("u-alice")).unwrap();
+        let unbound = mgr.create_bootstrap_ticket(None, None).unwrap();
+        store
+            .update_user("u-alice", None, None, Some(UserStatus::Deactivated))
+            .unwrap();
+
+        for ticket in [&bound, &unbound] {
+            assert!(matches!(
+                mgr.exchange_bootstrap_ticket(ticket, Some("dev-a".into()), None, None),
+                Err(DeviceTokenError::InvalidBootstrapTicket)
+            ));
+        }
+        assert!(matches!(
+            mgr.exchange_principal_bound_bootstrap_ticket(&bound),
+            Err(DeviceTokenError::InvalidBootstrapTicket)
+        ));
+        assert_eq!(store.list_devices().unwrap().len(), 1);
+    }
+
+    #[test]
     fn unbound_ticket_defaults_device_to_owner() {
         let (mgr, store) = manager_fixture();
         let code = mgr.create_bootstrap_ticket(None, None).unwrap();
+        assert!(matches!(
+            mgr.exchange_principal_bound_bootstrap_ticket(&code),
+            Err(DeviceTokenError::InvalidBootstrapTicket)
+        ));
+        assert!(store.list_devices().unwrap().is_empty());
         mgr.exchange_bootstrap_ticket(&code, Some("dev-b".into()), None, None)
             .unwrap();
         assert_eq!(
             store.device_user("dev-b").unwrap().as_deref(),
-            Some(OWNER_USER_ID)
+            Some(crate::gateway::security::store::OWNER_USER_ID)
         );
     }
 

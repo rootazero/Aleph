@@ -826,10 +826,12 @@ unshare --user --map-root-user --net sh -ec '
                                  # room. Three real identities, a webhook channel (the binding key is
                                  # (channel_id, peer_kind, peer_id) and the mechanism does not know
                                  # which transport it is — webhook is the only kind a fixture can
-                                 # drive with one signed POST). Its three oracles deliberately never
-                                 # ask the server: the memory partition is read out of memory.db, the
-                                 # session row out of sessions.db, and <room_context> plus the speaker
-                                 # prefix out of the mock model's own request log. Carries the three
+                                 # drive with one signed POST). It measures the note's partition in
+                                 # $ALEPH_HOME/metadata.db, the metadata.json under data/sessions/,
+                                 # and room context in the mock model's request log. Gateway RPC and live
+                                 # frames verify roster visibility and legacy thread compatibility.
+                                 # / 同时检查存储归属、模型房间上下文、名册变更后的会话与事件，
+                                 # 以及历史线程绑定的列出与解绑。 Carries the three
                                  # negative arms that make the positive ones mean something (a paired
                                  # non-member stays personal; an unpaired stranger runs on bare `main`
                                  # with no room block; a member's projects.channel.bind is refused),
