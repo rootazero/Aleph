@@ -2045,6 +2045,7 @@ mod tests {
         let failed = uuid::Uuid::new_v4();
         let first = uuid::Uuid::new_v4();
         let retry = uuid::Uuid::new_v4();
+        let superseded = uuid::Uuid::new_v4();
         let marker = |turn_id, source_run_id: Option<&str>, telecom_provenance| {
             SessionEvent::SeedProvenance {
                 turn_id,
@@ -2089,8 +2090,11 @@ mod tests {
             (9, message(uuid::Uuid::new_v4(), false, true)),
             (10, message(first, false, true)),
             (11, message(first, false, true)),
-            (12, marker(retry, receipt, ordinary)),
+            (12, marker(retry, receipt, ordinary.clone())),
             (13, message(retry, false, true)),
+            (14, marker(superseded, Some("superseded"), ordinary.clone())),
+            (15, marker(superseded, Some(""), ordinary)),
+            (16, message(superseded, false, true)),
         ];
         let log = CountingStore::in_memory();
         log.append(
@@ -2121,7 +2125,7 @@ mod tests {
                 }
             }
         }
-        let expected = [None, None, None, None, receipt, None, None];
+        let expected = [None, None, None, None, receipt, None, None, None];
         projector
             .flush(std::time::Duration::from_secs(5))
             .await
@@ -2171,6 +2175,13 @@ mod tests {
             );
             assert_eq!(
                 event_store
+                    .seed_source_run_id(&id, superseded, 16)
+                    .await
+                    .unwrap(),
+                None
+            );
+            assert_eq!(
+                event_store
                     .seed_source_run_id(&other_session, first, 2)
                     .await
                     .unwrap()
@@ -2179,6 +2190,206 @@ mod tests {
             );
         }
         assert!(replay.request_repair(&id).await.up_to_date);
+    }
+
+    #[tokio::test]
+    async fn compacted_attachment_seed_receipt_is_never_reassigned_during_projection() {
+        use crate::gateway::session_store::types::{HistoryRead, ScrollbackRead};
+        use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker;
+        use crate::session::store::{
+            migrate_add_session_events, test_support::CountingStore, SqliteEventStore,
+        };
+
+        fn run_id(row: &MessageRecord) -> Option<&str> {
+            row.metadata.as_ref()?.get("run_id")?.as_str()
+        }
+
+        let temp = tempdir().unwrap();
+        let id = SessionId::ephemeral("projector-compacted-attachment");
+        let key = id.to_key_string();
+        let event_db = temp.path().join("attachment-events.db");
+        let conn = rusqlite::Connection::open(&event_db).unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let log = CountingStore {
+            inner: Arc::new(SqliteEventStore::new(conn)),
+            append_batches: Default::default(),
+            retire_froms: Default::default(),
+        };
+        let store = sqlite_store(temp.path(), "attachment-live.db");
+        let holed = sqlite_store(temp.path(), "attachment-holed.db");
+        for projection in [&store, &holed] {
+            projection.get_or_create(&id).await.unwrap();
+        }
+        let live = MessageProjector::with_event_store(store.clone(), None, Some(log.inner.clone()));
+        let gap = MessageProjector::with_event_store(holed.clone(), None, Some(log.inner.clone()));
+        let first = uuid::Uuid::new_v4();
+        let retry = uuid::Uuid::new_v4();
+        let summary = uuid::Uuid::new_v4();
+        let receipt = "attachment-retry-receipt";
+        let marker = |turn_id| SessionEvent::SeedProvenance {
+            turn_id,
+            source_run_id: Some(receipt.into()),
+            telecom_provenance: PersistedTelecomMarker::Ordinary,
+            at: 0,
+        };
+        let seed = |turn_id| SessionEvent::UserMessage {
+            turn_id,
+            content: MessageContent {
+                blocks: vec![serde_json::json!({"type":"text", "text":"attachment"})],
+                ..msg_content("question")
+            },
+            at: 0,
+            synthetic: false,
+            author_user_id: None,
+        };
+        for (seq, event) in [(1, marker(first)), (2, seed(first))] {
+            log.append(&id, seq, &event, 0).await.unwrap();
+            let record = rec(seq, event);
+            live.on_appended(&id, &record);
+            gap.on_appended(&id, &record);
+        }
+        let timeout = std::time::Duration::from_secs(5);
+        live.flush(timeout).await.unwrap();
+        gap.flush(timeout).await.unwrap();
+        assert_eq!(
+            run_id(&store.get_history(&id, None).await.unwrap()[0]),
+            Some(receipt)
+        );
+        assert_eq!(
+            run_id(&holed.get_history(&id, None).await.unwrap()[0]),
+            Some(receipt)
+        );
+
+        // The manual compaction checkpoint and prefix retirement commit
+        // together, before the next attempt writes its own marker and seed.
+        let compact = [
+            (
+                SessionEvent::SystemMessage {
+                    turn_id: summary,
+                    content: "older prompt summary".into(),
+                    at: 0,
+                },
+                0,
+            ),
+            (
+                SessionEvent::CompactionPerformed {
+                    from_seq: 1,
+                    to_seq: 2,
+                    summary_ref: summary.to_string(),
+                    at: 0,
+                },
+                0,
+            ),
+        ];
+        log.append_batch(
+            &id,
+            3,
+            &compact,
+            Some(Retire::Through {
+                through: 2,
+                live: 2,
+            }),
+            Durability::Normal,
+        )
+        .await
+        .unwrap();
+        for (i, (event, _)) in compact.into_iter().enumerate() {
+            let record = rec(3 + i as EventSeq, event);
+            live.on_appended(&id, &record);
+            gap.on_appended(&id, &record);
+        }
+        for (seq, event) in [
+            (5, marker(retry)),
+            (6, seed(retry)),
+            (7, assistant_msg(retry)),
+        ] {
+            log.append(&id, seq, &event, 0).await.unwrap();
+            let record = rec(seq, event);
+            live.on_appended(&id, &record);
+            if seq != 6 {
+                gap.on_appended(&id, &record);
+            }
+        }
+        live.flush(timeout).await.unwrap();
+        gap.flush(timeout).await.unwrap();
+        let prompt_events = log.load_all_events(&id).await.unwrap();
+        assert_eq!(prompt_events.first().unwrap().seq, 3);
+        for event_store in [&log as &dyn SessionEventStore, &*log.inner] {
+            assert_eq!(
+                event_store
+                    .seed_source_run_id(&id, first, 2)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some(receipt)
+            );
+            assert_eq!(
+                event_store.seed_source_run_id(&id, retry, 6).await.unwrap(),
+                None
+            );
+        }
+        let rows = holed.get_history(&id, None).await.unwrap();
+        assert_eq!(
+            rows.iter()
+                .map(|row| parse_source_seq(&row.id, &key).unwrap())
+                .collect::<Vec<_>>(),
+            [2, 3, 7]
+        );
+        assert_eq!(gap.request_repair(&id).await.holes_filled, 1);
+
+        for projection in [&store, &holed] {
+            let mut cursor = None;
+            for (seq, expected) in [(7, None), (6, None), (3, None), (2, Some(receipt))] {
+                let page = projection
+                    .history_page(
+                        &id,
+                        HistoryRead::Scrollback {
+                            limit: 1,
+                            before_row: cursor,
+                        },
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(page.total, Some(4));
+                assert_eq!(page.rows.len(), 1);
+                assert_eq!(page.rows[0].id, row_id(&key, seq));
+                assert_eq!(run_id(&page.rows[0]), expected);
+                let Some(ScrollbackRead::Ready { next_row }) = page.scrollback else {
+                    panic!("one-row scrollback must produce a valid continuation");
+                };
+                cursor = next_row;
+                assert_eq!(cursor.is_some(), seq != 2);
+            }
+        }
+
+        let rebuilt = sqlite_store(temp.path(), "attachment-rebuilt-compacted.db");
+        rebuilt.get_or_create(&id).await.unwrap();
+        let reopened = Arc::new(SqliteEventStore::new(
+            rusqlite::Connection::open(&event_db).unwrap(),
+        ));
+        let replay = MessageProjector::with_event_store(rebuilt.clone(), None, Some(reopened));
+        assert_eq!(replay.request_repair(&id).await.holes_filled, 3);
+        let rows = rebuilt.get_history(&id, None).await.unwrap();
+        // A blank rebuild projects only live events. The retired owner stays
+        // absent and the retry does not inherit the receipt.
+        assert_eq!(
+            rows.iter()
+                .map(|row| parse_source_seq(&row.id, &key).unwrap())
+                .collect::<Vec<_>>(),
+            [3, 6, 7]
+        );
+        assert!(rows.iter().all(|row| run_id(row).is_none()));
+
+        log.retire_from(&id, 1).await.unwrap();
+        assert_eq!(holed.delete_messages_from_seq(&id, 1).await.unwrap(), 4);
+        let after_clear = uuid::Uuid::new_v4();
+        log.append(&id, 8, &marker(after_clear), 0).await.unwrap();
+        log.append(&id, 9, &seed(after_clear), 0).await.unwrap();
+        assert_eq!(gap.request_repair(&id).await.holes_filled, 1);
+        let rows = holed.get_history(&id, None).await.unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].id, row_id(&key, 9));
+        assert_eq!(run_id(&rows[0]), None);
     }
 
     #[tokio::test]
