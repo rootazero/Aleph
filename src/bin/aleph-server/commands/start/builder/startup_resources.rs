@@ -3,6 +3,7 @@ use alephcore::error::AlephError;
 use alephcore::gateway::server::{GatewayError, GatewayRunControl, GatewayServer, GatewayShutdown};
 use alephcore::memory::runtime::MemoryRuntime;
 use alephcore::sync_primitives::Arc;
+use std::future::Future;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
@@ -158,6 +159,13 @@ impl StartupResources {
     }
 
     pub(in crate::commands::start) async fn cleanup(&mut self) -> Result<(), AlephError> {
+        self.cleanup_with_gateway_stop(std::future::ready(())).await
+    }
+
+    pub(in crate::commands::start) async fn cleanup_with_gateway_stop(
+        &mut self,
+        gateway_stop: impl Future<Output = ()>,
+    ) -> Result<(), AlephError> {
         if self.cleanup_called.load(Ordering::SeqCst) {
             return Ok(()); // Already cleaned up
         }
@@ -212,6 +220,9 @@ impl StartupResources {
         if let Some(policy) = &policy {
             policy.wait_for_idle().await;
         }
+        // A ready Gateway can now announce its stop while the hook's Runtime
+        // binding is still live. Startup-failure cleanup has no announcement.
+        gateway_stop.await;
         if !self.runtime_withdrawn {
             if let Some(host) = &self.projection_host {
                 if let Some(tree) = &self.ownership_tree {
@@ -354,6 +365,43 @@ mod tests {
                 .await,
             Err(A2AError::AgentUnreachable(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn gateway_stop_follows_worker_shutdown_and_precedes_runtime_withdrawal() {
+        use alephcore::capability::ownership::LifetimeScope;
+        use alephcore::capability::projection_host::ProjectionHost;
+        use alephcore::tools::registry::ToolHandlerRegistry;
+        use tokio::sync::oneshot;
+
+        let tree = Arc::new(OwnershipTree::new());
+        let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree.clone());
+        assert!(host.wait_until_ready().await);
+        let (alive, mut stopped) = oneshot::channel::<()>();
+        let mut resources = StartupResources::new();
+        resources.install_ownership_tree(tree.clone());
+        resources.install_projection_host(host);
+        resources.install_a2a_worker(tokio::spawn(async move {
+            let _alive = alive;
+            std::future::pending::<()>().await;
+        }));
+        let mut observed_stop = false;
+
+        resources
+            .cleanup_with_gateway_stop(async {
+                assert_eq!(
+                    stopped.try_recv(),
+                    Err(oneshot::error::TryRecvError::Closed)
+                );
+                assert!(!tree.is_disposed(LifetimeScope::Runtime));
+                observed_stop = true;
+            })
+            .await
+            .unwrap();
+
+        assert!(observed_stop);
+        assert!(tree.is_disposed(LifetimeScope::Runtime));
+        resources.cleanup().await.unwrap();
     }
 
     struct ShutdownTool(alephcore::tools::service::ToolDefinition);

@@ -4197,7 +4197,19 @@ async fn start_server_body(
             }
         }
     }
-    if let Err(error) = startup_resources.cleanup().await {
+    let gateway_stop = async {
+        #[cfg(unix)]
+        drop(private_ipc_dir);
+        if let Some(started_gateway) = started_gateway {
+            started_gateway
+                .observe_stop(async |event, env| fire_global_observer(event, "gateway", env).await)
+                .await;
+        }
+    };
+    if let Err(error) = startup_resources
+        .cleanup_with_gateway_stop(gateway_stop)
+        .await
+    {
         tracing::warn!(%error, "Startup resource cleanup failed; continuing sibling teardown");
     }
     // Cancel config watcher background task if it was spawned
@@ -4386,13 +4398,6 @@ async fn start_server_body(
         ),
     }
 
-    #[cfg(unix)]
-    drop(private_ipc_dir);
-    if let Some(started_gateway) = started_gateway {
-        started_gateway
-            .observe_stop(async |event, env| fire_global_observer(event, "gateway", env).await)
-            .await;
-    }
     run_result?;
 
     Ok(())
