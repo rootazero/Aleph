@@ -465,17 +465,57 @@ pub(super) async fn initialize_extension_manager(
 pub(super) const ORDERLY_BROWSER_STOP_BUDGET: std::time::Duration =
     std::time::Duration::from_millis(2500);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShutdownSource {
+    DaemonRpc,
+    DesktopHost,
+    CtrlC,
+    Sigterm,
+}
+
+enum ShutdownState {
+    Listening(GatewayShutdown),
+    Claimed(ShutdownSource),
+    Finished,
+}
+
 pub(super) struct ShutdownRequest {
-    gateway: Mutex<Option<GatewayShutdown>>,
+    state: Mutex<ShutdownState>,
     policy: Option<Arc<PolicyEngine>>,
 }
 
 impl ShutdownRequest {
     pub(super) fn new(shutdown: GatewayShutdown, policy: Option<Arc<PolicyEngine>>) -> Self {
         Self {
-            gateway: Mutex::new(Some(shutdown)),
+            state: Mutex::new(ShutdownState::Listening(shutdown)),
             policy,
         }
+    }
+
+    fn claim(&self, source: ShutdownSource) -> Option<ShutdownSource> {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match *state {
+            ShutdownState::Claimed(winner) => return Some(winner),
+            ShutdownState::Finished => return None,
+            ShutdownState::Listening(_) => {}
+        }
+        let ShutdownState::Listening(shutdown) =
+            std::mem::replace(&mut *state, ShutdownState::Claimed(source))
+        else {
+            unreachable!("the shutdown handle is still owned under this lock");
+        };
+        if source == ShutdownSource::DesktopHost {
+            // Arbitrate with listener readiness before acquiring the policy gate.
+            shutdown.cancel();
+            self.stop_admission();
+        } else {
+            self.stop_admission();
+            shutdown.cancel();
+        }
+        Some(source)
     }
 
     fn stop_admission(&self) {
@@ -506,27 +546,23 @@ impl ShutdownRequest {
             return; // EOF and invalid input leave the Gateway running.
         }
         if let Some(request) = request.upgrade() {
-            let mut gateway = request
-                .gateway
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(shutdown) = gateway.take() {
-                // Arbitrate with listener readiness before acquiring the policy gate.
-                shutdown.cancel();
-                request.stop_admission();
-                // Keep this paired with cancellation even when serving exits before the next poll.
+            if request.claim(ShutdownSource::DesktopHost) == Some(ShutdownSource::DesktopHost) {
                 let _ = notify.send(());
             }
         }
     }
 
-    /// Retire ingress on listener exit. A desktop request that won already queued its notification.
+    /// Retire ingress on listener exit unless a shutdown request already won.
     pub(super) fn finish_serving(&self) -> bool {
-        self.gateway
+        let mut state = self
+            .state
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take()
-            .is_none()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if matches!(*state, ShutdownState::Claimed(_)) {
+            return true;
+        }
+        *state = ShutdownState::Finished;
+        false
     }
 }
 
@@ -568,37 +604,28 @@ pub(super) async fn wait_for_graceful_shutdown(
     #[cfg(not(unix))]
     let sigterm = std::future::pending::<()>();
 
-    tokio::select! {
-        () = daemon_shutdown.notified() => {
-            let ctx = snapshot_shutdown_context("daemon_rpc", None, false);
-            tracing::warn!("{}", ctx.as_log_line());
-        }
-        () = desktop_stop => {
-            let ctx = snapshot_shutdown_context("desktop_host", None, true);
-            tracing::warn!("{}", ctx.as_log_line());
-        }
-        () = ctrl_c => {
-            let ctx = snapshot_shutdown_context("ctrl_c", None, false);
-            tracing::warn!("{}", ctx.as_log_line());
-            if !args.daemon {
-                println!("\nShutting down gateway...");
-            }
-        }
-        () = sigterm => {
-            let ctx = snapshot_shutdown_context("SIGTERM", Some(15), true);
-            tracing::warn!("{}", ctx.as_log_line());
-        }
+    let wake_source = tokio::select! {
+        () = daemon_shutdown.notified() => ShutdownSource::DaemonRpc,
+        () = desktop_stop => ShutdownSource::DesktopHost,
+        () = ctrl_c => ShutdownSource::CtrlC,
+        () = sigterm => ShutdownSource::Sigterm,
+    };
+    // The wake source may differ from the desktop reader's earlier cancellation claim.
+    let Some(source) = request.claim(wake_source) else {
+        return;
+    };
+    let (label, signal_num, with_parent_command) = match source {
+        ShutdownSource::DaemonRpc => ("daemon_rpc", None, false),
+        ShutdownSource::DesktopHost => ("desktop_host", None, true),
+        ShutdownSource::CtrlC => ("ctrl_c", None, false),
+        ShutdownSource::Sigterm => ("SIGTERM", Some(15), true),
+    };
+    let ctx = snapshot_shutdown_context(label, signal_num, with_parent_command);
+    tracing::warn!("{}", ctx.as_log_line());
+    if source == ShutdownSource::CtrlC && !args.daemon {
+        println!("\nShutting down gateway...");
     }
-
     remove_pid_file(&args.pid_file);
-    let mut gateway = request
-        .gateway
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(shutdown) = gateway.take() {
-        request.stop_admission();
-        shutdown.cancel();
-    }
 }
 
 /// Build an `HttpProvider` from a provider name and config.
@@ -645,6 +672,81 @@ pub(super) fn build_http_provider(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct CapturedShutdownLogs(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for CapturedShutdownLogs {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_forensics_reports_claim_winner_when_daemon_wakes_waiter() {
+        use alephcore::gateway::server::GatewayRunControl;
+        use clap::Parser;
+
+        for desktop_first in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut args = Args::parse_from(["aleph-server", "--desktop-shutdown-stdin"]);
+            args.pid_file = dir
+                .path()
+                .join("gateway.pid")
+                .to_string_lossy()
+                .into_owned();
+            std::fs::write(&args.pid_file, std::process::id().to_string()).unwrap();
+            let (shutdown, _control, _ready) = GatewayRunControl::channel();
+            let request = Arc::new(ShutdownRequest::new(shutdown, None));
+            let (notify, mut received) = oneshot::channel();
+            let read_desktop_request = |notify| {
+                ShutdownRequest::read_desktop_request(
+                    &[aleph_protocol::panel_shell::DESKTOP_SHUTDOWN_BYTE][..],
+                    &Arc::downgrade(&request),
+                    notify,
+                );
+            };
+            let logs = Arc::new(Mutex::new(Vec::new()));
+            let captured = logs.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .without_time()
+                .with_ansi(false)
+                .with_writer(move || CapturedShutdownLogs(captured.clone()))
+                .finish();
+            let _subscriber = tracing::subscriber::set_default(subscriber);
+            let daemon = Arc::new(Notify::new());
+            daemon.notify_one();
+
+            // Keep the desktop receiver out of the select so the daemon wake is deterministic.
+            let expected_signal = if desktop_first {
+                read_desktop_request(notify);
+                assert_eq!(received.try_recv(), Ok(()));
+                wait_for_graceful_shutdown(&args, daemon, &request, None).await;
+                "desktop_host"
+            } else {
+                wait_for_graceful_shutdown(&args, daemon, &request, None).await;
+                read_desktop_request(notify);
+                assert_eq!(
+                    received.try_recv(),
+                    Err(oneshot::error::TryRecvError::Closed)
+                );
+                "daemon_rpc"
+            };
+
+            let logs = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+            let forensic_lines: Vec<_> = logs
+                .lines()
+                .filter(|line| line.contains("[SHUTDOWN]"))
+                .collect();
+            assert_eq!(forensic_lines.len(), 1, "{logs}");
+            assert!(forensic_lines[0].contains(&format!("signal={expected_signal} ")));
+            assert!(!std::path::Path::new(&args.pid_file).exists());
+        }
+    }
 
     #[test]
     fn boot_marker_is_greppable_and_carries_fields() {
