@@ -125,6 +125,7 @@
 
 ### Task 7 — 依证据退役旧入口 / Retire legacy entry points by evidence
 
+- [x] 从原生 TLS 隔离 Gateway 核验 `/terminal` 和 `/viewer/browser` 当前加载同一 Leptos 嵌入 Wasm，区分 Viewer 页面和传输路由。 / Verified both retained pages load the same embedded Leptos Wasm and identified the separately mounted Viewer transport. [资产台账 / Asset ledger](2026-11-28-nsh-panel-production-entry-ledger.md#保留-web-消费者的资源依赖--retained-web-consumers-and-their-assets)
 - [ ] 从运行入口和资产加载逐项确定可移除的 Leptos 主 Panel 路由、构建与嵌入资产。保留仍有实证消费者的受控兼容能力。按可独立还原的改动提交，每步重跑剩余 URL、Terminal、Viewer、DOM、同源授权与发行检查。 / Retire routes, builds and embedded assets in reversible slices while proving each remaining consumer and release path.
 - [ ] 同步架构、发布、台账、最终回执及 `AGENTS.md` / `CLAUDE.md` 中受影响的入口描述。 / Synchronize the architecture, release docs, ledger, final receipt and affected project entry descriptions.
 
