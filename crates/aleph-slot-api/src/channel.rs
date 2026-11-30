@@ -956,6 +956,10 @@ pub trait Channel: Send + Sync {
         None
     }
 
+    fn transport_exit(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        None
+    }
+
     /// Get pairing data (e.g., QR code for `WhatsApp` or pairing code for iMessage)
     async fn get_pairing_data(&self) -> ChannelResult<PairingData> {
         Ok(PairingData::None)

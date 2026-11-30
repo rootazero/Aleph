@@ -41,18 +41,35 @@
 //! channel registered through it behaves the same way.
 
 pub mod config;
-pub mod message_ops;
+#[cfg(test)]
+#[path = "../../../../crates/aleph-webhook-provider/src/message_ops.rs"]
+mod message_ops;
+#[cfg(not(test))]
+mod process;
 
 pub use config::WebhookChannelConfig;
-pub use message_ops::WebhookMessageOps;
+#[cfg(not(test))]
+pub use isolated::WebhookChannel;
+#[cfg(test)]
+use message_ops::WebhookMessageOps;
+#[cfg(not(test))]
+mod isolated;
 
+#[cfg(test)]
+use crate::gateway::channel::ChannelId;
 use crate::gateway::channel::{
-    Channel, ChannelCapabilities, ChannelError, ChannelFactory, ChannelId, ChannelInfo,
-    ChannelResult, ChannelState, ChannelStatus, InboundMessage, OutboundMessage, SendOperation,
+    Channel, ChannelCapabilities, ChannelError, ChannelFactory, ChannelResult,
 };
+#[cfg(test)]
+use crate::gateway::channel::{
+    ChannelInfo, ChannelState, ChannelStatus, InboundMessage, OutboundMessage, SendOperation,
+};
+#[cfg(test)]
 use crate::gateway::webhook_receiver::{WebhookHandler, WebhookReceiver};
+#[cfg(test)]
 use crate::sync_primitives::Arc;
 use async_trait::async_trait;
+#[cfg(test)]
 use axum::body::Bytes;
 use axum::http::HeaderMap;
 
@@ -77,6 +94,7 @@ fn delivery_hint(headers: &HeaderMap) -> Option<String> {
 ///
 /// Uses HTTP POST for both inbound (via `WebhookHandler` trait) and outbound
 /// (via `reqwest` POST to `callback_url`) message delivery.
+#[cfg(test)]
 pub struct WebhookChannel {
     /// Channel information
     info: ChannelInfo,
@@ -93,6 +111,7 @@ pub struct WebhookChannel {
     handler: Option<Arc<GenericWebhookHandler>>,
 }
 
+#[cfg(test)]
 impl WebhookChannel {
     /// Create a new generic webhook channel
     pub fn new(id: impl Into<String>, config: WebhookChannelConfig) -> Self {
@@ -123,7 +142,7 @@ impl WebhookChannel {
             name: "Webhook".to_string(),
             channel_type: "webhook".to_string(),
             status: ChannelStatus::Disconnected,
-            capabilities: Self::channel_capabilities(),
+            capabilities: webhook_capabilities(),
         };
 
         Self {
@@ -147,32 +166,6 @@ impl WebhookChannel {
         channel.client = Some(client);
         channel.injected_client = true;
         channel
-    }
-
-    /// Get webhook-specific capabilities.
-    ///
-    /// The generic webhook channel is text-only: no attachments, no reactions,
-    /// no editing, no typing indicators. Rich text (JSON) is supported, and
-    /// the max message length is 1MB.
-    fn channel_capabilities() -> ChannelCapabilities {
-        ChannelCapabilities {
-            attachments: false,
-            images: false,
-            audio: false,
-            video: false,
-            reactions: false,
-            replies: false,
-            editing: false,
-            deletion: false,
-            typing_indicator: false,
-            read_receipts: false,
-            rich_text: true,
-            polls: false,
-            group_icons: false,
-            max_message_length: 1_048_576, // 1MB
-            max_attachment_size: 0,
-            stream_protocol: Default::default(),
-        }
     }
 
     fn take_client(&mut self) -> bool {
@@ -199,6 +192,7 @@ impl Drop for WebhookChannel {
     }
 }
 
+#[cfg(test)]
 #[async_trait]
 impl Channel for WebhookChannel {
     fn info(&self) -> &ChannelInfo {
@@ -313,6 +307,7 @@ impl Channel for WebhookChannel {
 ///
 /// This struct is registered with the shared `WebhookReceiver` HTTP server
 /// to handle incoming POST requests on the configured path.
+#[cfg(test)]
 pub struct GenericWebhookHandler {
     /// HMAC-SHA256 secret for signature verification
     secret: String,
@@ -324,6 +319,7 @@ pub struct GenericWebhookHandler {
     allowed_senders: Vec<String>,
 }
 
+#[cfg(test)]
 #[async_trait]
 impl WebhookHandler for GenericWebhookHandler {
     fn verify(&self, headers: &HeaderMap, body: &[u8]) -> bool {
@@ -356,6 +352,27 @@ impl WebhookHandler for GenericWebhookHandler {
 
     fn path(&self) -> &str {
         &self.path
+    }
+}
+
+fn webhook_capabilities() -> ChannelCapabilities {
+    ChannelCapabilities {
+        attachments: false,
+        images: false,
+        audio: false,
+        video: false,
+        reactions: false,
+        replies: false,
+        editing: false,
+        deletion: false,
+        typing_indicator: false,
+        read_receipts: false,
+        rich_text: true,
+        polls: false,
+        group_icons: false,
+        max_message_length: 1_048_576,
+        max_attachment_size: 0,
+        stream_protocol: Default::default(),
     }
 }
 
@@ -401,7 +418,7 @@ mod tests {
 
     #[test]
     fn test_channel_capabilities() {
-        let caps = WebhookChannel::channel_capabilities();
+        let caps = webhook_capabilities();
         assert!(!caps.attachments);
         assert!(!caps.images);
         assert!(!caps.audio);
