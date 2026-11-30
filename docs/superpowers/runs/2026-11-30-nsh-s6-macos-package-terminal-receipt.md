@@ -31,3 +31,19 @@ After rechecking the archive, the probe extracted it under the current user and 
 | Code-sign verification | `061aebe6f6486be9975e2fb7461eae8cb70da355307954edbce9765a00863819` |
 | Native window | `c942782f135720fc7c93e796958014367d53ba70e6930abbbcf0e7baf0a9bb52` |
 | Fixture Python | `5dc1e155a8b9b056fc88ef6984857eb01faa0920d97890c18ec16d5acc581d5e` |
+
+## 同源三平台构建的 macOS 归档 / macOS archive from the shared build revision
+
+`a866918b6bc95374ebe410f60c60815c1f67d8c7` 及其 gitlink `plugins` (`b35ad47fe8eec3196b2dee70e51eadeacf3a620c`) 与 `skills` (`6c90f1b707378788e62db94ee00732f7b7feaa37`) 在隔离检出构建。正式脚本生成 `Aleph-26.9.1-macos-aarch64.tar.gz`。重新解包的应用通过 `codesign --verify --deep --strict`，签名类型为 `adhoc`。 / The release script built the current desktop default from the frozen revision and both gitlinks. The extracted application passed strict verification of its ad hoc seal. Production updater signing and Developer ID notarization remain open.
+
+隔离 Local 启动显示 1182 × 834 的 Aleph 窗口。宿主启动包内唯一的直接子进程 Core 26.9.1，`/health` 和 Leptos 根页均返回 200。点击原生菜单 **Quit Aleph and Stop Server** 后宿主以 0 退出，子进程和监听均已关闭。 / The installed archive opened a visible window, served the embedded Panel from its own Core and stopped the owned process and listener through the native menu.
+
+| 对象 / Evidence | SHA-256 |
+|---|---|
+| `Aleph-26.9.1-macos-aarch64.tar.gz` | `b90668965979d2afe0d257b861858004dd3b53209528057ea82149b97afe8d5b` |
+| `Aleph` | `c7d2859acf92ec64f6366e697bdd89712a219525b91165dc3465cd781e09bae6` |
+| `AlephBridge` | `39d494506213a5f17ecaae06fd5ecd7d351b46497fd8ee84bb1eb0cf90fdb977` |
+| `aleph-server` | `6f23ed955d75405e0e7710580403753630f81f792ed3e3cdec8e782e4cd90c2d` |
+| `aleph-terminal-provider` | `9477b20540e7a6592bb2050ce0eb9952174b31b978dab79254983de4ff6f51fe` |
+| `report.json` | `5eaaf59944bc65a62b9a964053c300e2eb67a26d656f3711b71ab7e1e23ea42f` |
+| `window.png` | `0f6fd6b0cae37a464ba781e21d76a8f2992e2e854f9ceb98b059a69d6eced045` |
