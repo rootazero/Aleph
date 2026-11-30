@@ -18,6 +18,16 @@ macOS 整包已在隔离目录解开。`CFBundleShortVersionString` 为 `26.9.1`
 
 在 Debian-test 13.8 x86_64 重新校验上表 AppImage 的 SHA-256。原文件以 `APPIMAGE_EXTRACT_AND_RUN=1` 在隔离 HOME、Xvfb、D-Bus 与 Openbox 中运行，X11 列出 `Aleph` 窗口，包内 Core 在 loopback 的 `/health` 和带旧 Panel 资源的 `/` 返回 200，夹具清理后端口关闭。首轮遇到窗口管理器尚未初始化的竞态，第二轮等候 Window Manager 并通过。运行日志 SHA-256 为 `e5d0f586ede45c5c60e0d17f88695ec4aae2a634f12deb96e6671fa0f1622c53`。 / The exact verified AppImage launched on Debian 13.8 x86-64 in an isolated desktop session. The Aleph X11 window was visible, the bundled Core served health and the legacy Panel root, and the fixture confirmed listener cleanup. The successful retry allowed the window manager to initialize.
 
+## 同一提交的三平台归档 / Three archives from one commit
+
+三端复算下表归档，源码为 `a866918b6bc95374ebe410f60c60815c1f67d8c7`，插件与技能 gitlink 分别为 `b35ad47fe8eec3196b2dee70e51eadeacf3a620c` 和 `6c90f1b707378788e62db94ee00732f7b7feaa37`。三包均为当前 Leptos 默认入口的 26.9.1 发行演练件。各平台的 Core 升级、直接降级与停机快照恢复结果见下文。 / The three build hosts rehashed their 26.9.1 archives from the same pinned source. The macOS archive has an ad hoc bundle seal. Production updater signatures and signed installation or upgrade of the TSX entry are still pending.
+
+| Asset | SHA-256 |
+| --- | --- |
+| `Aleph-26.9.1-macos-aarch64.tar.gz` | `b90668965979d2afe0d257b861858004dd3b53209528057ea82149b97afe8d5b` |
+| `Aleph-26.9.1-linux-x86_64.tar.gz` | `f978569b479627aa26f2ce7d93ee36b15780b99a15c5bcd70bf0fe214eac39a1` |
+| `Aleph-26.9.1-windows-x86_64.zip` | `a33e75faff4d8177bd12852d05d2acfa0bf6008211ea32af8951e02926821007` |
+
 ## 候选签名工作流 / Candidate signing workflow
 
 工作流 SHA-256 `8d23c71d8ebec77acfa5f3c3523d5bb45edc9afb46fc7b3e900ca1118b238116` 通过 actionlint 1.7.9。配置解析确认签名候选只需 `contents: read`，发布任务另需 `publish`。本地执行工作流的准备步骤，候选缺密钥时退出失败。 / The workflow passed actionlint. The preparation step failed when signing was requested without a key. Only the separate publication job has write access.
