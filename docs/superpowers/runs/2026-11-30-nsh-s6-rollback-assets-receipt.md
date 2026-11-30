@@ -105,6 +105,18 @@ Both packaged Cores used one isolated data directory. The candidate read the ori
 | Five-boot report | `32c6627b4a6a3597f5ef7c902be53403c3169a564e32f98da1e73d85cfba8482` |
 | Probe | `702e8eec33267bb6e8ba7128ed21337a2c2ed23de98ec95987320c8e53791ae0` |
 
+### macOS 升级前已配对设备 / macOS device paired before upgrade
+
+同一对 macOS 归档再次用于隔离验收。旧版先用独立 operator 初始化测试，再由已配置的可信代理路径为 member 配对。候选、原地降级、重开候选、恢复停机快照四个阶段均用原设备凭据核验 `users.me` 的 ID 和角色。六次运行正常退出，监听关闭，五个阶段分别通过 15、16、16、16、15 个 SQLite 文件的 quick check。首次夹具在旧 Core 退出时超时，最终轮保留隔离的 loopback 模型服务并使用本机缓存的 WebSocket 依赖。该轮验证包内 Core 的配对和数据，正式 updater 与原生目标恢复另有验收门槛。
+
+The isolated fixture paired a member on the old Core through the configured trusted-proxy path. The same device credential returned the original member ID and role after upgrade, in-place downgrade, candidate restart and snapshot restoration. All six processes exited cleanly and released their listeners. SQLite quick checks covered 15, 16, 16, 16 and 15 databases. An earlier run timed out during old Core shutdown. The final run retained the fixture's loopback provider and used the locally cached WebSocket dependency. These results cover packaged Core state. The signed updater and native target restoration have separate acceptance criteria.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Isolated fixture | `14db330f096cfc88ebf2b413010e926e7779f4fd813cee869a517cfc8d5a73a8` |
+| macOS transcript | `9864ffd80f8ffaadb683267eec3bb94b8c02ea4fc7283a1a1bba8c586f6dc6e2` |
+| macOS report | `c6cb123f6afb073df8b3899832a1ed1a3176cdda4858251eb516bff759f64547` |
+
 ## 旧配对票据跨版本接续 / Pairing ticket continuity
 
 同一对 macOS 归档的独立五次启动复验中，旧 Core 创建普通成员并签发其配对票据。新 Core 从原 SQLite 数据接续，兑换票据后 `users.me` 返回原成员 ID 与角色。再次运行旧 Core 并重启候选后，用同一设备凭据重连仍得到该成员。该例覆盖升级前签发、升级后兑换的票据；升级前已兑换的设备与桌面 Remote 链路另行验收。
