@@ -332,18 +332,26 @@ impl DesktopCapability {
         tokio::pin!(execute);
         let result = tokio::select! {
             result = &mut execute => result,
-            () = ticket.wait_for_submission_or_settlement() => execute.await,
+            () = ticket.wait_for_claim_or_settlement() => {
+                if ticket.current().state == DesktopReceiptState::Refused {
+                    ticket.approval_cancel.cancel();
+                    cancel.cancel();
+                }
+                execute.await
+            },
             code = wait_for_pre_submission_refusal(&principal, &ticket) => {
-                if ticket.refuse_before_submission(command_error(code)) {
+                if ticket.refuse_before_submission(command_error(code))
+                    || ticket.current().state == DesktopReceiptState::Refused
+                {
                     ticket.approval_cancel.cancel();
                     cancel.cancel();
                 }
                 execute.await
             }
         };
-        let submitted = ticket.current().delivery == DesktopDelivery::Submitted;
+        let claimed = ticket.current().delivery != DesktopDelivery::Undelivered;
         match result {
-            Ok(output) if submitted && output.success => {
+            Ok(output) if claimed && output.success => {
                 let effect = output
                     .data
                     .as_ref()
@@ -352,9 +360,13 @@ impl DesktopCapability {
             }
             Ok(output) => {
                 let code = output_code(&output);
-                settle_error(&ticket, submitted, code);
+                let native_refusal = matches!(
+                    output.data.as_ref().and_then(|data| data["code"].as_str()),
+                    Some("prewrite_stale_reference" | "submission_refused")
+                );
+                settle_error(&ticket, claimed && !native_refusal, code);
             }
-            Err(code) => settle_error(&ticket, submitted, code),
+            Err(code) => settle_error(&ticket, claimed, code),
         }
     }
 
@@ -467,7 +479,7 @@ fn output_code(output: &DesktopOutput) -> DesktopErrorCode {
         Some("invalid_reference" | "conflicting_reference_target" | "invalid_input") => {
             Code::InvalidInput
         }
-        Some("stale_reference") => Code::StaleReference,
+        Some("stale_reference" | "prewrite_stale_reference") => Code::StaleReference,
         Some("window_scope_unsupported") => Code::WindowScopeUnsupported,
         Some("ambiguous_target") => Code::AmbiguousTarget,
         Some("wrong_owner" | "target_unavailable" | "action_unsupported" | "element_disabled") => {
@@ -489,10 +501,10 @@ fn tool_error_code(error: ToolError) -> DesktopErrorCode {
     }
 }
 
-fn settle_error(ticket: &DesktopActionTicket, submitted: bool, mut code: DesktopErrorCode) {
-    // A failed enclosing call after native submission is ambiguous, unless the
-    // typed driver reported a specific refusal or effect result.
-    let state = if submitted
+fn settle_error(ticket: &DesktopActionTicket, may_have_written: bool, mut code: DesktopErrorCode) {
+    // An enclosing failure after the claim is ambiguous unless the provider
+    // supplied evidence of a refusal or a completed native call.
+    let state = if may_have_written
         && matches!(
             code,
             DesktopErrorCode::DeliveryUnknown
@@ -501,7 +513,7 @@ fn settle_error(ticket: &DesktopActionTicket, submitted: bool, mut code: Desktop
         ) {
         code = DesktopErrorCode::DeliveryUnknown;
         DesktopReceiptState::Unknown
-    } else if submitted {
+    } else if may_have_written {
         DesktopReceiptState::Failed
     } else {
         if code == DesktopErrorCode::DeliveryUnknown {

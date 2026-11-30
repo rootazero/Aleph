@@ -1527,7 +1527,10 @@ mod imp {
                 if let Some((runtime, guard)) = submission.take() {
                     runtime.block_on(guard.authorize())?;
                     if Instant::now() >= expires {
-                        return Err(stale_reference());
+                        return Err(reference_error(
+                            AxReferenceError::PrewriteStaleReference,
+                            "The retained UIA reference expired before the native write.",
+                        ));
                     }
                 }
             }
