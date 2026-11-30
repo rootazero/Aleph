@@ -95,6 +95,8 @@ macOS、Ubuntu x64 和 Windows x64 的实际 NSH 生成工作区已核验依赖�
 
 Windows x64 在获授权的 `zou` 控制台复验使用桌面 Cargo 配置重建的 ZIP。现有 Local 窗口已连接，Chat 写入 SQLite，关闭隐藏与清理均通过。 / The rebuilt Windows x64 ZIP passed Local connection, Chat persistence, close-to-hide and cleanup in the authorized console. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#桌面-cargo-配置复验--shell-cargo-config-retest)
 
+同一重建的 Ubuntu 原生入口归档已在 Debian-test 以进程专用 CA 验证 Remote 的保存目标、TokenWall、配对、重启重连、Chat 及关闭隐藏。 / The same rebuilt Ubuntu native archive verified saved targets, TokenWall pairing, relaunch, Chat and close-to-hide over fixture TLS on Debian-test. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#ubuntu-归档的-remote--remote-from-the-ubuntu-archive)
+
 使用桌面 Cargo 配置重建的隔离 Ubuntu 原生入口归档已在 Debian 13.8 实装。实际单窗、Chat 输入、关闭隐藏与 Core 清理均通过。 / The rebuilt Ubuntu native-entry archive passed Debian 13.8 checks for a single GTK window, Chat input, close-to-hide and Core cleanup. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#ubuntu-归档复验--ubuntu-archive-retest)
 
 同一 Ubuntu 原生入口归档在 Debian-test 验证真实 IBus 拼音、草稿与提交边界、唯一 SQLite 消息、可见回复及清理。 / The same isolated Ubuntu native-entry archive passed live Pinyin, the draft and submission boundary, one persisted message, the visible reply and cleanup on Debian-test. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#整包拼音输入--packaged-pinyin-input)
