@@ -114,6 +114,21 @@ Ubuntu 24.04 amd64 容器在提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7` �
 | Terminal provider | `f2634fb0493f19a31cc50de351b880ef1e696cbe50da449d917bf0e1db4e4fe3` |
 | Source pins, ELF and CLI transcript | `69759069cbe2d8950f9d7ac6f0c4dfbfde966c292b313d23dac5aecac8626e59` |
 
+## Ubuntu 整包在 Debian 的桌面验收 / Ubuntu archive on the Debian desktop
+
+Ubuntu 24.04 x86_64 从 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 及其锁定子模块生成 26.9.1 归档。Debian 13.8 校验并解包，在独立 Xvfb、D-Bus、Openbox、loopback 网络和数据目录内按 desktop entry 启动。WebKitGTK 显示 Aleph Panel，Core 健康检查返回 26.9.1。AT-SPI 确认没有阻塞弹窗，实际聚焦聊天输入框，键入并读回 `Ubuntu archive composer QA`。结束夹具后监听端口关闭，退出码 0。 / The desktop entry launched the extracted Ubuntu archive on Debian. The verified window accepted text in its focused composer. The owned Core and listener stopped during fixture cleanup.
+
+当前归档默认使用 Leptos 凭据桥。首次在空 D-Bus 会话复验，WebSocket 已连接，窗口却显示 “Server not found”。仅为该夹具启动 Debian 的 GNOME Keyring 48.0 Secret Service 后，同一归档在 loopback 免 Token 连接。NSH TSX 自身的免 Keychain 流程见下方 Debian GTK Local/Remote 回执。正式 updater 签名与安装升级门槛仍待验证。 / The shipped Leptos credential bridge needed a session Secret Service even for this loopback launch. The test extracted the distribution packages into the QA directory and started a private service. The TSX Local/Remote evidence has separate scope. Production updater signing remains open.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Ubuntu x64 archive | `f978569b479627aa26f2ce7d93ee36b15780b99a15c5bcd70bf0fe214eac39a1` |
+| Extracted Aleph launcher | `7ee1fcfe840f67bd7eae53d1e20580ea83554ad9cf182d7062de60a6c453caa6` |
+| Debian test driver | `e3dfec523cde494be7efe57fb229cd0102d41bfad428467925da5d76655f11c4` |
+| Run transcript | `fea30f996e446c2540d68f1c4583b9d3e34d6cbb8145bb9436265661c5e3b8ec` |
+| Accessibility tree | `00472b13ce2dd8c49d7510dfa1290a99207fe6bf6dd6c1665ea5af9adf512f5f` |
+| Window screenshot | `048a0f24464a76292e07aa98cfad5879672d5b40ae7ea80a3f06462230827335` |
+
 ## Debian x86_64 原生编译 / Debian x86_64 native build
 
 Debian 13.8 在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 和已核对子模块上，以 Rust 1.99.1 单任务运行 `cargo build --locked --release -p alephcore --bin aleph-server` 和 `cargo build --locked --release -p aleph-nsh-shell --features tsx-panel`。Core 用时 39m 04s，宿主用时 17m 55s，两条命令均退出 0。编译期间启用隔离 ext4 临时文件的 12 GiB swap，结束后停用并删除。随后 `swapon --show` 为空。 / Debian 13.8 built the pinned Core and TSX host with Rust 1.99.1, one Cargo job and the original locked release profile. Both commands exited 0. A temporary 12 GiB swap file on ext4 was disabled and removed afterward, and `swapon --show` returned no entries.
