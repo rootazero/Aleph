@@ -9,11 +9,11 @@ use super::binding::{
     BoundCompletion, ChannelBindingError, ChannelInitialState, ChannelRuntimePhase,
 };
 use super::test_support::{
-    lifecycle_contract, register_bound, FailingStopWebhook, LoopbackPeer, LoopbackSocket,
-    PollingReceipts, PollingSocketChannel, ResourceProbe, CACHE_CREATED, CACHE_DROP,
-    DATABASE_CLOSED, DATABASE_DROP, DATABASE_OPENED, DATABASE_OPEN_ATTEMPT, SEND_ATTEMPT,
-    SEND_COMPLETED, TCP_CONNECTED, TCP_CONNECT_ATTEMPT, TCP_DROP, TIMER_CREATED, TIMER_DROP,
-    TIMER_TICK, WORKER_EXITED, WORKER_JOINED, WORKER_SPAWNED,
+    CACHE_CREATED, CACHE_DROP, DATABASE_CLOSED, DATABASE_DROP, DATABASE_OPEN_ATTEMPT,
+    DATABASE_OPENED, FailingStopWebhook, LoopbackPeer, LoopbackSocket, PollingReceipts,
+    PollingSocketChannel, ResourceProbe, SEND_ATTEMPT, SEND_COMPLETED, TCP_CONNECT_ATTEMPT,
+    TCP_CONNECTED, TCP_DROP, TIMER_CREATED, TIMER_DROP, TIMER_TICK, WORKER_EXITED, WORKER_JOINED,
+    WORKER_SPAWNED, lifecycle_contract, register_bound,
 };
 use super::{ChannelId, ChannelRegistry, OwnershipTree, VisibilityScope};
 use crate::capability::ownership::{BindingValidationError, OwnerRef, RunId};
@@ -40,6 +40,264 @@ async fn send_once(registry: &Arc<ChannelRegistry>, id: &ChannelId, text: &str) 
         matches!(completion, BoundCompletion::Accepted(Ok(_))),
         "the active fixture must complete the send it accepted"
     );
+}
+
+async fn signed_webhook_status(
+    router: axum::Router,
+    path: &str,
+    secret: &str,
+    body: &'static [u8],
+) -> axum::http::StatusCode {
+    use crate::gateway::webhook_receiver::WebhookReceiver;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    router
+        .oneshot(
+            Request::post(path)
+                .header(
+                    "x-webhook-signature",
+                    WebhookReceiver::compute_signature(secret, body),
+                )
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+        .status()
+}
+
+async fn active_webhook(
+    registry: &Arc<ChannelRegistry>,
+    tree: &Arc<OwnershipTree>,
+    id: &str,
+    path: &str,
+    callback_url: &str,
+) -> ChannelId {
+    let id = register_bound(
+        registry,
+        tree,
+        Box::new(WebhookChannel::new(
+            id,
+            WebhookChannelConfig {
+                secret: "webhook-test-secret".into(),
+                callback_url: callback_url.into(),
+                path: path.into(),
+                ..Default::default()
+            },
+        )),
+        ChannelInitialState::Cold,
+    )
+    .await;
+    registry.start_channel(&id).await.unwrap();
+    id
+}
+
+#[tokio::test]
+async fn production_webhook_uses_configured_ids_and_bound_dispatch() {
+    use crate::gateway::webhook_receiver::WebhookReceiver;
+    use axum::http::StatusCode;
+
+    let registry = Arc::new(ChannelRegistry::new().with_webhook_ownership(Arc::new(OwnershipTree::new())));
+    let mut inbound = registry.take_inbound_receiver().unwrap();
+    let router = WebhookReceiver::router(registry.webhook_mounts());
+    let callback = "http://127.0.0.1:1/callback";
+    let first = ChannelId::new("configured-one");
+    let second = ChannelId::new("configured-two");
+    for (id, path) in [(&first, "/webhook/one"), (&second, "/webhook/two")] {
+        registry.register_webhook(id, serde_json::json!({
+            "secret": "webhook-test-secret", "callback_url": callback, "path": path,
+        }), true).await.unwrap();
+    }
+    let disabled = ChannelId::new("disabled");
+    registry.register_webhook(&disabled, serde_json::json!({}), false).await.unwrap();
+    assert!(registry.capture_bound_channel(&disabled).await.is_ok());
+    let results = registry.start_all().await;
+    assert_eq!(results.len(), 2);
+    assert!(results.into_iter().all(|(_, result)| result.is_ok()));
+    let body = br#"{"message":"inbound payload"}"#;
+    assert_eq!(
+        signed_webhook_status(router.clone(), "/webhook/one", "wrong-secret", body).await,
+        StatusCode::FORBIDDEN
+    );
+    assert!(inbound.try_recv().is_err());
+    for (path, id) in [("/webhook/one", &first), ("/webhook/two", &second)] {
+        assert_eq!(
+            signed_webhook_status(router.clone(), path, "webhook-test-secret", body).await,
+            StatusCode::OK
+        );
+        let message = tokio::time::timeout(Duration::from_secs(2), inbound.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(&message.channel_id, id);
+        assert_eq!(message.text, "inbound payload");
+    }
+    registry.stop_channel(&first).await.unwrap();
+    assert_eq!(
+        signed_webhook_status(router, "/webhook/one", "webhook-test-secret", body).await,
+        StatusCode::NOT_FOUND
+    );
+    registry.stop_channel(&second).await.unwrap();
+}
+
+#[tokio::test]
+async fn retired_bound_webhook_cannot_submit() {
+    use crate::gateway::channel::{ChannelResult, InboundMessage};
+    use crate::gateway::webhook_receiver::{WebhookHandler, WebhookMount, WebhookReceiver};
+    use axum::{
+        body::Bytes,
+        http::{HeaderMap, StatusCode},
+    };
+    use tokio::sync::Notify;
+
+    struct PausedHandler {
+        real: Arc<dyn WebhookHandler>,
+        entered: Notify,
+        release: Notify,
+    }
+
+    #[async_trait::async_trait]
+    impl WebhookHandler for PausedHandler {
+        fn verify(&self, headers: &HeaderMap, body: &[u8]) -> bool {
+            self.real.verify(headers, body)
+        }
+
+        async fn handle(
+            &self,
+            headers: &HeaderMap,
+            body: Bytes,
+        ) -> ChannelResult<Vec<InboundMessage>> {
+            self.entered.notify_one();
+            self.release.notified().await;
+            self.real.handle(headers, body).await
+        }
+
+        fn path(&self) -> &str {
+            self.real.path()
+        }
+    }
+
+    let registry = Arc::new(ChannelRegistry::new());
+    let tree = Arc::new(OwnershipTree::new());
+    let mut inbound = registry.take_inbound_receiver().unwrap();
+    let path = "/webhook/retire";
+    let id = active_webhook(
+        &registry,
+        &tree,
+        "retiring",
+        path,
+        "http://127.0.0.1:1/callback",
+    )
+    .await;
+    let table = registry.webhook_mounts();
+    let mount = table
+        .lookup(path)
+        .await
+        .expect("Bound start publishes the route");
+    let paused = Arc::new(PausedHandler {
+        real: mount.handler,
+        entered: Notify::new(),
+        release: Notify::new(),
+    });
+    assert!(
+        table
+            .mount_bound(
+                WebhookMount {
+                    handler: paused.clone(),
+                    inbound: mount.inbound,
+                    status: mount.status,
+                    channel_id: mount.channel_id,
+                    source_revision: mount.source_revision,
+                },
+                mount.bound.expect("Bound publication")
+            )
+            .await
+    );
+    let request = tokio::spawn(signed_webhook_status(
+        WebhookReceiver::router(table.clone()),
+        path,
+        "webhook-test-secret",
+        br#"{"message":"retired payload"}"#,
+    ));
+    tokio::time::timeout(Duration::from_secs(2), paused.entered.notified())
+        .await
+        .unwrap();
+    let public_stop = {
+        let registry = registry.clone();
+        let id = id.clone();
+        tokio::spawn(async move { registry.stop_channel(&id).await })
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while table.lookup(path).await.is_some() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    public_stop.abort();
+    assert!(public_stop.await.unwrap_err().is_cancelled());
+    paused.release.notify_one();
+    assert_eq!(request.await.unwrap(), StatusCode::NOT_FOUND);
+    assert!(registry.shutdown_channels().await.into_iter().all(|(_, result)| result.is_ok()));
+    assert!(
+        inbound.try_recv().is_err(),
+        "a retired request cannot forward its result"
+    );
+}
+
+#[tokio::test]
+async fn legacy_queue_row_cannot_deliver_to_bound_webhook() {
+    use crate::gateway::delivery_queue::{DeliveryStore, enqueue_validated_legacy};
+
+    let store = Arc::new(DeliveryStore::open_in_memory(Default::default()).unwrap());
+    let old = ChannelRegistry::new();
+    let id = old
+        .register(Box::new(WebhookChannel::new(
+            "migrated",
+            Default::default(),
+        )))
+        .await;
+    let historical = super::OutboundMessage::text("conversation", "historical payload");
+    assert!(
+        enqueue_validated_legacy(&old, &store, id.as_str(), &historical, "disconnected", 0)
+            .await
+            .unwrap()
+            .queued_id()
+            .is_some()
+    );
+    let peer = LoopbackPeer::new(200).await;
+    let registry = Arc::new(ChannelRegistry::new().with_delivery_store(store.clone()));
+    let tree = Arc::new(OwnershipTree::new());
+    let id = active_webhook(
+        &registry,
+        &tree,
+        id.as_str(),
+        "/webhook/migrated",
+        &peer.url,
+    )
+    .await;
+    let send_registry = registry.clone();
+    let send_id = id.clone();
+    let send = tokio::spawn(async move {
+        send_registry
+            .send_reported(
+                &send_id,
+                super::OutboundMessage::text("conversation", "fresh payload"),
+            )
+            .await
+    });
+    let callback = tokio::time::timeout(Duration::from_secs(2), peer.arrived)
+        .await
+        .expect("a fresh Bound send must reach the callback")
+        .unwrap();
+    assert!(String::from_utf8_lossy(&callback).contains("fresh payload"));
+    peer.release.send(()).unwrap();
+    assert!(send.await.unwrap().result.is_ok());
+    assert_eq!(store.len().unwrap(), 0);
+    assert_eq!(store.recent_dead_letters(10).unwrap().len(), 1);
+    registry.stop_channel(&id).await.unwrap();
+    peer.task.await.unwrap();
 }
 
 /// Resources owned by one polling incarnation, derived only from construction

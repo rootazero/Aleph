@@ -8,14 +8,15 @@ use std::sync::Arc;
 
 use crate::cli::Args;
 
+use alephcore::ProviderRegistry as _;
 use alephcore::capability::diagnostic_control::{DiagnosticControl, DiagnosticError};
 use alephcore::capability::ownership::OwnershipTree;
 use alephcore::capability::projection_host::ProjectionHost;
 use alephcore::executor::BuiltinToolRegistry;
+use alephcore::gateway::GatewayServer;
 use alephcore::gateway::pairing_store::SqlitePairingStore;
 use alephcore::gateway::router::AgentRouter;
 use alephcore::gateway::session_store::SessionStore;
-use alephcore::gateway::GatewayServer;
 use alephcore::gateway::{can_create_provider_from_env, create_provider_registry_from_env};
 use alephcore::group_chat::{GroupChatExecutor, GroupChatOrchestrator};
 use alephcore::tasks::cron::executor::build_cron_executor_fn;
@@ -23,8 +24,7 @@ use alephcore::tasks::cron::service::catchup::run_startup_catchup;
 use alephcore::tasks::cron::service::timer::run_timer_loop;
 use alephcore::tasks::cron::{CronService, SharedCronService};
 use alephcore::tasks::heartbeat::store::HeartbeatStore;
-use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService};
-use alephcore::ProviderRegistry as _; // trait needed for .default_provider()
+use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService}; // trait needed for .default_provider()
 
 mod builder;
 mod capability_init;
@@ -47,10 +47,10 @@ use orchestrator_init::{decline_orchestrator_slots, initialize_orchestrator};
 
 mod helpers;
 use helpers::{
-    build_http_provider, build_sqlite_session_service, format_socket_addr,
-    initialize_extension_manager, initialize_session_store, initialize_tracing,
+    ORDERLY_BROWSER_STOP_BUDGET, build_http_provider, build_sqlite_session_service,
+    format_socket_addr, initialize_extension_manager, initialize_session_store, initialize_tracing,
     install_mask_patterns, load_gateway_config, print_boot_marker, print_startup_banner,
-    setup_graceful_shutdown, validate_bind_address, ORDERLY_BROWSER_STOP_BUDGET,
+    setup_graceful_shutdown, validate_bind_address,
 };
 
 mod runtime_warmup;
@@ -1277,8 +1277,8 @@ async fn start_server_body(
     let acp_manager = {
         let app_cfg = app_config.read().await;
         if app_cfg.acp.enabled {
-            use alephcore::acp::manager::AcpAdapterManager;
             use alephcore::AcpAdapterEntry;
+            use alephcore::acp::manager::AcpAdapterManager;
 
             // Start with preset defaults, then overlay user config
             let mut entries: std::collections::HashMap<String, AcpAdapterEntry> =
@@ -1750,8 +1750,8 @@ async fn start_server_body(
     ) {
         {
             use alephcore::event::{EventContext, EventFilter, EventHandler, GlobalBus};
-            use alephcore::teams::messages::{Aggregator, AggregatorConfig};
             use alephcore::teams::TeamNotifier;
+            use alephcore::teams::messages::{Aggregator, AggregatorConfig};
 
             // Wrap the router so concurrent task-completion / failure-storm
             // notifications coalesce into a single leader delivery (see
@@ -3086,10 +3086,10 @@ async fn start_server_body(
             &agent_result.agent_registry,
             &agent_result.tool_registry,
         ) {
-            use alephcore::tasks::heartbeat::dedup::{init_dedup_schema, DedupEngine};
+            use alephcore::tasks::heartbeat::dedup::{DedupEngine, init_dedup_schema};
             use alephcore::tasks::heartbeat::executor::DefaultHeartbeatAdapter;
             use alephcore::tasks::heartbeat::probe::DefaultProbeExecutor;
-            use alephcore::tasks::heartbeat::service::timer::{run_heartbeat_loop, TickContext};
+            use alephcore::tasks::heartbeat::service::timer::{TickContext, run_heartbeat_loop};
 
             let (hb_state, hb_wake, hb_change_emitter) = {
                 let guard = hb_svc.lock().await;
@@ -3636,7 +3636,7 @@ async fn start_server_body(
     let app_config_snapshot = app_config_for_channels.read().await.clone();
     let channel_policy =
         Arc::new(alephcore::gateway::channel_policy::ChannelPolicyProjection::default());
-    let channel_registry = initialize_channels(
+    let (channel_registry, channel_delivery_store) = initialize_channels(
         &mut server,
         &app_config_snapshot,
         &app_config_for_channels,
@@ -3646,6 +3646,8 @@ async fn start_server_body(
         full_config.gateway.delivery_queue.to_runtime(),
         full_config.gateway.send_retry.to_policy(),
         &channel_policy,
+        Arc::clone(&ownership_tree),
+        startup_resources,
     )
     .await;
 
@@ -4017,17 +4019,16 @@ async fn start_server_body(
     // Channel health monitor — safety net that auto-restarts wedged channels
     // (status=Error + silent past the staleness threshold). Each channel still
     // owns its own reconnect backoff for detected drops; this catches the
-    // undetected "zombie socket" case. Started before `channel_registry` is
-    // moved into the inbound router; bound to graceful shutdown alongside the
-    // memory monitor below. `check_secs = 0` disables it.
-    let mut channel_health_monitor =
+    // undetected "zombie socket" case. `check_secs = 0` disables it.
+    startup_resources.install_channel_health(
         alephcore::gateway::channel_health_monitor::ChannelHealthMonitor::start(
             channel_registry.clone(),
             full_config.gateway.channel_health.clone(),
-        );
+        ),
+    );
 
-    initialize_inbound_router(
-        channel_registry,
+    let inbound_worker = initialize_inbound_router(
+        channel_registry.clone(),
         channel_policy,
         agent_result.execution_adapter,
         agent_result.agent_registry,
@@ -4050,8 +4051,28 @@ async fn start_server_body(
         trusted_operator_control.clone(),
         public_private_turn,
         args.daemon,
+        startup_resources.channel_shutdown(),
     )
     .await;
+    startup_resources.install_inbound_worker(inbound_worker);
+
+    let start_results = channel_registry.start_all().await;
+    for (id, result) in &start_results {
+        match result {
+            Ok(()) => println!("  ✓ Channel {id} started"),
+            Err(error) => eprintln!("  ✗ Channel {id} failed: {error}"),
+        }
+    }
+    if !args.daemon {
+        let started = start_results
+            .iter()
+            .filter(|(_, result)| result.is_ok())
+            .count();
+        println!("Auto-started {}/{} channels", started, start_results.len());
+    }
+    if let Some(store) = channel_delivery_store {
+        startup_resources.install_delivery_worker(store);
+    }
 
     // Same file `Config::load` / `ConfigPatcher` / `AgentManager` use — the
     // watcher must not reload from a different one than the rest of the
@@ -4160,7 +4181,8 @@ async fn start_server_body(
             }
         }
     }
-    if let Err(error) = startup_resources.cleanup().await {
+    let startup_cleanup = startup_resources.cleanup().await;
+    if let Err(error) = &startup_cleanup {
         tracing::warn!(%error, "Startup resource cleanup failed; continuing sibling teardown");
     }
     // Cancel config watcher background task if it was spawned
@@ -4266,7 +4288,6 @@ async fn start_server_body(
         ),
     }
     memory_monitor.shutdown().await;
-    channel_health_monitor.shutdown().await;
     // MCP Manager graceful shutdown — sends `McpCommand::Shutdown` so the
     // actor's `McpManagerEvent::ManagerShutdown` reaches subscribers (the tool
     // bridge holds one at `mcp/tool_bridge.rs:106`) and running servers get a
@@ -4373,6 +4394,7 @@ async fn start_server_body(
     }
 
     run_result?;
+    startup_cleanup?;
 
     Ok(())
 }
@@ -4380,7 +4402,7 @@ async fn start_server_body(
 #[cfg(test)]
 mod tests {
     use super::{
-        diagnostics_enabled_from_env, startup_diagnostics_control, OwnershipTree, ProjectionHost,
+        OwnershipTree, ProjectionHost, diagnostics_enabled_from_env, startup_diagnostics_control,
     };
     use std::sync::Arc;
 

@@ -41,13 +41,13 @@ use crate::capability::provider::{
 };
 use crate::sync_primitives::{Arc, Mutex};
 use binding::{
-    canonical_descriptor_fingerprint, lock_runtime, BoundChannelCapture, ChannelBindingError,
-    ChannelInitialState, ChannelLifecycleContract,
+    BoundChannelCapture, ChannelBindingError, ChannelInitialState, ChannelLifecycleContract,
+    canonical_descriptor_fingerprint, lock_runtime,
 };
 use std::collections::HashMap;
 use std::sync::atomic::AtomicU64;
 use std::time::Duration;
-use tokio::sync::{broadcast, Mutex as AsyncMutex, RwLock};
+use tokio::sync::{Mutex as AsyncMutex, RwLock, broadcast};
 use tracing::{error, info, warn};
 
 use super::channel::CoreSmsChannelExt;
@@ -99,6 +99,7 @@ struct BoundChannelRegistration {
     descriptor_fingerprint: [u8; 32],
     provider: ProviderHandle,
     ownership: Arc<OwnershipTree>,
+    owner_registration: Option<crate::capability::ownership::RegistrationToken>,
 }
 
 /// A source-owned capture of one registered channel instance.
@@ -331,6 +332,8 @@ pub struct ChannelRegistry {
     channels: Arc<RwLock<HashMap<ChannelId, Arc<ChannelRegistrationEntry>>>>,
     /// Private identity shared by this source's immutable publications.
     source: Arc<()>,
+    /// Shared capability ownership for configured Gateway channels.
+    webhook_ownership: Option<Arc<OwnershipTree>>,
     /// Channel factories by type
     factories: RwLock<HashMap<String, Arc<dyn ChannelFactory>>>,
     /// Unified inbound message sender
@@ -355,7 +358,8 @@ pub struct ChannelRegistry {
     /// Serializes registration/replacement with lifecycle snapshots and starts.
     /// This is a synchronization boundary only; channel maps remain the sole
     /// instance authority and desired_state remains the sole intent authority.
-    lifecycle_sync: AsyncMutex<()>,
+    lifecycle_sync: Arc<AsyncMutex<()>>,
+    channel_admission_closed: std::sync::atomic::AtomicBool,
     /// Serializes source publication reservations across retirement and commit.
     source_publication_sync: AsyncMutex<()>,
     /// Publication revision for the channel source. It advances only after a
@@ -379,6 +383,7 @@ impl ChannelRegistry {
         Self {
             channels: Arc::clone(&channels),
             source: Arc::new(()),
+            webhook_ownership: None,
             factories: RwLock::new(HashMap::new()),
             inbound_tx: InboundMessageSender::from(inbound_tx),
             inbound_rx: Arc::new(Mutex::new(Some(inbound_rx))),
@@ -388,12 +393,19 @@ impl ChannelRegistry {
             webhook_mounts: Arc::new(super::webhook_receiver::WebhookMountTable::guarded_by(
                 Arc::new(ChannelSourceGuard { channels }),
             )),
-            lifecycle_sync: AsyncMutex::new(()),
+            lifecycle_sync: Arc::new(AsyncMutex::new(())),
+            channel_admission_closed: std::sync::atomic::AtomicBool::new(false),
             source_publication_sync: AsyncMutex::new(()),
             source_revision: AtomicU64::new(0),
             descriptor_revision: AtomicU64::new(0),
             desired_state: RwLock::new(HashMap::new()),
         }
+    }
+
+    /// Use Core's ownership tree for production Generic Webhook instances.
+    pub fn with_webhook_ownership(mut self, ownership: Arc<OwnershipTree>) -> Self {
+        self.webhook_ownership = Some(ownership);
+        self
     }
 
     /// The live webhook mount table (shared handle).
@@ -816,6 +828,29 @@ impl ChannelRegistry {
         }
     }
 
+    pub(crate) async fn remove_managed_channel(
+        self: &Arc<Self>,
+        id: &ChannelId,
+    ) -> ChannelResult<()> {
+        match self.capture_bound_channel(id).await {
+            Ok(_) => self
+                .unregister_bound_channel(id)
+                .await
+                .map_err(|error| ChannelError::Internal(error.to_string())),
+            Err(ChannelBindingError::UnboundLegacy) => {
+                self.stop_channel(id).await?;
+                self.unregister(id).await;
+                if self.contains(id).await {
+                    return Err(ChannelError::Busy(format!(
+                        "Channel {id} remains registered"
+                    )));
+                }
+                Ok(())
+            }
+            Err(error) => Err(ChannelError::NotConnected(error.to_string())),
+        }
+    }
+
     /// Capture the current registered instance without starting or authenticating it.
     ///
     /// The capture and its source revision come from the same registry read
@@ -950,11 +985,115 @@ impl ChannelRegistry {
                 contract,
                 provider,
                 ownership,
+                owner_registration: None,
             })),
         }))
     }
-    /// Publish one complete, cold lifecycle declaration. No runtime activation.
-    #[allow(dead_code)]
+    pub async fn register_webhook(
+        &self,
+        id: &ChannelId,
+        config: serde_json::Value,
+        enabled: bool,
+    ) -> ChannelResult<ChannelId> {
+        let config = Self::decode_webhook(config)?;
+        if enabled {
+            config.validate().map_err(ChannelError::ConfigError)?;
+        }
+        let (channel, contract, ownership) = self.configured_webhook(id, config)?;
+        let initial = if enabled {
+            ChannelInitialState::Cold
+        } else {
+            ChannelInitialState::Disabled
+        };
+        self.publish_bound_channel(channel, contract, ownership, initial, true)
+            .await
+            .map_err(|error| ChannelError::Internal(error.to_string()))
+    }
+
+    fn decode_webhook(
+        config: serde_json::Value,
+    ) -> ChannelResult<super::interfaces::webhook::WebhookChannelConfig> {
+        serde_json::from_value(config)
+            .map_err(|_| ChannelError::ConfigError("Invalid Generic Webhook config".into()))
+    }
+
+    fn configured_webhook(
+        &self,
+        id: &ChannelId,
+        config: super::interfaces::webhook::WebhookChannelConfig,
+    ) -> ChannelResult<(
+        Box<dyn Channel>,
+        ChannelLifecycleContract,
+        Arc<OwnershipTree>,
+    )> {
+        use super::interfaces::webhook::WebhookChannel;
+        use crate::capability::descriptor::ProjectionMetadata;
+        use crate::capability::ownership::{LifetimeScope, OwnerRef};
+
+        let ownership = self.webhook_ownership.clone().ok_or_else(|| {
+            ChannelError::Internal("Gateway Webhook ownership source unavailable".into())
+        })?;
+        let contract = ChannelLifecycleContract::new(
+            OwnerRef::Runtime,
+            LifetimeScope::Runtime,
+            VisibilityScope::default(),
+            binding::ChannelLifecycleDeclarationV1::schema(),
+            ProjectionMetadata::default(),
+        )
+        .map_err(|error| ChannelError::Internal(error.to_string()))?;
+        Ok((
+            Box::new(WebhookChannel::new(id.as_str(), config)),
+            contract,
+            ownership,
+        ))
+    }
+
+    /// Start from the current authorized config, retiring a previous instance first.
+    pub(crate) async fn start_configured_webhook(
+        self: &Arc<Self>,
+        id: &ChannelId,
+        config: serde_json::Value,
+        install_policy: impl FnOnce() + Send + 'static,
+    ) -> ChannelResult<()> {
+        let registry = self.clone();
+        let id = id.clone();
+        tokio::spawn(async move {
+            registry.apply_webhook_config(&id, config, install_policy).await
+        })
+        .await
+        .map_err(|error| ChannelError::Internal(error.to_string()))?
+    }
+
+    async fn apply_webhook_config(
+        self: &Arc<Self>,
+        id: &ChannelId,
+        config: serde_json::Value,
+        install_policy: impl FnOnce(),
+    ) -> ChannelResult<()> {
+        let config = Self::decode_webhook(config)?;
+        config.validate().map_err(ChannelError::ConfigError)?;
+        let _route = self.webhook_mounts.reserve(&config.path, id).await?;
+        let (channel, contract, ownership) = self.configured_webhook(id, config)?;
+        if self.contains(id).await {
+            self.replace_bound_channel(id, channel, contract, ownership, ChannelInitialState::Cold)
+                .await
+                .map_err(|error| ChannelError::Internal(error.to_string()))?;
+        } else {
+            self.publish_bound_channel(
+                channel,
+                contract,
+                ownership,
+                ChannelInitialState::Cold,
+                true,
+            )
+            .await
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
+        }
+        install_policy();
+        self.start_channel(id).await
+    }
+
+    #[cfg(test)]
     pub(crate) async fn register_bound_channel(
         &self,
         channel: Box<dyn Channel>,
@@ -962,8 +1101,21 @@ impl ChannelRegistry {
         ownership: Arc<OwnershipTree>,
         initial: ChannelInitialState,
     ) -> Result<ChannelId, ChannelBindingError> {
+        self.publish_bound_channel(channel, contract, ownership, initial, false)
+            .await
+    }
+
+    async fn publish_bound_channel(
+        &self,
+        channel: Box<dyn Channel>,
+        contract: ChannelLifecycleContract,
+        ownership: Arc<OwnershipTree>,
+        initial: ChannelInitialState,
+        claim_ownership: bool,
+    ) -> Result<ChannelId, ChannelBindingError> {
         let _source_publication = self.source_publication_sync.lock().await;
         let _lifecycle = self.lifecycle_sync.lock().await;
+        self.ensure_channel_admission_open()?;
         let channel_id = channel.id().clone();
         let mut channels = self.channels.write().await;
         if channels.contains_key(&channel_id) {
@@ -986,8 +1138,6 @@ impl ChannelRegistry {
         // Acquire every publication lock before the first write: cancellation
         // cannot leave a half-published tuple or mismatched desired intent.
         let mut desired = self.desired_state.write().await;
-        let source_revision = self.try_advance_source_revision()?;
-        let descriptor_revision = self.try_advance_descriptor_revision()?;
         let bound = match &mut Arc::get_mut(&mut entry)
             .ok_or(ChannelBindingError::Busy)?
             .registration
@@ -995,12 +1145,34 @@ impl ChannelRegistry {
             ChannelRegistration::Bound(bound) => bound,
             _ => return Err(ChannelBindingError::InvalidContract),
         };
+        if claim_ownership {
+            let descriptor = &bound.descriptor;
+            bound.owner_registration = Some(
+                bound
+                    .ownership
+                    .register_if_absent_with_token(
+                        descriptor.id.clone(),
+                        descriptor.owner.clone(),
+                        descriptor.lifetime,
+                        descriptor.visibility.clone(),
+                    )
+                    .map_err(ChannelBindingError::OwnershipRegistration)?
+                    .ok_or(ChannelBindingError::Busy)?,
+            );
+        }
+        let source_revision = self.try_advance_source_revision()?;
+        let descriptor_revision = self.try_advance_descriptor_revision()?;
         bound.entry_revision = source_revision;
         bound.descriptor_revision = descriptor_revision;
         bound.descriptor.revision = CapabilityRevision(descriptor_revision);
         bound.descriptor_fingerprint = canonical_descriptor_fingerprint(&bound.descriptor);
         channels.insert(channel_id.clone(), entry);
-        desired.insert(channel_id.clone(), DesiredChannelState::Stopped);
+        let desired_state = if claim_ownership && matches!(initial, ChannelInitialState::Cold) {
+            DesiredChannelState::Enabled
+        } else {
+            DesiredChannelState::Stopped
+        };
+        desired.insert(channel_id.clone(), desired_state);
         Ok(channel_id)
     }
 
@@ -1285,7 +1457,7 @@ impl ChannelRegistry {
     }
 
     /// Start a channel
-    pub async fn start_channel(&self, channel_id: &ChannelId) -> ChannelResult<()> {
+    pub async fn start_channel(self: &Arc<Self>, channel_id: &ChannelId) -> ChannelResult<()> {
         if self
             .channels
             .read()
@@ -1293,16 +1465,24 @@ impl ChannelRegistry {
             .get(channel_id)
             .is_some_and(|entry| matches!(entry.registration, ChannelRegistration::Bound(_)))
         {
-            return self
-                .start_bound_channel_compat(channel_id)
-                .await
-                .map_err(|error| ChannelError::Internal(error.to_string()));
+            let result = self.start_bound_channel(channel_id).await;
+            return Self::observe_bound_lifecycle(result).await;
         }
         let entry = self.legacy_entry(channel_id).await?;
         let marker = self.begin_legacy_operation(channel_id, &entry).await?;
         let result = self.start_channel_inner(channel_id, &entry).await;
         self.finish_legacy_operation(&entry, &marker).await;
         result
+    }
+
+    async fn observe_bound_lifecycle(
+        result: Result<binding::LifecycleResult, ChannelBindingError>,
+    ) -> ChannelResult<()> {
+        result
+            .map_err(|error| ChannelError::Internal(error.to_string()))?
+            .await
+            .map_err(|error| ChannelError::Internal(error.to_string()))?
+            .map_err(|error| ChannelError::Internal(error.to_string()))
     }
 
     async fn start_channel_inner(
@@ -1367,7 +1547,7 @@ impl ChannelRegistry {
     }
 
     /// Stop a channel
-    pub async fn stop_channel(&self, channel_id: &ChannelId) -> ChannelResult<()> {
+    pub async fn stop_channel(self: &Arc<Self>, channel_id: &ChannelId) -> ChannelResult<()> {
         if self
             .channels
             .read()
@@ -1375,10 +1555,8 @@ impl ChannelRegistry {
             .get(channel_id)
             .is_some_and(|entry| matches!(entry.registration, ChannelRegistration::Bound(_)))
         {
-            return self
-                .stop_bound_channel_compat(channel_id)
-                .await
-                .map_err(|error| ChannelError::Internal(error.to_string()));
+            let result = self.stop_bound_channel(channel_id).await;
+            return Self::observe_bound_lifecycle(result).await;
         }
         let entry = self.legacy_entry(channel_id).await?;
         let marker = self.begin_legacy_operation(channel_id, &entry).await?;
@@ -1413,16 +1591,42 @@ impl ChannelRegistry {
         Ok(())
     }
 
+    fn ensure_channel_admission_open(&self) -> Result<(), ChannelBindingError> {
+        if self.channel_admission_closed.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(ChannelBindingError::Retiring);
+        }
+        Ok(())
+    }
+
+    pub async fn close_channel_admission(&self) {
+        let _source = self.lifecycle_sync.lock().await;
+        self.channel_admission_closed.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Drain lifecycle drivers already admitted, then retire every channel.
+    pub async fn shutdown_channels(self: &Arc<Self>) -> Vec<(ChannelId, ChannelResult<()>)> {
+        self.close_channel_admission().await;
+        let _publication = self.source_publication_sync.lock().await;
+        let drivers: Vec<_> = self.channels.read().await.values()
+            .filter_map(|entry| entry.runtime.lock().unwrap().driver.clone())
+            .collect();
+        for driver in drivers {
+            let _ = driver.await;
+        }
+        self.stop_all().await
+    }
+
     /// Start all configured-enabled channels.
-    pub async fn start_all(&self) -> Vec<(ChannelId, ChannelResult<()>)> {
+    pub async fn start_all(self: &Arc<Self>) -> Vec<(ChannelId, ChannelResult<()>)> {
         let desired = self.desired_state.read().await;
-        let channel_ids: Vec<ChannelId> = desired
+        let mut channel_ids: Vec<ChannelId> = desired
             .iter()
             .filter_map(|(id, state)| {
                 (*state == DesiredChannelState::Enabled).then_some(id.clone())
             })
             .collect();
         drop(desired);
+        channel_ids.sort_unstable_by(|left, right| left.as_str().cmp(right.as_str()));
 
         let mut results = Vec::with_capacity(channel_ids.len());
         for channel_id in channel_ids {
@@ -1433,7 +1637,7 @@ impl ChannelRegistry {
     }
 
     /// Stop all registered channels
-    pub async fn stop_all(&self) -> Vec<(ChannelId, ChannelResult<()>)> {
+    pub async fn stop_all(self: &Arc<Self>) -> Vec<(ChannelId, ChannelResult<()>)> {
         let channels = self.channels.read().await;
         let channel_ids: Vec<ChannelId> = channels.keys().cloned().collect();
         drop(channels);
@@ -1596,13 +1800,7 @@ impl ChannelRegistry {
         channel_id: &ChannelId,
         message: OutboundMessage,
     ) -> SendReport {
-        if let Err(error) = self.reject_bound_legacy_access(channel_id).await {
-            return SendReport {
-                result: Err(error),
-                policy: None,
-                queue: QueueDisposition::NotQueueable,
-            };
-        }
+        let bound = self.capture_bound_channel(channel_id).await.ok();
         if let Some(store) = &self.delivery_store {
             super::delivery_queue::flush_conversation(
                 self,
@@ -1611,6 +1809,10 @@ impl ChannelRegistry {
                 message.conversation_id.as_str(),
             )
             .await;
+        }
+
+        if let Some(capture) = bound {
+            return self.send_bound_reported(channel_id, capture, message).await;
         }
 
         // `send_attempt` borrows the message (it clones once per transport
@@ -1640,16 +1842,86 @@ impl ChannelRegistry {
         }
     }
 
-    /// Persist a transient outbound failure for durable retry, if a store is
-    /// attached and the error is duplicate-safe to retry. Best-effort: a
-    /// persistence failure is logged and swallowed (the original send error is
-    /// what the caller sees).
-    ///
-    /// `policy` is the one captured from the channel instance that actually
-    /// carried the transport call. It is never re-resolved by id here: the
-    /// channel can have been unregistered or replaced while the send was in
-    /// flight, and an absent registration is not permission to persist the body
-    /// of a message an explicit-only channel just failed to send.
+    async fn observe_message_delivery(
+        channel_id: &ChannelId,
+        message: &OutboundMessage,
+        sent: Option<&SendResult>,
+    ) {
+        use crate::extension::HookEvent;
+
+        let conversation_id = message.conversation_id.as_str();
+        let mut fields = vec![
+            ("CHANNEL_ID", channel_id.as_str().to_owned()),
+            ("CONVERSATION_ID", conversation_id.to_owned()),
+            ("MESSAGE_CHARS", message.text.chars().count().to_string()),
+        ];
+        let event = if let Some(sent) = sent {
+            fields.push(("MESSAGE_ID", sent.message_id.as_str().to_owned()));
+            HookEvent::MessageSent
+        } else {
+            HookEvent::MessageSending
+        };
+        crate::extension::hooks::fire_global_observer(event, conversation_id, fields).await;
+    }
+
+    /// Send using the admitted Bound generation through completion and any rate-limit retry.
+    async fn send_bound_reported(
+        &self,
+        channel_id: &ChannelId,
+        capture: BoundChannelCapture,
+        message: OutboundMessage,
+    ) -> SendReport {
+        let visibility = capture.descriptor.visibility.clone();
+        let policy = capture.channel.read().await.outbound_delivery_policy();
+        let result = match self.resolve_bound_channel(capture, &visibility).await {
+            Ok(observation) => {
+                Self::observe_message_delivery(channel_id, &message, None).await;
+                let mut retries = 0;
+                loop {
+                    let completion = match self
+                        .send_bound_once(observation.clone(), message.clone())
+                        .await
+                    {
+                        Ok(receiver) => receiver.await,
+                        Err(error) => break Err(ChannelError::NotConnected(error.to_string())),
+                    };
+                    match completion {
+                        Ok(binding::BoundCompletion::Accepted(Err(
+                            ChannelError::RateLimited { retry_after_secs },
+                        ))) if policy == OutboundDeliveryPolicy::Automatic
+                            && retries < self.send_retry.max_rate_limit_retries =>
+                        {
+                            retries += 1;
+                            tokio::time::sleep(
+                                Duration::from_secs(retry_after_secs)
+                                    .min(self.send_retry.max_retry_after),
+                            )
+                            .await;
+                        }
+                        Ok(binding::BoundCompletion::Accepted(result)) => break result,
+                        Ok(binding::BoundCompletion::DiscardedStale(_)) | Err(_) => {
+                            break Err(ChannelError::DeliveryIndeterminate);
+                        }
+                    }
+                }
+            }
+            Err(error) => Err(ChannelError::NotConnected(error.to_string())),
+        };
+        let queue = if let Ok(sent) = &result {
+            Self::observe_message_delivery(channel_id, &message, Some(sent)).await;
+            QueueDisposition::Delivered
+        } else {
+            QueueDisposition::NotQueueable
+        };
+        SendReport {
+            result,
+            policy: Some(policy),
+            queue,
+        }
+    }
+
+    /// Persist a transient outbound failure for durable retry when duplicate-safe.
+    /// The policy belongs to the instance that handled the attempted send.
     async fn maybe_enqueue(
         &self,
         channel_id: &ChannelId,
@@ -1735,7 +2007,7 @@ impl ChannelRegistry {
                     result: Err(error),
                     policy: None,
                     replay_refused: false,
-                }
+                };
             }
         };
 
@@ -1751,23 +2023,7 @@ impl ChannelRegistry {
         message: &OutboundMessage,
         kind: AttemptKind<'_>,
     ) -> Attempt {
-        // Extension hooks observe outbound channel traffic. Capture the message
-        // facts once, before `channel.send` (repeatedly) consumes a clone of the
-        // OutboundMessage. The observer fires a single MessageSending regardless
-        // of how many rate-limit retries follow.
-        let hook_channel = channel_id.as_str().to_string();
-        let hook_conversation = message.conversation_id.as_str().to_string();
-        let hook_chars = message.text.chars().count();
-        crate::extension::hooks::fire_global_observer(
-            crate::extension::HookEvent::MessageSending,
-            &hook_conversation,
-            vec![
-                ("CHANNEL_ID", hook_channel.clone()),
-                ("CONVERSATION_ID", hook_conversation.clone()),
-                ("MESSAGE_CHARS", hook_chars.to_string()),
-            ],
-        )
-        .await;
+        Self::observe_message_delivery(channel_id, message, None).await;
 
         // Bounded retry-after loop. Only `RateLimited` (a pre-delivery 429
         // rejection) is retried — every other error is terminal and returned
@@ -1826,17 +2082,7 @@ impl ChannelRegistry {
 
             match result {
                 Ok(sent) => {
-                    crate::extension::hooks::fire_global_observer(
-                        crate::extension::HookEvent::MessageSent,
-                        &hook_conversation,
-                        vec![
-                            ("CHANNEL_ID", hook_channel),
-                            ("CONVERSATION_ID", hook_conversation.clone()),
-                            ("MESSAGE_CHARS", hook_chars.to_string()),
-                            ("MESSAGE_ID", sent.message_id.as_str().to_string()),
-                        ],
-                    )
-                    .await;
+                    Self::observe_message_delivery(channel_id, message, Some(&sent)).await;
                     return Attempt {
                         result: Ok(sent),
                         policy: Some(policy),
@@ -1878,7 +2124,7 @@ impl ChannelRegistry {
                         result: Err(e),
                         policy: Some(policy),
                         replay_refused: false,
-                    }
+                    };
                 }
             }
         }
@@ -2207,11 +2453,8 @@ impl ChannelRegistry {
     /// duplicate-delivery that a second `start_channel` would cause. This is
     /// the recovery primitive used by the health monitor for wedged channels.
     ///
-    /// For a Bound registration, the registry-level lifecycle stop (not
-    /// `Channel::stop`) first drains admitted source work with no timeout. A wedged transport can therefore keep restart—and a health
-    /// monitor awaiting it—blocked. Stage C does not add cancellation or a
-    /// bounded-drain authority; production Bound mount remains deferred.
-    pub async fn restart_channel(&self, channel_id: &ChannelId) -> ChannelResult<()> {
+    /// Bound restart drains the current generation before starting another.
+    pub async fn restart_channel(self: &Arc<Self>, channel_id: &ChannelId) -> ChannelResult<()> {
         if self
             .channels
             .read()
@@ -2219,13 +2462,8 @@ impl ChannelRegistry {
             .get(channel_id)
             .is_some_and(|entry| matches!(entry.registration, ChannelRegistration::Bound(_)))
         {
-            self.stop_bound_channel_compat(channel_id)
-                .await
-                .map_err(|error| ChannelError::Internal(error.to_string()))?;
-            return self
-                .start_bound_channel_compat(channel_id)
-                .await
-                .map_err(|error| ChannelError::Internal(error.to_string()));
+            self.stop_channel(channel_id).await?;
+            return self.start_channel(channel_id).await;
         }
         let entry = self.legacy_entry(channel_id).await?;
         let marker = self.begin_legacy_operation(channel_id, &entry).await?;
@@ -3328,7 +3566,7 @@ mod tests {
 
     #[tokio::test]
     async fn create_channel_is_started_by_start_all() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         registry
             .register_factory(Arc::new(
                 crate::gateway::interfaces::webhook::WebhookChannelFactory,
@@ -3364,7 +3602,7 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_create_config_stays_stopped_across_start_all() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         registry
             .register_factory(Arc::new(
                 crate::gateway::interfaces::webhook::WebhookChannelFactory,
@@ -3403,7 +3641,7 @@ mod tests {
         let store_path = temp.path().join("delivery.sqlite");
         let store =
             Arc::new(DeliveryStore::open(&store_path, DeliveryQueueConfig::default()).unwrap());
-        let registry = ChannelRegistry::new().with_delivery_store(store.clone());
+        let registry = Arc::new(ChannelRegistry::new().with_delivery_store(store.clone()));
         let id = ChannelId::new("create-policy-failure-feishu");
         let feishu_config = serde_json::from_value::<
             crate::gateway::interfaces::feishu::FeishuConfig,
@@ -3492,7 +3730,7 @@ mod tests {
         let store_path = temp.path().join("delivery.sqlite");
         let store =
             Arc::new(DeliveryStore::open(&store_path, DeliveryQueueConfig::default()).unwrap());
-        let registry = ChannelRegistry::new().with_delivery_store(store.clone());
+        let registry = Arc::new(ChannelRegistry::new().with_delivery_store(store.clone()));
         let id = ChannelId::new("register-policy-failure-feishu");
         let feishu_config = serde_json::from_value::<
             crate::gateway::interfaces::feishu::FeishuConfig,
@@ -3589,7 +3827,7 @@ mod tests {
 
     #[tokio::test]
     async fn public_register_remains_start_all_compatible() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let id = registry
             .register(Box::new(FlakyChannel::new(
                 0,
@@ -3606,7 +3844,7 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_feishu_boot_has_no_runtime_effects_and_explicit_start_works() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let config = serde_json::from_value::<crate::gateway::interfaces::feishu::FeishuConfig>(
             serde_json::json!({
                 "app_id": "registry-disabled-feishu",
@@ -3659,7 +3897,7 @@ mod tests {
 
     #[tokio::test]
     async fn enabled_feishu_boot_uses_the_same_registry_lifecycle_path() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let config = serde_json::from_value::<crate::gateway::interfaces::feishu::FeishuConfig>(
             serde_json::json!({
                 "app_id": "registry-enabled-feishu",
@@ -3703,7 +3941,7 @@ mod tests {
 
     #[tokio::test]
     async fn disabled_replacement_stays_stopped_across_repeated_start_all() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let config = || {
             serde_json::from_value::<crate::gateway::interfaces::feishu::FeishuConfig>(
                 serde_json::json!({
@@ -3966,7 +4204,7 @@ mod tests {
 
     #[tokio::test]
     async fn public_telecom_cancellation_fences_registry_and_channel_lock_waits() {
-        use std::future::{poll_fn, Future};
+        use std::future::{Future, poll_fn};
         use std::task::Poll;
         use tokio_util::sync::CancellationToken;
 
@@ -4060,7 +4298,7 @@ mod tests {
             SMS_APPROVAL_TTL_SECS,
         };
         use crate::gateway::telecom::public_context::test_support::sample_public_context;
-        use std::future::{poll_fn, Future};
+        use std::future::{Future, poll_fn};
         use std::task::Poll;
         use tokio_util::sync::CancellationToken;
 
@@ -4161,7 +4399,7 @@ mod tests {
         use crate::gateway::interfaces::sms::{
             test_private_channel, transport::test_private_context,
         };
-        use std::future::{poll_fn, Future};
+        use std::future::{Future, poll_fn};
         use std::task::Poll;
         use tokio_util::sync::CancellationToken;
         for block_registry in [true, false] {
@@ -4245,7 +4483,7 @@ mod tests {
         let attempts = Arc::new(AtomicU32::new(0));
         let mut fake = FlakyChannel::new(0, false, attempts.clone());
         fake.info.channel_type = "sms".into(); // A type string is still not authority.
-        let registry = registry_with(fake, SendRetryPolicy::default()).await;
+        let registry = Arc::new(registry_with(fake, SendRetryPolicy::default()).await);
         let ctx = test_private_context("binding");
         assert!(registry
             .private_sms_lease(&ChannelId::new("flaky"), &ctx, "+15550000001")
@@ -4544,7 +4782,7 @@ mod tests {
     #[tokio::test]
     async fn prepare_never_awaits_the_map_while_holding_an_instance_guard() {
         use super::super::delivery_queue::{DeliveryQueueConfig, DeliveryStore};
-        use std::future::{poll_fn, Future};
+        use std::future::{Future, poll_fn};
         use std::task::Poll;
         let attempts = Arc::new(AtomicU32::new(0));
         let store =
@@ -5203,7 +5441,7 @@ mod tests {
         use crate::capability::ownership::{OwnershipTree, VisibilityScope};
         use crate::capability::provider::{ProviderState, ProviderTransport};
 
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let ownership = Arc::new(OwnershipTree::new());
         let id = registry
             .register_bound_channel(
@@ -5397,7 +5635,7 @@ mod tests {
             // this cold-read contract deliberately performs no start/stop.
             assert!(matches!(
                 registry.send(&id, OutboundMessage::text("c", "no")).await,
-                Err(ChannelError::UnsupportedFeature(_))
+                Err(ChannelError::NotConnected(_))
             ));
             assert!(registry.unregister(&id).await.is_none());
             registry
@@ -5463,7 +5701,7 @@ mod tests {
 
     #[tokio::test]
     async fn replacement_stops_any_running_channel_before_publication() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let incumbent = WebhookyChannel::new("wh", "/webhook/wh");
         let incumbent_state = incumbent.state().status_handle();
         let id = registry.register(Box::new(incumbent)).await;
@@ -5487,7 +5725,7 @@ mod tests {
 
     #[tokio::test]
     async fn replacement_stop_failure_retains_the_incumbent() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let incumbent = WebhookyChannel::new("stop-fails", "/webhook/stop-fails");
         let stop_failure = incumbent.stop_failure_control();
         let id = registry.register(Box::new(incumbent)).await;
@@ -5515,7 +5753,7 @@ mod tests {
 
     #[tokio::test]
     async fn unregister_stop_failure_retains_the_incumbent() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let incumbent = WebhookyChannel::new("remove-fails", "/webhook/remove-fails");
         let stop_failure = incumbent.stop_failure_control();
         let id = registry.register(Box::new(incumbent)).await;
@@ -5537,7 +5775,7 @@ mod tests {
 
     #[tokio::test]
     async fn start_channel_mounts_the_webhook() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let id = registry
             .register(Box::new(WebhookyChannel::new("wh", "/webhook/wh")))
             .await;
@@ -5549,7 +5787,7 @@ mod tests {
 
     #[tokio::test]
     async fn stop_channel_unmounts_the_webhook() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let id = registry
             .register(Box::new(WebhookyChannel::new("wh", "/webhook/wh")))
             .await;
@@ -5565,7 +5803,7 @@ mod tests {
 
     #[tokio::test]
     async fn unregister_unmounts_the_webhook() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let id = registry
             .register(Box::new(WebhookyChannel::new("wh", "/webhook/wh")))
             .await;
@@ -5586,7 +5824,7 @@ mod tests {
 
     #[tokio::test]
     async fn restart_updates_health_state_to_running_after_success() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let id = registry
             .register(Box::new(WebhookyChannel::new(
                 "restart-health",
@@ -5608,7 +5846,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_restart_preserves_prior_desired_state() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let id = registry
             .register(Box::new(
                 WebhookyChannel::new("restart-fails", "/webhook/restart-fails")
@@ -5630,7 +5868,7 @@ mod tests {
 
     #[tokio::test]
     async fn failed_restart_after_running_clears_running_intent() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let channel = WebhookyChannel::new(
             "restart-fails-after-running",
             "/webhook/restart-fails-after-running",
@@ -5655,7 +5893,7 @@ mod tests {
 
     #[tokio::test]
     async fn restart_channel_refreshes_the_mount() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let id = registry
             .register(Box::new(WebhookyChannel::new("wh", "/webhook/wh")))
             .await;
@@ -5684,7 +5922,7 @@ mod tests {
 
     #[tokio::test]
     async fn re_registering_drops_the_outgoing_instance_mount() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let id = registry
             .register(Box::new(WebhookyChannel::new("wh", "/webhook/wh")))
             .await;
@@ -5835,8 +6073,8 @@ mod tests {
             .send_reported(&id, OutboundMessage::text("conv-1", "denied send"))
             .await;
         assert!(
-            matches!(report.result, Err(ChannelError::UnsupportedFeature(_))),
-            "delivery admission must refuse a Bound registration, got {:?}",
+            matches!(report.result, Err(ChannelError::NotConnected(_))),
+            "delivery admission must refuse a cold Bound registration, got {:?}",
             report.result
         );
         assert_eq!(report.queue, QueueDisposition::NotQueueable);
@@ -6039,8 +6277,8 @@ mod tests {
         );
         assert_eq!(
             registry.webhook_mounts().mounted_count().await,
-            0,
-            "no Bound ingress is mounted"
+            1,
+            "the active Bound registration publishes its ingress"
         );
         let entry = registry.channels.read().await.get(&id).unwrap().clone();
         assert!(entry.runtime.lock().unwrap().forwarder.is_some());

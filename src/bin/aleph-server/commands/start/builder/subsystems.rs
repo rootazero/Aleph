@@ -14,22 +14,22 @@
 use alephcore::memory::notes::watcher::NoteVaultWatcher;
 use alephcore::sync_primitives::{Arc, RwLock};
 
+use alephcore::ChannelInstanceConfig;
+use alephcore::gateway::GatewayServer;
 use alephcore::gateway::channel_policy::{
-    install_channel_policy_projection, ChannelPolicyProjection,
+    ChannelPolicyProjection, install_channel_policy_projection,
 };
 use alephcore::gateway::handlers::auth as auth_handlers;
-use alephcore::gateway::interfaces::telegram::offset::OffsetTracker;
-use alephcore::gateway::interfaces::telegram::parse_telegram_channel_config;
 #[cfg(target_os = "macos")]
 use alephcore::gateway::interfaces::IMessageChannel;
 use alephcore::gateway::interfaces::IMessageConfig;
 use alephcore::gateway::interfaces::TelegramChannel;
+use alephcore::gateway::interfaces::telegram::offset::OffsetTracker;
+use alephcore::gateway::interfaces::telegram::parse_telegram_channel_config;
 use alephcore::gateway::telecom::operator_control::OperatorControl;
-use alephcore::gateway::GatewayServer;
 use alephcore::gateway::{AgentRegistry, ChannelRegistry, InboundMessageRouter, RoutingConfig};
-use alephcore::ChannelInstanceConfig;
 
-use super::register_channel_handlers;
+use super::{StartupResources, register_channel_handlers};
 
 // Test-only wrappers for note lifecycle behavior. Production task ownership lives in MemoryBundle.
 
@@ -300,7 +300,12 @@ pub(in crate::commands::start) async fn initialize_channels(
     delivery_cfg: alephcore::gateway::delivery_queue::DeliveryQueueConfig,
     send_retry: alephcore::gateway::channel_registry::SendRetryPolicy,
     policy: &Arc<ChannelPolicyProjection>,
-) -> Arc<ChannelRegistry> {
+    ownership: Arc<alephcore::capability::ownership::OwnershipTree>,
+    resources: &mut StartupResources,
+) -> (
+    Arc<ChannelRegistry>,
+    Option<Arc<alephcore::gateway::delivery_queue::DeliveryStore>>,
+) {
     use alephcore::gateway::handlers::channel::{
         create_channel_from_config, inject_channel_secrets,
     };
@@ -395,13 +400,16 @@ pub(in crate::commands::start) async fn initialize_channels(
     // production-dead seam (only tests called it) until this wiring — the
     // `[gateway.send_retry]` TOML block now drives it.
     let channel_registry = {
-        let registry = ChannelRegistry::new().with_send_retry_policy(send_retry);
+        let registry = ChannelRegistry::new()
+            .with_send_retry_policy(send_retry)
+            .with_webhook_ownership(ownership);
         let registry = match &delivery_store {
             Some(store) => registry.with_delivery_store(store.clone()),
             None => registry,
         };
         Arc::new(registry)
     };
+    resources.install_channels(channel_registry.clone());
 
     // Wire the channel registry into the global slot read by the gateway/Panel
     // run path for cross-surface origin reply fan-out (sub-gap (b)): a run
@@ -411,9 +419,7 @@ pub(in crate::commands::start) async fn initialize_channels(
         channel_registry.clone(),
     );
 
-    // Replay any deliveries persisted before this start, and keep draining new
-    // transient failures, for as long as the daemon runs.
-    if let Some(store) = delivery_store {
+    if let Some(store) = &delivery_store {
         // Surface any backlog recovered from a previous run at boot, rather than
         // letting a silent pile-up of undelivered proactive pushes go unnoticed
         // (redline R5). Only logs when there is actually something to report.
@@ -427,7 +433,6 @@ pub(in crate::commands::start) async fn initialize_channels(
             Ok(_) => {}
             Err(e) => tracing::warn!(error = %e, "delivery queue: boot stats query failed"),
         }
-        alephcore::gateway::delivery_queue::spawn_drain(channel_registry.clone(), store);
     }
 
     // Open state database for channel-level persistence (offset tracking, pairing).
@@ -475,9 +480,21 @@ pub(in crate::commands::start) async fn initialize_channels(
         );
     }
 
-    // Disabled declarations remain in Config without allocating an adapter.
     for inst in &instances {
-        if ChannelInstanceConfig::is_explicitly_disabled(&inst.config) {
+        let disabled = ChannelInstanceConfig::is_explicitly_disabled(&inst.config);
+        if inst.channel_type == "webhook" {
+            let id = alephcore::gateway::channel::ChannelId::new(&inst.id);
+            let mut config = inst.config.clone();
+            inject_channel_secrets(&inst.id, &mut config, &vault);
+            if let Err(error) = channel_registry
+                .register_webhook(&id, config, !disabled)
+                .await
+            {
+                tracing::warn!(channel = %id, %error, "Could not publish configured Generic Webhook");
+            }
+            continue;
+        }
+        if disabled {
             continue;
         }
         if inst.channel_type == "imessage" {
@@ -634,32 +651,6 @@ pub(in crate::commands::start) async fn initialize_channels(
                 }
             }
 
-            // The generic factory hardcodes the id "webhook"; rebuild with the
-            // real instance id so the registry keys the channel correctly
-            // (two webhook sections would otherwise both register as
-            // ChannelId("webhook") and the second silently overwrites the
-            // first in the registry's HashMap) and per-channel policy
-            // (busy_input_mode, permission_level, tool_permissions, ...),
-            // which is looked up by this same runtime id, actually applies.
-            if inst.channel_type == "webhook" {
-                match serde_json::from_value::<
-                    alephcore::gateway::interfaces::webhook::WebhookChannelConfig,
-                >(config_with_secrets.clone())
-                {
-                    Ok(wh_config) => {
-                        let wh_channel =
-                            alephcore::gateway::interfaces::webhook::WebhookChannel::new(
-                                &inst.id, wh_config,
-                            );
-                        channel = Box::new(wh_channel);
-                    }
-                    Err(e) => tracing::warn!(
-                        id = %inst.id, error = %e,
-                        "webhook channel config parse failed; keeping generic channel with hardcoded id"
-                    ),
-                }
-            }
-
             let channel_id = channel_registry.register_for_boot(channel, true).await;
             if !daemon {
                 println!("Registered channel: {} ({})", channel_id, inst.channel_type);
@@ -675,19 +666,6 @@ pub(in crate::commands::start) async fn initialize_channels(
 
     register_channel_handlers(server, &channel_registry, app_config_arc, &vault, policy);
 
-    // Auto-start all registered channels
-    let start_results = channel_registry.start_all().await;
-    for (ch_id, result) in &start_results {
-        match result {
-            Ok(()) => println!("  ✓ Channel {ch_id} started"),
-            Err(e) => eprintln!("  ✗ Channel {ch_id} failed: {e}"),
-        }
-    }
-    if !daemon {
-        let ok_count = start_results.iter().filter(|(_, r)| r.is_ok()).count();
-        println!("Auto-started {}/{} channels", ok_count, start_results.len());
-    }
-
     if !daemon {
         println!("Channel methods:");
         println!("  - channels.list   : List all channels");
@@ -700,24 +678,8 @@ pub(in crate::commands::start) async fn initialize_channels(
         println!();
     }
 
-    // Hand the registry's live webhook mount table to the HTTP surface.
-    //
-    // The registry is the single writer (`start_channel` / `stop_channel` /
-    // `restart_channel` / `register` / `create_channel` / `unregister`), so
-    // this is a one-time handoff of a shared handle — not a snapshot. Order
-    // does not matter: mounts made by the `start_all` above are already in the
-    // table, and anything started later through `channel.start` lands in the
-    // same table the router is reading.
-    {
-        let mounts = channel_registry.webhook_mounts();
-        let count = mounts.mounted_count().await;
-        server.set_webhook_mounts(mounts);
-        if !daemon && count > 0 {
-            println!("  Gateway: {count} webhook ingestion route(s) mounted");
-        }
-    }
-
-    channel_registry
+    server.set_webhook_mounts(channel_registry.webhook_mounts());
+    (channel_registry, delivery_store)
 }
 
 // ── initialize_inbound_router ────────────────────────────────────────────────
@@ -759,7 +721,8 @@ pub(in crate::commands::start) async fn initialize_inbound_router(
     // operator control plane is installed and the memory backend exists.
     private_turn: Option<alephcore::gateway::telecom::PrivateTurnWiring>,
     daemon: bool,
-) {
+    shutdown: tokio_util::sync::CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
     // Single source of truth for dm_scope: the user's [session] block.
     // Captured once and fed to BOTH routing paths — the zero-config fallback
     // (RoutingConfig.dm_scope, below) and the configured-bindings path
@@ -1321,13 +1284,12 @@ pub(in crate::commands::start) async fn initialize_inbound_router(
     // Continuations and live ingress consult the same policy projection.
     install_channel_policy_projection(policy);
 
-    let inbound_router = Arc::new(inbound_router);
-
-    let _inbound_router_handle = inbound_router.clone().start().await;
-    if !daemon {
+    let worker = Arc::new(inbound_router).start_with_shutdown(shutdown).await;
+    if !daemon && worker.is_some() {
         println!("Inbound message router started");
         println!();
     }
+    worker
 }
 
 /// Resolve the runtime channel id an inbound message carries for a configured
@@ -1380,12 +1342,12 @@ async fn runtime_channel_id(
 #[cfg(test)]
 mod tests {
     use super::{
-        drain_note_maintenance, drain_note_vault_watcher, spawn_note_index_rebuild,
-        spawn_note_orientation_bootstrap, NoteMaintenanceOwner,
+        NoteMaintenanceOwner, drain_note_maintenance, drain_note_vault_watcher,
+        spawn_note_index_rebuild, spawn_note_orientation_bootstrap,
     };
+    use alephcore::memory::notes::NoteIndexer;
     use alephcore::memory::notes::store::NoteStore;
     use alephcore::memory::notes::watcher::spawn_note_vault_watcher;
-    use alephcore::memory::notes::NoteIndexer;
     use alephcore::memory::store::SqliteMemoryBackend;
     use alephcore::sync_primitives::{Arc, Mutex};
     use std::future::Future;

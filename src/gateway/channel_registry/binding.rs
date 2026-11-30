@@ -13,7 +13,7 @@ use crate::capability::ownership::{
 use crate::capability::provider::{ProviderCallError, ProviderHandle, ProviderLifecycleError};
 use crate::sync_primitives::{Arc, AtomicBool, MutexGuard, Ordering};
 use crate::tools::descriptor::canonicalize_json;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tracing::warn;
@@ -157,6 +157,8 @@ pub(crate) enum ChannelBindingError {
     ProviderLifecycle(#[from] ProviderLifecycleError),
     #[error(transparent)]
     Owner(#[from] BindingValidationError),
+    #[error("channel ownership registration failed: {0:?}")]
+    OwnershipRegistration(crate::capability::ownership::RegisterError),
     #[allow(dead_code)] // Emitted by later start/stop execution and cleanup.
     #[error("channel runtime {phase:?}: {error}; residual: {residual:?}")]
     Runtime {
@@ -250,7 +252,7 @@ fn session_value(session: &SessionKey) -> Value {
 pub(super) struct EntryRuntime {
     pub(super) operation: Option<Arc<()>>,
     pub(super) retiring: bool,
-    pub(super) driver: Option<tokio::task::JoinHandle<bool>>,
+    pub(super) driver: Option<LifecycleDriver>,
     pub(super) active_work: usize,
     pub(super) executions: Vec<tokio::task::JoinHandle<()>>,
     pub(super) forwarder: Option<OwnedForwarder>,
@@ -296,7 +298,7 @@ const BOUND_DRAIN_TIMEOUT: Duration = Duration::from_secs(300);
 /// to happen only on the completion path, so a panic between admission and
 /// completion leaked the ticket and the drain then waited forever. The drop
 /// fallback releases the ticket when the completion path never ran.
-struct ActiveWorkRelease {
+pub(crate) struct ActiveWorkRelease {
     entry: Arc<ChannelRegistrationEntry>,
     released: AtomicBool,
 }
@@ -326,6 +328,98 @@ impl ActiveWorkRelease {
         runtime.active_work = runtime.active_work.saturating_sub(1);
         drop(runtime);
         self.entry.drained.notify_waiters();
+    }
+}
+
+/// An HTTP mount refers to one activation of one source-owned entry.
+pub(crate) struct BoundWebhookIngress {
+    entry: std::sync::Weak<ChannelRegistrationEntry>,
+    lifecycle: Arc<super::AsyncMutex<()>>,
+    generation: u64,
+    owner_generation: crate::capability::ownership::OwnerGeneration,
+    health: Arc<tokio::sync::RwLock<super::super::channel::ChannelHealth>>,
+}
+
+impl BoundWebhookIngress {
+    fn with_ready<T>(
+        &self,
+        action: impl FnOnce(&Arc<ChannelRegistrationEntry>, &mut EntryRuntime) -> Option<T>,
+    ) -> Option<T> {
+        let entry = self.entry.upgrade()?;
+        let super::ChannelRegistration::Bound(bound) = &entry.registration else {
+            return None;
+        };
+        bound
+            .ownership
+            .with_current_binding(
+                &bound.descriptor.id,
+                &bound.descriptor.visibility,
+                self.owner_generation,
+                &bound.contract.owner,
+                &bound.contract.lifetime,
+                || {
+                    bound.provider.with_call_admission(self.generation, || {
+                        let (mut runtime, poisoned) = lock_runtime(&entry);
+                        if poisoned || runtime.retiring {
+                            return None;
+                        }
+                        action(&entry, &mut runtime)
+                    })
+                },
+            )
+            .ok()?
+            .ok()?
+    }
+
+    pub(crate) async fn admit(
+        &self,
+        table: &super::super::webhook_receiver::WebhookMountTable,
+        path: &str,
+    ) -> Option<ActiveWorkRelease> {
+        let _source = self.lifecycle.lock().await;
+        table
+            .with_current_bound(path, self, || {
+                self.with_ready(|entry, runtime| {
+                    if runtime.active_work >= 32 {
+                        return None;
+                    }
+                    runtime.active_work += 1;
+                    Some(ActiveWorkRelease::new(entry.clone()))
+                })
+            })
+            .await
+            .flatten()
+    }
+
+    pub(crate) async fn submit(
+        &self,
+        table: &super::super::webhook_receiver::WebhookMountTable,
+        path: &str,
+        inbound: &super::super::channel::InboundMessageSender,
+        messages: Vec<super::InboundMessage>,
+    ) -> Option<usize> {
+        let _source = self.lifecycle.lock().await;
+        let mut health = self.health.write().await;
+        table
+            .with_current_bound(path, self, || {
+                self.with_ready(|entry, _| {
+                    let super::ChannelRegistration::Bound(bound) = &entry.registration else {
+                        return None;
+                    };
+                    let id = super::ChannelId::new(&bound.descriptor.id.name);
+                    let mut dropped = 0;
+                    for mut message in messages {
+                        health.record_event();
+                        message.channel_id = id.clone();
+                        if inbound.send(message).is_err() {
+                            dropped += 1;
+                        }
+                    }
+                    Some(dropped)
+                })
+            })
+            .await
+            .flatten()
     }
 }
 
@@ -360,7 +454,23 @@ pub(crate) enum BoundCompletion {
     DiscardedStale(ChannelBindingError),
 }
 
-type LifecycleResult = tokio::sync::oneshot::Receiver<Result<(), ChannelBindingError>>;
+pub(super) type LifecycleDriver = futures::future::Shared<
+    futures::future::BoxFuture<'static, Result<bool, Arc<tokio::task::JoinError>>>,
+>;
+pub(super) type LifecycleResult = futures::future::BoxFuture<
+    'static,
+    Result<Result<(), ChannelBindingError>, tokio::sync::oneshot::error::RecvError>,
+>;
+
+fn retain_lifecycle_driver(
+    entry: &ChannelRegistrationEntry,
+    handle: tokio::task::JoinHandle<bool>,
+) -> LifecycleDriver {
+    use futures::FutureExt;
+    let driver = handle.map(|result| result.map_err(Arc::new)).boxed().shared();
+    entry.runtime.lock().unwrap().driver = Some(driver.clone());
+    driver
+}
 
 #[allow(dead_code)] // Source-private vertical slice; no production opt-in yet.
 impl super::ChannelRegistry {
@@ -448,7 +558,7 @@ impl super::ChannelRegistry {
 
     /// The ticket and owned task are committed without an intervening await.
     pub(crate) async fn send_bound_once(
-        self: &Arc<Self>,
+        &self,
         observation: BoundObservation,
         message: super::OutboundMessage,
     ) -> Result<tokio::sync::oneshot::Receiver<BoundCompletion>, ChannelBindingError> {
@@ -503,7 +613,8 @@ impl super::ChannelRegistry {
                             observation: observation.clone(),
                         };
                         runtime.active_work += 1;
-                        let source = self.clone();
+                        let channels = self.channels.clone();
+                        let lifecycle = self.lifecycle_sync.clone();
                         let release = ActiveWorkRelease::new(entry.clone());
                         runtime.executions.push(tokio::spawn(async move {
                             let operation = {
@@ -511,9 +622,12 @@ impl super::ChannelRegistry {
                                 channel.send(message)
                             };
                             let result = operation.await;
-                            source
-                                .complete_bound_work(ticket, result, sender, &release)
-                                .await;
+                            let _source = lifecycle.lock().await;
+                            let id = super::ChannelId::new(
+                                &ticket.observation.capture.descriptor.id.name,
+                            );
+                            let current = channels.read().await.get(&id).cloned();
+                            Self::complete_bound_work(ticket, current, result, sender, &release);
                         }));
                         Ok(receiver)
                     },
@@ -522,28 +636,17 @@ impl super::ChannelRegistry {
         )?
     }
 
-    async fn complete_bound_work(
-        &self,
+    fn complete_bound_work(
         ticket: AdmittedWork,
+        current: Option<Arc<ChannelRegistrationEntry>>,
         result: super::ChannelResult<super::SendResult>,
         sender: tokio::sync::oneshot::Sender<BoundCompletion>,
         release: &ActiveWorkRelease,
     ) {
-        let _source = self.lifecycle_sync.lock().await;
         let observation = &ticket.observation;
         let original = &observation.capture.entry;
-        let current = self
-            .channels
-            .read()
-            .await
-            .get(&super::ChannelId::new(
-                &observation.capture.descriptor.id.name,
-            ))
-            .cloned();
         let mut handoff = Some((result, sender));
-        let accepted = if !Arc::ptr_eq(&self.source, &observation.capture.source) {
-            Err(ChannelBindingError::WrongSource)
-        } else {
+        let accepted = {
             let super::ChannelRegistration::Bound(bound) = &original.registration else {
                 unreachable!()
             };
@@ -612,6 +715,7 @@ impl super::ChannelRegistry {
             return Err(ChannelBindingError::InvalidContract);
         }
         let _source_publication = self.source_publication_sync.lock().await;
+        self.ensure_channel_admission_open()?;
         let preflight_revision = self.next_bound_revision()?;
         let preflight_descriptor_revision = self.next_bound_descriptor_revision()?;
         let candidate = self.prepare_bound_entry(
@@ -751,7 +855,7 @@ impl super::ChannelRegistry {
             let _ = sender.send(result);
             succeeded
         });
-        entry.runtime.lock().unwrap().driver = Some(driver);
+        let _ = retain_lifecycle_driver(entry, driver);
         Ok((receiver, marker))
     }
 
@@ -813,6 +917,9 @@ impl super::ChannelRegistry {
         let _ = self.next_bound_descriptor_revision()?;
         let source_revision = self.advance_bound_revision()?;
         let descriptor_revision = self.advance_bound_descriptor_revision()?;
+        if let super::ChannelRegistration::Bound(previous) = &incumbent.registration {
+            bound.owner_registration = previous.owner_registration.clone();
+        }
         bound.entry_revision = source_revision;
         bound.descriptor_revision = descriptor_revision;
         bound.descriptor.revision =
@@ -852,6 +959,11 @@ impl super::ChannelRegistry {
         let mut desired = self.desired_state.write().await;
         self.advance_bound_revision()?;
         self.advance_bound_descriptor_revision()?;
+        if let super::ChannelRegistration::Bound(bound) = &incumbent.registration {
+            if let Some(token) = &bound.owner_registration {
+                bound.ownership.rollback_if_matches(token);
+            }
+        }
         channels.remove(id);
         desired.remove(id);
         Ok(())
@@ -863,6 +975,7 @@ impl super::ChannelRegistry {
     ) -> Result<(Arc<ChannelRegistrationEntry>, Arc<()>, u64), ChannelBindingError> {
         use crate::capability::provider::ProviderState;
         use futures::FutureExt;
+        self.ensure_channel_admission_open()?;
         let entry = self
             .channels
             .read()
@@ -903,6 +1016,7 @@ impl super::ChannelRegistry {
         Ok((entry, marker, generation))
     }
 
+    #[cfg(test)]
     pub(crate) async fn start_bound_channel_compat(
         &self,
         id: &super::ChannelId,
@@ -932,8 +1046,11 @@ impl super::ChannelRegistry {
             let _ = sender.send(result);
             succeeded
         });
-        entry.runtime.lock().unwrap().driver = Some(driver);
-        Ok(receiver)
+        let driver = retain_lifecycle_driver(&entry, driver);
+        Ok(Box::pin(async move {
+            let _ = driver.await;
+            receiver.await
+        }))
     }
 
     async fn activate_bound(
@@ -949,9 +1066,13 @@ impl super::ChannelRegistry {
             match channel.start().await {
                 Ok(()) => Ok((
                     channel.inbound_subscribe(),
-                    channel
-                        .webhook_handler()
-                        .map(|handler| handler.path().to_owned()),
+                    channel.webhook_handler().map(|handler| {
+                        (
+                            handler,
+                            channel.state().status_handle(),
+                            channel.state().health_handle(),
+                        )
+                    }),
                 )),
                 Err(error) => Err(error.to_string()),
             }
@@ -959,7 +1080,7 @@ impl super::ChannelRegistry {
         let super::ChannelRegistration::Bound(bound) = &entry.registration else {
             unreachable!()
         };
-        let (mut inbound, path) = match setup {
+        let (mut inbound, webhook) = match setup {
             Ok(setup) => setup,
             Err(error) => {
                 let _source = self.lifecycle_sync.lock().await;
@@ -971,19 +1092,42 @@ impl super::ChannelRegistry {
                 });
             }
         };
-        // No Bound ingress is mounted in Stage A. Invalid paths fail setup;
-        // raw handlers and inbound events never reach Legacy consumers.
-        if path
-            .as_ref()
-            .is_some_and(|path| !path.starts_with("/webhook/"))
-        {
-            let _source = self.lifecycle_sync.lock().await;
-            bound.provider.transition(ProviderState::Failed)?;
-            return Err(ChannelBindingError::Runtime {
-                phase: ChannelRuntimePhase::Start,
-                error: "invalid webhook mount path".into(),
-                residual: entry.runtime.lock().unwrap().residual.clone(),
-            });
+        let _source = self.lifecycle_sync.lock().await;
+        if let Some((handler, status, health)) = webhook {
+            let mounted = if let Some(owner_generation) = bound
+                .ownership
+                .generation(&bound.descriptor.id, &bound.descriptor.visibility)
+            {
+                let ingress = Arc::new(BoundWebhookIngress {
+                    entry: Arc::downgrade(entry),
+                    lifecycle: self.lifecycle_sync.clone(),
+                    generation,
+                    owner_generation,
+                    health,
+                });
+                self.webhook_mounts
+                    .mount_bound(
+                        super::super::webhook_receiver::WebhookMount {
+                            handler,
+                            inbound: self.inbound_tx.clone(),
+                            status,
+                            channel_id: id.clone(),
+                            source_revision: bound.entry_revision,
+                        },
+                        ingress,
+                    )
+                    .await
+            } else {
+                false
+            };
+            if !mounted {
+                bound.provider.transition(ProviderState::Failed)?;
+                return Err(ChannelBindingError::Runtime {
+                    phase: ChannelRuntimePhase::Start,
+                    error: "could not publish the bound webhook route".into(),
+                    residual: entry.runtime.lock().unwrap().residual.clone(),
+                });
+            }
         }
         let cancel = tokio_util::sync::CancellationToken::new();
         let cancelled = cancel.clone();
@@ -996,7 +1140,6 @@ impl super::ChannelRegistry {
                 }
             }
         });
-        let _source = self.lifecycle_sync.lock().await;
         let current = self
             .channels
             .read()
@@ -1080,6 +1223,7 @@ impl super::ChannelRegistry {
         Ok((entry, marker))
     }
 
+    #[cfg(test)]
     pub(crate) async fn stop_bound_channel_compat(
         &self,
         id: &super::ChannelId,
@@ -1108,8 +1252,11 @@ impl super::ChannelRegistry {
         });
         // Admission and driver publication share the source gate.
         // The driver itself performs no channel I/O under that gate.
-        entry.runtime.lock().unwrap().driver = Some(driver);
-        Ok(receiver)
+        let driver = retain_lifecycle_driver(&entry, driver);
+        Ok(Box::pin(async move {
+            let _ = driver.await;
+            receiver.await
+        }))
     }
 
     async fn drain_bound(
@@ -1119,6 +1266,12 @@ impl super::ChannelRegistry {
         retiring: bool,
     ) -> Result<(), ChannelBindingError> {
         use crate::capability::provider::ProviderState;
+        let super::ChannelRegistration::Bound(bound) = &entry.registration else {
+            unreachable!();
+        };
+        self.webhook_mounts
+            .unmount_channel(&super::ChannelId::new(&bound.descriptor.id.name))
+            .await;
         loop {
             let notified = entry.drained.notified();
             tokio::pin!(notified);

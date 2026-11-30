@@ -23,6 +23,8 @@ use crate::sync_primitives::Arc;
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::{Mutex, broadcast};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use super::agent_instance::AgentRegistry;
@@ -400,13 +402,16 @@ impl InboundMessageRouter {
 
     /// Start consuming inbound messages
     pub async fn start(self: Arc<Self>) -> Option<tokio::task::JoinHandle<()>> {
+        self.start_with_shutdown(CancellationToken::new()).await
+    }
+
+    /// Start the loop with a shutdown signal owned by the caller.
+    pub async fn start_with_shutdown(
+        self: Arc<Self>,
+        shutdown: CancellationToken,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         let rx = self.channel_registry.take_inbound_receiver()?;
-
-        let handle = tokio::spawn(async move {
-            self.run_loop(rx).await;
-        });
-
-        Some(handle)
+        Some(tokio::spawn(self.run_loop(rx, shutdown)))
     }
 
     /// Admit an inbound message to the coalescer, or bypass it.
@@ -430,8 +435,13 @@ impl InboundMessageRouter {
     }
 
     /// Main message processing loop
-    async fn run_loop(self: Arc<Self>, mut rx: broadcast::Receiver<InboundMessage>) {
+    async fn run_loop(
+        self: Arc<Self>,
+        mut rx: broadcast::Receiver<InboundMessage>,
+        shutdown: CancellationToken,
+    ) {
         info!("InboundMessageRouter started");
+        let mut workers = JoinSet::new();
 
         let has_coalescer = self.coalescer.is_some();
 
@@ -443,6 +453,9 @@ impl InboundMessageRouter {
 
             loop {
                 tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => break,
+                    joined = workers.join_next(), if !workers.is_empty() => log_worker_exit(joined),
                     msg = rx.recv() => {
                         match msg {
                             Ok(msg) => {
@@ -459,7 +472,7 @@ impl InboundMessageRouter {
                                     let immediate = self.admit_to_coalescer(msg);
                                     for flushed in immediate {
                                         let router = self.clone();
-                                        tokio::spawn(async move {
+                                        workers.spawn(async move {
                                             if let Err(e) = router.handle_message(flushed).await {
                                                 error!("Failed to handle coalesced message: {}", e);
                                             }
@@ -482,7 +495,7 @@ impl InboundMessageRouter {
                             let flushed = coalescer.tick();
                             for msg in flushed {
                                 let router = self.clone();
-                                tokio::spawn(async move {
+                                workers.spawn(async move {
                                     if let Err(e) = router.handle_message(msg).await {
                                         error!("Failed to handle coalesced message: {}", e);
                                     }
@@ -512,7 +525,16 @@ impl InboundMessageRouter {
         } else {
             // No coalescer — original direct-dispatch path (backward compatible)
             loop {
-                let msg = match rx.recv().await {
+                let received = tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => break,
+                    joined = workers.join_next(), if !workers.is_empty() => {
+                        log_worker_exit(joined);
+                        continue;
+                    }
+                    received = rx.recv() => received,
+                };
+                let msg = match received {
                     Ok(msg) => msg,
                     // Lagged = frames dropped but the stream is still live;
                     // only Closed terminates the router loop.
@@ -530,7 +552,7 @@ impl InboundMessageRouter {
                 }
 
                 let router = self.clone();
-                tokio::spawn(async move {
+                workers.spawn(async move {
                     let (reply_channel, reply_conversation) =
                         (msg.channel_id.clone(), msg.conversation_id.clone());
                     if let Err(e) = router.handle_message(msg).await {
@@ -567,6 +589,10 @@ impl InboundMessageRouter {
             }
         }
 
+        drop(rx);
+        while let Some(joined) = workers.join_next().await {
+            log_worker_exit(Some(joined));
+        }
         info!("InboundMessageRouter stopped");
     }
 
@@ -1610,6 +1636,12 @@ impl InboundMessageRouter {
             keyboard.rows.push(chunk.to_vec());
         }
         keyboard
+    }
+}
+
+fn log_worker_exit(joined: Option<Result<(), tokio::task::JoinError>>) {
+    if let Some(Err(error)) = joined {
+        error!(%error, "Inbound message worker failed");
     }
 }
 
@@ -3510,7 +3542,7 @@ mod tests {
         }
         tx.send(sms("negative-0", "/stop")).unwrap();
         drop(tx);
-        router.clone().run_loop(rx).await;
+        router.clone().run_loop(rx, CancellationToken::new()).await;
         assert!(
             tokio::time::timeout(Duration::from_millis(50), reply_rx.recv())
                 .await
@@ -3533,7 +3565,7 @@ mod tests {
             let (tx, rx) = broadcast::channel(8);
             tx.send(sms(&format!("cancel-{i}"), text)).unwrap();
             drop(tx);
-            router.clone().run_loop(rx).await;
+            router.clone().run_loop(rx, CancellationToken::new()).await;
             tokio::time::timeout(Duration::from_secs(1), cancel.cancelled())
                 .await
                 .expect("Stop alias must cancel the real public run during cooldown");

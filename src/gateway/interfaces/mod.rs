@@ -157,7 +157,6 @@ pub fn register_channel_plugins() {
     register_plain_channel!("slack", SlackChannelFactory);
     register_plain_channel!("sms", SmsChannelFactory);
     register_plain_channel!("voice_call", VoiceCallChannelFactory);
-    register_plain_channel!("webhook", WebhookChannelFactory);
     register_plain_channel!("xmpp", XmppChannelFactory);
 }
 
