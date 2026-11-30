@@ -16,7 +16,9 @@ use crate::i18n::{t, t_string, td_string, use_i18n};
 use crate::state::layout::WorkspaceState;
 use crate::state::sessions::SessionMap;
 use crate::views::chat::agent_identity::agent_color_for_id;
-use crate::views::chat::state::{ChatPhase, ChatState, ContextUsage};
+use crate::views::chat::state::{
+    ChatMessage, ChatPhase, ChatState, ContextUsage, TOOL_STATUS_UNKNOWN,
+};
 // The topic grammar is the protocol crate's, not a view module's: the server
 // classifies delivery from the same parser (`event_visibility`).
 use aleph_protocol::team_topic::{parse_team_topic, TeamTopicKind};
@@ -365,6 +367,80 @@ enum HistoryReadError {
     Failed(String),
 }
 
+/// Overlay the observed terminal reply on the rows just rebuilt by history.
+/// Intermediate IDs contain a transcript offset, so matching steps use their iteration.
+fn merge_terminal_reply<'a>(
+    rows: &mut Vec<ChatMessage>,
+    start: usize,
+    run_id: &str,
+    live_rows: impl Iterator<Item = &'a ChatMessage>,
+) {
+    let final_id = format!("assistant-{run_id}");
+    for live in live_rows {
+        let mut live = live.clone();
+        live.tool_calls.retain(|tool| {
+            let Some(durable) = rows[start..]
+                .iter_mut()
+                .flat_map(|row| &mut row.tool_calls)
+                .find(|durable| durable.tool_id == tool.tool_id)
+            else {
+                return true;
+            };
+            // A live unknown only means the terminal frame lacked an outcome.
+            if tool.status != TOOL_STATUS_UNKNOWN {
+                durable.status.clone_from(&tool.status);
+                durable.duration_ms = tool.duration_ms.or(durable.duration_ms);
+            }
+            if durable.tool_name.is_empty() {
+                durable.tool_name.clone_from(&tool.tool_name);
+            }
+            durable.started_at_ms = tool.started_at_ms.or(durable.started_at_ms);
+            false
+        });
+
+        let is_trailing = live.id == final_id;
+        let matched = rows[start..].iter_mut().find(|row| {
+            if is_trailing {
+                row.id == final_id
+            } else {
+                row.is_intermediate && row.iteration == live.iteration
+            }
+        });
+        if let Some(durable) = matched {
+            if !live.content.trim().is_empty()
+                && (live.is_final || durable.content.trim().is_empty())
+            {
+                durable.content = live.content;
+                durable.text_finalized = live.text_finalized;
+            }
+            durable.tool_calls.extend(live.tool_calls);
+            durable.error = live.error.or(durable.error.take());
+            durable.model_info = live.model_info.or(durable.model_info.take());
+            durable.agent_id = live.agent_id.or(durable.agent_id.take());
+            durable.timestamp = durable.timestamp.or(live.timestamp);
+            durable.iteration = durable.iteration.or(live.iteration);
+            durable.is_final |= live.is_final;
+        } else if is_trailing || !live.content.trim().is_empty() || !live.tool_calls.is_empty() {
+            let before = rows[start..]
+                .iter()
+                .position(|row| {
+                    !is_trailing
+                        && (row.id == final_id
+                            || (row.is_intermediate && row.iteration > live.iteration))
+                })
+                .map_or(rows.len(), |offset| start + offset);
+            // A replayed step can already use the offset from the live view.
+            if rows[start..].iter().any(|row| row.id == live.id) {
+                live.id = (rows.len()..)
+                    .map(|offset| format!("intermediate-{run_id}-{offset}"))
+                    .find(|id| rows[start..].iter().all(|row| row.id != *id))
+                    .expect("finite transcript has an unused step ID");
+            }
+            rows.insert(before, live);
+        }
+    }
+}
+
 /// Load and apply the current history window, with best-effort trace enrichment.
 async fn hydrate_session_history(
     dash: DashboardState,
@@ -544,22 +620,29 @@ async fn hydrate_session_history(
                 }
             }
             let mut attachment_rows = std::collections::HashMap::new();
-            if session_running() {
-                let run_ids = active_run
+            let running = session_running();
+            let run_ids = terminal_runs.iter().chain(
+                active_run
                     .iter()
-                    .chain(pending.iter().map(|run| &run.run_id));
-                chat.messages.with_untracked(|messages| {
-                    for run_id in run_ids {
-                        let id = ChatState::attachment_row_id(run_id);
-                        if let Some(row) = messages
-                            .iter()
-                            .find(|row| row.id == id && !row.attachments.is_empty())
-                        {
-                            attachment_rows.insert(id, row.clone());
-                        }
+                    .chain(pending.iter().map(|run| &run.run_id))
+                    .filter(|_| running),
+            );
+            chat.messages.with_untracked(|messages| {
+                for run_id in run_ids {
+                    let id = ChatState::attachment_row_id(run_id);
+                    if let Some(row) = messages.iter().find(|row| {
+                        row.role == "user" && row.id == id && !row.attachments.is_empty()
+                    }) {
+                        attachment_rows.insert(id, row.clone());
                     }
-                });
-            }
+                }
+            });
+            let durable_terminal_users: std::collections::HashSet<_> = history
+                .iter()
+                .filter(|row| row.role == "user")
+                .filter_map(|row| row.run_id.as_ref())
+                .filter(|run| terminal_runs.contains(*run))
+                .collect();
             let current_phase = chat.phase.get_untracked();
             // A run that was queued when history was read may have been
             // admitted while that reply was in flight.
@@ -658,30 +741,34 @@ async fn hydrate_session_history(
             }
             let mut rendered_terminals = std::collections::HashSet::new();
             for (i, m) in history.iter().enumerate() {
-                if m.role == "assistant" {
-                    if let Some(run) = m.run_id.as_ref().filter(|run| {
-                        terminal_rows
-                            .iter()
-                            .any(|(id, row)| id == *run && (row.is_final || row.error.is_some()))
-                    }) {
-                        if rendered_terminals.insert(run.clone()) {
-                            chat.messages.update(|rows| {
-                                rows.extend(
-                                    terminal_rows
-                                        .iter()
-                                        .filter_map(|(id, row)| (id == run).then(|| row.clone())),
-                                );
-                            });
+                let terminal_run = m
+                    .run_id
+                    .as_ref()
+                    .filter(|run| m.role == "assistant" && terminal_runs.contains(*run));
+                if let Some(run) = terminal_run {
+                    if rendered_terminals.insert(run) && !durable_terminal_users.contains(run) {
+                        if let Some(row) =
+                            attachment_rows.remove(&ChatState::attachment_row_id(run))
+                        {
+                            chat.messages.update(|rows| rows.push(row));
                         }
-                        continue;
                     }
                 }
+                // Replay at the last assistant row for the run. Earlier durable
+                // rows can still carry text of their own.
+                let terminal_reply = terminal_run.filter(|run| {
+                    !history[i + 1..]
+                        .iter()
+                        .any(|row| row.role == "assistant" && row.run_id.as_ref() == Some(*run))
+                });
+                let reply_start = terminal_reply.map(|_| chat.messages.with_untracked(Vec::len));
                 let ts = m
                     .timestamp
                     .as_deref()
                     .and_then(crate::views::chat::timeline::parse_wire_timestamp);
 
                 let traced = m.role == "assistant"
+                    && (terminal_run.is_none() || terminal_reply.is_some())
                     && m.run_id
                         .as_deref()
                         .and_then(|r| traces.get(r))
@@ -691,9 +778,39 @@ async fn hydrate_session_history(
                 let replayed = if traced {
                     if let (Some(run), Some(ws)) = (m.run_id.as_deref(), workspace) {
                         let evs = traces.get(run).cloned().unwrap_or_default();
+                        let live_payloads = terminal_reply.map(|_| {
+                            ws.tool_payloads.with_untracked(|payloads| {
+                                payloads
+                                    .iter()
+                                    .filter(|((id, _), _)| id == run)
+                                    .map(|(key, payload)| (key.clone(), payload.clone()))
+                                    .collect::<Vec<_>>()
+                            })
+                        });
                         crate::views::chat::events::replay_run(
                             chat, ws, run, &evs, &m.content, locale,
                         );
+                        if let Some(live_payloads) = live_payloads {
+                            ws.tool_payloads.update(|payloads| {
+                                for (key, live) in live_payloads {
+                                    let durable = payloads.entry(key).or_default();
+                                    durable.args = durable.args.take().or(live.args);
+                                    if let Some(result) =
+                                        live.result.filter(|result| !result.is_null())
+                                    {
+                                        // Replay can fill in details for the same outcome.
+                                        // Keep the live result if the durable cut disagrees.
+                                        if durable.result.as_ref().is_none_or(|prior| {
+                                            prior.is_null()
+                                                || prior.get("Error").is_some()
+                                                    != result.get("Error").is_some()
+                                        }) {
+                                            durable.result = Some(result);
+                                        }
+                                    }
+                                }
+                            });
+                        }
                         // Stamp the final bubble's timestamp from history
                         // so day separators stay correct.
                         let target = format!("assistant-{run}");
@@ -732,7 +849,12 @@ async fn hydrate_session_history(
                         local_row.map_or_else(Vec::new, |row| row.attachments),
                     )
                 } else {
-                    (m.run_id.clone(), Vec::new())
+                    let id = if terminal_run.is_some() {
+                        terminal_reply.map(|run| format!("assistant-{run}"))
+                    } else {
+                        m.run_id.clone()
+                    };
+                    (id, Vec::new())
                 };
                 if !replayed && (!m.content.trim().is_empty() || !attachments.is_empty()) {
                     chat.messages.update(|msgs| {
@@ -748,8 +870,8 @@ async fn hydrate_session_history(
                             error: None,
                             model_info: None,
                             iteration: None,
-                            is_final: false,
-                            text_finalized: false,
+                            is_final: terminal_reply.is_some(),
+                            text_finalized: terminal_reply.is_some(),
                             agent_id: None,
                             plan_archive: None,
                             // The room member who typed this turn (P2 Task
@@ -757,6 +879,13 @@ async fn hydrate_session_history(
                             author_user_id: m.author_user_id.clone(),
                         });
                     });
+                }
+                if let Some((run, start)) = terminal_reply.zip(reply_start) {
+                    let live_rows = terminal_rows
+                        .iter()
+                        .filter_map(|(id, row)| (id == run).then_some(row));
+                    chat.messages
+                        .update(|rows| merge_terminal_reply(rows, start, run, live_rows));
                 }
             }
 
@@ -849,13 +978,21 @@ async fn hydrate_session_history(
             }
             chat.messages.update(|messages| {
                 messages.retain(|message| tail_rows.iter().all(|row| row.id != message.id));
-                messages.extend(terminal_rows.into_iter().filter_map(|(run, row)| {
-                    (!rendered_terminals.contains(&run)
-                        && !history
-                            .iter()
-                            .any(|m| m.role == "assistant" && m.run_id.as_ref() == Some(&run)))
-                    .then_some(row)
-                }));
+                for (run, row) in terminal_rows {
+                    if !rendered_terminals.contains(&run) {
+                        if let Some(user) =
+                            attachment_rows.remove(&ChatState::attachment_row_id(&run))
+                        {
+                            messages.push(user);
+                        }
+                        messages.push(row);
+                    }
+                }
+                for run in &terminal_runs {
+                    if let Some(user) = attachment_rows.remove(&ChatState::attachment_row_id(run)) {
+                        messages.push(user);
+                    }
+                }
                 messages.extend(tail_rows);
             });
             if let Some(reasoning) = live_reasoning {
