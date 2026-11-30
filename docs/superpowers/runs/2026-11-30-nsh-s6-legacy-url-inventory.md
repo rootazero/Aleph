@@ -187,6 +187,15 @@ The full Gateway subset rerun from `c28183652` returned **5,136 passed, 5 failed
 | Updated isolated guard | `1a395e04abfcdcdb21ac9808bbb82eaf67880f11bcb620398c6adc8ead4d8c45` |
 | Missing-source control | `0a4ddefe2b49228727c923c9c06f2b50a9f49ea1a04fa0f2009f4348de0719f3` |
 
+从 `b1d99e74c` 重新编译的 Core 通过四项转录来源测试。用同一二进制复跑 Gateway 子集，结果为 **5137 通过、4 失败、8 忽略**。其余失败为 Capability 事件子进程、BTW 播种失败通知，以及两个斜杠命令守卫。
+
+The fresh Core test binary from `b1d99e74c` passed all four transcript source tests. The same binary returned **5,137 passed, 4 failed and 8 ignored** in the Gateway subset. The remaining failures are the Capability event child process, the BTW seeding-failure notification and two slash-command guards.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Fresh Core transcript source tests | `abc8e939d87da4a3f2b47a49bd9b243fe00fc5f5c62c760cca5a284ac4bb241e` |
+| Gateway subset from the same binary | `c4b5d26b2a7cc1bcc230b98c605ad49d8e3d4ac6a6c89e6841bb60d93ca0a314` |
+
 ### 候选 Cron 跨窗口更新 / Candidate Cron cross-window refresh
 
 同一 Core 和下列 Web 构建通过原生 TLS、可信代理 TLS 与 390/1100 px 四组 Chromium 实测。两个独立管理员分别执行改名和观察。观察窗口第一次接到变更后读取并显示新名称，第二次变更到达时保留正在编辑的草稿，退出编辑后仅增一次列表读取并显示第二个名称。配对成员四组均得到 `-32000`，收到的变更帧均为零。Panel 177 项测试、Web host 48 项测试通过。
