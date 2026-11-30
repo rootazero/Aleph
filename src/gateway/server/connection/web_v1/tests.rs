@@ -1188,6 +1188,13 @@ async fn legacy_ws_event_bus_overflow_warns_and_closes() {
 
     let (mut gateway, _, manager) = fixture(false);
     gateway.config.ping_interval_secs = 1;
+    let context = Arc::new(crate::gateway::handlers::connect::ConnectContext {
+        state_versions: gateway.state_versions.clone(),
+        transport_policy: crate::gateway::handlers::auth::TransportPolicy::defaults(),
+    });
+    gateway.handlers_mut().register("connect", move |request| {
+        crate::gateway::handlers::connect::handle_connect(request, context.clone())
+    });
     let bus = gateway.event_bus.clone();
     let stop = CancellationToken::new();
     let app = gateway.network_router(gateway.build_shared_state(), stop.clone(), false);
@@ -1215,7 +1222,7 @@ async fn legacy_ws_event_bus_overflow_warns_and_closes() {
                 if value["id"] == 1 { break value; }
             }
         };
-        assert_eq!(connected["result"]["authorized"], true);
+        assert_eq!(connected["result"]["authorized"], true, "{connected}");
         let event = json!({"jsonrpc":"2.0", "method":"stream.run_accepted", "params":{
             "type":"run_accepted", "run_id":"legacy-lag-fixture", "session_key":"agent:main:main:qa"
         }}).to_string();
