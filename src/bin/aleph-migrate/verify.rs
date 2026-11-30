@@ -1,7 +1,7 @@
 //! Verify module: Check migration integrity
 
 use crate::export::session_dir_name;
-use alephcore::utils::sqlite_open::open_sqlite_safe;
+use alephcore::utils::sqlite_open::open_sqlite_readonly;
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
 use std::collections::{HashMap, HashSet};
@@ -18,7 +18,7 @@ pub fn run_verify(
 ) -> Result<()> {
     log::info!("Starting verification...");
     log::info!("  Sessions directory: {}", sessions_dir.display());
-    log::info!("  Metadata database: {}", metadata_db.display());
+    log::info!("  Session migration index: {}", metadata_db.display());
     if let Some(ref orig) = original_db {
         log::info!("  Original database: {}", orig.display());
     }
@@ -26,7 +26,12 @@ pub fn run_verify(
     let mut report = VerificationReport::default();
 
     // Open metadata database
-    let conn = open_sqlite_safe(&metadata_db).context("Failed to open metadata database")?;
+    let conn = open_sqlite_readonly(&metadata_db).with_context(|| {
+        format!(
+            "open migration session index {} read-only",
+            metadata_db.display()
+        )
+    })?;
 
     // Check 1: Session count
     log::info!("[1/6] Checking session count...");
@@ -120,7 +125,7 @@ fn check_session_count(
     report.session_count_fs = actual_dirs.len();
 
     if let Some(orig_path) = original_db {
-        let orig_conn = open_sqlite_safe(orig_path)?;
+        let orig_conn = open_sqlite_readonly(orig_path)?;
         report.session_count_original = Some(orig_conn.query_row(
             "SELECT COUNT(DISTINCT session_id) FROM raw_memories WHERE session_id IS NOT NULL",
             [],
@@ -131,7 +136,7 @@ fn check_session_count(
 
     if report.session_count_db != report.session_count_fs as i64 {
         report.warnings.push(format!(
-            "Session count mismatch: metadata.db has {}, filesystem has {}",
+            "Session count mismatch: migration index has {}, filesystem has {}",
             report.session_count_db, report.session_count_fs
         ));
     }
@@ -148,7 +153,7 @@ fn check_session_count(
     for directory in actual_dirs.difference(&expected_dirs) {
         report.errors += 1;
         report.session_mismatches.push(format!(
-            "filesystem-only session directory {} is absent from metadata.db",
+            "filesystem-only session directory {} is absent from the migration index",
             directory
         ));
     }
@@ -474,7 +479,7 @@ fn check_attachments(
 ) -> Result<()> {
     // Every transformed session with attachment_count > 0 must have a
     // manifest. The manifest is the portable link between a session and the
-    // content-addressed attachment row in metadata.db.
+    // content-addressed attachment row in the migration index.
     let migration_root = migration_root_for(sessions_dir)
         .context("sessions directory must have a migration root")?;
     let mut referenced_hashes = HashSet::new();
@@ -744,7 +749,7 @@ fn check_attachments(
                 None => {
                     report.errors += 1;
                     report.missing_attachments.push(format!(
-                        "{}: attachment {} is not indexed in metadata.db",
+                        "{}: attachment {} is not indexed in the migration index",
                         metadata["session_id"].as_str().unwrap_or("unknown"),
                         attachment.content_hash
                     ));
@@ -988,7 +993,10 @@ fn print_report(report: &VerificationReport) {
     println!("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n");
 
     // Session counts
-    println!("✓ Session count: {} (metadata.db)", report.session_count_db);
+    println!(
+        "✓ Session count: {} (migration index)",
+        report.session_count_db
+    );
     println!("✓ Session count: {} (filesystem)", report.session_count_fs);
     if let Some(orig) = report.session_count_original {
         if orig == report.session_count_db {
