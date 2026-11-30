@@ -60,7 +60,7 @@ Gateway 测试与浏览器脚本均通过。构建脚本的出处清单采用共
 
 使用同一 Core 和 Wasm 在 390 px 原生 TLS 独立复验了同一用户流程。真实请求再次依次得到披露确认、成功安装、停用、重启用、卸载与空列表读回，验收和 Core 均退出 `0`。 / A separate native TLS run at 390 px used the same Core and Wasm. It verified acknowledgement, install, disable, enable, uninstall, and empty readback. Browser QA and Core exited `0`.
 
-独立尝试只在 Gateway 启动后通过 Settings 注册并刷新该本地市场。目录仍要求披露确认，确认后 Core 安装返回 `-32603` 和 `Plugin 'qa-catalog-s6' not found. Try 'al plugin marketplace update' first.`。已验收生命周期使用启动时配置的来源。浏览器中已运行模块的管理联动与插件就地升级仍需验收。 / Registering and refreshing the fixture only after startup reached the same disclosure prompt, followed by Core error `-32603` and a plugin-not-found response. The validated lifecycle used a startup-configured source. Lifecycle effects on a running browser module and in-place plugin upgrade remain open. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
+独立尝试只在 Gateway 启动后通过 Settings 注册并刷新该本地市场。目录仍要求披露确认，确认后 Core 安装返回 `-32603` 和 `Plugin 'qa-catalog-s6' not found. Try 'al plugin marketplace update' first.`。已验收生命周期使用启动时配置的来源。浏览器中已运行模块的管理联动仍需验收。 / Registering and refreshing the fixture only after startup reached the same disclosure prompt, followed by Core error `-32603` and a plugin-not-found response. The validated lifecycle used a startup-configured source. Lifecycle effects on a running browser module remain open. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
 
 | 证据 / Evidence | SHA-256 |
 | --- | --- |
@@ -83,4 +83,8 @@ Gateway 测试与浏览器脚本均通过。构建脚本的出处清单采用共
 | --- | --- |
 | 两次可用态的模块字节 / Module bytes in both available states | `0841fcee2ca0a6ed6dcc20b11759943ff61e183a850381cdacbd85ee7f46a9d8` |
 | 管理 RPC 与逐阶段资产响应 / Management RPC and per-phase asset responses | `8e396218b378155a13ca8c49392e52cd2c9d1378fc4d477fe97546a079c4b549` |
+| 就地升级后的模块字节 / Module bytes after in-place upgrade | `cad459036f9a038a80f2d3a9f4acffce950d54f3dcee9024c3844e8af2a38232` |
+| 就地升级 RPC 和版本化资产 / Upgrade RPC and versioned assets | `a74b59e889af94d5641b7ca60439eb6953a48b5cc6944c98ef4e3b48ed29bc76` |
 | 浏览器与 Core 退出日志 / Browser and Core shutdown log | `9c5a5f61bdf6f4652cada788be70ccab0a7febd75ab9a8ba3c243dbe29a5c8c3` |
+
+同一宽屏夹具另测就地升级。更新本地市场索引和清单后，由独立、已配对的 operator WebSocket 调用 `plugin.marketplace.update` 和 `plugin.update`。Core 确认同一 `g:qa-catalog-s6` 从 `1.0.0` 到 `2.0.0`，`runtimeError: null`。旧资产立即返回 `404`，新资产返回 `200` 和匹配字节。再从页面移除，新资产回到 `404`，浏览器和 Core 退出 `0`。旧 Settings 页「刷新索引」调用市场索引 RPC，已验证的就地升级通过插件 RPC 执行。 / A separate wide run exercised in-place upgrade. An independently paired operator connection refreshed the local market and invoked `plugin.update` after the fixture index and manifest advanced. Core reported the same installed selector moving from `1.0.0` to `2.0.0` with no runtime error. The old URL returned `404` and the new URL served the expected bytes. Removing through the UI withdrew the new URL, and browser QA and Core exited `0`. The legacy Settings refresh action invokes the marketplace index RPC. The version replacement was verified through the plugin RPC.
