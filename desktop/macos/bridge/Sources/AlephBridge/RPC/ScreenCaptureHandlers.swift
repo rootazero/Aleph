@@ -130,7 +130,7 @@ private func handleCapture(params: JSONValue?) async throws -> JSONValue {
         )
     }
     #if canImport(ScreenCaptureKit)
-    let request = decodeCaptureParams(params)
+    let request = try decodeCaptureParams(params)
     // The model is meant to see the app, not the user's pointer: the cursor is
     // composited in only when the caller explicitly asks for it.
     let showsCursor = request.showCursor ?? false
@@ -339,7 +339,11 @@ private func encodeDisplayInfo(_ display: SCDisplay, isPrimary: Bool) -> JSONVal
 
 // MARK: - helpers
 
-private struct CaptureRequest {
+/// A `screen.capture` request, already validated.
+///
+/// `displayId` is `nil` when the caller named no display — the whole-screen
+/// rail, which captures the primary display.
+struct CaptureRequest {
     let displayId: UInt32?
     let region: CaptureRegion?
     let windowId: CGWindowID?
@@ -347,21 +351,64 @@ private struct CaptureRequest {
     let showCursor: Bool?
 }
 
-private struct CaptureRegion {
+/// A rectangle in the TARGET DISPLAY's own point space, top-left origin.
+///
+/// Display-local, not global: the capture backend crops the display it was
+/// handed, so the same numbers mean the same pixels there and here. The
+/// numbers travel unchanged — nothing re-bases them onto the global screen.
+struct CaptureRegion {
     let x: Double
     let y: Double
     let width: Double
     let height: Double
 }
 
-private func decodeCaptureParams(_ params: JSONValue?) -> CaptureRequest {
+/// Decode the `display_id` of a `screen.capture` request.
+///
+/// `nil` means the caller named no display (the whole-screen rail).
+///
+/// A name that is not an integral `UInt32` is an invalid-parameter error and
+/// never a missing name: dropping it would capture the primary display for a
+/// request that asked for display 42, and the caller would have no way to
+/// tell.
+func decodeDisplayId(_ value: JSONValue?) throws -> UInt32? {
+    guard let value else { return nil }
+    switch value {
+    case .null:
+        return nil
+    case .number(let raw):
+        // `UInt32(raw)` traps on a fractional or out-of-range double, so the
+        // range and the integrality are checked before the conversion.
+        guard raw >= 0, raw <= Double(UInt32.max), raw == raw.rounded() else {
+            throw invalidDisplayId(raw)
+        }
+        return UInt32(raw)
+    default:
+        throw invalidDisplayId(nil)
+    }
+}
+
+private func invalidDisplayId(_ raw: Double?) -> RpcError {
+    let got = raw.map { " (got \($0))" } ?? ""
+    return RpcError(
+        code: -32602,
+        message: "screen.capture: display_id must be an integral UInt32\(got)",
+        data: nil
+    )
+}
+
+/// Decode a `screen.capture` request.
+///
+/// Throws when the request names a display it cannot name precisely — see
+/// [`decodeDisplayId`].
+func decodeCaptureParams(_ params: JSONValue?) throws -> CaptureRequest {
     guard case .object(let o) = params ?? .null else {
         return CaptureRequest(displayId: nil, region: nil, windowId: nil, showCursor: nil)
     }
-    var displayId: UInt32? = nil
-    if case .number(let n) = o["display_id"] ?? .null {
-        displayId = UInt32(n)
-    }
+    // An explicit display id is validated at this boundary: an unusable value
+    // fails the request instead of quietly falling back to the primary
+    // display.
+    let displayId = try decodeDisplayId(o["display_id"] ?? .null)
     var windowId: CGWindowID? = nil
     // A window id arrives as a JSON number; only a value that actually fits a
     // CGWindowID is one — anything else would trap on conversion.
@@ -398,13 +445,50 @@ private func selectDisplay(displayId: UInt32?) async throws -> SCDisplay {
             data: nil
         )
     }
-    if let id = displayId,
-       let match = content.displays.first(where: { $0.displayID == id }) {
-        return match
+    return try selectDisplayById(
+        content.displays,
+        displayID: { $0.displayID },
+        requested: displayId
+    )
+}
+
+/// Pick the display a request named — or fail.
+///
+/// An explicit id that no display carries is a *target* error, not a reason to
+/// capture a different screen: the caller asked for display 42 and would have
+/// no way to tell it got the primary one instead. The error names the id, so
+/// the caller can re-run `screen.list_displays` and pick again.
+///
+/// With no id (the whole-screen rail) the primary display is used, and the
+/// first one only when there is no primary.
+func selectDisplayById<Display>(
+    _ displays: [Display],
+    displayID: (Display) -> CGDirectDisplayID,
+    requested: UInt32?
+) throws -> Display {
+    guard let requested else {
+        let primaryID = CGMainDisplayID()
+        if let primary = displays.first(where: { displayID($0) == primaryID }) {
+            return primary
+        }
+        guard let first = displays.first else {
+            throw RpcError(
+                code: -32004,
+                message: "screen.capture: no displays available",
+                data: nil
+            )
+        }
+        return first
     }
-    let primaryID = CGMainDisplayID()
-    return content.displays.first(where: { $0.displayID == primaryID })
-        ?? content.displays[0]
+    guard let match = displays.first(where: { displayID($0) == requested }) else {
+        throw RpcError(
+            code: -32004,
+            message:
+                "screen.capture: no display with id \(requested) (it may have been disconnected; re-run screen.list_displays)",
+            data: nil
+        )
+    }
+    return match
 }
 
 /// Backing scale of the display the window sits on.
