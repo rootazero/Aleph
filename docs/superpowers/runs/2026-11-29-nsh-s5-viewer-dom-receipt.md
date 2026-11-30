@@ -36,4 +36,15 @@ Gateway 测试与浏览器脚本均通过。构建脚本的出处清单采用共
 | Fresh no-spike Leptos WASM | `3f7863865ecc64c183e1aa90fcf550446ff391c5e5119545b98925c9dda3a8bb` |
 | `/tmp/aleph-s5-real-dom/control-v3/browser-report.json` | `8c699c190f5a1a95da4314357f258df5ae4d30bebc30888f4249d9da8c1cb074` |
 
-面向用户的第三方扩展管理、安装和卸载仍待验收。生产台账记录了 `/extensions` 与 `/settings/plugins` 各自的用户入口、Core 方法和需观察的效果。保留独立 Viewer 资源和 Leptos DOM loader。/ User-facing third-party management, install and removal remain open. The production ledger traces the user actions, Core calls and effects for `/extensions` and `/settings/plugins`. Retain the standalone Viewer assets and Leptos DOM loader. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
+## 生产插件设置 / Production plugin settings
+
+在 macOS Chromium 158.0.8127.88 的 1100 px 窗口，使用隔离 Gateway 原生 TLS 与一次性配对进入生产 `/settings/plugins`。使用本地市场夹具，在真实页面添加来源、搜索发布件、刷新索引，实际渲染夹具更新后的描述。通过市场行安装，再在已安装列表移除。页面显示已安装描述及最终空状态，并观察同一 `/ws` 上的 `plugin.marketplace.add`、两次 `plugin.marketplace.update`、`plugin.marketplace.browse`、`plugin.marketplace.install`、`plugins.list` 和 `plugins.uninstall` 成功响应。Chrome 验收和 Core 均退出 `0`。 / A 1100 px Chromium session paired to the isolated Gateway over native TLS and opened production `/settings/plugins`. With a local marketplace fixture, the browser registered the source, searched for the release, refreshed the index and displayed its changed description. The browser then installed from the marketplace row, displayed the installed plugin, removed it and rendered the empty state. The listed RPCs succeeded on the same legacy WebSocket. Browser QA and Core exited `0`.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| [预览书签 Core / Preview bookmark Core](2026-11-30-nsh-s6-preview-bookmarks-receipt.md) | `34dd0f37eebdba2dd142abae98c5cac83a28cef6e91122e199c9ae7151c1ca1d` |
+| 内嵌 Leptos WASM / Embedded Leptos WASM | `10d0d6317cb93404c800113bcd96fc06db9c0dea25f0d705930236e1f7b286e3` |
+| 操作与退出日志 / Interaction and shutdown log | `363f7e0ab2572819275f9750e10e50a7d77cf83867232dc27179faecef92d0e3` |
+| RPC 结果 / RPC results | `e2591008789d4fddff8a396e5b148ac3f636cfa6ac166e044d47666c427b4ad9` |
+
+此回执覆盖市场索引刷新和本地来源插件的安装及卸载。独立 `/extensions` 审核、已安装版本就地升级、成员拒绝和安装后 DOM 发布仍待实测。保留独立 Viewer 资源及 Leptos DOM loader。 / This run covers marketplace index refresh and installing and uninstalling a plugin from a local source. The separate `/extensions` review flow, in-place plugin upgrade, member denial and post-install DOM publication remain open. Retain the standalone Viewer assets and Leptos DOM loader. [生产台账 / Production ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#扩展管理入口--extension-management-entry-points)
