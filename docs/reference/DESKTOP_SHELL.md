@@ -10,6 +10,8 @@
 - 连接保存到 `~/.aleph/.desktop-shell-target`，切回 Local 时移除该文件。关闭窗口会隐藏窗口，托盘和快捷键可恢复。/ The saved connection is removed when switching to Local. Closing the window hides it until the tray or summon shortcut restores it.
 - [启动与切换 / Startup and switching](../../desktop/nsh-shell/src/local_service.rs) · [准入 / Admission](../../desktop/host/src/local_server/admission.rs) · [目标持久化 / Target storage](../../desktop/nsh-shell/src/target_store.rs)
 
+The Local shell consumes `/ready` after Gateway binds its listeners. In Local and Remote modes the shared Panel owns `/ws` reconnect, resubscription, and authorized history refresh for the selected session. / Local 宿主在 Gateway 完成监听绑定后读取 `/ready`。Local 与 Remote 共用同一份 Panel，由 Panel 处理 `/ws` 重连、重新订阅和当前会话授权历史刷新。[Gateway lifecycle and recovery](GATEWAY.md#serving-lifecycle--监听生命周期) · [Panel recovery](GATEWAY.md#panel-recovery--panel-恢复)
+
 ## 系统集成 / Native integration
 
 | 功能 / Feature | 入口与行为 / Entry point and behavior |
