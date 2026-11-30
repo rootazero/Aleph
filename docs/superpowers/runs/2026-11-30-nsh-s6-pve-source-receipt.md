@@ -182,6 +182,28 @@ Two launches each exposed a large blank window and a 1 × 1 window for the same 
 | Manual recovery transcript | `cc08d0606cae9416558b8d133b22bcc4c5ef3682fff1f51795ccdb45f6063a3b` |
 | Native Chat with typed draft | `411f54f2526a2d45959b2ed01aadbac05c86e4c31562b1f92bbf3981b40f2974` |
 
+## Linux 打包入口与内嵌窗口 / Packaged Linux entry and embedded window
+
+在同一 `a866918b6bc95374ebe410f60c60815c1f67d8c7` 和同一组已复核的子模块提交上，保留隔离原生入口实验，并让 NSH 生成的 Cargo 工作区解析到仓库已有的 `vendor/nsh-platform-linux`。该实现对内嵌 `AppView` 使用 `with_inline_root`。上一轮生成的工作区解析到了 registry 版本。Ubuntu 24.04 x86_64 上实际打包成功，生成的 lockfile 确认 `nsh-platform-linux 0.7.2` 使用本地路径。
+
+Debian 13.8 的隔离 Xvfb、D-Bus 和 Openbox 会话从该归档启动后，出现一个 1180 × 775 的 Aleph 窗口。AT-SPI 读到 `Connection: Connected`，同一宿主没有 Web document。按窗口坐标实际点击 Open Chat、键入草稿并观察到 Send 可用。关闭隐藏窗口时已打包 Core 仍健康，夹具停止所属宿主和 Core 后监听端口关闭。首次探针将 AT-SPI 局部坐标误作桌面坐标而退出，按窗口相对坐标复跑成功，期间未调整窗口几何。正式发行仍需将打包接线纳入正式候选并复验。
+
+The isolated native-entry build used the same source revision and pinned submodules. Its generated Cargo workspace resolved the repository's `vendor/nsh-platform-linux` implementation, including `with_inline_root` for embedded `AppView`. The earlier generated workspace used the registry package. The Ubuntu 24.04 x86_64 package build succeeded and its generated lockfile resolved `nsh-platform-linux 0.7.2` to the local path.
+
+The extracted archive opened one 1180 × 775 Aleph window in a private Xvfb, D-Bus and Openbox session on Debian 13.8. AT-SPI reported `Connection: Connected` and no web document. Clicking Open Chat and typing a draft enabled Send. Closing hid the window while the packaged Core remained healthy. Teardown stopped the owned host and Core and closed the listener. The first probe misread AT-SPI coordinates. The successful retry used window-relative coordinates and left the window geometry untouched. The release candidate still needs to incorporate and verify the packaging configuration.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Isolated source overlay | `7352222ec85020a7e4cb28c4dded87f7a4aafd167fc17cc88b5fe04bd6c2b692` |
+| Unsigned Ubuntu archive | `ef559ea8b6edc6423e6b793faf2ed384d0270eefa4d85dcc529fead3886d9065` |
+| Extracted GTK host | `cdb60cf41084b941ec3b5879360af4c49ed8ef35f97388484a673d03d72105bf` |
+| Build transcript | `6350ebd79a71d3fe00eab0a7a5dc4eb3cd4a6cb7a03d71ba9bbd2d8bbcfa46ce` |
+| Debian probe | `9f944a1d533fe95682249f4a24f9969d1e78cb70fbaa9727c0fb0ba5ee2e5a76` |
+| Debian transcript | `68ed0726289ff61bd15f163c63a9505256f6f3664de763059bb647417192e4f2` |
+| X11 window list | `3be7689c213608dd5d012bf245b333848c11f88813ddeef30fb45280aa2f9bbf` |
+| Connected window | `91e3f4ae87c8bbe0d665fe5aebdcab676ab679bf4ecb3837cc13da496ce221c4` |
+| Chat composer | `12959b78bc321d304e6cdceab1c76cb4d457fce9aae4babf7cb0aa30a0b76f9e` |
+
 ## Debian x86_64 原生编译 / Debian x86_64 native build
 
 Debian 13.8 在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 和已核对子模块上，以 Rust 1.99.1 单任务运行 `cargo build --locked --release -p alephcore --bin aleph-server` 和 `cargo build --locked --release -p aleph-nsh-shell --features tsx-panel`。Core 用时 39m 04s，宿主用时 17m 55s，两条命令均退出 0。编译期间启用隔离 ext4 临时文件的 12 GiB swap，结束后停用并删除。随后 `swapon --show` 为空。 / Debian 13.8 built the pinned Core and TSX host with Rust 1.99.1, one Cargo job and the original locked release profile. Both commands exited 0. A temporary 12 GiB swap file on ext4 was disabled and removed afterward, and `swapon --show` returned no entries.
