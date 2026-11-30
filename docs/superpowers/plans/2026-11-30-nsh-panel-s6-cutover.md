@@ -152,6 +152,7 @@
 
 ### Task 5 — 同版本签名包与整包回退 / Verify signed packages and whole-package rollback
 
+- [x] Debian-test 从同一隔离归档手动恢复 1 × 1 窗口，验证原生 Chat 输入、关闭隐藏、Core 继续服务及夹具清理。 / Verified native Chat typing, close-to-hide and Core cleanup after manually recovering the 1 × 1 window in the same isolated archive. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md)
 - [x] Ubuntu 24.04 原生入口归档在 Debian-test 完成构建，确认随包 IPC 和实际 GTK 控件；记录默认空白窗口和 1 × 1 像素窗口缺陷。Linux 可见启动门槛仍待复验。 / Built the isolated Ubuntu native-entry archive and verified bundled IPC and GTK controls on Debian. The default window regression remains open. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#linux-原生入口归档演练--linux-native-entry-archive-rehearsal)
 
 - [x] 使用发行脚本制作隔离 macOS 原生入口归档，实际验证内层 AppView、无需 Token 的随包 IPC 和菜单退出清理。该归档通过 ad hoc 校验。 / The isolated macOS native-entry archive passed its ad hoc seal, native AppView, Local IPC and menu shutdown checks. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md#隔离原生入口归档--isolated-native-entry-archive)
