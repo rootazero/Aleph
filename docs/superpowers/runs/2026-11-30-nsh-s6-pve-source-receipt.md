@@ -106,7 +106,11 @@ Debian 13.8 在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 和已核对子模块
 | GTK 选取附件、发送和 Core 归档 26 字节 / Native file picker, send and 26 archived bytes | 0 | `275350c877722a0c5bf4035a12eb5dfa1c84e86ab20d1c8ddc4ebba7c97a6994` |
 | Remote TLS 票据与共享 Token、Chat、重连、保存和切换目标、loopback 免凭据 / Remote TLS pairing by ticket and shared token, Chat, reconnect, saved target, target switching and credential-free loopback | 0 | `53c9bfaa1e1b7bb0353ec56f8dd68049ed0252dc1875bd9e8b290156373723b6` |
 
-夹具补丁 SHA-256 `c551daf8c454334e6a52de94fd343b76df57bfcb64a9cea65b163b10f4b83e58`。附件 `native-fixture.txt` 的 Core 归档摘要为 `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5`。Remote 检查同时确认 Core Token 在 SQLite 中为哈希。IBus 用例仍在引擎选择阶段失败。 / The recorded fixture patch produced these runs. The Core archive hash for `native-fixture.txt` is shown above. The Remote fixture also verified a hashed Core token in SQLite. The separate IBus case still fails at engine selection.
+夹具补丁 SHA-256 `c551daf8c454334e6a52de94fd343b76df57bfcb64a9cea65b163b10f4b83e58`。附件 `native-fixture.txt` 的 Core 归档摘要为 `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5`。Remote 检查同时确认 Core Token 在 SQLite 中为哈希。 / The recorded fixture patch produced these runs. The Core archive hash for `native-fixture.txt` is shown above. The Remote fixture also verified a hashed Core token in SQLite.
+
+## Debian GTK IBus 拼音 / Debian GTK IBus Pinyin
+
+在同一组 Debian x86_64 二进制和私有 ext4 目录中，用独立 D-Bus/Xvfb 会话及显式 IBus socket 运行 `qa/nsh_s3_chat/run_linux.py --ime`。Debian 的 `ibus engine libpinyin` 返回 1，但立即查询和实际用例均确认引擎已切换为 `libpinyin`。按键 `zhongguo`、候选 `1` 使原生输入框显示 `中国`，此时 Core 无用户消息且 provider 未被调用。Enter 后 Core 恰保存一条 `中国`，并显示 provider 回复。退出码 0，日志 SHA-256 `b349eca91965b1c303d07fb77e721f41aa37b93449bd07be90e5c3f9ed7abe86`。 / A dedicated D-Bus/Xvfb session with an explicit IBus socket ran `--ime` against the same Debian binaries. The engine setter returned 1, but both an immediate readback and the fixture confirmed `libpinyin`. Native input showed `中国` after candidate selection, with zero Core messages and provider calls before Enter. Enter then persisted exactly one matching message and produced the provider reply. The probe exited 0.
 
 ## Windows 同账户 Named Pipe / Windows same-account Named Pipe
 
