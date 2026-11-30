@@ -28,7 +28,16 @@
 | `build-windows.ps1` | `aaa8d3505599a43e037915a14a9be06c38ad8f0ddd3802874fe875fdb2acd8ce` |
 | `windows-panel-tests.log` | `67a32fdb1aab006c4545aca62fe630e10595875a3efc9a7adac0fd1dd5fa1079` |
 
-Windows 完整打包、原生 Core 和 Shell 编译、CLI 与守卫基线、交互会话验收仍需各自的运行结果。 / The Windows package, native binaries, CLI and production guard, and interactive session remain open.
+Windows 完整打包、原生 Core 和 Shell 编译、CLI 与守卫基线，以及桌面功能验收仍需各自的运行结果。 / The Windows package, native binaries, CLI and production guard, and desktop feature checks remain open.
+
+## Windows 已授权桌面令牌 / Authorized Windows desktop token
+
+用户指定 `zou`。临时 `Interactive` / `Limited` 任务在活动控制台 Session 1 运行无 profile 探针，`explorer` 在同一会话。令牌完整性为 Medium (`S-1-16-8192`)，管理员角色检查为 `false`，`BUILTIN\Administrators` 标记为 `Group used for deny only`。任务已注销。后续可在此会话验收 `zou` 的非提升桌面行为。独立标准账户及第二 SID 的 Named Pipe 验收继续单列。 / The user authorized `zou`. A temporary interactive task ran the no-profile probe in console Session 1 with Explorer present, a medium-integrity token and a deny-only Administrators group. The task was removed. This session can exercise unelevated desktop behavior. A separate standard account and the second-SID Named Pipe check remain separate gates.
+
+| 文件 / File | SHA-256 |
+| --- | --- |
+| `windows-desktop-token.ps1` | `fb1119e3fa5d18e302d3b701cb397cb4cb80335913c6ffb6f6c2471a9563fade` |
+| `windows-zou-desktop-token.log` | `f36f043ab4a7beef01de3e02bfec3ad726d31c2da887fb5841a886d178969adb` |
 
 ## Debian 13 部署后复验 / Debian 13 post-deployment preflight
 
