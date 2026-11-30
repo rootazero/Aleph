@@ -897,6 +897,33 @@ pub(crate) async fn project_event(
             let Some(row) = project_row(other) else {
                 return Projected::Nothing;
             };
+            let source_run_id = match (ctx.events, other) {
+                (
+                    Some(events),
+                    SessionEvent::UserMessage {
+                        turn_id,
+                        content,
+                        synthetic: false,
+                        ..
+                    },
+                ) if !content.blocks.is_empty() => {
+                    match events.seed_source_run_id(id, *turn_id, rec.seq).await {
+                        Ok(run_id) => run_id,
+                        Err(error) => {
+                            tracing::warn!(%error, "projector: seed receipt lookup failed; retrying row");
+                            return Projected::Retry;
+                        }
+                    }
+                }
+                _ => None,
+            };
+            let mut metadata = serde_json::Map::new();
+            if let Some(author) = row.author_user_id.as_ref() {
+                metadata.insert("author_user_id".into(), author.clone().into());
+            }
+            if let Some(run_id) = source_run_id {
+                metadata.insert("run_id".into(), run_id.into());
+            }
             let record = MessageRecord {
                 id: row_id(&key, rec.seq),
                 role: row.role,
@@ -905,10 +932,7 @@ pub(crate) async fn project_event(
                 // String-valued, matching every other key in this
                 // bag (`agent_instance::build_message_metadata`);
                 // the history handler reads them all with `as_str`.
-                metadata: row
-                    .author_user_id
-                    .as_ref()
-                    .map(|u| serde_json::json!({ "author_user_id": u })),
+                metadata: (!metadata.is_empty()).then_some(serde_json::Value::Object(metadata)),
                 input_tokens: 0,
                 output_tokens: 0,
                 tool_call_id: row.tool_call_id,
@@ -2004,6 +2028,80 @@ mod tests {
             20,
             "flush answered while rows were still queued"
         );
+    }
+
+    #[tokio::test]
+    async fn attachment_seed_receipt_projects_by_exact_turn_after_rebuild() {
+        use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker;
+        use crate::session::events::TurnTrigger;
+
+        let temp = tempdir().unwrap();
+        let store = sqlite_store(temp.path(), "attachment-projector.db");
+        let id = SessionId::ephemeral("projector-attachment-seed");
+        store.get_or_create(&id).await.unwrap();
+        let turn = uuid::Uuid::new_v4();
+        let earlier = uuid::Uuid::new_v4();
+        let message = |turn_id, synthetic| SessionEvent::UserMessage {
+            turn_id,
+            content: MessageContent {
+                blocks: vec![serde_json::json!({"type":"text", "text":"fixture attachment"})],
+                ..msg_content("same question")
+            },
+            at: 0,
+            synthetic,
+            author_user_id: Some("room-member".into()),
+        };
+        let events = [
+            (
+                1,
+                SessionEvent::SeedProvenance {
+                    turn_id: earlier,
+                    source_run_id: None,
+                    telecom_provenance: PersistedTelecomMarker::Legacy,
+                    at: 0,
+                },
+            ),
+            (2, message(earlier, false)),
+            (
+                3,
+                SessionEvent::SeedProvenance {
+                    turn_id: turn,
+                    source_run_id: Some("accepted-receipt".into()),
+                    telecom_provenance: PersistedTelecomMarker::Ordinary,
+                    at: 0,
+                },
+            ),
+            (
+                4,
+                SessionEvent::TurnStarted {
+                    turn_id: turn,
+                    trigger: TurnTrigger::UserMessage,
+                    at: 0,
+                },
+            ),
+            (5, message(uuid::Uuid::new_v4(), false)),
+            (6, message(turn, false)),
+            (7, message(turn, true)),
+        ];
+        let log = own_event_log(&id, &events).await;
+        let projector = MessageProjector::with_event_store(store.clone(), None, Some(log));
+        assert_eq!(projector.request_repair(&id).await.holes_filled, 4);
+        let rows = store.get_history(&id, None).await.unwrap();
+        let source = |index: usize| {
+            rows[index]
+                .metadata
+                .as_ref()
+                .unwrap()
+                .get("run_id")
+                .and_then(|id| id.as_str())
+        };
+        assert_eq!(
+            (source(0), source(1), source(2), source(3)),
+            (None, None, Some("accepted-receipt"), None)
+        );
+        assert!(rows.iter().all(|row| row.content == "same question"
+            && row.metadata.as_ref().unwrap()["author_user_id"] == "room-member"));
+        assert!(projector.request_repair(&id).await.up_to_date);
     }
 
     #[tokio::test]
