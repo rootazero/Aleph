@@ -276,6 +276,7 @@ pub fn repairs_for_with_policy(
             turn_id: call.turn_id,
             call_id: call.call_id.clone(),
             error: recovery_text(call, if i == 0 { degrade } else { None }, lookup),
+            delivery_unavailable: true,
             at,
         })
         .collect()
@@ -291,27 +292,46 @@ fn recovery_text(
         ToolExecutionState::Legacy => return boundary_repair_text_with_policy(
             tool, call.identity.as_ref(), call.provenance, call.denied, call.parked, degrade, lookup,
         ),
+        ToolExecutionState::Unadmitted
+            if call.denied || matches!(call.parked, Some(ParkReason::Approval | ParkReason::PreHook)) =>
+        {
+            return boundary_repair_text(tool, call.provenance, call.denied, call.parked, degrade);
+        }
         ToolExecutionState::Unadmitted => format!(
             "NOT EXECUTED — this `{tool}` call did not cross the protected dispatch boundary. It has no recorded result."
         ),
-        ToolExecutionState::Unknown => format!(
-            "OUTCOME UNKNOWN — durable evidence for this `{tool}` call could not establish its settlement. Its side effects may have landed. {VERIFY_CLOSE}"
-        ),
-        ToolExecutionState::Settled(settlement) => {
-            let status = match settlement {
-                ToolExecutionSettlement::Succeeded => "the execution owner observed success",
-                ToolExecutionSettlement::Failed => "the execution owner observed failure; side effects may have landed",
-                ToolExecutionSettlement::AuthorizationRefusedBeforeEntry => "authorization was refused before the latest attempt entered the handler",
-                ToolExecutionSettlement::Cancelled => "the execution owner observed cancellation; side effects may have landed",
-            };
-            format!("SETTLEMENT RECORDED — {status} for this `{tool}` call. The deliverable output is unavailable. {VERIFY_CLOSE}")
+        ToolExecutionState::Unknown | ToolExecutionState::Settled(ToolExecutionSettlement::OutcomeUnknown) => {
+            return boundary_repair_text(tool, call.provenance, false, None, degrade);
         }
+        ToolExecutionState::Settled(settlement) => settlement_without_output(tool, settlement)
+            .expect("unknown outcomes use the provenance-aware repair"),
     };
     if let Some(note) = degrade {
         body.push(' ');
         body.push_str(&note.sentence);
     }
     body
+}
+
+/// Render an observed settlement when the consumer cannot recover the output.
+pub(crate) fn settlement_without_output(
+    tool: &str,
+    settlement: ToolExecutionSettlement,
+) -> Option<String> {
+    let status = match settlement {
+        ToolExecutionSettlement::Succeeded => "the execution owner observed success",
+        ToolExecutionSettlement::Failed => {
+            "the execution owner observed failure; side effects may have landed"
+        }
+        ToolExecutionSettlement::AuthorizationRefusedBeforeEntry => {
+            "authorization was refused before the handler was entered"
+        }
+        ToolExecutionSettlement::Cancelled => {
+            "the execution owner observed cancellation; side effects may have landed"
+        }
+        ToolExecutionSettlement::OutcomeUnknown => return None,
+    };
+    Some(format!("SETTLEMENT RECORDED — {status} for this `{tool}` call. The deliverable output is unavailable. {VERIFY_CLOSE}"))
 }
 
 /// Append a synthetic `ToolError` for every dangling call `reduction` names.

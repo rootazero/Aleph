@@ -432,29 +432,32 @@ impl McpFace {
             }
         }
         let svc = self.tool_service(caller, session).await;
-        // §6.2 — every production dispatch into the scoped gate is scoped by a
-        // per-call identity, so the gate's park / decision / memo rows land
-        // under this session's own key instead of being dropped for a missing
-        // identity (session isolation). An MCP `tools/call` has no model turn
-        // and no `call.id`, so the face mints one fresh turn id and one fresh
-        // call id per call — the same per-future scoping the harness Act phase
-        // uses (`with_call_identity`), keyed under the session the service was
-        // built for in `tool_service`.
-        let identity = crate::approval::CallIdentity {
-            turn_id: uuid::Uuid::new_v4(),
-            call_id: format!("mcp:{}:{}", session.id, uuid::Uuid::new_v4()),
-        };
+        let owner = caller.device_id.as_ref().and(caller.user.clone());
+        let journal =
+            match crate::tools::execution_journal::ExecutionJournal::start_operation(name, owner)
+                .await
+            {
+                Ok(journal) => journal,
+                Err(error) => return Ok(operation_persistence_error(name, error)),
+            };
         let outcome = crate::gateway::caller_identity::with_caller_identity(
             Some(caller.role.to_string()),
             caller.user.clone(),
             caller.is_local,
             None,
-            crate::approval::with_call_identity(
-                Some(identity),
+            crate::tools::execution_journal::ExecutionJournal::scope(
+                Some(journal.clone()),
                 svc.execute_with_cancel(name, arguments, cancel),
             ),
         )
         .await;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) => return Ok(operation_persistence_error(name, error)),
+        };
+        if let Err(error) = journal.finish_operation(outcome.is_ok()).await {
+            return Ok(operation_persistence_error(name, error));
+        }
         match outcome {
             Ok(output) => Ok(output_to_result(output)),
             Err(ToolError::NotFound { name }) => Err(UnknownTool(name)),
@@ -475,6 +478,14 @@ impl McpFace {
         let delivered = self.sessions.broadcast(&note);
         tracing::debug!(delivered, "mcp_face: tools/list_changed broadcast");
     }
+}
+
+fn operation_persistence_error(name: &str, error: crate::session::SessionError) -> ToolCallResult {
+    tracing::error!(%error, "MCP tools/call could not persist operation");
+    error_to_result(&ToolError::Execution {
+        name: name.into(),
+        cause: "tool operation could not be persisted".into(),
+    })
 }
 
 fn output_to_result(output: ToolOutput) -> ToolCallResult {
@@ -637,6 +648,7 @@ pub(crate) mod test_support {
     }
 
     pub(crate) fn face(expose: &[&str], enabled: bool) -> McpFace {
+        crate::session::in_process::install_test_session_service();
         face_with(expose, enabled, false)
     }
 
@@ -926,6 +938,7 @@ mod tests {
             enabled: true,
             expose: vec!["mcp_policy_fixture".into()],
         };
+        crate::session::in_process::install_test_session_service();
         let face = McpFace::new_with_canonical_source(
             &config,
             StubRegistry::with(vec![]),

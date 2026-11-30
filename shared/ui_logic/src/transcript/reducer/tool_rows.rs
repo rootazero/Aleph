@@ -2,7 +2,9 @@
 //! trace's `tool_call_started` / `tool_call_completed`) settle one row by id,
 //! within the current run.
 
-use aleph_protocol::{AgentTraceToolResult, ToolResult};
+use std::collections::HashMap;
+
+use aleph_protocol::{session_thread::HistoryToolCall, AgentTraceToolResult, ToolResult};
 
 use super::{Change, Transcript};
 use crate::transcript::{RowBody, RowStatus, ToolRow, TranscriptEntry};
@@ -149,5 +151,60 @@ pub fn trace_result_to_wire(
         output,
         error,
         presentation: presentation.cloned(),
+    }
+}
+
+/// Keep the first transcript position of each call and its newest snapshot.
+/// Page order is transcript order, which can differ from snapshot order.
+pub fn merge_history_tool_calls<'a>(
+    calls: impl IntoIterator<Item = (usize, &'a HistoryToolCall)>,
+) -> Vec<(usize, &'a HistoryToolCall)> {
+    let mut by_call = HashMap::<(&str, &str), usize>::new();
+    let mut merged: Vec<(usize, &HistoryToolCall)> = Vec::new();
+    for (position, call) in calls {
+        let key = (call.run_id.as_str(), call.call_id.as_str());
+        if let Some(&index) = by_call.get(&key) {
+            let current = &mut merged[index].1;
+            if call.observed_through > current.observed_through {
+                *current = call;
+            }
+        } else {
+            by_call.insert(key, merged.len());
+            merged.push((position, call));
+        }
+    }
+    merged
+}
+
+#[cfg(test)]
+mod history_tool_tests {
+    use super::*;
+    use aleph_protocol::session_thread::HistoryToolStatus;
+
+    #[test]
+    fn repeated_history_tool_updates_keep_first_position_and_newest_status() {
+        let older = HistoryToolCall {
+            run_id: "run-a".into(),
+            call_id: "call-1".into(),
+            name: "file_edit".into(),
+            status: HistoryToolStatus::Unknown,
+            observed_through: 4,
+            delivery_missing: false,
+            duration_ms: None,
+            presentation: None,
+        };
+        let newer = HistoryToolCall {
+            status: HistoryToolStatus::Succeeded,
+            observed_through: 7,
+            ..older.clone()
+        };
+        let other_run = HistoryToolCall {
+            run_id: "run-b".into(),
+            ..older.clone()
+        };
+        assert_eq!(
+            merge_history_tool_calls([(2, &older), (3, &other_run), (8, &newer), (9, &older)]),
+            [(2, &newer), (3, &other_run)],
+        );
     }
 }

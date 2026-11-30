@@ -1,0 +1,387 @@
+//! Execution-side access to the session's invocation facts.
+
+use std::future::Future;
+use std::sync::{Arc, Mutex};
+use uuid::Uuid;
+
+use crate::approval::CallIdentity;
+use crate::capability::backend::TOOL_NAMESPACE;
+use crate::capability::descriptor::CapabilityId;
+use crate::executor::ToolRegistry;
+use crate::session::events::{now_ms, SessionEvent, Timestamp};
+use crate::session::tool_execution::{
+    ToolExecutionAttempt, ToolExecutionCommit, ToolExecutionInputEvidence, ToolExecutionKey,
+    ToolExecutionSettlement,
+};
+use crate::session::{SessionError, SessionId, SessionService};
+use crate::tools::service::ToolError;
+
+#[derive(Clone)]
+pub(crate) struct ExecutionJournal {
+    service: Arc<dyn SessionService>,
+    session: SessionId,
+    key: ToolExecutionKey,
+    fault: Arc<Mutex<Option<SessionError>>>,
+}
+
+tokio::task_local! {
+    static JOURNAL: ExecutionJournal;
+    static HANDLER_JOURNAL: Option<ExecutionJournal>;
+}
+
+impl ExecutionJournal {
+    pub(crate) fn new(
+        service: Arc<dyn SessionService>,
+        session: SessionId,
+        key: ToolExecutionKey,
+    ) -> Self {
+        Self {
+            service,
+            session,
+            key,
+            fault: Arc::default(),
+        }
+    }
+
+    pub(crate) async fn open(&self, request: SessionEvent) -> Result<(), SessionError> {
+        self.open_request(request, None).await
+    }
+
+    async fn open_request(
+        &self,
+        request: SessionEvent,
+        parent: Option<ToolExecutionKey>,
+    ) -> Result<(), SessionError> {
+        self.service
+            .emit_batch(
+                &self.session,
+                vec![request, self.marker(parent, now_ms())],
+                None,
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub(crate) fn in_handler() -> Option<Self> {
+        HANDLER_JOURNAL.try_with(Clone::clone).ok().flatten()
+    }
+
+    pub(crate) async fn dispatch_child<T>(
+        &self,
+        name: &str,
+        handler: impl Future<Output = Result<T, ToolError>>,
+    ) -> Result<T, ToolError> {
+        self.dispatch_child_typed(name, handler, |error| error)
+            .await
+    }
+
+    pub(crate) async fn dispatch_child_typed<T, E>(
+        &self,
+        name: &str,
+        handler: impl Future<Output = Result<T, E>>,
+        storage_failure: impl Fn(ToolError) -> E,
+    ) -> Result<T, E> {
+        let child = Self::new(
+            self.service.clone(),
+            self.session.clone(),
+            ToolExecutionKey {
+                turn_id: self.key.turn_id,
+                call_id: Uuid::new_v4().to_string(),
+            },
+        );
+        let request = SessionEvent::ToolCallRequested {
+            turn_id: child.key.turn_id,
+            call_id: child.key.call_id.clone(),
+            name: name.into(),
+            input: serde_json::Value::Null,
+            identity: None,
+            at: now_ms(),
+        };
+        child
+            .open_request(request, Some(self.key.clone()))
+            .await
+            .map_err(|error| storage_failure(self.fail(error, name)))?;
+        let result = Self::scope(Some(child.clone()), handler)
+            .await
+            .map_err(|error| storage_failure(self.fail(error, name)))?;
+        child
+            .finish_operation(result.is_ok())
+            .await
+            .map_err(|error| storage_failure(self.fail(error, name)))?;
+        result
+    }
+
+    pub(crate) async fn start_operation(
+        name: &str,
+        owner_user_id: Option<String>,
+    ) -> Result<Self, SessionError> {
+        let service = crate::session::service::global_session_service()
+            .ok_or_else(|| SessionError::Other("session service unavailable".into()))?;
+        let journal = Self::new(
+            service,
+            SessionId::tool_operation(),
+            ToolExecutionKey {
+                turn_id: Uuid::new_v4(),
+                call_id: Uuid::new_v4().to_string(),
+            },
+        );
+        let at = now_ms();
+        let request = SessionEvent::ToolCallRequested {
+            turn_id: journal.key.turn_id,
+            call_id: journal.key.call_id.clone(),
+            name: name.into(),
+            input: serde_json::Value::Null,
+            identity: None,
+            at,
+        };
+        let marker = SessionEvent::ToolExecutionTracked {
+            key: journal.key.clone(),
+            parent: None,
+            operation_owner_user_id: owner_user_id,
+            at,
+        };
+        journal
+            .service
+            .emit_batch(&journal.session, vec![request, marker], None)
+            .await?;
+        tracing::debug!(operation = %journal.session.to_key_string(), "private tool operation opened");
+        Ok(journal)
+    }
+
+    pub(crate) async fn finish_operation(&self, succeeded: bool) -> Result<(), SessionError> {
+        let turn_id = self.key.turn_id;
+        let call_id = self.key.call_id.clone();
+        let at = now_ms();
+        let event = if succeeded {
+            SessionEvent::ToolResult {
+                turn_id,
+                call_id,
+                output: crate::tools::service::ToolOutput {
+                    value: serde_json::Value::String(
+                        "Operation completed. Output withheld.".into(),
+                    ),
+                    metadata: Default::default(),
+                },
+                at,
+            }
+        } else {
+            SessionEvent::ToolError {
+                turn_id,
+                call_id,
+                error: "Operation failed.".into(),
+                delivery_unavailable: false,
+                at,
+            }
+        };
+        self.service.emit_event(&self.session, event).await?;
+        Ok(())
+    }
+
+    pub(crate) fn marker(&self, parent: Option<ToolExecutionKey>, at: Timestamp) -> SessionEvent {
+        SessionEvent::ToolExecutionTracked {
+            key: self.key.clone(),
+            parent,
+            operation_owner_user_id: None,
+            at,
+        }
+    }
+
+    pub(crate) async fn invoke_registry(
+        self,
+        registry: &(impl ToolRegistry + ?Sized),
+        name: &str,
+        input: serde_json::Value,
+        validate: impl FnOnce() -> Result<(), ToolError>,
+    ) -> Result<Result<serde_json::Value, ToolError>, SessionError> {
+        let target = CapabilityId {
+            namespace: TOOL_NAMESPACE.into(),
+            name: name.to_owned(),
+        };
+        Self::scope(
+            Some(self.clone()),
+            Self::invoke(
+                Some(self),
+                target,
+                ToolExecutionInputEvidence::PublicJson(input.clone()),
+                None,
+                validate,
+                async {
+                    registry
+                        .execute_tool(name, input)
+                        .await
+                        .map_err(|error| ToolError::Execution {
+                            name: name.to_owned(),
+                            cause: error.to_string(),
+                        })
+                },
+            ),
+        )
+        .await
+    }
+
+    pub(crate) fn current() -> Option<Self> {
+        let identity = crate::approval::current_call_identity()?;
+        JOURNAL
+            .try_with(|journal| {
+                (journal.key.turn_id == identity.turn_id && journal.key.call_id == identity.call_id)
+                    .then(|| journal.clone())
+            })
+            .ok()
+            .flatten()
+    }
+
+    /// Preserve the typed storage failure across the existing ToolService result.
+    pub(crate) async fn scope<T>(
+        journal: Option<Self>,
+        future: impl Future<Output = T>,
+    ) -> Result<T, SessionError> {
+        let Some(journal) = journal else {
+            return Ok(future.await);
+        };
+        let identity = CallIdentity {
+            turn_id: journal.key.turn_id,
+            call_id: journal.key.call_id.clone(),
+        };
+        let fault = journal.fault.clone();
+        let value = crate::approval::with_call_identity(
+            Some(identity),
+            JOURNAL.scope(journal, HANDLER_JOURNAL.scope(None, future)),
+        )
+        .await;
+        let fault = fault
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .take();
+        match fault {
+            Some(error) => Err(error),
+            None => Ok(value),
+        }
+    }
+
+    /// Must run inside the future that owns the actual invocation and settlement.
+    pub(crate) async fn invoke<T>(
+        journal: Option<Self>,
+        target: CapabilityId,
+        input: ToolExecutionInputEvidence,
+        owner_generation: Option<u64>,
+        validate: impl FnOnce() -> Result<(), ToolError>,
+        handler: impl Future<Output = Result<T, ToolError>>,
+    ) -> Result<T, ToolError> {
+        Self::invoke_typed(
+            journal,
+            target,
+            input,
+            owner_generation,
+            validate,
+            handler,
+            |error| error,
+            |result| match result {
+                Ok(_) => ToolExecutionSettlement::Succeeded,
+                Err(ToolError::Cancelled { .. }) => ToolExecutionSettlement::Cancelled,
+                Err(_) => ToolExecutionSettlement::Failed,
+            },
+        )
+        .await
+    }
+
+    pub(crate) async fn invoke_typed<T, E>(
+        journal: Option<Self>,
+        target: CapabilityId,
+        input: ToolExecutionInputEvidence,
+        owner_generation: Option<u64>,
+        validate: impl FnOnce() -> Result<(), E>,
+        handler: impl Future<Output = Result<T, E>>,
+        storage_failure: impl Fn(ToolError) -> E,
+        classify: impl FnOnce(&Result<T, E>) -> ToolExecutionSettlement,
+    ) -> Result<T, E> {
+        let Some(journal) = journal else {
+            validate()?;
+            return handler.await;
+        };
+        let attempt_id = Uuid::new_v4();
+        let input = if journal.session.is_tool_operation() {
+            ToolExecutionInputEvidence::Withheld
+        } else {
+            input
+        };
+        let admission = SessionEvent::ToolExecutionAdmitted {
+            key: journal.key.clone(),
+            attempt: ToolExecutionAttempt {
+                attempt_id,
+                target: target.clone(),
+                input,
+                owner_generation,
+            },
+            at: now_ms(),
+        };
+        match journal
+            .commit(admission, &target.name)
+            .await
+            .map_err(&storage_failure)?
+        {
+            ToolExecutionCommit::Committed | ToolExecutionCommit::Reconciled => {}
+            ToolExecutionCommit::AlreadyRecorded => {
+                return Err(storage_failure(journal.fail(
+                    SessionError::Other("attempt already admitted".into()),
+                    &target.name,
+                )));
+            }
+        }
+        let (result, settlement) = match validate() {
+            Err(error) => (
+                Err(error),
+                ToolExecutionSettlement::AuthorizationRefusedBeforeEntry,
+            ),
+            Ok(()) => {
+                let identity = CallIdentity {
+                    turn_id: journal.key.turn_id,
+                    call_id: journal.key.call_id.clone(),
+                };
+                let result = crate::approval::with_call_identity(
+                    Some(identity),
+                    JOURNAL.scope(
+                        journal.clone(),
+                        HANDLER_JOURNAL.scope(Some(journal.clone()), handler),
+                    ),
+                )
+                .await;
+                let settlement = classify(&result);
+                (result, settlement)
+            }
+        };
+        let receipt = SessionEvent::ToolExecutionSettled {
+            key: journal.key.clone(),
+            attempt_id,
+            settlement,
+            at: now_ms(),
+        };
+        journal
+            .commit(receipt, &target.name)
+            .await
+            .map_err(storage_failure)?;
+        result
+    }
+
+    async fn commit(
+        &self,
+        event: SessionEvent,
+        name: &str,
+    ) -> Result<ToolExecutionCommit, ToolError> {
+        self.service
+            .commit_tool_execution(&self.session, event)
+            .await
+            .map_err(|error| self.fail(error, name))
+    }
+
+    fn fail(&self, error: SessionError, name: &str) -> ToolError {
+        tracing::error!(session = %self.session.to_key_string(), call_id = %self.key.call_id, %error, "tool execution journal write failed");
+        self.fault
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get_or_insert(error);
+        ToolError::Execution {
+            name: name.to_owned(),
+            cause: "tool execution journal write failed".into(),
+        }
+    }
+}

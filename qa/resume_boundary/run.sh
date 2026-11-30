@@ -14,6 +14,7 @@
 #   ./qa/resume_boundary/run.sh undecodable  # an unreadable row refuses ITS session; ignorable is skipped
 #   ./qa/resume_boundary/run.sh attribute    # an EARLIER run's dangle is not blamed on this restart
 #   ./qa/resume_boundary/run.sh tombstone    # a background job outlives two boots: still-running, then exited
+#   ./qa/resume_boundary/run.sh durable-receipt # a committed receipt with delivery interrupted
 #   KEEP=1 SKIP_BUILD=1 ./qa/resume_boundary/run.sh <stage>
 #
 # Why a real machine. `resume_coordinator.rs`'s unit tests and
@@ -59,8 +60,8 @@ GATEWAY_PORT="${GATEWAY_PORT:-18831}"
 MOCK_PORT="${MOCK_PORT:-18832}"
 
 case "$STAGE" in
-  claims|denied|rewind|knobs|holes|parked|unanswered|ratchet|parallel|undecodable|attribute|tombstone) ;;
-  *) echo "unknown stage: $STAGE (claims|denied|rewind|knobs|holes|parked|unanswered|ratchet|parallel|undecodable|attribute|tombstone)" >&2; exit 64 ;;
+  claims|denied|rewind|knobs|holes|parked|unanswered|ratchet|parallel|undecodable|attribute|tombstone|durable-receipt) ;;
+  *) echo "unknown stage: $STAGE (claims|denied|rewind|knobs|holes|parked|unanswered|ratchet|parallel|undecodable|attribute|tombstone|durable-receipt)" >&2; exit 64 ;;
 esac
 
 # Build BEFORE HOME is redirected: cargo's registry/git-cache/toolchain all
@@ -282,12 +283,13 @@ case "$STAGE" in
   rewind) FLOOR=11 ;;
   knobs)  FLOOR=10 ;;
   holes)  FLOOR=12 ;;
-  parked) FLOOR=11 ;;
+  parked) FLOOR=12 ;;
+  durable-receipt) FLOOR=12 ;;
   unanswered) FLOOR=29 ;;  # measured 2026-09-18 (2+2+13 main flow, 3+6+3 lost-input twin)
   ratchet)    FLOOR=23 ;;  # measured 2026-09-18 (5+5 held boots, 7+6 settled boots)
   parallel)    FLOOR=30 ;;  # measured 2026-09-18 fix round 1: phase 1 cap 2/3 sessions (1 slots + 4 assert-dangling + 11: the fan-out, `max observed 2`) + phase 2 cap 1/2 sessions (1 + 3 + 10: the config wire, `max observed 1`, scanned=5 skipped=3)
   undecodable) FLOOR=30 ;;  # measured 2026-09-18 (3 assert-dangling, 2 forge, 13 refused, 2 mark-ignorable, 10 skipped)
-  attribute)   FLOOR=27 ;;  # measured 2026-09-18 (5+5 in-flight, 1 assert-dangling, 16 texts)
+  attribute)   FLOOR=29 ;;  # two killed attempts with admissions, plus model recovery
   tombstone)   FLOOR=32 ;;  # measured 2026-09-18 fix round 1 (7 bg, 1 bg-alive, 8 tomb still, 5 kill-tomb, 1 kill-sleep, 10 tomb exited)
   *)      FLOOR=0 ;;
 esac
@@ -622,12 +624,12 @@ case "$STAGE" in
     # `RunStarted` per crash.
     node "$HERE/patch_r2.mjs" "$CONFIG" "$GATEWAY_PORT" "$MOCK_PORT" false allow >/dev/null || exit 1
     start_server || exit 1
-    drive dangle qa-spawn:1 || { echo "instrument failure: dangle #1 was never created" >&2; RC=1; }
+    drive dangle-admitted qa-spawn:1 || { echo "instrument failure: admitted dangle #1 was never created" >&2; RC=1; }
     hard_kill_server
     [ "$RC" = "0" ] && { drive attribute in-flight 1 || RC=1; }
     # Resume still OFF: nothing is repaired, dangle #1 survives.
     [ "$RC" = "0" ] && { start_server || exit 1; }
-    [ "$RC" = "0" ] && { drive dangle qa-spawn:2 || { echo "instrument failure: dangle #2 was never created" >&2; RC=1; }; }
+    [ "$RC" = "0" ] && { drive dangle-admitted qa-spawn:2 || { echo "instrument failure: admitted dangle #2 was never created" >&2; RC=1; }; }
     hard_kill_server
     [ "$RC" = "0" ] && { drive assert-dangling 2 || RC=1; }
     [ "$RC" = "0" ] && { drive attribute in-flight 2 || RC=1; }
@@ -637,6 +639,20 @@ case "$STAGE" in
     [ "$RC" = "0" ] && { drive boot-mark || RC=1; }
     [ "$RC" = "0" ] && { start_server || exit 1; }
     [ "$RC" = "0" ] && { drive attribute texts || RC=1; }
+    ;;
+  durable-receipt)
+    node "$HERE/patch_r2.mjs" "$CONFIG" "$GATEWAY_PORT" "$MOCK_PORT" false allow >/dev/null || exit 1
+    drive hooks 120000 PostToolUse || exit 1
+    start_server || exit 1
+    drive durable-receipt hold || RC=1
+    hard_kill_server
+    uninstall_hook
+    kill_sleepers
+    if [ "$RC" = "0" ]; then
+      start_server || exit 1
+      "$BIN" resume --json "$(cat "$SESSION_FILE")" >"$RECEIPT" 2>"$QA_ROOT/resume.err" || RC=1
+      drive durable-receipt model || RC=1
+    fi
     ;;
   tombstone)
     # U5 / §9: a background `bash` job (`sleep 300`, `qa-bg`) is a real OS

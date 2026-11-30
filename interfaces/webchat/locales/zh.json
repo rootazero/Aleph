@@ -2423,7 +2423,12 @@
     "cat_run": "执行",
     "cat_search": "搜索",
     "cat_tool": "工具",
-    "status_unknown": "结果未知 —— 本次运行在该调用回报之前就结束了"
+    "status_unknown": "结果未知 —— 本次运行在该调用回报之前就结束了",
+    "status_history_unknown": "持久历史无法确认结果",
+    "status_not_dispatched": "未进入受保护的调度边界",
+    "status_authorization_refused": "执行前授权被拒绝",
+    "status_cancelled": "已取消",
+    "delivery_missing": "输出不可用"
   },
   "narration": {
     "compaction_ok": "⚠️ 上下文超长：已压缩历史并成功重试",

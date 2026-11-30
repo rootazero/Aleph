@@ -5,7 +5,8 @@ use uuid::Uuid;
 
 use crate::capability::descriptor::CapabilityId;
 use crate::session::events::{EventSeq, SessionEvent, SessionEventRecord, TurnId};
-use crate::session::SessionError;
+use crate::session::store::SessionEventStore;
+use crate::session::{SessionError, SessionId};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ToolExecutionKey {
@@ -39,6 +40,7 @@ pub enum ToolExecutionSettlement {
     Failed,
     AuthorizationRefusedBeforeEntry,
     Cancelled,
+    OutcomeUnknown,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,12 +53,72 @@ pub enum ToolExecutionCommit {
 }
 
 /// Evidence available to the recovery fold for an unanswered request.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ToolExecutionState {
     Legacy,
     Unadmitted,
     Unknown,
     Settled(ToolExecutionSettlement),
+}
+
+/// Server-side diagnostics must supply an already authenticated principal.
+/// Unbound operations are only visible to the server itself.
+#[derive(Debug, Clone, Copy)]
+pub enum ToolOperationReader<'a> {
+    VerifiedUser(&'a str),
+    Server,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct ToolOperationStatus {
+    pub execution: ToolExecutionState,
+    pub delivery_recorded: bool,
+}
+
+/// Read an isolated operation without materializing a chat turn or returning
+/// input and output payloads. Missing and inaccessible operations read alike.
+pub async fn read_operation_status(
+    store: &dyn SessionEventStore,
+    session: &SessionId,
+    reader: ToolOperationReader<'_>,
+) -> Result<Option<ToolOperationStatus>, SessionError> {
+    if !session.is_tool_operation() {
+        return Ok(None);
+    }
+    let snapshot = store.load_recovery_events(session).await?;
+    let mut roots = snapshot.events.iter().filter_map(|row| match &row.event {
+        SessionEvent::ToolExecutionTracked {
+            key,
+            parent: None,
+            operation_owner_user_id,
+            ..
+        } => Some((key, operation_owner_user_id.as_deref())),
+        _ => None,
+    });
+    let Some((key, owner)) = roots.next() else {
+        return Ok(None);
+    };
+    if roots.next().is_some()
+        || matches!(reader, ToolOperationReader::VerifiedUser(user) if user.is_empty() || owner != Some(user))
+    {
+        return Ok(None);
+    }
+    let mut evidence = ToolExecutionEvidence::default();
+    let identity = (key.turn_id, key.call_id.as_str());
+    for row in &snapshot.events {
+        if call_key(&row.event) == Some(identity) {
+            evidence.observe(row.seq, &row.event);
+        }
+    }
+    Ok(Some(ToolOperationStatus {
+        execution: evidence.recovery_state(
+            snapshot
+                .retired_tool_executions
+                .contains(identity.0, identity.1),
+        ),
+        delivery_recorded: evidence.delivered(),
+    }))
 }
 
 pub(crate) fn call_key(event: &SessionEvent) -> Option<(TurnId, &str)> {
@@ -134,7 +196,8 @@ pub(crate) struct ToolExecutionEvidence<'a> {
     conflicted: bool,
     legacy_effective_input: bool,
     delivered: bool,
-    attempts: Vec<(&'a ToolExecutionAttempt, Option<ToolExecutionSettlement>)>,
+    delivery_available: bool,
+    attempt: Option<(&'a ToolExecutionAttempt, Option<ToolExecutionSettlement>)>,
 }
 
 impl<'a> ToolExecutionEvidence<'a> {
@@ -162,6 +225,10 @@ impl<'a> ToolExecutionEvidence<'a> {
         self.delivered
     }
 
+    pub(crate) fn delivery_available(&self) -> bool {
+        self.delivery_available
+    }
+
     pub(crate) fn observe(&mut self, seq: EventSeq, event: &'a SessionEvent) {
         match event {
             SessionEvent::ToolCallRequested { .. } => {
@@ -184,7 +251,7 @@ impl<'a> ToolExecutionEvidence<'a> {
             SessionEvent::ToolExecutionAdmitted { attempt, .. } => {
                 self.protocol = true;
                 if self.check_admission(attempt) == Ok(false) {
-                    self.attempts.push((attempt, None));
+                    self.attempt = Some((attempt, None));
                 } else {
                     self.conflicted = true;
                 }
@@ -197,7 +264,7 @@ impl<'a> ToolExecutionEvidence<'a> {
                 self.protocol = true;
                 match self.check_settlement(*attempt_id, *settlement) {
                     Ok(false) => {
-                        if let Some((_, observed)) = self.attempts.last_mut() {
+                        if let Some((_, observed)) = &mut self.attempt {
                             *observed = Some(*settlement);
                         }
                     }
@@ -207,7 +274,14 @@ impl<'a> ToolExecutionEvidence<'a> {
             }
             SessionEvent::ToolCallEffectiveInput { .. } => self.legacy_effective_input = true,
             SessionEvent::ToolResult { .. } | SessionEvent::ToolError { .. } => {
-                self.delivered = true
+                self.delivered = true;
+                self.delivery_available |= !matches!(
+                    event,
+                    SessionEvent::ToolError {
+                        delivery_unavailable: true,
+                        ..
+                    }
+                );
             }
             _ => {}
         }
@@ -219,10 +293,10 @@ impl<'a> ToolExecutionEvidence<'a> {
         } else if !self.tracked || self.conflicted || self.legacy_effective_input {
             ToolExecutionState::Unknown
         } else {
-            match self.attempts.last() {
+            match self.attempt {
                 None => ToolExecutionState::Unadmitted,
                 Some((_, None)) => ToolExecutionState::Unknown,
-                Some((_, Some(settlement))) => ToolExecutionState::Settled(*settlement),
+                Some((_, Some(settlement))) => ToolExecutionState::Settled(settlement),
             }
         }
     }
@@ -250,24 +324,17 @@ impl<'a> ToolExecutionEvidence<'a> {
 
     fn check_admission(&self, attempt: &ToolExecutionAttempt) -> Result<bool, &'static str> {
         self.check_tracking()?;
-        if let Some((existing, _)) = self
-            .attempts
-            .iter()
-            .find(|(existing, _)| existing.attempt_id == attempt.attempt_id)
-        {
-            return if *existing == attempt {
+        if let Some((existing, _)) = self.attempt {
+            return if existing == attempt {
                 Ok(true)
-            } else {
+            } else if existing.attempt_id == attempt.attempt_id {
                 Err("attempt metadata disagrees with durable admission")
+            } else {
+                Err("the call already admitted an attempt")
             };
         }
-        if self.delivered
-            || self
-                .attempts
-                .last()
-                .is_some_and(|(_, settled)| settled.is_none())
-        {
-            return Err("the call is delivered or has an unsettled attempt");
+        if self.delivered {
+            return Err("the call already has a delivery");
         }
         Ok(false)
     }
@@ -279,11 +346,10 @@ impl<'a> ToolExecutionEvidence<'a> {
     ) -> Result<bool, &'static str> {
         self.check_tracking()?;
         match self
-            .attempts
-            .iter()
-            .find(|(attempt, _)| attempt.attempt_id == attempt_id)
+            .attempt
+            .filter(|(attempt, _)| attempt.attempt_id == attempt_id)
         {
-            Some((_, Some(existing))) if *existing == settlement => Ok(true),
+            Some((_, Some(existing))) if existing == settlement => Ok(true),
             Some((_, Some(_))) => Err("settlement disagrees with durable receipt"),
             Some((_, None)) => Ok(false),
             None => Err("settlement has no matching admitted attempt"),
@@ -314,6 +380,7 @@ mod tests {
         SessionEvent::ToolExecutionTracked {
             key: key.clone(),
             parent: None,
+            operation_owner_user_id: None,
             at: 1,
         }
     }
@@ -440,6 +507,13 @@ mod tests {
             )
             .await
             .is_err());
+        assert!(
+            second
+                .commit_tool_execution(&session, admission(&key, Uuid::new_v4()))
+                .await
+                .is_err(),
+            "delivery lag must not grant a second owner"
+        );
         let rows = first.get_events(&session, None, None).await.unwrap();
         assert_eq!(rows.len(), 4);
     }
@@ -448,6 +522,70 @@ mod tests {
         let conn = rusqlite::Connection::open_in_memory().unwrap();
         migrate_add_session_events(&conn).unwrap();
         Arc::new(SqliteEventStore::new(conn))
+    }
+
+    #[tokio::test]
+    async fn standalone_status_is_private_and_derived_from_durable_evidence() {
+        let store = sqlite_store();
+        let session = SessionId::tool_operation();
+        let call = key();
+        let marker = SessionEvent::ToolExecutionTracked {
+            key: call.clone(),
+            parent: None,
+            operation_owner_user_id: Some("alice".into()),
+            at: 1,
+        };
+        store
+            .append_batch(
+                &session,
+                1,
+                &[(request(&call), 1), (marker, 1)],
+                None,
+                Durability::Barrier,
+            )
+            .await
+            .unwrap();
+        let attempt = Uuid::new_v4();
+        store
+            .append_tool_execution(&session, &admission(&call, attempt), 2)
+            .await
+            .unwrap();
+        assert_eq!(
+            read_operation_status(&*store, &session, ToolOperationReader::VerifiedUser("bob"))
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            read_operation_status(
+                &*store,
+                &session,
+                ToolOperationReader::VerifiedUser("alice")
+            )
+            .await
+            .unwrap(),
+            Some(ToolOperationStatus {
+                execution: ToolExecutionState::Unknown,
+                delivery_recorded: false,
+            })
+        );
+        store
+            .append_tool_execution(
+                &session,
+                &settlement(&call, attempt, ToolExecutionSettlement::Succeeded),
+                3,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            read_operation_status(&*store, &session, ToolOperationReader::Server)
+                .await
+                .unwrap(),
+            Some(ToolOperationStatus {
+                execution: ToolExecutionState::Settled(ToolExecutionSettlement::Succeeded),
+                delivery_recorded: false,
+            })
+        );
     }
 
     fn records(events: Vec<SessionEvent>) -> Vec<SessionEventRecord> {
@@ -659,6 +797,7 @@ mod tests {
                 turn_id: first.turn_id,
                 call_id: first.call_id,
                 error: "done".into(),
+                delivery_unavailable: false,
                 at: 1,
             },
         ]);

@@ -30,8 +30,11 @@ use crate::sandbox::shell_lifecycle::ShellLifecycle;
 use crate::sandbox::shell_policy::ShellPolicy;
 use crate::sandbox::shell_workspace::ShellWorkspace;
 use crate::sandbox::{Sandbox, SandboxCommand, SandboxError, SandboxOutput};
+use crate::session::tool_execution::{ToolExecutionInputEvidence, ToolExecutionSettlement};
 use crate::sync_primitives::Arc;
+use crate::tools::execution_journal::ExecutionJournal;
 use crate::tools::scoped::ScopedToolService;
+use crate::tools::service::ToolError;
 
 use super::{
     is_unattended, slash_skill_scope, turn_permissions, RunRequest, CHANNEL_TOOL_PERMISSIONS_KEY,
@@ -180,18 +183,46 @@ impl PairedShellRoute {
         let identity = crate::approval::current_call_identity();
         let turn = crate::tools::turn_context::current_turn_context();
         let originator = crate::tools::turn_context::current_originator();
+        let launch_journal = ExecutionJournal::in_handler();
         let session = self.session.clone();
         tokio::spawn(async move {
             use crate::sandbox::context::{with_exec_workspace_binding, ExecWorkspace, SESSION_ID};
             use crate::tools::turn_context::{with_originator, TURN_CONTEXT};
 
             let workspace = ExecWorkspace::Directory(authority.workspace.path().to_path_buf());
+            let run = async {
+                let Some(parent) = launch_journal else {
+                    return authority.run().await;
+                };
+                parent
+                    .dispatch_child("bash.jsonl.launch", async {
+                        ExecutionJournal::invoke(
+                            ExecutionJournal::current(),
+                            authority.lease.descriptor.id.clone(),
+                            ToolExecutionInputEvidence::Withheld,
+                            Some(authority.lease.owner_generation.0),
+                            || Ok(()),
+                            async {
+                                authority.check_launch().await.map_err(|error| {
+                                    ToolError::PermissionDenied {
+                                        name: "bash".into(),
+                                        reason: format!("{error:?}"),
+                                    }
+                                })?;
+                                authority.run().await.map_err(|error| ToolError::Execution {
+                                    name: "bash".into(),
+                                    cause: error.to_string(),
+                                })
+                            },
+                        )
+                        .await
+                    })
+                    .await
+                    .map_err(|error| SandboxError::ExecutionFailed(error.to_string()))
+            };
             let execute = SESSION_ID.scope(
                 session.clone(),
-                LIVE_TAIL.scope(
-                    live,
-                    with_exec_workspace_binding(Some(workspace), authority.run()),
-                ),
+                LIVE_TAIL.scope(live, with_exec_workspace_binding(Some(workspace), run)),
             );
             let execute =
                 crate::approval::with_call_identity(identity, with_originator(originator, execute));
@@ -455,30 +486,73 @@ impl ShellInputAuthority {
         .await?;
         let session = self.route.session_guard(Some(&self.session)).await?;
         let authority = self.clone();
-        let worker = tokio::task::spawn_blocking(move || {
-            let mut delivery = UnobservedDelivery(Some(authority.job.clone()));
-            let result = authority.commit(session, attempt);
-            // Classification is exhaustive: any future effect must decide
-            // whether losing its receipt makes further input unsafe.
-            match &result {
-                Err(_) | Ok(ShellEffectResult::AlreadyClosed) => delivery.disarm(),
-                Ok(
-                    ShellEffectResult::Written(_)
-                    | ShellEffectResult::Closed
-                    | ShellEffectResult::Ambiguous,
-                ) => {}
+        let parent = ExecutionJournal::in_handler();
+        let worker = async move {
+            let blocking = tokio::task::spawn_blocking(move || {
+                let mut delivery = UnobservedDelivery(Some(authority.job.clone()));
+                let result = authority.commit(session, attempt);
+                // A dropped waiter can no longer observe input or EOF. The
+                // delivery guard stops that process unless the waiter receives it.
+                match &result {
+                    Err(_) | Ok(ShellEffectResult::AlreadyClosed) => delivery.disarm(),
+                    Ok(
+                        ShellEffectResult::Written(_)
+                        | ShellEffectResult::Closed
+                        | ShellEffectResult::Ambiguous,
+                    ) => {}
+                }
+                result.map(|result| (result, Some(delivery)))
+            });
+            match blocking.await {
+                Ok(result) => result,
+                Err(error) if error.is_cancelled() => Err(ShellEffectDenied::Expired),
+                Err(_) => Ok((ShellEffectResult::Ambiguous, None)),
             }
-            (result, delivery)
-        });
-        match worker.await {
-            Ok((result, mut delivery)) => {
-                delivery.disarm();
-                result
-            }
-            Err(error) if error.is_cancelled() => Err(ShellEffectDenied::Expired),
-            // The worker's guard also stops the job if commit unwinds.
-            Err(_) => Ok(ShellEffectResult::Ambiguous),
+        };
+        let (result, delivery) = if let Some(parent) = parent {
+            let owner = tokio::spawn(async move {
+                parent
+                    .dispatch_child_typed(
+                        "bash.jsonl.pipe",
+                        async {
+                            ExecutionJournal::invoke_typed(
+                                ExecutionJournal::current(),
+                                crate::capability::descriptor::CapabilityId {
+                                    namespace: crate::capability::backend::TOOL_NAMESPACE.into(),
+                                    name: "bash".into(),
+                                },
+                                ToolExecutionInputEvidence::Withheld,
+                                Some(lease.owner_generation.0),
+                                || Ok(()),
+                                worker,
+                                |_| ShellEffectDenied::JournalUnavailable,
+                                |result| match result {
+                                    Ok((ShellEffectResult::Ambiguous, _)) => {
+                                        ToolExecutionSettlement::OutcomeUnknown
+                                    }
+                                    Ok(_) => ToolExecutionSettlement::Succeeded,
+                                    Err(ShellEffectDenied::Expired) => {
+                                        ToolExecutionSettlement::Cancelled
+                                    }
+                                    Err(_) => ToolExecutionSettlement::Failed,
+                                },
+                            )
+                            .await
+                        },
+                        |_| ShellEffectDenied::JournalUnavailable,
+                    )
+                    .await
+            });
+            owner
+                .await
+                .unwrap_or(Ok((ShellEffectResult::Ambiguous, None)))?
+        } else {
+            worker.await?
+        };
+        if let Some(mut delivery) = delivery {
+            delivery.disarm();
         }
+        Ok(result)
     }
 
     fn commit(
