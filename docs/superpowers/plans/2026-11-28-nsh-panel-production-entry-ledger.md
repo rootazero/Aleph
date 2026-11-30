@@ -60,7 +60,7 @@ macOS arm64 Core、TSX 宿主、Web 包与 Local Chat 已按当前生产源码�
 
 正式 URL 的旧 Router、链接生成位置和候选片段见 [S6 源码台账 / S6 source inventory](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md)。手机 Dashboard 菜单、Memory `note`、会话历史和配对查询参数需各自复验。 / Check the phone Dashboard menu, Memory note query, session history and pairing query independently in the production URL matrix.
 
-macOS Local 原生 Chat 已用系统 Open 面板选取真实附件，发送后在 Core 归档复验会话与原始字节。 / macOS Local Chat selected a real attachment through the system Open panel and verified the archived session and file bytes in Core. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
+macOS Local 原生 Chat 已用系统 Open 面板选取真实附件，发送后在 Core 归档复验会话与原始字节。实际 Write/Edit 进入 Chromium 富转录，重启后回到同一会话并复验发送唯一性。 / macOS Local Chat selected a real attachment through the system Open panel and verified the archived session and file bytes in Core. Actual Write/Edit appeared in the rich Chromium transcript, which recovered the same session and verified a single send after restart. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-macos-build-web-receipt.md)
 
 本机 macOS 应用包的 Terminal provider 已迁入 `Contents/Resources`。同一归档通过严格 ad hoc 验签，包内 Core 实证冷态、选版、启动和关闭回收。该归档使用当前 Leptos 默认入口。 / The local macOS archive places the Terminal provider in `Contents/Resources`. It passed strict ad hoc verification, and its bundled Core proved cold startup, revision selection, activation and shutdown. The archive uses the current Leptos default. [S6 回执 / S6 receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md)
 
