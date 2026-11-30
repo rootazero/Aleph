@@ -103,6 +103,18 @@ Gateway 测试与浏览器脚本均通过。构建脚本的出处清单采用共
 | Python fixture | `218596c761eaf4d3d47f3a3069d3861e7d51dc1e220076953e4d1cd366e3df21` |
 | Browser fixture | `a6ba1ebcf7308e1e29be3e63ca157f7d0a6bf33281fde955099bb2403145262a` |
 
+### 挂载期间撤回复验 / Withdrawal while mounted
+
+模块化 Leptos 消费者在显式打开的社区扩展页每两秒读取当前身份和项目的 Core 快照。同一声明保持原挂载。管理员在另一页禁用或移除插件时，消费者各卸载一次，内容消失，随后 4.5 秒没有再次轮询。刷新后仍无发布声明。真实 TLS 管理页使用前述 Core，消费页加载单独构建的模块化资源。 / The opt-in consumer reconciles the mounted extension against the scoped Core snapshot every two seconds. Disabling or removing it in a separate management tab produced one mount and one unmount in each case. Polling stopped after withdrawal and reloading found no publication. The TLS test used the real management page and a separately built modular consumer.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| 模块化 Wasm / Modular Wasm | `fe3d48b411334eb28d488fee4c547df5c79aef5ca5a5d30eaea0a4ded07a2aa0 `|
+| 双页管理报告 / Two-tab management report | `7a8b950cd8e2a4280e607cf7946bebfbde70040e176b6f398eea991e0d16ddab `|
+| Gateway 集成测试浏览器报告 / Gateway integration browser report | `62283082a6198bc2f376ba4f83d25324c105e87cb7041066c699a7e59187e3ec `|
+
+构建基线为 `c44f5bb4cf532b04e502310f2f843196790f78e2`，Webchat Rust 补丁 SHA-256 为 `a3452b265f860abe1c184acea9320f967c53a6f030da5eefd7f7598101783b0a`。独立 Gateway 集成夹具与浏览器均退出 0。 / The build used this base and source patch. Both the independent Gateway integration fixture and its browser exited successfully.
+
 ### 同版本选择器升级 / Upgrade under the same selector
 
 另一个宽屏夹具验证就地升级。更新本地市场索引和清单后，由独立、已配对的 operator WebSocket 调用 `plugin.marketplace.update` 和 `plugin.update`。Core 确认同一 `g:qa-catalog-s6` 从 `1.0.0` 到 `2.0.0`，`runtimeError: null`。旧资产立即返回 `404`，新资产返回 `200` 和匹配字节。再从页面移除，新资产回到 `404`，浏览器和 Core 退出 `0`。旧 Settings 页「刷新索引」调用市场索引 RPC，已验证的就地升级通过插件 RPC 执行。 / A separate wide run exercised in-place upgrade. An independently paired operator connection refreshed the local market and invoked `plugin.update` after the fixture index and manifest advanced. Core reported the same installed selector moving from `1.0.0` to `2.0.0` with no runtime error. The old URL returned `404` and the new URL served the expected bytes. Removing through the UI withdrew the new URL, and browser QA and Core exited `0`. The legacy Settings refresh action invokes the marketplace index RPC. The version replacement was verified through the plugin RPC.

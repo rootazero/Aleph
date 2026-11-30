@@ -628,6 +628,7 @@ fn MainContent() -> impl IntoView {
                         <crate::panel::PanelShell
                             projection=community_projection
                             initial_tab=Some(initial_tab)
+                            watch_discovery=true
                         />
                     }
                     .into_any();

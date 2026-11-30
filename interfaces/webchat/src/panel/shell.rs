@@ -10,7 +10,11 @@ use leptos::{html, prelude::*, task::spawn_local};
 use shared_ui_logic::panel::projection::PanelProjection;
 
 #[component]
-pub fn PanelShell(projection: PanelProjection, initial_tab: Option<PanelTabKey>) -> impl IntoView {
+pub fn PanelShell(
+    projection: PanelProjection,
+    initial_tab: Option<PanelTabKey>,
+    #[prop(optional)] watch_discovery: bool,
+) -> impl IntoView {
     let i18n = use_i18n();
     let loader = StoredValue::new_local(PanelLoader::new(projection.registry()));
     let host = loader.with_value(PanelLoader::host);
@@ -40,6 +44,9 @@ pub fn PanelShell(projection: PanelProjection, initial_tab: Option<PanelTabKey>)
     // Ignore same-key SDK navigation; explicit retry has its own attempt signal.
     let selected = Memo::new(move |_| active.get());
     let state = expect_context::<DashboardState>();
+    if watch_discovery {
+        state.watch_mounted_panel_discovery();
+    }
     let sidebar = NodeRef::<html::Div>::new();
     let content = NodeRef::<html::Div>::new();
     let status = RwSignal::new(PanelLoadStatus::Idle);
