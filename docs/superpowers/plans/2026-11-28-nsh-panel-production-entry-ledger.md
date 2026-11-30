@@ -37,6 +37,8 @@ Windows 新旧包内 Core 的五次启动及快照恢复已通过。原地降级
 
 ## 保留 Web 消费者的资源依赖 / Retained Web consumers and their assets
 
+三个构建端已复算同一源码的归档哈希，三平台包内 Core 已完成停机快照恢复。 / All build hosts rehashed the same-source archives, and the packaged Cores passed stopped-state snapshot restoration. [归档与回退 / Archives and rollback](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#同一提交的三平台归档--three-archives-from-one-commit)
+
 Debian 13.8 的独立桌面已启动同一 Ubuntu 整包，验证当前 Leptos 默认窗口可输入；该宿主在私有 D-Bus 会话中需要 Secret Service。 / The Ubuntu archive accepted input on Debian with a private Secret Service for the current Leptos shell. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#ubuntu-整包在-debian-的桌面验收--ubuntu-archive-on-the-debian-desktop)
 
 Ubuntu 整包内的 Core 和 provider 已在 Debian 13.8 完成保留 `/terminal` 全套用例，实测仍加载旧 Wasm。 / The full retained Terminal fixture passed against the extracted Ubuntu archive and still loads the legacy Wasm. [回执 / Receipt](../runs/2026-11-29-nsh-s5-retained-terminal-receipt.md#ubuntu-整包中的-terminal--terminal-from-the-ubuntu-archive)
