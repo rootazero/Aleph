@@ -1,5 +1,20 @@
 # S6 旧 URL 源码核对 / Legacy URL source inventory
 
+## 候选实际安装 Obscura / Candidate installs Obscura
+
+在 macOS 上用空的隔离 `ALEPH_HOME`，通过原生 TLS、1100 px Chromium 打开候选 Runtimes。operator 安装 Obscura v0.2.7 后收到 `started` 和 `done`，界面无需重载便显示就绪。独立配对的 member 收到 `-32000`，没有收到安装事件。下载归档与其中 `obscura` 分别复核 SHA-256，实际安装文件与归档成员逐字节一致，`--version` 返回 `obscura 0.2.7`。Core 正常退出。早期运行遇到 GitHub 匿名 API 配额，最终运行在配额重置后通过。
+
+On macOS with a clean, isolated `ALEPH_HOME`, the operator installed Obscura v0.2.7 from the candidate Runtimes page in Chromium at 1100 px over native TLS. The page received `started` and `done` and showed Ready without reloading. A separately paired member received `-32000` and no install events. The installed executable matched the SHA-256 of the executable inside the independently verified release archive, and `--version` returned `obscura 0.2.7`. Core exited cleanly. An earlier run exhausted GitHub's anonymous API allowance. The verified run completed after it reset.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Core (`5d0a8fd4a` runtime slice) | `cc714261139d6a54b40826addee305bd5e149e4c92aa19a347d7ba89bf6b573b` |
+| `obscura-aarch64-macos.tar.gz` (67,612,634 bytes) | `fc7e73f23058f18d6d5be983d83b24ba374d12167677657a307a9476c0f5a7c1` |
+| Archive member and installed binary | `d09acc26fb1c5b0ea2ef297f55ea2430f765395d8cfd2eda78fcb50458153195` |
+| Browser report | `4094e29c6b9e9875c86406eca34422462e7a4c19da251b44de0dc3e1b7395988` |
+| Install verification transcript | `482ea9c2b6ac32ca839565db48b2876c0d0d81831950ac4d2150b55ebb5ebc2b` |
+| Gateway log | `9943cd204ac90fbb7405238d73df2330b9db4cb8608a4fa7d13fbdfb42c76c6a` |
+
 ## Usage 与 Runtimes 的旧书签 / Legacy Usage and Runtimes bookmarks
 
 开启候选书签后，在 1100 px Chromium、Gateway 原生 TLS 和独立 operator 会话中，无查询参数访问 `/dashboard/usage` 和 `/dashboard/runtimes` 均返回 HTTP 200。Usage 渲染团队选择器，收到 `teams.list` 与并发、队列指标。Runtimes 完成首次 `runtimes.list` 后点击刷新，收到 `runtimes.refresh` 成功响应。候选 Usage 尚缺按团队读取的 token 用量，候选 Runtimes 尚缺旧界面的安装及进度。这次刷新验收未触发运行时安装。

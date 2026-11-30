@@ -73,6 +73,8 @@
 
 ### Task 3 — 结清 S5 台账 / Close S5 parity
 
+- [x] 候选运行时从干净目录下载并安装 Obscura v0.2.7，验证就绪、可执行文件摘要及 member 隔离。 / The candidate downloaded and installed Obscura v0.2.7 from a clean runtime directory, verified its executable hash and showed Ready only to the operator. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选实际安装-obscura--candidate-installs-obscura)
+
 - [x] 显式候选 Runtimes 在两种 TLS、390/1100 px 均通过现有 Git 探测、实时更新和 member 隔离。 / The staged runtime card resolved an existing Git installation and updated live for the operator only in all four Chromium cases. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#候选运行时安装--candidate-runtime-installation)
 - [x] 无会话库时，运行时安装进度仍按实时连接角色发送。 / Verified that operator-only runtime progress also enforces the connection role in storeless wiring. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#无会话库的运行时进度--runtime-progress-without-a-session-store)
 - [x] 旧 Runtimes 的安装按钮触发实际 Core 探测和进度，重载后显示 Ready。 / Verified legacy runtime install, progress delivery and the stale card until reload. [回执 / Receipt](../runs/2026-11-30-nsh-s6-legacy-url-inventory.md#旧运行时安装与进度--legacy-runtime-install-and-progress)
