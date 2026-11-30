@@ -99,8 +99,10 @@ app="$out/$name"
 if [ "$target" = macos ]; then
     app+=.app
     server_dir="$app/Contents/MacOS"
+    provider_dir="$app/Contents/Resources"
 else
     server_dir="$app"
+    provider_dir="$server_dir"
 fi
 work="$(mktemp -d "$out/.aleph-package.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
@@ -112,15 +114,16 @@ if [ "$target" = macos ]; then
     codesign --force --sign - --identifier ai.aleph.terminal-provider "$provider"
 fi
 provider_hash="$(sha256_file "$provider")"
-stage_terminal_provider "$server_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash"
-select_terminal_provider "$server_dir" "$work"
+stage_terminal_provider "$provider_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash"
+select_terminal_provider "$provider_dir" "$work"
 
 case "$target" in
     macos)
-        install -m 755 "$server" "$app/Contents/MacOS/aleph-server"
-        install -m 755 "$bridge" "$app/Contents/MacOS/AlephBridge"
-        codesign --force --sign - --identifier ai.aleph.server "$app/Contents/MacOS/aleph-server"
-        codesign --force --sign - --identifier ai.aleph.bridge "$app/Contents/MacOS/AlephBridge"
+        install -m 755 "$server" "$server_dir/aleph-server"
+        install -m 755 "$bridge" "$server_dir/AlephBridge"
+        codesign --force --sign - --identifier ai.aleph.server "$server_dir/aleph-server"
+        codesign --force --sign - --identifier ai.aleph.bridge "$server_dir/AlephBridge"
+        codesign --verify --strict "$provider_dir/aleph-providers/terminal/$version/aleph-terminal-provider"
         codesign --force --sign - \
             --preserve-metadata=entitlements,requirements,flags,runtime "$app"
         codesign --verify --deep --strict "$app"

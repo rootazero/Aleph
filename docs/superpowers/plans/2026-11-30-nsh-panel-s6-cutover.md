@@ -74,6 +74,7 @@
 
 ### Task 5 — 同版本签名包与整包回退 / Verify signed packages and whole-package rollback
 
+- [x] 本机 macOS 应用包通过 ad hoc 严格验签，解包后的 Core 完成 Terminal 选版、启动和回收。 / The local macOS package passed strict ad hoc verification, and its extracted Core selected, activated and reaped Terminal. [回执 / Receipt](../runs/2026-11-30-nsh-s6-macos-package-terminal-receipt.md)
 - [x] 重新下载并核对 `v26.9.1` 三个整包的 SHA-256 与 Tauri 更新签名，记录标签提交与 macOS 系统校验输出。/ Independently verified the three rollback assets against the release hashes and Tauri updater signatures, and recorded the tagged commit and macOS OS assessment. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md)
 - [x] 在 Windows-test 复验同一已下载的旧版安装器。SHA-256 相符，系统 Authenticode 返回 `NotSigned`。 / Windows-test matched the rollback installer digest and reported its Authenticode status. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md)
 - [x] 从旧版 macOS 归档独立运行 arm64 Core，核对版本、隔离 loopback 健康检查、Leptos 根页及正常关闭。 / Verified version, isolated loopback health, the Leptos root and clean shutdown from the old macOS archive’s standalone Core. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md)

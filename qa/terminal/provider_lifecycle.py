@@ -132,7 +132,11 @@ def process_table():
         path = ctypes.create_string_buffer(4096)
         table = {}
         for line in result.stdout.splitlines():
-            pid, parent, day, month, date, time, year, state, command = line.split(maxsplit=8)
+            fields = line.split(maxsplit=8)
+            if len(fields) < 8 or not fields[0].isdigit() or not fields[1].isdigit():
+                continue
+            pid, parent, day, month, date, time, year, state = fields[:8]
+            command = fields[8] if len(fields) == 9 else ''
             if not state.startswith('Z'):
                 executable = os.fsdecode(path.value) if libproc.proc_pidpath(int(pid), path, len(path)) > 0 else None
                 table[int(pid)] = (int(parent), f'{day} {month} {date} {time} {year}', executable, command)
@@ -699,7 +703,10 @@ if __name__ == '__main__':
         args.incompatible = args.incompatible.resolve(strict=True)
     args.server = args.server.resolve(strict=True)
     if args.companion is None:
-        provider_root = args.server.parent / 'aleph-providers' / 'terminal'
+        provider_anchor = args.server.parent
+        if platform.system() == 'Darwin' and provider_anchor.parts[-2:] == ('Contents', 'MacOS'):
+            provider_anchor = provider_anchor.parent / 'Resources'
+        provider_root = provider_anchor / 'aleph-providers' / 'terminal'
         args.revision = args.revision or (provider_root / 'default-revision').read_text(encoding='utf-8').strip()
         args.companion = provider_root / args.revision / f'aleph-terminal-provider{args.server.suffix}'
     elif args.revision is None:
