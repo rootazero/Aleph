@@ -87,6 +87,9 @@ pub enum ChannelError {
     #[error("Send failed: {0}")]
     SendFailed(String),
 
+    #[error("Delivery outcome is indeterminate")]
+    DeliveryIndeterminate,
+
     #[error("Receive failed: {0}")]
     ReceiveFailed(String),
 
