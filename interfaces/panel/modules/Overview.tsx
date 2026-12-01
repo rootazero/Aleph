@@ -5,6 +5,7 @@ import { DashboardMetrics } from "./DashboardMetrics";
 import { GatewayLogs } from "./GatewayLogs";
 import { Runtimes } from "./Runtimes";
 import { ScheduledJobs } from "./ScheduledJobs";
+import { Heartbeat } from "./Heartbeat";
 import { Subagents } from "./Subagents";
 import { UsageMetrics } from "./UsageMetrics";
 
@@ -19,7 +20,7 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
   const requested = props.route
     ? route && "section" in route ? route.section : null
     : sdk.intent()?.section;
-  const sections: DashboardSection[] = ["overview", "runtimes", "jobs", "usage", "logs", "subagents"];
+  const sections: DashboardSection[] = ["overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat"];
   const initialSection = sections.includes(requested as DashboardSection) ? requested as DashboardSection : "overview";
   const section = signal<DashboardSection>(initialSection);
   const openSection = (next: DashboardSection) => {
@@ -73,6 +74,7 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
             <View class="flex-row flex-wrap gap-2">
               <Button onPress={() => openSection("runtimes")}><Text>Open runtimes</Text></Button>
               <Button onPress={() => openSection("jobs")}><Text>Open scheduled jobs</Text></Button>
+              <Button onPress={() => openSection("heartbeat")}><Text>Open Heartbeat</Text></Button>
               <Button onPress={() => openSection("usage")}><Text>Open usage</Text></Button>
               <Button onPress={() => openSection("logs")}><Text>Open Gateway logs</Text></Button>
               <Button onPress={() => openSection("subagents")}><Text>Open subagents</Text></Button>
@@ -82,6 +84,7 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
       </If>
       <If when={section() === "runtimes"}><Runtimes sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "jobs"}><ScheduledJobs sdk={sdk} onClose={closeSection} /></If>
+      <If when={section() === "heartbeat"}><Heartbeat sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "usage"}><UsageMetrics sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "logs"}><GatewayLogs sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "subagents"}><Subagents sdk={sdk} onClose={closeSection} /></If>
