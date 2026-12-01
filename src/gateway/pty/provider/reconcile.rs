@@ -50,17 +50,13 @@ impl TerminalProviderRuntime {
         terminal: &TerminalConfig,
         explicit_reload: bool,
     ) -> Result<TerminalConfigReceipt, TerminalResidual> {
-        self.submit_intent(
-            terminal.enabled,
-            Some(&terminal.provider_revision),
-            explicit_reload,
-        )
+        self.submit_intent(terminal.enabled, Some(terminal), explicit_reload)
     }
 
     fn submit_intent(
         &self,
         enabled: bool,
-        selected: Option<&Option<String>>,
+        terminal: Option<&TerminalConfig>,
         explicit_reload: bool,
     ) -> Result<TerminalConfigReceipt, TerminalResidual> {
         let mut state = self.inner.state();
@@ -71,11 +67,17 @@ impl TerminalProviderRuntime {
             .ok_or_else(|| residual(generation, "terminal intent exhausted"))?;
         state.intent = intent;
         state.enabled = enabled;
-        if let Some(selected) = selected.filter(|selection| **selection != state.selected_revision)
-        {
-            state.selected_revision = selected.clone();
-            state.desired_revision = selected.clone();
-            state.revision_pending = true;
+        if let Some(terminal) = terminal {
+            state.update_idle_timeout(terminal.idle_timeout_seconds);
+            if terminal.provider_revision != state.selected_revision {
+                state
+                    .selected_revision
+                    .clone_from(&terminal.provider_revision);
+                state
+                    .desired_revision
+                    .clone_from(&terminal.provider_revision);
+                state.revision_pending = true;
+            }
         }
         state.revision_pending |= enabled && explicit_reload;
         if let Some(candidate) = &state.candidate {
@@ -83,6 +85,7 @@ impl TerminalProviderRuntime {
             candidate.active.retry.notify_one();
         }
         if !enabled {
+            state.idle_stopping = false;
             if matches!(provider, ProviderState::Starting | ProviderState::Ready) {
                 self.inner
                     .provider
@@ -303,6 +306,9 @@ impl Inner {
             ));
         }
         state.revision_pending = false;
+        if let Some(active) = &state.active {
+            active.activity.reset();
+        }
         Ok(())
     }
 

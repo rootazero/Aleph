@@ -119,6 +119,12 @@ impl TerminalCapabilitySource {
         Ok(())
     }
 
+    pub(crate) fn update_idle_timeout(&self, seconds: u32) {
+        if let Some(manager) = self.manager.get() {
+            manager.update_idle_timeout(seconds);
+        }
+    }
+
     pub(crate) fn terminal_config_pending(&self, terminal: &TerminalConfig) -> bool {
         self.manager
             .get()
