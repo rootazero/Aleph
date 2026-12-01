@@ -1,0 +1,416 @@
+use crate::capability::computer_use::{
+    ComputerUseAdmission, ComputerUseCall, ComputerUseError, ComputerUseResidual,
+    ComputerUseRuntime,
+};
+use async_trait::async_trait;
+use std::sync::{
+    atomic::{AtomicUsize, Ordering},
+    Arc, Mutex, Weak,
+};
+use tokio::{
+    sync::{Mutex as AsyncMutex, Notify},
+    time::{Duration, Instant},
+};
+use tokio_util::sync::CancellationToken;
+
+const IDLE: Duration = Duration::from_secs(300);
+const DRAIN: Duration = Duration::from_secs(10);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ComputerUseIntent {
+    pub enabled: bool,
+    pub revision: Option<String>,
+}
+impl Default for ComputerUseIntent {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            revision: None,
+        }
+    }
+}
+#[derive(Clone, Debug)]
+pub struct ComputerUseStatus {
+    pub intent: ComputerUseIntent,
+    pub active_revision: Option<String>,
+    pub generation: Option<u64>,
+    pub ready: bool,
+    pub residual: Option<ComputerUseResidual>,
+}
+#[async_trait]
+/// Startup owns any partially launched child until it returns. On cancellation,
+/// it must settle promptly and return either a runtime to retire or an error
+/// only after verifying that no child remains.
+pub trait ComputerUseDriver: Send + Sync {
+    async fn start(
+        &self,
+        generation: u64,
+        revision: Option<&str>,
+        stop: CancellationToken,
+    ) -> Result<Arc<dyn ComputerUseRuntime>, ComputerUseError>;
+}
+struct Active {
+    generation: u64,
+    runtime: Arc<dyn ComputerUseRuntime>,
+    pins: Arc<AtomicUsize>,
+}
+struct State {
+    intent: ComputerUseIntent,
+    version: u64,
+    next: u64,
+    active: Option<Active>,
+    residual: Option<ComputerUseResidual>,
+    retired: Vec<Arc<dyn ComputerUseRuntime>>,
+    idle_epoch: u64,
+}
+pub struct ComputerUseProvider {
+    driver: Arc<dyn ComputerUseDriver>,
+    state: Mutex<State>,
+    transition: AsyncMutex<()>,
+    changed: Notify,
+}
+/// Explicit ownership for paired sessions; clones share a single reservation.
+#[derive(Clone)]
+pub struct ComputerUseSessionHold {
+    _pin: Arc<Pin>,
+}
+struct Pin {
+    provider: Weak<ComputerUseProvider>,
+    generation: u64,
+    pins: Arc<AtomicUsize>,
+}
+impl Drop for Pin {
+    fn drop(&mut self) {
+        self.pins.fetch_sub(1, Ordering::SeqCst);
+        if let Some(provider) = self.provider.upgrade() {
+            let mut s = provider.state.lock().unwrap();
+            if let Some(a) = s
+                .active
+                .as_mut()
+                .filter(|a| a.generation == self.generation)
+            {
+                if a.pins.load(Ordering::SeqCst) == 0 {
+                    provider.schedule_idle(&mut s);
+                }
+            }
+            provider.changed.notify_waiters();
+        }
+    }
+}
+impl ComputerUseProvider {
+    pub fn new(driver: Arc<dyn ComputerUseDriver>, intent: ComputerUseIntent) -> Self {
+        Self {
+            driver,
+            state: Mutex::new(State {
+                intent,
+                version: 0,
+                next: 0,
+                active: None,
+                residual: None,
+                retired: Vec::new(),
+                idle_epoch: 0,
+            }),
+            transition: AsyncMutex::new(()),
+            changed: Notify::new(),
+        }
+    }
+    pub fn snapshot(&self) -> ComputerUseStatus {
+        let s = self.state.lock().unwrap();
+        ComputerUseStatus {
+            intent: s.intent.clone(),
+            active_revision: s.active.as_ref().map(|a| a.runtime.revision().to_owned()),
+            generation: s.active.as_ref().map(|a| a.generation),
+            ready: s.intent.enabled && s.active.is_some(),
+            residual: s.residual.clone(),
+        }
+    }
+    fn schedule_idle(self: &Arc<Self>, s: &mut State) {
+        s.idle_epoch += 1;
+        let epoch = s.idle_epoch;
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            tokio::time::sleep(IDLE).await;
+            if let Some(p) = weak.upgrade() {
+                let _guard = p.transition.lock().await;
+                let runtime = {
+                    let mut s = p.state.lock().unwrap();
+                    if s.idle_epoch != epoch
+                        || !s
+                            .active
+                            .as_ref()
+                            .is_some_and(|a| a.pins.load(Ordering::SeqCst) == 0)
+                    {
+                        return;
+                    }
+                    let a = s.active.take().unwrap();
+                    s.retired.push(a.runtime.clone());
+                    a.runtime
+                };
+                let _ = p.reap(runtime).await;
+            }
+        });
+    }
+    async fn reap(&self, runtime: Arc<dyn ComputerUseRuntime>) -> Result<(), ComputerUseError> {
+        self.reap_at(runtime, Instant::now() + DRAIN).await
+    }
+    async fn reap_at(
+        &self,
+        runtime: Arc<dyn ComputerUseRuntime>,
+        deadline: Instant,
+    ) -> Result<(), ComputerUseError> {
+        let result = tokio::time::timeout_at(deadline, runtime.retire(deadline))
+            .await
+            .unwrap_or_else(|_| {
+                Err(ComputerUseResidual {
+                    reason: "retirement deadline elapsed".into(),
+                })
+            });
+        let mut s = self.state.lock().unwrap();
+        match result {
+            Ok(()) => {
+                s.retired.retain(|r| !Arc::ptr_eq(r, &runtime));
+                if s.retired.is_empty() {
+                    s.residual = None;
+                }
+                Ok(())
+            }
+            Err(residual) => {
+                if !s.retired.iter().any(|r| Arc::ptr_eq(r, &runtime)) {
+                    s.retired.push(runtime);
+                }
+                s.residual = Some(residual.clone());
+                Err(ComputerUseError::Unavailable(residual.to_string()))
+            }
+        }
+    }
+    pub async fn reconcile(
+        self: &Arc<Self>,
+        intent: ComputerUseIntent,
+    ) -> Result<(), ComputerUseError> {
+        let version = {
+            let mut s = self.state.lock().unwrap();
+            s.intent = intent;
+            s.version += 1;
+            self.changed.notify_one();
+            s.version
+        };
+        self.run_owned(version, false).await
+    }
+    async fn run_owned(
+        self: &Arc<Self>,
+        version: u64,
+        start_cold: bool,
+    ) -> Result<(), ComputerUseError> {
+        let p = self.clone();
+        tokio::spawn(async move { p.apply(version, start_cold).await })
+            .await
+            .map_err(|e| ComputerUseError::Unavailable(e.to_string()))?
+    }
+    async fn apply(
+        self: &Arc<Self>,
+        version: u64,
+        start_cold: bool,
+    ) -> Result<(), ComputerUseError> {
+        let _guard = self.transition.lock().await;
+        let (intent, retired) = {
+            let s = self.state.lock().unwrap();
+            if s.version != version {
+                return Ok(());
+            }
+            (s.intent.clone(), s.retired.clone())
+        };
+        for runtime in retired {
+            self.reap(runtime).await?;
+        }
+        if intent.enabled && !start_cold && self.state.lock().unwrap().active.is_none() {
+            return Ok(());
+        }
+        let candidate = if intent.enabled {
+            let unchanged = {
+                let s = self.state.lock().unwrap();
+                s.active.as_ref().is_some_and(|a| {
+                    intent
+                        .revision
+                        .as_deref()
+                        .is_none_or(|r| a.runtime.revision() == r)
+                })
+            };
+            if unchanged {
+                return Ok(());
+            }
+            let generation = {
+                let mut s = self.state.lock().unwrap();
+                s.next = s
+                    .next
+                    .checked_add(1)
+                    .ok_or_else(|| ComputerUseError::Unavailable("generation exhausted".into()))?;
+                s.next
+            };
+            let stop = CancellationToken::new();
+            let start = self
+                .driver
+                .start(generation, intent.revision.as_deref(), stop.clone());
+            tokio::pin!(start);
+            let runtime = loop {
+                let changed = self.changed.notified();
+                if self.state.lock().unwrap().version != version {
+                    stop.cancel();
+                }
+                tokio::select! {
+                    result = &mut start => break result?,
+                    _ = changed => {},
+                }
+            };
+            Some((generation, runtime))
+        } else {
+            None
+        };
+        let stale = self.state.lock().unwrap().version != version;
+        if stale {
+            if let Some((_, c)) = candidate {
+                return self.reap(c).await;
+            }
+            return Ok(());
+        }
+        let old = {
+            let mut s = self.state.lock().unwrap();
+            // Desired changes and withdrawal share the admission boundary.
+            if s.version != version {
+                None
+            } else {
+                let old = s.active.take();
+                if let Some(a) = &old {
+                    s.retired.push(a.runtime.clone());
+                }
+                old
+            }
+        };
+        if let Some(old) = old {
+            // Claims are fenced before the bounded drain and verified retirement.
+            // Existing calls own their runtime pin independently.
+            let deadline = Instant::now() + DRAIN;
+            while old.pins.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if let Err(e) = self.reap_at(old.runtime, deadline).await {
+                if let Some((_, c)) = candidate {
+                    let _ = self.reap(c).await;
+                }
+                return Err(e);
+            }
+        }
+        if let Some((generation, runtime)) = candidate {
+            let publish = {
+                let mut s = self.state.lock().unwrap();
+                if s.version != version {
+                    false
+                } else {
+                    s.active = Some(Active {
+                        generation,
+                        runtime: runtime.clone(),
+                        pins: Arc::new(AtomicUsize::new(0)),
+                    });
+                    self.schedule_idle(&mut s);
+                    true
+                }
+            };
+            if !publish {
+                return self.reap(runtime).await;
+            }
+        }
+        Ok(())
+    }
+    pub async fn shutdown(self: &Arc<Self>) -> Result<(), ComputerUseError> {
+        let revision = self.snapshot().intent.revision;
+        self.reconcile(ComputerUseIntent {
+            enabled: false,
+            revision,
+        })
+        .await
+    }
+    /// Reserve an already eligible runtime without starting a cold provider.
+    pub fn try_acquire_ready(self: &Arc<Self>) -> Option<ComputerUseCall> {
+        let mut s = self.state.lock().unwrap();
+        if !s.intent.enabled {
+            return None;
+        }
+        let a = s.active.as_mut()?;
+        a.pins.fetch_add(1, Ordering::SeqCst);
+        let generation = a.generation;
+        let runtime = a.runtime.clone();
+        let pins = a.pins.clone();
+        s.idle_epoch += 1;
+        let pin = Arc::new(Pin {
+            provider: Arc::downgrade(self),
+            generation,
+            pins,
+        });
+        Some(ComputerUseCall::with_pin(generation, runtime, pin))
+    }
+    pub fn hold_session(
+        self: &Arc<Self>,
+        generation: u64,
+    ) -> Result<ComputerUseSessionHold, ComputerUseError> {
+        let mut s = self.state.lock().unwrap();
+        if !s.intent.enabled {
+            return Err(ComputerUseError::Disabled);
+        }
+        let a = s
+            .active
+            .as_mut()
+            .filter(|a| a.generation == generation)
+            .ok_or_else(|| ComputerUseError::Unavailable("stale generation".into()))?;
+        a.pins.fetch_add(1, Ordering::SeqCst);
+        let pins = a.pins.clone();
+        s.idle_epoch += 1;
+        Ok(ComputerUseSessionHold {
+            _pin: Arc::new(Pin {
+                provider: Arc::downgrade(self),
+                generation,
+                pins,
+            }),
+        })
+    }
+}
+#[async_trait]
+impl ComputerUseAdmission for ComputerUseProvider {
+    async fn acquire(
+        self: Arc<Self>,
+        cancel: CancellationToken,
+        deadline: Instant,
+    ) -> Result<ComputerUseCall, ComputerUseError> {
+        let work = async {
+            loop {
+                let version = {
+                    let mut s = self.state.lock().unwrap();
+                    if !s.intent.enabled {
+                        return Err(ComputerUseError::Disabled);
+                    }
+                    if let Some(a) = s.active.as_mut() {
+                        a.pins.fetch_add(1, Ordering::SeqCst);
+                        let pins = a.pins.clone();
+                        let generation = a.generation;
+                        let runtime = a.runtime.clone();
+                        s.idle_epoch += 1;
+                        let pin = Arc::new(Pin {
+                            provider: Arc::downgrade(&self),
+                            generation,
+                            pins,
+                        });
+                        return Ok(ComputerUseCall::with_pin(generation, runtime, pin));
+                    }
+                    s.version
+                };
+                self.run_owned(version, true).await?;
+            }
+        };
+        tokio::select! { biased;
+            _ = cancel.cancelled() => Err(ComputerUseError::Cancelled),
+            _ = tokio::time::sleep_until(deadline) => Err(ComputerUseError::Unavailable("admission deadline elapsed".into())),
+            result = work => result,
+        }
+    }
+}
+#[cfg(test)]
+#[path = "provider/tests.rs"]
+mod tests;
