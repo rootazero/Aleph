@@ -32,6 +32,7 @@ const DASHBOARD_ROUTES = new Map([
   ["#/dashboard/subagents", "subagents"],
   ["#/dashboard/heartbeat", "heartbeat"],
   ["#/dashboard/trace", "trace"],
+  ["#/extensions", "extensions"],
   ["#/dashboard/logs", "logs"],
   ["#/dashboard/usage", "usage"],
 ]);

@@ -2,6 +2,7 @@ import { cleanup, effect, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import type { DashboardSection, PanelRoute, PanelSdk } from "../shell/sdk";
 import { AgentTrace } from "./AgentTrace";
+import { Extensions } from "./Extensions";
 import { DashboardMetrics } from "./DashboardMetrics";
 import { GatewayLogs } from "./GatewayLogs";
 import { Runtimes } from "./Runtimes";
@@ -45,7 +46,7 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
   const requested = props.route
     ? route && "section" in route ? route.section : null
     : sdk.intent()?.section;
-  const sections: DashboardSection[] = ["overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks"];
+  const sections: DashboardSection[] = ["overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions"];
   const initialSection = sections.includes(requested as DashboardSection) ? requested as DashboardSection : "overview";
   const section = signal<DashboardSection>(initialSection);
   const openSection = (next: DashboardSection) => {
@@ -101,6 +102,7 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
               <Button onPress={() => openSection("jobs")}><Text>Open scheduled jobs</Text></Button>
               <Button onPress={() => openSection("heartbeat")}><Text>Open Heartbeat</Text></Button>
               <Button onPress={() => openSection("trace")}><Text>Open Agent Trace</Text></Button>
+              <Button onPress={() => openSection("extensions")}><Text>Open Extensions</Text></Button>
               <Button onPress={() => openSection("usage")}><Text>Open usage</Text></Button>
               <Button onPress={() => openSection("logs")}><Text>Open Gateway logs</Text></Button>
               <Button onPress={() => openSection("subagents")}><Text>Open subagents</Text></Button>
@@ -113,6 +115,7 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
       <If when={section() === "tasks"}><Tasks sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "heartbeat"}><Heartbeat sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "trace"}><AgentTrace sdk={sdk} onClose={closeSection} /></If>
+      <If when={section() === "extensions"}><Extensions sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "usage"}><UsageMetrics sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "logs"}><GatewayLogs sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "subagents"}><Subagents sdk={sdk} onClose={closeSection} /></If>
