@@ -321,13 +321,23 @@ async def wait_for_install_job(rpc, led, job_id):
     denied wait answers instantly with an rpc_error, which used to be dropped:
     the stage then read nothing and guessed. Assert the wait itself answered.
     """
-    # `ok` is not read: a failed install is a finished job whose own
-    # `success` is false, and the second caller below expects exactly that.
-    _, body = await rpc.invoke("bash", {"process_action": "wait", "process_id": job_id})
-    led.check(f"bash wait on install job {job_id} returned the job's outcome",
-              isinstance(body, dict) and "success" in body and "rpc_error" not in body,
-              json.dumps(body)[:400])
-    return body if isinstance(body, dict) else {}
+    deadline = time.monotonic() + 660
+    while True:
+        _, body = await rpc.invoke("bash", {"process_action": "wait", "process_id": job_id})
+        if not isinstance(body, dict) or "success" not in body or "rpc_error" in body:
+            led.check(f"bash wait on install job {job_id} answered", False, json.dumps(body)[:400])
+            return {}
+        try:
+            progress = json.loads(body.get("stdout") or "null")
+        except (TypeError, json.JSONDecodeError):
+            progress = None
+        if not (isinstance(progress, dict) and progress.get("process_id") == job_id
+                and progress.get("status") in {"starting", "running", "stopping"}):
+            led.check(f"bash wait on install job {job_id} returned a terminal outcome", True)
+            return body
+        if time.monotonic() >= deadline:
+            led.check(f"install job {job_id} finished within the wait budget", False, json.dumps(progress)[:400])
+            return {}
 
 
 async def stage_provision(rpc, led, a):
@@ -359,12 +369,10 @@ async def stage_provision(rpc, led, a):
     m = re.search(r"process_id:(\d+)", message) or re.search(r"as job (\d+)", message)
     led.check("the install reported a pollable job id in its message", bool(m), message[:300])
     if m:
-        await wait_for_install_job(rpc, led, int(m.group(1)))
+        outcome = await wait_for_install_job(rpc, led, int(m.group(1)))
+        led.check("the install job completed successfully", outcome.get("success") is True,
+                  json.dumps(outcome)[:600])
 
-    for _ in range(300):
-        if os.path.exists(installed):
-            break
-        time.sleep(1)
     led.check("the binary landed at the ledger's tag-named path", os.path.exists(installed), installed)
     if not os.path.exists(installed):
         led.check("(the rest of this stage needs that binary)", False, server_log(a)[-1500:])
