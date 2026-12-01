@@ -189,7 +189,7 @@ async def patch(rpc, **changes):
                                              "health_check": False, "dry_run": False})
 
 
-async def measure(root, gateway, companion, count, lifecycle):
+async def measure(root, gateway, companion, count, lifecycle, *, after_runtime_probes=False):
     root.mkdir()
     server = root / "aleph-server"
     shutil.copy2(gateway, server)
@@ -233,6 +233,12 @@ async def measure(root, gateway, companion, count, lifecycle):
                     rpc = Gateway(ws)
                     await rpc.result("connect", {"client_type": "cli"})
                     result = {"ready_ms": round((time.monotonic() - started) * 1000, 2)}
+                    if after_runtime_probes:
+                        # The fresh fixture has no runtime ledger until the startup probes finish.
+                        ledger = root / "home/.aleph/runtimes/ledger.json"
+                        async with asyncio.timeout(60):
+                            while not ledger.is_file():
+                                await asyncio.sleep(0.1)
                     assert not skill_children(process.pid)
                     result["cold"] = await sample(process.pid)
                     if companion and lifecycle:
@@ -443,8 +449,11 @@ async def run(args, root):
             pairs.reverse()
         for label, gateway, companion in pairs:
             if gateway:
-                result = await measure(root / f"{index}-{label}", gateway, companion, args.skills,
-                                       index == 0 and args.base is None)
+                result = await measure(
+                    root / f"{index}-{label}", gateway, companion, args.skills,
+                    index == 0 and args.base is None,
+                    after_runtime_probes=args.after_runtime_probes,
+                )
                 print(json.dumps({"trial": index, "build": label, **result}), flush=True)
     if args.base is not None:
         result = await measure(root / "branch-lifecycle", args.branch, args.companion,
@@ -459,6 +468,10 @@ def main():
     parser.add_argument("--base", type=lambda path: Path(path).resolve())
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--skills", type=int, default=120)
+    parser.add_argument(
+        "--after-runtime-probes", action="store_true",
+        help="Sample the paired cold stage after the startup runtime probes have finished.",
+    )
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
     if args.output:

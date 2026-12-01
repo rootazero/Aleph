@@ -18,7 +18,7 @@ python3 qa/skills/provider_lifecycle.py \
   --repeats 3 --skills 120 --output /path/to/new-output-directory
 ```
 
-Omit `--base` and use `--repeats 1` for the branch lifecycle check alone. With `--base`, build both versions with the same profile and flags. The fixture alternates trial order and reports JSON lines with first-request latency, Gateway and process-tree PSS, and anonymous and file-backed PSS. It drives a separate branch lifecycle run after the paired samples. / 仅验证分支生命周期时，省略 `--base` 并使用 `--repeats 1`。做配对对照时，两份二进制使用相同的构建配置和参数。夹具交替安排运行顺序，以逐行 JSON 输出首轮延迟、Gateway 与进程树 PSS，以及匿名和文件映射 PSS。配对采样后另跑一次分支生命周期验证。
+Omit `--base` and use `--repeats 1` for the branch lifecycle check alone. With `--base`, build both versions with the same profile and flags. The fixture alternates trial order and reports JSON lines with first-request latency, Gateway and process-tree PSS, and anonymous and file-backed PSS. It drives a separate branch lifecycle run after the paired samples. Add `--after-runtime-probes` to take the paired cold samples after the startup runtime probes finish and before the first Skills request. / 仅验证分支生命周期时，省略 `--base` 并使用 `--repeats 1`。做配对对照时，两份二进制使用相同的构建配置和参数。夹具交替安排运行顺序，以逐行 JSON 输出首轮延迟、Gateway 与进程树 PSS，以及匿名和文件映射 PSS。配对采样后另跑一次分支生命周期验证。使用 `--after-runtime-probes` 可在启动探测结束且尚未发出首个 Skills 请求时采集配对冷态数据。
 
 [Fixture](skills/provider_lifecycle.py) · [Skills Capability](../docs/reference/SKILLS_CAPABILITY.md)
 
