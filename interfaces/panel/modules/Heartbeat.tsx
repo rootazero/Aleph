@@ -1,16 +1,10 @@
 import { cleanup, Scroll, signal, Text, View } from "nsh";
 import { Button } from "nsh/base";
-import type { PanelSdk } from "../shell/sdk";
+import { HOST_UNAVAILABLE, type PanelSdk, RpcError } from "../shell/sdk";
+import { HeartbeatEditor, type HeartbeatTask } from "./HeartbeatEditor";
 
-type HeartbeatTask = {
-  id: string;
-  name: string;
-  agent_id: string;
-  enabled: boolean;
-  interval_ms: number;
-  probe: { tool_name: string };
-  state: { next_due_ms?: number | null; consecutive_errors: number };
-};
+type HeartbeatMutation = "create" | "update" | "toggle" | "wake" | "delete";
+type Editor = { initial: HeartbeatTask | null };
 
 type HeartbeatRun = {
   id: string;
@@ -32,6 +26,10 @@ export function Heartbeat(props: { sdk: PanelSdk; onClose: () => void }) {
   const historyLoading = signal(false);
   const loadError = signal(false);
   const historyError = signal(false);
+  const editor = signal<Editor | null>(null);
+  const deleteTarget = signal<HeartbeatTask | null>(null);
+  const writing = signal(false);
+  const status = signal<{ error: boolean; message: string } | null>(null);
   let mounted = true;
   let listRequest = 0;
   let historyRequest = 0;
@@ -88,6 +86,37 @@ export function Heartbeat(props: { sdk: PanelSdk; onClose: () => void }) {
     }
   }
 
+  function showEditor(initial: HeartbeatTask | null) {
+    if (writing() || editor()) return;
+    deleteTarget.set(null);
+    status.set(null);
+    editor.set({ initial });
+  }
+
+  async function mutate(action: HeartbeatMutation, payload: Record<string, unknown>) {
+    if (!active() || writing()) return;
+    writing.set(true);
+    status.set(null);
+    try {
+      const reply = await sdk.invoke(`heartbeat.${action}`, payload) as { task?: HeartbeatTask } | null;
+      if (!active()) return;
+      if (action === "create" && reply?.task?.id) selected.set(reply.task.id);
+      if (action === "create" || action === "update") editor.set(null);
+      if (action === "delete") deleteTarget.set(null);
+      status.set({ error: false, message: action === "wake" ? "Run requested." : "Heartbeat task updated." });
+      await refresh();
+    } catch (failure) {
+      if (!active()) return;
+      const code = failure instanceof RpcError ? failure.code : null;
+      const message = code === -32000 ? "Heartbeat management requires operator access."
+        : code === HOST_UNAVAILABLE ? "The result is unknown. Refresh Heartbeat tasks before retrying."
+        : "The Heartbeat operation failed. Check the task details and try again.";
+      status.set({ error: true, message });
+    } finally {
+      if (active()) writing.set(false);
+    }
+  }
+
   void refresh();
 
   return (
@@ -95,15 +124,35 @@ export function Heartbeat(props: { sdk: PanelSdk; onClose: () => void }) {
       <View class="gap-3 p-4">
         <View class="flex-row flex-wrap items-center gap-2">
           <Text class="text-lg font-semibold">Heartbeat</Text>
-          <Button disabled={loading()} onPress={() => void refresh()}><Text>Refresh</Text></Button>
+          <Button disabled={loading() || writing()} onPress={() => void refresh()}><Text>Refresh</Text></Button>
+          <Button disabled={writing() || !!editor()} onPress={() => showEditor(null)}><Text>New task</Text></Button>
           <Button onPress={props.onClose}><Text>Back to Dashboard</Text></Button>
         </View>
+        <If when={status()}>{(feedback) => <Text class={feedback().error ? "text-destructive" : "text-foreground"}>{feedback().message}</Text>}</If>
+        <If when={editor()}>
+          {(form) => <HeartbeatEditor initial={form().initial} pending={writing}
+            onCancel={() => editor.set(null)} onSave={(payload) => {
+              const initial = form().initial;
+              if (initial) void mutate("update", { task_id: initial.id, ...payload });
+              else void mutate("create", payload);
+            }} />}
+        </If>
+        <If when={deleteTarget()}>
+          {(target) => <View class="gap-2 rounded-lg border border-border p-3">
+            <Text>Delete {target().name}?</Text>
+            <View class="flex-row flex-wrap gap-2">
+              <Button disabled={writing()} onPress={() => void mutate("delete", { task_id: target().id })}><Text>Confirm delete</Text></Button>
+              <Button disabled={writing()} onPress={() => deleteTarget.set(null)}><Text>Cancel</Text></Button>
+            </View>
+          </View>}
+        </If>
         <If when={loading()}><Text>Loading Heartbeat tasks…</Text></If>
         <If when={loadError()}><Text class="text-destructive">Could not load Heartbeat tasks.</Text></If>
         <If when={!loading() && !loadError() && tasks().length === 0}><Text>No Heartbeat tasks.</Text></If>
         <Each of={tasks()} key={(entry) => entry.id}>
           {(entry) => (
-            <Button accessibilityLabel={`Open Heartbeat task ${entry().name}`} onPress={() => void openTask(entry().id)}>
+            <Button accessibilityLabel={`Open Heartbeat task ${entry().name}`} disabled={writing()}
+              onPress={() => void openTask(entry().id)}>
               <Text>{entry().name} · {entry().enabled ? "Enabled" : "Disabled"}</Text>
             </Button>
           )}
@@ -122,6 +171,17 @@ export function Heartbeat(props: { sdk: PanelSdk; onClose: () => void }) {
               <If when={entry().state.consecutive_errors > 0}>
                 <Text>{entry().state.consecutive_errors} consecutive errors</Text>
               </If>
+              <View class="flex-row flex-wrap gap-2">
+                <Button disabled={writing() || !!editor()} onPress={() => showEditor(entry())}><Text>Edit task</Text></Button>
+                <Button disabled={writing() || !!editor() || !!deleteTarget()}
+                  onPress={() => void mutate("toggle", { task_id: entry().id, enabled: !entry().enabled })}>
+                  <Text>{entry().enabled ? "Disable task" : "Enable task"}</Text>
+                </Button>
+                <Button disabled={writing() || !!editor() || !!deleteTarget()}
+                  onPress={() => void mutate("wake", { task_id: entry().id })}><Text>Run now</Text></Button>
+                <Button disabled={writing() || !!editor() || !!deleteTarget()}
+                  onPress={() => { status.set(null); deleteTarget.set(entry()); }}><Text>Delete task</Text></Button>
+              </View>
               <Text class="font-medium">Run history</Text>
               <If when={runs().length === 0}><Text>No runs recorded.</Text></If>
               <Each of={runs()} key={(run) => run.id}>
