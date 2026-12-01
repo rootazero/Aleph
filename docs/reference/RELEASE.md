@@ -24,17 +24,19 @@
 2. `just verify-build` 可在 `origin/main` 运行三平台构建，上传产物供验收。 / The build-only run uploads artifacts without publishing.
 3. 从 `main` 运行 `just release YY.M.D`。命令核对版本与新标签，更新 `VERSION`、`Cargo.toml`、`Cargo.lock` 和 `desktop/nsh-shell/nsh.json`，提交后推送并触发同一个 workflow。 / Publishing requires a fresh tag and successful builds on all three platforms.
 
-| 平台 / Platform | 桌面整包 / Desktop archive | 独立服务 / Standalone server | Terminal Provider | Webhook Provider | Graph Provider |
-| --- | --- | --- | --- | --- | --- |
-| macOS 14+ arm64 | `Aleph-<version>-macos-aarch64.tar.gz` | `aleph-server-aarch64-apple-darwin` | `aleph-terminal-provider-aarch64-apple-darwin` | `aleph-webhook-provider-aarch64-apple-darwin` | `aleph-graph-provider-aarch64-apple-darwin` |
-| Windows x64 | `Aleph-<version>-windows-x86_64.zip` | `aleph-server-x86_64-pc-windows-msvc.exe` | `aleph-terminal-provider-x86_64-pc-windows-msvc.exe` | `aleph-webhook-provider-x86_64-pc-windows-msvc.exe` | `aleph-graph-provider-x86_64-pc-windows-msvc.exe` |
-| Linux x64 | `Aleph-<version>-linux-x86_64.tar.gz` | `aleph-server-x86_64-unknown-linux-gnu` | `aleph-terminal-provider-x86_64-unknown-linux-gnu` | `aleph-webhook-provider-x86_64-unknown-linux-gnu` | `aleph-graph-provider-x86_64-unknown-linux-gnu` |
+| 平台 / Platform | 桌面整包 / Desktop archive | 独立制品目标 / Standalone artifact triple |
+| --- | --- | --- |
+| macOS 14+ arm64 | `Aleph-<version>-macos-aarch64.tar.gz` | `aarch64-apple-darwin` |
+| Windows x64 | `Aleph-<version>-windows-x86_64.zip` | `x86_64-pc-windows-msvc` |
+| Linux x64 | `Aleph-<version>-linux-x86_64.tar.gz` | `x86_64-unknown-linux-gnu` |
 
-`aleph-checksums-<triple>.txt` 首行记录发行版本和三个私有协议版本，后四行依次记录服务、Terminal、Webhook 和 Graph 的 SHA-256 与制品名。独立安装器先校验全部制品，再发布服务并逐个原子替换 `default-revision`。历史版本保留在 `aleph-providers/{terminal,webhook,graph}/<revision>/`。安装器也接受 Terminal + Webhook 的旧清单；回退到 Terminal-only 发行版时使用对应的安装器。 / The checksum header records the release revision and three private protocol versions. Four digest rows cover the server, Terminal, Webhook and Graph. Standalone installers verify all listed artifacts before publishing the server and atomically replacing each provider selector. Prior revisions remain on disk. The installers also accept the previous Terminal + Webhook manifest. Rollback to a Terminal-only release uses that release’s installer.
+独立制品以 `<name>-<triple>` 命名，Windows 追加 `.exe`。`<name>` 包括 `aleph-server`、`aleph-terminal-provider`、`aleph-webhook-provider`、`aleph-graph-provider` 和 `aleph-skills-provider`。 / Standalone assets use `<name>-<triple>` with `.exe` on Windows. The release contains the server and Terminal, Webhook, Graph and Skills providers.
+
+`aleph-checksums-<triple>.txt` 首行记录发行版本与四个私有协议版本，随后五行依次记录服务、Terminal、Webhook、Graph 和 Skills 的 SHA-256 与制品名。独立安装器校验制品后发布服务并逐个原子替换 `default-revision`。历史版本保留在 `aleph-providers/{terminal,webhook,graph,skills}/<revision>/`。安装器兼容此前的 Terminal + Webhook 和 Terminal + Webhook + Graph 清单。 / The checksum header records the release revision and four private protocol versions. Five digest rows cover the server and providers in release order. Standalone installers verify artifacts before publishing the server and atomically replacing each provider selector. Prior revisions remain on disk. Installers also accept the previous Terminal + Webhook and Terminal + Webhook + Graph manifests.
 
 桌面包将 Provider 目录放在 macOS 的 `Contents/Resources/aleph-providers/`，Linux 与 Windows 则放在服务旁。macOS 先签 Provider 再计算摘要，组装后校验最终 bundle。CI 校验已解包的服务和各 Provider，并在有安装包时安装和验证 Windows Setup。Webhook 和 Graph 的运行时 QA 覆盖替换及进程回收。Terminal 依赖系统的进程身份校验和清理 API。 / The macOS bundle stores the provider tree under `Contents/Resources`. Linux and Windows store it alongside the server. macOS hashes the signed provider executables and verifies the finished bundle. CI checks the unpacked binaries and the Windows Setup payload when available. Runtime probes exercise Webhook and Graph replacement and process reclamation. Terminal requires the native identity-bound cleanup API. [Desktop build and updates](DESKTOP_SHELL.md#构建与更新--build-and-update)
 
-本机 `just build` 和 `just build-debug` 按制品摘要登记 Graph，安装位置在 Cargo 实际 target 目录的服务旁，供 `bundled` 选择。开发制品沿用相同的运行时信任校验。 / Local `just build` and `just build-debug` stage Graph by artifact digest beside the server in Cargo's resolved target directory. The `bundled` selector follows that artifact, and the same runtime trust checks apply. [Local staging](../../scripts/stage_graph_provider.sh)
+本机 `just build` 和 `just build-debug` 按制品摘要登记 Graph 与 Skills，安装位置在 Cargo 实际 target 目录的服务旁，供 `bundled` 选择。开发制品沿用相同的运行时信任校验。 / Local `just build` and `just build-debug` stage Graph and Skills by artifact digest beside the server in Cargo's resolved target directory. The `bundled` selector follows that artifact, and the same runtime trust checks apply. [Local staging](../../scripts/stage_graph_provider.sh)
 
 `aleph-app-release.yml` 使用固定 NSH 0.7.2。配置 `NSH_UPDATE_SECRET_KEY` 后，发布任务为最终归档生成 `aleph-update.json` 和 `latest.json.sig`。未配置密钥时发布手动下载包。 / The release also includes the standalone install scripts. Monitor platform jobs with `python3 scripts/poll_release_run.py`. [Build workflow](../../.github/workflows/aleph-app-release.yml)
 

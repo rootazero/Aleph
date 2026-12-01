@@ -10,6 +10,7 @@
 | `src/thinker/` `src/context/` | FL §2.1 §2.3 §2.18 §2.19 §2.20 | E.1 | — |
 | `src/tool_output/` | FL §2.7 §3.14 | E.2 | — |
 | `src/tools/` `src/builtin_tools/` | [TOOL_SYSTEM.md](TOOL_SYSTEM.md) · [SECURITY.md](SECURITY.md) · FL §3.2–§3.14 | E.3 | — |
+| `src/skill/` `crates/aleph-skills-*` | [SKILLS_CAPABILITY.md](SKILLS_CAPABILITY.md) · FL §3.11 | E.7 E.10 E.15 | [`qa/skills/provider_lifecycle.py`](../../qa/skills/provider_lifecycle.py) |
 | `src/builtin_tools/file_search/` | FL §3.4 | E.0 E.3 | `qa/file_search/run.sh {floor,page,reach,steer}` · `cargo bench --bench file_search_scan` |
 | `src/gateway/` | [GATEWAY.md](GATEWAY.md) · [`src/gateway/CLAUDE.md`](../../src/gateway/CLAUDE.md) · FL §4.8 §5.6 [§5.14](FEATURE_LOCATOR.md#telegram-channel) §5.18 §5.26 §6.9 | E.4 | `qa/channels/run.sh {reach,errors,approval}` · `qa/resume_boundary/run.sh {claims,denied,rewind,knobs,holes,parked,unanswered,ratchet,parallel,undecodable,attribute,tombstone}` |
 | `src/gateway/btw/` | FL §4.14 的机制图 · [SECURITY.md](SECURITY.md) 只读地板 | E.4 | `qa/btw_tui/run.sh {frames,promote}` |
