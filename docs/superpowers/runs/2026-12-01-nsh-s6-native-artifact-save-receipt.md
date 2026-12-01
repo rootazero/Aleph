@@ -12,5 +12,6 @@
 | Desktop report | `54e9a469932f3371e339f9dfe17d78d006a8e215582880a03fad408e9541692d` |
 | Save readback | `0aa69c4825c4322349d15f67fde0707a47ed9b7fe4d3681e9d582667f0c9858a` |
 | Standalone IPC readback | `36162d93fc2da84046fd1392d29786cbf8a629fb86471b40cca56c61e8f4b790` |
+| Core focused test log | `e9152d19ad7a164d23d69dc5a25c8c94faa7b56288cad5386f9989d391f8ff2f` |
 
-隔离实测退出 `0`，当前 Web host 单测 48 项通过。本回执覆盖 macOS Local 的系统保存面板，Linux、Windows Native Remote 与完整发行包在目标平台独立复验。实测证据位于 `native-artifact-save-dir` 所指的本地忽略目录。 / The isolated fixture exited with `0`, and all 48 current Web host tests passed. This receipt covers the macOS Local system picker. Linux, Windows Native Remote and the release archives have separate target-platform acceptance. Evidence is in the ignored directory identified by `native-artifact-save-dir`.
+隔离实测退出 `0`，当前 Web host 单测 48 项通过。合入后的 Core 定向测试也退出 `0`（1 项通过），验证会话授权、首尾分块的响应大小、跨主体拒绝和越界偏移。本回执覆盖 macOS Local 的系统保存面板，Linux、Windows Native Remote 与完整发行包在目标平台独立复验。实测证据位于 `native-artifact-save-dir` 所指的本地忽略目录。 / The isolated fixture exited with `0`, and all 48 current Web host tests passed. The focused Core test passed after integration and verified session authorization, first and final chunk bounds, denial across subjects and an out-of-range offset. This receipt covers the macOS Local system picker. Linux, Windows Native Remote and the release archives have separate target-platform acceptance. Evidence is in the ignored directory identified by `native-artifact-save-dir`.
