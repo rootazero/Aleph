@@ -601,29 +601,42 @@ async fn get_panel(app: Router, path: &str) -> axum::response::Response {
 }
 
 #[tokio::test]
-async fn panel_route_absent_when_unconfigured() {
+async fn unconfigured_web_panel_uses_only_bundled_assets() {
     let (gateway, _, _) = fixture(true);
     let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
     let response = get_panel(app, "/v1/panel/index.html").await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    let expected = if cfg!(feature = "bundled-web-panel") {
+        StatusCode::OK
+    } else {
+        StatusCode::NOT_FOUND
+    };
+    assert_eq!(response.status(), expected);
 }
 
 #[tokio::test]
-async fn web_root_requires_opt_in_and_an_installed_panel_index() {
+async fn web_root_requires_enabled_entry_and_an_installed_panel_index() {
     let package = tempfile::tempdir().unwrap();
     let (mut gateway, _, _) = fixture(true);
     gateway.config.panel_web_dir = Some(package.path().to_path_buf());
     let build_router = |gateway: &GatewayServer, native_tls| {
-        gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), native_tls)
+        gateway.network_router(
+            gateway.build_shared_state(),
+            CancellationToken::new(),
+            native_tls,
+        )
     };
     let has_redirect =
         |response: &axum::response::Response| response.headers().contains_key(header::LOCATION);
 
     gateway.config.panel_web_root = true;
-    assert!(!has_redirect(&get_panel(build_router(&gateway, true), "/").await));
+    assert!(!has_redirect(
+        &get_panel(build_router(&gateway, true), "/").await
+    ));
     std::fs::write(package.path().join("index.html"), "fixture panel").unwrap();
     gateway.config.panel_web_root = false;
-    assert!(!has_redirect(&get_panel(build_router(&gateway, true), "/").await));
+    assert!(!has_redirect(
+        &get_panel(build_router(&gateway, true), "/").await
+    ));
 
     gateway.config.panel_web_root = true;
     let app = build_router(&gateway, true);
@@ -648,14 +661,18 @@ async fn web_root_requires_opt_in_and_an_installed_panel_index() {
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         assert!(!has_redirect(&response), "{path}");
     }
-    assert!(!has_redirect(&get_panel(build_router(&gateway, false), "/").await));
+    assert!(!has_redirect(
+        &get_panel(build_router(&gateway, false), "/").await
+    ));
 }
 
 #[tokio::test]
-async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
+async fn bookmarks_respect_disabled_entry_and_keep_queries_on_legacy_entry() {
     let root = tempfile::tempdir().unwrap();
+    std::fs::write(root.path().join("index.html"), "fixture panel").unwrap();
     let (mut gateway, _, _) = fixture(true);
     gateway.config.panel_web_dir = Some(root.path().to_path_buf());
+    gateway.config.panel_web_preview_bookmarks = false;
     let build_router = |gateway: &GatewayServer| {
         gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true)
     };
