@@ -400,6 +400,74 @@ impl VerifiedEntry {
     }
 }
 
+#[cfg(all(test, unix))]
+mod computer_use_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn computer_use_provider_install_verifies_revision_protocol_and_payloads() {
+        let root = tempfile::tempdir().unwrap();
+        let server = root.path().join("aleph-server");
+        fs::write(&server, b"server").unwrap();
+        let installation = root.path().join("aleph-providers/computer-use");
+        let revision = "26.12.1";
+        let directory = installation.join(revision);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            installation.join("default-revision"),
+            format!("{revision}\n"),
+        )
+        .unwrap();
+        let executable = directory.join("aleph-computer-use-provider");
+        let helper = directory.join("AlephBridge");
+        for file in [&executable, &helper] {
+            fs::write(file, b"native executable").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let digest = hex::encode(Sha256::digest(b"native executable"));
+        let mut manifest = serde_json::json!({
+            "revision": revision,
+            "platform": platform_id(),
+            "protocol": aleph_desktop::computer_use_ipc::COMPUTER_USE_PROVIDER_PROTOCOL,
+            "sha256": digest,
+        });
+        if cfg!(target_os = "macos") {
+            manifest["helper_sha256"] = digest.into();
+        }
+        let manifest_path = directory.join("manifest.json");
+        let write_manifest = |manifest: &serde_json::Value| {
+            fs::write(&manifest_path, serde_json::to_vec(manifest).unwrap()).unwrap()
+        };
+        write_manifest(&manifest);
+        let resolved = resolve_computer_use_provider(&server, None).unwrap();
+        assert_eq!(resolved.revision, revision);
+        resolved.revalidate().unwrap();
+        assert_eq!(resolved.helper.is_some(), cfg!(target_os = "macos"));
+        assert!(resolve_computer_use_provider(&server, Some("26.12.2")).is_err());
+
+        manifest["protocol"] = 0.into();
+        write_manifest(&manifest);
+        assert!(matches!(
+            resolve_computer_use_provider(&server, Some(revision)),
+            Err(ProviderInstallError::Metadata)
+        ));
+        manifest["protocol"] =
+            aleph_desktop::computer_use_ipc::COMPUTER_USE_PROVIDER_PROTOCOL.into();
+        write_manifest(&manifest);
+        let tampered = if cfg!(target_os = "macos") {
+            helper
+        } else {
+            executable
+        };
+        fs::write(tampered, b"tampered").unwrap();
+        assert!(matches!(
+            resolve_computer_use_provider(&server, Some(revision)),
+            Err(ProviderInstallError::Digest)
+        ));
+    }
+}
+
 #[cfg(unix)]
 mod platform {
     use std::fs::{File, Metadata, OpenOptions};

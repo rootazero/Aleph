@@ -78,6 +78,7 @@ pub fn computer_use_runtime_projection() -> serde_json::Value {
             "generation": status.generation,
             "ready": status.ready,
             "residual": status.residual.map(|residual| residual.to_string()),
+            "unsettled_targets": crate::builtin_tools::desktop::unsettled_target_count(),
         })
     })
 }

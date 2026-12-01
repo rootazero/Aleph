@@ -420,6 +420,9 @@ impl SystemCapability for ComputerUsePlatform {
     async fn restart_app(&self, app_name: &str) -> Result<()> {
         operation!(ProviderOperation::RestartApp(app_name.into()))
     }
+    async fn open_path(&self, target: &str) -> Result<()> {
+        operation!(ProviderOperation::OpenPath(target.into()))
+    }
     async fn list_running_apps(&self) -> Result<Vec<AppInfo>> {
         operation!(ProviderOperation::ListRunningApps, RunningApps)
     }

@@ -20,10 +20,11 @@ def sha256(path):
 
 def verify(installation, assets, triple):
     platform, suffix = PLATFORMS[triple]
-    settings, server_entry, terminal_entry, webhook_entry, graph_entry = (
+    settings, server_entry, terminal_entry, computer_use_entry, webhook_entry, graph_entry, *extra = (
         assets / f'aleph-checksums-{triple}.txt'
     ).read_text(encoding='utf-8').splitlines()
-    revision, terminal_protocol, webhook_protocol, graph_protocol = settings.split()
+    revision, terminal_protocol, computer_use_protocol, webhook_protocol, graph_protocol = settings.split()
+    assert len(extra) == int(triple == 'aarch64-apple-darwin'), extra
 
     def verify_binary(name, root, entry):
         digest, asset = entry.split()
@@ -37,6 +38,7 @@ def verify(installation, assets, triple):
     verify_binary('aleph-server', installation, server_entry)
     for kind, protocol, entry in (
         ('terminal', terminal_protocol, terminal_entry),
+        ('computer-use', computer_use_protocol, computer_use_entry),
         ('webhook', webhook_protocol, webhook_entry),
         ('graph', graph_protocol, graph_entry),
     ):
@@ -47,10 +49,17 @@ def verify(installation, assets, triple):
         assert (provider / 'default-revision').read_text(encoding='utf-8').strip() == revision, provider
         root = provider / revision
         digest = verify_binary(f'aleph-{kind}-provider', root, entry)
+        expected = {'revision': revision, 'platform': platform, 'protocol': int(protocol), 'sha256': digest}
+        if kind == 'computer-use' and extra:
+            helper_digest, helper_asset = extra[0].split()
+            assert helper_asset == f'aleph-bridge-{triple}', helper_asset
+            assert sha256(assets / helper_asset) == helper_digest, helper_asset
+            helper = root / 'AlephBridge'
+            assert sha256(helper) == helper_digest, helper
+            print(f'{helper_digest}  {helper}')
+            expected['helper_sha256'] = helper_digest
         manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
-        assert manifest == {
-            'revision': revision, 'platform': platform, 'protocol': int(protocol), 'sha256': digest,
-        }, manifest
+        assert manifest == expected, manifest
 
 
 if __name__ == '__main__':

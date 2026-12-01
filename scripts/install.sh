@@ -52,7 +52,7 @@ lock_install() {
 check_incumbent_provider() {
   local provider_dir="$1/aleph-providers/$4" platform="$2" protocol="$3"
   local executable="aleph-$4-provider" dir
-  local selector="$provider_dir/default-revision" revision manifest header checksum
+  local selector="$provider_dir/default-revision" revision manifest header checksum helper_hash
   for dir in "$1/aleph-providers" "$provider_dir"; do
     if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then return; fi
     check_install_entry "$dir" directory
@@ -71,7 +71,7 @@ check_incumbent_provider() {
     checksum="${manifest#"$header"}"
     helper_hash="${checksum#*\",\"helper_sha256\":\"}"
     checksum="${checksum%%\",\"helper_sha256\":*}"
-    helper_hash="${helper_hash%\"}"
+    helper_hash="${helper_hash%\"\}}"
     [[ $helper_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "incumbent AlephBridge SHA-256 is invalid"
     check_install_entry "$provider_dir/$revision/AlephBridge" file
     [ "$(sha256_file "$provider_dir/$revision/AlephBridge")" = "$helper_hash" ] || install_fail "incumbent AlephBridge SHA-256 mismatch"
