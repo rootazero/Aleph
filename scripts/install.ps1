@@ -115,6 +115,9 @@ try {
         @{ Kind = 'terminal'; Protocol = $terminalProtocol; Entry = $entries[2] },
         @{ Kind = 'webhook'; Protocol = $webhookProtocol; Entry = $entries[3] }
     )
+    if ($graphProtocol -gt 0) {
+        $companions += @{ Kind = 'graph'; Protocol = $graphProtocol; Entry = $entries[4] }
+    }
     if ($skillsProtocol -gt 0) {
         $companions += @{ Kind = 'skills'; Protocol = $skillsProtocol; Entry = $entries[5] }
     }
