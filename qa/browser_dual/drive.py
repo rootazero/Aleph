@@ -313,31 +313,31 @@ async def goto(rpc, url, profile="default"):
 
 
 async def wait_for_install_job(rpc, led, job_id):
-    """Block on a `runtime_manage` install job and return its finished outcome.
+    """Poll the background install without holding a Gateway RPC open.
 
-    `bash{process_action:"wait"}` is the only reader of a background job's
-    result, and `bash` is denied on the gateway `tools.invoke` surface unless
-    `ALEPH_GATEWAY_TOOLS_ALLOW` names it (run.sh does, for this stage only). A
-    denied wait answers instantly with an rpc_error, which used to be dropped:
-    the stage then read nothing and guessed. Assert the wait itself answered.
+    The provision fixture enables `bash` explicitly. Preserve the finished
+    tool output, which is returned verbatim by `poll` once the job exits.
     """
     deadline = time.monotonic() + 660
     while True:
-        _, body = await rpc.invoke("bash", {"process_action": "wait", "process_id": job_id})
+        _, body = await rpc.invoke("bash", {"process_action": "poll", "process_id": job_id})
         if not isinstance(body, dict) or "success" not in body or "rpc_error" in body:
-            led.check(f"bash wait on install job {job_id} answered", False, json.dumps(body)[:400])
+            led.check(f"bash poll on install job {job_id} answered", False, json.dumps(body)[:400])
             return {}
         try:
             progress = json.loads(body.get("stdout") or "null")
         except (TypeError, json.JSONDecodeError):
             progress = None
-        if not (isinstance(progress, dict) and progress.get("process_id") == job_id
-                and progress.get("status") in {"starting", "running", "stopping"}):
-            led.check(f"bash wait on install job {job_id} returned a terminal outcome", True)
+        if not (isinstance(progress, dict) and progress.get("process_id") == job_id):
+            led.check(f"bash poll on install job {job_id} returned a terminal outcome", True)
             return body
+        if progress.get("status") not in {"starting", "running", "stopping"}:
+            led.check(f"install job {job_id} returned its completion output", False, json.dumps(progress)[:400])
+            return {}
         if time.monotonic() >= deadline:
             led.check(f"install job {job_id} finished within the wait budget", False, json.dumps(progress)[:400])
             return {}
+        await asyncio.sleep(2)
 
 
 async def stage_provision(rpc, led, a):
