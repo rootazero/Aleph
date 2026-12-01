@@ -69,8 +69,8 @@ CDP_RUNNABLE="open tools frames exec-offload"
 #   attach   — the CLI joining a browser Aleph launched.
 #   pdf      — pdf_generate's own playwright-cli session.
 #   existing — the other driver entirely (chrome-devtools-mcp).
-#   headed   — its only oracle is the CLI's own `headed: true` listing; the CDP
-#              equivalent needs a process-argv probe that qa/browser_dual builds.
+#   headed   — checks the launched Chromium through its DevTools endpoint.
+#              This case specifically exercises the managed launch path.
 #   reap     — idle reclamation has NO Cdp arm: `ProfileManager::reap_idle`
 #              walks `idle_managed_profiles()` (filtering
 #              `driver == BrowserDriver::Managed`) and the existing-session set,
@@ -384,15 +384,18 @@ if [ "$SCENARIO" = "existing" ]; then
   # which this run has redirected to an empty scratch dir — so the default
   # would fetch the package from the network in the middle of the scenario, and
   # a QA verdict that depends on the network is not a verdict.
-  CDP_MCP="$(ls -d "$REAL_HOME"/.npm/_npx/*/node_modules/chrome-devtools-mcp 2>/dev/null \
-    | while read -r d; do
-        v=$(python3 -c "import json;print(json.load(open('$d/package.json'))['version'])" 2>/dev/null)
-        [ -n "$v" ] && printf '%s\t%s\n' "$v" "$d"
-      done | sort -V | tail -1 | cut -f2)"
+  CDP_MCP="${ALEPH_QA_CHROME_MCP:-}"
+  if [ -z "$CDP_MCP" ]; then
+    CDP_MCP="$(ls -d "$REAL_HOME"/.npm/_npx/*/node_modules/chrome-devtools-mcp 2>/dev/null \
+      | while read -r d; do
+          v=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$d/package.json" 2>/dev/null)
+          [ -n "$v" ] && printf '%s\t%s\n' "$v" "$d"
+        done | sort -V | tail -1 | cut -f2)"
+  fi
   CDP_BIN="$CDP_MCP/build/src/bin/chrome-devtools-mcp.js"
   if [ -z "$CDP_MCP" ] || [ ! -f "$CDP_BIN" ]; then
     echo "no cached chrome-devtools-mcp under $REAL_HOME/.npm/_npx;" >&2
-    echo "run 'npx -y chrome-devtools-mcp@latest --help' once, then retry" >&2
+    echo "set ALEPH_QA_CHROME_MCP to a prepared package or prime the npx cache" >&2
     exit 69
   fi
   echo "chrome-devtools-mcp: $CDP_MCP"
