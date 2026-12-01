@@ -11,12 +11,12 @@ pub mod events;
 #[path = "../../../src/gateway/interfaces/feishu/types.rs"]
 pub mod types;
 
-pub fn platform_throttled(
+pub fn platform_retry_after(
     status: reqwest::StatusCode,
     headers: &reqwest::header::HeaderMap,
     code: Option<i32>,
-) -> bool {
-    envelope::throttle_retry_after(status, headers, code).is_some()
+) -> Option<u64> {
+    envelope::throttle_retry_after(status, headers, code)
 }
 
 pub mod interfaces {

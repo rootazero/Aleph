@@ -50,6 +50,8 @@ struct PlatformState {
     reject_connection: AtomicBool,
     hold_send: AtomicBool,
     effects: Mutex<Vec<(String, Vec<u8>)>>,
+    visible: Mutex<Vec<String>>,
+    retry_image_calls: AtomicUsize,
     changed: Notify,
 }
 
@@ -73,6 +75,8 @@ impl Platform {
             reject_connection: AtomicBool::new(false),
             hold_send: AtomicBool::new(false),
             effects: Mutex::new(vec![]),
+            visible: Mutex::new(vec![]),
+            retry_image_calls: AtomicUsize::new(0),
             changed: Notify::new(),
         });
         let app = Router::new()
@@ -171,7 +175,7 @@ async fn effect(
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
-) -> Json<Value> {
+) -> Response {
     assert_eq!(headers["authorization"], "Bearer fixture-tenant");
     state
         .effects
@@ -183,10 +187,46 @@ async fn effect(
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     if uri.path().ends_with("/images") {
-        Json(json!({"code":0,"data":{"image_key":"img_fixture"}}))
-    } else {
-        Json(json!({"code":0,"data":{"message_id":"om_sent"}}))
+        return Json(json!({"code":0,"data":{"image_key":"img_fixture"}})).into_response();
     }
+    let message: Value = serde_json::from_slice(&body).unwrap();
+    let content: Value = serde_json::from_str(message["content"].as_str().unwrap()).unwrap();
+    let text = content["text"].as_str().unwrap_or_default();
+    match text {
+        "header throttle" => {
+            return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "17")]).into_response()
+        }
+        "default throttle" | "failed caption" => {
+            return StatusCode::TOO_MANY_REQUESTS.into_response()
+        }
+        "body throttle" => {
+            return (StatusCode::BAD_REQUEST, Json(json!({"code":99991400}))).into_response()
+        }
+        _ => {}
+    }
+    let kind = message["msg_type"].as_str().unwrap();
+    if kind == "image"
+        && message["receive_id"] == "oc_retry"
+        && state.retry_image_calls.fetch_add(1, SeqCst) == 0
+    {
+        return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "19")]).into_response();
+    }
+    state.visible.lock().await.push(if text.is_empty() {
+        kind.into()
+    } else {
+        text.into()
+    });
+    if text == "lost response" {
+        let interrupted = futures_util::stream::iter([
+            Ok(Bytes::from_static(b"{\"code\":0,")),
+            Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionReset,
+                "fixture response lost",
+            )),
+        ]);
+        return axum::body::Body::from_stream(interrupted).into_response();
+    }
+    Json(json!({"code":0,"data":{"message_id":"om_sent"}})).into_response()
 }
 
 pub(super) fn free_callback() -> SocketAddr {
@@ -683,6 +723,122 @@ async fn send(
         FrameBody::ProviderReply(ProviderReply::Sent(effect)) => effect,
         _ => panic!("unexpected send reply"),
     }
+}
+
+#[tokio::test]
+async fn feishu_transport_ordinary_delivery_outcomes() {
+    let platform = Platform::start().await;
+    let root = tempfile::tempdir().unwrap();
+    let callback = free_callback();
+    fixture_at(
+        Some(platform.address),
+        move |writer, reader| async move {
+            let (connection, _incoming) = activate(
+                writer,
+                reader,
+                webhook_shape(callback),
+                Some(root.path().to_owned()),
+            )
+            .await;
+            let mut throttles = Vec::new();
+            for text in ["header throttle", "default throttle", "body throttle"] {
+                throttles
+                    .push(send(&connection, OutboundMessage::text("oc_chat", text), None).await);
+            }
+            let image = b"fixture-retry-image";
+            let stage = |bytes: &[u8]| {
+                let id = uuid::Uuid::new_v4();
+                std::fs::write(root.path().join(id.simple().to_string()), bytes).unwrap();
+                StagedAttachment {
+                    id,
+                    size: bytes.len() as u64,
+                    mime_type: "image/png".into(),
+                    filename: "fixture.png".into(),
+                }
+            };
+            let first = stage(image);
+            let first_path = root.path().join(first.id.simple().to_string());
+            throttles.push(
+                send(
+                    &connection,
+                    OutboundMessage::text("oc_retry", ""),
+                    Some(first),
+                )
+                .await,
+            );
+            std::fs::remove_file(first_path).unwrap();
+            let retry = send(
+                &connection,
+                OutboundMessage::text("oc_retry", ""),
+                Some(stage(image)),
+            )
+            .await;
+            let lost = send(
+                &connection,
+                OutboundMessage::text("oc_chat", "lost response"),
+                None,
+            )
+            .await;
+            let partial = send(
+                &connection,
+                OutboundMessage::text("oc_chat", "failed caption"),
+                Some(stage(b"different fixture image")),
+            )
+            .await;
+            assert_eq!(lost, Effect::UnknownOutcome);
+            assert_eq!(partial, Effect::UnknownOutcome);
+            assert_eq!(
+                retry,
+                Effect::Confirmed {
+                    message_id: Some("om_sent".into())
+                }
+            );
+            assert_eq!(
+                *platform.state.visible.lock().await,
+                ["image", "lost response", "image"]
+            );
+            let effects = platform.state.effects.lock().await;
+            let trace: Vec<String> = effects
+                .iter()
+                .map(|(uri, body)| {
+                    if uri.ends_with("/images") {
+                        return "upload".into();
+                    }
+                    let message: Value = serde_json::from_slice(body).unwrap();
+                    let content: Value =
+                        serde_json::from_str(message["content"].as_str().unwrap()).unwrap();
+                    if message["msg_type"] == "image" {
+                        assert_eq!(content["image_key"], "img_fixture");
+                        return format!("image {}", message["receive_id"].as_str().unwrap());
+                    }
+                    content["text"].as_str().unwrap().into()
+                })
+                .collect();
+            drop(effects);
+            stop(&connection).await;
+            assert_eq!(
+                throttles,
+                [17, 5, 5, 19].map(|retry_after_secs| Effect::RateLimited { retry_after_secs })
+            );
+            assert_eq!(
+                trace,
+                [
+                    "header throttle",
+                    "default throttle",
+                    "body throttle",
+                    "upload",
+                    "image oc_retry",
+                    "image oc_retry",
+                    "lost response",
+                    "upload",
+                    "image oc_chat",
+                    "failed caption"
+                ]
+            );
+        },
+        true,
+    )
+    .await;
 }
 
 #[tokio::test]
