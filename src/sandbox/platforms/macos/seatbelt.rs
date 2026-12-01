@@ -619,9 +619,14 @@ impl SeatbeltDriver {
         // Loopback server binding (codex parity). Like the unix-socket
         // re-allow above, this re-grants loopback bind/listen access that the
         // network denies would otherwise sweep up, so emit it after them
-        // (SBPL last-match-wins). Redundant under `AllowAll` (network* already
-        // open) and gated off by default, so skip in both cases.
-        if self.options.allow_local_binding && !matches!(policy.network, NetworkPolicy::AllowAll) {
+        // approved sockets, so emit it after them. AllowAll already permits
+        // binding, and LoopbackPorts must retain its narrower port boundary.
+        if self.options.allow_local_binding
+            && !matches!(
+                policy.network,
+                NetworkPolicy::AllowAll | NetworkPolicy::LoopbackPorts(_)
+            )
+        {
             self.add_local_binding_policy(&mut profile);
         }
 
@@ -933,15 +938,21 @@ impl SeatbeltDriver {
                     ));
                 }
             }
-            NetworkPolicy::LoopbackPorts(_) => {
-                return Err(SandboxError::UnsupportedPolicy {
-                    platform: "macos/seatbelt",
-                    feature: "NetworkPolicy::LoopbackPorts".into(),
-                    reason: "per-port loopback confinement is only implemented by the \
-                             Windows managed launcher; use AllowHosts with a loopback \
-                             IP literal on macOS"
-                        .into(),
-                });
+            NetworkPolicy::LoopbackPorts(ports) => {
+                if ports.contains(&0) {
+                    return Err(SandboxError::ProfileGeneration(
+                        "loopback listener ports must be nonzero".into(),
+                    ));
+                }
+                profile.push_str("; approved loopback listener ports\n(deny network*)\n");
+                for port in ports {
+                    // Seatbelt's IP endpoint syntax accepts `localhost` for
+                    // both loopback families and requires an explicit port.
+                    profile.push_str(&format!(
+                        "(allow network-bind (local ip \"localhost:{port}\"))\n\
+                         (allow network-inbound (local ip \"localhost:{port}\"))\n"
+                    ));
+                }
             }
         }
         Ok(())
@@ -1463,6 +1474,29 @@ mod tests {
             .find(r#"(local unix-socket (subpath "/var/run/db.sock"))"#)
             .expect("unix re-allow present");
         assert!(deny_idx < allow_idx);
+    }
+
+    #[test]
+    fn loopback_ports_confine_binding_even_with_general_local_binding_enabled() {
+        let driver = SeatbeltDriver::with_options(SeatbeltOptions {
+            allow_local_binding: true,
+            ..Default::default()
+        });
+        let mut policy = SandboxPolicy {
+            network: NetworkPolicy::LoopbackPorts(vec![5173]),
+            ..Default::default()
+        };
+        let cwd = Path::new("/tmp/ws");
+        let profile = driver.generate_profile(&policy, cwd).unwrap();
+        let bind = r#"(allow network-bind (local ip "localhost:5173"))"#;
+        let inbound = r#"(allow network-inbound (local ip "localhost:5173"))"#;
+        assert!(profile.find("(deny network*)").unwrap() < profile.find(bind).unwrap());
+        assert!(profile.contains(inbound));
+        assert!(!profile.contains("local-binding capability"));
+        assert!(!profile.contains("(allow network-outbound"));
+
+        policy.network = NetworkPolicy::LoopbackPorts(vec![0]);
+        assert!(driver.generate_profile(&policy, cwd).is_err());
     }
 
     #[test]
