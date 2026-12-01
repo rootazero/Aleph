@@ -574,6 +574,46 @@ async fn cancelled_viewer_detach_orders_stop_before_rearm() {
 }
 
 #[tokio::test]
+async fn releasing_the_last_viewer_keeps_the_target_mutable() {
+    use aleph_protocol::browser_live::*;
+
+    let (_server, owner, _handle) = fixture().await;
+    let mut target = binding("T1");
+    target.browser_session_id = owner.browser_session_id().into();
+    let attachment = owner.acquire_attachment(target.clone()).await.unwrap();
+    let control = owner
+        .bind_control(
+            "resource",
+            ViewerBinding {
+                principal: IssuerIdentity::User {
+                    user_id: "user".into(),
+                },
+                task: ConversationBinding {
+                    session_key: "session".into(),
+                    run_id: "run".into(),
+                },
+                target,
+            },
+            ViewportCssPx {
+                width: 800,
+                height: 600,
+            },
+            Arc::new(|_| Ok(())),
+        )
+        .await
+        .unwrap();
+    let lease = control
+        .register_viewer("viewer", 1, i64::MAX, vec![ViewerPermission::Frames])
+        .unwrap();
+    control.revoke(&lease, InterventionEnd::Revoked).unwrap();
+    attachment.release().await;
+
+    assert!(!control.is_live());
+    assert!(owner.route_available("T1"));
+    owner.mutate(Some("T1"), async { Ok(()) }).await.unwrap();
+}
+
+#[tokio::test]
 async fn cancelled_start_orders_rollback_before_rearm() {
     let (server, owner, _handle) = fixture_with(Responder::Delay(
         Duration::from_millis(100),
