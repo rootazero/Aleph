@@ -746,16 +746,26 @@ impl GatewayServer {
         watcher: Arc<super::hot_reload::ConfigWatcher>,
         config: Arc<RwLock<crate::Config>>,
     ) {
+        self.register_config_reload_handler_with_channels(watcher, config, None);
+    }
+
+    pub fn register_config_reload_handler_with_channels(
+        &mut self,
+        watcher: Arc<super::hot_reload::ConfigWatcher>,
+        config: Arc<RwLock<crate::Config>>,
+        channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
+    ) {
         let bus = self.event_bus.clone();
         let source = self.terminal_source.clone();
         self.handlers_mut()
             .register("config.reload", move |request| {
-                super::handlers::config::reload_with_terminal_source(
+                super::handlers::config::reload_with_sources(
                     request,
                     watcher.clone(),
                     config.clone(),
                     bus.clone(),
                     source.clone(),
+                    channels.clone(),
                 )
             });
     }

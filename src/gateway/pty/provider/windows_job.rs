@@ -13,10 +13,10 @@ use windows_sys::Win32::System::JobObjects::{
 
 /// Core retains this outer job through settlement. All ConPTY jobs nest under
 /// it, and abrupt Core exit closes its only handle.
-pub(super) struct ManagedJob(OwnedHandle);
+pub(crate) struct ManagedJob(OwnedHandle);
 
 impl ManagedJob {
-    pub(super) fn new() -> io::Result<Self> {
+    pub(crate) fn new() -> io::Result<Self> {
         let raw = unsafe { CreateJobObjectW(null(), null()) };
         if raw.is_null() {
             return Err(io::Error::last_os_error());
@@ -35,7 +35,7 @@ impl ManagedJob {
         Ok(job)
     }
 
-    pub(super) fn assign(&self, process: RawHandle) -> io::Result<()> {
+    pub(crate) fn assign(&self, process: RawHandle) -> io::Result<()> {
         check(unsafe { AssignProcessToJobObject(self.0.as_raw_handle(), process) })?;
         let mut contained = 0;
         check(unsafe { IsProcessInJob(process, self.0.as_raw_handle(), &mut contained) })?;
@@ -47,7 +47,7 @@ impl ManagedJob {
         Ok(())
     }
 
-    pub(super) fn active_processes(&self) -> io::Result<u32> {
+    pub(crate) fn active_processes(&self) -> io::Result<u32> {
         let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
         check(unsafe {
             QueryInformationJobObject(
@@ -61,7 +61,7 @@ impl ManagedJob {
         Ok(info.ActiveProcesses)
     }
 
-    pub(super) fn terminate(&self) -> io::Result<()> {
+    pub(crate) fn terminate(&self) -> io::Result<()> {
         check(unsafe { TerminateJobObject(self.0.as_raw_handle(), 1) })
     }
 }

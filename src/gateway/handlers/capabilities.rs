@@ -4,6 +4,7 @@ use super::{
     parse_params, JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS,
     SERVICE_UNAVAILABLE,
 };
+use crate::capability::descriptor::{CapabilityDescriptor, CapabilityFacet};
 use crate::capability::facade::{Scope, Zahir};
 use crate::gateway::protocol::PERMISSION_DENIED;
 use aleph_protocol::capability::{
@@ -12,8 +13,7 @@ use aleph_protocol::capability::{
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-/// Describe the mounted special capability records, including their complete
-/// canonical schemas. This is discovery only; it never invokes a handler.
+/// Describe mounted capability records and their canonical schemas.
 pub async fn handle(request: JsonRpcRequest) -> JsonRpcResponse {
     let params: CapabilityDescribeParams = match parse_params(&request) {
         Ok(params) => params,
@@ -31,45 +31,111 @@ pub async fn handle(request: JsonRpcRequest) -> JsonRpcResponse {
             "capability projection host is not mounted",
         );
     };
+    describe_mounted(request.id, scope, host).await
+}
+
+async fn describe_mounted(
+    id: Option<serde_json::Value>,
+    scope: Scope,
+    host: &crate::capability::projection_host::ProjectionHost,
+) -> JsonRpcResponse {
     let facade = host.facade();
-    let snapshot = facade.describe(scope);
-    let descriptions = snapshot
+    let snapshot = facade.describe(scope.clone());
+    let mut descriptions: Vec<_> = snapshot
         .capabilities
         .into_iter()
         .filter_map(|descriptor| {
             let capture = host.specials().capture(&descriptor.id)?;
             Some(CapabilityDescription {
-                // Keep authority-bearing values nested and omit owner/provider
-                // generation. Those values are validated internally, never a
-                // client claim or a discovery response field.
-                descriptor: json!({
-                    "id": format!("{}/{}", descriptor.id.namespace, descriptor.id.name),
-                    "kind": format!("{:?}", descriptor.kind),
-                    "revision": descriptor.revision.0,
-                    "schema": {
-                        "version": descriptor.schema.version,
-                        "fingerprint": hex::encode(descriptor.schema.fingerprint),
-                    },
-                    "lifetime": format!("{:?}", descriptor.lifetime),
-                    "facets": {
-                        "callable": descriptor.facets.contains(crate::capability::descriptor::CapabilityFacet::Callable),
-                        "external_effect": descriptor.facets.contains(crate::capability::descriptor::CapabilityFacet::ExternalEffect),
-                    },
-                }),
+                descriptor: wire_descriptor(&descriptor),
                 schema: capture.schema().clone(),
             })
         })
-        .collect::<Vec<_>>();
+        .collect();
+    let channel_cursor = if crate::gateway::caller_identity::caller_is_member() {
+        None
+    } else {
+        host.describe_channels(&scope).await.map(|(cursor, rows)| {
+            descriptions.extend(rows.into_iter().map(|row| {
+                let mut descriptor = wire_descriptor(&row.descriptor);
+                descriptor["state"] = json!(row.state);
+                CapabilityDescription {
+                    descriptor,
+                    schema: row.schema,
+                }
+            }));
+            cursor.0
+        })
+    };
     match serde_json::to_value(descriptions) {
-        Ok(data) => JsonRpcResponse::success(
-            request.id,
-            json!({ "capabilities": data, "cursor": snapshot.committed_cursor.0 }),
-        ),
+        Ok(data) => {
+            let mut response =
+                json!({ "capabilities": data, "cursor": snapshot.committed_cursor.0 });
+            if let Some(cursor) = channel_cursor {
+                response["channel_cursor"] = json!(cursor);
+            }
+            JsonRpcResponse::success(id, response)
+        }
         Err(error) => JsonRpcResponse::error(
-            request.id,
+            id,
             INVALID_PARAMS,
             format!("failed to encode capability descriptions: {error}"),
         ),
+    }
+}
+
+fn wire_descriptor(descriptor: &CapabilityDescriptor) -> serde_json::Value {
+    json!({
+        "id": format!("{}/{}", descriptor.id.namespace, descriptor.id.name),
+        "kind": format!("{:?}", descriptor.kind),
+        "revision": descriptor.revision.0,
+        "schema": {
+            "version": descriptor.schema.version,
+            "fingerprint": hex::encode(descriptor.schema.fingerprint),
+        },
+        "lifetime": format!("{:?}", descriptor.lifetime),
+        "facets": {
+            "callable": descriptor.facets.contains(CapabilityFacet::Callable),
+            "external_effect": descriptor.facets.contains(CapabilityFacet::ExternalEffect),
+        },
+    })
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    use crate::capability::{ownership::OwnershipTree, projection_host::ProjectionHost};
+    use crate::gateway::{channel::ChannelId, channel_registry::ChannelRegistry};
+    use crate::sync_primitives::Arc;
+
+    #[tokio::test]
+    async fn mounted_webhook_discovery_uses_the_channel_source() {
+        let ownership = Arc::new(OwnershipTree::new());
+        let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(ownership.clone()));
+        let id = ChannelId::new("qa-webhook-cold");
+        channels
+            .register_webhook(&id, json!({}), false)
+            .await
+            .unwrap();
+        let host = ProjectionHost::mount(Default::default(), ownership);
+        host.mount_channels(channels.clone()).await.unwrap();
+        let scope = Scope {
+            namespace: Some("aleph/gateway/channels".into()),
+            ..Scope::default()
+        };
+        let response = describe_mounted(Some(json!(1)), scope, &host).await;
+        let data = response.result.unwrap();
+        host.close_and_await().await;
+        assert_eq!(
+            data["capabilities"][0]["descriptor"]["id"],
+            "aleph/gateway/channels/qa-webhook-cold"
+        );
+        assert_eq!(data["capabilities"][0]["schema"]["type"], "object");
+        assert!(channels
+            .webhook_mounts()
+            .lookup("/webhook/generic")
+            .await
+            .is_none());
     }
 }
 
