@@ -16,7 +16,7 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path>] [--bridge <path>]" >&2
+    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path>] [--bridge <path>] [--native-panel]" >&2
     exit 2
 }
 
@@ -30,6 +30,7 @@ out=""
 server=""
 provider=""
 bridge=""
+native_panel=false
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) target="${2:-}"; shift 2 || usage ;;
@@ -37,6 +38,7 @@ while [ $# -gt 0 ]; do
         --server) server="${2:-}"; shift 2 || usage ;;
         --provider) provider="${2:-}"; shift 2 || usage ;;
         --bridge) bridge="${2:-}"; shift 2 || usage ;;
+        --native-panel) native_panel=true; shift ;;
         *) usage ;;
     esac
 done
@@ -93,7 +95,35 @@ fi
 
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-(cd "$app_dir" && nsh package --target "$target" -o "$out")
+work="$(mktemp -d "$out/.aleph-package.XXXXXX")"
+manifest_dir=""
+cleanup() {
+    rm -rf -- "$work"
+    if [ -n "$manifest_dir" ]; then rm -rf -- "$manifest_dir"; fi
+}
+trap cleanup EXIT
+if $native_panel; then
+    panel="$root/interfaces/panel"
+    nsh build "$panel" -o "$panel/out-bundle"
+    mkdir -p "$app_dir/.nsh"
+    manifest_dir="$(mktemp -d "$app_dir/.nsh/package-panel.XXXXXX")"
+    cp -R "$app_dir/icons" "$manifest_dir/icons"
+    python_cmd=python3
+    if [ "$target" = "windows" ]; then python_cmd=python; fi
+    "$python_cmd" - "$app_dir" "$manifest_dir" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+app, out = map(Path, sys.argv[1:])
+manifest = json.loads((app / 'nsh.json').read_text(encoding='utf-8'))
+manifest['rust'] = ['../..', '../../packaged-panel']
+(out / 'nsh.json').write_text(json.dumps(manifest) + '\n', encoding='utf-8')
+PY
+    (cd "$app_dir" && nsh package --target "$target" -o "$out" "$manifest_dir")
+else
+    (cd "$app_dir" && nsh package --target "$target" -o "$out")
+fi
 
 app="$out/$name"
 if [ "$target" = macos ]; then
@@ -104,8 +134,6 @@ else
     server_dir="$app"
     provider_dir="$server_dir"
 fi
-work="$(mktemp -d "$out/.aleph-package.XXXXXX")"
-trap 'rm -rf -- "$work"' EXIT
 if [ "$target" = macos ]; then
     # Digest the nested executable after signing. Seal the outer bundle only
     # after the manifest, selector and all nested executables are final.
