@@ -7,6 +7,7 @@ import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, R
 import { TranscriptList } from "./chat/TranscriptList";
 import { Sessions } from "./Sessions";
 import { ContextSheet } from "./chat/ContextSheet";
+import { CanvasLibrary } from "./chat/CanvasLibrary";
 import { ConversationFiles } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
@@ -75,6 +76,8 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const fullscreen = signal<string | null>(null);
   const showContext = signal(false);
   const showFiles = signal(false);
+  const showCanvas = signal(false);
+  const canvasOpen = () => horizontalSizeClass() !== "compact" && showCanvas();
   const setFullscreen = (key: string | null) => {
     if (key) showContext.set(false);
     fullscreen.set(key);
@@ -173,6 +176,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       limited.set(false);
       showContext.set(false);
       showFiles.set(false);
+      showCanvas.set(false);
       setFullscreen(null);
     });
   };
@@ -336,6 +340,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     attachments.clear();
     composing = false;
     showFiles.set(false);
+    showCanvas.set(false);
     ++historyRequest;
     hasSessionRecord = false;
     model.reset(key ?? "");
@@ -481,10 +486,18 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           }} />
         </View>
       </If>
-      <View class="flex-1 min-w-0 gap-2 p-4">
+      <If when={canvasOpen()}>
+        <CanvasLibrary sdk={sdk} close={() => showCanvas.set(false)} />
+      </If>
+      <View class={canvasOpen() ? "hidden" : "flex-1 min-w-0 gap-2 p-4"}>
         <If when={!fullscreen()}>
           <View class="gap-1">
-            <Text class="text-muted-foreground">{sessionKey() ?? "New conversation"}</Text>
+            <View class="flex-row flex-wrap items-center gap-2">
+              <Text class="text-muted-foreground">{sessionKey() ?? "New conversation"}</Text>
+              <If when={horizontalSizeClass() !== "compact"}>
+                <Button onPress={() => showCanvas.set(true)}><Text>Open Canvas library</Text></Button>
+              </If>
+            </View>
             <If when={sessionKey()}>
               <View class="flex-row gap-2">
                 <Button accessibilityLabel="Start new conversation" disabled={!canChangeConversation()} onPress={() => switchConversation(null)}
