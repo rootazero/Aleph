@@ -111,8 +111,17 @@ impl MacOSPlatform {
         // is spawned lazily by `ensure_running` on the first real desktop call,
         // so subsystems that never touch the bridge (e.g. the presence reporter,
         // which only uses `system()`) do not fork an `AlephBridge` child.
-        let bridge = shared_bridge();
+        Self::with_bridge(shared_bridge())
+    }
 
+    /// Construct the companion's private client without consulting Core or
+    /// developer helper lookup paths.
+    #[must_use]
+    pub fn with_owned_helper(helper: std::path::PathBuf) -> Self {
+        Self::with_bridge(Arc::new(SwiftBridge::new_owned(helper)))
+    }
+
+    fn with_bridge(bridge: Arc<SwiftBridge>) -> Self {
         Self {
             screen: MacOSScreen::new(Arc::clone(&bridge)),
             automation: MacOSAutomation::new(),

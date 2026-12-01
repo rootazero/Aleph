@@ -27,7 +27,7 @@ pub trait ComputerUseAdmission: Send + Sync {
     ) -> Result<ComputerUseCall, ComputerUseError>;
 
     /// Pin a ready generation for preflight without triggering a cold start.
-    fn try_acquire_ready(&self) -> Option<ComputerUseCall> {
+    fn try_acquire_ready(self: Arc<Self>) -> Option<ComputerUseCall> {
         None
     }
 }
@@ -108,14 +108,21 @@ impl ComputerUseInvocation {
         deadline: Instant,
         validate: impl Fn() -> Result<(), ToolError> + Send + Sync + 'static,
     ) -> Self {
-        Self { name, admission, cancel, deadline, validate: Box::new(validate), call: OnceCell::new() }
+        Self {
+            name,
+            admission,
+            cancel,
+            deadline,
+            validate: Box::new(validate),
+            call: OnceCell::new(),
+        }
     }
 
     async fn ensure(&self, ready_only: bool) -> Result<(), ToolError> {
         self.call.get_or_try_init(|| async {
             (self.validate)()?;
             let call = if ready_only {
-                self.admission.try_acquire_ready().ok_or_else(|| ToolError::Execution {
+                self.admission.clone().try_acquire_ready().ok_or_else(|| ToolError::Execution {
                     name: self.name.clone(),
                     cause: "Observe the desktop before requesting an action that requires a native target.".into(),
                 })?
@@ -139,7 +146,10 @@ tokio::task_local! {
 
 pub fn current_call() -> Option<ComputerUseCall> {
     COMPUTER_USE_CALL.try_with(Clone::clone).ok().or_else(|| {
-        COMPUTER_USE_INVOCATION.try_with(|active| active.as_ref()?.call.get().cloned()).ok().flatten()
+        COMPUTER_USE_INVOCATION
+            .try_with(|active| active.as_ref()?.call.get().cloned())
+            .ok()
+            .flatten()
     })
 }
 

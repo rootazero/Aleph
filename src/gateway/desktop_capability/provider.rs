@@ -417,6 +417,10 @@ impl ComputerUseProvider {
 }
 #[async_trait]
 impl ComputerUseAdmission for ComputerUseProvider {
+    fn try_acquire_ready(self: Arc<Self>) -> Option<ComputerUseCall> {
+        ComputerUseProvider::try_acquire_ready(&self)
+    }
+
     async fn acquire(
         self: Arc<Self>,
         cancel: CancellationToken,
