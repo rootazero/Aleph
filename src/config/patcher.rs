@@ -187,6 +187,7 @@ pub struct ConfigPatcher {
     event_bus: Option<Arc<GatewayEventBus>>,
     /// Existing terminal source; wiring this context does not initialize it.
     terminal_source: Option<Arc<crate::capability::tool_adapters::TerminalCapabilitySource>>,
+    memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
 }
 
 impl ConfigPatcher {
@@ -200,6 +201,7 @@ impl ConfigPatcher {
             vault: None,
             event_bus: None,
             terminal_source: None,
+            memory_runtime: None,
         }
     }
 
@@ -228,6 +230,34 @@ impl ConfigPatcher {
     ) -> Self {
         self.terminal_source = Some(source);
         self
+    }
+
+    #[must_use]
+    pub fn with_memory_runtime(
+        mut self,
+        runtime: Arc<crate::memory::runtime::MemoryRuntime>,
+    ) -> Self {
+        self.memory_runtime = Some(runtime);
+        self
+    }
+
+    async fn reconcile_graph_recompute(&self, path: &str, result: &mut PatchResult) {
+        use crate::config::live_apply::GRAPH_RECOMPUTE_TARGET;
+        if !(dotted_prefix_matches(path, GRAPH_RECOMPUTE_TARGET)
+            || dotted_prefix_matches(GRAPH_RECOMPUTE_TARGET, path))
+        {
+            return;
+        }
+        let Some(runtime) = &self.memory_runtime else {
+            return;
+        };
+        match runtime.reconcile_graph_recompute().await {
+            Ok(true) => result.live_applied.push(GRAPH_RECOMPUTE_TARGET),
+            Ok(false) => {}
+            Err(error) => result
+                .warnings
+                .push(format!("Graph recompute live application failed: {error}")),
+        }
     }
 
     /// Get the config file path.
@@ -392,6 +422,8 @@ impl ConfigPatcher {
                     }
                 }
             }
+            self.reconcile_graph_recompute(&request.path, &mut result)
+                .await;
             return Ok(result);
         }
 
@@ -453,15 +485,17 @@ impl ConfigPatcher {
             "Config patch applied"
         );
 
-        // 15. Return PatchResult
-        Ok(PatchResult {
+        let mut result = PatchResult {
             success: true,
             applied_sections: vec![top_section],
             diff,
             health_check,
             warnings,
             live_applied,
-        })
+        };
+        self.reconcile_graph_recompute(&request.path, &mut result)
+            .await;
+        Ok(result)
     }
 
     /// Validate a candidate config document: JSON Schema → deserialize →

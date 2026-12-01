@@ -42,6 +42,7 @@ use crate::gateway::pty::TerminalResidual;
 use crate::sync_primitives::Arc;
 
 pub(crate) const TERMINAL_TARGET: &str = "policies.terminal";
+pub(crate) const GRAPH_RECOMPUTE_TARGET: &str = "memory.dreaming.graph_recompute";
 
 pub(crate) struct TerminalLiveApply(
     Result<Option<TerminalConfigReceipt>, TerminalResidual>,
@@ -189,7 +190,7 @@ pub(crate) fn apply_live_sections_without_terminal(
             // this function's return value (see `reload_impact::classify`'s
             // doc on the bare "policies" path).
             "policies.spend" => crate::spend::update_policy(cfg.policies.spend.clone()),
-            "policies.terminal" => continue,
+            TERMINAL_TARGET | GRAPH_RECOMPUTE_TARGET => continue,
             // `[search]`'s handle is a boot-installed `SearchHandle`: an
             // `ArcSwap` over the whole `SearchRegistry` plus the vault handle
             // the rebuild needs, because `SearchBackendConfig::api_key` is

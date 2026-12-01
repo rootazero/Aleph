@@ -55,6 +55,14 @@ async fn describe_mounted(
     let channel_cursor = if crate::gateway::caller_identity::caller_is_member() {
         None
     } else {
+        if let Some((descriptor, status)) = facade.describe_graph_recompute(&scope) {
+            let mut descriptor = wire_descriptor(&descriptor);
+            descriptor["provider_status"] = json!(status);
+            descriptions.push(CapabilityDescription {
+                descriptor,
+                schema: crate::memory::runtime::graph_recompute_status_schema(),
+            });
+        }
         host.describe_channels(&scope).await.map(|(cursor, rows)| {
             descriptions.extend(rows.into_iter().map(|row| {
                 let mut descriptor = wire_descriptor(&row.descriptor);
@@ -107,6 +115,53 @@ mod discovery_tests {
     use crate::capability::{ownership::OwnershipTree, projection_host::ProjectionHost};
     use crate::gateway::{channel::ChannelId, channel_registry::ChannelRegistry};
     use crate::sync_primitives::Arc;
+
+    #[tokio::test]
+    async fn graph_recompute_status_is_operator_only() {
+        use crate::gateway::caller_identity::CALLER_ROLE;
+        use crate::memory::runtime::{MemoryRuntime, MemoryRuntimeConfig};
+
+        let root = tempfile::tempdir().unwrap();
+        let ownership = Arc::new(OwnershipTree::new());
+        let memory = MemoryRuntime::new(
+            MemoryRuntimeConfig {
+                metadata_path: root.path().join("metadata.db"),
+                note_memory_dir: root.path().join("notes"),
+                retrieval_tuning: Default::default(),
+            },
+            ownership.clone(),
+        );
+        memory.start().await.unwrap();
+        let host =
+            ProjectionHost::mount_with_memory(Default::default(), ownership, memory.clone(), false);
+        let scope = Scope {
+            namespace: Some("aleph/resources".into()),
+            ..Scope::default()
+        };
+        let response = describe_mounted(Some(json!(1)), scope.clone(), &host).await;
+        let rows = response.result.unwrap();
+        let descriptor = &rows["capabilities"][0]["descriptor"];
+        assert_eq!(descriptor["id"], "aleph/resources/memory.graph.recompute");
+        assert_eq!(descriptor["provider_status"]["state"], "idle");
+        assert_eq!(descriptor["facets"]["callable"], false);
+        assert_eq!(rows["capabilities"][0]["schema"]["type"], "object");
+
+        let member = CALLER_ROLE
+            .scope(
+                Some("member".into()),
+                describe_mounted(Some(json!(2)), scope, &host),
+            )
+            .await;
+        assert_eq!(member.result.unwrap()["capabilities"], json!([]));
+        let wrong_scope = Scope {
+            namespace: Some("test".into()),
+            ..Scope::default()
+        };
+        let filtered = describe_mounted(Some(json!(3)), wrong_scope, &host).await;
+        assert_eq!(filtered.result.unwrap()["capabilities"], json!([]));
+        memory.stop().await.unwrap();
+        host.close_and_await().await;
+    }
 
     #[tokio::test]
     async fn mounted_webhook_discovery_uses_the_channel_source() {

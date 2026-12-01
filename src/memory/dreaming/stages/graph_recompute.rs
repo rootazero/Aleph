@@ -8,10 +8,12 @@
 use async_trait::async_trait;
 
 use crate::error::AlephError;
+use crate::memory::dreaming::recompute::{GraphRecomputeOwner, RecomputeOutcome};
 use crate::memory::dreaming::DreamContext;
 use crate::memory::notes::graph::relevance::{all_related, SignalWeights};
 use crate::memory::notes::graph::{community, insights, GraphIndex, GraphSnapshot};
 use crate::memory::notes::store::NoteStore;
+use crate::sync_primitives::Arc;
 
 use super::DreamStage;
 
@@ -20,7 +22,7 @@ const MINHASH_THRESHOLD: f32 = 0.82;
 /// Max MinHash similarity edges materialized per note (hub-explosion guard).
 const MINHASH_MAX_EDGES_PER_NODE: usize = 8;
 
-pub struct GraphRecomputeStage;
+pub struct GraphRecomputeStage(pub(crate) Arc<GraphRecomputeOwner>);
 
 #[async_trait]
 impl DreamStage for GraphRecomputeStage {
@@ -32,62 +34,88 @@ impl DreamStage for GraphRecomputeStage {
         ctx.notes.len() >= 2
     }
 
-    async fn execute(&self, ctx: DreamContext) -> Result<DreamContext, AlephError> {
-        // rust-doctor-disable-next-line excessive-clone
-        let agent_id = ctx.agent_id.clone();
-        // rust-doctor-disable-next-line excessive-clone
-        let store = ctx.indexer.store().clone();
-        let snapshot: GraphSnapshot = store.load_graph_snapshot(&agent_id).await?;
-
-        // CPU-bound compute off the async runtime.
-        let computed = super::compute_owned("graph recompute", move || compute(&snapshot)).await?;
-
-        // MinHash similarity edges (content-based; the structural snapshot has
-        // no bodies). Non-fatal: failure → skip, keep 5-signal edges.
-        let docs: Vec<(String, String)> = match async {
-            let entries = store.list_notes(&agent_id).await?;
-            let paths: Vec<String> = entries.into_iter().map(|e| e.path).collect();
-            let hydrated = store.get_notes_with_content(&agent_id, &paths).await?;
-            Ok::<_, AlephError>(hydrated.into_iter().map(|r| (r.path, r.content)).collect())
-        }
-        .await
-        {
-            Ok(d) => d,
-            Err(e) => {
-                tracing::debug!(error = %e, "graph recompute: body load failed, skipping minhash");
-                Vec::new()
+    async fn execute(&self, mut ctx: DreamContext) -> Result<DreamContext, AlephError> {
+        let outcome = self
+            .0
+            .recompute(ctx.agent_id.clone(), ctx.indexer.store().clone())
+            .await;
+        ctx.report.graph_recompute = Some(match outcome {
+            RecomputeOutcome::Published => "published".into(),
+            RecomputeOutcome::Skipped(reason) => format!("skipped: {reason:?}"),
+            RecomputeOutcome::Failed(error) => {
+                tracing::warn!(agent = %ctx.agent_id, %error, "graph recompute failed");
+                "failed".into()
             }
-        };
-
-        let related = if docs.len() >= 2 {
-            let mh = super::compute_owned("minhash", move || {
-                let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-                crate::memory::notes::graph::minhash::similarity_edges(
-                    &docs,
-                    MINHASH_THRESHOLD,
-                    MINHASH_MAX_EDGES_PER_NODE,
-                    threads,
-                )
-            })
-            .await?;
-            merge_related(computed.related, mh)
-        } else {
-            computed.related
-        };
-
-        store
-            .replace_graph_cache(&agent_id, &computed.cache)
-            .await?;
-        store
-            .replace_graph_insights(&agent_id, &computed.insights)
-            .await?;
-        store.replace_graph_related(&agent_id, &related).await?;
-        tracing::info!(agent = %agent_id, nodes = computed.node_count, "graph cache recomputed");
+        });
         Ok(ctx)
     }
 }
 
-struct Computed {
+pub(in crate::memory::dreaming) async fn compute_rows(
+    agent_id: &str,
+    store: &dyn NoteStore,
+) -> Result<Computed, AlephError> {
+    let snapshot: GraphSnapshot = store.load_graph_snapshot(agent_id).await?;
+
+    // CPU-bound compute off the async runtime.
+    let computed = super::compute_owned("graph recompute", move || compute(&snapshot)).await?;
+
+    // MinHash similarity edges (content-based; the structural snapshot has
+    // no bodies). Non-fatal: failure → skip, keep 5-signal edges.
+    let docs: Vec<(String, String)> = match async {
+        let entries = store.list_notes(&agent_id).await?;
+        let paths: Vec<String> = entries.into_iter().map(|e| e.path).collect();
+        let hydrated = store.get_notes_with_content(&agent_id, &paths).await?;
+        Ok::<_, AlephError>(hydrated.into_iter().map(|r| (r.path, r.content)).collect())
+    }
+    .await
+    {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::debug!(error = %e, "graph recompute: body load failed, skipping minhash");
+            Vec::new()
+        }
+    };
+
+    let related = if docs.len() >= 2 {
+        let mh = super::compute_owned("minhash", move || {
+            let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+            crate::memory::notes::graph::minhash::similarity_edges(
+                &docs,
+                MINHASH_THRESHOLD,
+                MINHASH_MAX_EDGES_PER_NODE,
+                threads,
+            )
+        })
+        .await?;
+        merge_related(computed.related, mh)
+    } else {
+        computed.related
+    };
+
+    Ok(Computed {
+        related,
+        ..computed
+    })
+}
+
+impl Computed {
+    pub(in crate::memory::dreaming) async fn publish(
+        self,
+        agent_id: &str,
+        store: &dyn NoteStore,
+    ) -> Result<(), AlephError> {
+        store.replace_graph_cache(agent_id, &self.cache).await?;
+        store
+            .replace_graph_insights(agent_id, &self.insights)
+            .await?;
+        store.replace_graph_related(agent_id, &self.related).await?;
+        tracing::info!(agent = %agent_id, nodes = self.node_count, "graph cache recomputed");
+        Ok(())
+    }
+}
+
+pub(in crate::memory::dreaming) struct Computed {
     /// `(node_path, community_id, cohesion, degree)`.
     cache: Vec<(String, usize, f32, usize)>,
     /// `(kind, json_payload)`.
