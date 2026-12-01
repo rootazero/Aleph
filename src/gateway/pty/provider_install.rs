@@ -18,15 +18,15 @@ const EXECUTABLE: &str = if cfg!(windows) {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ProviderInstallError {
-    #[error("terminal provider installation at {path}: {source}")]
+    #[error("provider installation at {path}: {source}")]
     Path { path: PathBuf, source: io::Error },
-    #[error("invalid terminal provider revision")]
+    #[error("invalid provider revision")]
     InvalidRevision,
-    #[error("invalid terminal provider manifest: {0}")]
+    #[error("invalid provider manifest: {0}")]
     Manifest(#[from] serde_json::Error),
-    #[error("terminal provider manifest revision, platform, protocol, or digest is invalid")]
+    #[error("provider manifest revision, platform, protocol, or digest is invalid")]
     Metadata,
-    #[error("terminal provider digest does not match its manifest")]
+    #[error("provider digest does not match its manifest")]
     Digest,
     #[error("{source}")]
     SelectedDefault {
@@ -145,6 +145,23 @@ pub(crate) fn resolve_graph_provider(
         "graph",
         executable,
         aleph_graph_provider_ipc::PROTOCOL_VERSION,
+    )
+}
+
+pub(crate) fn resolve_a2a_provider(
+    server_exe: &Path,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-a2a-provider.exe"
+    } else {
+        "aleph-a2a-provider"
+    };
+    resolve_provider(
+        server_exe,
+        Some(env!("ALEPH_VERSION")),
+        "a2a",
+        executable,
+        aleph_protocol::a2a_provider::A2A_PROVIDER_PROTOCOL,
     )
 }
 

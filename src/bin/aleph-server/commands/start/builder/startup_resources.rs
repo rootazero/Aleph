@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
-use super::super::helpers::{wait_for_graceful_shutdown, ShutdownRequest};
+use super::super::helpers::{ShutdownRequest, wait_for_graceful_shutdown};
 use crate::cli::Args;
 
 /// Keeps acquired startup resources reachable until common cleanup completes.
@@ -29,6 +29,7 @@ pub(in crate::commands::start) struct StartupResources {
         Option<Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>>,
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
+    a2a_outbound: Option<Arc<alephcore::a2a::provider::A2AProviderRuntime>>,
     a2a_bridge: Option<Arc<alephcore::a2a::adapter::server::AgentLoopBridge>>,
     a2a_workers: Vec<tokio::task::JoinHandle<()>>,
     channels: Option<Arc<alephcore::gateway::channel_registry::ChannelRegistry>>,
@@ -56,6 +57,7 @@ impl StartupResources {
             computer_use: None,
             terminal_source: None,
             a2a_registry: None,
+            a2a_outbound: None,
             a2a_bridge: None,
             a2a_workers: Vec::new(),
             channels: None,
@@ -182,6 +184,13 @@ impl StartupResources {
         result
     }
 
+    pub(in crate::commands::start) fn install_a2a_outbound(
+        &mut self,
+        outbound: Arc<alephcore::a2a::provider::A2AProviderRuntime>,
+    ) {
+        self.a2a_outbound = Some(outbound);
+    }
+
     pub(in crate::commands::start) fn install_a2a_bridge(
         &mut self,
         bridge: Arc<alephcore::a2a::adapter::server::AgentLoopBridge>,
@@ -298,12 +307,16 @@ impl StartupResources {
                 *worker = None;
             }
         }
+        if let Some(registry) = self.a2a_registry.take() {
+            registry.close().await;
+        }
+        if let Some(outbound) = &self.a2a_outbound {
+            outbound.close().await;
+            self.a2a_outbound = None;
+        }
         if let Some(bridge) = &self.a2a_bridge {
             bridge.close_and_await().await;
             self.a2a_bridge = None;
-        }
-        if let Some(registry) = &self.a2a_registry {
-            registry.close().await;
         }
         for worker in &self.a2a_workers {
             worker.abort();
@@ -425,7 +438,10 @@ impl StartupResources {
                 } else {
                     Some(AlephError::other(format!(
                         "projection host did not quiesce: source_joined={}, applier_joined={}, source_failed={}, applier_failed={}",
-                        outcome.source_joined, outcome.applier_joined, outcome.source_failed, outcome.applier_failed
+                        outcome.source_joined,
+                        outcome.applier_joined,
+                        outcome.source_failed,
+                        outcome.applier_failed
                     )))
                 }
             }
@@ -803,10 +819,12 @@ mod tests {
             let result = owner
                 .finish(Err::<(), _>(AlephError::other("registration rejected")))
                 .await;
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains("registration rejected"));
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("registration rejected")
+            );
             assert_eq!(runtime.status().state, MemoryState::Off);
             let status = host.diagnostic_status();
             assert_eq!(
@@ -836,10 +854,12 @@ mod tests {
         let result = owner
             .finish(Err::<(), _>(AlephError::other("original startup failure")))
             .await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("original startup failure"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("original startup failure")
+        );
         assert_eq!(
             runtime.status().state,
             MemoryState::Off,

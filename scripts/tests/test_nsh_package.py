@@ -4,6 +4,7 @@ The macOS integration tests inspect the signed bundle and archive. The
 Windows regression uses stub tools to exercise installer replacement.
 """
 
+import hashlib
 import json
 import os
 import plistlib
@@ -66,7 +67,7 @@ class WindowsInstaller(unittest.TestCase):
             out = root / "release output"
             server = root / "aleph-server.exe"
             server.write_text("server")
-            for kind in ("terminal", "webhook", "graph"):
+            for kind in ("terminal", "computer-use", "webhook", "graph", "a2a"):
                 (root / f"aleph-{kind}-provider.exe").write_text(kind)
             stubs = {
                 tools / "nsh": 'out=${@: -1}\nmkdir -p "$out/Aleph"\ntouch "$out/Aleph.iss"\necho stale > "$out/Aleph-setup.exe"',
@@ -87,14 +88,18 @@ class WindowsInstaller(unittest.TestCase):
                 ["bash", str(SCRIPT), "--target", "windows", "--out", str(out),
                  "--server", str(server),
                  "--provider", str(root / "aleph-terminal-provider.exe"),
+                 "--computer-use-provider", str(root / "aleph-computer-use-provider.exe"),
                  "--webhook-provider", str(root / "aleph-webhook-provider.exe"),
-                 "--graph-provider", str(root / "aleph-graph-provider.exe")],
+                 "--graph-provider", str(root / "aleph-graph-provider.exe"),
+                 "--a2a-provider", str(root / "aleph-a2a-provider.exe")],
                 env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
                      "SYSTEMROOT": str(root)},
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((out / "Aleph-setup.exe").read_bytes(), server.read_bytes())
+            bundled = out / "Aleph" / "aleph-providers" / "a2a" / VERSION
+            self.assertEqual((bundled / "aleph-a2a-provider.exe").read_bytes(), b"a2a")
 
 
 @unittest.skipUnless(sys.platform == "darwin", "the macOS package is checked on macOS")
@@ -108,15 +113,17 @@ class MacosPackage(unittest.TestCase):
         bridge = work / "AlephBridge"
         tiny_executable(server)
         tiny_executable(bridge)
-        for kind in ("terminal", "webhook", "graph"):
+        for kind in ("terminal", "computer-use", "webhook", "graph", "a2a"):
             tiny_executable(work / f"aleph-{kind}-provider")
         cls.result = subprocess.run(
             [
                 "bash", str(SCRIPT), "--target", "macos", "--out", str(cls.out),
                 "--server", str(server), "--bridge", str(bridge),
                 "--provider", str(work / "aleph-terminal-provider"),
+                "--computer-use-provider", str(work / "aleph-computer-use-provider"),
                 "--webhook-provider", str(work / "aleph-webhook-provider"),
                 "--graph-provider", str(work / "aleph-graph-provider"),
+                "--a2a-provider", str(work / "aleph-a2a-provider"),
             ],
             cwd=ROOT,
             capture_output=True,
@@ -142,6 +149,17 @@ class MacosPackage(unittest.TestCase):
         root = self.app / "Contents/Resources/aleph-providers/graph"
         self.assertEqual((root / "default-revision").read_text().strip(), VERSION)
         executable = root / VERSION / "aleph-graph-provider"
+        subprocess.run(["codesign", "--verify", "--strict", str(executable)], check=True)
+        with tarfile.open(self.archive()) as archive:
+            self.assertIn(executable.relative_to(self.app.parent).as_posix(), archive.getnames())
+
+    def test_bundle_carries_the_release_paired_signed_a2a_companion(self):
+        root = self.app / "Contents/Resources/aleph-providers/a2a"
+        self.assertFalse((root / "default-revision").exists())
+        executable = root / VERSION / "aleph-a2a-provider"
+        manifest = json.loads((executable.parent / "manifest.json").read_text())
+        self.assertEqual(manifest["revision"], VERSION)
+        self.assertEqual(manifest["sha256"], hashlib.sha256(executable.read_bytes()).hexdigest())
         subprocess.run(["codesign", "--verify", "--strict", str(executable)], check=True)
         with tarfile.open(self.archive()) as archive:
             self.assertIn(executable.relative_to(self.app.parent).as_posix(), archive.getnames())
