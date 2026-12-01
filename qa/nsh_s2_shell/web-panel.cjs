@@ -2236,12 +2236,23 @@ async function run(fixturePath) {
 
     const bookmark = fixture.preview_bookmarks ? '/dashboard/logs' : LOG_BOOKMARK;
     const entry = fixture.gateway_logs ? bookmark : PANEL_PATH;
-    // Observe the runtime's own WASM request during navigation.
+    // Capture the runtime's own Wasm response, which can exceed Chromium's default body buffer.
+    const network = await context.newCDPSession(page);
+    const wasmResource = 32 * 1024 * 1024;
+    await network.send('Network.enable', {
+      maxResourceBufferSize: wasmResource,
+      maxTotalBufferSize: 2 * wasmResource,
+    });
+    const isPanelWasm = (address) => {
+      const url = new URL(address);
+      return url.origin === fixture.origin && /^\/v1\/panel\/nsh(?:\.[a-f0-9]+)?\.wasm$/.test(url.pathname);
+    };
+    const wasmRequests = new Map();
+    network.on('Network.responseReceived', ({ requestId, response }) => {
+      if (isPanelWasm(response.url)) wasmRequests.set(response.url, requestId);
+    });
     const [wasmResponse, response] = await Promise.all([
-      page.waitForResponse((candidate) => {
-        const url = new URL(candidate.url());
-        return url.origin === fixture.origin && /^\/v1\/panel\/nsh(?:\.[a-f0-9]+)?\.wasm$/.test(url.pathname);
-      }, { timeout: 30000 }),
+      page.waitForResponse((candidate) => isPanelWasm(candidate.url()), { timeout: 30000 }),
       page.goto(`${fixture.origin}${entry}`),
     ]);
     if (fixture.preview_bookmarks && fixture.gateway_logs) {
@@ -2255,7 +2266,13 @@ async function run(fixturePath) {
     assert.equal(wasmResponse.status(), 200);
     const wasmMime = wasmResponse.headers()['content-type'];
     assert.equal(wasmMime, 'application/wasm');
-    const wasm = await wasmResponse.body();
+    await wasmResponse.finished();
+    const requestId = wasmRequests.get(wasmResponse.url());
+    assert.ok(requestId, 'Chromium did not report the runtime Wasm request');
+    const { body, base64Encoded } = await network.send('Network.getResponseBody', { requestId });
+    await network.detach();
+    assert.equal(base64Encoded, true);
+    const wasm = Buffer.from(body, 'base64');
     assert.deepEqual(wasm.subarray(0, 8), Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
     step('nsh_wasm', {
       path: new URL(wasmResponse.url()).pathname, width, mime: wasmMime,
