@@ -182,6 +182,16 @@ async def measure(root, gateway, companion, count, lifecycle):
     async with await asyncio.start_server(fixture.handle, HOST, 0) as model:
         port = socket_port()
         env = configure(root, port, model.sockets[0].getsockname()[1], count)
+        markdown_tool = "qa-markdown-cli"
+        if companion and lifecycle:
+            directory = root / "home/.aleph/skills" / markdown_tool
+            directory.mkdir()
+            (directory / "SKILL.md").write_text(
+                f"---\nname: {markdown_tool}\ndescription: QA Markdown CLI declaration\n"
+                "metadata:\n  requires:\n    bins: [echo]\n  aleph: {}\n---\n"
+                "Run echo with the requested fixture message.\n",
+                encoding="utf-8",
+            )
         with (root / "gateway.log").open("wb") as log:
             started = time.monotonic()
             process = await asyncio.create_subprocess_exec(
@@ -203,6 +213,11 @@ async def measure(root, gateway, companion, count, lifecycle):
                         assert all(command["name"] != "skills-qa" for command in commands["commands"])
                         assert not skill_children(process.pid)
                     result["first_turn_ms"] = await chat(rpc, fixture, "First Skills QA turn", True)
+                    if companion and lifecycle:
+                        offered = {tool["name"] for tool in fixture.turns[0]["tools"]}
+                        assert markdown_tool in offered, offered
+                        assert "skills-qa" not in offered, offered
+                        result["markdown_cli_first_turn"] = True
                     result["first_use"] = await sample(process.pid)
                     result["warm_turn_ms"] = await chat(rpc, fixture, "Warm Skills QA turn", True)
                     result["warm"] = await sample(process.pid)
@@ -249,6 +264,9 @@ async def measure(root, gateway, companion, count, lifecycle):
                         result["disabled"] = await sample(process.pid)
                         if lifecycle:
                             await chat(rpc, fixture, "Disabled Skills QA turn", False)
+                            offered = {tool["name"] for tool in fixture.turns[-1]["tools"]}
+                            assert markdown_tool not in offered, offered
+                            result["markdown_cli_withdrawn"] = True
                             enabled = await patch(rpc, enabled=True)
                             assert TARGET in enabled["live_applied"], enabled
                             assert not skill_children(process.pid)
