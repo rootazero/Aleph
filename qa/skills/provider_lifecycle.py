@@ -252,7 +252,18 @@ async def measure(root, gateway, companion, count, lifecycle):
                             enabled = await patch(rpc, enabled=True)
                             assert TARGET in enabled["live_applied"], enabled
                             assert not skill_children(process.pid)
-                            await chat(rpc, fixture, "Re-enabled Skills QA turn", True)
+                            usage_path = root / "home/.aleph/skills/.usage.json"
+
+                            def skill_uses():
+                                if not usage_path.exists():
+                                    return 0
+                                usage = json.loads(usage_path.read_text(encoding="utf-8"))
+                                return usage.get("skills-qa", {}).get("use_count", 0)
+
+                            prior_uses = skill_uses()
+                            await chat(rpc, fixture, "/skills-qa inspect the fixture", True)
+                            assert skill_uses() == prior_uses + 1, "cold slash selection did not record use"
+                            result["cold_slash"] = True
                             running = skill_children(process.pid)
                             assert len(running) == 1, running
                             crashed = running[0]
