@@ -934,7 +934,8 @@ mod tests {
         }
         async fn wait_for_exit(&self) -> bool {
             let mut rx = self.exit.subscribe();
-            rx.wait_for(|e| *e).await.is_ok()
+            let exited = rx.wait_for(|e| *e).await.is_ok();
+            exited
         }
         async fn stop_and_reap(&self, _budget: Duration) -> Result<(), String> {
             if self.reap_ok.load(Ordering::SeqCst) {
