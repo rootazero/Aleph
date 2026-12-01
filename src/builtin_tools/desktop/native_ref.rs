@@ -65,6 +65,9 @@ impl DesktopTool {
             Ok(record) => record,
             Err(error) => return element_ref::token_error_output(&error),
         };
+        if let Err(error) = crate::capability::computer_use::ensure_current_call(true).await {
+            return element_ref::reference_error_output("stale_reference", error.to_string());
+        }
         let target = match app_for_reference(platform.as_ref(), record.pid).await {
             Ok(app) => app,
             Err(output) => return output,
@@ -179,8 +182,9 @@ impl DesktopTool {
             mutation,
         };
         let worker_platform = platform.clone();
+        let provider_call = crate::capability::computer_use::current_call();
         let (caller, caller_lifetime) = tokio::sync::oneshot::channel::<()>();
-        let result = tokio::spawn(async move {
+        let worker = async move {
             let _session_guard = session_guard;
             if (desktop_rpc.is_none() || approved_once) && invocation.as_ref().is_some_and(|approval| {
                 approval.validate_before_dispatch().is_err()
@@ -252,7 +256,11 @@ impl DesktopTool {
                 }) => {
                     // The caller can receive an error without releasing the PID
                     // fence. The target may still be executing the AX message.
-                    tokio::spawn(hold_until_process_exits(worker_platform, target, pending));
+                    let provider_call = crate::capability::computer_use::current_call();
+                    tokio::spawn(crate::capability::computer_use::scope_optional_call(
+                        provider_call,
+                        hold_until_process_exits(worker_platform, target, pending),
+                    ));
                     refusal(
                         AxReferenceError::ActionOutcomeUnknown,
                         "The AX mutation may still be running. A fresh snapshot of this PID is blocked until the originating process exits.",
@@ -260,7 +268,11 @@ impl DesktopTool {
                 }
                 Err(error) => element_ref::driver_error_output(error),
             }
-        })
+        };
+        let result = tokio::spawn(crate::capability::computer_use::scope_optional_call(
+            provider_call,
+            worker,
+        ))
         .await;
         drop(caller_lifetime);
         let mut output = match result {

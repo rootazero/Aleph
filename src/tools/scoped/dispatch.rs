@@ -1794,23 +1794,20 @@ impl ScopedToolService {
                             ToolExecutionInputEvidence::PublicJson(input.clone())
                         };
                         let entry_cancel = settlement_cancel.clone();
-                        let computer_use = if let Some(provider) = &entry.computer_use {
-                            Self::validate_entry_after_journal(registry.as_deref(), &lease, &facade, &backend_lease, &entry_cancel)?;
-                            let call = provider.clone().acquire(
+                        let computer_use = entry.computer_use.as_ref().map(|provider| {
+                            let registry = registry.clone();
+                            let lease = lease.clone();
+                            let facade = facade.clone();
+                            let backend_lease = backend_lease.clone();
+                            let cancel = entry_cancel.clone();
+                            Arc::new(crate::capability::computer_use::ComputerUseInvocation::new(
+                                entry.descriptor.name.clone(),
+                                provider.clone(),
                                 entry_cancel.clone(),
                                 tokio::time::Instant::from_std(deadline),
-                            ).await.map_err(|error| match error {
-                                crate::capability::computer_use::ComputerUseError::Cancelled =>
-                                    ToolError::Cancelled { name: entry.descriptor.name.clone() },
-                                error => ToolError::Execution {
-                                    name: entry.descriptor.name.clone(),
-                                    cause: error.to_string(),
-                                },
-                            })?;
-                            Some(call)
-                        } else {
-                            None
-                        };
+                                move || Self::validate_entry_after_journal(registry.as_deref(), &lease, &facade, &backend_lease, &cancel),
+                            ))
+                        });
                         let invocation = crate::gateway::desktop_capability::scope_desktop_invocation(
                             desktop_invocation,
                             desktop_capture,
@@ -1843,12 +1840,16 @@ impl ScopedToolService {
                                 None => invocation.await,
                             }
                         };
-                        let invocation = async {
-                            match computer_use.as_ref() {
-                                Some(call) => crate::capability::computer_use::scope_call(call.clone(), invocation).await,
-                                None => invocation.await,
-                            }
-                        };
+                        let defer_to_desktop_action = entry.descriptor.name == "desktop";
+                        let invocation = crate::capability::computer_use::scope_invocation(
+                            computer_use,
+                            async {
+                                if !defer_to_desktop_action {
+                                    crate::capability::computer_use::ensure_current_call(false).await?;
+                                }
+                                invocation.await
+                            },
+                        );
                         let result = ExecutionJournal::invoke(
                             journal,
                             target,

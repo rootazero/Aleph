@@ -793,6 +793,15 @@ Pythonic action script — UI-TARS-finetuned models can emit `script` containing
             return Ok(out);
         }
 
+        // Target binding and approval cards may read the native desktop. Only
+        // a successful observation may have started this generation already.
+        if args.action != "batch" {
+            let needs_native_target = classify_approval(&args).is_some();
+            if let Err(error) = crate::capability::computer_use::ensure_current_call(needs_native_target).await {
+                return Ok(DesktopOutput::failed(error.to_string()));
+            }
+        }
+
         // 1.6 Blocked-app guard: never drive a credential vault. Leaf mutating
         //     actions only — batch sub-actions re-enter call() and get checked
         //     individually against the then-current frontmost app.
