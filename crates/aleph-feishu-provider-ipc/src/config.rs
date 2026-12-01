@@ -1,12 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::fmt;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Region {
-    Feishu,
-    Lark,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TransportShape {
     WebSocket,
@@ -19,12 +13,15 @@ pub enum TransportShape {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FeishuConfigShape {
-    pub region: Region,
+    pub endpoint: String,
     pub transport: TransportShape,
 }
 
 impl FeishuConfigShape {
     pub fn is_valid(&self) -> bool {
+        if Self::canonical_endpoint(&self.endpoint).is_none() {
+            return false;
+        }
         match &self.transport {
             TransportShape::WebSocket => true,
             TransportShape::Webhook { host, path, .. } => {
@@ -38,6 +35,31 @@ impl FeishuConfigShape {
                     && !path.chars().any(char::is_control)
             }
         }
+    }
+
+    /// Validate offline and canonicalize the endpoint shared by Core authority and transport.
+    pub fn canonical_endpoint(endpoint: &str) -> Option<String> {
+        if endpoint.len() > 2048
+            || endpoint
+                .chars()
+                .any(|c| c.is_whitespace() || c.is_control())
+            || endpoint.contains('\\')
+        {
+            return None;
+        }
+        let (scheme, rest) = endpoint.split_once("://")?;
+        if !(scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https")) {
+            return None;
+        }
+        let authority = rest.split(['/', '?', '#']).next()?;
+        if authority.is_empty() || authority.contains('@') {
+            return None;
+        }
+        let url = url::Url::parse(endpoint).ok()?;
+        if url.host().is_none() || url.query().is_some() || url.fragment().is_some() {
+            return None;
+        }
+        Some(url.as_str().trim_end_matches('/').to_owned())
     }
 }
 
@@ -125,5 +147,28 @@ impl FeishuActivation {
             && [&self.verification_token, &self.encrypt_key]
                 .into_iter()
                 .all(|field| field.as_ref().is_none_or(|value| value.len() <= 4096))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FeishuConfigShape;
+
+    #[test]
+    fn effective_endpoint_preserves_prefix_and_rejects_ambiguous_urls() {
+        assert_eq!(
+            FeishuConfigShape::canonical_endpoint("HTTPS://Example.Test:443/proxy/"),
+            Some("https://example.test/proxy".into())
+        );
+        for endpoint in [
+            "https:///example.test",
+            "https://user:password@example.test/",
+            "https://example.test/path?token=x",
+            "https://example.test/#fragment",
+            "https://example.test\\path",
+            "file:///tmp/provider",
+        ] {
+            assert_eq!(FeishuConfigShape::canonical_endpoint(endpoint), None);
+        }
     }
 }

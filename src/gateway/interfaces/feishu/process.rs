@@ -47,6 +47,7 @@ pub(crate) struct FeishuProcess {
     connection: Option<Arc<Duplex>>,
     monitor: Option<JoinHandle<()>>,
     stopping: CancellationToken,
+    cleanup_unproved: bool,
     owner: ChildOwner,
 }
 
@@ -97,6 +98,7 @@ impl FeishuProcess {
     pub(crate) async fn prepare(
         artifact: FeishuArtifact,
         shape: FeishuConfigShape,
+        staging: Arc<tempfile::TempDir>,
     ) -> ChannelResult<Self> {
         if !shape.is_valid() {
             return Err(ChannelError::ConfigError(
@@ -138,12 +140,21 @@ impl FeishuProcess {
             .zip(child.stdin.take())
             .map(|(reader, writer)| PrivatePipes { reader, writer });
         let kill = CancellationToken::new();
-        let task = tokio::spawn(own_child(
-            child,
-            kill.clone(),
-            #[cfg(windows)]
-            job,
-        ));
+        let child_kill = kill.clone();
+        let task = tokio::spawn(async move {
+            let result = own_child(
+                child,
+                child_kill,
+                #[cfg(windows)]
+                job,
+            )
+            .await;
+            if result.is_err() {
+                // The directory may still be in use if the OS could not prove exit.
+                std::mem::forget(staging);
+            }
+            result
+        });
         let mut owner = ChildOwner {
             kill,
             task: Some(task),
@@ -163,6 +174,7 @@ impl FeishuProcess {
             connection: None,
             monitor: None,
             stopping: CancellationToken::new(),
+            cleanup_unproved: false,
             owner,
         };
         let compatibility = Compatibility::local();
@@ -204,6 +216,7 @@ impl FeishuProcess {
         // A dropped activation future must retire the child, even while its
         // FeishuProcess remains owned by the caller.
         let cancel_on_drop = self.owner.kill.clone().drop_guard();
+        self.cleanup_unproved = true;
         let result = self
             .exchange(
                 RequestId(2),
@@ -212,6 +225,9 @@ impl FeishuProcess {
                 lifecycle_deadline,
             )
             .await;
+        if matches!(result, Ok(ProviderReply::Rejected)) {
+            self.cleanup_unproved = false;
+        }
         if !matches!(result, Ok(ProviderReply::Activated)) {
             self.abort().await?;
             return Err(failure("Feishu provider activation failed"));
@@ -270,11 +286,20 @@ impl FeishuProcess {
         } else {
             false
         };
+        if orderly {
+            self.cleanup_unproved = false;
+        }
         self.pipes.take();
         let result = self.owner.finish(orderly, deadline).await;
         self.finish_monitor().await;
         cancel_on_drop.disarm();
-        result
+        result?;
+        if self.cleanup_unproved {
+            return Err(failure(
+                "Feishu provider platform cleanup was not acknowledged",
+            ));
+        }
+        Ok(())
     }
 
     async fn abort(&mut self) -> ChannelResult<()> {
@@ -356,4 +381,38 @@ fn launch_error(_: impl std::fmt::Display) -> ChannelError {
 
 fn failure(message: &'static str) -> ChannelError {
     ChannelError::Internal(message.into())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reaping_cannot_discharge_unproved_platform_cleanup() {
+        let mut process = FeishuProcess {
+            artifact: FeishuArtifactIdentity {
+                revision: "test".into(),
+                digest: [0; 32],
+            },
+            binding: BindingId::fresh(),
+            pipes: None,
+            connection: None,
+            monitor: None,
+            stopping: CancellationToken::new(),
+            cleanup_unproved: true,
+            owner: ChildOwner {
+                kill: CancellationToken::new(),
+                task: Some(tokio::spawn(async { Ok(()) })),
+                cleanup_failed: false,
+            },
+        };
+        for _ in 0..2 {
+            let error = process.shutdown().await.unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("platform cleanup was not acknowledged"));
+            assert!(process.owner.task.is_none());
+            assert!(!process.owner.cleanup_failed);
+        }
+    }
 }

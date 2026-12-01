@@ -379,6 +379,8 @@ pub struct ChannelRegistry {
     /// Per-channel *intent* (see [`DesiredChannelState`]). Written only by the
     /// lifecycle methods on this type, read by the health monitor.
     desired_state: RwLock<HashMap<ChannelId, DesiredChannelState>>,
+    feishu_reconcile: tokio::sync::Mutex<()>,
+    feishu_source: Option<(Arc<tokio::sync::RwLock<crate::Config>>, Arc<super::security::SharedTokenManager>, Arc<super::channel_policy::ChannelPolicyProjection>)>,
 }
 
 impl ChannelRegistry {
@@ -410,6 +412,8 @@ impl ChannelRegistry {
             source_revision: AtomicU64::new(0),
             descriptor_revision: AtomicU64::new(0),
             desired_state: RwLock::new(HashMap::new()),
+            feishu_source: None,
+            feishu_reconcile: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -1018,6 +1022,218 @@ impl ChannelRegistry {
             })),
         }))
     }
+    pub fn with_feishu_source(
+        mut self,
+        config: Arc<tokio::sync::RwLock<crate::Config>>,
+        vault: Arc<super::security::SharedTokenManager>,
+        policy: Arc<super::channel_policy::ChannelPolicyProjection>,
+    ) -> Self {
+        self.feishu_source = Some((config, vault, policy));
+        self
+    }
+
+    /// Fence historical outbox rows before this host can publish or drain Feishu.
+    pub fn prepare_feishu_outbox(&self, aliases: &[ChannelId]) -> ChannelResult<()> {
+        if let Some(store) = &self.delivery_store {
+            for id in std::iter::once(ChannelId::new("feishu")).chain(aliases.iter().cloned()) {
+                store.retire_unproved_feishu(id.as_str()).map_err(|_| {
+                    ChannelError::Internal("Feishu outbox policy persistence failed".into())
+                })?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn refresh_feishu_providers(
+        self: &Arc<Self>,
+        target: Option<&str>,
+    ) -> Vec<(ChannelId, String)> {
+        let Some((config, vault, policy)) = &self.feishu_source else { return Vec::new(); };
+        use super::handlers::channel::inject_channel_secrets;
+        use super::channel_policy::parse_channel_activation_policy;
+        let instances = config.read().await.resolved_channels();
+        let mut failures = Vec::new();
+        let declarations: std::collections::HashSet<_> = instances.iter()
+            .filter(|instance| instance.channel_type == "feishu")
+            .map(|instance| ChannelId::new(&instance.id)).collect();
+        let entries = self.list().await;
+        for entry in entries.into_iter().filter(|entry| entry.channel_type == "feishu") {
+            if target.is_none_or(|target| target == entry.id.as_str()) && !declarations.contains(&entry.id) {
+                if let Err(error) = self.remove_managed_channel(&entry.id).await {
+                    failures.push((entry.id, error.to_string()));
+                }
+            }
+        }
+        for instance in instances.into_iter().filter(|instance| instance.channel_type == "feishu"
+            && target.is_none_or(|target| target == instance.id)) {
+            let id = ChannelId::new(&instance.id);
+            let declared = instance.config;
+            let mut resolved = declared.clone();
+            inject_channel_secrets(id.as_str(), &mut resolved, vault);
+            let result = if crate::ChannelInstanceConfig::is_explicitly_disabled(&declared) {
+                self.publish_disabled_feishu(&id).await.map(|_| ())
+            } else {
+                match parse_channel_activation_policy("feishu", &resolved, &declared) {
+                    Ok((activation, pair_loop)) => self.start_configured_feishu(&id, resolved, || {
+                        policy.set_activation(id.as_str(), activation, pair_loop);
+                    }).await,
+                    Err(error) => Err(ChannelError::ConfigError(error.to_string())),
+                }
+            };
+            if let Err(error) = result {
+                failures.push((id, error.to_string()));
+            }
+        }
+        failures
+    }
+
+    pub async fn register_feishu(
+        self: &Arc<Self>,
+        id: &ChannelId,
+        config: serde_json::Value,
+        enabled: bool,
+    ) -> ChannelResult<ChannelId> {
+        if !enabled { return self.publish_disabled_feishu(id).await; }
+        let (channel, contract, ownership) = self.configured_feishu(id, config)?;
+        self.publish_bound_channel(channel, contract, ownership, ChannelInitialState::Cold, true)
+            .await.map_err(|error| ChannelError::Internal(error.to_string()))
+    }
+
+    async fn publish_disabled_feishu(self: &Arc<Self>, id: &ChannelId) -> ChannelResult<ChannelId> {
+        use crate::capability::descriptor::ProjectionMetadata;
+        use crate::capability::ownership::{LifetimeScope, OwnerRef};
+        self.prepare_feishu_outbox(std::slice::from_ref(id))?;
+        let ownership = self.webhook_ownership.clone().ok_or_else(|| ChannelError::Internal("Gateway channel ownership source unavailable".into()))?;
+        let contract = ChannelLifecycleContract::new(
+            OwnerRef::Runtime, LifetimeScope::Runtime, VisibilityScope::default(),
+            binding::ChannelLifecycleDeclarationV1::bridge_schema(), ProjectionMetadata::default(),
+        ).map_err(|error| ChannelError::Internal(error.to_string()))?;
+        let adapter = Box::new(super::interfaces::feishu::bound::DisabledFeishu::new(id.clone()).await);
+        if self.contains(id).await {
+            self.replace_bound_channel(id, adapter, contract, ownership, ChannelInitialState::Disabled).await
+        } else {
+            self.publish_bound_channel(adapter, contract, ownership, ChannelInitialState::Disabled, true).await
+        }.map_err(|error| ChannelError::Internal(error.to_string()))
+    }
+
+    fn configured_feishu(
+        &self,
+        id: &ChannelId,
+        config: serde_json::Value,
+    ) -> ChannelResult<(Box<dyn Channel>, ChannelLifecycleContract, Arc<OwnershipTree>)> {
+        use crate::capability::descriptor::ProjectionMetadata;
+        use crate::capability::ownership::{LifetimeScope, OwnerRef};
+        use super::interfaces::feishu::{FeishuConfig, bound::{FeishuBoundChannel, FeishuProjection}};
+        self.prepare_feishu_outbox(std::slice::from_ref(id))?;
+        let config: FeishuConfig = serde_json::from_value(config)
+            .map_err(|_| ChannelError::ConfigError("Invalid Feishu configuration".into()))?;
+        let ownership = self.webhook_ownership.clone().ok_or_else(|| {
+            ChannelError::Internal("Gateway channel ownership source unavailable".into())
+        })?;
+        let projection = FeishuProjection::resolve(id, &config, Vec::new(), [])?;
+        let mut contract = ChannelLifecycleContract::new(
+            OwnerRef::Runtime, LifetimeScope::Runtime, VisibilityScope::default(),
+            binding::ChannelLifecycleDeclarationV1::bridge_schema(), ProjectionMetadata::default(),
+        ).map_err(|error| ChannelError::Internal(error.to_string()))?
+            .with_ingress_authority(projection.ingress.clone())
+            .with_delivery_authority(projection.delivery.clone());
+        let server = std::env::current_exe().map_err(|error| ChannelError::Internal(error.to_string()))?;
+        let channel = FeishuBoundChannel::new(id.clone(), projection, server, None);
+        if let Some(stream) = channel.reply_transport() {
+            contract = contract.with_reply_stream(stream);
+        }
+        Ok((Box::new(channel), contract, ownership))
+    }
+
+    async fn saved_feishu_config(&self, id: &ChannelId) -> Option<(serde_json::Value, serde_json::Value)> {
+        let (config, vault, _) = self.feishu_source.as_ref()?;
+        let mut declared = config.read().await.channels.get(id.as_str())?.clone();
+        if crate::ChannelInstanceConfig::declared_type(id.as_str(), &declared) != Some("feishu")
+            || crate::ChannelInstanceConfig::is_explicitly_disabled(&declared) {
+            return None;
+        }
+        if let Some(fields) = declared.as_object_mut() {
+            fields.remove("type");
+        }
+        let mut resolved = declared.clone();
+        super::handlers::channel::inject_channel_secrets(id.as_str(), &mut resolved, vault);
+        Some((declared, resolved))
+    }
+
+    pub(crate) async fn start_configured_feishu(
+        self: &Arc<Self>,
+        id: &ChannelId,
+        config: serde_json::Value,
+        install_policy: impl FnOnce(),
+    ) -> ChannelResult<()> {
+        use super::interfaces::feishu::bound::FeishuBoundChannel;
+        let _reconcile = self.feishu_reconcile.lock().await;
+        let current = || async {
+            if self.feishu_source.is_none() || self.saved_feishu_config(id).await.is_some_and(|(_, saved)| saved == config) {
+                Ok(())
+            } else {
+                Err(ChannelError::Busy("Feishu saved intent changed".into()))
+            }
+        };
+        current().await?;
+        let configured = self.configured_feishu(id, config.clone());
+        let (mut channel, contract, ownership) = match configured {
+            Ok(candidate) => candidate,
+            Err(error) => {
+                if self.contains(id).await { self.stop_channel(id).await?; }
+                return Err(error);
+            }
+        };
+        let candidate = channel.as_any_mut().and_then(|adapter| adapter.downcast_mut::<FeishuBoundChannel>()).expect("configured Feishu adapter");
+        let incumbent = self.channels.read().await.get(id).map(|entry| entry.channel.clone());
+        let prior = if let Some(incumbent) = &incumbent {
+            incumbent.read().await.as_any().and_then(|adapter| adapter.downcast_ref::<FeishuBoundChannel>())
+                .and_then(|adapter| adapter.artifact().cloned())
+        } else { None };
+        let preflight = candidate.preflight().await;
+        current().await?;
+        if let Err(error) = preflight {
+            let compatible = if let Some(incumbent) = incumbent {
+                incumbent.read().await.as_any().and_then(|adapter| adapter.downcast_ref::<FeishuBoundChannel>())
+                    .is_some_and(|old| old.preserves_authorization(candidate))
+            } else { false };
+            if !compatible && self.contains(id).await { self.stop_channel(id).await?; }
+            return Err(error);
+        }
+        if self.contains(id).await {
+            self.replace_bound_channel(id, channel, contract, ownership, ChannelInitialState::Cold)
+                .await.map_err(|error| ChannelError::Internal(error.to_string()))?;
+        } else {
+            self.publish_bound_channel(channel, contract, ownership, ChannelInitialState::Cold, true)
+                .await.map_err(|error| ChannelError::Internal(error.to_string()))?;
+        }
+        if let Err(error) = current().await {
+            self.stop_channel(id).await?;
+            return Err(error);
+        }
+        install_policy();
+        let error = match self.start_channel(id).await {
+            Ok(()) => return Ok(()),
+            Err(error) => error,
+        };
+        let Some(prior) = prior else { return Err(error); };
+        current().await?;
+        self.stop_channel(id).await?;
+        current().await?;
+        let (mut fallback, contract, ownership) = self.configured_feishu(id, config.clone())?;
+        let adapter = fallback.as_any_mut().and_then(|value| value.downcast_mut::<FeishuBoundChannel>())
+            .expect("configured Feishu adapter");
+        adapter.select_prior_artifact(&prior);
+        adapter.preflight().await?;
+        if adapter.prepared_artifact() != Some(&prior) { return Err(error); }
+        current().await?;
+        self.replace_bound_channel(id, fallback, contract, ownership, ChannelInitialState::Cold)
+            .await.map_err(|error| ChannelError::Internal(error.to_string()))?;
+        current().await?;
+        self.start_channel(id).await?;
+        Err(error)
+    }
+
     pub async fn register_webhook(
         &self,
         id: &ChannelId,
@@ -2086,7 +2302,7 @@ impl ChannelRegistry {
                     identity = admitted;
                     receiver.await
                 }
-                Err(ChannelBindingError::UnprovedDestination) => {
+                Err(ChannelBindingError::UnprovedDestination | ChannelBindingError::AwaitingDestinationEvidence) => {
                     break Err(ChannelError::ConfigError(
                         "outbound destination has no current proof".into(),
                     ));
@@ -2286,6 +2502,14 @@ impl ChannelRegistry {
                 observation, record.message.clone(), None, record.identity.as_ref(), Some((store, record.id)),
             ).await {
                 Ok((receiver, _)) => receiver,
+                Err(ChannelBindingError::AwaitingDestinationEvidence) if record.identity.is_some() => {
+                    return Ok(Attempt {
+                        result: Err(ChannelError::NotConnected("awaiting an authorized observation of the destination".into())),
+                        policy: Some(policy),
+                        replay_refused: false,
+                        unproved_destination: false,
+                    });
+                }
                 Err(ChannelBindingError::ReplayRefused) => return Ok(Attempt {
                     result: Err(ChannelError::ConfigError("delivery row/policy unavailable: replay refused".into())),
                     policy: Some(policy),
@@ -3083,6 +3307,48 @@ pub struct ChannelHealthSummary {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn feishu_production_registration_fences_configured_alias_before_discovery() {
+        use crate::gateway::delivery_queue::{DeadLetterReason, DeliveryQueueConfig, DeliveryStore};
+        let store = Arc::new(DeliveryStore::open_in_memory(DeliveryQueueConfig::default()).unwrap());
+        let id = ChannelId::new("configured-feishu-alias");
+        store.enqueue_fresh(id.as_str(), &OutboundMessage::text("oc_fixture", "legacy body"), "legacy", 0).unwrap();
+        let registry = Arc::new(ChannelRegistry::new().with_delivery_store(store.clone())
+            .with_webhook_ownership(Arc::new(OwnershipTree::new())));
+        assert!(!registry.contains(&id).await);
+        registry.prepare_feishu_outbox(std::slice::from_ref(&id)).unwrap();
+        assert!(store.claim_due(100, 10).unwrap().is_empty());
+        let dead = store.recent_dead_letters(10).unwrap();
+        assert_eq!(dead.len(), 1);
+        assert_eq!(dead[0].reason, DeadLetterReason::UnprovedDestination);
+        store.redrive_dead_letters(100, Some(id.as_str())).unwrap();
+        assert!(store.claim_due(100, 10).unwrap().is_empty());
+        registry.register_feishu(&id, serde_json::json!({}), false).await.unwrap();
+        assert!(registry.capture_bound_channel(&id).await.is_ok());
+        assert_eq!(registry.list().await[0].status, ChannelStatus::Disabled);
+        assert!(registry.start_channel(&id).await.is_err());
+        registry.remove_managed_channel(&id).await.unwrap();
+        assert!(!registry.contains(&id).await);
+
+        let historical = ChannelId::new("historical-unassociated-alias");
+        store.enqueue_fresh(historical.as_str(), &OutboundMessage::text("oc_fixture", "historical body"), "historical", 1000).unwrap();
+        registry.prepare_feishu_outbox(&[]).unwrap();
+        assert_eq!(store.recent_dead_letters(10).unwrap().len(), 1);
+        assert!(!registry.contains(&historical).await);
+
+        registry.register_feishu(&historical, serde_json::json!({
+            "app_id": "cli_qa_app", "app_secret": "qa-app-secret",
+            "domain": "http://127.0.0.1:8080", "connection_mode": "websocket", "streaming": true,
+        }), true).await.unwrap();
+        assert!(registry.capture_bound_channel(&historical).await.is_ok());
+        assert!(registry.get_capabilities(&historical).await.unwrap().editing);
+        let dead = store.recent_dead_letters(10).unwrap();
+        assert_eq!(dead.len(), 2);
+        assert!(dead.iter().all(|row| row.reason == DeadLetterReason::UnprovedDestination));
+        store.redrive_dead_letters(2000, Some(historical.as_str())).unwrap();
+        assert!(store.claim_due(2000, 10).unwrap().is_empty());
+    }
+
     use super::test_support::{lifecycle_contract, register_bound};
 
     async fn real_bound(
@@ -4008,7 +4274,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_policy_failure_retains_active_feishu_incumbent() {
+    async fn create_policy_failure_retains_active_incumbent() {
         use super::super::delivery_queue::{DeliveryQueueConfig, DeliveryStore};
 
         let temp = tempfile::tempdir().unwrap();
@@ -4017,31 +4283,16 @@ mod tests {
             Arc::new(DeliveryStore::open(&store_path, DeliveryQueueConfig::default()).unwrap());
         let registry = Arc::new(ChannelRegistry::new().with_delivery_store(store.clone()));
         let id = ChannelId::new("create-policy-failure-feishu");
-        let feishu_config = serde_json::from_value::<
-            crate::gateway::interfaces::feishu::FeishuConfig,
-        >(serde_json::json!({
-            "app_id": "create-policy-failure-feishu",
-            "app_secret": "test-secret"
-        }))
-        .unwrap();
 
         registry
             .register(Box::new(
-                crate::gateway::interfaces::feishu::FeishuChannel::for_test(
-                    id.as_str(),
-                    feishu_config,
-                )
-                .unwrap(),
+                WebhookyChannel::new(id.as_str(), "/webhook/fixture-incumbent"),
             ))
             .await;
         registry.start_channel(&id).await.unwrap();
         let incumbent = registry.get(&id).await.unwrap();
         assert_eq!(incumbent.read().await.status(), ChannelStatus::Connected);
-        assert_eq!(registry.webhook_mounts().mounted_count().await, 0);
-        assert!(
-            crate::gateway::interfaces::feishu::api_handle::get(id.as_str()).is_none(),
-            "for_test Feishu has no publication before replacement"
-        );
+        assert_eq!(registry.webhook_mounts().mounted_count().await, 1);
 
         // The store is the existing delivery-policy test double. The trigger
         // fails the replacement's ExplicitOnly observation after the store has
@@ -4085,11 +4336,7 @@ mod tests {
         assert_eq!(snapshot.desired, DesiredChannelState::Running);
         assert_eq!(snapshot.status, ChannelStatus::Connected);
         assert_eq!(incumbent.read().await.status(), ChannelStatus::Connected);
-        assert_eq!(registry.webhook_mounts().mounted_count().await, 0);
-        assert!(
-            crate::gateway::interfaces::feishu::api_handle::get(id.as_str()).is_none(),
-            "the pre-existing test-mode publication state remains unchanged"
-        );
+        assert_eq!(registry.webhook_mounts().mounted_count().await, 1);
         assert!(
             store.is_explicit_only_channel(id.as_str()).is_err(),
             "the delivery store's failed observation remains a structured fail-closed admission residual"
@@ -4097,7 +4344,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn register_policy_failure_retains_active_feishu_incumbent() {
+    async fn register_policy_failure_retains_active_incumbent() {
         use super::super::delivery_queue::{DeliveryQueueConfig, DeliveryStore};
 
         let temp = tempfile::tempdir().unwrap();
@@ -4106,22 +4353,11 @@ mod tests {
             Arc::new(DeliveryStore::open(&store_path, DeliveryQueueConfig::default()).unwrap());
         let registry = Arc::new(ChannelRegistry::new().with_delivery_store(store.clone()));
         let id = ChannelId::new("register-policy-failure-feishu");
-        let feishu_config = serde_json::from_value::<
-            crate::gateway::interfaces::feishu::FeishuConfig,
-        >(serde_json::json!({
-            "app_id": "register-policy-failure-feishu",
-            "app_secret": "test-secret"
-        }))
-        .unwrap();
 
         registry
             .register_for_boot(
                 Box::new(
-                    crate::gateway::interfaces::feishu::FeishuChannel::for_test(
-                        id.as_str(),
-                        feishu_config,
-                    )
-                    .unwrap(),
+                    WebhookyChannel::new(id.as_str(), "/webhook/fixture-incumbent"),
                 ),
                 true,
             )
@@ -4129,11 +4365,7 @@ mod tests {
         registry.start_all().await;
         let incumbent = registry.get(&id).await.unwrap();
         assert_eq!(incumbent.read().await.status(), ChannelStatus::Connected);
-        assert_eq!(registry.webhook_mounts().mounted_count().await, 0);
-        assert!(
-            crate::gateway::interfaces::feishu::api_handle::get(id.as_str()).is_none(),
-            "for_test Feishu has no publication before replacement"
-        );
+        assert_eq!(registry.webhook_mounts().mounted_count().await, 1);
 
         // Reuse the delivery-policy failure fixture: the store latches its
         // fail-closed witness before SQLite rejects the incoming observation.
@@ -4165,11 +4397,7 @@ mod tests {
         assert_eq!(snapshot.desired, DesiredChannelState::Running);
         assert_eq!(snapshot.status, ChannelStatus::Connected);
         assert_eq!(incumbent.read().await.status(), ChannelStatus::Connected);
-        assert_eq!(registry.webhook_mounts().mounted_count().await, 0);
-        assert!(
-            crate::gateway::interfaces::feishu::api_handle::get(id.as_str()).is_none(),
-            "the pre-existing test-mode publication state remains unchanged"
-        );
+        assert_eq!(registry.webhook_mounts().mounted_count().await, 1);
         assert!(
             store.is_explicit_only_channel(id.as_str()).is_err(),
             "the delivery store's failed observation remains a structured fail-closed admission residual"
@@ -4217,24 +4445,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn disabled_feishu_boot_has_no_runtime_effects_and_explicit_start_works() {
+    async fn disabled_webhook_boot_has_no_runtime_effects_and_explicit_start_works() {
         let registry = Arc::new(ChannelRegistry::new());
-        let config = serde_json::from_value::<crate::gateway::interfaces::feishu::FeishuConfig>(
-            serde_json::json!({
-                "app_id": "registry-disabled-feishu",
-                "app_secret": "test-secret"
-            }),
-        )
-        .unwrap();
         let id = ChannelId::new("registry-disabled-feishu");
         registry
             .register_for_boot(
                 Box::new(
-                    crate::gateway::interfaces::feishu::FeishuChannel::for_test(
-                        id.as_str(),
-                        config,
-                    )
-                    .unwrap(),
+                    WebhookyChannel::new(id.as_str(), "/webhook/fixture-incumbent"),
                 ),
                 false,
             )
@@ -4243,13 +4460,9 @@ mod tests {
         let boot_results = registry.start_all().await;
         assert!(
             boot_results.is_empty(),
-            "disabled boot must not start Feishu"
+            "disabled boot must not start the webhook"
         );
         assert_eq!(registry.webhook_mounts().mounted_count().await, 0);
-        assert!(
-            crate::gateway::interfaces::feishu::api_handle::get(id.as_str()).is_none(),
-            "disabled boot must not publish a Feishu API handle"
-        );
         let snapshot = registry
             .health_states()
             .await
@@ -4270,24 +4483,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn enabled_feishu_boot_uses_the_same_registry_lifecycle_path() {
+    async fn enabled_webhook_boot_uses_the_same_registry_lifecycle_path() {
         let registry = Arc::new(ChannelRegistry::new());
-        let config = serde_json::from_value::<crate::gateway::interfaces::feishu::FeishuConfig>(
-            serde_json::json!({
-                "app_id": "registry-enabled-feishu",
-                "app_secret": "test-secret"
-            }),
-        )
-        .unwrap();
         let id = ChannelId::new("registry-enabled-feishu");
         registry
             .register_for_boot(
                 Box::new(
-                    crate::gateway::interfaces::feishu::FeishuChannel::for_test(
-                        id.as_str(),
-                        config,
-                    )
-                    .unwrap(),
+                    WebhookyChannel::new(id.as_str(), "/webhook/fixture-incumbent"),
                 ),
                 true,
             )
@@ -4307,34 +4509,17 @@ mod tests {
 
         registry.stop_channel(&id).await.unwrap();
         assert_eq!(registry.webhook_mounts().mounted_count().await, 0);
-        assert!(
-            crate::gateway::interfaces::feishu::api_handle::get(id.as_str()).is_none(),
-            "test mode must not fabricate a publication"
-        );
     }
 
     #[tokio::test]
     async fn disabled_replacement_stays_stopped_across_repeated_start_all() {
         let registry = Arc::new(ChannelRegistry::new());
-        let config = || {
-            serde_json::from_value::<crate::gateway::interfaces::feishu::FeishuConfig>(
-                serde_json::json!({
-                    "app_id": "registry-replacement-feishu",
-                    "app_secret": "test-secret"
-                }),
-            )
-            .unwrap()
-        };
         let id = ChannelId::new("registry-replacement-feishu");
 
         registry
             .register_for_boot(
                 Box::new(
-                    crate::gateway::interfaces::feishu::FeishuChannel::for_test(
-                        id.as_str(),
-                        config(),
-                    )
-                    .unwrap(),
+                    WebhookyChannel::new(id.as_str(), "/webhook/fixture-incumbent"),
                 ),
                 true,
             )
@@ -4345,11 +4530,7 @@ mod tests {
             registry
                 .register_for_boot(
                     Box::new(
-                        crate::gateway::interfaces::feishu::FeishuChannel::for_test(
-                            id.as_str(),
-                            config(),
-                        )
-                        .unwrap(),
+                        WebhookyChannel::new(id.as_str(), "/webhook/fixture-incumbent"),
                     ),
                     false,
                 )

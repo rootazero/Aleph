@@ -83,9 +83,8 @@ impl Platform {
             changed: Notify::new(),
             card_fixture: cards::CardFixture::default(),
         });
-        let app = Router::new()
+        let platform_api = Router::new()
             .route("/callback/ws/endpoint", post(endpoint))
-            .route("/socket", get(socket))
             .route("/open-apis/auth/v3/app_access_token/internal", post(auth))
             .route("/open-apis/bot/v3/info", get(bot))
             .route("/open-apis/contact/v3/users/ou_sender", get(profile))
@@ -99,7 +98,10 @@ impl Platform {
                 "/open-apis/im/v1/messages/{message}/reactions/{reaction}",
                 any(cards::effect),
             )
-            .route("/open-apis/im/v1/{*effect}", post(effect))
+            .route("/open-apis/im/v1/{*effect}", post(effect));
+        let app = Router::new()
+            .route("/socket", get(socket))
+            .nest("/lark-proxy", platform_api)
             .with_state(state.clone());
         let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         Self {
@@ -386,6 +388,35 @@ async fn feishu_transport_webhook_receipt_follows_router_receipt() {
             admit(response, admission);
             assert_eq!(request.await.unwrap().unwrap().status(), status);
         }
+        let menu = json!({"schema":"2.0", "header":{"token":"fixture-token", "event_type":"application.bot.menu_v6"},
+            "event":{"event_key":"settings", "timestamp":"1700000000000", "operator":{
+                "operator_id":{"open_id":"ou_sender"}, "operator_name":"Fixture Sender"}}});
+        let request = tokio::spawn(callback_request(address, menu, true).send());
+        let (frame, response) = incoming.recv().await.unwrap();
+        let FrameBody::ProviderRequest(ProviderRequest::AdmitInbound(message)) = frame.body else {
+            panic!("expected a bot menu observation");
+        };
+        assert_eq!(message.id.as_str(), "menu:ou_sender:1700000000000");
+        assert_eq!(message.conversation_id.as_str(), "dm:ou_sender");
+        assert_eq!(message.sender_name.as_deref(), Some("Fixture Sender"));
+        assert_eq!(message.text, "[Menu] settings");
+        assert!(!message.is_group);
+        assert!(message.reply_to.is_none());
+        admit(response, Admission::Accepted);
+        assert_eq!(request.await.unwrap().unwrap().status(), StatusCode::OK);
+        let mut file = event("om_file", true);
+        file["event"]["message"]["message_type"] = json!("file");
+        file["event"]["message"]["content"] = json!(r#"{"file_name":"report.pdf"}"#);
+        let request = tokio::spawn(callback_request(address, file, true).send());
+        let (frame, response) = incoming.recv().await.unwrap();
+        let FrameBody::ProviderRequest(ProviderRequest::AdmitInbound(message)) = frame.body else {
+            panic!("expected a file message observation");
+        };
+        assert_eq!(message.id.as_str(), "om_file");
+        assert_eq!(message.text, "report.pdf");
+        admit(response, Admission::Accepted);
+        assert_eq!(request.await.unwrap().unwrap().status(), StatusCode::OK);
+
         let mut held = Vec::new();
         for index in 0..aleph_feishu_provider_ipc::APPLICATION_SLOTS {
             let id = format!("om_full_{index}");
@@ -683,17 +714,18 @@ async fn actual_child_rejects_occupied_activation_and_releases_callback_on_eof()
             write_frame(&mut writer, &activation(binding, 18), HANDSHAKE_LIMIT)
                 .await
                 .unwrap();
+            let reply = read_frame(&mut reader, HANDSHAKE_LIMIT).await.unwrap();
             assert_eq!(
-                read_frame(&mut reader, HANDSHAKE_LIMIT)
-                    .await
-                    .err()
-                    .unwrap()
-                    .kind(),
-                std::io::ErrorKind::UnexpectedEof
+                (reply.binding, reply.generation, reply.id),
+                (binding, Some(18), RequestId(2))
             );
+            assert!(matches!(
+                reply.body,
+                FrameBody::ProviderReply(ProviderReply::Rejected)
+            ));
             drop(busy);
         },
-        false,
+        true,
     )
     .await;
     let address = free_callback();

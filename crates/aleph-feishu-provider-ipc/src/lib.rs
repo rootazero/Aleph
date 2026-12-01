@@ -11,7 +11,7 @@ use std::{io, time::Duration};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
-pub const PROTOCOL_VERSION: u16 = 3;
+pub const PROTOCOL_VERSION: u16 = 4;
 pub const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DELIVERY_TIMEOUT: Duration = Duration::from_secs(15);
 pub const FRAME_LIMIT: usize = 256 * 1024;

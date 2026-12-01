@@ -1,5 +1,5 @@
 use aleph_feishu_provider_ipc::{
-    config::{FeishuActivation, FeishuConfigShape, Region, TransportShape},
+    config::{FeishuActivation, FeishuConfigShape, TransportShape},
     read_frame, write_frame, BindingId, Compatibility, CoreRequest, Duplex, Effect, Frame,
     FrameBody, ProviderReply, RequestId, Role, StreamId, FRAME_LIMIT, HANDSHAKE_LIMIT,
 };
@@ -11,6 +11,10 @@ use tokio::{
 };
 
 mod transport;
+
+tokio::task_local! {
+    static PLATFORM_ENDPOINT: Option<std::net::SocketAddr>;
+}
 
 const LIMIT: Duration = Duration::from_secs(10);
 
@@ -41,13 +45,10 @@ async fn fixture_at<F>(
     if let Some(system_root) = std::env::var_os("SystemRoot") {
         command.env("SystemRoot", system_root);
     }
-    if let Some(platform) = platform {
-        command.env("ALEPH_FEISHU_TEST_ENDPOINT", platform.to_string());
-    }
     let mut child = command.spawn().unwrap();
-    let mut assertion = tokio::spawn(scenario(
-        child.stdin.take().unwrap(),
-        child.stdout.take().unwrap(),
+    let mut assertion = tokio::spawn(PLATFORM_ENDPOINT.scope(
+        platform,
+        scenario(child.stdin.take().unwrap(), child.stdout.take().unwrap()),
     ));
     let result = timeout(LIMIT, &mut assertion).await;
     if result.is_err() {
@@ -79,7 +80,14 @@ async fn fixture_at<F>(
 
 fn shape(transport: TransportShape) -> FeishuConfigShape {
     FeishuConfigShape {
-        region: Region::Lark,
+        endpoint: PLATFORM_ENDPOINT
+            .try_with(|platform| *platform)
+            .ok()
+            .flatten()
+            .map_or_else(
+                || "https://open.larksuite.com".into(),
+                |addr| format!("http://{addr}/lark-proxy"),
+            ),
         transport,
     }
 }
@@ -183,7 +191,7 @@ async fn actual_child_preflights_with_callback_occupied_and_stops_before_activat
 #[tokio::test]
 async fn actual_child_echoes_the_host_generation_and_stops_after_activation() {
     let platform = transport::Platform::start().await;
-    let callback = transport::free_callback();
+    let callback = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
     fixture_at(
         Some(platform.address),
         move |mut writer, mut reader| async move {

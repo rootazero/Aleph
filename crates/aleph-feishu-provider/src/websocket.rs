@@ -149,7 +149,7 @@ impl Session {
     pub async fn connect(rest: &Rest, config: &FeishuActivation) -> Option<Self> {
         let response = rest
             .http
-            .post(rest.base.join("/callback/ws/endpoint").ok()?)
+            .post(rest.endpoint("/callback/ws/endpoint")?)
             .json(&json!({"AppID":config.app_id,"AppSecret":config.app_secret}))
             .send()
             .await

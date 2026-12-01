@@ -186,6 +186,8 @@ pub(crate) async fn reload_with_sources(
 
     #[cfg(not(test))]
     if let Some(channels) = _channels.filter(|_| reloaded.iter().any(|value| value == "app_config")) {
+        let feishu_failures = channels.refresh_feishu_providers(None).await;
+        failed.extend(feishu_failures.into_iter().map(|(id, error)| (format!("feishu_provider:{id}"), error)));
         let webhook_failures = channels.refresh_webhook_providers().await;
         if webhook_failures.is_empty() {
             reloaded.push("live:webhook_provider".into());
@@ -598,6 +600,13 @@ pub async fn handle_patch_config(
         }
     }
 
+    let feishu_failures = if !dry_run && (path == "channels" || path.starts_with("channels.")) {
+        if let Some(registry) = crate::gateway::event_emitter::origin_fanout::channel_registry() {
+            let target = path.strip_prefix("channels.").and_then(|path| path.split('.').next());
+            registry.refresh_feishu_providers(target).await
+        } else { Vec::new() }
+    } else { Vec::new() };
+
     // Broadcast ConfigChanged event — but only when something actually changed.
     // The patcher now treats a value-identical patch as a no-op (empty diff,
     // nothing persisted); broadcasting ConfigChanged for it would make every
@@ -636,6 +645,10 @@ pub async fn handle_patch_config(
 
     match serde_json::to_value(&result) {
         Ok(mut v) => {
+            if !feishu_failures.is_empty() {
+                v["feishu_reconcile_failures"] = json!(feishu_failures.iter().map(|(id, error)|
+                    (id.as_str(), error)).collect::<Vec<_>>());
+            }
             // Attach the reload impact so Panel users get the same
             // "takes effect live / needs restart" signal the `self_config`
             // tool gives the agent. Reapplying a pending terminal intent can

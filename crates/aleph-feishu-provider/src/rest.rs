@@ -1,7 +1,7 @@
 use std::{collections::VecDeque, path::Path, time::Duration};
 
 use aleph_feishu_provider_ipc::{
-    config::{FeishuActivation, Region, RenderMode},
+    config::{FeishuActivation, FeishuConfigShape, RenderMode},
     BoundReplyTargetWire, Effect, FeishuSend, StagedAttachment,
 };
 use reqwest::{multipart, Client, Method, RequestBuilder, StatusCode, Url};
@@ -22,18 +22,8 @@ pub struct Rest {
 }
 
 impl Rest {
-    pub fn new(region: Region) -> Option<Self> {
-        let base = match region {
-            Region::Feishu => "https://open.feishu.cn",
-            Region::Lark => "https://open.larksuite.com",
-        };
-        // The production launcher clears the environment. Child endpoint fixtures
-        // may override the base only with an HTTP loopback socket address.
-        let local = std::env::var("ALEPH_FEISHU_TEST_ENDPOINT")
-            .ok()
-            .and_then(|value| value.parse::<std::net::SocketAddr>().ok())
-            .filter(|addr| addr.ip().is_loopback());
-        let base = local.map_or_else(|| base.to_owned(), |addr| format!("http://{addr}"));
+    pub fn new(endpoint: &str) -> Option<Self> {
+        let endpoint = FeishuConfigShape::canonical_endpoint(endpoint)?;
         Some(Self {
             http: Client::builder()
                 .no_proxy()
@@ -42,17 +32,21 @@ impl Rest {
                 .timeout(Duration::from_secs(3))
                 .build()
                 .ok()?,
-            base: Url::parse(&base).ok()?,
+            base: Url::parse(&format!("{endpoint}/")).ok()?,
             token: Mutex::new(None),
             retry_image_keys: Mutex::new(VecDeque::new()),
         })
+    }
+
+    pub(crate) fn endpoint(&self, path: &str) -> Option<Url> {
+        self.base.join(path.trim_start_matches('/')).ok()
     }
 
     pub async fn bot_open_id(&self, config: &FeishuActivation) -> Option<String> {
         let token = self.token(config).await?;
         let reply = read_platform(
             self.http
-                .get(self.base.join("/open-apis/bot/v3/info").ok()?)
+                .get(self.endpoint("/open-apis/bot/v3/info")?)
                 .bearer_auth(token),
         )
         .await?;
@@ -64,10 +58,7 @@ impl Rest {
             return None;
         }
         let token = self.token(config).await?;
-        let url = self
-            .base
-            .join(&format!("/open-apis/contact/v3/users/{sender}"))
-            .ok()?;
+        let url = self.endpoint(&format!("/open-apis/contact/v3/users/{sender}"))?;
         let response = read_platform(
             self.http
                 .get(url)
@@ -96,11 +87,7 @@ impl Rest {
         // request holds the cache lock, and a successful refresh is reusable.
         let reply = read_platform(
             self.http
-                .post(
-                    self.base
-                        .join("/open-apis/auth/v3/app_access_token/internal")
-                        .ok()?,
-                )
+                .post(self.endpoint("/open-apis/auth/v3/app_access_token/internal")?)
                 .json(&json!({"app_id":config.app_id,"app_secret":config.app_secret})),
         )
         .await?;
@@ -157,7 +144,7 @@ impl Rest {
             let image_key = match cached_key {
                 Some(image_key) => image_key,
                 None => {
-                    let Some(upload_url) = self.base.join("/open-apis/im/v1/images").ok() else {
+                    let Some(upload_url) = self.endpoint("/open-apis/im/v1/images") else {
                         return Effect::DefinitelyUnsent;
                     };
                     let Ok(part) = multipart::Part::bytes(bytes)
@@ -253,7 +240,7 @@ impl<'a> MessageRoute<'a> {
         kind: &str,
         content: Value,
     ) -> Option<RequestBuilder> {
-        let mut url = rest.base.join("/open-apis/im/v1/messages").ok()?;
+        let mut url = rest.endpoint("/open-apis/im/v1/messages")?;
         let mut body = json!({"msg_type":kind,"content":content.to_string()});
         if let Some(reply) = self.reply {
             url.path_segments_mut().ok()?.push(reply).push("reply");
@@ -391,7 +378,7 @@ impl Rest {
         let Some(token) = self.token(config).await else {
             return Mutation::Rejected;
         };
-        let request = self.base.join(path).ok().map(|url| {
+        let request = self.endpoint(path).map(|url| {
             let request = self.http.request(method, url).bearer_auth(token);
             match body {
                 Some(body) => request.json(&body),

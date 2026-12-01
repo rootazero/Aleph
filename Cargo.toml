@@ -299,9 +299,7 @@ ed25519-dalek = { version = "3", features = ["rand_core"] }
 siphasher = "1.0"
 aes-gcm = "0.11"
 # AES-256-GCM uses the same AES 0.9 package as the CBC adapter below.
-aes_cbc = { package = "aes", version = "0.9" }
 cipher = "0.5"
-cbc = { version = "0.2", features = ["alloc", "block-padding"] }
 hkdf = "0.13"
 secrecy = { version = "0.10", features = ["serde"] }
 zeroize = { version = "1.8", features = ["derive"] }
@@ -421,6 +419,8 @@ test = false
 bench = false
 
 [dev-dependencies]
+aes_cbc = { package = "aes", version = "0.9" }
+cbc = { version = "0.2", features = ["alloc", "block-padding"] }
 # Task9 independent source import guard only. Never used by normal library code.
 syn = { version = "=3.0.9", default-features = false, features = ["full", "parsing", "printing", "visit"] }
 # Source evidence needs line/column locations; dev-only.
@@ -657,13 +657,7 @@ name = "qq_fixture_test"
 name = "qq_protocol_test"
 
 [[test]]
-name = "feishu_contract_test"
-
-[[test]]
 name = "feishu_fixture_test"
-
-[[test]]
-name = "feishu_protocol_test"
 
 [[test]]
 name = "imessage_contract_test"

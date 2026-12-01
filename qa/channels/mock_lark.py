@@ -48,10 +48,9 @@ import json
 import struct
 import sys
 import threading
+import time
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-
-PORT = int(sys.argv[1])
-OBS_PATH = sys.argv[2]
 
 _lock = threading.Lock()
 
@@ -123,14 +122,17 @@ def record(method, path, body, injected=None):
         fh.write(json.dumps(entry) + "\n")
 
 
-def take_injection(path):
+def take_injection(path, body):
     """Pop the next queued failure for `path`, if any."""
     with _lock:
         queue = _injected.get(path)
         if not queue:
             return None
-        directive = queue.pop(0)
-    return directive
+        for index, directive in enumerate(queue):
+            message_type = directive.get("message_type")
+            if message_type is None or isinstance(body, dict) and body.get("msg_type") == message_type:
+                return queue.pop(index)
+    return None
 
 
 def queue_injection(directive):
@@ -178,11 +180,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def _serve_injection(self, path, method, body):
         """Answer with a queued failure if one is due. Returns True if it fired."""
-        directive = take_injection(path)
+        directive = take_injection(path, body)
         if directive is None:
             return False
         status = int(directive.get("status", 500))
         record(method, path, body, injected=status)
+        time.sleep(directive.get("delay_seconds", 0))
         self._reply(
             directive.get("body"),
             status=status,
@@ -302,6 +305,22 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._reply({"code": 0, "msg": "ok", "data": {}})
 
+    def _card_mutation(self, method, suffix):
+        path = self.path.split("?", 1)[0]
+        if not path.startswith("/open-apis/cardkit/v1/cards/") or not path.endswith(suffix):
+            return self._reply({"code": 404}, status=404)
+        body = self._read_body()
+        if self._serve_injection(path, method, body):
+            return
+        record(method, path, body)
+        self._reply({"code": 0, "data": {}})
+
+    def do_PATCH(self):
+        self._card_mutation("PATCH", "/settings")
+
+    def do_PUT(self):
+        self._card_mutation("PUT", "/content")
+
     def do_POST(self):
         path = self.path.split("?", 1)[0]
         body = self._read_body()
@@ -367,7 +386,7 @@ class Handler(BaseHTTPRequestHandler):
             self._reply({
                 "code": 0,
                 "msg": "ok",
-                "data": {"card_id": "card_qa_1"},
+                "data": {"card_id": "card_qa_" + uuid.uuid4().hex},
             })
             return
         if path == "/open-apis/im/v1/images":
@@ -383,6 +402,8 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    PORT = int(sys.argv[1])
+    OBS_PATH = sys.argv[2]
     open(OBS_PATH, "w").close()
     srv = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
     print(f"mock lark on 127.0.0.1:{PORT}, observations -> {OBS_PATH}", flush=True)
