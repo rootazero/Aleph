@@ -74,9 +74,9 @@ Windows x86_64 真机使用 NSH 0.7.2 生成 `Aleph-26.9.1-windows-x86_64.zip`�
 
 The native Windows x86_64 build produced an NSH 0.7.2 ZIP. The extracted app opened a window in the logged-on RDP session, and WebView2 loaded the Aleph Panel. The harness checked local listener ownership against the bundled Gateway, opened a page in real Chrome, read its snapshot, and verified the Provider and private Chrome exited after config reload. The archive was built on a host without Inno Setup and contains the portable application.
 
-配置显式 Viewer origin 后，真机通过一次性配对票据注册设备。经过实际 Agent 工具发布资源、用户确认和帧权限授权，独立 Viewer 收到真实 JPEG。最后确认 Gateway 监听和私有安装的 WebView2 进程均退出。直接调用托管伴侣工具被拒绝，原因是缺少会话上下文。Windows 的托管启动预检还要求当前构建未提供的 AppContainer 和 WFP 约束。 [Windows 托管启动预检](../../../src/sandbox/platforms/windows/managed_launch.rs)
+配置显式 Viewer origin 后，真机通过一次性配对票据注册设备。经过实际 Agent 工具发布资源、用户确认和帧权限授权，独立 Viewer 收到真实 JPEG。最后确认 Gateway 监听和私有安装的 WebView2 进程均退出。另用该 Windows 发布构建的 Core 库在原机执行生产托管启动预检。预检在创建进程前拒绝，并列出四项待验证的 AppContainer 与 WFP 条件。 [Windows 托管启动预检](../../../src/sandbox/platforms/windows/managed_launch.rs)
 
-With the isolated Gateway's explicit Viewer origin configured, the native fixture enrolled a device with a one-use ticket. A real Agent tool published the resource. The paired user decided its safety status, granted frame access and received a real JPEG in the standalone Viewer. The Gateway listener and the private install's WebView2 processes were absent after cleanup. A direct managed-companion request was denied for lack of a session context. The Windows managed-launch preflight also requires AppContainer and WFP enforcement absent from the current build.
+With the isolated Gateway's explicit Viewer origin configured, the native fixture enrolled a device with a one-use ticket. A real Agent tool published the resource. The paired user decided its safety status, granted frame access and received a real JPEG in the standalone Viewer. The Gateway listener and the private install's WebView2 processes were absent after cleanup. A native probe linked against Core from the Windows release build exercised the production managed-launch preflight on the same host. It refused before process creation and reported four unverified AppContainer and WFP conditions.
 
 ## Obscura online provisioning / Obscura 在线安装
 
