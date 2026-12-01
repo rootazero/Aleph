@@ -33,3 +33,51 @@
 - Leptos WASM SHA-256 `3f7863865ecc64c183e1aa90fcf550446ff391c5e5119545b98925c9dda3a8bb` · Core SHA-256 `49a34407d885dec62365da69d751e2969be6d8f103ff66791c80bab832ffc1f2`.
 
 切换后的 URL 兼容、系统告警、Telecom 审批、未读和原生键盘仍是独立验收项。/ Post-cutover URL compatibility, system alerts, Telecom approvals, unread state and native keyboard evidence remain separate acceptance items.
+
+## S6 源码复核 / S6 source review
+
+旧版系统告警订阅 `alerts.**`，手机入口与列表共用未读和会话内关闭状态。旧 Telecom 列表只在挂载的视图内轮询，待审批读取和处理沿用 Core 管理准入。候选 Web v1 目前的审批验收覆盖执行审批。系统告警和 Telecom 分别等待事件与 RPC 接线，以及真实状态与权限验收。 / The legacy system-alert subscription uses `alerts.**`, and the phone badge and list share local unread and dismissal state. Telecom polling is limited to the mounted view. Pending and resolve calls use Core admin admission. The tested candidate flow covers execution approvals. System alerts and Telecom still need their own transport and runtime evidence. [生产入口台账 / Production entry ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md)
+
+## S6 旧手机 Telecom 轮询 / S6 legacy phone Telecom polling
+
+390 px Chromium 在原生 TLS 打开旧 `/more/alerts`，由配置有回环测试模型的独立 Gateway 服务。已配对 operator 收到两次 `telecom.approval.pending` 成功返回的空列表。点击页头 More 回到 `/more`，同一浏览器文档保留，后续 9 秒无新增 Telecom 请求。独立 member 上下文成功配对，但实际待审批读取返回 `-32000`。浏览器与 Core 均退出 0。仍需验收候选入口的 Telecom 接线、实际有内容的审批与处理，以及系统告警未读。
+
+At 390 px over native TLS, Chromium opened the legacy `/more/alerts` page on a separate Gateway configured with a loopback fixture model. A paired operator received two successful `telecom.approval.pending` responses with empty lists. Clicking the header's More button navigated to `/more` within the same document, and no further Telecom requests were sent during the next nine seconds. A separate paired member received `-32000` from the pending API. Chromium and Core exited 0. The candidate transport, a populated approval and its resolution, and unread system alerts still require acceptance.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core binary | `5c54a2c0add37ec06809ecee91c66a730c240cd2846696976f80446ec3975955` |
+| Browser report | `be06dd7e660d335e2170cf4bbc66bf8d740483df634e157e70883aab63d30cd5` |
+| Run log | `5d745bd5fe449cce84aecd5dbdb6314134301ede523aa5b1280038c0be2a48bb` |
+
+## S6 旧手机系统告警输入 / S6 legacy phone system alert inputs
+
+同一 Core 上启用 Memory，用独立 390 px Chromium 经原生 TLS 打开正式旧 `/more/alerts`。浏览器成功订阅 `alerts.**`，`health` 返回 `healthy`，`memory.stats` 返回计数和作用域。告警视图显示 `Nothing to report.`，观测期间系统告警事件与可关闭项均为零。浏览器与 Core 退出 0。
+
+With Memory enabled on the same Core, a separate 390 px Chromium run opened the shipped legacy `/more/alerts` over native TLS. The browser successfully subscribed to `alerts.**`. `health` returned `healthy`, and `memory.stats` returned counts and scope. The page rendered `Nothing to report.` with zero system alert events and no dismissible rows during the observation. Chromium and Core exited 0.
+
+旧客户端使用 `databaseSizeMb` 计算容量告警，本次 Core 回包没有该字段。实测范围为当前生产输入契约和空态。仍需证明有内容的系统告警、未读及关闭，同时保留旧路径。 / The legacy client reads `databaseSizeMb` to calculate storage warnings. The observed Core response omits that field. This run covers current production inputs and the empty state. A populated system alert, unread count and dismissal still require proof, with the legacy path retained.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Browser report | `5d76bbd4b0b152be5a78a3602b4e0f42674435a3d76e7824c52598f8440457ef` |
+| Run log | `18aed3832d4c06f27d61fcb3344b13fbeef2d5641ed0367f279d03ea03e63397` |
+| Gateway fixture | `b4c4131b7d5f3e8545ebda9b0447ffeb794635bb111dd49525cd019c309b0b64` |
+| Browser fixture | `7c5a18caf00c7b72bd298f29e7a26478c976ba99a1302b75715950c308791547` |
+
+### 系统告警保留路径 / Retained system alert entry
+
+启用候选 Web 包和书签的 Gateway 上，390 px Chromium 在两条 TLS 路径均通过原 `/more/alerts` 得到 200。实际 Core 回包显示 `health=healthy`，`memory.stats` 仍缺少旧端使用的 `databaseSizeMb`，订阅成功且观察到零条系统告警。两个浏览器和 Core 进程均退出 0。
+
+At 390 px, Chromium received 200 from the original `/more/alerts` over both TLS paths with the candidate Web package and bookmark redirects enabled. Core returned `health=healthy` and the Memory stats fields already observed in the native TLS run. The alert subscription succeeded and delivered zero system alerts during observation. Both browser and Core runs exited 0.
+
+当前 Core 注册的 `health` 直接返回 `healthy`。源码中 `alerts.system` 的直接发布点是测试，旧未读角标和关闭状态仍由 Leptos 消费。切换正式 Web 根入口时保留 `/more/alerts` 和对应资源。系统告警接续的验收范围为现有生产输入和空态。
+
+The mounted Core health handler returns `healthy`. The direct `alerts.system` publish site in the tree is a test, while Leptos still consumes unread and dismissal state. Keep `/more/alerts` and its assets when switching the Web root. System alert continuity is verified for current production inputs and the resulting empty state. [Core health](../../../src/gateway/handlers/health.rs#L6) · [Alert sink](../../../interfaces/webchat/src/context.rs#L2974) · [Unread state](../../../interfaces/webchat/src/state/notifications.rs#L210)
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Release Core | `03b3c99b093bcaee4a422db0394d1ae6ed199aebbe3855cdac6cf5acf2e68adf` |
+| Candidate Web index | `d7d6a4a97f4d8f34c7f30fade49970c42d9c03f99ca8f8efd02ec39cfeb59a8d` |
+| Native TLS browser report | `6b22fc6912e45d27c6a603974d69952209aad25f54e99ef773f6421822138f8c` |
+| Trusted proxy TLS browser report | `e7d92ff2f857d6be84187cd01dda485511b45ce65b854672c5980f29c7779fa2` |

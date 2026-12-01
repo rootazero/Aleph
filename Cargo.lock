@@ -335,6 +335,7 @@ dependencies = [
  "reqwest 0.13.5",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-native-tls",
  "tokio-tungstenite 0.28.0",

@@ -48,11 +48,12 @@ def fixture_port():
 
 
 def write_config(aleph, port, panel_web_dir, memory_enabled=False, reverse_proxy=False, skills_enabled=False,
-                 cron_enabled=False):
+                 cron_enabled=False, preview_bookmarks=False):
     (aleph / 'config.toml').write_text(f'''[gateway]
 host = "127.0.0.1"
 port = {port}
 panel_web_dir = {json.dumps(str(panel_web_dir))}
+panel_web_preview_bookmarks = {str(preview_bookmarks).lower()}
 [gateway.tls]
 enabled = {'false' if reverse_proxy else 'true'}
 [gateway.trusted_proxy]
@@ -542,6 +543,16 @@ def receipt(args):
         'web_transport': 'tls_terminating_proxy' if args.reverse_proxy else 'native_tls',
         'web_index_sha256': sha256(args.web / 'index.html'),
     }
+    preview_behavior = args.preview_bookmarks and args.gateway_behavior
+    preview_settings = args.preview_bookmarks and any((
+        args.provider_settings, args.embedding_settings, args.execution_settings,
+        args.session_history, args.skill_settings, args.memory_settings,
+    ))
+    preview_usage = args.preview_bookmarks and args.usage
+    preview_memory = args.preview_bookmarks and not (
+        args.gateway_logs or args.legacy_credentials or preview_behavior or preview_settings
+        or preview_usage or args.dashboard or args.scheduled_jobs
+    )
     with ExitStack() as resources:
         directory = resources.enter_context(tempfile.TemporaryDirectory(
             prefix='aleph-s2-', dir=None if args.web_only else '/tmp'))
@@ -551,10 +562,11 @@ def receipt(args):
         aleph.mkdir(mode=0o700)
         port = fixture_port()
         write_config(aleph, port, args.web,
-                     memory_enabled=args.dashboard or args.project_memory or args.memory_raw or args.session_history or args.nebula in ('normal', 'dense'),
+                     memory_enabled=(args.preview_bookmarks and not args.memory_settings) or args.dashboard or args.project_memory or args.memory_raw
+                     or args.session_history or args.nebula in ('normal', 'dense'),
                      reverse_proxy=args.reverse_proxy, skills_enabled=args.agent_catalog or args.skill_settings,
-                     cron_enabled=args.scheduled_jobs)
-        if args.nebula == 'normal':
+                     cron_enabled=args.scheduled_jobs, preview_bookmarks=args.preview_bookmarks)
+        if args.nebula == 'normal' or preview_memory:
             seed_curated_memory(aleph)
         if args.project_memory:
             seed_project_notes(aleph)
@@ -562,7 +574,7 @@ def receipt(args):
             raise RuntimeError('Conversation files verification requires --chat-attachments')
         fixture_chat = (args.project_chat or args.project_board or args.chat_model or args.chat_reasoning
                         or args.chat_approval or args.chat_attachments)
-        if fixture_chat:
+        if fixture_chat or preview_usage:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
             provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
@@ -632,7 +644,7 @@ verified = true'''), encoding='utf-8')
             agent_files = aleph / 'agents' / 'main'
             agent_files.mkdir(parents=True)
             (agent_files / 'S5-QA.md').write_text('Synthetic S5 persona contents\n', encoding='utf-8')
-        if args.nebula in ('normal', 'dense'):
+        if args.nebula in ('normal', 'dense') or preview_memory:
             seed_nebula(aleph, args.nebula == 'dense')
         if args.memory_raw:
             for partition, filename in [('main', 's5-raw-citation'), ('main__u-s5-foreign', 's5-foreign-citation')]:
@@ -732,13 +744,31 @@ verified = true'''), encoding='utf-8')
                                    "VALUES ('u-s5-download-member', 'S5 download reader fixture', 'member', 'active', 1700000000)")
                     download_member_ticket = pairing_ticket(args.server, root, env, 'u-s5-download-member')
                 # Web: the same TSX source from /v1/panel/ in Chrome.
-                if args.agent_catalog:
+                if args.agent_catalog or preview_usage:
                     seed_agent_teams(aleph)
+                if preview_usage:
+                    with sqlite3.connect(aleph / 'data' / 'state.db') as state:
+                        state.execute('PRAGMA foreign_keys=ON')
+                        state.execute('''INSERT INTO agent_tasks
+                            (id,parent_session_id,agent_id,task_prompt,status,risk_level,created_at,updated_at)
+                            VALUES ('qa-usage','qa-usage-session','main','QA usage sample','Completed','Low',1,1)''')
+                        sample = dict(agent_id='main', input_tokens=382, output_tokens=176, thinking_tokens=19,
+                                      cache_read_tokens=7, cache_creation_tokens=2)
+                        state.execute('''INSERT INTO task_traces(task_id,step_index,event_kind,event_json,timestamp)
+                            VALUES ('qa-usage',0,'provider_usage',?,1)''', (json.dumps(sample),))
                 identity_file = aleph / 'agents' / 'main' / 'IDENTITY.md'
                 if args.agent_file_create and identity_file.exists():
                     identity_file.rename(root / 'generated-identity.md')
+                legacy_credentials = None
+                if args.legacy_credentials:
+                    token = subprocess.run(
+                        [str(args.server), 'bootstrap-token'], cwd=root, env=env,
+                        check=True, capture_output=True, text=True, timeout=30,
+                    ).stdout.strip()
+                    legacy_credentials = {'token': token, 'ticket': pairing_ticket(args.server, root, env)}
                 fixture = {
                     'origin': f'https://127.0.0.1:{web_port}',
+                    'legacy_credentials': legacy_credentials,
                     'certificate': certificate.read_text(encoding='utf-8'),
                     'ticket': pairing_ticket(args.server, root, env),
                     'out': str(out),
@@ -756,6 +786,8 @@ verified = true'''), encoding='utf-8')
                     'scheduled_job_editor': args.scheduled_job_editor,
                     'usage': args.usage,
                     'gateway_logs': args.gateway_logs,
+                    'preview_bookmarks': args.preview_bookmarks,
+                    'viewport_width': args.viewport_width,
                     'log_member_ticket': log_member_ticket,
                     'download_member_ticket': download_member_ticket,
                     'gateway_behavior': args.gateway_behavior,
@@ -909,7 +941,6 @@ verified = true'''), encoding='utf-8')
                             'Default provider was not persisted')
 
                 web_report = json.loads((out / 'web-report.json').read_text(encoding='utf-8'))
-                web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                 if args.execution_settings:
                     limits = next(step for step in web_report['steps'] if step['name'] == 'execution_settings')
                     config = tomllib.loads((aleph / 'config.toml').read_text(encoding='utf-8'))
@@ -955,8 +986,20 @@ verified = true'''), encoding='utf-8')
                     require(bindings == [('p-s5-private', 'C-S5-PRIVATE'), ('p-s5-visible', 'C-S5-ROOM')],
                             'Unbinding did not preserve the two independent fixture conversations')
                 if desktop is not None:
+                    web_key = next(step['key'] for step in web_report['steps'] if step['name'] == 'layout_edited')
                     report['subject_matches_desktop'] = web_key.rsplit(':', 1)[1] == key.rsplit(':', 1)[1]
-                print('PASS web: pairing, modules, layout restore, cookie loss', flush=True)
+                if args.legacy_credentials:
+                    print('PASS web: legacy ticket and shared token, stored credentials and same-origin NSH pairing', flush=True)
+                elif preview_behavior:
+                    print('PASS web: legacy Behavior bookmark, navigation history and persisted reply delivery', flush=True)
+                elif preview_settings:
+                    print('PASS web: legacy Settings bookmark, navigation history and scoped Core effects', flush=True)
+                elif preview_usage:
+                    print('PASS web: legacy Usage bookmark, navigation history and scoped team totals', flush=True)
+                elif preview_memory:
+                    print('PASS web: legacy Memory bookmark, pairing, reload and navigation history', flush=True)
+                else:
+                    print('PASS web: pairing, modules, layout restore, cookie loss', flush=True)
             finally:
                 if proxy is not None:
                     report['proxy_exit'] = stop(proxy)
@@ -1080,6 +1123,10 @@ def main():
     parser.add_argument('--server', type=Path, required=True)
     parser.add_argument('--shell', type=Path, help='aleph-nsh-shell built with --features tsx-panel')
     parser.add_argument('--web-only', action='store_true', help='skip macOS desktop; run real Chromium Web v1')
+    parser.add_argument('--legacy-credentials', action='store_true',
+                        help='verify the legacy credential URLs and candidate pairing on the same origin')
+    parser.add_argument('--viewport-width', type=int, choices=(390, 1100),
+                        help='set the initial Chromium viewport independently of the test scenario')
     parser.add_argument('--reverse-proxy', action='store_true', help='terminate HTTPS at a local Go proxy')
     parser.add_argument('--observation', action='store_true', help='exercise task recovery with isolated SQLite writes')
     parser.add_argument('--dashboard', action='store_true', help='verify Overview metrics and rescan the Core runtime inventory')
@@ -1089,6 +1136,8 @@ def main():
     parser.add_argument('--scheduled-job-editor', action='store_true', help='create and edit an isolated one-shot job')
     parser.add_argument('--usage', action='store_true', help='verify live Core lane and run-slot occupancy')
     parser.add_argument('--gateway-logs', action='store_true', help='verify filters on a synthetic log file in the fixture profile')
+    parser.add_argument('--preview-bookmarks', action='store_true',
+                        help='test the legacy URL for the selected preview surface, defaulting to Memory')
     parser.add_argument('--gateway-behavior', action='store_true', help='verify the Gateway reply mode through Settings and persisted TOML')
     parser.add_argument('--execution-settings', action='store_true', help='verify an execution timeout patch and persisted TOML')
     parser.add_argument('--provider-settings', action='store_true', help='verify redacted provider reads and a persisted default provider switch')
@@ -1140,6 +1189,8 @@ def main():
     args.scheduled_job_toggle = args.scheduled_job_toggle or args.scheduled_job_action == 'run'
     args.scheduled_jobs = (args.scheduled_jobs or args.scheduled_job_toggle
                            or args.scheduled_job_action is not None or args.scheduled_job_editor)
+    if args.legacy_credentials and (not args.web_only or not args.preview_bookmarks):
+        parser.error('--legacy-credentials requires --web-only and --preview-bookmarks')
     if not args.web_only and (sys.platform != 'darwin' or not (args.shell and args.winlist)):
         parser.error('desktop QA requires macOS, --shell and --winlist; use --web-only otherwise')
     for name in ('server', 'shell', 'web', 'winlist', 'native_view', 'node_modules'):

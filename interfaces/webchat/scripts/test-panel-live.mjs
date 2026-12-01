@@ -249,7 +249,17 @@ try {
     await page.unroute('**/tabs/**');
     report.disconnect_late_result_fenced = true;
 
+    await visit('/panel/community-live/overview');
+    await mounted();
+    const mountedCounts = await counters();
+    const snapshotCount = snapshots.length;
+    await wait(() => snapshots.length > snapshotCount, 'mounted extension did not recheck discovery');
+    assert.deepEqual(await counters(), mountedCounts, 'an unchanged snapshot must preserve the mount');
     await command('retract');
+    await wait(async () => (await counters()).unmounts === mountedCounts.unmounts + 1, 'withdrawn extension stayed mounted');
+    assert.equal(await page.locator('[data-panel-content-root]').count(), 0);
+    assert.equal((await counters()).duplicates, 0);
+    report.withdrawal_unmounted_without_navigation = true;
     const response = await context.request.get(origin + '/tabs/community-live/1.0.0/ui/panel.mjs', { headers: { Authorization: `Bearer ${token}` } });
     assert.equal(response.status(), 404);
     await visit('/panel/');

@@ -17,3 +17,6 @@
 # blanket rule would be wider than the bug. Add new fixtures
 # here as they appear.
 src/browser/page_state/fixtures/*.golden.txt  text eol=lf
+
+# The vendored build checks the SHA-256 of the checked-out schema bytes.
+vendor/whatsapp-rust-sqlite-storage/proto/wire.proto  text eol=lf

@@ -68,14 +68,15 @@ async function pair(page, ticket, ready) {
   await ready.waitFor({ timeout: 30000 });
 }
 
-/** Sessions → the first session row → Chat shows its transcript. */
-async function openFirstSession(page, expectedText) {
+/** Open a conversation from Sessions. */
+async function openSession(page, labelToOpen) {
   await page.getByLabel('Open Sessions').click();
-  const row = page.locator('[aria-label^="Open chat "]').first();
+  const row = labelToOpen
+    ? page.getByLabel(labelToOpen, { exact: true })
+    : page.locator('[aria-label^="Open chat "]').first();
   await row.waitFor({ timeout: 15000 });
   const label = await row.getAttribute('aria-label');
   await row.click();
-  await page.getByText(expectedText, { exact: true }).first().waitFor({ timeout: 15000 });
   return label;
 }
 
@@ -126,8 +127,9 @@ async function run(fixturePath) {
     // fixture's final ASCII marker survives composition. Reopen the exact row later.
     const desktopMarker = fixture.desktop_marker;
     assert.match(desktopMarker, /^[a-z]+$/);
-    const row = await openFirstSession(page, new RegExp(`${desktopMarker}$`));
+    const row = await openSession(page);
     const desktopRow = page.getByText(new RegExp(`${desktopMarker}$`)).first();
+    await desktopRow.waitFor({ timeout: 15000 });
     const desktopMessage = await desktopRow.innerText();
     const historyRequests = (from = 0) => frames.slice(from)
       .filter((f) => f.dir === 'sent' && f.frame?.method === 'chat.history')
@@ -348,7 +350,24 @@ async function run(fixturePath) {
       selectedKey = historyRequests(beforeReconnect)[0]?.session_key;
       assert.equal(selectedKey, originalKey, 'reconnect read did not restore the selected conversation');
     } else {
-      await openFirstSession(page, desktopMessage);
+      await openSession(page, row);
+      await waitFor(() => historyRequests(beforeReconnect).some((request) => request.session_key === originalKey),
+        15000, 'original session history after reconnect');
+      selectedKey = originalKey;
+      const viewport = page.getByTestId('chat-transcript');
+      await viewport.waitFor();
+      const box = await viewport.boundingBox();
+      assert.ok(box, 'reopened transcript has no viewport');
+      await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+      // The restarted conversation opens at its tail. Earlier rows can be
+      // outside the virtualized viewport after the rich and live sends.
+      for (let attempt = 0; attempt < 12 && !(await rowInViewport(desktopRow, viewport)); attempt++) {
+        await page.mouse.wheel(0, -2000);
+        await page.waitForTimeout(250);
+      }
+      assert.ok(await rowInViewport(desktopRow, viewport), 'desktop message did not return in the reopened transcript');
+      const jump = page.getByText('Jump to bottom', { exact: true });
+      if (await jump.isVisible()) await jump.click();
     }
     await page.getByText(committed.trim(), { exact: true }).first().waitFor({ timeout: 15000 });
     assert.equal(sentMethods(frames).filter((method) => method === 'chat.send').length, sendsBeforeRestart,
@@ -360,7 +379,7 @@ async function run(fixturePath) {
     }
     await page.screenshot({ path: shot('after-restart') });
     step('gateway_restart_repair_restores_history', {
-      continuity: Boolean(fixture.continuity), selected_session_key: fixture.continuity ? selectedKey : null,
+      continuity: Boolean(fixture.continuity), selected_session_key: selectedKey,
     });
     report.ok = true;
   } finally {

@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Packages the desktop app with the nsh toolchain, then adds the bundled
-# aleph-server and its terminal and capability providers.
+# aleph-server and its Terminal, Computer Use, Webhook, and Memory Galaxy providers.
 #
 #   scripts/nsh_package.sh --target <macos|windows|linux> --out <dir>
-#                          [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path>] [--bridge <path>]
+#                          [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path>] [--bridge <path>] [--native-panel]
 #
 # Output: `nsh package`'s app (<dir>/Aleph.app on macOS, <dir>/Aleph/ on
 # Windows and Linux) with aleph-server beside the app's executable (on macOS
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path>] [--bridge <path>]" >&2
+    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path>] [--bridge <path>] [--native-panel]" >&2
     exit 2
 }
 
@@ -33,6 +33,7 @@ computer_use_provider=""
 webhook_provider=""
 graph_provider=""
 bridge=""
+native_panel=false
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) target="${2:-}"; shift 2 || usage ;;
@@ -43,6 +44,7 @@ while [ $# -gt 0 ]; do
         --provider) provider="${2:-}"; shift 2 || usage ;;
         --computer-use-provider) computer_use_provider="${2:-}"; shift 2 || usage ;;
         --bridge) bridge="${2:-}"; shift 2 || usage ;;
+        --native-panel) native_panel=true; shift ;;
         *) usage ;;
     esac
 done
@@ -111,19 +113,46 @@ fi
 
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-(cd "$app_dir" && nsh package --target "$target" -o "$out")
+work="$(mktemp -d "$out/.aleph-package.XXXXXX")"
+manifest_dir=""
+cleanup() {
+    rm -rf -- "$work"
+    if [ -n "$manifest_dir" ]; then rm -rf -- "$manifest_dir"; fi
+}
+trap cleanup EXIT
+if $native_panel; then
+    panel="$root/interfaces/panel"
+    nsh build "$panel" -o "$panel/out-bundle"
+    mkdir -p "$app_dir/.nsh"
+    manifest_dir="$(mktemp -d "$app_dir/.nsh/package-panel.XXXXXX")"
+    cp -R "$app_dir/icons" "$manifest_dir/icons"
+    python_cmd=python3
+    if [ "$target" = "windows" ]; then python_cmd=python; fi
+    "$python_cmd" - "$app_dir" "$manifest_dir" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+app, out = map(Path, sys.argv[1:])
+manifest = json.loads((app / 'nsh.json').read_text(encoding='utf-8'))
+manifest['rust'] = ['../..', '../../packaged-panel']
+(out / 'nsh.json').write_text(json.dumps(manifest) + '\n', encoding='utf-8')
+PY
+    (cd "$app_dir" && nsh package --target "$target" -o "$out" "$manifest_dir")
+else
+    (cd "$app_dir" && nsh package --target "$target" -o "$out")
+fi
 
 app="$out/$name"
 if [ "$target" = macos ]; then
     app+=.app
+    server_dir="$app/Contents/MacOS"
     # Bundle metadata and revision selectors are resources. MacOS/ is
     # reserved for nested code and rejects the extensionless selectors.
     provider_dir="$app/Contents/Resources"
 else
     provider_dir="$app"
 fi
-work="$(mktemp -d "$out/.aleph-package.XXXXXX")"
-trap 'rm -rf -- "$work"' EXIT
 if [ "$target" = macos ]; then
     # Digest the nested executable after signing. Seal the outer bundle only
     # after the manifest, selector and all nested executables are final.
@@ -161,10 +190,14 @@ select_provider "$provider_dir" "$work" graph
 
 case "$target" in
     macos)
-        install -m 755 "$server" "$app/Contents/MacOS/aleph-server"
-        install -m 755 "$bridge" "$app/Contents/MacOS/AlephBridge"
-        codesign --force --sign - --identifier ai.aleph.server "$app/Contents/MacOS/aleph-server"
-        codesign --force --sign - --identifier ai.aleph.bridge "$app/Contents/MacOS/AlephBridge"
+        install -m 755 "$server" "$server_dir/aleph-server"
+        install -m 755 "$bridge" "$server_dir/AlephBridge"
+        codesign --force --sign - --identifier ai.aleph.server "$server_dir/aleph-server"
+        codesign --force --sign - --identifier ai.aleph.bridge "$server_dir/AlephBridge"
+        for kind in terminal computer-use webhook graph; do
+            codesign --verify --strict "$provider_dir/aleph-providers/$kind/$version/aleph-$kind-provider"
+        done
+        codesign --verify --strict "$provider_dir/aleph-providers/computer-use/$version/AlephBridge"
         codesign --force --sign - \
             --preserve-metadata=entitlements,requirements,flags,runtime "$app"
         codesign --verify --deep --strict "$app"

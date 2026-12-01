@@ -20,6 +20,13 @@ def sha256(path):
 
 def verify(installation, assets, triple):
     platform, suffix = PLATFORMS[triple]
+    server_root = installation
+    if triple == 'aarch64-apple-darwin' and installation.suffix == '.app':
+        server_root = installation / 'Contents' / 'MacOS'
+    provider_root = server_root
+    if triple == 'aarch64-apple-darwin' and server_root.parts[-2:] == ('Contents', 'MacOS'):
+        provider_root = server_root.parent / 'Resources'
+
     settings, server_entry, terminal_entry, computer_use_entry, webhook_entry, graph_entry, *extra = (
         assets / f'aleph-checksums-{triple}.txt'
     ).read_text(encoding='utf-8').splitlines()
@@ -35,16 +42,13 @@ def verify(installation, assets, triple):
         print(f'{digest}  {installed}')
         return digest
 
-    verify_binary('aleph-server', installation, server_entry)
+    verify_binary('aleph-server', server_root, server_entry)
     for kind, protocol, entry in (
         ('terminal', terminal_protocol, terminal_entry),
         ('computer-use', computer_use_protocol, computer_use_entry),
         ('webhook', webhook_protocol, webhook_entry),
         ('graph', graph_protocol, graph_entry),
     ):
-        provider_root = installation
-        if installation.name == 'MacOS' and installation.parent.name == 'Contents':
-            provider_root = installation.parent / 'Resources'
         provider = provider_root / 'aleph-providers' / kind
         assert (provider / 'default-revision').read_text(encoding='utf-8').strip() == revision, provider
         root = provider / revision
