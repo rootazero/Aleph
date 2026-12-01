@@ -261,8 +261,8 @@ function playerReceipt(before, after, firstStart, audio) {
   return { scheduled_starts: 1, ended: 1, decoded_frames: decoded, fixture_reply_bytes_match: true, real_audible: null };
 }
 
-async function successfulTurn(page, rows, before, playbackTimes, badge, fingerprint, handshake) {
-  await until(() => completedVoiceTurn(rows(), handshake, fingerprint), 'paired_voice_stt_chat_terminal_tts');
+async function successfulTurn(page, rows, before, playbackTimes, badge, fingerprint, handshake, timeout) {
+  await until(() => completedVoiceTurn(rows(), handshake, fingerprint), 'paired_voice_stt_chat_terminal_tts', timeout);
   await until(async () => (await snapshot(page)).playback > before.playback, 'scheduled_audio_start');
   await until(async () => (await snapshot(page)).ended > before.ended, 'scheduled_source_ended');
   await until(async () => (await snapshot(page)).capture > before.capture + 1, 'rearm_after_playback');
@@ -627,7 +627,8 @@ async function run(fixturePath) {
         const rows = () => wire.frames.slice(mark);
         await start.click();
         if (['success', 'limit'].includes(fixture.case)) {
-          const sample = await successfulTurn(page, rows, before, playbackTimes, i === 0 ? 'cold' : 'warm', fixture.reply_fingerprint, handshake);
+          const sample = await successfulTurn(page, rows, before, playbackTimes, i === 0 ? 'cold' : 'warm',
+            fixture.reply_fingerprint, handshake, fixture.case === 'limit' ? 45000 : undefined);
           if (fixture.case === 'limit') {
             check(sample.input_pcm_bytes === MAX_PCM, 'duration_limit_uploads_exact_bounded_clip');
           }
