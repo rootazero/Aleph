@@ -156,7 +156,7 @@ jobs:
           cargo build --locked --release -p alephcore -p aleph-terminal-provider --features alephcore/bundled-web-panel --bin aleph-server --bin aleph-terminal-provider
           server="target/release/aleph-server$SUFFIX"
           provider="target/release/aleph-terminal-provider$SUFFIX"
-          scripts/nsh_package.sh --target "$package_platform" --out target/nsh-out --server "$server" --provider "$provider"
+          scripts/nsh_package.sh --target "$package_platform" --out target/nsh-out --server "$server" --provider "$provider" --native-panel
           shopt -s nullglob
           archives=(target/nsh-out/Aleph-*-"$package_platform"-*)
           if [ "${#archives[@]}" -ne 1 ]; then

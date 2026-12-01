@@ -71,7 +71,7 @@ build-debug: wasm
 # aleph-server and its terminal companion (and AlephBridge on macOS): <out>/Aleph.app or <out>/Aleph/,
 # and <out>/Aleph-<version>-<os>-<arch>.{tar.gz|zip}.
 nsh-package target=os() out="target/nsh-out":
-    bash scripts/nsh_package.sh --target {{target}} --out {{out}}
+    bash scripts/nsh_package.sh --target {{target}} --out {{out}} --native-panel
 
 # Run the desktop app in nsh's development host with hot reload. The host's
 # executable is not beside aleph-server, so the local target finds the debug
@@ -89,10 +89,10 @@ shell-build server="" provider="" out="target/nsh-out":
     #!/usr/bin/env bash
     set -euo pipefail
     if [[ -n "{{server}}" || -n "{{provider}}" ]]; then
-        bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --server "{{server}}" --provider "{{provider}}"
+        bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --server "{{server}}" --provider "{{provider}}" --native-panel
     else
         just wasm swift-bridge
-        bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}"
+        bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --native-panel
     fi
 
 # Run the desktop app against a freshly built debug server
