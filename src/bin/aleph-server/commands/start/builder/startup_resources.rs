@@ -14,6 +14,7 @@ use crate::cli::Args;
 /// Keeps acquired startup resources reachable until common cleanup completes.
 pub(in crate::commands::start) struct StartupResources {
     acp_manager: Option<Arc<alephcore::acp::manager::AcpAdapterManager>>,
+    acp_projection: Option<tokio::task::JoinHandle<()>>,
     acp_persistence: Option<alephcore::acp::manager::AcpPersistence>,
     acp_drain:
         Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AlephError>> + Send>>>,
@@ -28,6 +29,7 @@ pub(in crate::commands::start) struct StartupResources {
         Option<Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>>,
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
+    a2a_bridge: Option<Arc<alephcore::a2a::adapter::server::AgentLoopBridge>>,
     a2a_workers: Vec<tokio::task::JoinHandle<()>>,
     channels: Option<Arc<alephcore::gateway::channel_registry::ChannelRegistry>>,
     channel_health: Option<alephcore::gateway::channel_health_monitor::ChannelHealthMonitor>,
@@ -41,6 +43,7 @@ impl StartupResources {
     pub(in crate::commands::start) fn new() -> Self {
         Self {
             acp_manager: None,
+            acp_projection: None,
             acp_persistence: None,
             acp_drain: None,
             memory: None,
@@ -53,6 +56,7 @@ impl StartupResources {
             computer_use: None,
             terminal_source: None,
             a2a_registry: None,
+            a2a_bridge: None,
             a2a_workers: Vec::new(),
             channels: None,
             channel_health: None,
@@ -77,6 +81,13 @@ impl StartupResources {
     ) {
         self.acp_manager = Some(manager);
         self.acp_persistence = Some(persistence);
+    }
+
+    pub(in crate::commands::start) fn install_acp_projection(
+        &mut self,
+        projection: tokio::task::JoinHandle<()>,
+    ) {
+        self.acp_projection = Some(projection);
     }
 
     pub(in crate::commands::start) fn install_memory(&mut self, runtime: Arc<MemoryRuntime>) {
@@ -169,6 +180,13 @@ impl StartupResources {
             tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
         }
         result
+    }
+
+    pub(in crate::commands::start) fn install_a2a_bridge(
+        &mut self,
+        bridge: Arc<alephcore::a2a::adapter::server::AgentLoopBridge>,
+    ) {
+        self.a2a_bridge = Some(bridge);
     }
 
     pub(in crate::commands::start) fn install_a2a_registry(
@@ -280,6 +298,10 @@ impl StartupResources {
                 *worker = None;
             }
         }
+        if let Some(bridge) = &self.a2a_bridge {
+            bridge.close_and_await().await;
+            self.a2a_bridge = None;
+        }
         if let Some(registry) = &self.a2a_registry {
             registry.close().await;
         }
@@ -297,6 +319,12 @@ impl StartupResources {
         }
         if let Some(manager) = &self.acp_manager {
             manager.shutdown_all().await;
+        }
+        if let Some(projection) = self.acp_projection.as_mut() {
+            if let Err(error) = projection.await {
+                observation_failure.get_or_insert_with(|| AlephError::other(error.to_string()));
+            }
+            self.acp_projection = None;
         }
         if self.acp_drain.is_none() {
             if let Some(writer) = self.acp_persistence.take() {

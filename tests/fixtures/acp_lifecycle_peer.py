@@ -53,7 +53,19 @@ for line in sys.stdin:
         if text == 'wait for cancel':
             held_prompt = frame
             continue
-        result = {'content': text}
+        if text == 'stream response':
+            for chunk in ['first ', 'second']:
+                print(json.dumps({
+                    'jsonrpc': '2.0', 'method': 'session/update', 'params': {
+                        'sessionId': frame['params']['sessionId'], 'update': {
+                            'sessionUpdate': 'agent_message_chunk',
+                            'content': {'type': 'text', 'text': chunk},
+                        },
+                    },
+                }), flush=True)
+            result = {}
+        else:
+            result = {'content': text}
     elif method == 'session/cancel':
         record('cancel:' + frame['params']['sessionId'])
         if held_prompt is not None:
