@@ -254,6 +254,7 @@ pub(in crate::gateway::server) fn routes(
             ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
             ("/dashboard/tasks", "/v1/panel/#/dashboard/tasks"),
             ("/chat/history", "/v1/panel/#/chat/history"),
+            ("/terminal", "/v1/panel/#/terminal"),
             ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
             ("/dashboard/runtimes", "/v1/panel/#/dashboard/runtimes"),
             ("/dashboard/trace", "/v1/panel/#/dashboard/trace"),
@@ -945,6 +946,7 @@ async fn serve(
         let (mut sink, mut incoming) = (&mut *socket).split();
         // Leave room for the media reply behind unwritten control replies.
         let (writes, mut replies) = Writes::<Message>::queue(MAX_PENDING_VOICE_CONTROLS + 1);
+        row.permissions = crate::gateway::event_scope::scope_for_role(role);
         let writer = async {
             use futures_util::SinkExt;
             while let Some(item) = replies.recv().await {

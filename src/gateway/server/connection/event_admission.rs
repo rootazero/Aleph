@@ -617,6 +617,10 @@ mod tests {
             let frame = stream(topic, json!({"session_key": "session"}));
             assert!(v1_event_admitted(&frame.to_string(), true), "{topic}");
         }
+        for topic in [aleph_protocol::pty::PTY_SCREEN_TOPIC, aleph_protocol::pty::PTY_EXIT_TOPIC] {
+            let frame = json!({"jsonrpc": "2.0", "method": "event", "params": {"topic": topic, "data": {}}});
+            assert!(v1_event_admitted(&frame.to_string(), true), "{topic}");
+        }
         let reasoning = stream("stream.reasoning", json!({"run_id": "r"}));
         assert!(!v1_event_admitted(&reasoning.to_string(), true));
         let wrapped = json!({"jsonrpc": "2.0", "method": "event", "params": {"topic": "session.created", "data": {}}});

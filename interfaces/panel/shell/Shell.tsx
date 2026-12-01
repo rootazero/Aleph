@@ -16,6 +16,7 @@ import { Projects } from "../modules/Projects";
 import { Sessions } from "../modules/Sessions";
 import { Teams } from "../modules/Teams";
 import { Voice } from "../modules/Voice";
+import { Terminal } from "../modules/Terminal";
 import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
 import { CommandPalette } from "./CommandPalette";
 import { bindCommands, type Command, type KeyedCommand, menuCommands, resolveKeys, shellCommands } from "./commands";
@@ -47,7 +48,8 @@ function readWebRoute(route: unknown): WebRoute | null {
     return { section: section as DashboardSection };
   }
   const value = route as { module?: unknown; view?: unknown } | null;
-  if ((value?.module === "aleph:projects" || value?.module === "aleph:chat" || value?.module === "aleph:sessions") && value.view === undefined) {
+  if ((value?.module === "aleph:projects" || value?.module === "aleph:chat"
+    || value?.module === "aleph:sessions" || value?.module === "aleph:terminal") && value.view === undefined) {
     return { module: value.module };
   }
   if (value?.module === "aleph:memory-nebula" && (value.view === undefined || value.view === "table")) {
@@ -623,3 +625,5 @@ function Offline(props: { connection: () => ConnectionState }) {
     </If>
   );
 }
+    case "aleph:terminal":
+      return <Terminal sdk={sdk} />;

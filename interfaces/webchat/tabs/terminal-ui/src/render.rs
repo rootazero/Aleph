@@ -313,6 +313,30 @@ pub fn cursor_rect(screen: &ClientScreen, m: &CellMetrics) -> Option<(f64, f64, 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aleph_protocol::pty::{PtyScreenFrame, PtyScreenPatch};
+
+    #[test]
+    fn hidden_cursor_has_no_rectangle_to_paint() {
+        let metrics = CellMetrics {
+            width: 8.0,
+            height: 16.0,
+            font_px: 14.0,
+            font_family: "monospace".to_string(),
+        };
+        let mut screen = ClientScreen::new(4, 10, 0, "terminal");
+        assert!(cursor_rect(&screen, &metrics).is_some());
+        screen.apply(PtyScreenFrame {
+            session_id: "terminal".into(),
+            seq: 1,
+            rows: 4,
+            cols: 10,
+            patch: PtyScreenPatch {
+                cursor_visible: Some(false),
+                ..Default::default()
+            },
+        });
+        assert_eq!(cursor_rect(&screen, &metrics), None);
+    }
 
     /// Viewport → grid dimensions. Off-by-one here means the server sizes the
     /// PTY to a screen the client cannot show, and the bottom row is cut off

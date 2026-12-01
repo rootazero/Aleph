@@ -101,6 +101,22 @@ pub(crate) fn project_voice(result: &mut serde_json::Value) {
 /// Preserve the outer RPC result, including any flattened project selection.
 fn project_declaration(
     result: &mut serde_json::Value,
+pub(crate) const TERMINAL_PANEL_METHODS: &[&str] = &[
+    aleph_protocol::pty::PTY_LIST_METHOD,
+    "pty.history",
+    "pty.spawn",
+    "pty.attach",
+    "pty.input",
+    "pty.resize",
+    "pty.close",
+];
+
+pub(crate) fn project_terminal(result: &mut serde_json::Value) {
+    project_declaration(result, |snapshot| {
+        with_builtin_shell_tab(snapshot, "terminal", "Terminal", "terminal", TERMINAL_PANEL_METHODS)
+    });
+}
+
     project: impl FnOnce(PanelUiCapabilitySnapshot) -> PanelUiCapabilitySnapshot,
 ) {
     let Ok(snapshot) = serde_json::from_value::<PanelUiCapabilitySnapshot>(result.clone()) else {
@@ -329,6 +345,49 @@ mod tests {
         assert_eq!(
             contextual["declarations"],
             serde_json::to_value([declaration]).unwrap()
+    #[tokio::test]
+    async fn terminal_is_published_only_for_operator_with_all_handlers_mounted() {
+        use crate::gateway::caller_identity::with_caller_identity;
+        use crate::gateway::handlers::HandlerRegistry;
+
+        let request = JsonRpcRequest::with_id("panel.capabilities.snapshot", None, json!(42));
+        let mut registry = HandlerRegistry::new();
+        registry.register("panel.capabilities.snapshot", |request| async move {
+            JsonRpcResponse::success(request.id, json!({"revision": 19, "declarations": []}))
+        });
+        async fn terminal_tab(
+            registry: &HandlerRegistry,
+            request: &JsonRpcRequest,
+            role: &str,
+        ) -> Option<aleph_protocol::panel::PanelUiCapabilityDeclaration> {
+            let response = with_caller_identity(
+                Some(role.to_owned()),
+                None,
+                false,
+                None,
+                registry.handle(request),
+            )
+            .await;
+            let snapshot: PanelUiCapabilitySnapshot =
+                serde_json::from_value(response.result.unwrap()).unwrap();
+            snapshot
+                .declarations
+                .into_iter()
+                .find(|value| value.descriptor.key.qualified() == "aleph:terminal")
+        }
+        assert!(terminal_tab(&registry, &request, "operator").await.is_none());
+        for &method in super::TERMINAL_PANEL_METHODS {
+            registry.register(method, |request| async move {
+                JsonRpcResponse::success(request.id, json!({}))
+            });
+        }
+        assert!(terminal_tab(&registry, &request, "member").await.is_none());
+        let terminal = terminal_tab(&registry, &request, "operator").await.unwrap();
+        assert_eq!(terminal.descriptor.permissions, super::TERMINAL_PANEL_METHODS);
+        assert!(registry.unregister("pty.attach"));
+        assert!(terminal_tab(&registry, &request, "operator").await.is_none());
+    }
+
         );
     }
     use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse};

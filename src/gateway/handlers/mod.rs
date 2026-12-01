@@ -1353,6 +1353,13 @@ impl HandlerRegistry {
                 panel_capabilities::project_memory_nebula(
                     result,
                     self.has_method(aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD),
+            if crate::gateway::caller_identity::current_caller_role().as_deref() == Some("operator")
+                && panel_capabilities::TERMINAL_PANEL_METHODS.iter().all(|method| {
+                    matches!(self.handlers.get(*method), Some(RegisteredHandler::Plain(_)))
+                })
+            {
+                panel_capabilities::project_terminal(result);
+            }
                 );
             }
             if ["teams.list", "teams.list_tasks"].iter().all(|method| {
