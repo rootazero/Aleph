@@ -75,6 +75,8 @@ impl ComputerUseCall {
 
 #[derive(Clone, Debug, thiserror::Error)]
 pub enum ComputerUseError {
+    #[error("{0}")]
+    Residual(ComputerUseResidual),
     #[error("Computer Use is disabled")]
     Disabled,
     #[error("Computer Use is unavailable: {0}")]
