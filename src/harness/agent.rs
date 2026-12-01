@@ -29,7 +29,7 @@ use std::time::Instant;
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-use crate::harness::agent::think::GraceReason;
+use crate::harness::agent::think::{GraceReason, MAX_OUTPUT_TOKENS_RECOVERY_LIMIT};
 use crate::harness::callback::HarnessCallback;
 use crate::harness::deps::HarnessDeps;
 use crate::harness::trait_def::{HarnessError, TurnState, TurnStep};
@@ -512,6 +512,7 @@ impl AgentHarness {
         let mut tool_calls_made: usize = 0;
         let mut verifier_veto_count: usize = 0;
         let mut consecutive_failure_turns: usize = 0;
+        let mut consecutive_truncated_turns: u32 = 0;
         // Pi `getFollowUpMessages` parity: how many times a `Done` turn has been
         // overridden because a steering message arrived after the model's final
         // turn.
@@ -598,6 +599,7 @@ impl AgentHarness {
                     executed,
                     vetoed,
                     split_child,
+                    truncated,
                 }) => {
                     // A split turn's tail lives in the CHILD session, so the
                     // parent-watermark fetch in the watchdog below would read
@@ -633,10 +635,19 @@ impl AgentHarness {
                     }
                     iterations = iterations.saturating_add(1);
                     tool_calls_made = tool_calls_made.saturating_add(executed);
+                    if truncated {
+                        consecutive_truncated_turns += 1;
+                        if consecutive_truncated_turns > MAX_OUTPUT_TOKENS_RECOVERY_LIMIT {
+                            self.set_terminate_reason(TerminateReason::MaxOutputTokensExhausted);
+                            break Ok(());
+                        }
+                    } else {
+                        consecutive_truncated_turns = 0;
+                    }
                     // Consecutive-failure watchdog (structural). Count this
                     // turn's tool errors vs successful executions over the
                     // events since the last assistant message.
-                    if !vetoed && !split {
+                    if !vetoed && !split && !truncated {
                         // Fetch only the just-finished turn's tail (everything
                         // appended past its prompt boundary: the assistant
                         // message plus tool results), not the full log — keeps
@@ -748,7 +759,7 @@ impl AgentHarness {
                             // follows, not by a redundant assignment.
                             break Ok(());
                         }
-                    } else {
+                    } else if !truncated {
                         verifier_veto_count = 0;
                     }
                 }
@@ -771,16 +782,10 @@ impl AgentHarness {
                     // assistant" test. Purely positional (R10-safe) and bounded
                     // so a pathological appender cannot spin forever.
                     //
-                    // `!self.hit_limit()` is what separates "the model chose to
-                    // stop" from "the harness was forced to stop". A `Done`
-                    // carrying `hit_limit` comes from the verifier `Halt` path
-                    // in `run_turn_internal`, whose `TerminateReason::StopHookHalt`
-                    // is documented as "the loop ends immediately … a permanent
-                    // stop signal from policy". Without this clause a steering
-                    // message that happened to land during the halted turn
-                    // resumed the loop anyway — the policy gate held or not
-                    // depending purely on message timing, and the terminate
-                    // reason kept saying `StopHookHalt` while further turns ran.
+                    // `hit_limit()` separates "the model chose to stop" from
+                    // "the loop was forced to stop": a verifier `Halt` is a
+                    // permanent stop, so a message that landed during the halted
+                    // turn must not resume the run.
                     // Cheap check first so the common path never pays the
                     // seq-ranged store read.
                     if self.hit_limit()

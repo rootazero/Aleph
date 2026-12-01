@@ -8,7 +8,7 @@ use crate::context::budget::pressure::estimate_tokens_aware;
 use crate::context::compact::rescue::{self, RescueCx, RescueHost};
 use crate::guardrails::SessionInputScreen;
 use crate::harness::callback::HarnessCallback;
-use crate::harness::trait_def::{HarnessError, TurnState, TurnStep};
+use crate::harness::trait_def::{HarnessError, TurnStep};
 use crate::providers::adapter::{NativeToolCall, ProviderResponse, RequestPayload, StopReason};
 use crate::providers::message::UnifiedMessage;
 use crate::session::events::{EventSeq, SessionEvent, SessionEventRecord, TurnId};
@@ -123,7 +123,7 @@ const EMPTY_RESPONSE_RETRIES: u32 = 2;
 /// `MAX_OUTPUT_TOKENS_RECOVERY_LIMIT` (query.ts:164). The retry appends
 /// the partial assistant output and a "resume directly" nudge so the
 /// model continues mid-thought rather than restarting.
-const MAX_OUTPUT_TOKENS_RECOVERY_LIMIT: u32 = 3;
+pub(crate) const MAX_OUTPUT_TOKENS_RECOVERY_LIMIT: u32 = 3;
 
 /// Why a grace turn is being fired. Selects the nudge text; otherwise
 /// the call path is identical.
@@ -686,10 +686,8 @@ impl AgentHarness {
                 }
                 crate::context::compact::directive::DirectiveOutcome::SplitTo(child) => {
                     return Ok(TurnStep {
-                        state: TurnState::Continue,
-                        executed: 0,
-                        vetoed: false,
                         split_child: Some(child),
+                        ..TurnStep::cont(0)
                     });
                 }
                 crate::context::compact::directive::DirectiveOutcome::FellThrough => {}
@@ -936,6 +934,7 @@ impl AgentHarness {
         let mut streamed_prefix_len = 0usize;
         let mut max_tokens_retries = 0u32;
         while response.stop_reason == StopReason::MaxTokens
+            && response.tool_calls.is_empty()
             && max_tokens_retries < MAX_OUTPUT_TOKENS_RECOVERY_LIMIT
         {
             let partial = response.text_content();
@@ -1204,7 +1203,35 @@ impl AgentHarness {
             tracker.record_activity().await;
         }
 
-        // 5. Stage 6a (#10): VerifierChain runs every turn — StopHook + ToolLoop.
+        // A response that did not finish cannot vouch for its tool calls: an
+        // argument may have been cut where it still parses. Nothing runs, so
+        // there is nothing to verify and no tool history to record.
+        if max_tokens_after_recovery && !response.tool_calls.is_empty() {
+            let call_ids: Vec<String> = response.tool_calls.iter().map(|c| c.id.clone()).collect();
+            self.close_unexecuted_tool_uses(
+                session_id,
+                turn_id,
+                &call_ids,
+                "the response did not finish, so its tool calls were not run",
+            )
+            .await;
+            self.emit(|| crate::harness::trace::LoopTraceEvent::TurnCompleted {
+                iteration: iterations,
+                outcome: crate::harness::trace::LoopTraceTurnOutcome::Continue,
+                metrics: crate::harness::trace::LoopTraceTurnMetrics {
+                    requested_tool_calls: call_ids.len(),
+                    executed_tool_calls: 0,
+                    productive: false,
+                    total_tokens: usize::try_from(turn_tokens).unwrap_or(usize::MAX),
+                },
+            });
+            return Ok(TurnStep {
+                truncated: true,
+                ..TurnStep::cont(0)
+            });
+        }
+
+        // 5. Stage 6a (#10): VerifierChain runs on every finished turn — StopHook + ToolLoop.
         for tc in &response.tool_calls {
             if crate::builtin_tools::bash_jsonl::is_private(&tc.name, &tc.arguments) {
                 continue;
@@ -1325,10 +1352,8 @@ impl AgentHarness {
             outcome_for_trace = crate::harness::trace::LoopTraceTurnOutcome::Continue;
             metrics_for_trace = verdict_metrics;
             result = Ok(TurnStep {
-                state: TurnState::Continue,
-                executed: 0,
                 vetoed: true,
-                split_child: None,
+                ..TurnStep::cont(0)
             });
         } else if response.tool_calls.is_empty() {
             // This turn ends the run, so a degraded final response IS the
@@ -1639,14 +1664,14 @@ impl AgentHarness {
         self.emit_reasoning(iterations, resp.thinking.as_deref());
     }
 
-    /// Close out `tool_use` blocks the model emitted on a turn the verifier then
-    /// vetoed/halted. Those calls are never executed (Act is skipped on a
-    /// non-Continue verdict), so without a matching result the prompt builder
-    /// drops the orphaned `tool_use` block to avoid an Anthropic 400 — which
-    /// silently erases the whole assistant turn (text + remaining context) from
-    /// the next prompt. Emitting a synthetic `ToolError` per call preserves the
-    /// `tool_use↔result` invariant and lets the model see *why* the call did not
-    /// run. Fail-soft: a failed emit logs at WARN and continues.
+    /// Close out `tool_use` blocks that will never be executed: the verifier
+    /// vetoed or halted the turn, or the response did not finish. Without a
+    /// matching result the prompt builder drops the orphaned `tool_use` block to
+    /// avoid an Anthropic 400 — which silently erases the whole assistant turn
+    /// (text + remaining context) from the next prompt. Emitting a synthetic
+    /// `ToolError` per call preserves the `tool_use↔result` invariant and lets
+    /// the model see *why* the call did not run. Fail-soft: a failed emit logs at
+    /// WARN and continues.
     pub(super) async fn close_unexecuted_tool_uses(
         &self,
         session_id: &SessionId,
