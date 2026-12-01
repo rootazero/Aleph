@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Packages the desktop app with the nsh toolchain, then adds the bundled
-# aleph-server and its terminal companion.
+# aleph-server and its terminal, webhook, graph, and Skills companions.
 #
 #   scripts/nsh_package.sh --target <macos|windows|linux> --out <dir>
-#                          [--server <path> --provider <path> --webhook-provider <path> --graph-provider <path>] [--bridge <path>]
+#                          [--server <path> --provider <path> --webhook-provider <path> --graph-provider <path> --skills-provider <path>] [--bridge <path>]
 #
 # Output: `nsh package`'s app (<dir>/Aleph.app on macOS, <dir>/Aleph/ on
 # Windows and Linux) with aleph-server beside the app's executable (on macOS
@@ -31,6 +31,7 @@ server=""
 provider=""
 webhook_provider=""
 graph_provider=""
+skills_provider=""
 bridge=""
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -38,7 +39,7 @@ while [ $# -gt 0 ]; do
         --out) out="${2:-}"; shift 2 || usage ;;
         --server) server="${2:-}"; shift 2 || usage ;;
         --webhook-provider) webhook_provider="${2:-}"; shift 2 || usage ;;
-        --graph-provider) graph_provider="${2:-}"; shift 2 || usage ;;
+        --skills-provider) skills_provider="${2:-}"; shift 2 || usage ;;
         --provider) provider="${2:-}"; shift 2 || usage ;;
         --bridge) bridge="${2:-}"; shift 2 || usage ;;
         *) usage ;;
@@ -49,8 +50,8 @@ case "$target" in
     *) usage ;;
 esac
 [ -n "$out" ] || usage
-if [[ -n "$server" || -n "$provider" || -n "$webhook_provider" || -n "$graph_provider" ]]; then
-    [[ -n "$server" && -n "$provider" && -n "$webhook_provider" && -n "$graph_provider" ]] || usage
+if [[ -n "$server" || -n "$provider" || -n "$webhook_provider" || -n "$graph_provider" || -n "$skills_provider" ]]; then
+    [[ -n "$server" && -n "$provider" && -n "$webhook_provider" && -n "$graph_provider" && -n "$skills_provider" ]] || usage
 fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -77,7 +78,7 @@ exe_suffix=""
 protocol="$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' "$root/shared/protocol/src/terminal_provider.rs")"
 
 webhook_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-webhook-provider-ipc/src/lib.rs")"
-graph_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-graph-provider-ipc/src/lib.rs")"
+skills_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-skills-provider-ipc/src/lib.rs")"
 if [ -z "$server" ]; then
     ALEPH_TERMINAL_PROVIDER_REVISION="$version" cargo build --locked --release \
         -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider \
@@ -90,12 +91,12 @@ if [ -z "$server" ]; then
     server="$target_dir/release/aleph-server$exe_suffix"
     provider="$target_dir/release/aleph-terminal-provider$exe_suffix"
     webhook_provider="$target_dir/release/aleph-webhook-provider$exe_suffix"
-    graph_provider="$target_dir/release/aleph-graph-provider$exe_suffix"
+    skills_provider="$target_dir/release/aleph-skills-provider$exe_suffix"
 fi
 [ -f "$server" ] || fail "aleph-server not found at $server"
 [ -f "$provider" ] || fail "aleph-terminal-provider not found at $provider"
 [ -f "$webhook_provider" ] || fail "aleph-webhook-provider not found at $webhook_provider"
-[ -f "$graph_provider" ] || fail "aleph-graph-provider not found at $graph_provider"
+[ -f "$skills_provider" ] || fail "aleph-skills-provider not found at $skills_provider"
 if [ "$target" = "macos" ]; then
     if [ -z "$bridge" ]; then
         (cd "$root/desktop/macos/bridge" && swift build -c release --product AlephBridge)
@@ -130,17 +131,19 @@ if [ "$target" = macos ]; then
     codesign --force --sign - --identifier ai.aleph.webhook-provider "$webhook_provider"
     install -m 755 "$graph_provider" "$work/aleph-graph-provider"
     graph_provider="$work/aleph-graph-provider"
-    codesign --force --sign - --identifier ai.aleph.graph-provider "$graph_provider"
+    install -m 755 "$skills_provider" "$work/aleph-skills-provider"
+    skills_provider="$work/aleph-skills-provider"
+    codesign --force --sign - --identifier ai.aleph.skills-provider "$skills_provider"
 fi
 provider_hash="$(sha256_file "$provider")"
 webhook_hash="$(sha256_file "$webhook_provider")"
-graph_hash="$(sha256_file "$graph_provider")"
+skills_hash="$(sha256_file "$skills_provider")"
 stage_provider "$provider_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash" terminal
 stage_provider "$provider_dir" "$work" "$webhook_provider" "$target-$arch" "$version" "$webhook_protocol" "$webhook_hash" webhook
-stage_provider "$provider_dir" "$work" "$graph_provider" "$target-$arch" "$version" "$graph_protocol" "$graph_hash" graph
+stage_provider "$provider_dir" "$work" "$skills_provider" "$target-$arch" "$version" "$skills_protocol" "$skills_hash" skills
 select_provider "$provider_dir" "$work" terminal
 select_provider "$provider_dir" "$work" webhook
-select_provider "$provider_dir" "$work" graph
+select_provider "$provider_dir" "$work" skills
 
 case "$target" in
     macos)
