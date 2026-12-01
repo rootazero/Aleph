@@ -157,7 +157,7 @@ impl ReplyEmitter {
 
         if !text.is_empty() {
             if self.should_voice().await {
-                self.send_as_voice(&text).await;
+                let _ = self.send_as_voice(&text).await;
             } else if self.config.stream_enabled {
                 // Send explicit reasoning first if available.
                 //
@@ -179,7 +179,7 @@ impl ReplyEmitter {
                     StreamAction::SendFinal(final_text) => {
                         drop(ctrl);
                         if self.should_voice().await {
-                            self.send_as_voice(&final_text).await;
+                            let _ = self.send_as_voice(&final_text).await;
                         } else {
                             self.send_to_channel(&final_text).await;
                         }
@@ -348,7 +348,7 @@ impl EventEmitter for ReplyEmitter {
                             drop(buffer);
                             if !accumulated.is_empty() {
                                 if self.should_voice().await {
-                                    self.send_as_voice(&accumulated).await;
+                                    let _ = self.send_as_voice(&accumulated).await;
                                 } else {
                                     self.send_to_channel(&accumulated).await;
                                 }
@@ -357,7 +357,7 @@ impl EventEmitter for ReplyEmitter {
                     } else {
                         // Non-empty intermediate: send immediately as standalone message
                         if self.should_voice().await {
-                            self.send_as_voice(&delta).await;
+                            let _ = self.send_as_voice(&delta).await;
                         } else {
                             self.send_to_channel(&delta).await;
                         }
@@ -569,7 +569,7 @@ impl EventEmitter for ReplyEmitter {
                             drop(buffer);
                             let reasoning = self.take_reasoning_buffer().await;
                             if self.should_voice().await {
-                                self.send_as_voice(&text).await;
+                                let _ = self.send_as_voice(&text).await;
                             } else {
                                 self.send_to_channel_with_reasoning(&text, reasoning.as_deref())
                                     .await;
@@ -617,7 +617,14 @@ impl EventEmitter for ReplyEmitter {
                     let reasoning = self.take_reasoning_buffer().await;
                     let delivery = self.settle_bound_reply(&partial, reasoning.as_deref()).await;
                     warn!(run_id = %self.run_id, %error, "Run failed");
-                    self.send_error(&error).await;
+                    if !matches!(
+                        delivery,
+                        Err(EventEmitError::Delivery(
+                            crate::gateway::channel::ChannelError::DeliveryIndeterminate
+                        ))
+                    ) {
+                        self.send_error(&error).await;
+                    }
                     return delivery;
                 }
 
@@ -629,7 +636,7 @@ impl EventEmitter for ReplyEmitter {
                 let reasoning = self.take_reasoning_buffer().await;
                 if !text.is_empty() {
                     if self.should_voice().await {
-                        self.send_as_voice(&text).await;
+                        let _ = self.send_as_voice(&text).await;
                     } else {
                         self.send_to_channel_with_reasoning(&text, reasoning.as_deref())
                             .await;
@@ -650,7 +657,7 @@ impl EventEmitter for ReplyEmitter {
 
                 if self.bound_stream_selected() {
                     if self.should_voice().await {
-                        self.send_as_voice(&question).await;
+                        let _ = self.send_as_voice(&question).await;
                     } else {
                         self.send_to_channel(&question).await;
                     }
@@ -665,7 +672,7 @@ impl EventEmitter for ReplyEmitter {
                 let reasoning = self.take_reasoning_buffer().await;
                 if !text.is_empty() {
                     if self.should_voice().await {
-                        self.send_as_voice(&text).await;
+                        let _ = self.send_as_voice(&text).await;
                     } else {
                         self.send_to_channel_with_reasoning(&text, reasoning.as_deref())
                             .await;
@@ -673,7 +680,7 @@ impl EventEmitter for ReplyEmitter {
                 }
 
                 if self.should_voice().await {
-                    self.send_as_voice(&question).await;
+                    let _ = self.send_as_voice(&question).await;
                 } else {
                     self.send_to_channel(&question).await;
                 }

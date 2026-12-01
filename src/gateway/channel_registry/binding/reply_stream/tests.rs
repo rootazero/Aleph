@@ -24,6 +24,7 @@ enum Effect {
 struct RecordingTransport {
     effects: Mutex<Vec<Effect>>,
     settlement: StreamSettlement,
+    ordinary_indeterminate: std::sync::atomic::AtomicBool,
 }
 
 impl RecordingTransport {
@@ -31,7 +32,13 @@ impl RecordingTransport {
         Arc::new(Self {
             effects: Mutex::default(),
             settlement: StreamSettlement { text, cleanup },
+            ordinary_indeterminate: std::sync::atomic::AtomicBool::new(false),
         })
+    }
+
+    fn make_ordinary_indeterminate(&self) {
+        self.ordinary_indeterminate
+            .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
@@ -104,6 +111,12 @@ impl Channel for RecordingChannel {
                 text: message.text,
                 attachments: message.attachments.len(),
             });
+            if transport
+                .ordinary_indeterminate
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(ChannelError::DeliveryIndeterminate);
+            }
             Ok(SendResult {
                 message_id: MessageId::new("recorded"),
                 timestamp: chrono::Utc::now(),
@@ -262,7 +275,11 @@ async fn bound_reply_stream_idle_does_not_block_retirement() {
     );
 }
 
-async fn emit_reply(transport: Arc<RecordingTransport>) -> (ChannelId, Result<(), EventEmitError>) {
+async fn emit_terminal(
+    transport: Arc<RecordingTransport>,
+    voice_hint: bool,
+    failed: bool,
+) -> (ChannelId, Result<(), EventEmitError>) {
     let (registry, _tree, id, observation) = registered(transport).await;
     let media = PendingMedia::default();
     media.lock().await.push(Attachment {
@@ -284,6 +301,7 @@ async fn emit_reply(transport: Arc<RecordingTransport>) -> (ChannelId, Result<()
         "test-bound-reply".into(),
         ReplyEmitterConfig {
             stream_enabled: true,
+            voice_reply_hint: voice_hint,
             ..Default::default()
         },
         media.clone(),
@@ -303,16 +321,101 @@ async fn emit_reply(transport: Arc<RecordingTransport>) -> (ChannelId, Result<()
             .await
             .unwrap();
     }
-    let completion = StreamEvent::RunComplete {
-        run_id: "test-bound-reply".into(),
-        seq: 2,
-        summary: RunSummary::default(),
-        total_duration_ms: 0,
+    let terminal = if failed {
+        StreamEvent::RunError {
+            run_id: "test-bound-reply".into(),
+            seq: 2,
+            error: "injected failure".into(),
+            error_code: None,
+            session_key: None,
+        }
+    } else {
+        StreamEvent::RunComplete {
+            run_id: "test-bound-reply".into(),
+            seq: 2,
+            summary: RunSummary::default(),
+            total_duration_ms: 0,
+        }
     };
-    let result = emitter.emit(completion.clone()).await;
-    emitter.emit(completion).await.unwrap();
+    let result = emitter.emit(terminal.clone()).await;
+    if !failed {
+        emitter.emit(terminal).await.unwrap();
+    }
     assert!(media.lock().await.is_empty());
     (id, result)
+}
+
+async fn emit_reply(transport: Arc<RecordingTransport>) -> (ChannelId, Result<(), EventEmitError>) {
+    emit_terminal(transport, false, false).await
+}
+
+#[tokio::test]
+async fn bound_reply_run_error_does_not_resend_text_after_unknown_settlement() {
+    let transport = RecordingTransport::new(
+        StreamTextOutcome::UnknownOutcome,
+        StreamCleanupOutcome::Complete,
+    );
+    transport.make_ordinary_indeterminate();
+    let (id, result) = emit_terminal(transport.clone(), false, true).await;
+
+    assert!(matches!(
+        result,
+        Err(EventEmitError::Delivery(
+            ChannelError::DeliveryIndeterminate
+        ))
+    ));
+    let effects = transport.effects.lock().unwrap();
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Send { attachments: 1, .. }))
+            .count(),
+        1,
+        "the independent media attachment is attempted once"
+    );
+    assert!(
+        !effects.iter().any(|effect| matches!(
+            effect,
+            Effect::Send { text, .. } if !text.is_empty()
+        )),
+        "unknown text settlement must not trigger an ordinary text send"
+    );
+    assert!(effects.contains(&Effect::Settle("partial".into())));
+    assert!(id.as_str() == "bound-reply");
+}
+
+#[tokio::test]
+async fn bound_reply_voice_fallback_propagates_indeterminate_result_after_media_cleanup() {
+    let transport = RecordingTransport::new(
+        StreamTextOutcome::CardAbsent,
+        StreamCleanupOutcome::NotRequired,
+    );
+    transport.make_ordinary_indeterminate();
+    let (_, result) = emit_terminal(transport.clone(), true, false).await;
+
+    assert!(matches!(
+        result,
+        Err(EventEmitError::Delivery(
+            ChannelError::DeliveryIndeterminate
+        ))
+    ));
+    let effects = transport.effects.lock().unwrap();
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Send { text, attachments: 0 } if text == "partial"))
+            .count(),
+        1,
+        "the Bound voice fallback text is attempted exactly once"
+    );
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::Send { attachments: 1, .. }))
+            .count(),
+        1,
+        "media cleanup still runs after the indeterminate text result"
+    );
 }
 
 #[tokio::test]

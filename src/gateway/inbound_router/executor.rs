@@ -14,8 +14,8 @@ use crate::gateway::execution_engine::RunRequest;
 use crate::gateway::inbound_context::InboundContext;
 use crate::gateway::reply_emitter::{ReplyEmitter, ReplyEmitterConfig};
 
-use super::types::{ChannelConfig, RoutingError, SLASH_COMMAND_MODE_KEY};
 use super::InboundMessageRouter;
+use super::types::{ChannelConfig, RoutingError, SLASH_COMMAND_MODE_KEY};
 
 /// Resolve the run identity a channel's inbound messages execute under:
 /// the `caller_role` fed to the tool-dispatch config-tier gate, and the
@@ -45,6 +45,17 @@ fn channel_run_identity(
         cfg.busy_input_mode_wire(),
         cfg.tool_permissions,
     )
+}
+
+/// Apply the registry's physical channel limits to the executor's reply policy.
+/// Kept as the shared production/test seam for Bound capability projections.
+fn apply_registered_reply_capabilities(
+    reply_config: &mut ReplyEmitterConfig,
+    capabilities: Option<&crate::gateway::channel::ChannelCapabilities>,
+) {
+    if let Some(capabilities) = capabilities {
+        reply_config.apply_channel_capabilities(capabilities);
+    }
 }
 
 impl InboundMessageRouter {
@@ -164,12 +175,12 @@ impl InboundMessageRouter {
         // Reconcile the global `output_mode` preference with what this channel
         // can physically do: EditBased widens, `editing` floors. The floor is
         // the half that was missing — see `apply_channel_capabilities`.
-        if let Some(capabilities) = self
+        let capabilities = self
             .channel_registry
             .get_capabilities(&ctx.reply_route.channel_id)
-            .await
-        {
-            reply_config.apply_channel_capabilities(&capabilities);
+            .await;
+        apply_registered_reply_capabilities(&mut reply_config, capabilities.as_ref());
+        if capabilities.is_some() {
             if let Some(handle) = self.channel_registry.get(&ctx.reply_route.channel_id).await {
                 let ch = handle.read().await;
                 if let Some(telegram) = ch.as_any().and_then(|channel| {
@@ -1104,6 +1115,85 @@ mod public_reply_sink_tests {
         ));
         assert!(sent.lock().unwrap().is_empty());
     }
+
+    #[tokio::test]
+    async fn bound_registration_floors_executor_streaming_and_supplies_max_length() {
+        use crate::capability::descriptor::ProjectionMetadata;
+        use crate::capability::ownership::{
+            LifetimeScope, OwnerRef, OwnershipTree, VisibilityScope,
+        };
+        use crate::gateway::channel_registry::binding::{
+            ChannelInitialState, ChannelLifecycleContract, ChannelLifecycleDeclarationV1,
+        };
+
+        let registry = Arc::new(ChannelRegistry::new());
+        let tree = Arc::new(OwnershipTree::new());
+        let id = ChannelId::new("executor-bound-capabilities");
+        let channel = SinkTransport {
+            info: ChannelInfo {
+                id: id.clone(),
+                name: "Capability test".into(),
+                channel_type: "test".into(),
+                status: ChannelStatus::Disconnected,
+                capabilities: ChannelCapabilities {
+                    editing: false,
+                    max_message_length: 321,
+                    ..Default::default()
+                },
+            },
+            state: ChannelState::new(2),
+            sent: Arc::new(Mutex::new(Vec::new())),
+            fail: false,
+        };
+        let contract = ChannelLifecycleContract::new(
+            OwnerRef::Runtime,
+            LifetimeScope::Runtime,
+            VisibilityScope::default(),
+            ChannelLifecycleDeclarationV1::schema(),
+            ProjectionMetadata::default(),
+        )
+        .unwrap();
+        registry
+            .register_bound_channel(
+                Box::new(channel),
+                contract,
+                tree.clone(),
+                ChannelInitialState::Cold,
+            )
+            .await
+            .unwrap();
+        let (descriptors, _) = registry
+            .snapshot_bound_channels(&VisibilityScope::default())
+            .await;
+        let descriptor = descriptors
+            .into_iter()
+            .find(|descriptor| descriptor.id.name == id.as_str())
+            .expect("Bound registration publishes its capability descriptor");
+        tree.register(
+            descriptor.id,
+            descriptor.owner,
+            descriptor.lifetime,
+            descriptor.visibility,
+        )
+        .unwrap();
+
+        let capabilities = registry
+            .get_capabilities(&id)
+            .await
+            .expect("Bound registration exposes its capabilities");
+        let mut reply_config = ReplyEmitterConfig {
+            stream_enabled: true,
+            max_message_length: 0,
+            ..Default::default()
+        };
+        apply_registered_reply_capabilities(&mut reply_config, Some(&capabilities));
+
+        assert!(
+            !reply_config.stream_enabled,
+            "editing=false must floor global streaming"
+        );
+        assert_eq!(reply_config.max_message_length, 321);
+    }
 }
 
 #[cfg(test)]
@@ -1287,9 +1377,9 @@ mod trusted_scope_lifecycle_tests {
     //! 2. with no OperatorControl wired in, no scope is opened (E-4).
 
     use super::*;
+    use crate::gateway::telecom::TelecomPublicContext;
     use crate::gateway::telecom::operator_control::OperatorControl;
     use crate::gateway::telecom::public_approval::PublicApprovalLedger;
-    use crate::gateway::telecom::TelecomPublicContext;
 
     fn ctx_for(binding: &str) -> TelecomPublicContext {
         crate::gateway::telecom::public_context::test_support::sample_public_context(binding)
