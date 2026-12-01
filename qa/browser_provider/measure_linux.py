@@ -60,6 +60,8 @@ driver = "cdp"
 engine = "chromium"
 user_data_dir = {json.dumps(str(profile))}
 extra_args = ["--disable-gpu"]
+[policies.terminal]
+enabled = false
 [policies.browser]
 enabled = true
 ''' + "".join(f"\n[{section}]\nenabled = false\n" for section in (
