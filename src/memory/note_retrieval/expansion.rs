@@ -106,6 +106,7 @@ pub async fn graph_expand<S: NoteStore + Send + Sync>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::memory::notes::store::GraphDerivedRows;
     use crate::memory::notes::KnowledgeNote;
     use crate::memory::store::SqliteMemoryBackend;
 
@@ -179,9 +180,16 @@ mod tests {
         let a = index(&b, "a").await;
         let bp = index(&b, "b").await;
         // Single peer: seed_top_edge == edge -> factor 1.0 -> 0.8 * 0.5 = 0.4.
-        b.replace_graph_related("default", &[(a.clone(), bp.clone(), 4.0)])
-            .await
-            .unwrap();
+        b.replace_graph_derived(
+            "default",
+            &GraphDerivedRows {
+                communities: vec![],
+                insights: vec![],
+                related: vec![(a.clone(), bp.clone(), 4.0)],
+            },
+        )
+        .await
+        .unwrap();
         let out = graph_expand(&b, "default", &[hit(&a, 0.8)], &ExpansionConfig::default()).await;
         assert_eq!(out.len(), 1);
         assert_eq!(out[0].path, bp);
@@ -195,9 +203,13 @@ mod tests {
         let a = index(&b, "a").await;
         let p1 = index(&b, "p1").await;
         let p2 = index(&b, "p2").await;
-        b.replace_graph_related(
+        b.replace_graph_derived(
             "default",
-            &[(a.clone(), p1.clone(), 4.0), (a.clone(), p2.clone(), 2.0)],
+            &GraphDerivedRows {
+                communities: vec![],
+                insights: vec![],
+                related: vec![(a.clone(), p1.clone(), 4.0), (a.clone(), p2.clone(), 2.0)],
+            },
         )
         .await
         .unwrap();
@@ -216,9 +228,16 @@ mod tests {
         let b = backend();
         let a = index(&b, "a").await;
         let bp = index(&b, "b").await;
-        b.replace_graph_related("default", &[(a.clone(), bp.clone(), 4.0)])
-            .await
-            .unwrap();
+        b.replace_graph_derived(
+            "default",
+            &GraphDerivedRows {
+                communities: vec![],
+                insights: vec![],
+                related: vec![(a.clone(), bp.clone(), 4.0)],
+            },
+        )
+        .await
+        .unwrap();
         // b is already a direct hit -> expansion must not duplicate it.
         let hits = vec![hit(&a, 0.9), hit(&bp, 0.7)];
         let out = graph_expand(&b, "default", &hits, &ExpansionConfig::default()).await;
@@ -234,7 +253,16 @@ mod tests {
             let p = index(&b, &format!("p{i}")).await;
             rows.push((a.clone(), p, (10 - i) as f32));
         }
-        b.replace_graph_related("default", &rows).await.unwrap();
+        b.replace_graph_derived(
+            "default",
+            &GraphDerivedRows {
+                communities: vec![],
+                insights: vec![],
+                related: rows,
+            },
+        )
+        .await
+        .unwrap();
         let cfg = ExpansionConfig {
             peers_per_seed: 10,
             max_expanded: 3,
@@ -250,9 +278,16 @@ mod tests {
         let a = index(&b, "a").await;
         // Peer path is materialized but never indexed -> get_notes_with_content
         // skips it -> dropped from output.
-        b.replace_graph_related("default", &[(a.clone(), "general/ghost".to_string(), 4.0)])
-            .await
-            .unwrap();
+        b.replace_graph_derived(
+            "default",
+            &GraphDerivedRows {
+                communities: vec![],
+                insights: vec![],
+                related: vec![(a.clone(), "general/ghost".to_string(), 4.0)],
+            },
+        )
+        .await
+        .unwrap();
         let out = graph_expand(&b, "default", &[hit(&a, 0.9)], &ExpansionConfig::default()).await;
         assert!(out.is_empty());
     }
@@ -265,12 +300,16 @@ mod tests {
         let shared = index(&b, "shared").await;
         // `shared` is a peer of BOTH seeds; expansion must score it via s1
         // (the stronger, earlier hit) and not re-add it for s2.
-        b.replace_graph_related(
+        b.replace_graph_derived(
             "default",
-            &[
-                (s1.clone(), shared.clone(), 4.0),
-                (s2.clone(), shared.clone(), 4.0),
-            ],
+            &GraphDerivedRows {
+                communities: vec![],
+                insights: vec![],
+                related: vec![
+                    (s1.clone(), shared.clone(), 4.0),
+                    (s2.clone(), shared.clone(), 4.0),
+                ],
+            },
         )
         .await
         .unwrap();

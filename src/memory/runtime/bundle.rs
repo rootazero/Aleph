@@ -51,13 +51,19 @@ impl MemoryBundle {
         std::fs::create_dir_all(&config.note_memory_dir).map_err(|error| {
             AlephError::other(format!("memory notes initialization failed: {error}"))
         })?;
+        let graph_settings = match inputs {
+            Some(inputs) => inputs
+                .app_config
+                .read()
+                .await
+                .memory
+                .dreaming
+                .graph_recompute
+                .clone(),
+            None => Default::default(),
+        };
+        self.graph_recompute.boot(graph_settings).await;
         if let Some(inputs) = inputs {
-            {
-                let app_config = inputs.app_config.read().await;
-                self.graph_recompute
-                    .reconcile(&app_config.memory.dreaming.graph_recompute)
-                    .await?;
-            }
             let services = MemoryServices::initialize(
                 config,
                 inputs,

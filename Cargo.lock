@@ -267,6 +267,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-graph-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-graph-provider-ipc",
+ "serde_json",
+]
+
+[[package]]
+name = "aleph-graph-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aleph-logging"
 version = "26.9.1"
 dependencies = [
@@ -501,6 +517,7 @@ dependencies = [
  "aleph-desktop-linux",
  "aleph-desktop-macos",
  "aleph-desktop-windows",
+ "aleph-graph-provider-ipc",
  "aleph-logging",
  "aleph-protocol",
  "aleph-slot-api",

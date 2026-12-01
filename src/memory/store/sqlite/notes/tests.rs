@@ -2,6 +2,7 @@
 mod tests {
 
     use super::super::body_text_sha256;
+    use crate::memory::notes::store::GraphDerivedRows;
     use crate::memory::notes::store::NoteStore;
     use crate::memory::notes::KnowledgeNote;
     use crate::memory::store::SqliteMemoryBackend;
@@ -902,13 +903,17 @@ mod tests {
         // Materialize a cache: a + b share community 0, c is in community 1.
         // Rows are (node_path, community_id, cohesion, degree).
         backend
-            .replace_graph_cache(
+            .replace_graph_derived(
                 AGENT,
-                &[
-                    ("cat/a".to_string(), 0, 0.5, 2),
-                    ("cat/b".to_string(), 0, 0.5, 2),
-                    ("cat/c".to_string(), 1, 0.3, 1),
-                ],
+                &GraphDerivedRows {
+                    communities: vec![
+                        ("cat/a".to_string(), 0, 0.5, 2),
+                        ("cat/b".to_string(), 0, 0.5, 2),
+                        ("cat/c".to_string(), 1, 0.3, 1),
+                    ],
+                    insights: vec![],
+                    related: vec![],
+                },
             )
             .await
             .unwrap();
@@ -942,13 +947,17 @@ mod tests {
         // Materialize 5-signal related edges for cat/a.
         // Rows are (node_path, related_path, score).
         backend
-            .replace_graph_related(
+            .replace_graph_derived(
                 AGENT,
-                &[
-                    ("cat/a".to_string(), "cat/b".to_string(), 1.5),
-                    ("cat/a".to_string(), "cat/c".to_string(), 9.0),
-                    ("cat/a".to_string(), "cat/d".to_string(), 4.0),
-                ],
+                &GraphDerivedRows {
+                    communities: vec![],
+                    insights: vec![],
+                    related: vec![
+                        ("cat/a".to_string(), "cat/b".to_string(), 1.5),
+                        ("cat/a".to_string(), "cat/c".to_string(), 9.0),
+                        ("cat/a".to_string(), "cat/d".to_string(), 4.0),
+                    ],
+                },
             )
             .await
             .unwrap();
@@ -993,14 +1002,18 @@ mod tests {
         // cat/a has 3 related rows (b, c, d); only b and c are "visible".
         // cat/x has 1 related row to an invisible node → must be dropped entirely.
         backend
-            .replace_graph_related(
+            .replace_graph_derived(
                 AGENT,
-                &[
-                    ("cat/a".to_string(), "cat/b".to_string(), 1.5),
-                    ("cat/a".to_string(), "cat/c".to_string(), 9.0),
-                    ("cat/a".to_string(), "cat/d".to_string(), 4.0),
-                    ("cat/x".to_string(), "cat/invisible".to_string(), 5.0),
-                ],
+                &GraphDerivedRows {
+                    communities: vec![],
+                    insights: vec![],
+                    related: vec![
+                        ("cat/a".to_string(), "cat/b".to_string(), 1.5),
+                        ("cat/a".to_string(), "cat/c".to_string(), 9.0),
+                        ("cat/a".to_string(), "cat/d".to_string(), 4.0),
+                        ("cat/x".to_string(), "cat/invisible".to_string(), 5.0),
+                    ],
+                },
             )
             .await
             .unwrap();
@@ -1013,9 +1026,10 @@ mod tests {
         // per_node=1 keeps only the top-scored visible row for cat/a (cat/c);
         // cat/d is excluded because it is not in `visible`, regardless of the cap.
         let rows = backend
-            .related_edges_between(AGENT, &visible, 1)
+            .read_graph_derived(AGENT, &visible, 1)
             .await
-            .unwrap();
+            .unwrap()
+            .related;
         assert_eq!(
             rows,
             vec![("cat/a".to_string(), "cat/c".to_string(), 9.0)],
@@ -1032,9 +1046,10 @@ mod tests {
         // per_node=2 lets cat/b back in (score-DESC: c then b; d stays excluded
         // because it is not in `visible`).
         let rows2 = backend
-            .related_edges_between(AGENT, &visible, 2)
+            .read_graph_derived(AGENT, &visible, 2)
             .await
-            .unwrap();
+            .unwrap()
+            .related;
         assert_eq!(
             rows2,
             vec![
@@ -1045,9 +1060,10 @@ mod tests {
 
         // A different agent has no related rows → empty (scoping holds).
         let other = backend
-            .related_edges_between("agent2", &visible, 8)
+            .read_graph_derived("agent2", &visible, 8)
             .await
-            .unwrap();
+            .unwrap()
+            .related;
         assert!(other.is_empty());
     }
 
@@ -1286,7 +1302,14 @@ mod tests {
     async fn community_ids_reads_graph_cache() {
         let backend = make_backend();
         backend
-            .replace_graph_cache("agent1", &[("notes/a".to_string(), 7usize, 0.5f32, 3usize)])
+            .replace_graph_derived(
+                "agent1",
+                &GraphDerivedRows {
+                    communities: vec![("notes/a".to_string(), 7usize, 0.5f32, 3usize)],
+                    insights: vec![],
+                    related: vec![],
+                },
+            )
             .await
             .unwrap();
         let map = backend.community_ids("agent1").await.unwrap();
@@ -1675,5 +1698,108 @@ mod tests {
             .unwrap()
             .is_empty());
         assert_eq!(backend.stale_vector_paths("agent2").await.unwrap().len(), 1);
+    }
+
+    fn graph_derived_matches(actual: &GraphDerivedRows, expected: &GraphDerivedRows) -> bool {
+        actual.communities == expected.communities
+            && actual.insights == expected.insights
+            && actual.related == expected.related
+    }
+
+    #[tokio::test]
+    async fn graph_derived_replace_rolls_back_all_tables() {
+        use std::collections::HashSet;
+
+        let backend = make_backend();
+        let visible = HashSet::from(["notes/a".to_string(), "notes/b".to_string()]);
+        let old = GraphDerivedRows {
+            communities: vec![("notes/a".into(), 1, 0.5, 3)],
+            insights: vec![("bridge".into(), "[]".into())],
+            related: vec![("notes/a".into(), "notes/b".into(), 1.0)],
+        };
+        for partition in ["agent1", "other-agent"] {
+            backend
+                .replace_graph_derived(partition, &old)
+                .await
+                .unwrap();
+        }
+        backend.with_connection(|conn| {
+            conn.execute_batch("CREATE TRIGGER reject_related BEFORE INSERT ON notes_graph_related WHEN NEW.score > 1.0 BEGIN SELECT RAISE(ABORT, 'rejected related score'); END;").unwrap();
+            Ok(())
+        }).unwrap();
+
+        let next = GraphDerivedRows {
+            communities: vec![("notes/a".into(), 2, 0.5, 3)],
+            insights: vec![("bridge".into(), "[\"notes/b\"]".into())],
+            related: vec![("notes/a".into(), "notes/b".into(), 2.0)],
+        };
+        assert!(backend
+            .replace_graph_derived("agent1", &next)
+            .await
+            .is_err());
+        for partition in ["agent1", "other-agent"] {
+            let snapshot = backend
+                .read_graph_derived(partition, &visible, 3)
+                .await
+                .unwrap();
+            assert!(graph_derived_matches(&snapshot, &old), "{snapshot:?}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn graph_derived_query_uses_one_read_snapshot() {
+        use std::collections::HashSet;
+
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("metadata.db");
+        let writer = SqliteMemoryBackend::new(&path).unwrap();
+        let reader = SqliteMemoryBackend::new(&path).unwrap();
+        let rows = |revision: usize| GraphDerivedRows {
+            communities: vec![("notes/a".into(), revision, 0.5, 1)],
+            insights: vec![("bridge".into(), format!("[{revision}]"))],
+            related: vec![("notes/a".into(), "notes/b".into(), revision as f32)],
+        };
+        let old = rows(1);
+        let new = rows(2);
+        writer.replace_graph_derived("agent1", &old).await.unwrap();
+        let old_for_writer = old.clone();
+        let new_for_writer = new.clone();
+        let visible = HashSet::from(["notes/a".into(), "notes/b".into()]);
+        let phase = std::sync::Arc::new(tokio::sync::Barrier::new(2));
+        let writer_phase = phase.clone();
+        let task = tokio::spawn(async move {
+            writer_phase.wait().await;
+            for _ in 0..30 {
+                writer
+                    .replace_graph_derived("agent1", &new_for_writer)
+                    .await
+                    .unwrap();
+                writer
+                    .replace_graph_derived("agent1", &old_for_writer)
+                    .await
+                    .unwrap();
+            }
+            writer
+                .replace_graph_derived("agent1", &new_for_writer)
+                .await
+                .unwrap();
+        });
+        phase.wait().await;
+        for _ in 0..60 {
+            let snapshot = reader
+                .read_graph_derived("agent1", &visible, 3)
+                .await
+                .unwrap();
+            assert!(
+                graph_derived_matches(&snapshot, &old) || graph_derived_matches(&snapshot, &new),
+                "mixed snapshot: {snapshot:?}"
+            );
+        }
+        task.await.unwrap();
+        let snapshot = reader
+            .read_graph_derived("agent1", &visible, 3)
+            .await
+            .unwrap();
+        assert!(graph_derived_matches(&snapshot, &new), "{snapshot:?}");
     }
 }

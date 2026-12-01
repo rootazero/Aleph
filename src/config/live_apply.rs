@@ -273,6 +273,7 @@ mod tests {
             "policies.spend",
             "policies.terminal",
             "search",
+            GRAPH_RECOMPUTE_TARGET,
         ];
         for target in LIVE_SECTIONS.iter().chain(LIVE_SUBSECTIONS.iter()) {
             assert!(

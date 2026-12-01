@@ -14,7 +14,8 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use crate::error::AlephError;
 use crate::memory::notes::graph::{GraphEdge, GraphNode, GraphSnapshot};
 use crate::memory::notes::store::{
-    GraphEdgeRow, NoteIndexEntry, NoteStore, OutgoingLinkRow, ReviewArchiveRow, ReviewQueueRow,
+    GraphDerivedRows, GraphEdgeRow, NoteIndexEntry, NoteStore, OutgoingLinkRow, ReviewArchiveRow,
+    ReviewQueueRow,
 };
 use crate::memory::notes::{
     extract_wikilinks_with_alias, FactProvenance, KnowledgeNote, ProvenanceOrigin,
@@ -1994,25 +1995,43 @@ impl NoteStore for SqliteMemoryBackend {
         })
     }
 
-    async fn replace_graph_cache(
+    /// Replace every derived row of one partition in ONE transaction.
+    ///
+    /// The community map, the insight payloads and the similarity edges are
+    /// three projections of the same note graph. Publishing them separately
+    /// let a reader see a half-replaced generation (fresh communities next to
+    /// stale edges), so the three tables move together or not at all: a
+    /// failure in the last table rolls the first two back with it.
+    async fn replace_graph_derived(
         &self,
-        agent_id: &str,
-        rows: &[(String, usize, f32, usize)],
+        partition: &str,
+        rows: &GraphDerivedRows,
     ) -> Result<(), AlephError> {
         let now = chrono::Utc::now().timestamp();
         self.with_connection(|conn| {
-            conn.execute(
-                "DELETE FROM notes_graph_cache WHERE agent_id = ?1",
-                params![agent_id],
-            )
-            .map_err(|e| AlephError::config(format!("replace_graph_cache delete: {e}")))?;
-            for (path, comm, coh, deg) in rows {
-                conn.execute(
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|e| AlephError::config(format!("replace_graph_derived tx begin: {e}")))?;
+            for table in [
+                "notes_graph_cache",
+                "notes_graph_insights",
+                "notes_graph_related",
+            ] {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE agent_id = ?1"),
+                    params![partition],
+                )
+                .map_err(|e| {
+                    AlephError::config(format!("replace_graph_derived delete {table}: {e}"))
+                })?;
+            }
+            for (path, comm, coh, deg) in &rows.communities {
+                tx.execute(
                     "INSERT OR REPLACE INTO notes_graph_cache \
                  (agent_id, node_path, community_id, cohesion, degree, updated_at) \
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                     params![
-                        agent_id,
+                        partition,
                         path,
                         *comm as i64,
                         f64::from(*coh),
@@ -2020,33 +2039,182 @@ impl NoteStore for SqliteMemoryBackend {
                         now
                     ],
                 )
-                .map_err(|e| AlephError::config(format!("replace_graph_cache insert: {e}")))?;
+                .map_err(|e| {
+                    AlephError::config(format!("replace_graph_derived cache insert: {e}"))
+                })?;
             }
-            Ok(())
+            for (kind, payload) in &rows.insights {
+                tx.execute(
+                    "INSERT INTO notes_graph_insights (agent_id, kind, payload, created_at) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                    params![partition, kind, payload, now],
+                )
+                .map_err(|e| {
+                    AlephError::config(format!("replace_graph_derived insights insert: {e}"))
+                })?;
+            }
+            for (node, related, score) in &rows.related {
+                tx.execute(
+                    "INSERT OR REPLACE INTO notes_graph_related \
+                 (agent_id, node_path, related_path, score) \
+                 VALUES (?1, ?2, ?3, ?4)",
+                    params![partition, node, related, f64::from(*score)],
+                )
+                .map_err(|e| {
+                    AlephError::config(format!("replace_graph_derived related insert: {e}"))
+                })?;
+            }
+            tx.commit()
+                .map_err(|e| AlephError::config(format!("replace_graph_derived tx commit: {e}")))
         })
     }
 
-    async fn replace_graph_insights(
+    /// Read one partition's derived rows from ONE read snapshot.
+    ///
+    /// A single transaction gives the three tables the same view of the
+    /// database, so a response can never straddle a publication commit and mix
+    /// two generations. Similarity edges are restricted to edges whose both
+    /// endpoints are `visible` and capped at `per_node` per `node_path`
+    /// (highest score first) — the same filter the graph panel has always
+    /// applied.
+    async fn read_graph_derived(
         &self,
-        agent_id: &str,
-        rows: &[(String, String)],
-    ) -> Result<(), AlephError> {
-        let now = chrono::Utc::now().timestamp();
+        partition: &str,
+        visible: &HashSet<String>,
+        per_node: usize,
+    ) -> Result<GraphDerivedRows, AlephError> {
         self.with_connection(|conn| {
-            conn.execute(
-                "DELETE FROM notes_graph_insights WHERE agent_id = ?1",
-                params![agent_id],
-            )
-            .map_err(|e| AlephError::config(format!("replace_graph_insights delete: {e}")))?;
-            for (kind, payload) in rows {
-                conn.execute(
-                    "INSERT INTO notes_graph_insights (agent_id, kind, payload, created_at) \
-                 VALUES (?1, ?2, ?3, ?4)",
-                    params![agent_id, kind, payload, now],
-                )
-                .map_err(|e| AlephError::config(format!("replace_graph_insights insert: {e}")))?;
+            let tx = conn
+                .unchecked_transaction()
+                .map_err(|e| AlephError::config(format!("read_graph_derived tx begin: {e}")))?;
+
+            let mut communities: Vec<(String, usize, f32, usize)> = Vec::new();
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT node_path, community_id, cohesion, degree FROM notes_graph_cache \
+                     WHERE agent_id = ?1 ORDER BY node_path",
+                    )
+                    .map_err(|e| {
+                        AlephError::config(format!("read_graph_derived cache prepare: {e}"))
+                    })?;
+                let rows = stmt
+                    .query_map(params![partition], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, i64>(1)? as usize,
+                            r.get::<_, f64>(2)? as f32,
+                            r.get::<_, i64>(3)? as usize,
+                        ))
+                    })
+                    .map_err(|e| {
+                        AlephError::config(format!("read_graph_derived cache query: {e}"))
+                    })?;
+                for row in rows {
+                    communities.push(row.map_err(|e| {
+                        AlephError::config(format!("read_graph_derived cache row: {e}"))
+                    })?);
+                }
             }
-            Ok(())
+
+            let mut insights: Vec<(String, String)> = Vec::new();
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT kind, payload FROM notes_graph_insights \
+                     WHERE agent_id = ?1 ORDER BY rowid",
+                    )
+                    .map_err(|e| {
+                        AlephError::config(format!("read_graph_derived insights prepare: {e}"))
+                    })?;
+                let rows = stmt
+                    .query_map(params![partition], |r| {
+                        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    })
+                    .map_err(|e| {
+                        AlephError::config(format!("read_graph_derived insights query: {e}"))
+                    })?;
+                for row in rows {
+                    insights.push(row.map_err(|e| {
+                        AlephError::config(format!("read_graph_derived insights row: {e}"))
+                    })?);
+                }
+            }
+
+            let mut related: Vec<(String, String, f32)> = Vec::new();
+            {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT node_path, related_path, score FROM notes_graph_related \
+                     WHERE agent_id = ?1 ORDER BY node_path, score DESC",
+                    )
+                    .map_err(|e| {
+                        AlephError::config(format!("read_graph_derived related prepare: {e}"))
+                    })?;
+                let rows = stmt
+                    .query_map(params![partition], |r| {
+                        Ok((
+                            r.get::<_, String>(0)?,
+                            r.get::<_, String>(1)?,
+                            r.get::<_, f64>(2)? as f32,
+                        ))
+                    })
+                    .map_err(|e| {
+                        AlephError::config(format!("read_graph_derived related query: {e}"))
+                    })?;
+                let mut count_for: HashMap<String, usize> = HashMap::new();
+                for row in rows {
+                    let (node, peer, score) = row.map_err(|e| {
+                        AlephError::config(format!("read_graph_derived related row: {e}"))
+                    })?;
+                    if !visible.contains(&node) || !visible.contains(&peer) {
+                        continue;
+                    }
+                    let count = count_for.entry(node.clone()).or_insert(0);
+                    if *count >= per_node {
+                        continue; // rows are score-DESC within node_path → top-K kept
+                    }
+                    *count += 1;
+                    related.push((node, peer, score));
+                }
+            }
+
+            tx.commit()
+                .map_err(|e| AlephError::config(format!("read_graph_derived tx commit: {e}")))?;
+            Ok(GraphDerivedRows {
+                communities,
+                insights,
+                related,
+            })
+        })
+    }
+
+    /// Whether one partition holds any derived row at all.
+    ///
+    /// "Never computed" and "computed, then lost its notes" are different
+    /// situations: only the second one leaves rows behind that a refresh has
+    /// to clear.
+    async fn has_graph_derived(&self, partition: &str) -> Result<bool, AlephError> {
+        self.with_connection(|conn| {
+            for table in [
+                "notes_graph_cache",
+                "notes_graph_insights",
+                "notes_graph_related",
+            ] {
+                let count: i64 = conn
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM {table} WHERE agent_id = ?1"),
+                        params![partition],
+                        |r| r.get(0),
+                    )
+                    .map_err(|e| {
+                        AlephError::config(format!("has_graph_derived count {table}: {e}"))
+                    })?;
+                if count > 0 {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
         })
     }
 
@@ -2171,39 +2339,6 @@ impl NoteStore for SqliteMemoryBackend {
         })
     }
 
-    async fn replace_graph_related(
-        &self,
-        agent_id: &str,
-        rows: &[(String, String, f32)],
-    ) -> Result<(), AlephError> {
-        self.with_connection(|conn| {
-            // Wrap DELETE + INSERT loop in a single transaction so a mid-loop
-            // failure cannot leave the related-edge set half-replaced (the full
-            // refresh must be all-or-nothing), and so the per-row INSERTs don't each
-            // autocommit (one fsync per row) during a dream recompute.
-            let tx = conn
-                .unchecked_transaction()
-                .map_err(|e| AlephError::config(format!("replace_graph_related tx begin: {e}")))?;
-            tx.execute(
-                "DELETE FROM notes_graph_related WHERE agent_id = ?1",
-                params![agent_id],
-            )
-            .map_err(|e| AlephError::config(format!("replace_graph_related delete: {e}")))?;
-            for (node, related, score) in rows {
-                tx.execute(
-                    "INSERT OR REPLACE INTO notes_graph_related \
-                 (agent_id, node_path, related_path, score) \
-                 VALUES (?1, ?2, ?3, ?4)",
-                    params![agent_id, node, related, f64::from(*score)],
-                )
-                .map_err(|e| AlephError::config(format!("replace_graph_related insert: {e}")))?;
-            }
-            tx.commit()
-                .map_err(|e| AlephError::config(format!("replace_graph_related tx commit: {e}")))?;
-            Ok(())
-        })
-    }
-
     async fn related_peers(
         &self,
         agent_id: &str,
@@ -2226,49 +2361,6 @@ impl NoteStore for SqliteMemoryBackend {
             let mut out = Vec::new();
             for row in rows {
                 out.push(row.map_err(|e| AlephError::config(format!("related_peers row: {e}")))?);
-            }
-            Ok(out)
-        })
-    }
-
-    async fn related_edges_between(
-        &self,
-        agent_id: &str,
-        visible: &std::collections::HashSet<String>,
-        per_node: usize,
-    ) -> Result<Vec<(String, String, f32)>, AlephError> {
-        self.with_connection(|conn| {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT node_path, related_path, score FROM notes_graph_related \
-                 WHERE agent_id = ?1 ORDER BY node_path, score DESC",
-                )
-                .map_err(|e| AlephError::config(format!("related_edges prep: {e}")))?;
-            let rows = stmt
-                .query_map(params![agent_id], |r| {
-                    Ok((
-                        r.get::<_, String>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, f64>(2)? as f32,
-                    ))
-                })
-                .map_err(|e| AlephError::config(format!("related_edges query: {e}")))?;
-            let mut out = Vec::new();
-            let mut count_for: std::collections::HashMap<String, usize> =
-                std::collections::HashMap::new();
-            for row in rows {
-                let (node, related, score) =
-                    row.map_err(|e| AlephError::config(format!("related_edges row: {e}")))?;
-                if !visible.contains(&node) || !visible.contains(&related) {
-                    continue;
-                }
-                // rust-doctor-disable-next-line excessive-clone
-                let c = count_for.entry(node.clone()).or_insert(0);
-                if *c >= per_node {
-                    continue; // rows are score-DESC within node_path → top-K kept
-                }
-                *c += 1;
-                out.push((node, related, score));
             }
             Ok(out)
         })
