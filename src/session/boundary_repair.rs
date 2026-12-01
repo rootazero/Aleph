@@ -115,6 +115,7 @@ pub fn boundary_repair_text(
         let ended = match provenance {
             DanglingProvenance::ThisRestart => "the server restarted",
             DanglingProvenance::EarlierRun => "an earlier run in this session ended",
+            DanglingProvenance::RunAborted => "the run stopped",
         };
         match reason {
             // The question reached the person (the stamp is written after
@@ -144,6 +145,9 @@ pub fn boundary_repair_text(
                 "an earlier run in this session ended without recording the result of this \
                  `{tool}` call"
             ),
+            DanglingProvenance::RunAborted => {
+                format!("the run stopped before the result of this `{tool}` call was recorded")
+            }
         };
         format!(
             "OUTCOME UNKNOWN — {lead}. This is NOT a report that the call failed: it may have \
@@ -272,14 +276,24 @@ pub fn repairs_for_with_policy(
         .dangling
         .iter()
         .enumerate()
-        .map(|(i, call)| SessionEvent::ToolError {
-            turn_id: call.turn_id,
-            call_id: call.call_id.clone(),
-            error: recovery_text(call, if i == 0 { degrade } else { None }, lookup),
-            delivery_unavailable: true,
-            at,
-        })
+        .map(|(i, call)| repair_event(call, if i == 0 { degrade } else { None }, lookup, at))
         .collect()
+}
+
+/// The synthetic answer for one dangling call.
+pub(crate) fn repair_event(
+    call: &DanglingCall,
+    degrade: Option<&DegradeNote>,
+    lookup: Option<&dyn ToolDescriptorLookup>,
+    at: i64,
+) -> SessionEvent {
+    SessionEvent::ToolError {
+        turn_id: call.turn_id,
+        call_id: call.call_id.clone(),
+        error: recovery_text(call, degrade, lookup),
+        delivery_unavailable: true,
+        at,
+    }
 }
 
 fn recovery_text(
@@ -376,6 +390,7 @@ pub async fn repair_boundary_with_policy(
         } else if store
             .append_tool_execution_repair(session, call.seq, call.execution, &event, now_ms())
             .await?
+            .is_some()
         {
             appended += 1;
         }
