@@ -68,6 +68,10 @@ The Apple Silicon host built and opened the locally ad-hoc-signed NSH 0.7.2 arch
 
 The native package also opened the fixture in Chrome, read its snapshot, and disabled the Browser Provider. Another run reproduced Darwin's `EPERM` when signaling a group with an exited, unreaped member. The updated Gateway reaps the exited child and waits for the process group to disappear before confirming shutdown. The regression passed against a real exited child on Darwin.
 
+托管伴侣的首次真机测试在 Seatbelt 加载规则时失败。将实际生成的 profile 交给 `/usr/bin/sandbox-exec` 后复现 `port missing in network address: 127.0.0.1`。用 `localhost:<port>` 表达默认拒绝策略中的 bind 和 inbound 规则后，同一原生服务在批准端口成功监听并返回就绪证明。在相邻端口运行时，bind 返回 `Operation not permitted`。 [Seatbelt 端口规则](../../../src/sandbox/platforms/macos/seatbelt.rs) · [托管策略](../../../src/builtin_tools/browser_tools/companion/process.rs)
+
+The first managed-companion run stopped while Seatbelt loaded the generated profile. Replaying that profile through `/usr/bin/sandbox-exec` reproduced `port missing in network address: 127.0.0.1`. With default-deny network rules and `localhost:<port>` for bind and inbound, the same native service listened and returned its readiness proof on the approved port. The neighboring port failed bind with `Operation not permitted`.
+
 ## Windows desktop package / Windows 桌面包
 
 Windows x86_64 真机使用 NSH 0.7.2 生成 `Aleph-26.9.1-windows-x86_64.zip`，SHA-256 为 `01b7933b08aa400c5efc2020a607a383793f3864d28ba7bbde2bff2f92ed2266`。包从当前用户的受信安装目录启动，在已登录的 RDP 桌面出现原生窗口；WebView2 加载实际 Aleph Panel。核对包内 Gateway 的监听端口归属后，观察 Browser Provider 从 `Cold` 到真实 Chrome 打开页面并读取快照的 `Ready`，再通过配置重载进入 `Disabled`，确认 Provider 和私有 Chrome 进程归零。包内 Browser Provider SHA-256 为 `537172b28d9698b051ab129789e18cabdb1d5856f514a7d2fb85de41c604754e`。
