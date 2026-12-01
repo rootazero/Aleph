@@ -315,6 +315,8 @@ pub struct Failure {
 pub enum ControlMessage {
     Reply { reply: ReplyEnvelope },
     Event { event: ControlEvent },
+    /// Complete generation demand, emitted before replies that change resource liveness.
+    Demand { generation: u64, active: bool },
 }
 
 /// Large messages use a separate connection so a partial bulk write cannot
