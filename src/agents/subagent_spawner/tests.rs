@@ -937,6 +937,149 @@ mod tests {
         );
     }
 
+    /// Runs far longer than any test timeout. `obeys_cancel` decides whether a
+    /// cancelled call returns or keeps going.
+    struct LongTool {
+        obeys_cancel: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl ToolService for LongTool {
+        async fn execute(
+            &self,
+            _name: &str,
+            _input: serde_json::Value,
+        ) -> Result<ToolOutput, ToolError> {
+            tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+            Ok(ToolOutput {
+                value: json!({}),
+                metadata: ToolOutputMetadata::default(),
+            })
+        }
+
+        async fn execute_with_cancel(
+            &self,
+            name: &str,
+            input: serde_json::Value,
+            cancel: CancellationToken,
+        ) -> Result<ToolOutput, ToolError> {
+            if !self.obeys_cancel {
+                return self.execute(name, input).await;
+            }
+            tokio::select! {
+                result = self.execute(name, input) => result,
+                () = cancel.cancelled() => Err(ToolError::Cancelled { name: name.into() }),
+            }
+        }
+
+        async fn list(&self) -> Vec<ToolDefinition> {
+            AlwaysOkTools.list().await
+        }
+
+        async fn describe(&self, name: &str) -> Option<ToolDefinition> {
+            AlwaysOkTools.describe(name).await
+        }
+
+        fn metadata_schema(&self) -> std::sync::Arc<[crate::tool_metadata::ToolDefinition]> {
+            AlwaysOkTools.metadata_schema()
+        }
+    }
+
+    struct TimedOutChild {
+        error: String,
+        elapsed: std::time::Duration,
+        parent_cancelled: bool,
+        /// Call ids the child's own log has an answer for.
+        answered: Vec<String>,
+    }
+
+    /// Spawn a child that is inside a long tool call when its 1 s timeout fires.
+    async fn timed_out_child(obeys_cancel: bool) -> TimedOutChild {
+        let mut base = make_base(Arc::new(AlwaysToolCallProvider {
+            calls: AtomicUsize::new(0),
+        }));
+        base.parent_tools = Arc::new(LongTool { obeys_cancel });
+        let parent = crate::routing::session_key::SessionKey::Main {
+            agent_id: "main".into(),
+            main_key: "main".into(),
+            epoch: 0,
+        };
+        base.session.attach(parent.clone()).await.unwrap();
+        base.parent_session_id = Some(parent.to_key_string());
+        let agent = agent_with_allowed("long", vec!["*"]);
+        let cancel = CancellationToken::new();
+        let req = SpawnRequest {
+            agent_def: &agent,
+            task: "take your time",
+            context_summary: None,
+            model: None,
+            timeout_secs: 1,
+            cancel: cancel.clone(),
+            spawn_context: None,
+            fork_source: None,
+            isolation: None,
+            strategy: None,
+            session_mode: None,
+            request_id: None,
+        };
+        let started = tokio::time::Instant::now();
+        let error = spawn(&base, req).await.expect_err("spawn should time out");
+        let elapsed = started.elapsed();
+        let child = base
+            .session
+            .get_events(&parent, None, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .find_map(|record| match record.event {
+                SessionEvent::SubagentSpawned { child_id, .. } => Some(child_id),
+                _ => None,
+            })
+            .expect("the parent must record SubagentSpawned");
+        let answered = base
+            .session
+            .get_events(&child, None, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter_map(|record| match record.event {
+                SessionEvent::ToolError { call_id, .. }
+                | SessionEvent::ToolResult { call_id, .. } => Some(call_id),
+                _ => None,
+            })
+            .collect();
+        TimedOutChild {
+            error,
+            elapsed,
+            parent_cancelled: cancel.is_cancelled(),
+            answered,
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_out_child_closes_its_in_flight_call() {
+        let child = timed_out_child(true).await;
+        assert_eq!(child.error, "Sub-agent timed out after 1s");
+        assert_eq!(child.answered, ["call-0"]);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_child_that_ignores_cancel_is_dropped_after_the_grace() {
+        let child = timed_out_child(false).await;
+        assert_eq!(child.error, "Sub-agent timed out after 1s");
+        assert!(
+            child.elapsed >= std::time::Duration::from_secs(10)
+                && child.elapsed <= std::time::Duration::from_secs(12),
+            "the grace is given once and is bounded: {:?}",
+            child.elapsed
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn child_timeout_does_not_cancel_the_parent() {
+        assert!(!timed_out_child(true).await.parent_cancelled);
+    }
+
     #[tokio::test]
     async fn spawn_tool_allowlist_enforced_via_harness() {
         // Provider always calls `forbidden_tool`. The agent's allowlist

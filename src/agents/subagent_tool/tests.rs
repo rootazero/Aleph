@@ -436,6 +436,7 @@ fn parse_args_clamps_run_timeout_into_range() {
 #[test]
 fn wave_aware_cap_keeps_the_whole_batch_inside_the_tool_share() {
     use super::types::{max_run_timeout_secs, wave_aware_child_timeout_cap};
+    use crate::agents::subagent_spawner::CHILD_TIMEOUT_GRACE_SECS;
     let share = max_run_timeout_secs();
 
     // 5 rows / 4 permits = 2 waves.
@@ -449,17 +450,35 @@ fn wave_aware_cap_keeps_the_whole_batch_inside_the_tool_share() {
         "two waves of {cap}s must fit the {share}s share"
     );
 
-    // One wave fits flat — no artificial shortening.
+    // One wave fits flat — shortened only by a timed-out child's grace.
     assert_eq!(
         wave_aware_child_timeout_cap(4, 4),
-        share,
-        "a single-wave batch must keep the full per-child share"
+        share - CHILD_TIMEOUT_GRACE_SECS,
+        "a single-wave batch must keep the per-child share minus the grace"
     );
 
     // Degenerate inputs must never divide by zero nor produce a 0s timeout
     // ("timed out after 0s" before the child ever thinks).
     assert!(wave_aware_child_timeout_cap(0, 0) >= 1);
     assert!(wave_aware_child_timeout_cap(100_000, 1) >= 1);
+}
+
+/// A timed-out child gets a grace to close its calls, so every wave can cost
+/// its cap plus that grace. The whole batch still has to fit the tool share.
+#[test]
+fn fanout_budget_contains_every_wave_grace() {
+    use super::types::{max_run_timeout_secs, wave_aware_child_timeout_cap, wave_count};
+    use crate::agents::subagent_spawner::CHILD_TIMEOUT_GRACE_SECS;
+    for rows in [1, 5, 16, 64] {
+        for permits in [1, 4] {
+            let cap = wave_aware_child_timeout_cap(rows, permits);
+            let waves = u64::try_from(wave_count(rows, permits)).unwrap();
+            assert!(
+                cap <= 1 || (cap + CHILD_TIMEOUT_GRACE_SECS) * waves <= max_run_timeout_secs(),
+                "{rows} rows / {permits} permits: cap {cap}s over {waves} waves"
+            );
+        }
+    }
 }
 
 /// W2 defense-in-depth — the ghost 'result' action (coached by old announce
