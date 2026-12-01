@@ -1,6 +1,6 @@
 //! SP-3a — Windows restricted-token + Low-IL init binary logic.
 //!
-//! Invoked as `aleph-server sandbox-init-windows --policy <json> --
+//! Invoked as `aleph-sandbox-provider sandbox-init-windows --policy <json> --
 //! <target> <target-args...>` by `WindowsSandboxDriver::run`. Lives in
 //! a hidden CLI subcommand on the existing aleph-server binary (no
 //! separate helper artifact — R3 core minimalism).

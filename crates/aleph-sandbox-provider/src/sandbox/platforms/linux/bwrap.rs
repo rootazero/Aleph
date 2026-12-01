@@ -17,8 +17,6 @@ use crate::sandbox::policy::{FsPolicy, NetworkPolicy, SandboxPolicy};
 #[cfg(test)]
 use crate::sandbox::policy::ProcessPolicy;
 
-const BWRAP_CANDIDATES: [&str; 2] = ["/usr/bin/bwrap", "/usr/local/bin/bwrap"];
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LinuxSandboxOptions {
     pub mount_proc: bool,
@@ -114,23 +112,7 @@ impl BubblewrapDriver {
     }
 
     fn find_bwrap(&self) -> Option<PathBuf> {
-        for path in &BWRAP_CANDIDATES {
-            let p = PathBuf::from(path);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-
-        if let Ok(paths) = std::env::var("PATH") {
-            for dir in std::env::split_paths(&paths) {
-                let candidate = dir.join("bwrap");
-                if candidate.is_file() {
-                    return Some(candidate);
-                }
-            }
-        }
-
-        None
+        aleph_sandbox_provider_ipc::platform::find_bwrap()
     }
 
     fn check_wsl(&self) {
@@ -689,7 +671,7 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
             }
         }
 
-        // SP-2: bind-mount the currently-running aleph-server binary
+        // SP-2: bind-mount the currently-running Sandbox provider binary
         // read-only inside the bwrap namespace at a fixed path, then
         // launch it as `sandbox-init` to apply landlock + seccomp before
         // exec'ing the target. Skipped when the profile has no init
@@ -701,7 +683,7 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
                 .and_then(std::fs::canonicalize)
                 .map_err(|e| {
                     SandboxError::ExecutionFailed(format!(
-                        "cannot determine aleph-server path: {e}"
+                        "cannot determine Sandbox provider path: {e}"
                     ))
                 })?;
             bwrap_args.push("--ro-bind".into());

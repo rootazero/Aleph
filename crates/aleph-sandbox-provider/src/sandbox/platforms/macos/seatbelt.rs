@@ -164,8 +164,7 @@ const BASE_POLICY: &str = r#"(version 1)
 /// from it, and `utils::shell` resolves the agent's shell and interpreters
 /// against it (via `sandbox::platforms::exec_read_roots`), preferring a program
 /// under these roots over one this profile cannot run.
-pub(crate) const EXEC_READ_ROOTS: &[&str] =
-    &["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/usr/libexec"];
+use aleph_sandbox_provider_ipc::platform::MACOS_EXEC_READ_ROOTS as EXEC_READ_ROOTS;
 
 /// Read-only platform defaults — system trees, frameworks, mach-lookups
 /// to logd/trustd/etc., temp scratch space, terminal/device handles.
@@ -1008,6 +1007,7 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
         env: &HashMap<String, String>,
         cwd: &Path,
         profile: &OsSandboxProfile,
+        lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
     ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
         if !self.is_supported() {
             return Err(SandboxError::ExecutionFailed(
@@ -1035,9 +1035,15 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
         if let Some(mb) = profile.max_memory_mb {
             apply_memory_rlimit(&mut cmd, mb);
         }
-        let child = cmd.spawn().map_err(|e| {
-            SandboxError::ExecutionFailed(format!("failed to spawn sandbox-exec: {e}"))
-        })?;
+        let mut spawn = || {
+            cmd.spawn().map_err(|e| {
+                SandboxError::ExecutionFailed(format!("failed to spawn sandbox-exec: {e}"))
+            })
+        };
+        let child = match lifecycle {
+            Some(control) => control.spawn(spawn),
+            None => spawn(),
+        }?;
         // `sandbox-exec` execs the target in place, so this child IS the
         // service; the adapter refuses a child without a PID.
         Ok(crate::sandbox::managed::ManagedChild {

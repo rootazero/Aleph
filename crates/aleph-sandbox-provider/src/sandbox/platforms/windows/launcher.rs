@@ -253,7 +253,7 @@ impl<B: ConfinementBackend> WindowsLaunchApi<B> {
         let flags = EXTENDED_STARTUPINFO_PRESENT
             | CREATE_SUSPENDED
             | CREATE_UNICODE_ENVIRONMENT
-            | crate::utils::no_window::CREATE_NO_WINDOW;
+            | windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
         // SAFETY: every pointer is valid for the duration of the call;
         // `cmd_line` is mutable and NUL-terminated as CreateProcessW requires.
         let ok = unsafe {

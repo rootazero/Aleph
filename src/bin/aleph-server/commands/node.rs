@@ -34,7 +34,7 @@ use alephcore::gateway::server::connection::parse_response_frame;
 use alephcore::routing::session_key::SessionKey;
 use alephcore::sandbox::exec_approval::gate::ApprovalGate;
 use alephcore::sandbox::factory::build_sandbox;
-use alephcore::sandbox::platforms::create_platform_driver_from_config;
+use alephcore::sandbox::provider::SandboxProvider;
 use alephcore::sandbox::rate_limit::SandboxRateLimitConfig;
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -278,13 +278,23 @@ pub async fn handle_node(
     tags: Vec<String>,
     config: &alephcore::Config,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // The node is a standalone process: nothing else installs a tracing
-    // subscriber for it (the `start` command sets one up, but this subcommand
-    // returns long before that). Without this the node runs SILENT — no enroll
-    // confirmation, no refusal, no reconnect diagnostics.
-    init_node_tracing();
+    let provider = SandboxProvider::new(config.sandbox.clone());
+    let result = tokio::select! {
+        result = run_node(center, name, tags, config, &provider) => result,
+        interrupted = tokio::signal::ctrl_c() => interrupted.map_err(Into::into),
+    };
+    let cleanup = provider.close().await;
+    result.and_then(|_| cleanup.map_err(Into::into))
+}
 
-    let (table, approval_slot) = build_command_table(&name, config).await?;
+async fn run_node(
+    center: String,
+    name: String,
+    tags: Vec<String>,
+    config: &alephcore::Config,
+    provider: &Arc<SandboxProvider>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (table, approval_slot) = build_command_table(&name, config, provider).await?;
     let table = Arc::new(table);
     let declared = table.descriptors();
     let url = format!("{}/ws", center.trim_end_matches('/'));
@@ -395,7 +405,7 @@ pub async fn handle_node(
 /// Install a stderr tracing subscriber for the node process. `RUST_LOG` wins;
 /// otherwise `info`, which is the level the enroll / refusal / reconnect lines
 /// are emitted at.
-fn init_node_tracing() {
+pub(crate) fn init_node_tracing() {
     use tracing_subscriber::EnvFilter;
     let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
     // A second init (tests, embedding) is not an error worth aborting a node for.
@@ -438,15 +448,15 @@ async fn persist_identity(path: Option<&Path>, id: &NodeIdentity) {
 async fn build_command_table(
     name: &str,
     config: &alephcore::Config,
+    provider: &Arc<SandboxProvider>,
 ) -> Result<(CommandTable, ApprovalSlot), Box<dyn std::error::Error>> {
     let cfg = &config.sandbox;
-    let driver = create_platform_driver_from_config(cfg);
     let slot: ApprovalSlot = Arc::new(RwLock::new(None));
     let requester = Arc::new(CenterApprovalRequester::new(slot.clone()));
     let gate = Arc::new(ApprovalGate::new(Some(requester)));
     let sandbox = build_sandbox(
         cfg,
-        driver,
+        provider.clone(),
         gate,
         SandboxRateLimitConfig::from(cfg.rate_limit.clone()),
         &config.security,

@@ -9,33 +9,11 @@ use async_trait::async_trait;
 use crate::sandbox::capabilities::SandboxCapabilities;
 use crate::sandbox::command::{SandboxError, SandboxOutput};
 
-/// OS-specific seatbelt / sandbox-exec profile bytes or handle.
-///
-/// `contents` carries the platform-native policy text (SBPL on macOS,
-/// bwrap arg list on Linux, key=value lines on Windows).
-///
-/// `max_memory_mb`, when `Some`, is honored by the driver's `run` method:
-/// - macOS / Linux: `setrlimit(RLIMIT_AS)` via `pre_exec` before spawn.
-/// - Windows: `JOBOBJECT_EXTENDED_LIMIT_INFORMATION.ProcessMemoryLimit`.
-///   Threaded through the profile (rather than re-parsed from `contents`)
-///   so the run path does not depend on text round-tripping.
+/// Effective policy approved and finalized by Core before native execution.
 #[derive(Debug, Clone)]
-pub struct OsSandboxProfile {
-    pub contents: String,
-    pub max_memory_mb: Option<u64>,
-    /// SP-2 (Linux only): when `Some(json)`, the driver wraps the target
-    /// program with `aleph-server sandbox-init --policy <json> --`
-    /// inside the bwrap namespace, applying landlock + seccomp before
-    /// the target executes. macOS / Windows leave as `None`.
-    #[doc(hidden)]
-    pub linux_init_policy: Option<String>,
-    /// SP-3a (Windows only): when `Some(json)`, the driver wraps the
-    /// target program with `aleph-server sandbox-init-windows --policy
-    /// <json> --`, which applies a Chrome-pattern restricted token + Low
-    /// integrity level before launching the target via
-    /// `CreateProcessAsUserW`. Linux / macOS leave as `None`.
-    #[doc(hidden)]
-    pub windows_init_policy: Option<String>,
+pub struct ExecutionPolicy {
+    pub(crate) capabilities: SandboxCapabilities,
+    pub(crate) root: std::path::PathBuf,
 }
 
 #[async_trait]
@@ -59,11 +37,21 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
         }
     }
 
-    fn profile_for(
+    /// Wait for the owned backend after approval and before final path revalidation.
+    async fn prepare_execution(&self) -> Result<(), SandboxError> {
+        Ok(())
+    }
+
+    fn execution_policy(
         &self,
         capabilities: &SandboxCapabilities,
         cwd: &Path,
-    ) -> Result<OsSandboxProfile, SandboxError>;
+    ) -> Result<ExecutionPolicy, SandboxError> {
+        Ok(ExecutionPolicy {
+            capabilities: capabilities.clone(),
+            root: cwd.to_owned(),
+        })
+    }
 
     /// Substrings **this backend and only this backend** writes into a
     /// sandboxed process's stderr when *it* refused an effect: EPERM's
@@ -97,7 +85,8 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
         _args: &[String],
         _env: &HashMap<String, String>,
         _cwd: &Path,
-        _profile: &OsSandboxProfile,
+        _profile: &ExecutionPolicy,
+        _timeout: Duration,
     ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
         self.managed_spawn_preflight()?;
         Err(SandboxError::Other(
@@ -133,7 +122,7 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
     async fn run_fixed_jsonl(
         &self,
         _workspace: &std::fs::File,
-        _profile: &OsSandboxProfile,
+        _profile: &ExecutionPolicy,
         _timeout: Duration,
         _max_output_bytes: usize,
         _lifecycle: &super::shell_lifecycle::ShellLifecycle,
@@ -153,7 +142,7 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
         env: &HashMap<String, String>,
         stdin: Option<&[u8]>,
         cwd: &Path,
-        profile: &OsSandboxProfile,
+        profile: &ExecutionPolicy,
         timeout: Duration,
         max_output_bytes: usize,
         lifecycle: Option<&super::shell_lifecycle::ShellLifecycle>,

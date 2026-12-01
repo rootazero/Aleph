@@ -38,7 +38,7 @@ impl ApprovalRequester for DebugAutoApprover {
     }
 }
 use alephcore::sandbox::factory::build_sandbox;
-use alephcore::sandbox::platforms::create_platform_driver_from_config;
+use alephcore::sandbox::provider::SandboxProvider;
 use alephcore::sandbox::rate_limit::SandboxRateLimitConfig;
 
 /// CLI handler for `aleph sandbox-debug`. Constructs the same
@@ -54,7 +54,7 @@ pub async fn handle_sandbox_debug(
     command: Vec<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let cfg = &config.sandbox;
-    let driver = create_platform_driver_from_config(cfg);
+    let provider = SandboxProvider::new(cfg.clone());
     // Debug mode auto-approves every capability elevation so the
     // operator does not get prompted for each smoke test. The real
     // daemon never wires this requester; only the debug CLI does.
@@ -63,7 +63,7 @@ pub async fn handle_sandbox_debug(
     )));
     let sandbox = build_sandbox(
         cfg,
-        driver,
+        provider.clone(),
         gate,
         SandboxRateLimitConfig::from(cfg.rate_limit.clone()),
         &config.security,
@@ -136,6 +136,8 @@ pub async fn handle_sandbox_debug(
     println!("\n=== Executing: {program} {args:?} ===");
     let started = std::time::Instant::now();
     let result = sandbox.execute(cmd).await;
+    let cleanup = provider.close().await;
+    let result = result.and_then(|output| cleanup.map(|()| output));
     let elapsed = started.elapsed();
 
     if log_denials {

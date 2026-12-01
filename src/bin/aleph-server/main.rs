@@ -232,18 +232,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some(Command::Hooks { action }) => {
             return commands::handle_hooks_command(action);
         }
-        // SP-2: never returns; applies landlock+seccomp then execvp's the
-        // target. Lives in the synchronous dispatcher because it has no
-        // need for tokio (and must not initialize one — we're about to
-        // exec a completely different process image).
-        Some(Command::SandboxInit { args: init_args }) => {
-            alephcore::sandbox::sandbox_init::run_init(init_args);
-        }
-        // SP-3a: never returns; applies restricted token + Low IL then
-        // CreateProcessAsUserW + WaitForSingleObject + ExitProcess.
-        Some(Command::SandboxInitWindows { args: init_args }) => {
-            alephcore::sandbox::windows_init::run_init(init_args);
-        }
         // Offline prompt-size introspection: no tokio, no network, no lock.
         Some(Command::PromptSize {
             path,
@@ -426,7 +414,8 @@ async fn async_main(args: Args) -> Result<(), Box<dyn std::error::Error>> {
                         .into(),
                 );
             };
-            let config = alephcore::Config::load()?;
+            commands::node::init_node_tracing();
+            let config = load_standalone_config(args.config.is_some())?;
             return commands::node::handle_node(center, name, tags, &config).await;
         }
         Some(Command::SandboxDebug {
@@ -437,7 +426,7 @@ async fn async_main(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             log_denials,
             command,
         }) => {
-            let config = alephcore::Config::load()?;
+            let config = load_standalone_config(args.config.is_some())?;
             return commands::handle_sandbox_debug(
                 &config,
                 network,
@@ -464,9 +453,7 @@ async fn async_main(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             | Command::Status { .. }
             | Command::Hooks { .. }
             | Command::PromptSize { .. }
-            | Command::Resume { .. }
-            | Command::SandboxInit { .. }
-            | Command::SandboxInitWindows { .. },
+            | Command::Resume { .. },
         ) => unreachable!(),
     }
 
@@ -474,4 +461,14 @@ async fn async_main(args: Args) -> Result<(), Box<dyn std::error::Error>> {
     commands::start_server(&args).await?;
 
     Ok(())
+}
+
+fn load_standalone_config(explicit: bool) -> anyhow::Result<alephcore::Config> {
+    if explicit {
+        Ok(alephcore::Config::load_from_file(
+            alephcore::Config::effective_path(),
+        )?)
+    } else {
+        Ok(alephcore::Config::load()?)
+    }
 }
