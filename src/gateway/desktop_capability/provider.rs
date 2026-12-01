@@ -20,6 +20,8 @@ pub use platform::ComputerUsePlatform;
 
 const IDLE: Duration = Duration::from_secs(300);
 const DRAIN: Duration = Duration::from_secs(10);
+// Each runtime stop allows five seconds for pins, then ten for verified cleanup.
+const PIN_DRAIN: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ComputerUseIntent {
@@ -75,6 +77,9 @@ struct State {
     retired: Vec<Arc<dyn ComputerUseRuntime>>,
     idle_epoch: u64,
     startup_residual: bool,
+    startup_pending: bool,
+    cold_waiters: usize,
+    draining: Vec<Active>,
 }
 pub struct ComputerUseProvider {
     driver: Arc<dyn ComputerUseDriver>,
@@ -125,6 +130,17 @@ impl Drop for Pin {
         }
     }
 }
+struct ColdInterest(Arc<ComputerUseProvider>);
+impl Drop for ColdInterest {
+    fn drop(&mut self) {
+        let mut s = self.0.state.lock().unwrap();
+        s.cold_waiters -= 1;
+        if s.cold_waiters == 0 && s.active.is_none() {
+            s.version += 1;
+            self.0.changed.notify_waiters();
+        }
+    }
+}
 impl ComputerUseProvider {
     pub fn bundled(server: std::path::PathBuf, intent: ComputerUseIntent) -> Self {
         Self::new(Arc::new(transport::CompanionDriver::new(server)), intent)
@@ -141,6 +157,9 @@ impl ComputerUseProvider {
                 retired: Vec::new(),
                 idle_epoch: 0,
                 startup_residual: false,
+                startup_pending: false,
+                cold_waiters: 0,
+                draining: Vec::new(),
             }),
             transition: AsyncMutex::new(()),
             changed: Notify::new(),
@@ -221,6 +240,11 @@ impl ComputerUseProvider {
     ) -> Result<(), ComputerUseError> {
         let version = {
             let mut s = self.state.lock().unwrap();
+            if !intent.enabled {
+                if let Some(active) = s.active.take() {
+                    s.draining.push(active);
+                }
+            }
             s.intent = intent;
             s.version += 1;
             self.changed.notify_one();
@@ -244,38 +268,64 @@ impl ComputerUseProvider {
         start_cold: bool,
     ) -> Result<(), ComputerUseError> {
         let _guard = self.transition.lock().await;
-        let (intent, retired) = {
-            let s = self.state.lock().unwrap();
-            if s.version != version {
-                return Ok(());
-            }
-            (s.intent.clone(), s.retired.clone())
+        // Mandatory cleanup survives newer desired-state versions.
+        let (retired, draining, pending) = {
+            let mut s = self.state.lock().unwrap();
+            (
+                s.retired.clone(),
+                std::mem::take(&mut s.draining),
+                s.startup_pending,
+            )
         };
-        let startup_residual = self.state.lock().unwrap().startup_residual;
-        if startup_residual {
-            match tokio::time::timeout(DRAIN, self.driver.verify_startup_cleanup())
-                .await
-                .unwrap_or_else(|_| {
-                    Err(ComputerUseResidual {
-                        reason: "startup cleanup verification deadline elapsed".into(),
-                    })
-                }) {
-                Ok(()) => {
+        let mut failures = Vec::new();
+        for active in draining {
+            let cutoff = Instant::now() + PIN_DRAIN;
+            while active.pins.load(Ordering::SeqCst) > 0 && Instant::now() < cutoff {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            if let Err(error) = self.reap(active.runtime).await {
+                failures.push(error.to_string());
+            }
+        }
+        for runtime in retired {
+            if let Err(error) = self.reap(runtime).await {
+                failures.push(error.to_string());
+            }
+        }
+        if pending {
+            failures.push("startup cleanup task still pending".into());
+        } else if self.state.lock().unwrap().startup_residual {
+            match tokio::time::timeout(DRAIN, self.driver.verify_startup_cleanup()).await {
+                Ok(Ok(())) => {
                     let mut s = self.state.lock().unwrap();
                     s.startup_residual = false;
                     if s.retired.is_empty() {
                         s.residual = None;
                     }
                 }
-                Err(residual) => {
-                    self.state.lock().unwrap().residual = Some(residual.clone());
-                    return Err(ComputerUseError::Residual(residual));
+                result => {
+                    failures.push(match result {
+                        Ok(Err(error)) => error.to_string(),
+                        Err(_) => "startup cleanup verification deadline elapsed".into(),
+                        Ok(Ok(())) => unreachable!(),
+                    });
                 }
             }
         }
-        for runtime in retired {
-            self.reap(runtime).await?;
+        if !failures.is_empty() {
+            let residual = ComputerUseResidual {
+                reason: failures.join("; "),
+            };
+            self.state.lock().unwrap().residual = Some(residual.clone());
+            return Err(ComputerUseError::Residual(residual));
         }
+        let intent = {
+            let s = self.state.lock().unwrap();
+            if s.version != version {
+                return Ok(());
+            }
+            s.intent.clone()
+        };
         if intent.enabled && !start_cold && self.state.lock().unwrap().active.is_none() {
             return Ok(());
         }
@@ -301,17 +351,23 @@ impl ComputerUseProvider {
                 s.next
             };
             let stop = CancellationToken::new();
-            let start = self
-                .driver
-                .start(generation, intent.revision.as_deref(), stop.clone());
-            tokio::pin!(start);
+            let driver = self.driver.clone();
+            let revision = intent.revision.clone();
+            let start_stop = stop.clone();
+            let mut start = tokio::spawn(async move {
+                driver
+                    .start(generation, revision.as_deref(), start_stop)
+                    .await
+            });
+            let mut stop_deadline = None;
             let runtime = loop {
                 let changed = self.changed.notified();
-                if self.state.lock().unwrap().version != version {
+                if self.state.lock().unwrap().version != version && stop_deadline.is_none() {
                     stop.cancel();
+                    stop_deadline = Some(Instant::now() + DRAIN);
                 }
                 tokio::select! {
-                    result = &mut start => match result {
+                    result = &mut start => match result.unwrap_or_else(|error| Err(ComputerUseError::Residual(ComputerUseResidual { reason: error.to_string() }))) {
                         Ok(runtime) => break runtime,
                         Err(ComputerUseError::Residual(residual)) => {
                             let mut s = self.state.lock().unwrap();
@@ -321,6 +377,32 @@ impl ComputerUseProvider {
                         }
                         Err(error) => return Err(error),
                     },
+                    _ = async {
+                        match stop_deadline {
+                            Some(deadline) => tokio::time::sleep_until(deadline).await,
+                            None => std::future::pending().await,
+                        }
+                    } => {
+                        let residual = ComputerUseResidual { reason: "cancelled startup did not settle before deadline".into() };
+                        {
+                            let mut s = self.state.lock().unwrap();
+                            s.startup_pending = true;
+                            s.startup_residual = true;
+                            s.residual = Some(residual.clone());
+                        }
+                        let p = self.clone();
+                        tokio::spawn(async move {
+                            let result = start.await;
+                            if let Ok(Ok(runtime)) = result {
+                                let _ = p.reap(runtime).await;
+                                let mut s = p.state.lock().unwrap();
+                                s.startup_residual = false;
+                                if s.retired.is_empty() { s.residual = None; }
+                            }
+                            p.state.lock().unwrap().startup_pending = false;
+                        });
+                        return Err(ComputerUseError::Residual(residual));
+                    }
                     _ = changed => {},
                 }
             };
@@ -351,11 +433,11 @@ impl ComputerUseProvider {
         if let Some(old) = old {
             // Claims are fenced before the bounded drain and verified retirement.
             // Existing calls own their runtime pin independently.
-            let deadline = Instant::now() + DRAIN;
+            let deadline = Instant::now() + PIN_DRAIN;
             while old.pins.load(Ordering::SeqCst) > 0 && Instant::now() < deadline {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            if let Err(e) = self.reap_at(old.runtime, deadline).await {
+            if let Err(e) = self.reap(old.runtime).await {
                 if let Some((_, c)) = candidate {
                     let _ = self.reap(c).await;
                 }
@@ -449,6 +531,10 @@ impl ComputerUseAdmission for ComputerUseProvider {
         cancel: CancellationToken,
         deadline: Instant,
     ) -> Result<ComputerUseCall, ComputerUseError> {
+        {
+            self.state.lock().unwrap().cold_waiters += 1;
+        }
+        let _interest = ColdInterest(self.clone());
         let work = async {
             loop {
                 let version = {
