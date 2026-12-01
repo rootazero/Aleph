@@ -358,6 +358,8 @@ pub struct GatewayConfig {
     pub panel_web_dir: Option<std::path::PathBuf>,
     /// Mirrors `GatewayServerConfig::panel_web_preview_bookmarks`.
     pub panel_web_preview_bookmarks: bool,
+    /// Mirrors `GatewayServerConfig::panel_web_root`.
+    pub panel_web_root: bool,
     /// Per-principal RPC rate-limit ceilings. Populated by the binary from
     /// the TOML `[gateway.rate_limit]` block (or the compiled defaults).
     /// RESTART-ONLY: read once here, when the limiter is built.
@@ -376,6 +378,7 @@ impl Default for GatewayConfig {
             allow_any_origin: false,
             panel_web_dir: None,
             panel_web_preview_bookmarks: false,
+            panel_web_root: false,
             trusted_proxy_enabled: false,
             trusted_proxy_ips: vec!["127.0.0.1".to_string(), "::1".to_string()],
             allow_insecure_remote: false,
@@ -1429,6 +1432,7 @@ impl GatewayServer {
                 native_tls,
                 self.config.panel_web_dir.as_deref(),
                 self.config.panel_web_preview_bookmarks,
+                self.config.panel_web_root,
             ))
         } else {
             router
