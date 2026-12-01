@@ -3,29 +3,29 @@ use std::time::Duration;
 
 use aleph_protocol::desktop_bridge::methods::ax::AxMutation;
 use aleph_protocol::desktop_capability::{self as wire, *};
-use serde::de::DeserializeOwned;
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
-use crate::approval::{with_call_identity, CallIdentity, OperatorApprovalRequester};
+use crate::approval::{CallIdentity, OperatorApprovalRequester, with_call_identity};
 use crate::builtin_tools::desktop::DesktopOutput;
 use crate::capability::zahir_facade::ZahirFacade;
 use crate::config::types::policies::ExecTier;
 use crate::gateway::handlers::HandlerRegistry;
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse};
+use crate::tools::ToolHandlerRegistry;
 use crate::tools::execution_journal::ExecutionJournal;
 use crate::tools::runtime::LoopToolRegistry;
 use crate::tools::scoped::ScopedToolService;
 use crate::tools::service::{ToolError, ToolService, ToolSource};
-use crate::tools::ToolHandlerRegistry;
 
 use super::session::{
     DesktopActionAdmission, DesktopActionTicket, DesktopSession, DesktopSessions,
 };
 use super::{
-    current_paired_desktop_principal, session_namespace, DesktopInvocation, PairedDesktopPrincipal,
+    DesktopInvocation, PairedDesktopPrincipal, current_paired_desktop_principal, session_namespace,
 };
 
 const TOOLS: [&str; 3] = [
@@ -50,19 +50,6 @@ pub fn register_handlers(
     let mut tools = LoopToolRegistry::new();
     tools.bind_canonical_registry(canonical.clone(), Arc::new(|_| false));
     tools.bind_canonical_facade(facade);
-    for name in TOOLS {
-        if let Some(lease) = canonical.capture_entry(name) {
-            let entry = lease.entry();
-            if matches!(entry.descriptor.source, ToolSource::Builtin) {
-                tools.register(Box::new(
-                    crate::tools::adapters::McpRegistryTool::from_registry_entry(
-                        Arc::clone(&entry.handler),
-                        &entry.descriptor,
-                    ),
-                ));
-            }
-        }
-    }
     let capability = Arc::new(DesktopCapability {
         sessions: DesktopSessions::default(),
         tools: Arc::new(tools),
@@ -256,13 +243,12 @@ impl DesktopCapability {
     }
 
     fn available(&self, tool: &str) -> bool {
-        self.tools.canonical_facade().is_some()
-            && self.tools.canonical_registry().is_some_and(|registry| {
-                registry
-                    .canonical_publication()
-                    .entry(tool)
-                    .is_some_and(|entry| matches!(entry.descriptor.source, ToolSource::Builtin))
-            })
+        self.tools.canonical_registry().is_some_and(|registry| {
+            registry
+                .canonical_publication()
+                .capture_entry(tool)
+                .is_some_and(|lease| matches!(lease.entry().descriptor.source, ToolSource::Builtin))
+        })
     }
 
     async fn observe(
@@ -311,6 +297,7 @@ impl DesktopCapability {
             self.tools.clone(),
             TOOLS.into_iter().map(str::to_owned).collect(),
         )
+        .with_live_builtin_allowlist(&TOOLS)
         .with_exec_tier(ExecTier::Auto)
         .with_structured_rpc_transport()
         .with_desktop_invocation(invocation);
@@ -574,5 +561,51 @@ pub(super) fn command_error(code: DesktopErrorCode) -> DesktopCommandError {
         code,
         message: message.into(),
         recovery,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability::ownership::OwnershipTree;
+    use crate::tools::handlers::builtin::BuiltinHandler;
+    use crate::tools::registry::ToolHandlerRegistry;
+
+    #[test]
+    fn paired_builtin_availability_tracks_late_canonical_publication_and_withdrawal() {
+        let canonical = Arc::new(ToolHandlerRegistry::new());
+        let facade = Arc::new(ZahirFacade::new(
+            canonical.as_ref().clone(),
+            Arc::new(OwnershipTree::new()),
+        ));
+        let mut tools = LoopToolRegistry::new();
+        tools.bind_canonical_registry(canonical.clone(), Arc::new(|_| false));
+        assert!(tools.bind_canonical_facade(facade));
+        let capability = DesktopCapability {
+            sessions: DesktopSessions::default(),
+            tools: Arc::new(tools),
+            approvals: None,
+        };
+
+        // Registration happens after the paired capability has been wired, as
+        // it does when a provider publishes a builtin later in server startup.
+        assert!(!capability.available(TOOLS[0]));
+        let handler = Arc::new(BuiltinHandler::new(
+            TOOLS[0].to_owned(),
+            Arc::new(crate::builtin_tools::desktop::DesktopTool::new()),
+        ));
+        canonical
+            .register(
+                crate::tools::descriptor::ToolCapabilityDescriptor::from_definition(
+                    &handler.definition(),
+                    0,
+                ),
+                handler,
+            )
+            .unwrap();
+        assert!(capability.available(TOOLS[0]));
+
+        assert!(canonical.unregister(TOOLS[0]).is_some());
+        assert!(!capability.available(TOOLS[0]));
     }
 }
