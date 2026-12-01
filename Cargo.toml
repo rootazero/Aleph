@@ -31,6 +31,7 @@ members = [
     "crates/aleph-webhook-provider-ipc",
     "crates/aleph-webhook-provider",
     "crates/aleph-graph-provider-ipc",
+    "crates/aleph-skills-provider-ipc",
     "crates/aleph-graph-provider",
 ]
 
@@ -310,6 +311,7 @@ rpassword = "7"
 aleph-terminal-provider-ipc = { path = "crates/aleph-terminal-provider-ipc" }
 aleph-webhook-provider-ipc = { path = "crates/aleph-webhook-provider-ipc" }
 aleph-graph-provider-ipc = { path = "crates/aleph-graph-provider-ipc" }
+aleph-skills-provider-ipc = { path = "crates/aleph-skills-provider-ipc" }
 strip-ansi-escapes = "0.2"
 printpdf = "0.12"
 # Already in the dependency tree transitively via printpdf; pinned to the
