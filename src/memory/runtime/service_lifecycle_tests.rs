@@ -13,6 +13,76 @@ use crate::sync_primitives::{Arc, Ordering};
 use super::{MemoryRuntime, MemoryRuntimeConfig, MemoryServicesConfig};
 
 #[tokio::test]
+async fn graph_recompute_config_patch_reconciles_mounted_owner() {
+    use crate::config::backup::ConfigBackup;
+    use crate::config::patcher::{ConfigPatcher, PatchRequest};
+    use aleph_protocol::capability::ProviderLifecycleState;
+    use serde_json::json;
+
+    let root = tempfile::tempdir().unwrap();
+    let raw_store = Arc::new(
+        MarkdownSessionStore::new(&root.path().join("memory"))
+            .await
+            .unwrap(),
+    );
+    let mut config = crate::Config::default();
+    config.memory.embedding.providers.clear();
+    config.memory.dreaming.enabled = false;
+    let config_path = root.path().join("config.toml");
+    config.save_to_file(&config_path).unwrap();
+    let app_config = Arc::new(tokio::sync::RwLock::new(config));
+    let runtime = MemoryRuntime::new_with_services(
+        MemoryRuntimeConfig {
+            metadata_path: root.path().join("memory/metadata.db"),
+            note_memory_dir: root.path().join("notes"),
+            retrieval_tuning: Default::default(),
+        },
+        Arc::new(OwnershipTree::new()),
+        MemoryServicesConfig {
+            app_config: app_config.clone(),
+            raw_store,
+            session_store: None,
+            provider: None,
+            provider_secrets: None,
+            extensions: Arc::new(MemoryExtensionRegistry::new()),
+            state_db: None,
+            default_agent_id: "main".into(),
+            curated_root: root.path().join("agents"),
+            snapshot_dir: root.path().join("snapshots"),
+        },
+    );
+    runtime.start().await.unwrap();
+    let owner = runtime.graph_recompute_owner().unwrap();
+    let patcher = ConfigPatcher::new(
+        app_config,
+        config_path,
+        ConfigBackup::new(root.path().join("backups"), 2),
+    )
+    .with_memory_runtime(runtime.clone());
+    patcher.record_mtime().await;
+    let target = "memory.dreaming.graph_recompute";
+    let before = owner.status();
+    for enabled in [true, false] {
+        let result = patcher
+            .apply(PatchRequest {
+                path: target.into(),
+                patch: json!({"enabled": enabled}),
+                health_check: false,
+                dry_run: false,
+            })
+            .await
+            .unwrap();
+        assert!(result.success);
+        assert!(result.live_applied.iter().any(|section| section == target));
+        if enabled {
+            assert_eq!(owner.status(), before);
+        }
+    }
+    assert_eq!(owner.status().state, ProviderLifecycleState::Disabled);
+    runtime.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn session_end_archives_raw_when_derived_memory_is_off() {
     use crate::memory::store::raw_memory::SessionEndReason;
 

@@ -79,6 +79,7 @@ pub(super) struct ProjectCycleDeps<'a> {
     pub embedder: &'a Arc<dyn EmbeddingProvider>,
     pub config: &'a ConfigDreamingConfig,
     pub decay_policy: &'a MemoryDecayPolicy,
+    pub graph_recompute: &'a Arc<super::recompute::GraphRecomputeOwner>,
     pub orientation: &'a Option<Arc<dyn crate::memory::notes::orientation::NoteOrientation>>,
     pub activity_checker: &'a Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -321,10 +322,15 @@ pub(super) async fn run_namespace_cycle(
         orientation: deps.orientation.clone(),
         evolution_budget: EditBudget::default(),
     };
-    let mut report = DreamPipeline::from_strategy(strategy, deps.config, deps.decay_policy)
-        .retain_project_stages()
-        .run(ctx)
-        .await?;
+    let mut report = DreamPipeline::with_graph_recompute(
+        strategy,
+        deps.config,
+        deps.decay_policy,
+        deps.graph_recompute,
+    )
+    .retain_project_stages()
+    .run(ctx)
+    .await?;
     report.finished_at = now_timestamp();
     report.duration_ms = ((report.finished_at - started_at).max(0) as u64) * 1000;
 

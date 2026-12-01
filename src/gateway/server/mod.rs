@@ -748,6 +748,7 @@ impl GatewayServer {
     ) {
         let bus = self.event_bus.clone();
         let source = self.terminal_source.clone();
+        let memory_runtime = self.memory_runtime.clone();
         self.handlers_mut()
             .register("config.reload", move |request| {
                 super::handlers::config::reload_with_sources(
@@ -757,6 +758,7 @@ impl GatewayServer {
                     bus.clone(),
                     source.clone(),
                     channels.clone(),
+                    memory_runtime.clone(),
                 )
             });
     }

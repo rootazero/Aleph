@@ -117,7 +117,11 @@ pub(crate) const LIVE_SECTIONS: &[&str] =
 ///     rewriting a live ring would destroy scrollback the user can still
 ///     see. No restart is required to get the new value — only a new
 ///     terminal.
-pub(crate) const LIVE_SUBSECTIONS: &[&str] = &["policies.spend", "policies.terminal"];
+pub(crate) const LIVE_SUBSECTIONS: &[&str] = &[
+    "policies.spend",
+    "policies.terminal",
+    super::live_apply::GRAPH_RECOMPUTE_TARGET,
+];
 
 /// Legacy top-level sections that are parsed but inert (no runtime consumer).
 ///

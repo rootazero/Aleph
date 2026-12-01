@@ -2132,7 +2132,8 @@ async fn start_server_body(
             alephcore::ConfigPatcher::new(app_config.clone(), config_path, backup)
                 .with_vault(auth_bundle.auth_ctx.shared_token_mgr.clone())
                 .with_event_bus(event_bus.clone())
-                .with_terminal_capability_source(terminal_source.clone()),
+                .with_terminal_capability_source(terminal_source.clone())
+                .with_memory_runtime(memory_runtime.clone()),
         )
     };
     let app_config_for_channels = app_config.clone();

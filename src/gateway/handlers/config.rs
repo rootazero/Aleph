@@ -91,7 +91,16 @@ pub(crate) async fn reload_with_terminal_source(
     event_bus: Arc<GatewayEventBus>,
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
 ) -> JsonRpcResponse {
-    reload_with_sources(request, watcher, app_config, event_bus, terminal_source, None).await
+    reload_with_sources(
+        request,
+        watcher,
+        app_config,
+        event_bus,
+        terminal_source,
+        None,
+        None,
+    )
+    .await
 }
 
 pub(crate) async fn reload_with_sources(
@@ -101,6 +110,7 @@ pub(crate) async fn reload_with_sources(
     event_bus: Arc<GatewayEventBus>,
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
     _channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
+    memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
 ) -> JsonRpcResponse {
     debug!("Handling config.reload with subsystem refresh");
 
@@ -150,6 +160,14 @@ pub(crate) async fn reload_with_sources(
                     crate::config::live_apply::TERMINAL_TARGET.to_string(),
                     error.to_string(),
                 )),
+            }
+            if let Some(runtime) = &memory_runtime {
+                use crate::config::live_apply::GRAPH_RECOMPUTE_TARGET;
+                match runtime.reconcile_graph_recompute().await {
+                    Ok(true) => live_applied.push(GRAPH_RECOMPUTE_TARGET),
+                    Ok(false) => {}
+                    Err(error) => failed.push((GRAPH_RECOMPUTE_TARGET.into(), error.to_string())),
+                }
             }
             reloaded.push("app_config".to_string());
             reloaded.extend(live_applied.iter().map(|s| format!("live:{s}")));

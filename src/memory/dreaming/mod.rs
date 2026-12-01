@@ -9,6 +9,7 @@ pub mod event_log;
 pub mod evolution;
 pub mod mutation_gate;
 mod project_cycle;
+pub(crate) mod recompute;
 pub mod report;
 pub mod selector;
 pub mod signals;
@@ -240,6 +241,16 @@ impl DreamPipeline {
         dreaming_cfg: &crate::config::types::memory::DreamingConfig,
         decay_policy: &MemoryDecayPolicy,
     ) -> Self {
+        let owner = recompute::GraphRecomputeOwner::new(dreaming_cfg.graph_recompute.clone());
+        Self::with_graph_recompute(strategy, dreaming_cfg, decay_policy, &owner)
+    }
+
+    fn with_graph_recompute(
+        strategy: DreamStrategy,
+        dreaming_cfg: &ConfigDreamingConfig,
+        decay_policy: &MemoryDecayPolicy,
+        owner: &Arc<recompute::GraphRecomputeOwner>,
+    ) -> Self {
         let note_decay = || stages::NoteDecayStage {
             half_life_days: decay_policy.half_life_days,
             min_strength: decay_policy.min_strength,
@@ -277,7 +288,7 @@ impl DreamPipeline {
                 // insights) BEFORE weave/decay consume it: weave reads the
                 // freshly-computed `isolated` set and decay benefits from the
                 // recomputed link topology. Pure deterministic, zero LLM.
-                Box::new(stages::GraphRecomputeStage),
+                Box::new(stages::GraphRecomputeStage(owner.clone())),
                 // Weave orphan notes into the link graph BEFORE decay scores
                 // them: a freshly woven link immediately counts toward
                 // link_weight / the >=3-incoming-links protection, breaking
@@ -337,7 +348,7 @@ impl DreamPipeline {
                 Box::new(stages::NoteReviewStage::default()),
                 Box::new(stages::IndexRefresherStage),
                 Box::new(stages::CoRecallEdgesStage),
-                Box::new(stages::GraphRecomputeStage),
+                Box::new(stages::GraphRecomputeStage(owner.clone())),
             ],
         };
         Self::new(stage_list)
@@ -713,6 +724,7 @@ fn feedback_rules_landed(report: &DreamReport) -> u32 {
 pub struct DreamDaemon {
     database: MemoryBackend,
     config: ConfigDreamingConfig,
+    graph_recompute: Arc<recompute::GraphRecomputeOwner>,
     /// Time-decay / archival policy (`memory.memory_decay`), threaded into
     /// `NoteDecayStage` so the previously-dead config drives behaviour.
     decay_policy: MemoryDecayPolicy,
@@ -790,6 +802,9 @@ impl DreamDaemon {
             database,
             // rust-doctor-disable-next-line excessive-clone
             config: config.dreaming.clone(),
+            graph_recompute: recompute::GraphRecomputeOwner::new(
+                config.dreaming.graph_recompute.clone(),
+            ),
             // rust-doctor-disable-next-line excessive-clone
             decay_policy: config.memory_decay.clone(),
             window_start,
@@ -806,6 +821,14 @@ impl DreamDaemon {
             #[cfg(test)]
             lifecycle_gate: None,
         })
+    }
+
+    pub(crate) fn with_graph_recompute(
+        mut self,
+        owner: Arc<recompute::GraphRecomputeOwner>,
+    ) -> Self {
+        self.graph_recompute = owner;
+        self
     }
 
     /// Replace the activity probe. Test-only: production always derives it from
@@ -1355,7 +1378,12 @@ impl DreamDaemon {
         info!(strategy = %strategy, rationale = %selection.rationale, "Dream strategy selected");
 
         // --- Phase 4: Build and run the consolidation pipeline ---
-        let pipeline = DreamPipeline::from_strategy(strategy, &self.config, &self.decay_policy);
+        let pipeline = DreamPipeline::with_graph_recompute(
+            strategy,
+            &self.config,
+            &self.decay_policy,
+            &self.graph_recompute,
+        );
         let (mut report, run_status) = {
             // rust-doctor-disable-next-line excessive-clone
             let mut indexer = NoteIndexer::new(memory_dir.clone(), self.database.clone());
@@ -1448,6 +1476,7 @@ impl DreamDaemon {
                 embedder: &embedder,
                 config: &self.config,
                 decay_policy: &self.decay_policy,
+                graph_recompute: &self.graph_recompute,
                 orientation: &self.orientation,
                 activity_checker: &activity_checker,
             };
@@ -2801,6 +2830,7 @@ mod tests {
         provider: Arc<dyn AiProvider>,
         embedder: Arc<dyn EmbeddingProvider>,
         cfg: MemoryConfig,
+        graph_recompute: Arc<recompute::GraphRecomputeOwner>,
         orientation: Option<Arc<dyn crate::memory::notes::orientation::NoteOrientation>>,
         activity: Arc<dyn Fn() -> bool + Send + Sync>,
     }
@@ -2828,6 +2858,7 @@ mod tests {
                 provider: Arc::new(MockProvider::new("")),
                 embedder: Arc::new(StubEmbedder),
                 cfg: MemoryConfig::default(),
+                graph_recompute: recompute::GraphRecomputeOwner::new(Default::default()),
                 orientation: None,
                 activity: Arc::new(move || user_active),
             }
@@ -2842,6 +2873,7 @@ mod tests {
                 embedder: &self.embedder,
                 config: &self.cfg.dreaming,
                 decay_policy: &self.cfg.memory_decay,
+                graph_recompute: &self.graph_recompute,
                 orientation: &self.orientation,
                 activity_checker: &self.activity,
             }

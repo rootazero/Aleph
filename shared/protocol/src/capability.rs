@@ -25,6 +25,27 @@ pub struct CapabilityDescription {
     pub schema: serde_json::Value,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProviderLifecycleState {
+    Idle,
+    Active,
+    Stopping,
+    Disabled,
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProviderStatus {
+    pub configured_enabled: bool,
+    pub desired_revision: String,
+    pub effective_revision: Option<String>,
+    pub owner_generation: Option<u64>,
+    pub state: ProviderLifecycleState,
+    pub failure_reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct PtySpawnParams {

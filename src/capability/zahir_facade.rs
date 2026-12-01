@@ -1723,21 +1723,42 @@ impl ZahirFacade {
             .ok_or(ResolveError::Unknown)
     }
 
+    pub(crate) fn describe_graph_recompute(
+        &self,
+        scope: &Scope,
+    ) -> Option<(
+        CapabilityDescriptor,
+        aleph_protocol::capability::ProviderStatus,
+    )> {
+        if self.adapter.registry.is_closed() {
+            return None;
+        }
+        let (descriptor, status) = self
+            .memory_source()
+            .ok()?
+            .describe_graph_recompute(&scope.visibility)?;
+        ToolBackendAdapter::descriptor_in_scope(&descriptor, scope).then_some((descriptor, status))
+    }
+
     fn resources_in_scope(&self, scope: &Scope) -> Vec<CapabilityDescriptor> {
+        let mut capabilities = self.provider_adapter.enumerate(scope);
         if self
             .provider_adapter
             .entry(&crate::memory::runtime::resource_id())
-            .is_some()
+            .is_none()
         {
-            return self.provider_adapter.enumerate(scope);
+            capabilities.extend(
+                self.memory_source()
+                    .and_then(|memory| memory.descriptor(&scope.visibility))
+                    .into_iter()
+                    .filter(|descriptor| {
+                        ToolBackendAdapter::descriptor_in_scope(descriptor, scope)
+                    }),
+            );
         }
-        let mut capabilities = self.provider_adapter.enumerate(scope);
-        capabilities.extend(
-            self.memory_source()
-                .and_then(|memory| memory.descriptor(&scope.visibility))
-                .into_iter()
-                .filter(|descriptor| ToolBackendAdapter::descriptor_in_scope(descriptor, scope)),
-        );
+        if let Some((descriptor, _)) = self.describe_graph_recompute(scope) {
+            capabilities.push(descriptor);
+        }
         capabilities
     }
 

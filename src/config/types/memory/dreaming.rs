@@ -54,6 +54,53 @@ pub struct DreamingConfig {
     /// only a vendor with no cheap tier keeps using the main LLM.
     #[serde(default)]
     pub model: Option<String>,
+    #[serde(default)]
+    pub graph_recompute: GraphRecomputeConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct GraphRecomputeConfig {
+    pub enabled: bool,
+    pub provider_revision: String,
+}
+
+impl Default for GraphRecomputeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            provider_revision: "bundled".into(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod graph_recompute_tests {
+    use super::DreamingConfig;
+
+    #[test]
+    fn graph_recompute_config_default_and_live_routes() {
+        let legacy: DreamingConfig = toml::from_str("enabled = true").unwrap();
+        assert!(legacy.graph_recompute.enabled);
+        assert_eq!(legacy.graph_recompute.provider_revision, "bundled");
+
+        let changed: DreamingConfig =
+            toml::from_str("[graph_recompute]\nenabled = false\nprovider_revision = 'next'")
+                .unwrap();
+        assert!(!changed.graph_recompute.enabled);
+        assert_eq!(changed.graph_recompute.provider_revision, "next");
+
+        use crate::config::live_apply::GRAPH_RECOMPUTE_TARGET;
+        use crate::config::reload_impact::{live_target_for, live_targets};
+        assert!(live_targets().contains(&GRAPH_RECOMPUTE_TARGET));
+        for path in [
+            GRAPH_RECOMPUTE_TARGET,
+            "memory.dreaming.graph_recompute.enabled",
+            "memory.dreaming.graph_recompute.provider_revision",
+        ] {
+            assert_eq!(live_target_for(path), Some(GRAPH_RECOMPUTE_TARGET));
+        }
+    }
 }
 
 impl DreamingConfig {
@@ -65,6 +112,7 @@ impl DreamingConfig {
 impl Default for DreamingConfig {
     fn default() -> Self {
         Self {
+            graph_recompute: GraphRecomputeConfig::default(),
             enabled: super::defaults::default_dreaming_enabled(),
             window_start_local: super::defaults::default_dreaming_window_start(),
             window_end_local: super::defaults::default_dreaming_window_end(),
