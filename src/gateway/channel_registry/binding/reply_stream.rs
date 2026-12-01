@@ -135,6 +135,10 @@ impl ChannelRegistry {
             .get(&target.channel_id)
             .cloned()
             .ok_or_else(|| admission_error(ChannelBindingError::NotFound))?;
+        let _saved_policy = self
+            .lock_current_feishu_policy(&entry, &target.channel_id)
+            .await
+            .map_err(admission_error)?;
         self.validate_bound_capture(&observation.capture, &entry)
             .map_err(admission_error)?;
         let ChannelRegistration::Bound(bound) = &entry.registration else {

@@ -25,14 +25,16 @@ pub(crate) struct FeishuProjection {
 }
 
 impl FeishuProjection {
-    pub(crate) fn resolve(
+    fn ingress_projection(
         id: &ChannelId,
         config: &FeishuConfig,
-        aliases: Vec<ChannelId>,
-        routes: impl IntoIterator<Item = BoundDeliveryRoute>,
-    ) -> ChannelResult<Self> {
-        config.validate()?;
-        let (selected_account, app_id, app_secret) = config.resolve_active_account()?;
+        selected_account: &str,
+        app_id: &str,
+    ) -> ChannelResult<(
+        wire::FeishuConfigShape,
+        wire::InboundProjection,
+        BoundIngressAuthority,
+    )> {
         let endpoint = wire::FeishuConfigShape::canonical_endpoint(&config.base_url())
             .ok_or_else(|| ChannelError::ConfigError("invalid Feishu endpoint".into()))?;
         let transport = if config.is_webhook_mode() {
@@ -68,15 +70,28 @@ impl FeishuProjection {
         };
         let identity = serde_json::json!([selected_account, endpoint, app_id]);
         let ingress = BoundIngressAuthority {
-            account: SelectedIngressAccount(selected_account.clone()),
+            account: SelectedIngressAccount(selected_account.to_owned()),
             route: IngressRouteCompatibility(
                 serde_json::json!([identity, shape, inbound]).to_string(),
             ),
         };
+        Ok((shape, inbound, ingress))
+    }
+
+    pub(crate) fn resolve(
+        id: &ChannelId,
+        config: &FeishuConfig,
+        aliases: Vec<ChannelId>,
+        routes: impl IntoIterator<Item = BoundDeliveryRoute>,
+    ) -> ChannelResult<Self> {
+        config.validate()?;
+        let (selected_account, app_id, app_secret) = config.resolve_active_account()?;
+        let (shape, inbound, ingress) =
+            Self::ingress_projection(id, config, &selected_account, &app_id)?;
         let delivery = BoundDeliveryAuthority::from_resolved(
             BoundDeliveryAccount {
                 selected_account,
-                region: endpoint,
+                region: shape.endpoint.clone(),
                 app_id: app_id.clone(),
             },
             routes,
@@ -115,6 +130,44 @@ impl FeishuProjection {
             activation,
         })
     }
+}
+
+/// Compare the non-secret authority of already acknowledged Core work.
+pub(crate) fn saved_ingress_is_compatible(
+    id: &str,
+    before: Option<&serde_json::Value>,
+    after: Option<&serde_json::Value>,
+) -> bool {
+    let id = ChannelId::new(id);
+    let authority = |declared: &serde_json::Value| {
+        if crate::ChannelInstanceConfig::declared_type(id.as_str(), declared) != Some("feishu")
+            || crate::ChannelInstanceConfig::is_explicitly_disabled(declared)
+        {
+            return None;
+        }
+        let mut config = declared.clone();
+        // Managed declarations resolve the top-level secret from the vault at activation.
+        config
+            .as_object_mut()?
+            .entry("app_secret")
+            .or_insert_with(|| serde_json::Value::String(String::new()));
+        let config: FeishuConfig = serde_json::from_value(config).ok()?;
+        let (account, app_id, _) = config.resolve_active_account().ok()?;
+        if app_id.is_empty() {
+            return None;
+        }
+        let (_, _, ingress) =
+            FeishuProjection::ingress_projection(&id, &config, &account, &app_id).ok()?;
+        let policy = crate::gateway::channel_policy::parse_channel_activation_policy(
+            "feishu", declared, declared,
+        )
+        .ok()?;
+        Some((ingress, policy))
+    };
+    before
+        .and_then(authority)
+        .zip(after.and_then(authority))
+        .is_some_and(|(old, new)| old == new)
 }
 
 pub(crate) struct DisabledFeishu {
@@ -159,6 +212,7 @@ impl Channel for DisabledFeishu {
 }
 
 pub(crate) struct FeishuBoundChannel {
+    pub(crate) intent_revision: Option<u64>,
     info: ChannelInfo,
     state: ChannelState,
     projection: FeishuProjection,
@@ -188,6 +242,7 @@ impl FeishuBoundChannel {
             ..Default::default()
         };
         Self {
+            intent_revision: None,
             info: ChannelInfo {
                 id,
                 name: "Feishu".into(),
@@ -238,6 +293,11 @@ impl FeishuBoundChannel {
 
     pub(crate) fn prepared_artifact(&self) -> Option<&FeishuArtifactIdentity> {
         self.prepared.as_ref().map(|(process, _)| &process.artifact)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_test_server(&mut self, server: std::path::PathBuf) {
+        self.server = server;
     }
 
     pub(crate) fn preserves_authorization(&self, candidate: &Self) -> bool {

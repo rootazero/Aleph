@@ -42,6 +42,19 @@ fn channel_vault_key(channel_id: &str, field: &str) -> String {
 /// Inject vault-resolved secrets into a channel config Value.
 /// Mutates the config object in place, adding secret fields from vault.
 pub fn inject_channel_secrets(channel_id: &str, config: &mut Value, vault: &SharedTokenManager) {
+    vault.with_secret_reader(|read| inject_channel_secrets_from(channel_id, config, read));
+}
+
+pub(crate) fn inject_channel_secrets_from(
+    channel_id: &str,
+    config: &mut Value,
+    read: impl Fn(
+        &str,
+    ) -> Result<
+        Option<crate::secrets::types::DecryptedSecret>,
+        crate::gateway::security::shared_token::SharedTokenError,
+    >,
+) {
     let obj = match config.as_object_mut() {
         Some(o) => o,
         None => return,
@@ -55,7 +68,7 @@ pub fn inject_channel_secrets(channel_id: &str, config: &mut Value, vault: &Shar
             }
         }
         let key = channel_vault_key(channel_id, field);
-        match vault.get_secret(&key) {
+        match read(&key) {
             Ok(Some(secret)) => {
                 obj.insert(
                     field.to_string(),
@@ -432,7 +445,13 @@ pub async fn handle_status(
     debug!("Handling channels.status for {}", channel_id);
 
     if let Some(info) = registry.channel_info(&channel_id).await {
-        return JsonRpcResponse::success(request.id, json!(ChannelInfoResponse::from(&info)));
+        let mut response = json!(ChannelInfoResponse::from(&info));
+        if info.channel_type == "feishu" {
+            if let Some(activation) = registry.feishu_activation_status(&channel_id).await {
+                response["provider_activation"] = activation;
+            }
+        }
+        return JsonRpcResponse::success(request.id, response);
     }
     let cfg = app_config.read().await;
     if let Some(config) = cfg.channels.get(channel_id.as_str()) {
@@ -512,10 +531,20 @@ pub async fn handle_start(
         }
     };
 
+    if channel_type == "feishu" {
+        return match registry.start_configured_feishu(&channel_id).await {
+            Ok(()) => JsonRpcResponse::success(
+                request.id,
+                json!({"channel_id": channel_id.as_str(), "status": "started"}),
+            ),
+            Err(error) => JsonRpcResponse::error(request.id, INTERNAL_ERROR, error.to_string()),
+        };
+    }
+
     let mut runtime_config = declared_config.clone();
     inject_channel_secrets(channel_id.as_str(), &mut runtime_config, &vault);
 
-    if matches!(channel_type.as_str(), "webhook" | "feishu") {
+    if channel_type == "webhook" {
         let (config, pair_loop) =
             match parse_channel_activation_policy(&channel_type, &runtime_config, &declared_config)
             {
@@ -526,11 +555,9 @@ pub async fn handle_start(
             };
         let activation_id = channel_id.clone();
         let install = move || policy.set_activation(activation_id.as_str(), config, pair_loop);
-        let result = if channel_type == "feishu" {
-            registry.start_configured_feishu(&channel_id, runtime_config, install).await
-        } else {
-            registry.start_configured_webhook(&channel_id, runtime_config, install).await
-        };
+        let result = registry
+            .start_configured_webhook(&channel_id, runtime_config, install)
+            .await;
         return match result {
             Ok(()) => JsonRpcResponse::success(
                 request.id,
@@ -902,24 +929,20 @@ pub async fn handle_create(
                 "Failed to store channel credentials",
             );
         }
+        if channel_type == "feishu" {
+            app_cfg.advance_feishu_intent(&id);
+        }
     }
 
     if matches!(channel_type.as_str(), "webhook" | "feishu") {
         let mut runtime_config = config.clone();
         inject_channel_secrets(&id, &mut runtime_config, &vault);
         let result = if channel_type == "feishu" {
-            if disabled {
-                registry.register_feishu(&channel_id, runtime_config, false).await.map(|_| "disabled")
+            let failures = registry.refresh_feishu_providers(Some(&id)).await;
+            if let Some((_, error)) = failures.into_iter().next() {
+                Err(ChannelError::ConfigError(error))
             } else {
-                match parse_channel_activation_policy(&channel_type, &runtime_config, &config) {
-                    Ok((config, pair_loop)) => {
-                        let id = channel_id.clone();
-                        registry.start_configured_feishu(&channel_id, runtime_config, move || {
-                            policy.set_activation(id.as_str(), config, pair_loop);
-                        }).await.map(|()| "started")
-                    }
-                    Err(error) => Err(ChannelError::ConfigError(error.to_string())),
-                }
+                Ok(if disabled { "disabled" } else { "started" })
             }
         } else if disabled {
             registry
@@ -1057,6 +1080,41 @@ pub async fn handle_delete(
         );
     }
 
+    let removed_feishu = {
+        let mut cfg = app_config.write().await;
+        if cfg.channels.get(&id).is_some_and(|declared| {
+            ChannelInstanceConfig::declared_type(&id, declared) == Some("feishu")
+        }) {
+            let declared = cfg.channels.remove(&id).expect("declared Feishu");
+            if let Err(error) = cfg.save_incremental(&["channels"]) {
+                cfg.channels.insert(id.clone(), declared);
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    format!("Failed to remove channel declaration: {error}"),
+                );
+            }
+            cfg.advance_feishu_intent(&id);
+            true
+        } else {
+            false
+        }
+    };
+    if removed_feishu {
+        if let Some((_, error)) = registry
+            .refresh_feishu_providers(Some(&id))
+            .await
+            .into_iter()
+            .next()
+        {
+            return JsonRpcResponse::error(
+                request.id,
+                INTERNAL_ERROR,
+                format!("Failed to retire removed channel: {error}"),
+            );
+        }
+        return JsonRpcResponse::success(request.id, json!({"id": id, "status": "deleted"}));
+    }
     // Stop and unregister from registry (if present)
     if in_registry {
         if let Err(error) = registry.remove_managed_channel(&channel_id).await {

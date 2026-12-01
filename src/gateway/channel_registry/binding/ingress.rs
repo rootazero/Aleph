@@ -304,7 +304,7 @@ impl ChannelRegistry {
         self.block_bound_ingress_locked(id);
     }
 
-    pub(super) fn block_bound_ingress_locked(&self, id: &ChannelId) {
+    pub(in crate::gateway::channel_registry) fn block_bound_ingress_locked(&self, id: &ChannelId) {
         let mut ingress = self.bound_ingress.lock().unwrap();
         ingress.invalidate(id);
         ingress.blocked.insert(id.clone());
@@ -344,6 +344,9 @@ impl ChannelRegistry {
         let Some(entry) = self.channels.read().await.get(&id).cloned() else {
             return IngressAdmission::Stale;
         };
+        let Ok(_saved_policy) = self.lock_current_feishu_policy(&entry, &id).await else {
+            return IngressAdmission::Stale;
+        };
         if self
             .validate_bound_capture(&observation.capture, &entry)
             .is_err()
@@ -374,8 +377,12 @@ impl ChannelRegistry {
                 if ingress.blocked.contains(&id) {
                     return IngressAdmission::Stale;
                 }
+                let saved_token = _saved_policy.as_ref().and_then(|saved| saved.feishu_intent_token(id.as_str()));
+                if saved_token.is_some() && ingress.lineages.get(&id).is_some_and(|lineage| lineage.cancellation.is_cancelled()) {
+                    ingress.invalidate(&id);
+                }
                 let lineage = ingress.lineages.entry(id.clone()).or_insert_with(|| {
-                    let cancellation = CancellationToken::new();
+                    let cancellation = saved_token.map_or_else(CancellationToken::new, CancellationToken::child_token);
                     let token = cancellation.clone();
                     let ownership = bound.ownership.clone();
                     let capability = bound.descriptor.id.clone();
@@ -409,6 +416,9 @@ impl ChannelRegistry {
                 let Some((route, policy, route_authority)) = route else {
                     return IngressAdmission::Ignored;
                 };
+                if _saved_policy.is_some() && self.feishu_source.as_ref().and_then(|(_, _, live)| live.get(id.as_str())).as_ref() != Some(&policy) {
+                    return IngressAdmission::Retryable;
+                }
                 let Some(_approval) = route_authority.permit() else {
                     return IngressAdmission::Retryable;
                 };
