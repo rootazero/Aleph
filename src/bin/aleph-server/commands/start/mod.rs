@@ -1685,9 +1685,10 @@ async fn start_server_body(
     let computer_use_provider = Arc::new(
         alephcore::gateway::desktop_capability::provider::ComputerUseProvider::bundled(
             std::env::current_exe()?,
-            Default::default(),
+            (&app_config.read().await.policies.computer_use).into(),
         ),
     );
+    alephcore::config::live_apply::install_computer_use_provider(computer_use_provider.clone());
     startup_resources.install_computer_use(computer_use_provider.clone());
     let agent_result = register_agent_handlers(
         &mut server,
