@@ -3239,33 +3239,57 @@ async fn layer3_spill_leaves_an_already_persisted_marker_alone() {
 // Every call of an aborted or cancelled group gets an outcome
 // =============================================================================
 
+/// What happened to a write the caller saw fail.
+#[derive(Clone, Copy, PartialEq)]
+enum WriteFault {
+    /// Refused before the store saw it.
+    Refused,
+    /// The outcome is unknown, and nothing was stored.
+    UnknownNotStored,
+    /// The outcome is unknown, and the event was stored.
+    UnknownStored,
+}
+
 /// A durable session whose writes of chosen events fail.
 struct FaultSession {
     inner: Arc<crate::session::InProcessActorSessionService>,
     fails_on: fn(&SessionEvent) -> bool,
+    fault: WriteFault,
     repair_fails: bool,
+    ranged_reads_fail: bool,
     repairs: std::sync::atomic::AtomicUsize,
 }
 
 impl FaultSession {
-    async fn new(fails_on: fn(&SessionEvent) -> bool) -> Arc<Self> {
-        Self::with_repair(fails_on, false).await
-    }
-
-    async fn with_repair(fails_on: fn(&SessionEvent) -> bool, repair_fails: bool) -> Arc<Self> {
-        Arc::new(Self {
+    async fn build(fails_on: fn(&SessionEvent) -> bool) -> Self {
+        Self {
             inner: durable_session().await,
             fails_on,
-            repair_fails,
+            fault: WriteFault::Refused,
+            repair_fails: false,
+            ranged_reads_fail: false,
             repairs: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+
+    async fn new(fails_on: fn(&SessionEvent) -> bool) -> Arc<Self> {
+        Arc::new(Self::build(fails_on).await)
+    }
+
+    async fn with_fault(fails_on: fn(&SessionEvent) -> bool, fault: WriteFault) -> Arc<Self> {
+        Arc::new(Self {
+            fault,
+            ..Self::build(fails_on).await
         })
     }
 
-    fn check(&self, event: &SessionEvent) -> Result<(), SessionError> {
-        if (self.fails_on)(event) {
-            return Err(SessionError::Storage("simulated storage failure".into()));
-        }
-        Ok(())
+    /// The fault for a write of `events`, or `None` to pass it through.
+    fn fault_for(&self, events: &[SessionEvent]) -> Option<SessionError> {
+        let text = || "simulated storage failure".to_string();
+        events.iter().any(self.fails_on).then(|| match self.fault {
+            WriteFault::Refused => SessionError::Storage(text()),
+            _ => SessionError::AppendOutcomeUnknown(text()),
+        })
     }
 
     async fn log(&self) -> Vec<SessionEvent> {
@@ -3314,6 +3338,9 @@ impl SessionService for FaultSession {
         from: Option<EventSeq>,
         to: Option<EventSeq>,
     ) -> Result<Vec<SessionEventRecord>, SessionError> {
+        if self.ranged_reads_fail && from.is_some() {
+            return Err(SessionError::Storage("simulated read failure".into()));
+        }
         self.inner.get_events(id, from, to).await
     }
 
@@ -3322,8 +3349,12 @@ impl SessionService for FaultSession {
         id: &SessionId,
         event: SessionEvent,
     ) -> Result<EventSeq, SessionError> {
-        self.check(&event)?;
-        self.inner.emit_event(id, event).await
+        let fault = self.fault_for(std::slice::from_ref(&event));
+        if fault.is_none() || self.fault == WriteFault::UnknownStored {
+            let seq = self.inner.emit_event(id, event).await?;
+            return fault.map_or(Ok(seq), Err);
+        }
+        Err(fault.expect("checked above"))
     }
 
     async fn emit_batch(
@@ -3332,10 +3363,12 @@ impl SessionService for FaultSession {
         events: Vec<SessionEvent>,
         retire: Option<crate::session::events::Retire>,
     ) -> Result<Vec<EventSeq>, SessionError> {
-        for event in &events {
-            self.check(event)?;
+        let fault = self.fault_for(&events);
+        if fault.is_none() || self.fault == WriteFault::UnknownStored {
+            let seqs = self.inner.emit_batch(id, events, retire).await?;
+            return fault.map_or(Ok(seqs), Err);
         }
-        self.inner.emit_batch(id, events, retire).await
+        Err(fault.expect("checked above"))
     }
 
     async fn commit_tool_execution(
@@ -3463,6 +3496,10 @@ async fn run_group_calls(
         parallel_tool_concurrency: concurrency,
         ..scoped_deps(session.clone(), tools)
     });
+    // The prompt covered the two events `durable_session` seeds.
+    harness
+        .last_prompt_seq
+        .store(2, std::sync::atomic::Ordering::Relaxed);
     let mut callback = DoneOrderCallback::default();
     let started = tokio::time::Instant::now();
     let result = harness
@@ -3594,6 +3631,183 @@ async fn request_failure_closes_the_calls_never_requested() {
     }
 }
 
+/// A request whose commit outcome is unknown: the log decides its answer.
+#[tokio::test(start_paused = true)]
+async fn an_unknown_request_that_was_not_stored_is_closed() {
+    for concurrency in [None, Some(4)] {
+        let session = FaultSession::with_fault(request_of_b, WriteFault::UnknownNotStored).await;
+        let calls = vec![
+            sleeping_call("a", 0),
+            sleeping_call("b", 1),
+            sleeping_call("c", 2),
+        ];
+        let run = run_group_calls(&session, calls, concurrency).await;
+
+        assert_original_error(&run.result);
+        session.only_answer("a").await;
+        for id in ["b", "c"] {
+            let answer = session.only_answer(id).await;
+            assert!(answer.contains("call not executed"), "{answer}");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_unknown_request_that_was_stored_is_repaired() {
+    let session = FaultSession::with_fault(request_of_b, WriteFault::UnknownStored).await;
+    let calls = vec![sleeping_call("a", 0), sleeping_call("b", 1)];
+    let run = run_group_calls(&session, calls, Some(4)).await;
+
+    assert_original_error(&run.result);
+    assert!(session.only_answer("b").await.starts_with("NOT EXECUTED"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stored_result_without_acknowledgement_is_not_answered_again() {
+    for concurrency in [None, Some(2)] {
+        let session = FaultSession::with_fault(result_of_a, WriteFault::UnknownStored).await;
+        let calls = vec![sleeping_call("a", 0), sleeping_call("b", 1)];
+        let run = run_group_calls(&session, calls, concurrency).await;
+
+        assert_original_error(&run.result);
+        assert_eq!(session.only_answer("a").await, "result");
+        session.only_answer("b").await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_stored_deferral_without_acknowledgement_is_not_answered_again() {
+    let session = FaultSession::with_fault(result_of_a, WriteFault::UnknownStored).await;
+    session
+        .emit_event(&sample_session_id(), user_message_event("actually, wait"))
+        .await
+        .expect("steer");
+    let calls = vec![sleeping_call("a", 0), sleeping_call("b", 1)];
+    let run = run_group_calls(&session, calls, None).await;
+
+    assert_original_error(&run.result);
+    assert!(run.entered.is_empty(), "the batch was deferred");
+    assert_eq!(session.only_answer("a").await, "result");
+    let answer = session.only_answer("b").await;
+    assert!(answer.contains("call not executed"), "{answer}");
+}
+
+/// Listing tools may wait on health probes; a steer that lands meanwhile must
+/// still defer the serial group.
+struct SteeredWhileListing {
+    session: Arc<MockSession>,
+}
+
+#[async_trait]
+impl ToolService for SteeredWhileListing {
+    async fn execute(
+        &self,
+        name: &str,
+        _input: serde_json::Value,
+    ) -> Result<ToolOutput, ToolError> {
+        panic!("tool {name} must be deferred")
+    }
+
+    async fn list(&self) -> Vec<ToolDefinition> {
+        self.session
+            .emit_event(&sample_session_id(), user_message_event("actually, wait"))
+            .await
+            .expect("steer");
+        Vec::new()
+    }
+
+    async fn describe(&self, _name: &str) -> Option<ToolDefinition> {
+        None
+    }
+
+    fn metadata_schema(&self) -> std::sync::Arc<[crate::tool_metadata::ToolDefinition]> {
+        std::sync::Arc::from([])
+    }
+}
+
+#[tokio::test]
+async fn a_steer_that_lands_while_listing_tools_defers_the_serial_group() {
+    let session = MockSession::new(vec![
+        user_message_event("original request"),
+        assistant_message_event("working on it"),
+    ]);
+    let tools = Arc::new(SteeredWhileListing {
+        session: session.clone(),
+    });
+    let harness = AgentHarness::new(scoped_deps(session.clone(), tools));
+    harness
+        .last_prompt_seq
+        .store(2, std::sync::atomic::Ordering::Relaxed);
+    let executed = harness
+        .act(
+            &sample_session_id(),
+            uuid::Uuid::new_v4(),
+            vec![read_call("c1", "a"), read_call("c2", "b")],
+            &mut NoopHarnessCallback,
+            0,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("act should succeed");
+
+    assert_eq!(executed, 0);
+    let requested = session
+        .snapshot()
+        .await
+        .into_iter()
+        .filter(|record| matches!(record.event, SessionEvent::ToolCallRequested { .. }))
+        .count();
+    assert_eq!(requested, 0, "a deferred call is not requested");
+}
+
+/// A failed log read after a turn must end the run through its one exit.
+#[tokio::test]
+async fn a_failed_tail_read_still_reports_the_end_of_the_run() {
+    let session = Arc::new(FaultSession {
+        ranged_reads_fail: true,
+        ..FaultSession::build(|_| false).await
+    });
+    let (sink, events) = super::stability::RecordingTraceSink::new();
+    let harness = AgentHarness::new(HarnessDeps {
+        llm: CapturingProvider::with_tool_calls("", one_call("a", "any_tool")),
+        trace_sink: Some(sink),
+        ..scoped_deps(
+            session,
+            ScriptedTools::new(vec![Ok(ToolOutput {
+                value: serde_json::json!("ok"),
+                metadata: Default::default(),
+            })]),
+        )
+    });
+    let error = harness
+        .run(
+            &sample_session_id(),
+            &mut NoopHarnessCallback,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect_err("the read failure ends the run");
+    assert!(
+        error.to_string().contains("simulated read failure"),
+        "{error}"
+    );
+
+    let events = events.lock().unwrap_or_else(|e| e.into_inner());
+    let outcomes: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            crate::harness::trace::LoopTraceEvent::SessionCompleted { outcome, .. } => {
+                Some(*outcome)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        outcomes,
+        [crate::harness::trace::LoopTraceSessionOutcome::Failed]
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn serial_group_stops_at_the_next_call_when_cancelled() {
     let session = FaultSession::new(|_| false).await;
@@ -3621,7 +3835,10 @@ async fn serial_group_stops_at_the_next_call_when_cancelled() {
 
 #[tokio::test(start_paused = true)]
 async fn repair_failure_keeps_the_original_error() {
-    let session = FaultSession::with_repair(result_of_a, true).await;
+    let session = Arc::new(FaultSession {
+        repair_fails: true,
+        ..FaultSession::build(result_of_a).await
+    });
     let calls = vec![sleeping_call("a", 0), sleeping_call("b", 1)];
     let run = run_group_calls(&session, calls, Some(2)).await;
 

@@ -654,12 +654,15 @@ impl AgentHarness {
                         // the per-turn cost proportional to the turn instead of
                         // O(session length) every iteration.
                         let prompt_seq = self.last_prompt_seq.load(Ordering::Relaxed);
-                        let events = self
+                        let tail = self
                             .deps
                             .session
                             .get_events(&current_session, Some(prompt_seq.saturating_add(1)), None)
-                            .await
-                            .map_err(HarnessError::Session)?;
+                            .await;
+                        let events = match tail {
+                            Ok(events) => events,
+                            Err(error) => break Err(HarnessError::Session(error)),
+                        };
                         let last_assistant_idx = events
                             .iter()
                             .rposition(|r| matches!(r.event, SessionEvent::AssistantMessage { .. }))
@@ -795,6 +798,7 @@ impl AgentHarness {
                         break Ok(());
                     }
                     followup_continuations = followup_continuations.saturating_add(1);
+                    consecutive_truncated_turns = 0;
                     self.clear_terminate_reason();
                     if let Some(ref tracker) = self.stall_tracker {
                         tracker.record_activity().await;

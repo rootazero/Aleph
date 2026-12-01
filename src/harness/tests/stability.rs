@@ -1740,6 +1740,27 @@ async fn a_normal_turn_resets_the_truncated_count() {
     );
 }
 
+/// A final answer is a normal turn too, also when a late message continues the
+/// run after it.
+#[tokio::test]
+async fn a_final_answer_resets_the_truncated_count() {
+    let truncated = |id: &str| tool_response(&[id], StopReason::MaxTokens);
+    let responses = vec![
+        truncated("a"),
+        truncated("b"),
+        truncated("c"),
+        ProviderResponse::text_only("done".into()),
+        truncated("d"),
+    ];
+    let run = traced_run("truncated-followup", responses, Some(3), false).await;
+
+    assert_eq!(run.calls, 6, "the run goes on after the late message");
+    assert_eq!(
+        run.harness.terminate_reason(),
+        crate::orchestrator::dispatch::TerminateReason::Completed,
+    );
+}
+
 #[tokio::test]
 async fn truncated_turn_skips_the_verifier() {
     let responses = vec![tool_response(&["a"], StopReason::MaxTokens); 4];
