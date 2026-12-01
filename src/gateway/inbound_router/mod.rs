@@ -46,8 +46,14 @@ pub(crate) struct BoundRouteAuthority {
 }
 
 pub(crate) struct BoundRoutePermit<'a> {
-    _pairing: std::sync::MutexGuard<'a, bool>,
+    pairing: PairingPermit<'a>,
     _linked_user: Option<std::sync::MutexGuard<'a, rusqlite::Connection>>,
+}
+
+impl BoundRoutePermit<'_> {
+    pub(crate) fn bind_receipt(&mut self, token: &Arc<CancellationToken>) {
+        self.pairing.bind_receipt(token);
+    }
 }
 
 impl BoundRouteAuthority {
@@ -58,7 +64,7 @@ impl BoundRouteAuthority {
             None => None,
         };
         Some(BoundRoutePermit {
-            _pairing: pairing,
+            pairing,
             _linked_user: linked_user,
         })
     }
@@ -76,7 +82,7 @@ use super::inbound_context::InboundContext;
 use super::pair_loop_guard::{
     PairLoopFacts, PairLoopGuard, PairLoopGuardConfig, resolve_pair_loop_settings,
 };
-use super::pairing_store::{PairingAuthority, PairingStore};
+use super::pairing_store::{PairingAuthority, PairingPermit, PairingStore};
 use super::routing_config::RoutingConfig;
 use crate::command::CommandParser;
 use crate::gateway::telecom::SmsInboundMeta;

@@ -2464,7 +2464,8 @@ impl ChannelRegistry {
         crate::extension::hooks::fire_global_observer(event, conversation_id, fields).await;
     }
 
-    /// Send one explicit attempt through an already authorized registration.
+    /// Send one explicit attempt through a captured registration in fixtures.
+    #[cfg(test)]
     pub(crate) async fn send_bound_reply_once(
         &self,
         channel_id: &ChannelId,
@@ -2554,13 +2555,12 @@ impl ChannelRegistry {
                 .await;
             }
         }
-        let origin = receipt.run_origin();
         self.send_bound_observed_reported(
             channel_id,
-            receipt.observation,
+            receipt.observation.clone(),
             message,
             mode,
-            Some(origin),
+            Some(&receipt),
         )
         .await
     }
@@ -2571,7 +2571,7 @@ impl ChannelRegistry {
         observation: binding::BoundObservation,
         message: OutboundMessage,
         mode: BoundSendMode,
-        origin: Option<binding::BoundRunOrigin>,
+        receipt: Option<&binding::ingress::IngressReceipt>,
     ) -> SendReport {
         let policy = observation
             .capture
@@ -2584,13 +2584,7 @@ impl ChannelRegistry {
         let mut identity = None;
         let result = loop {
             let completion = match self
-                .admit_bound_send(
-                    observation.clone(),
-                    message.clone(),
-                    origin.clone(),
-                    None,
-                    None,
-                )
+                .admit_bound_send(observation.clone(), message.clone(), receipt, None, None)
                 .await
             {
                 Ok((receiver, admitted)) => {

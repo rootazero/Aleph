@@ -115,6 +115,8 @@ impl BoundDeliveryAuthority {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct BoundRunOrigin {
     pub(super) lineage: uuid::Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) receipt_id: Option<uuid::Uuid>,
     pub(super) entry_revision: u64,
     pub(super) provider_generation: u64,
     pub(super) owner_generation: u64,
@@ -808,7 +810,7 @@ impl super::ChannelRegistry {
         &self,
         observation: BoundObservation,
         message: super::OutboundMessage,
-        origin: Option<BoundRunOrigin>,
+        receipt: Option<&ingress::IngressReceipt>,
         expected: Option<&BoundDeliveryIdentity>,
         replay: Option<(&crate::gateway::delivery_queue::DeliveryStore, i64)>,
     ) -> Result<
@@ -824,7 +826,7 @@ impl super::ChannelRegistry {
             return Err(ChannelBindingError::UnboundLegacy);
         };
         let independent =
-            origin.is_none() && expected.is_none_or(|proof| proof.run_origin.is_none());
+            receipt.is_none() && expected.is_none_or(|proof| proof.run_origin.is_none());
         let destination = if let Some(authority) = &captured.contract.delivery {
             if expected.is_some_and(|proof| {
                 proof.account != authority.account
@@ -846,7 +848,7 @@ impl super::ChannelRegistry {
             None
         };
         #[cfg(test)]
-        if destination.as_ref().is_some_and(Result::is_ok) {
+        if receipt.is_some() || destination.as_ref().is_some_and(Result::is_ok) {
             if let Ok((captured, resume)) = BOUND_ROUTE_ADMISSION_BARRIER.try_with(Clone::clone) {
                 captured.notify_one();
                 resume.notified().await;
@@ -906,7 +908,7 @@ impl super::ChannelRegistry {
                         let identity = if let Some(authority) = &bound.contract.delivery {
                             let run_origin = expected
                                 .and_then(|proof| proof.run_origin.clone())
-                                .or(origin);
+                                .or_else(|| receipt.map(ingress::IngressReceipt::run_origin));
                             let route = match &destination {
                                 Some(proof) => {
                                     let (token, route, _) = proof;
@@ -959,15 +961,34 @@ impl super::ChannelRegistry {
                         } else {
                             None
                         };
-                        // Keep the permit through the replay claim and task admission.
-                        // The spawned transport task owns no authority guards.
-                        let _approval = match &destination {
-                            Some((_, _, authority)) => Some(
-                                authority
-                                    .permit()
+                        let replay_authority = expected
+                            .and_then(|proof| proof.run_origin.as_ref())
+                            .map(|origin| {
+                                self.bound_ingress
+                                    .lock()
+                                    .unwrap()
+                                    .replay_authority(&super::ChannelId::new(id), origin)
+                                    .ok_or(ChannelBindingError::UnprovedDestination)
+                            })
+                            .transpose()?;
+                        // Hold the original authorization through the claim and admission.
+                        // The transport task owns no policy guards.
+                        let _approval = if let Some(receipt) = receipt {
+                            Some(
+                                receipt
+                                    .effect_permit()
                                     .ok_or(ChannelBindingError::UnprovedDestination)?,
-                            ),
-                            None => None,
+                            )
+                        } else {
+                            replay_authority
+                                .as_ref()
+                                .or_else(|| destination.as_ref().map(|(_, _, authority)| authority))
+                                .map(|authority| {
+                                    authority
+                                        .permit()
+                                        .ok_or(ChannelBindingError::UnprovedDestination)
+                                })
+                                .transpose()?
                         };
                         if let Some((store, row)) = replay {
                             if expected.is_none() || identity.as_ref() != expected {

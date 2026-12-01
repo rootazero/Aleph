@@ -1,6 +1,6 @@
 //! Acknowledged ingress custody. The registry source gate serializes each
 //! admission with publication, lifecycle and ingress intent changes.
-use crate::gateway::inbound_router::BoundRouteAuthority;
+use crate::gateway::inbound_router::{BoundRouteAuthority, BoundRoutePermit};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Weak;
 use std::time::Duration;
@@ -46,7 +46,8 @@ pub(crate) enum IngressAdmission {
 pub(crate) struct IngressReceipt {
     pub(crate) observation: BoundObservation,
     pub(super) lineage: uuid::Uuid,
-    pub(crate) cancellation: CancellationToken,
+    id: uuid::Uuid,
+    pub(crate) cancellation: Arc<CancellationToken>,
     pub(crate) route: Arc<BoundRoute>,
     pub(crate) policy: Arc<crate::gateway::inbound_router::ChannelConfig>,
     pub(crate) authority: BoundIngressAuthority,
@@ -61,6 +62,7 @@ impl IngressReceipt {
         let route = &context.reply_route;
         super::BoundRunOrigin {
             lineage: self.lineage,
+            receipt_id: Some(self.id),
             entry_revision: self.observation.capture.entry_revision,
             provider_generation: self.observation.capture.provider_generation,
             owner_generation: self.observation.owner_generation.0,
@@ -70,6 +72,11 @@ impl IngressReceipt {
                 tenant: None,
             }),
         }
+    }
+
+    pub(super) fn effect_permit(&self) -> Option<BoundRoutePermit<'_>> {
+        let permit = self.route_authority.permit()?;
+        (!self.cancellation.is_cancelled()).then_some(permit)
     }
 
     // The permit check is the dispatch admission point. User/pairing guards
@@ -90,10 +97,7 @@ impl IngressReceipt {
         {
             self.cancellation.cancel();
         }
-        let Some(_approval) = self.route_authority.permit() else {
-            return false;
-        };
-        !self.cancellation.is_cancelled()
+        self.effect_permit().is_some()
     }
 }
 
@@ -187,11 +191,18 @@ impl DestinationEvidence {
     }
 }
 
+struct AcceptedEvent {
+    key: String,
+    seen: Instant,
+    receipt_id: uuid::Uuid,
+    authority: BoundRouteAuthority,
+}
+
 struct Lineage {
     nonce: uuid::Uuid,
     authority: BoundIngressAuthority,
     cancellation: CancellationToken,
-    dedup: VecDeque<(String, Instant)>,
+    dedup: VecDeque<AcceptedEvent>,
     destinations: VecDeque<DestinationEvidence>,
 }
 
@@ -212,6 +223,22 @@ pub(in crate::gateway::channel_registry) struct IngressState {
 }
 
 impl IngressState {
+    pub(super) fn replay_authority(
+        &self,
+        channel: &ChannelId,
+        origin: &super::BoundRunOrigin,
+    ) -> Option<BoundRouteAuthority> {
+        let receipt_id = origin.receipt_id?;
+        let lineage = self.lineages.get(channel)?;
+        if lineage.nonce != origin.lineage || lineage.cancellation.is_cancelled() {
+            return None;
+        }
+        lineage.dedup.iter().find_map(|accepted| {
+            (accepted.receipt_id == receipt_id && accepted.seen.elapsed() < DEDUP_WINDOW)
+                .then(|| accepted.authority.clone())
+        })
+    }
+
     pub(super) fn is_current(&self, id: &ChannelId, nonce: uuid::Uuid) -> bool {
         self.lineages
             .get(id)
@@ -407,10 +434,10 @@ impl ChannelRegistry {
                     return IngressAdmission::Stale;
                 }
                 let now = Instant::now();
-                while lineage.dedup.front().is_some_and(|(_, seen)| now.duration_since(*seen) >= DEDUP_WINDOW) {
+                while lineage.dedup.front().is_some_and(|accepted| now.duration_since(accepted.seen) >= DEDUP_WINDOW) {
                     lineage.dedup.pop_front();
                 }
-                if lineage.dedup.iter().any(|(accepted, _)| *accepted == key) {
+                if lineage.dedup.iter().any(|accepted| accepted.key == key) {
                     return IngressAdmission::AlreadyAccepted;
                 }
                 let Some((route, policy, route_authority)) = route else {
@@ -419,15 +446,19 @@ impl ChannelRegistry {
                 if _saved_policy.is_some() && self.feishu_source.as_ref().and_then(|(_, _, live)| live.get(id.as_str())).as_ref() != Some(&policy) {
                     return IngressAdmission::Retryable;
                 }
-                let Some(_approval) = route_authority.permit() else {
+                let Some(mut approval) = route_authority.permit() else {
                     return IngressAdmission::Retryable;
                 };
                 let mut observation = observation.clone();
                 observation.capture.ingress_cancellation = Some(lineage.cancellation.clone());
+                let receipt_id = uuid::Uuid::new_v4();
+                let cancellation = Arc::new(lineage.cancellation.child_token());
+                approval.bind_receipt(&cancellation);
                 let receipt = IngressReceipt {
+                    id: receipt_id,
                     observation,
                     lineage: lineage.nonce,
-                    cancellation: lineage.cancellation.clone(),
+                    cancellation,
                     route: Arc::new(route),
                     policy: Arc::new(policy),
                     authority: authority.clone(),
@@ -451,7 +482,12 @@ impl ChannelRegistry {
                 if lineage.dedup.len() == DEDUP_CAPACITY {
                     lineage.dedup.pop_front();
                 }
-                lineage.dedup.push_back((key, now));
+                lineage.dedup.push_back(AcceptedEvent {
+                    key,
+                    seen: now,
+                    receipt_id,
+                    authority: route_authority.clone(),
+                });
                 IngressAdmission::Accepted
             }),
         ).ok().and_then(Result::ok).unwrap_or(IngressAdmission::Stale)

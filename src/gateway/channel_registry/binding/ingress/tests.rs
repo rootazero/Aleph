@@ -503,13 +503,18 @@ async fn bound_ingress_ordinary_command_and_running_cancellation_fence_successor
         .await;
     let (started, mut started_rx) = mpsc::unbounded_channel();
     let (settled, mut settled_rx) = mpsc::unbounded_channel();
+    use crate::gateway::pairing_store::PairingStore;
+    let pairing = Arc::new(SqlitePairingStore::in_memory().unwrap());
+    let users = Arc::new(crate::gateway::security::store::SecurityStore::in_memory().unwrap());
+    users.ensure_bootstrap_owner().unwrap();
     let mut worker = InboundMessageRouter::with_execution(
         registry.clone(),
-        Arc::new(SqlitePairingStore::in_memory().unwrap()),
+        pairing.clone(),
         RoutingConfig::default(),
         agents,
         Arc::new(RunProbe { started, settled }),
-    );
+    )
+    .with_security_store(users);
     worker.register_channel_config(
         id.as_str(),
         ChannelConfig {
@@ -576,6 +581,11 @@ async fn bound_ingress_ordinary_command_and_running_cancellation_fence_successor
     assert!(old_peer.sends.try_recv().is_err());
     assert!(new_peer.sends.try_recv().is_err());
 
+    let (code, _) = pairing
+        .upsert(id.as_str(), "user", Default::default())
+        .await
+        .unwrap();
+    pairing.approve(id.as_str(), &code, None).await.unwrap();
     assert_eq!(
         registry
             .admit_bound_ingress(&fresh, event(&id, "cancel", "hold for revocation"))
@@ -584,9 +594,10 @@ async fn bound_ingress_ordinary_command_and_running_cancellation_fence_successor
     );
     worker.dispatch_bound(inbox.try_recv().unwrap()).await;
     assert_eq!(next(&mut started_rx).await, "hold for revocation");
-    registry.invalidate_bound_ingress(&id).await;
+    pairing.revoke(id.as_str(), "user").await.unwrap();
     assert!(next(&mut settled_rx).await);
     assert!(new_peer.sends.try_recv().is_err());
+    registry.invalidate_bound_ingress(&id).await;
     assert_eq!(
         registry
             .admit_bound_ingress(&fresh, event(&id, "after-intent-revoke", "ignored"))
@@ -675,7 +686,9 @@ async fn bound_ingress_approval_callback_keeps_original_reply_authority() {
     assert!(new_peer.sends.try_recv().is_err());
 }
 
-use super::super::{BoundDeliveryAccount, BoundDeliveryAuthority, BoundDeliveryRoute};
+use super::super::{
+    BoundDeliveryAccount, BoundDeliveryAuthority, BoundDeliveryIdentity, BoundDeliveryRoute,
+};
 use crate::gateway::channel_registry::{BoundSendMode, QueueDisposition, SendRetryPolicy};
 use crate::gateway::delivery_queue::{
     drain_once, flush_conversation, now_secs, DeadLetterReason, DeliveryQueueConfig, DeliveryStore,
@@ -906,6 +919,86 @@ async fn feishu_outbox_unknown_never_retries() {
     );
     drain_once(&registry, &store).await;
     assert!(peer.sends.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn feishu_outbox_replay_requires_original_receipt_after_pairing_withdrawal() {
+    use crate::gateway::pairing_store::PairingStore;
+
+    let store = Arc::new(DeliveryStore::open_in_memory(outbox_config()).unwrap());
+    let registry = outbox_registry(&store);
+    let (id, _, mut peer, observation) =
+        outbox_publish(&registry, OutboxTestOutcome::Success).await;
+    let pairing = Arc::new(SqlitePairingStore::in_memory().unwrap());
+    let users = Arc::new(crate::gateway::security::store::SecurityStore::in_memory().unwrap());
+    users.ensure_bootstrap_owner().unwrap();
+    let mut router =
+        InboundMessageRouter::new(registry.clone(), pairing.clone(), RoutingConfig::default())
+            .with_security_store(users);
+    router.register_channel_config(
+        id.as_str(),
+        ChannelConfig {
+            dm_policy: DmPolicy::Pairing,
+            ..Default::default()
+        },
+    );
+    let router = Arc::new(router);
+    let mut inbox = registry.open_bound_inbox(&router).await;
+    let approve = || async {
+        let (code, _) = pairing
+            .upsert(id.as_str(), "user", Default::default())
+            .await
+            .unwrap();
+        pairing.approve(id.as_str(), &code, None).await.unwrap();
+    };
+    approve().await;
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&observation, event(&id, "receipt", "hello"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    let original = inbox.try_recv().unwrap().receipt;
+    let message = OutboundMessage::text("chat", "queued receipt reply");
+    let contract = outbox_contract("app");
+    let authority = contract.delivery.as_ref().unwrap();
+    let identity = BoundDeliveryIdentity {
+        account: authority.account.clone(),
+        route: authority.route(&message).unwrap().clone(),
+        run_origin: Some(original.run_origin()),
+    };
+    let queue = || {
+        store
+            .enqueue_with_identity(
+                id.as_str(),
+                &message,
+                "confirmed unsent",
+                0,
+                Some(&identity),
+            )
+            .unwrap();
+    };
+    queue();
+    flush_conversation(&registry, &store, id.as_str(), "chat").await;
+    assert_eq!(peer.sends.try_recv().unwrap().text, message.text);
+
+    queue();
+    pairing.revoke(id.as_str(), "user").await.unwrap();
+    // A newly authorized observation of the same route cannot authorize the old row.
+    approve().await;
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&observation, event(&id, "new receipt", "hello"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    assert!(inbox.try_recv().unwrap().receipt.is_live());
+    flush_conversation(&registry, &store, id.as_str(), "chat").await;
+    assert!(peer.sends.try_recv().is_err());
+    assert!(store.is_empty());
+    let letters = store.recent_dead_letters(1).unwrap();
+    assert_eq!(letters[0].reason, DeadLetterReason::UnprovedDestination);
+    assert_eq!(letters[0].attempts, 0);
 }
 
 #[tokio::test]
