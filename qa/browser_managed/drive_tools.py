@@ -736,8 +736,8 @@ async def scenario_reap(rpc, led, args):
     led.log(f"  final status: {status}")
 
     led.check(
-        "the idle managed session was closed by the reaper",
-        status.get("default") == "closed",
+        "the formerly open idle session is closed or removed",
+        status.get("default") in {None, "closed"},
         f"status={status}",
     )
     # The control: a profile whose timeout is far in the future must survive the

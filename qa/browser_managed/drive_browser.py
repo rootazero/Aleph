@@ -208,6 +208,7 @@ async def scenario(ws):
         endpoint is not None,
         port_file,
     )
+    version = {}
     if endpoint:
         port, _browser_path = endpoint
         try:
@@ -220,14 +221,11 @@ async def scenario(ws):
             json.dumps(version)[:200],
         )
     if args.scenario == "headed":
-        # `--headed` is an option of `open`; it used to be prepended to the
-        # `tab-new` argv, where the CLI rejects it outright (`Unknown option:
-        # --headed`, exit 1). So headed mode was a hard failure on every call,
-        # not a degraded one — and this is the claim only this scenario makes.
+        user_agent = version.get("User-Agent", "")
         check(
-            "a headless=false profile really launched headed",
-            "headed: true" in after,
-            f"list={after.strip()[:220]!r}",
+            "the real Chromium endpoint identifies a headed Chrome launch",
+            "Chrome/" in user_agent and "HeadlessChrome/" not in user_agent,
+            user_agent,
         )
     if args.scenario == "ambient":
         # A `.playwright/cli.config.json` planted in the server's cwd must not
