@@ -609,6 +609,49 @@ async fn panel_route_absent_when_unconfigured() {
 }
 
 #[tokio::test]
+async fn web_root_requires_opt_in_and_an_installed_panel_index() {
+    let package = tempfile::tempdir().unwrap();
+    let (mut gateway, _, _) = fixture(true);
+    gateway.config.panel_web_dir = Some(package.path().to_path_buf());
+    let build_router = |gateway: &GatewayServer, native_tls| {
+        gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), native_tls)
+    };
+    let has_redirect =
+        |response: &axum::response::Response| response.headers().contains_key(header::LOCATION);
+
+    gateway.config.panel_web_root = true;
+    assert!(!has_redirect(&get_panel(build_router(&gateway, true), "/").await));
+    std::fs::write(package.path().join("index.html"), "fixture panel").unwrap();
+    gateway.config.panel_web_root = false;
+    assert!(!has_redirect(&get_panel(build_router(&gateway, true), "/").await));
+
+    gateway.config.panel_web_root = true;
+    let app = build_router(&gateway, true);
+    let root = get_panel(app.clone(), "/").await;
+    assert_eq!(root.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(root.headers()[header::LOCATION], "/v1/panel/");
+    assert_eq!(root.headers()[header::CACHE_CONTROL], "no-store");
+    let index = get_panel(app.clone(), "/v1/panel/").await;
+    assert_eq!(index.status(), StatusCode::OK);
+    assert_eq!(
+        axum::body::to_bytes(index.into_body(), 64).await.unwrap(),
+        "fixture panel"
+    );
+    for path in [
+        "/?bt=fixture",
+        "/?token=fixture",
+        "/terminal",
+        "/viewer/browser",
+        "/more/alerts",
+    ] {
+        let response = get_panel(app.clone(), path).await;
+        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert!(!has_redirect(&response), "{path}");
+    }
+    assert!(!has_redirect(&get_panel(build_router(&gateway, false), "/").await));
+}
+
+#[tokio::test]
 async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
     let root = tempfile::tempdir().unwrap();
     let (mut gateway, _, _) = fixture(true);

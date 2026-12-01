@@ -118,6 +118,7 @@ pub(in crate::gateway::server) fn routes(
     native_tls: bool,
     panel_web_dir: Option<&Path>,
     preview_bookmarks: bool,
+    panel_web_root: bool,
 ) -> Router {
     let artifacts = panel_web_dir.and_then(|_| {
         crate::artifacts::ArtifactStore::default_root()
@@ -150,6 +151,17 @@ pub(in crate::gateway::server) fn routes(
         Some(dir) => router.merge(panel_routes(dir)),
         None => router,
     };
+    let root_available = panel_web_root
+        && panel_web_dir.is_some_and(|dir| dir.join("index.html").is_file());
+    let router = if root_available {
+        router.merge(
+            Router::new()
+                .route("/", get(|query| redirect_panel_entry(query, "/v1/panel/")))
+                .route_layer(crate::gateway::middleware::RedactQueryLayer::new()),
+        )
+    } else {
+        router
+    };
     let router = if panel_web_dir.is_some() && preview_bookmarks {
         let mut bookmarks = Router::new();
         for (path, destination) in [
@@ -173,7 +185,7 @@ pub(in crate::gateway::server) fn routes(
             ("/settings/memory", "/v1/panel/#/settings/memory"),
         ] {
             bookmarks =
-                bookmarks.route(path, get(move |query| preview_bookmark(query, destination)));
+                bookmarks.route(path, get(move |query| redirect_panel_entry(query, destination)));
         }
         router.merge(bookmarks.route_layer(crate::gateway::middleware::RedactQueryLayer::new()))
     } else {
@@ -185,7 +197,7 @@ pub(in crate::gateway::server) fn routes(
     ))
 }
 
-async fn preview_bookmark(
+async fn redirect_panel_entry(
     query: Option<Extension<crate::gateway::middleware::redact_query::RedactedQuery>>,
     destination: &'static str,
 ) -> Response {
