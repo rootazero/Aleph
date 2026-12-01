@@ -763,6 +763,16 @@ impl GatewayServer {
         config: Arc<RwLock<crate::Config>>,
         channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
     ) {
+        self.register_config_reload_handler_with_sources(watcher, config, channels, None);
+    }
+
+    pub fn register_config_reload_handler_with_sources(
+        &mut self,
+        watcher: Arc<super::hot_reload::ConfigWatcher>,
+        config: Arc<RwLock<crate::Config>>,
+        channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
+        browser: Option<Arc<crate::capability::browser_source::BrowserCapabilitySource>>,
+    ) {
         let bus = self.event_bus.clone();
         let source = self.terminal_source.clone();
         let memory_runtime = self.memory_runtime.clone();
@@ -774,6 +784,7 @@ impl GatewayServer {
                     config.clone(),
                     bus.clone(),
                     source.clone(),
+                    browser.clone(),
                     channels.clone(),
                     memory_runtime.clone(),
                 )

@@ -188,22 +188,26 @@ async def connect(gateway, port):
     raise RuntimeError(f"Gateway exited {gateway.returncode} during startup")
 
 
-async def provider_status(rpc):
+async def provider_status(rpc, required=True):
     reply = await rpc.call("capabilities.describe", {"namespace": "aleph/resources"})
+    if "error" in reply:
+        raise RuntimeError(f"capabilities.describe: {reply['error']}")
     rows = reply.get("result", {}).get("capabilities", [])
     matches = [row["descriptor"]["provider_status"] for row in rows
                if row["descriptor"]["id"] == "aleph/resources/browser.runtime"]
+    if not required and not matches:
+        return None
     if len(matches) != 1:
         raise RuntimeError(f"expected one Browser Provider capability: {reply}")
     return matches[0]
 
 
-async def passive_status(rpc):
+async def passive_status(rpc, required=True):
     for method in ("browser_config.get", "tools.catalog"):
         reply = await rpc.call(method, {})
         if "error" in reply:
             raise RuntimeError(f"{method}: {reply['error']}")
-    return await provider_status(rpc)
+    return await provider_status(rpc, required=required)
 
 
 async def check_cold_variant(args, root, policy, expected_state):
@@ -257,10 +261,9 @@ async def run(args, root):
                     if "error" in connected:
                         raise RuntimeError(f"connect: {connected['error']}")
                     known = {}
-                    if args.provider:
-                        status = await passive_status(rpc)
-                        if status.get("state") != "Cold" or status.get("generation") != 0:
-                            raise RuntimeError(f"Browser Provider activated by a passive query: {status}")
+                    status = await passive_status(rpc, required=args.provider)
+                    if args.provider and (status["state"] != "Cold" or status["generation"] != 0):
+                        raise RuntimeError(f"Browser Provider activated by a passive query: {status}")
                     await asyncio.sleep(5)
                     cold = await measure(gateway.pid, profile, known, False, False)
                     ok, result = await rpc.invoke("browser_open", {"url": page_url, "profile": "default"})
@@ -279,8 +282,7 @@ async def run(args, root):
                                                                       "[policies.browser]\nenabled = false"))
                         pending.replace(config)
                         reply = await rpc.call("config.reload", {})
-                        if "error" in reply:
-                            raise RuntimeError(f"config.reload: {reply['error']}")
+                        require_reload(reply, "Disabled")
                     else:
                         stop_baseline_chromium(gateway.pid, profile, known)
                     while browser_tree(gateway.pid, profile, known)[0]:
@@ -299,7 +301,8 @@ async def run(args, root):
                                                                       "[policies.browser]\nenabled = true"))
                         pending.replace(config)
                         resumed = await rpc.call("config.reload", {})
-                        if "error" in resumed or browser_tree(gateway.pid, profile, known)[0]:
+                        require_reload(resumed, "Cold")
+                        if browser_tree(gateway.pid, profile, known)[0]:
                             raise RuntimeError(f"re-enable did not leave the provider dormant: {resumed}")
                         ok, reopened = await rpc.invoke("browser_open", {"url": page_url, "profile": "default"})
                         restarted = await provider_status(rpc)
@@ -309,6 +312,15 @@ async def run(args, root):
                             "stop_trigger": "disable" if args.provider else "fixture_chromium_sigterm"}
         finally:
             stop_gateway(gateway)
+
+
+def require_reload(reply, expected_state):
+    result = reply.get("result") or {}
+    receipt = result.get("browser_provider") or {}
+    snapshot = receipt.get("snapshot") or {}
+    if (not result.get("ok") or not receipt.get("persisted") or not receipt.get("applied")
+            or snapshot.get("state") != expected_state or snapshot.get("cleanup_unconfirmed")):
+        raise RuntimeError(f"config.reload did not confirm Browser Provider {expected_state}: {reply}")
 
 
 async def verify(args, root):
