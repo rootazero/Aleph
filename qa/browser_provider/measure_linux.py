@@ -91,6 +91,22 @@ def process_pss(pid):
     return fields
 
 
+def require_unshared_gateway(gateway_pid):
+    """Reject a second process using the same Gateway executable inode."""
+    executable = Path(f"/proc/{gateway_pid}/exe").stat()
+    for process in Path("/proc").iterdir():
+        if not process.name.isdecimal() or int(process.name) == gateway_pid:
+            continue
+        try:
+            other = (process / "exe").stat()
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+        if (other.st_dev, other.st_ino) == (executable.st_dev, executable.st_ino):
+            raise RuntimeError(
+                f"Gateway PSS may be shared with PID {process.name}; stop the concurrent fixture"
+            )
+
+
 def browser_tree(gateway_pid, profile, known):
     """Follow verified profile/worker roots, retaining identities across reparenting."""
     table = process_table()
@@ -156,6 +172,7 @@ async def measure(gateway_pid, profile, known, worker_expected, engine_expected)
             raise RuntimeError(f"unexpected Browser processes: workers={workers}, engines={engines}")
         if not engine_expected and not worker_expected and selected:
             raise RuntimeError(f"previous Browser descendants remain: {selected}")
+        require_unshared_gateway(gateway_pid)
         try:
             gateway = process_pss(gateway_pid)
             browser_pss = sum(process_pss(pid)["Pss"] for pid in selected)
