@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use tracing::{error, info};
 use uuid::Uuid;
 
-use crate::gateway::execution_engine::RunRequest;
+use crate::gateway::execution_engine::{ExecutionError, RunRequest};
 use crate::gateway::inbound_context::InboundContext;
 use crate::gateway::reply_emitter::{ReplyEmitter, ReplyEmitterConfig};
 
@@ -83,6 +83,13 @@ impl InboundMessageRouter {
         ctx: &InboundContext,
         slash_command_mode: Option<String>,
     ) -> Result<(), RoutingError> {
+        if ctx
+            .ingress_receipt
+            .as_ref()
+            .is_some_and(|receipt| !receipt.is_live())
+        {
+            return Ok(());
+        }
         // Check if execution support is configured
         let (agent_registry, execution_adapter) = match (
             self.agent_registry.as_ref(),
@@ -226,7 +233,18 @@ impl InboundMessageRouter {
         };
 
         let emitter: Arc<dyn crate::gateway::event_emitter::EventEmitter + Send + Sync> =
-            if is_feishu {
+            if let Some(receipt) = &ctx.ingress_receipt {
+                Arc::new(
+                    ReplyEmitter::with_config(
+                        self.channel_registry.clone(),
+                        ctx.reply_route.clone(),
+                        run_id.clone(),
+                        reply_config,
+                        pending_media.clone(),
+                    )
+                    .with_bound_observation(receipt.observation.clone()),
+                )
+            } else if is_feishu {
                 // Try to create FeishuEventEmitter with streaming + typing
                 match self
                     .try_create_feishu_emitter(
@@ -337,7 +355,7 @@ impl InboundMessageRouter {
         // treated as operator. An operator opts a channel up to Config tier via
         // `permission_level = "config"` in its config block.
         let (caller_role, channel_workspace, busy_input_mode, channel_tool_permissions) =
-            channel_run_identity(self.channel_policy.get(ctx.message.channel_id.as_str()));
+            channel_run_identity(self.policy_for_context(ctx));
         metadata.insert("caller_role".to_string(), caller_role.to_string());
         // Admission resolved the principal. Room scope can differ from the
         // person speaking, so keep the turn author in its own field.
@@ -354,6 +372,13 @@ impl InboundMessageRouter {
         // Stamp the channel's busy-input policy so the execution engine's busy
         // branch knows whether a message arriving mid-run should steer (default)
         // or interrupt the in-flight run. Absent on Panel/CLI paths → Steer.
+        // The inline steering append keeps neither the incoming cancellation
+        // lineage nor its reply authority. Admit this event in its own run.
+        let busy_input_mode = if ctx.ingress_receipt.is_some() && busy_input_mode == "steer" {
+            "queue"
+        } else {
+            busy_input_mode
+        };
         metadata.insert(
             crate::gateway::execution_engine::BUSY_INPUT_MODE_KEY.to_string(),
             busy_input_mode.to_string(),
@@ -538,8 +563,18 @@ impl InboundMessageRouter {
         let error_channel_registry = self.channel_registry.clone();
         let error_reply_route = ctx.reply_route.clone();
         let error_app_config = self.app_config.clone();
-        tokio::spawn(async move {
-            use crate::gateway::busy_queue::{deliver_with_ticket, DeliveryOutcome};
+        let ingress_receipt = ctx.ingress_receipt.clone();
+        let inherited = ingress_receipt.clone();
+        let run = async move {
+            use crate::gateway::busy_queue::{DeliveryOutcome, deliver::deliver_with_cancellation};
+            let cancellation = ingress_receipt.as_ref().map(|receipt| {
+                crate::gateway::execution_adapter::ChatRunCancellation::for_ingress(
+                    &receipt.cancellation,
+                )
+            });
+            let cancellation_token = cancellation
+                .as_ref()
+                .map(|cancellation| cancellation.token());
 
             let outcome = match ticket {
                 // Lane full — reject newest immediately so the sender hears
@@ -560,8 +595,27 @@ impl InboundMessageRouter {
                     // no `RunComplete` to spend the latch on. Any other outcome
                     // returns immediately. If a second retryable error is ever
                     // added here, check what it emits first.
-                    let mut attempt = || {
-                        execution_adapter.execute(request.clone(), agent.clone(), emitter.clone())
+                    let mut attempt = || async {
+                        if let Some(cancellation) = &cancellation {
+                            if ingress_receipt
+                                .as_ref()
+                                .is_some_and(|receipt| !receipt.is_live())
+                            {
+                                return Err(ExecutionError::Cancelled);
+                            }
+                            execution_adapter
+                                .execute_chat_run(
+                                    request.clone(),
+                                    agent.clone(),
+                                    emitter.clone(),
+                                    cancellation.clone(),
+                                )
+                                .await
+                        } else {
+                            execution_adapter
+                                .execute(request.clone(), agent.clone(), emitter.clone())
+                                .await
+                        }
                     };
                     // Same frame from the channel arrival path — the shared
                     // constructor carries the bus-not-channel rule and the
@@ -571,7 +625,14 @@ impl InboundMessageRouter {
                         request.run_id.clone(),
                         request.session_key.to_key_string(),
                     );
-                    deliver_with_ticket(ticket, busy_cfg, &mut attempt, &mut report).await
+                    deliver_with_cancellation(
+                        ticket,
+                        busy_cfg,
+                        &mut attempt,
+                        &mut report,
+                        cancellation_token.as_ref(),
+                    )
+                    .await
                 }
             };
 
@@ -630,13 +691,18 @@ impl InboundMessageRouter {
                 error_reply_route.conversation_id.as_str(),
                 &user_msg,
             );
-            if let Err(send_err) = error_channel_registry
-                .send(&error_reply_route.channel_id, reply)
-                .await
-            {
+            let result = super::send_with_ingress_receipt(
+                &error_channel_registry,
+                &error_reply_route.channel_id,
+                reply,
+                ingress_receipt,
+            )
+            .await;
+            if let Err(send_err) = result {
                 error!("Failed to send error reply: {}", send_err);
             }
-        });
+        };
+        tokio::spawn(super::with_ingress_receipt(inherited, run));
 
         Ok(())
     }
@@ -693,7 +759,7 @@ impl InboundMessageRouter {
         pending_media: crate::gateway::media::PendingMedia,
     ) -> Option<crate::gateway::interfaces::telegram::streaming::TelegramEventEmitter> {
         use crate::gateway::interfaces::telegram::streaming::TelegramEventEmitter;
-        use crate::gateway::interfaces::telegram::{config_v2::StreamingMode, TelegramChannel};
+        use crate::gateway::interfaces::telegram::{TelegramChannel, config_v2::StreamingMode};
 
         let delivery = {
             let handle = self

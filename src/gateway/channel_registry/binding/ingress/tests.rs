@@ -1,0 +1,662 @@
+use super::*;
+use crate::capability::ownership::{OwnershipTree, VisibilityScope};
+use crate::capability::provider::ProviderState;
+use crate::gateway::channel::{
+    Channel, ChannelInfo, ChannelResult, ChannelState, ChannelStatus, ConversationId,
+    InboundMessageSender, MessageId, OutboundMessage, SendOperation, SendResult, UserId,
+};
+use crate::gateway::channel_registry::{
+    binding::ChannelInitialState, test_support::lifecycle_contract,
+};
+use crate::gateway::inbound_router::{ChannelConfig, DmPolicy};
+use crate::gateway::pairing_store::SqlitePairingStore;
+use crate::gateway::routing_config::RoutingConfig;
+use tokio::sync::watch;
+
+struct TestTransport {
+    info: ChannelInfo,
+    state: ChannelState,
+    exit: watch::Receiver<bool>,
+    sends: mpsc::UnboundedSender<OutboundMessage>,
+}
+
+struct TestPeer {
+    push: InboundMessageSender,
+    exit: watch::Sender<bool>,
+    sends: mpsc::UnboundedReceiver<OutboundMessage>,
+}
+
+impl TestTransport {
+    fn pair(id: &str) -> (Box<Self>, TestPeer) {
+        let state = ChannelState::new(16);
+        let push = state.sender();
+        let (exit, exit_rx) = watch::channel(false);
+        let (sends, send_rx) = mpsc::unbounded_channel();
+        let channel = Box::new(Self {
+            info: ChannelInfo {
+                id: ChannelId::new(id),
+                name: id.into(),
+                channel_type: "feishu".into(),
+                status: ChannelStatus::Disconnected,
+                capabilities: Default::default(),
+            },
+            state,
+            exit: exit_rx,
+            sends,
+        });
+        (
+            channel,
+            TestPeer {
+                push,
+                exit,
+                sends: send_rx,
+            },
+        )
+    }
+}
+
+#[async_trait::async_trait]
+impl Channel for TestTransport {
+    fn info(&self) -> &ChannelInfo {
+        &self.info
+    }
+    fn state(&self) -> &ChannelState {
+        &self.state
+    }
+    fn transport_exit(&self) -> Option<watch::Receiver<bool>> {
+        Some(self.exit.clone())
+    }
+    async fn start(&mut self) -> ChannelResult<()> {
+        self.state.set_status(ChannelStatus::Connected).await;
+        Ok(())
+    }
+    async fn stop(&mut self) -> ChannelResult<()> {
+        self.state.set_status(ChannelStatus::Disconnected).await;
+        Ok(())
+    }
+    fn send(&self, message: OutboundMessage) -> SendOperation {
+        let sends = self.sends.clone();
+        Box::pin(async move {
+            sends.send(message).unwrap();
+            Ok(SendResult {
+                message_id: MessageId::new("sent"),
+                timestamp: chrono::Utc::now(),
+            })
+        })
+    }
+}
+
+fn contract() -> super::super::ChannelLifecycleContract {
+    lifecycle_contract().with_ingress_authority(BoundIngressAuthority {
+        account: SelectedIngressAccount("account".into()),
+        route: IngressRouteCompatibility("route".into()),
+    })
+}
+
+fn event(id: &ChannelId, key: impl Into<String>, text: &str) -> InboundMessage {
+    InboundMessage {
+        id: MessageId::new(key),
+        channel_id: id.clone(),
+        conversation_id: ConversationId::new("chat"),
+        sender_id: UserId::new("user"),
+        sender_name: None,
+        text: text.into(),
+        attachments: Vec::new(),
+        timestamp: chrono::Utc::now(),
+        reply_to: None,
+        is_group: false,
+        raw: None,
+        metadata: Vec::new(),
+    }
+}
+
+async fn start(registry: &Arc<ChannelRegistry>, id: &ChannelId) -> BoundObservation {
+    registry
+        .start_bound_channel(id)
+        .await
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    registry
+        .resolve_bound_channel(
+            registry.capture_bound_channel(id).await.unwrap(),
+            &VisibilityScope::default(),
+        )
+        .await
+        .unwrap()
+}
+
+async fn register(
+    registry: &Arc<ChannelRegistry>,
+    tree: &Arc<OwnershipTree>,
+    name: &str,
+) -> (ChannelId, TestPeer) {
+    let (transport, peer) = TestTransport::pair(name);
+    let id = registry
+        .register_bound_channel(
+            transport,
+            contract(),
+            tree.clone(),
+            ChannelInitialState::Cold,
+        )
+        .await
+        .unwrap();
+    let capture = registry.capture_bound_channel(&id).await.unwrap();
+    let descriptor = capture.descriptor;
+    tree.register(
+        descriptor.id,
+        descriptor.owner,
+        descriptor.lifetime,
+        descriptor.visibility,
+    )
+    .unwrap();
+    (id, peer)
+}
+
+fn router(
+    registry: Arc<ChannelRegistry>,
+    id: &ChannelId,
+    dm_policy: DmPolicy,
+) -> InboundMessageRouter {
+    let mut router = InboundMessageRouter::new(
+        registry,
+        Arc::new(SqlitePairingStore::in_memory().unwrap()),
+        RoutingConfig::default(),
+    );
+    router.register_channel_config(
+        id.as_str(),
+        ChannelConfig {
+            dm_policy,
+            ..Default::default()
+        },
+    );
+    router
+}
+
+#[tokio::test]
+async fn bound_ingress_full_never_acknowledges() {
+    let registry = Arc::new(ChannelRegistry::new());
+    let (id, _peer) = register(&registry, &Arc::new(OwnershipTree::new()), "full").await;
+    let router = Arc::new(router(registry.clone(), &id, DmPolicy::Open));
+    let mut inbox = registry.open_bound_inbox(&router).await;
+    let observation = start(&registry, &id).await;
+    for n in 0..INBOX_CAPACITY {
+        assert_eq!(
+            registry
+                .admit_bound_ingress(&observation, event(&id, n.to_string(), "hello"))
+                .await,
+            IngressAdmission::Accepted
+        );
+    }
+    let overflow = event(&id, "overflow", "hello");
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&observation, overflow.clone())
+            .await,
+        IngressAdmission::Retryable
+    );
+    assert_eq!(inbox.try_recv().unwrap().message.id.as_str(), "0");
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&observation, overflow.clone())
+            .await,
+        IngressAdmission::Accepted
+    );
+    assert_eq!(
+        registry.admit_bound_ingress(&observation, overflow).await,
+        IngressAdmission::AlreadyAccepted
+    );
+    assert_eq!(
+        (0..INBOX_CAPACITY)
+            .filter(|_| inbox.try_recv().unwrap().message.id.as_str() == "overflow")
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn bound_ingress_duplicate_shares_successful_admission() {
+    let registry = Arc::new(ChannelRegistry::new());
+    let (id, mut peer) = register(&registry, &Arc::new(OwnershipTree::new()), "duplicates").await;
+    let worker = Arc::new(router(registry.clone(), &id, DmPolicy::Pairing));
+    let shutdown = CancellationToken::new();
+    let task = worker
+        .clone()
+        .start_with_shutdown(shutdown.clone())
+        .await
+        .unwrap();
+    let observation = start(&registry, &id).await;
+    let message = event(&id, "stable", "hello");
+    let admissions = tokio::join!(
+        registry.admit_bound_ingress(&observation, message.clone()),
+        registry.admit_bound_ingress(&observation, message)
+    );
+    assert_eq!(
+        admissions,
+        (
+            IngressAdmission::Accepted,
+            IngressAdmission::AlreadyAccepted
+        )
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), peer.sends.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .text
+            .contains("Pairing code:")
+    );
+    shutdown.cancel();
+    task.await.unwrap();
+    assert!(peer.sends.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn bound_ingress_disable_then_enable_does_not_revive_receipt() {
+    let registry = Arc::new(ChannelRegistry::new());
+    let (id, mut peer) = register(&registry, &Arc::new(OwnershipTree::new()), "disable").await;
+    let worker = Arc::new(router(registry.clone(), &id, DmPolicy::Pairing));
+    let mut inbox = registry.open_bound_inbox(&worker).await;
+    let observation = start(&registry, &id).await;
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&observation, event(&id, "old", "hello"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    registry
+        .stop_bound_channel(&id)
+        .await
+        .unwrap()
+        .await
+        .unwrap()
+        .unwrap();
+    let fresh = start(&registry, &id).await;
+    let accepted = inbox.try_recv().unwrap();
+    assert!(accepted.receipt.cancellation.is_cancelled());
+    worker.dispatch_bound(accepted).await;
+    assert!(peer.sends.try_recv().is_err());
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&fresh, event(&id, "new", "hello"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    worker.dispatch_bound(inbox.try_recv().unwrap()).await;
+    assert!(
+        peer.sends
+            .try_recv()
+            .unwrap()
+            .text
+            .contains("Pairing code:")
+    );
+}
+
+#[tokio::test]
+async fn bound_ingress_coalesces_only_compatible_reply_authority() {
+    let registry = Arc::new(ChannelRegistry::new());
+    let tree = Arc::new(OwnershipTree::new());
+    let (id, mut old_peer) = register(&registry, &tree, "coalesce").await;
+    let worker = Arc::new(
+        router(registry.clone(), &id, DmPolicy::Open).with_coalescer(
+            crate::gateway::coalescer::CoalescingConfig {
+                max_fragments: 2,
+                ..Default::default()
+            },
+        ),
+    );
+    let mut inbox = registry.open_bound_inbox(&worker).await;
+    let old = start(&registry, &id).await;
+    let old_message = event(&id, "old", "old text");
+    assert_eq!(
+        registry.admit_bound_ingress(&old, old_message).await,
+        IngressAdmission::Accepted
+    );
+    assert!(worker.coalesce_bound(inbox.try_recv().unwrap()).is_empty());
+
+    let (replacement, mut next_peer) = TestTransport::pair(id.as_str());
+    registry
+        .replace_bound_channel(
+            &id,
+            replacement,
+            contract(),
+            tree,
+            ChannelInitialState::Cold,
+        )
+        .await
+        .unwrap();
+    let new = start(&registry, &id).await;
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&new, event(&id, "new", "new text"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    let mut immediate = worker.coalesce_bound(inbox.try_recv().unwrap());
+    assert_eq!(immediate.len(), 1);
+    let first = immediate.pop().unwrap();
+    assert_eq!(first.message.text, "old text");
+    assert!(first.receipt.is_live());
+    assert!(first.receipt.observation.same_registration(&old));
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&new, event(&id, "another", "more text"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    let mut later = worker.coalesce_bound(inbox.try_recv().unwrap());
+    assert_eq!(later.len(), 1);
+    let AcceptedBoundIngress { message, receipt } = later.pop().unwrap();
+    assert_eq!(message.text, "new text\nmore text");
+    assert!(receipt.observation.same_registration(&new));
+    assert!(old_peer.sends.try_recv().is_err());
+    assert!(next_peer.sends.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn bound_ingress_push_and_exit_are_both_consumed() {
+    let registry = Arc::new(ChannelRegistry::new());
+    let tree = Arc::new(OwnershipTree::new());
+    let (id, mut peer) = register(&registry, &tree, "push-exit").await;
+    let (other_id, _other_peer) = register(&registry, &tree, "independent").await;
+    let shutdown = CancellationToken::new();
+    let task = Arc::new(router(registry.clone(), &id, DmPolicy::Pairing))
+        .start_with_shutdown(shutdown.clone())
+        .await
+        .unwrap();
+    let watched = start(&registry, &id).await;
+    let unrelated = start(&registry, &other_id).await;
+    peer.push.send(event(&id, "pushed-event", "hello")).unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), peer.sends.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            .text
+            .contains("Pairing code:")
+    );
+    peer.exit.send(true).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while watched.capture.provider.state() != ProviderState::Failed {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(unrelated.capture.provider.state(), ProviderState::Ready);
+    shutdown.cancel();
+    task.await.unwrap();
+}
+
+use crate::gateway::agent_instance::{AgentInstance, AgentInstanceConfig, AgentRegistry};
+use crate::gateway::event_emitter::{EventEmitter, RunSummary, StreamEvent};
+use crate::gateway::execution_adapter::{ChatRunCancellation, ExecutionAdapter};
+use crate::gateway::execution_engine::{ExecutionError, RunRequest, RunStatus};
+use crate::gateway::session_manager::{SessionManager, SessionManagerConfig};
+
+struct RunProbe {
+    started: mpsc::UnboundedSender<String>,
+    settled: mpsc::UnboundedSender<bool>,
+}
+
+#[async_trait::async_trait]
+impl ExecutionAdapter for RunProbe {
+    async fn execute(
+        &self,
+        _: RunRequest,
+        _: Arc<AgentInstance>,
+        _: Arc<dyn EventEmitter + Send + Sync>,
+    ) -> Result<(), ExecutionError> {
+        panic!("bound ingress must use the cancellable adapter boundary")
+    }
+    async fn execute_chat_run(
+        &self,
+        request: RunRequest,
+        _: Arc<AgentInstance>,
+        emitter: Arc<dyn EventEmitter + Send + Sync>,
+        cancellation: ChatRunCancellation,
+    ) -> Result<(), ExecutionError> {
+        assert!(!cancellation.token().is_cancelled());
+        self.started.send(request.input.clone()).unwrap();
+        let cancelled = request.input == "hold for revocation";
+        if cancelled {
+            cancellation.token().cancelled().await;
+        }
+        // An admitted run can have an event in flight as revocation lands.
+        // The real ReplyEmitter must still fence it at the transport boundary.
+        emitter.emit(completion(request.run_id)).await.unwrap();
+        self.settled.send(cancelled).unwrap();
+        if cancelled {
+            Err(ExecutionError::Cancelled)
+        } else {
+            Ok(())
+        }
+    }
+    async fn cancel(&self, _: &str) -> Result<(), ExecutionError> {
+        Ok(())
+    }
+    async fn get_status(&self, _: &str) -> Option<RunStatus> {
+        None
+    }
+    async fn active_run_count(&self) -> usize {
+        0
+    }
+}
+
+fn completion(run_id: String) -> StreamEvent {
+    StreamEvent::RunComplete {
+        run_id,
+        seq: 0,
+        summary: RunSummary {
+            final_response: Some("bound run result".into()),
+            ..Default::default()
+        },
+        total_duration_ms: 0,
+    }
+}
+
+async fn next<T>(receiver: &mut mpsc::UnboundedReceiver<T>) -> T {
+    tokio::time::timeout(Duration::from_secs(3), receiver.recv())
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn bound_ingress_ordinary_command_and_running_cancellation_fence_successor() {
+    let registry = Arc::new(ChannelRegistry::new());
+    let tree = Arc::new(OwnershipTree::new());
+    let (id, mut old_peer) = register(&registry, &tree, "run-and-side-effects").await;
+    let scratch = tempfile::tempdir().unwrap();
+    let agents = Arc::new(AgentRegistry::new());
+    agents
+        .register_config(
+            AgentInstanceConfig {
+                agent_id: "main".into(),
+                workspace: scratch.path().join("workspace"),
+                agent_dir: scratch.path().join("agent"),
+                ..Default::default()
+            },
+            Arc::new(
+                SessionManager::new(SessionManagerConfig {
+                    db_path: scratch.path().join("sessions.db"),
+                    ..Default::default()
+                })
+                .unwrap(),
+            ),
+        )
+        .await;
+    let (started, mut started_rx) = mpsc::unbounded_channel();
+    let (settled, mut settled_rx) = mpsc::unbounded_channel();
+    let mut worker = InboundMessageRouter::with_execution(
+        registry.clone(),
+        Arc::new(SqlitePairingStore::in_memory().unwrap()),
+        RoutingConfig::default(),
+        agents,
+        Arc::new(RunProbe { started, settled }),
+    );
+    worker.register_channel_config(
+        id.as_str(),
+        ChannelConfig {
+            dm_policy: DmPolicy::Open,
+            ..Default::default()
+        },
+    );
+    let worker = Arc::new(worker);
+    let mut inbox = registry.open_bound_inbox(&worker).await;
+    let old = start(&registry, &id).await;
+
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&old, event(&id, "command", "/voice status"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    worker.dispatch_bound(inbox.try_recv().unwrap()).await;
+    assert!(!next(&mut old_peer.sends).await.text.is_empty());
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&old, event(&id, "chat", "ordinary"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    worker.dispatch_bound(inbox.try_recv().unwrap()).await;
+    assert_eq!(next(&mut started_rx).await, "ordinary");
+    assert!(!next(&mut settled_rx).await);
+    assert!(
+        next(&mut old_peer.sends)
+            .await
+            .text
+            .contains("bound run result")
+    );
+
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&old, event(&id, "stale-command", "/voice status"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&old, event(&id, "older-run", "accepted before replacement"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    let (replacement, mut new_peer) = TestTransport::pair(id.as_str());
+    registry
+        .replace_bound_channel(
+            &id,
+            replacement,
+            contract(),
+            tree,
+            ChannelInitialState::Cold,
+        )
+        .await
+        .unwrap();
+    let fresh = start(&registry, &id).await;
+    worker.dispatch_bound(inbox.try_recv().unwrap()).await;
+    worker.dispatch_bound(inbox.try_recv().unwrap()).await;
+    assert_eq!(next(&mut started_rx).await, "accepted before replacement");
+    assert!(!next(&mut settled_rx).await);
+    assert!(old_peer.sends.try_recv().is_err());
+    assert!(new_peer.sends.try_recv().is_err());
+
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&fresh, event(&id, "cancel", "hold for revocation"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    worker.dispatch_bound(inbox.try_recv().unwrap()).await;
+    assert_eq!(next(&mut started_rx).await, "hold for revocation");
+    registry.invalidate_bound_ingress(&id).await;
+    assert!(next(&mut settled_rx).await);
+    assert!(new_peer.sends.try_recv().is_err());
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&fresh, event(&id, "after-intent-revoke", "ignored"))
+            .await,
+        IngressAdmission::Stale
+    );
+}
+
+#[tokio::test]
+async fn bound_ingress_recovered_origin_keeps_core_events_without_feishu_egress() {
+    use crate::gateway::event_emitter::{
+        CollectingEventEmitter, origin_fanout::OriginFanoutEmitter,
+    };
+    let registry = Arc::new(ChannelRegistry::new());
+    let (id, mut peer) =
+        register(&registry, &Arc::new(OwnershipTree::new()), "restart-origin").await;
+    let _ = start(&registry, &id).await;
+    let base = Arc::new(CollectingEventEmitter::new());
+    let emitter =
+        OriginFanoutEmitter::new(base.clone(), registry, id.as_str(), "chat").with_derived_origin();
+    emitter.emit(completion("recovered".into())).await.unwrap();
+    assert_eq!(base.events().await.len(), 1);
+    assert!(peer.sends.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn bound_ingress_approval_callback_keeps_original_reply_authority() {
+    use crate::gateway::inbound_router::approval_callback::{
+        ApprovalCallbackResult, ApprovalCallbackSink,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct ApprovalProbe(AtomicUsize);
+    #[async_trait::async_trait]
+    impl ApprovalCallbackSink for ApprovalProbe {
+        async fn handle_callback(&self, _: &str, _: &str) -> Option<ApprovalCallbackResult> {
+            self.0.fetch_add(1, Ordering::Relaxed);
+            Some(ApprovalCallbackResult {
+                resolved: true,
+                response_text: "approval recorded".into(),
+            })
+        }
+    }
+
+    let registry = Arc::new(ChannelRegistry::new());
+    let tree = Arc::new(OwnershipTree::new());
+    let (id, mut old_peer) = register(&registry, &tree, "approval-callback").await;
+    let sink = Arc::new(ApprovalProbe::default());
+    let worker = Arc::new(
+        router(registry.clone(), &id, DmPolicy::Open).with_approval_callback_sink(sink.clone()),
+    );
+    let mut inbox = registry.open_bound_inbox(&worker).await;
+    let old = start(&registry, &id).await;
+    let prefix = crate::gateway::channel::CB_MESSAGE_ID_PREFIX;
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&old, event(&id, format!("{prefix}1"), "approve"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    worker.dispatch_bound(inbox.try_recv().unwrap()).await;
+    assert_eq!(next(&mut old_peer.sends).await.text, "approval recorded");
+
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&old, event(&id, format!("{prefix}2"), "approve"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    let (replacement, mut new_peer) = TestTransport::pair(id.as_str());
+    registry
+        .replace_bound_channel(
+            &id,
+            replacement,
+            contract(),
+            tree,
+            ChannelInitialState::Cold,
+        )
+        .await
+        .unwrap();
+    let _new = start(&registry, &id).await;
+    worker.dispatch_bound(inbox.try_recv().unwrap()).await;
+    assert_eq!(sink.0.load(Ordering::Relaxed), 2);
+    assert!(old_peer.sends.try_recv().is_err());
+    assert!(new_peer.sends.try_recv().is_err());
+}

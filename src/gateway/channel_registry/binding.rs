@@ -1,5 +1,6 @@
 //! Source-private cold channel declarations; no executable provider admission.
 
+pub(crate) mod ingress;
 pub(crate) mod reply_stream;
 
 use super::{ChannelHandle, ChannelRegistrationEntry, ChannelRegistry};
@@ -15,7 +16,7 @@ use crate::capability::ownership::{
 use crate::capability::provider::{ProviderCallError, ProviderHandle, ProviderLifecycleError};
 use crate::sync_primitives::{Arc, AtomicBool, MutexGuard, Ordering};
 use crate::tools::descriptor::canonicalize_json;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 use tracing::warn;
@@ -60,6 +61,7 @@ pub(crate) struct ChannelLifecycleContract {
     pub(super) schema: SchemaRef,
     pub(super) metadata: ProjectionMetadata,
     pub(super) transport: crate::capability::provider::ProviderTransport,
+    pub(super) ingress: Option<ingress::BoundIngressAuthority>,
     pub(super) reply_stream: Option<Arc<dyn reply_stream::ReplyStreamTransport>>,
 }
 
@@ -100,8 +102,17 @@ impl ChannelLifecycleContract {
             lifecycle_schema,
             metadata,
             transport,
+            ingress: None,
             reply_stream: None,
         })
+    }
+
+    pub(crate) fn with_ingress_authority(
+        mut self,
+        authority: ingress::BoundIngressAuthority,
+    ) -> Self {
+        self.ingress = Some(authority);
+        self
     }
 
     pub(crate) fn with_reply_stream(
@@ -134,6 +145,7 @@ pub(crate) struct BoundChannelCapture {
     pub(super) descriptor_fingerprint: [u8; 32],
     pub(super) provider: ProviderHandle,
     pub(super) provider_generation: u64,
+    pub(super) ingress_cancellation: Option<tokio_util::sync::CancellationToken>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -436,6 +448,42 @@ impl BoundWebhookIngress {
         let source = self.source.upgrade()?;
         let _publication = source.lifecycle_sync.lock().await;
         source.ensure_channel_admission_open().ok()?;
+        let acknowledged = table
+            .with_current_bound(path, self, || {
+                self.with_ready(|entry, _| {
+                    let super::ChannelRegistration::Bound(bound) = &entry.registration else {
+                        return None;
+                    };
+                    Some(bound.contract.ingress.is_some())
+                })
+            })
+            .await
+            .flatten()?;
+        if acknowledged {
+            let original = self.entry.upgrade()?;
+            let observation = BoundObservation::from_activation(
+                &original,
+                self.generation,
+                self.owner_generation,
+            )?;
+            let id = super::ChannelId::new(observation.channel_id());
+            drop(_publication);
+            let mut retryable = 0;
+            for mut message in messages {
+                message.channel_id = id.clone();
+                let disposition = source.admit_bound_ingress(&observation, message).await;
+                match disposition {
+                    ingress::IngressAdmission::Accepted
+                    | ingress::IngressAdmission::AlreadyAccepted => {
+                        self.health.write().await.record_event();
+                    }
+                    ingress::IngressAdmission::Ignored => {}
+                    ingress::IngressAdmission::Retryable => retryable += 1,
+                    ingress::IngressAdmission::Stale => return None,
+                }
+            }
+            return Some(retryable);
+        }
         let mut health = self.health.write().await;
         table
             .with_current_bound(path, self, || {
@@ -476,6 +524,46 @@ pub(crate) struct BoundObservation {
     pub(super) capture: BoundChannelCapture,
     pub(super) owner_generation: OwnerGeneration,
     pub(super) visibility: VisibilityScope,
+}
+
+impl BoundObservation {
+    fn from_activation(
+        entry: &Arc<ChannelRegistrationEntry>,
+        provider_generation: u64,
+        owner_generation: OwnerGeneration,
+    ) -> Option<Self> {
+        let super::ChannelRegistration::Bound(bound) = &entry.registration else {
+            return None;
+        };
+        Some(Self {
+            capture: BoundChannelCapture {
+                source: bound.source.clone(),
+                entry: entry.clone(),
+                channel: entry.channel.clone(),
+                source_revision: bound.entry_revision,
+                entry_revision: bound.entry_revision,
+                descriptor_revision: bound.descriptor_revision,
+                descriptor: bound.descriptor.clone(),
+                descriptor_fingerprint: bound.descriptor_fingerprint,
+                provider: bound.provider.clone(),
+                provider_generation,
+                ingress_cancellation: None,
+            },
+            owner_generation,
+            visibility: bound.descriptor.visibility.clone(),
+        })
+    }
+
+    pub(crate) fn same_registration(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.capture.entry, &other.capture.entry)
+            && self.capture.provider_generation == other.capture.provider_generation
+            && self.owner_generation == other.owner_generation
+            && self.visibility == other.visibility
+    }
+
+    pub(crate) fn channel_id(&self) -> &str {
+        &self.capture.descriptor.id.name
+    }
 }
 
 /// Only admission constructs this; Drop deliberately cannot report drain.
@@ -519,6 +607,13 @@ impl super::ChannelRegistry {
         capture: &BoundChannelCapture,
         current: &Arc<ChannelRegistrationEntry>,
     ) -> Result<(), ChannelBindingError> {
+        if capture
+            .ingress_cancellation
+            .as_ref()
+            .is_some_and(|token| token.is_cancelled())
+        {
+            return Err(ChannelBindingError::StaleEntry);
+        }
         let super::ChannelRegistration::Bound(bound) = &current.registration else {
             return Err(ChannelBindingError::UnboundLegacy);
         };
@@ -757,6 +852,22 @@ impl super::ChannelRegistry {
         }
         let _source_publication = self.source_publication_sync.lock().await;
         self.ensure_channel_admission_open()?;
+        {
+            let _publication = self.lifecycle_sync.lock().await;
+            if let Some(incumbent) = self.channels.read().await.get(channel_id) {
+                if let super::ChannelRegistration::Bound(old) = &incumbent.registration {
+                    if old.contract.ingress.is_some()
+                        && (old.contract.ingress != contract.ingress
+                            || old.contract.visibility != contract.visibility
+                            || old.contract.owner != contract.owner
+                            || old.contract.lifetime != contract.lifetime
+                            || !Arc::ptr_eq(&old.ownership, &ownership))
+                    {
+                        self.block_bound_ingress_locked(channel_id);
+                    }
+                }
+            }
+        }
         let preflight_revision = self.next_bound_revision()?;
         let preflight_descriptor_revision = self.next_bound_descriptor_revision()?;
         let candidate = self.prepare_bound_entry(
@@ -767,7 +878,10 @@ impl super::ChannelRegistry {
             preflight_revision,
             preflight_descriptor_revision,
         )?;
-        let incumbent = self.begin_bound_retirement(channel_id).await?;
+        let incumbent = {
+            let _publication = self.lifecycle_sync.lock().await;
+            self.begin_bound_retirement_locked(channel_id).await?
+        };
         let (receiver, marker) = self.spawn_bound_retirement(&incumbent).await?;
         self.await_bound_retirement(&incumbent, receiver).await?;
         self.commit_bound_replacement(channel_id, incumbent, marker, candidate)
@@ -815,7 +929,9 @@ impl super::ChannelRegistry {
         id: &super::ChannelId,
     ) -> Result<Arc<ChannelRegistrationEntry>, ChannelBindingError> {
         let _source = self.lifecycle_sync.lock().await;
-        self.begin_bound_retirement_locked(id).await
+        let entry = self.begin_bound_retirement_locked(id).await?;
+        self.invalidate_bound_ingress_locked(id);
+        Ok(entry)
     }
 
     async fn begin_bound_retirement_locked(
@@ -985,6 +1101,7 @@ impl super::ChannelRegistry {
             crate::capability::descriptor::CapabilityRevision(descriptor_revision);
         bound.descriptor_fingerprint = canonical_descriptor_fingerprint(&bound.descriptor);
         channels.insert(id.clone(), candidate);
+        self.allow_bound_ingress_publication_locked(id);
         desired.insert(id.clone(), super::DesiredChannelState::Stopped);
         self.notify_bound_change();
         Ok(id.clone())
@@ -1135,9 +1252,10 @@ impl super::ChannelRegistry {
         use crate::capability::provider::ProviderState;
         let setup = {
             let mut channel = entry.channel.write().await;
+            let inbound = channel.inbound_subscribe();
             match channel.start().await {
                 Ok(()) => Ok((
-                    channel.inbound_subscribe(),
+                    inbound,
                     channel
                         .transport_exit()
                         .map(|exit| (exit, channel.state().status_handle())),
@@ -1228,25 +1346,67 @@ impl super::ChannelRegistry {
         let source = Arc::downgrade(self);
         let watched_entry = Arc::downgrade(entry);
         let watched_id = id.clone();
+        let ingress_owner = bound.contract.ingress.as_ref().and_then(|_| {
+            bound
+                .ownership
+                .generation(&bound.descriptor.id, &bound.descriptor.visibility)
+        });
         let task = tokio::spawn(async move {
-            if let Some((mut exit, status)) = exit {
-                tokio::select! {
-                    biased;
-                    _ = cancelled.cancelled() => {},
-                    _ = async { let _ = exit.wait_for(|lost| *lost).await; } => {
-                        if let (Some(source), Some(entry)) = (source.upgrade(), watched_entry.upgrade()) {
-                            source.fail_bound_transport(&watched_id, &entry, generation, status).await;
+            let watch_exit = async {
+                let Some((mut exit, status)) = exit else {
+                    return std::future::pending().await;
+                };
+                let _ = exit.wait_for(|lost| *lost).await;
+                if let (Some(source), Some(entry)) = (source.upgrade(), watched_entry.upgrade()) {
+                    source
+                        .fail_bound_transport(&watched_id, &entry, generation, status)
+                        .await;
+                }
+            };
+            let receive_push = async {
+                loop {
+                    let message = match inbound.recv().await {
+                        Ok(message) => message,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(skipped)) => {
+                            warn!(channel = %watched_id, skipped, "Bound provider push stream lagged");
+                            continue;
                         }
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            return std::future::pending().await;
+                        }
+                    };
+                    let Some(owner_generation) = ingress_owner else {
+                        continue;
+                    };
+                    loop {
+                        let (Some(source), Some(entry)) =
+                            (source.upgrade(), watched_entry.upgrade())
+                        else {
+                            return;
+                        };
+                        let Some(observation) =
+                            BoundObservation::from_activation(&entry, generation, owner_generation)
+                        else {
+                            return;
+                        };
+                        let disposition = source
+                            .admit_bound_ingress(&observation, message.clone())
+                            .await;
+                        drop(source);
+                        drop(entry);
+                        drop(observation);
+                        if disposition != ingress::IngressAdmission::Retryable {
+                            break;
+                        }
+                        tokio::time::sleep(Duration::from_millis(25)).await;
                     }
                 }
-                return;
-            }
-            loop {
-                tokio::select! {
-                    biased;
-                    _ = cancelled.cancelled() => break,
-                    result = inbound.recv() => if matches!(result, Err(tokio::sync::broadcast::error::RecvError::Closed)) { break; },
-                }
+            };
+            tokio::select! {
+                biased;
+                _ = cancelled.cancelled() => {},
+                _ = watch_exit => {},
+                _ = receive_push => {},
             }
         });
         let current = self
@@ -1310,6 +1470,7 @@ impl super::ChannelRegistry {
             .write()
             .await
             .insert(id.clone(), super::DesiredChannelState::Stopped);
+        self.invalidate_bound_ingress_locked(id);
         self.webhook_mounts.unmount_channel(id).await;
         *status.write().await = super::ChannelStatus::Error;
         self.notify_bound_change();
@@ -1362,6 +1523,7 @@ impl super::ChannelRegistry {
         let marker = Arc::new(());
         runtime.operation = Some(marker.clone());
         desired.insert(id.clone(), super::DesiredChannelState::Stopped);
+        self.invalidate_bound_ingress_locked(id);
         drop(runtime);
         drop(desired);
         self.notify_bound_change();

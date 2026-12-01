@@ -35,18 +35,18 @@ use crate::gateway::agent_instance::{AgentInstance, AgentRegistry};
 use crate::gateway::execution_adapter::ExecutionAdapter;
 use crate::gateway::execution_engine::{RunRequest, UNATTENDED_KEY};
 use crate::session::events::{
-    now_ms, EventSeq, RunOutcome, SessionEvent, SessionEventRecord, Timestamp,
+    EventSeq, RunOutcome, SessionEvent, SessionEventRecord, Timestamp, now_ms,
 };
 use crate::session::reduction::{
-    is_disposition_bearing, reduce_disposition, reduce_recovery_run, reduce_run,
-    unanswered_seed_provenance, LogContradiction, RunDisposition, RunReduction,
+    LogContradiction, RunDisposition, RunReduction, is_disposition_bearing, reduce_disposition,
+    reduce_recovery_run, reduce_run, unanswered_seed_provenance,
 };
 use crate::session::replay::{
-    ReplayPrepare, ReplayPreparer, ReplayRequest, REPLAY_MAX_ATTEMPTS_PER_CALL,
+    REPLAY_MAX_ATTEMPTS_PER_CALL, ReplayPrepare, ReplayPreparer, ReplayRequest,
 };
 use crate::session::service::{SessionError, SessionId};
 use crate::session::store::{
-    MarkerSlice, ReplayClaimResult, ReplayOutcomeResult, SessionEventStore, REPLAY_LEASE_TTL_MS,
+    MarkerSlice, REPLAY_LEASE_TTL_MS, ReplayClaimResult, ReplayOutcomeResult, SessionEventStore,
 };
 
 /// `FailsClosed`: `handlers/resume.rs` turns a missing handle into
@@ -583,7 +583,7 @@ pub(crate) fn validate_snapshot_model(
     provider: Option<&str>,
     model: &str,
 ) -> SnapshotModel {
-    use crate::providers::model_catalog::lifecycle::{lifecycle_for, ModelStatus};
+    use crate::providers::model_catalog::lifecycle::{ModelStatus, lifecycle_for};
 
     let model = model.trim();
     let provider = provider.map(str::trim).filter(|p| !p.is_empty());
@@ -895,7 +895,8 @@ async fn retrigger_emitter(
                 reg,
                 channel,
                 conversation,
-            ),
+            )
+            .with_derived_origin(),
         ),
         None => base,
     }
@@ -4333,12 +4334,12 @@ mod tests {
         use crate::gateway::event_bus::GatewayEventBus;
         use crate::gateway::event_emitter::EventEmitter;
         use crate::gateway::execution_engine::{ExecutionError, RunStatus};
+        use crate::gateway::session_store::SessionStore;
         use crate::gateway::session_store::file_backend::{
             FileSessionStore, FileSessionStoreConfig,
         };
-        use crate::gateway::session_store::SessionStore;
         use crate::session::replay::{ReplayInvoker, ReplayPermit};
-        use crate::session::store::{migrate_add_session_events, SqliteEventStore};
+        use crate::session::store::{SqliteEventStore, migrate_add_session_events};
         use async_trait::async_trait;
         use futures::future::BoxFuture;
         use std::sync::atomic::{AtomicBool, Ordering};
