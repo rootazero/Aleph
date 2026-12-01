@@ -10,6 +10,7 @@ members = [
     "desktop/linux",
     "desktop/windows",
     "desktop/nsh-shell",
+    "crates/aleph-computer-use-provider",
     "shared/logging",
     "shared/protocol",
     "shared/ui_logic",

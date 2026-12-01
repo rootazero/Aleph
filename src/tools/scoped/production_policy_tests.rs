@@ -1008,7 +1008,14 @@ async fn computer_use_live_canonical_admission() {
     )
     .await
     .unwrap();
-    assert_eq!(cold_action.value["success"], false);
+    assert!(
+        cold_action
+            .value
+            .to_string()
+            .contains("Observe the desktop before requesting an action"),
+        "unexpected cold mutation result: {}",
+        cold_action.value,
+    );
     assert_eq!(admission.attempts.load(Ordering::SeqCst), 0);
     assert_eq!(captures.load(Ordering::SeqCst), 0);
 
