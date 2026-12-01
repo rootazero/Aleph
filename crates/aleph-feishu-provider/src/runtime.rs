@@ -159,9 +159,15 @@ impl FeishuRuntime {
         }
     }
 
-    pub async fn stop(&mut self) {
+    pub async fn stop(&mut self, deadline: tokio::time::Instant) -> bool {
         self.cancel.cancel();
-        let _ = (&mut self.worker).await;
+        match tokio::time::timeout_at(deadline, &mut self.worker).await {
+            Ok(result) => result.is_ok(),
+            Err(_) => {
+                self.worker.abort();
+                false
+            }
+        }
     }
 }
 
@@ -487,6 +493,8 @@ mod tests {
             inbound: Default::default(),
             staging_root: None,
             render_mode: Default::default(),
+            streaming: true,
+            typing_indicator: true,
         };
         let (mut headers, body) = crypto::test_support::signed_event(
             "fixture-key",

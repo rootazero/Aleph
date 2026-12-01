@@ -2,9 +2,9 @@ use std::{collections::VecDeque, path::Path, time::Duration};
 
 use aleph_feishu_provider_ipc::{
     config::{FeishuActivation, Region, RenderMode},
-    Effect, FeishuSend, StagedAttachment,
+    BoundReplyTargetWire, Effect, FeishuSend, StagedAttachment,
 };
-use reqwest::{multipart, Client, Url};
+use reqwest::{multipart, Client, Method, RequestBuilder, StatusCode, Url};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::{io::AsyncReadExt, sync::Mutex, time::Instant};
@@ -83,13 +83,17 @@ impl Rest {
     }
 
     async fn token(&self, config: &FeishuActivation) -> Option<String> {
-        let mut current = self.token.lock().await;
-        if let Some((token, _)) = current
+        if let Some((token, _)) = self
+            .token
+            .lock()
+            .await
             .as_ref()
             .filter(|(_, expires)| *expires > Instant::now())
         {
             return Some(token.clone());
         }
+        // Concurrent streams can each refresh an expired token. No platform
+        // request holds the cache lock, and a successful refresh is reusable.
         let reply = read_platform(
             self.http
                 .post(
@@ -107,53 +111,31 @@ impl Rest {
             .unwrap_or(7200)
             .min(7200)
             .saturating_sub(60);
-        *current = Some((token.clone(), Instant::now() + Duration::from_secs(ttl)));
+        *self.token.lock().await = Some((token.clone(), Instant::now() + Duration::from_secs(ttl)));
         Some(token)
     }
 
     pub async fn send(&self, config: &FeishuActivation, send: FeishuSend) -> Effect {
         let message = send.message;
-        let (mut chat, scoped) = message
-            .conversation_id
-            .as_str()
-            .split_once(':')
-            .unwrap_or((message.conversation_id.as_str(), ""));
-        let receive_type = if chat == "dm" {
-            chat = scoped;
-            "open_id"
-        } else {
-            "chat_id"
-        };
         let reply = message.reply_to.as_ref().map(|value| value.as_str());
-        if !message.attachments.is_empty()
-            || !physical_id(chat)
-            || reply.is_some_and(|id| !physical_id(id))
-            || (message.text.is_empty() && send.attachment.is_none())
+        let Some(route) = MessageRoute::new(message.conversation_id.as_str(), reply) else {
+            return Effect::DefinitelyUnsent;
+        };
+        if !message.attachments.is_empty() || (message.text.is_empty() && send.attachment.is_none())
         {
             return Effect::DefinitelyUnsent;
         }
         let Some(token) = self.token(config).await else {
             return Effect::DefinitelyUnsent;
         };
-        let Some(mut url) = self.base.join("/open-apis/im/v1/messages").ok() else {
-            return Effect::DefinitelyUnsent;
-        };
-        if let Some(reply) = reply {
-            let Ok(mut segments) = url.path_segments_mut() else {
-                return Effect::DefinitelyUnsent;
-            };
-            segments.push(reply).push("reply");
-        } else {
-            url.query_pairs_mut()
-                .append_pair("receive_id_type", receive_type);
-        }
         let deliver = |kind, content: Value| {
-            let mut body = json!({"msg_type":kind,"content":content.to_string()});
-            if reply.is_none() {
-                body["receive_id"] = json!(chat);
+            let request = route.request(self, &token, kind, content);
+            async move {
+                match request {
+                    Some(request) => deliver_message(request).await,
+                    None => Effect::DefinitelyUnsent,
+                }
             }
-            let request = self.http.post(url.clone()).bearer_auth(&token).json(&body);
-            deliver_message(request)
         };
         if let Some(attachment) = send.attachment {
             let Some(root) = config.staging_root.as_ref() else {
@@ -241,6 +223,238 @@ impl Rest {
             deliver("text", json!({"text":message.text})).await
         }
     }
+}
+
+struct MessageRoute<'a> {
+    receive_id: &'a str,
+    receive_type: &'static str,
+    reply: Option<&'a str>,
+}
+
+impl<'a> MessageRoute<'a> {
+    fn new(conversation: &'a str, reply: Option<&'a str>) -> Option<Self> {
+        let (chat, scope) = conversation.split_once(':').unwrap_or((conversation, ""));
+        let (receive_id, receive_type) = if chat == "dm" {
+            (scope, "open_id")
+        } else {
+            (chat, "chat_id")
+        };
+        (physical_id(receive_id) && reply.is_none_or(physical_id)).then_some(Self {
+            receive_id,
+            receive_type,
+            reply,
+        })
+    }
+
+    fn request(
+        &self,
+        rest: &Rest,
+        token: &str,
+        kind: &str,
+        content: Value,
+    ) -> Option<RequestBuilder> {
+        let mut url = rest.base.join("/open-apis/im/v1/messages").ok()?;
+        let mut body = json!({"msg_type":kind,"content":content.to_string()});
+        if let Some(reply) = self.reply {
+            url.path_segments_mut().ok()?.push(reply).push("reply");
+        } else {
+            url.query_pairs_mut()
+                .append_pair("receive_id_type", self.receive_type);
+            body["receive_id"] = json!(self.receive_id);
+        }
+        Some(rest.http.post(url).bearer_auth(token).json(&body))
+    }
+}
+
+#[derive(PartialEq, Eq)]
+pub enum Mutation<T = ()> {
+    Confirmed(T),
+    Rejected,
+    Unknown,
+}
+
+impl Rest {
+    pub fn valid_stream_target(target: &BoundReplyTargetWire) -> bool {
+        MessageRoute::new(&target.conversation_id, target.reply_to.as_deref()).is_some()
+            && target.inbound_message_id.as_deref().is_none_or(physical_id)
+    }
+
+    pub async fn create_card(&self, config: &FeishuActivation) -> Mutation<String> {
+        let card = json!({
+            "schema":"2.0",
+            "config":{
+                "streaming_mode":true,
+                "summary":{"content":"[Generating...]"},
+                "streaming_config":{"print_frequency_ms":{"default":50},"print_step":{"default":1}}
+            },
+            "body":{"elements":[{"tag":"markdown","content":"⏳ Thinking...","element_id":"content"}]}
+        });
+        self.mutate(
+            config,
+            Method::POST,
+            "/open-apis/cardkit/v1/cards",
+            Some(json!({"type":"card_json","data":card.to_string()})),
+            response_id("/data/card_id"),
+        )
+        .await
+    }
+
+    pub async fn publish_card(
+        &self,
+        config: &FeishuActivation,
+        target: &BoundReplyTargetWire,
+        card: &str,
+    ) -> Mutation {
+        let Some(route) = MessageRoute::new(&target.conversation_id, target.reply_to.as_deref())
+        else {
+            return Mutation::Rejected;
+        };
+        let Some(token) = self.token(config).await else {
+            return Mutation::Rejected;
+        };
+        let request = route.request(
+            self,
+            &token,
+            "interactive",
+            json!({"type":"card","data":{"card_id":card}}),
+        );
+        card_effect(request, |body| {
+            response_id("/data/message_id")(body).map(|_| ())
+        })
+        .await
+    }
+
+    pub async fn update_card(
+        &self,
+        config: &FeishuActivation,
+        card: &str,
+        text: &str,
+        seq: u64,
+    ) -> Mutation {
+        self.mutate(
+            config,
+            Method::PUT,
+            &format!("/open-apis/cardkit/v1/cards/{card}/elements/content/content"),
+            Some(json!({"content":text,"sequence":seq,"uuid":format!("s_{card}_{seq}")})),
+            |_| Some(()),
+        )
+        .await
+    }
+
+    pub async fn close_card(
+        &self,
+        config: &FeishuActivation,
+        card: &str,
+        text: &str,
+        seq: u64,
+    ) -> Mutation {
+        let summary: String = text.chars().take(50).collect();
+        let settings = json!({"config":{"streaming_mode":false,"summary":{"content":summary}}});
+        self.mutate(config, Method::PATCH, &format!("/open-apis/cardkit/v1/cards/{card}/settings"), Some(json!({"settings":settings.to_string(),"sequence":seq,"uuid":format!("c_{card}_{seq}")})), |_| Some(())).await
+    }
+
+    pub async fn add_typing(&self, config: &FeishuActivation, message: &str) -> Mutation<String> {
+        self.mutate(
+            config,
+            Method::POST,
+            &format!("/open-apis/im/v1/messages/{message}/reactions"),
+            Some(json!({"reaction_type":{"emoji_type":"Typing"}})),
+            response_id("/data/reaction_id"),
+        )
+        .await
+    }
+
+    pub async fn remove_typing(
+        &self,
+        config: &FeishuActivation,
+        message: &str,
+        reaction: &str,
+    ) -> Mutation {
+        self.mutate(
+            config,
+            Method::DELETE,
+            &format!("/open-apis/im/v1/messages/{message}/reactions/{reaction}"),
+            None,
+            |_| Some(()),
+        )
+        .await
+    }
+
+    async fn mutate<T>(
+        &self,
+        config: &FeishuActivation,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+        confirmed: impl FnOnce(&Value) -> Option<T>,
+    ) -> Mutation<T> {
+        let Some(token) = self.token(config).await else {
+            return Mutation::Rejected;
+        };
+        let request = self.base.join(path).ok().map(|url| {
+            let request = self.http.request(method, url).bearer_auth(token);
+            match body {
+                Some(body) => request.json(&body),
+                None => request,
+            }
+        });
+        card_effect(request, confirmed).await
+    }
+}
+
+fn response_id(pointer: &str) -> impl FnOnce(&Value) -> Option<String> + '_ {
+    move |body| {
+        body.pointer(pointer)?
+            .as_str()
+            .filter(|id| physical_id(id))
+            .map(str::to_owned)
+    }
+}
+
+async fn card_effect<T>(
+    request: Option<RequestBuilder>,
+    confirmed: impl FnOnce(&Value) -> Option<T>,
+) -> Mutation<T> {
+    let Some(request) = request else {
+        return Mutation::Rejected;
+    };
+    let mut response = match request.send().await {
+        Ok(response) => response,
+        Err(error) if error.is_connect() || error.is_builder() => return Mutation::Rejected,
+        Err(_) => return Mutation::Unknown,
+    };
+    let status = response.status();
+    if status.is_server_error() || status == StatusCode::REQUEST_TIMEOUT {
+        return Mutation::Unknown;
+    }
+    if status == StatusCode::NO_CONTENT {
+        return confirmed(&Value::Null).map_or(Mutation::Unknown, Mutation::Confirmed);
+    }
+    if matches!(
+        status,
+        StatusCode::BAD_REQUEST
+            | StatusCode::UNAUTHORIZED
+            | StatusCode::FORBIDDEN
+            | StatusCode::NOT_FOUND
+            | StatusCode::METHOD_NOT_ALLOWED
+            | StatusCode::PAYLOAD_TOO_LARGE
+            | StatusCode::UNSUPPORTED_MEDIA_TYPE
+            | StatusCode::UNPROCESSABLE_ENTITY
+            | StatusCode::TOO_MANY_REQUESTS
+    ) {
+        return Mutation::Rejected;
+    }
+    let body = platform_body(&mut response).await;
+    let code = body.as_ref().and_then(|body| body.get("code")?.as_i64());
+    if (status.is_success() || status.is_client_error()) && code.is_some_and(|code| code != 0) {
+        return Mutation::Rejected;
+    }
+    if status.is_success() && code == Some(0) {
+        if let Some(value) = body.as_ref().and_then(confirmed) {
+            return Mutation::Confirmed(value);
+        }
+    }
+    Mutation::Unknown
 }
 
 fn physical_id(value: &str) -> bool {

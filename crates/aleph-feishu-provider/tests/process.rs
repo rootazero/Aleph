@@ -128,6 +128,8 @@ fn activation(binding: BindingId, generation: u64) -> Frame {
             inbound: Default::default(),
             staging_root: None,
             render_mode: Default::default(),
+            streaming: true,
+            typing_indicator: true,
         })),
     }
 }
