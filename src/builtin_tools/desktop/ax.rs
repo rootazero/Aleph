@@ -404,6 +404,8 @@ fn render_reference_snapshot(
     use super::element_ref::{self, ElementRecord};
 
     let mut records = Vec::new();
+    let provider_generation =
+        crate::capability::computer_use::current_call().map(|call| call.generation());
     let mut elements = Vec::with_capacity(snapshot.elements.len());
     for (index, row) in snapshot.elements.into_iter().enumerate() {
         let projected = element_to_json(index, &row.element);
@@ -412,6 +414,7 @@ fn render_reference_snapshot(
             records.push(ElementRecord {
                 pid: snapshot.app_pid,
                 window_id: snapshot.window_id,
+                provider_generation,
                 reference,
             });
             token_index
@@ -522,6 +525,9 @@ impl AlephTool for DesktopAxSnapshot {
         let Some(ax) = platform.ax() else {
             return Ok(no_ax_capability_output());
         };
+        if let Some(pid) = args.pid {
+            element_ref::verify_unsettled_process(platform.as_ref(), pid).await;
+        }
         let read = match SnapshotRead::begin(args.pid) {
             Ok(read) => read,
             Err(error) => return Ok(element_ref::token_error_output(&error)),

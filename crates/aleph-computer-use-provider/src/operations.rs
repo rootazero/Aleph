@@ -1,4 +1,4 @@
-use std::future::Future;
+use std::{future::Future, sync::Arc};
 
 use aleph_desktop::computer_use_ipc::{OperationResult, ProviderOperation, ProviderResponse};
 use aleph_desktop::traits::ax::AxSubmissionGuard;
@@ -8,7 +8,7 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use crate::held_inputs::HeldInputs;
 
 pub async fn run<F: Future<Output = bool> + Send + 'static>(
-    platform: &dyn DesktopPlatform,
+    platform: &Arc<dyn DesktopPlatform>,
     held: &HeldInputs,
     session: Option<String>,
     operation: ProviderOperation,
@@ -16,16 +16,32 @@ pub async fn run<F: Future<Output = bool> + Send + 'static>(
 ) -> ProviderResponse {
     use ProviderOperation::*;
 
-    if let ActOnReference(request) = operation {
+    if let ActOnReference { request, target } = operation {
         let ax = platform.ax().ok_or_else(|| unavailable("accessibility"))?;
+        let target_platform = Arc::clone(platform);
         return ax
             .act_on_reference_guarded(
                 request,
-                AxSubmissionGuard::new(move || async move { authorize().await }),
+                AxSubmissionGuard::new(move || async move {
+                    if let Some(target) = target {
+                        let Ok(system) = system(target_platform.as_ref()) else {
+                            return false;
+                        };
+                        if !system
+                            .desktop_process_identity(target.pid)
+                            .await
+                            .is_ok_and(|identity| identity.as_ref() == Some(&target))
+                        {
+                            return false;
+                        }
+                    }
+                    authorize().await
+                }),
             )
             .await
             .map(OperationResult::Action);
     }
+    let platform = platform.as_ref();
     if operation.requires_commit() && !authorize().await {
         return Err(DesktopError::NotAvailable(
             "Computer Use submission was refused".into(),
@@ -104,7 +120,7 @@ pub async fn run<F: Future<Output = bool> + Send + 'static>(
             .mouse_button(platform, session, pid, x, y, button, action)
             .await
             .map(|()| OperationResult::Unit),
-        ActOnReference(_) => unreachable!("handled before generic submission"),
+        ActOnReference { .. } => unreachable!("handled before generic submission"),
         operation => screen_operation(screen(platform)?, operation).await,
     }
 }

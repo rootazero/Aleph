@@ -54,12 +54,6 @@ impl DesktopTool {
         let Some(platform) = self.platform.clone() else {
             return self.no_capability_output();
         };
-        if platform.ax().is_none() {
-            return refusal(
-                AxReferenceError::ReferenceUnsupported,
-                "This desktop has no accessibility capability.",
-            );
-        }
         let session = super::held_inputs::current_session_id();
         let record = match element_ref::resolve(&session, token) {
             Ok(record) => record,
@@ -67,6 +61,17 @@ impl DesktopTool {
         };
         if let Err(error) = crate::capability::computer_use::ensure_current_call(true).await {
             return element_ref::reference_error_output("stale_reference", error.to_string());
+        }
+        let generation =
+            crate::capability::computer_use::current_call().map(|call| call.generation());
+        if record.provider_generation != generation {
+            return element_ref::token_error_output(&TokenError::Stale);
+        }
+        if platform.ax().is_none() {
+            return refusal(
+                AxReferenceError::ReferenceUnsupported,
+                "This desktop has no accessibility capability.",
+            );
         }
         let target = match app_for_reference(platform.as_ref(), record.pid).await {
             Ok(app) => app,
@@ -186,9 +191,11 @@ impl DesktopTool {
         let (caller, caller_lifetime) = tokio::sync::oneshot::channel::<()>();
         let worker = async move {
             let _session_guard = session_guard;
-            if (desktop_rpc.is_none() || approved_once) && invocation.as_ref().is_some_and(|approval| {
-                approval.validate_before_dispatch().is_err()
-            }) {
+            if (desktop_rpc.is_none() || approved_once)
+                && invocation
+                    .as_ref()
+                    .is_some_and(|approval| approval.validate_before_dispatch().is_err())
+            {
                 return element_ref::reference_error_output(
                     "approval_refused",
                     "Desktop approval is no longer valid.",
@@ -205,18 +212,26 @@ impl DesktopTool {
                     "The accessibility capability is unavailable.",
                 );
             };
-            if caller.is_closed() || dispatch_deadline.as_ref().is_some_and(|(cancel, deadline)| {
-                cancel.is_cancelled() || tokio::time::Instant::now() >= *deadline
-            }) {
+            if caller.is_closed()
+                || dispatch_deadline
+                    .as_ref()
+                    .is_some_and(|(cancel, deadline)| {
+                        cancel.is_cancelled() || tokio::time::Instant::now() >= *deadline
+                    })
+            {
                 return DesktopOutput::failed("Desktop call ended before native dispatch.");
             }
+            let isolated = crate::capability::computer_use::current_call().is_some();
             let action_result = if let Some(desktop_rpc) = desktop_rpc {
                 let guard_platform = worker_platform.clone();
                 let guard_target = target.clone();
                 let guard = AxSubmissionGuard::new(move || async move {
-                    let current = app_for_reference(guard_platform.as_ref(), guard_target.pid).await;
-                    if !current.is_ok_and(|current| current == guard_target) {
-                        return false;
+                    if !isolated {
+                        let current =
+                            app_for_reference(guard_platform.as_ref(), guard_target.pid).await;
+                        if !current.is_ok_and(|current| current == guard_target) {
+                            return false;
+                        }
                     }
                     if let Some((policy, request)) = submission_policy_request {
                         let decision = crate::approval::lift_ask(
@@ -224,10 +239,10 @@ impl DesktopTool {
                             request.action_type,
                         );
                         match decision {
-                            ApprovalDecision::Allow => {},
+                            ApprovalDecision::Allow => {}
                             ApprovalDecision::Deny { .. } => return false,
                             ApprovalDecision::Ask { .. } if !approved_once => return false,
-                            ApprovalDecision::Ask { .. } => {},
+                            ApprovalDecision::Ask { .. } => {}
                         }
                     }
                     if caller.is_closed()
@@ -235,32 +250,51 @@ impl DesktopTool {
                             cancel.is_cancelled() || tokio::time::Instant::now() >= deadline
                         })
                         || guard_platform.escape_listener().is_some_and(|listener| {
-                            listener.is_aborted() || listener.abort_generation() != escape_generation
+                            listener.is_aborted()
+                                || listener.abort_generation() != escape_generation
                         })
-                        || (approved_once && !invocation.is_some_and(|approval| {
-                            approval.validate_before_dispatch().is_ok()
-                        }))
+                        || (approved_once
+                            && !invocation.is_some_and(|approval| {
+                                approval.validate_before_dispatch().is_ok()
+                            }))
                     {
                         return false;
                     }
                     desktop_rpc.claim_submission().is_ok()
                 });
-                ax.act_on_reference_guarded(request, guard).await
+                if isolated {
+                    crate::gateway::desktop_capability::provider::ComputerUsePlatform::act(
+                        request,
+                        Some(target.clone()),
+                        Some(guard),
+                    )
+                    .await
+                } else {
+                    ax.act_on_reference_guarded(request, guard).await
+                }
+            } else if isolated {
+                crate::gateway::desktop_capability::provider::ComputerUsePlatform::act(
+                    request,
+                    Some(target.clone()),
+                    None,
+                )
+                .await
             } else {
                 ax.act_on_reference(request).await
             };
             match action_result {
                 Ok(result) => native::ax_action_output(result),
                 Err(aleph_desktop::DesktopError::AxReference {
-                    code: AxReferenceError::NativeActionUnsettled, ..
+                    code: AxReferenceError::NativeActionUnsettled,
+                    ..
                 }) => {
                     // The caller can receive an error without releasing the PID
                     // fence. The target may still be executing the AX message.
-                    let provider_call = crate::capability::computer_use::current_call();
-                    tokio::spawn(crate::capability::computer_use::scope_optional_call(
-                        provider_call,
-                        hold_until_process_exits(worker_platform, target, pending),
-                    ));
+                    if isolated {
+                        pending.retain_until_process_exits(target);
+                    } else {
+                        tokio::spawn(hold_until_process_exits(worker_platform, target, pending));
+                    }
                     refusal(
                         AxReferenceError::ActionOutcomeUnknown,
                         "The AX mutation may still be running. A fresh snapshot of this PID is blocked until the originating process exits.",

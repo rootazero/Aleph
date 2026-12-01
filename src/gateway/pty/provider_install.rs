@@ -52,12 +52,14 @@ struct Manifest {
     platform: String,
     protocol: u16,
     sha256: String,
+    helper_sha256: Option<String>,
 }
 
 pub(crate) struct InstalledTerminalProvider {
     pub(crate) executable: PathBuf,
     pub(crate) revision: String,
     pub(crate) digest: [u8; 32],
+    pub(crate) helper: Option<PathBuf>,
     // Keep verified objects open through CreateProcess/exec. This also pins
     // the Windows files and directories against write/delete sharing.
     entries: Vec<VerifiedEntry>,
@@ -89,6 +91,24 @@ pub(crate) fn resolve_terminal_provider(
         "terminal",
         EXECUTABLE,
         TERMINAL_PROVIDER_PROTOCOL,
+    )
+}
+
+pub(crate) fn resolve_computer_use_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-computer-use-provider.exe"
+    } else {
+        "aleph-computer-use-provider"
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "computer-use",
+        executable,
+        aleph_desktop::computer_use_ipc::COMPUTER_USE_PROVIDER_PROTOCOL,
     )
 }
 
@@ -200,6 +220,7 @@ fn resolve_provider(
         trust,
         executable,
         protocol,
+        (provider == "computer-use" && cfg!(target_os = "macos")).then_some("AlephBridge"),
     );
     if selected_revision.is_none() {
         return installed.map_err(|source| ProviderInstallError::SelectedDefault {
@@ -217,6 +238,7 @@ fn verify_revision(
     trust: platform::Trust,
     executable: &str,
     protocol: u16,
+    helper_name: Option<&str>,
 ) -> Result<InstalledTerminalProvider, ProviderInstallError> {
     let directory = installation.join(revision);
     entries.push(VerifiedEntry::open(&directory, true, false, &trust)?);
@@ -228,13 +250,41 @@ fn verify_revision(
     {
         return Err(ProviderInstallError::Metadata);
     }
-    let mut digest = [0; 32];
-    hex::decode_to_slice(&metadata.sha256, &mut digest)
-        .map_err(|_| ProviderInstallError::Metadata)?;
     entries.push(manifest);
     let executable = directory.join(executable);
-    let entry = VerifiedEntry::open(&executable, false, false, &trust)?;
-    platform::validate_executable(&entry.file).map_err(|error| path_error(&executable, error))?;
+    let (entry, digest) = verify_executable(&executable, &metadata.sha256, &trust)?;
+    entries.push(entry);
+    let helper = match (helper_name, metadata.helper_sha256) {
+        (Some(name), Some(hash)) => {
+            let helper = directory.join(name);
+            let (entry, _) = verify_executable(&helper, &hash, &trust)?;
+            entries.push(entry);
+            Some(helper)
+        }
+        (None, None) => None,
+        _ => return Err(ProviderInstallError::Metadata),
+    };
+    let installed = InstalledTerminalProvider {
+        executable,
+        revision: revision.to_owned(),
+        digest,
+        helper,
+        entries,
+        trust,
+    };
+    installed.revalidate()?;
+    Ok(installed)
+}
+
+fn verify_executable(
+    executable: &Path,
+    hash: &str,
+    trust: &platform::Trust,
+) -> Result<(VerifiedEntry, [u8; 32]), ProviderInstallError> {
+    let mut digest = [0; 32];
+    hex::decode_to_slice(hash, &mut digest).map_err(|_| ProviderInstallError::Metadata)?;
+    let entry = VerifiedEntry::open(executable, false, false, trust)?;
+    platform::validate_executable(&entry.file).map_err(|error| path_error(executable, error))?;
     let mut hasher = Sha256::new();
     let mut bytes = BufReader::new(&entry.file);
     loop {
@@ -251,16 +301,7 @@ fn verify_revision(
     if hasher.finalize().as_slice() != digest {
         return Err(ProviderInstallError::Digest);
     }
-    entries.push(entry);
-    let installed = InstalledTerminalProvider {
-        executable,
-        revision: revision.to_owned(),
-        digest,
-        entries,
-        trust,
-    };
-    installed.revalidate()?;
-    Ok(installed)
+    Ok((entry, digest))
 }
 
 pub(super) fn platform_id() -> String {

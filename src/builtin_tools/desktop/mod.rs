@@ -9,6 +9,10 @@ mod element_ref;
 mod focus_gate;
 mod gui_locate;
 mod held_inputs;
+
+pub(crate) fn computer_use_session() -> Option<String> {
+    held_inputs::scoped_session_id()
+}
 mod interactable;
 mod native;
 mod native_ref;

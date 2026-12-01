@@ -194,7 +194,7 @@ async fn serve_requests(
         let mut operation = tokio::spawn(async move {
             let submission_platform = Arc::clone(&child_platform);
             operations::run(
-                child_platform.as_ref(),
+                &child_platform,
                 &child_held,
                 session,
                 operation,
