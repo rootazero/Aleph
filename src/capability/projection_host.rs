@@ -798,20 +798,24 @@ impl ProjectionHost {
     /// the publisher's initial snapshot. `false` means the host or its source
     /// closed before a usable applied snapshot existed.
     pub async fn wait_until_ready(&self) -> bool {
+        self.wait_for_registry_revision(Cursor(0)).await.is_some()
+    }
+
+    /// Wait for the default consumer to apply at least the registry revision
+    /// captured by the caller. A closed projection cannot satisfy the fence.
+    pub(crate) async fn wait_for_registry_revision(&self, minimum: Cursor) -> Option<HostSnapshot> {
         loop {
-            if self.current_snapshot().is_some() {
-                return true;
-            }
-            if self.inner.closed.load(Ordering::SeqCst) || self.inner.registry.is_closed() {
-                return false;
-            }
             let notified = self.inner.readiness.notified();
-            tokio::pin!(notified);
-            if self.current_snapshot().is_some() {
-                return true;
+            if let Some(snapshot) = self.current_snapshot() {
+                if snapshot.registry_cursor.0 >= minimum.0 {
+                    return Some(snapshot);
+                }
             }
-            if self.inner.closed.load(Ordering::SeqCst) || self.inner.registry.is_closed() {
-                return false;
+            if self.inner.closed.load(Ordering::SeqCst)
+                || self.inner.registry.is_closed()
+                || self.inner.default_consumer.is_closed()
+            {
+                return None;
             }
             notified.await;
         }
@@ -1488,6 +1492,7 @@ fn request_local_close(inner: &Arc<HostInner>) {
             consumer.close_and_discard();
         }
         inner.default_consumer.mark_closed();
+        inner.readiness.notify_waiters();
     }
     drop(_publish);
     // Specials are host-owned records, unlike the shared Tool registry; close
@@ -1908,7 +1913,7 @@ async fn applier_worker(
                             applied.closed = true;
                         }
                     }
-                    inner.readiness.notify_one();
+                    inner.readiness.notify_waiters();
                 }
                 ProjectionEvent::Invalidated => {
                     // Fail closed: clear the applied snapshot so a stale lease
@@ -1928,7 +1933,7 @@ async fn applier_worker(
                         applied.applied_invalidation_count += 1;
                         applied.awaiting_replacement = true;
                     }
-                    inner.readiness.notify_one();
+                    inner.readiness.notify_waiters();
                 }
                 ProjectionEvent::Change(_) => {}
             }
@@ -1938,6 +1943,7 @@ async fn applier_worker(
         if default.is_closed() {
             let mut applied = inner.applied.lock().unwrap_or_else(PoisonError::into_inner);
             applied.closed = true;
+            inner.readiness.notify_waiters();
             return;
         }
         drop(inner);
@@ -3331,6 +3337,41 @@ mod tests {
             host.current_snapshot().is_none(),
             "closed source must fail closed"
         );
+    }
+
+    #[tokio::test]
+    async fn registry_revision_waits_for_applied_addition_and_withdrawal() {
+        let registry = ToolHandlerRegistry::new();
+        let host = ProjectionHost::mount(registry.clone(), Arc::new(OwnershipTree::new()));
+        assert!(host.wait_until_ready().await);
+
+        let first = host.wait_for_registry_revision(Cursor(1));
+        let second = host.wait_for_registry_revision(Cursor(1));
+        tokio::pin!(first, second);
+        assert!(futures::poll!(first.as_mut()).is_pending());
+        assert!(futures::poll!(second.as_mut()).is_pending());
+        let registration = registry
+            .register(desc("markdown-tool"), fake("markdown-tool"))
+            .unwrap();
+        let (first, second) = tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(first.as_mut(), second.as_mut())
+        })
+        .await
+        .unwrap();
+        assert!(first.unwrap().entries.contains_key("markdown-tool"));
+        assert!(second.unwrap().entries.contains_key("markdown-tool"));
+
+        let _ = registration.dispose();
+        let withdrawn = tokio::time::timeout(
+            Duration::from_secs(2),
+            host.wait_for_registry_revision(Cursor(2)),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(!withdrawn.entries.contains_key("markdown-tool"));
+        host.clone().close_and_await().await;
+        assert!(host.wait_for_registry_revision(Cursor(2)).await.is_none());
     }
 
     /// The applier clears the applied snapshot on `Invalidated` (fail-closed)

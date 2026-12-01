@@ -8,7 +8,7 @@ behaviour that a unit test can only assert about a pure function.
 
 ### Skills provider lifecycle and memory / 技能提供者生命周期与内存
 
-Run the Linux fixture with Python 3 and `websockets` installed. It stages the provided binaries and creates private profiles, project roots and a local model endpoint. / 在安装了 `websockets` 的 Linux Python 3 环境运行。夹具会暂存指定二进制，并创建隔离的配置、项目根目录和本地模型端点。
+Run the Linux fixture with Python 3 and `websockets` installed. It stages the provided binaries and creates private profiles, project roots and a local model endpoint. Choose an output directory whose ancestors satisfy the companion installation trust checks, such as a private directory under the user's cache. / 在安装了 `websockets` 的 Linux Python 3 环境运行。夹具会暂存指定二进制，并创建隔离的配置、项目根目录和本地模型端点。输出目录及其祖先目录须通过伴随程序的安装信任校验，例如用户缓存下的私有目录。
 
 ```bash
 python3 qa/skills/provider_lifecycle.py \
