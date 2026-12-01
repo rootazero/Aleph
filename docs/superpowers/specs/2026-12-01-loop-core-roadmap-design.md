@@ -78,7 +78,7 @@ Goal: every loop rule has one implementation, every tool call gets a definite ou
   - follow-up 继续时用专门的清除方法复位原因，不得写 `set_terminate_reason(Completed)`（有守卫测试）。
   - 可见变化：`StopHookHalt`、`MaxOutputTokensExhausted`、`EmptyResponseExhausted` 的 trace 由 `Completed` 变为 `HitLimit`。
 
-- **G10 子代理超时。** 子 harness 用 `req.cancel` 的 child token；超时后先取消它，限时等它收尾，再丢弃，返回的错误文本不变（`"Sub-agent timed out after {}s"`）。宽限必须长于 G2 的 5 秒，取 10 秒；批量派发的 `fanout_deadline` 要容得下它，计划阶段核对。`"sub-agent failed: cancelled"` 被按相等匹配，不得改动。父级取消的既有路径不变。
+- **G10 子代理超时。** 子 harness 用 `req.cancel` 的 child token；超时后先取消它，限时等它收尾，再丢弃，返回的错误文本不变（`"Sub-agent timed out after {}s"`）。宽限必须长于 G2 的 5 秒，取 10 秒；`subagent_tool/types.rs:206` 的按波次单子上限要扣除这段宽限，否则整批会先撞上工具总时限而被丢弃。批量取消的 `BATCH_CANCEL_GRACE_SECS`（2 秒）短于 5 秒，本期不改，以免 `/stop` 变慢；不响应取消的子代理仍会被 abort，其调用由启动修复记为未知。`"sub-agent failed: cancelled"` 被按相等匹配，不得改动。父级取消的既有路径不变。
 
 ### Stage 2 合并 Act
 
