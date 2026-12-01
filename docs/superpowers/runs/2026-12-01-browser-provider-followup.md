@@ -72,6 +72,10 @@ The native package also opened the fixture in Chrome, read its snapshot, and dis
 
 The first managed-companion run stopped while Seatbelt loaded the generated profile. Replaying that profile through `/usr/bin/sandbox-exec` reproduced `port missing in network address: 127.0.0.1`. With default-deny network rules and `localhost:<port>` for bind and inbound, the same native service listened and returned its readiness proof on the approved port. The neighboring port failed bind with `Operation not permitted`.
 
+含端口限制及 Darwin 进程组修复的第二份原生包 SHA-256 为 `51d3ee9185d3fda60998b9643efb64eca3fe784bf6a82933aefa85a6338d0f85`。包内 Gateway 完成真实 Chrome、快照和停用。托管伴侣通过实际 Agent 工具、单次审批及设备配对启动。Playwright Viewer 收到帧，随后用户接管并点击，沙箱内的服务计数恰好增加一次，最后用户交回控制。退出后确认 Gateway、Provider、伴侣、私有 Chrome 和监听端口全部清理。Gateway 日志仍报告标签页关闭未确认，桌面退出菜单也有一次超时。前者来自最后一个 Viewer 断开时留下的目标控制墓碑，后者来自 Cron 等待下一次轮询。 [Viewer 解绑](../../../crates/aleph-browser-provider/src/browser/live/mod.rs) · [Cron 退出](../../../src/tasks/cron/service/timer.rs)
+
+The second native archive with port confinement and Darwin process-group cleanup repeated the real Chrome snapshot and disable cycle. The managed companion started through an Agent tool with one-time approval and device pairing. The Playwright Viewer received a frame. The user then took control, clicked once, and ceded control. The sandboxed service counted exactly one click. The Gateway, Provider, companion, private Chrome and listener were all absent after exit. Gateway still reported an unconfirmed tab close, and the native Quit menu timed out in one run. The trace showed a target-control tombstone left by detaching the last Viewer and a separate Cron delay until the next polling interval.
+
 ## Windows desktop package / Windows 桌面包
 
 Windows x86_64 真机使用 NSH 0.7.2 生成 `Aleph-26.9.1-windows-x86_64.zip`，SHA-256 为 `01b7933b08aa400c5efc2020a607a383793f3864d28ba7bbde2bff2f92ed2266`。包从当前用户的受信安装目录启动，在已登录的 RDP 桌面出现原生窗口；WebView2 加载实际 Aleph Panel。核对包内 Gateway 的监听端口归属后，观察 Browser Provider 从 `Cold` 到真实 Chrome 打开页面并读取快照的 `Ready`，再通过配置重载进入 `Disabled`，确认 Provider 和私有 Chrome 进程归零。包内 Browser Provider SHA-256 为 `537172b28d9698b051ab129789e18cabdb1d5856f514a7d2fb85de41c604754e`。
