@@ -94,10 +94,15 @@ try {
     $checksums = Join-Path $stage.FullName 'checksums'
     Invoke-WebRequest -UseBasicParsing -Uri "$base/aleph-checksums-$triple.txt" -OutFile $checksums
     $entries = [IO.File]::ReadAllLines($checksums)
-    if ($entries.Length -ne 4 -or $entries[0] -cnotmatch "\A$([regex]::Escape($revision)) ([1-9][0-9]{0,4}) ([1-9][0-9]{0,4})\z" -or
-        [int]$Matches[1] -gt 65535 -or [int]$Matches[2] -gt 65535) { throw "Invalid release metadata for $tag" }
+    if ($entries.Length -notin @(4, 5) -or
+        $entries[0] -cnotmatch "\A$([regex]::Escape($revision)) ([1-9][0-9]{0,4}) ([1-9][0-9]{0,4})(?: ([1-9][0-9]{0,4}))?\z") {
+        throw "Invalid release metadata for $tag"
+    }
     $terminalProtocol = [int]$Matches[1]
     $webhookProtocol = [int]$Matches[2]
+    $graphProtocol = [int]$Matches[3]
+    if ($terminalProtocol -gt 65535 -or $webhookProtocol -gt 65535 -or $graphProtocol -gt 65535 -or
+        (($graphProtocol -gt 0) -ne ($entries.Length -eq 5))) { throw "Invalid release metadata for $tag" }
     if ($entries[1] -cnotmatch "\A([0-9a-f]{64}) $([regex]::Escape($serverAsset))\z") { throw 'Invalid server checksum entry' }
     $serverHash = $Matches[1]
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$serverAsset" -OutFile $stageServer
@@ -108,6 +113,9 @@ try {
         @{ Kind = 'terminal'; Protocol = $terminalProtocol; Entry = $entries[2] },
         @{ Kind = 'webhook'; Protocol = $webhookProtocol; Entry = $entries[3] }
     )
+    if ($graphProtocol -gt 0) {
+        $companions += @{ Kind = 'graph'; Protocol = $graphProtocol; Entry = $entries[4] }
+    }
     foreach ($companion in $companions) {
         $kind = $companion.Kind
         $providerAsset = "aleph-$kind-provider-$triple.exe"
