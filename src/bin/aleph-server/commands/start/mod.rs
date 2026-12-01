@@ -1419,10 +1419,13 @@ async fn start_server_body(
             if !args.daemon {
                 println!("ACP harness manager initialized");
             }
-            let restored = manager.restore_sessions(persisted).await;
-            if !restored.is_empty() {
-                tracing::info!(count = restored.len(), "Restored ACP sessions from disk");
+            let indexed = manager.index_saved_sessions(persisted);
+            if indexed != 0 {
+                tracing::info!(count = indexed, "Indexed saved ACP session associations");
             }
+            startup_resources.install_acp_projection(
+                alephcore::acp::capability::mount_agent_projection(&projection_host, manager.clone()).await?,
+            );
             Some(manager)
         } else {
             None
@@ -1705,6 +1708,7 @@ async fn start_server_body(
         workspace_manager.clone(),
         agent_manager.clone(),
         acp_manager.clone(),
+        Arc::downgrade(&projection_host.facade()),
         a2a_tool_handle.clone(),
         cron_service.clone(),
         heartbeat_service.clone(),
@@ -2831,12 +2835,14 @@ async fn start_server_body(
                 &agent_result.execution_adapter,
                 &agent_result.agent_registry,
             ) {
-                let message_handler: Arc<dyn A2AMessageHandler> = Arc::new(AgentLoopBridge::new(
+                let bridge = Arc::new(AgentLoopBridge::new(
                     registry.clone(),
                     exec_adapter.clone(),
                     task_store.clone(),
                     stream_hub.clone(),
                 ));
+                startup_resources.install_a2a_bridge(bridge.clone());
+                let message_handler: Arc<dyn A2AMessageHandler> = bridge;
 
                 // 3. Create authenticator
                 let authenticator: Arc<dyn A2AAuthenticator> = Arc::new(TieredAuthenticator::new(
