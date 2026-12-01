@@ -453,7 +453,7 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
             // after the helper has reaped the main child process.
             let _job = job;
             if let Some(control) = lifecycle {
-                control.ready();
+                control.ready().await;
             }
             run_child_with_drain(child, stdin, timeout, max_output_bytes, lifecycle).await
         }

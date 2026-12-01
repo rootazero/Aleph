@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use aleph_sandbox_provider_ipc::{OutputStream, StreamChunk};
+use aleph_sandbox_provider_ipc::{ExecutionId, OutputStream, SandboxEvent, StreamChunk};
 use tokio::sync::mpsc;
 
 pub use aleph_sandbox_provider_ipc::OutputStream as LiveStream;
@@ -15,7 +15,7 @@ pub fn current_live_tail() -> Option<Arc<LiveTail>> {
 
 pub struct LiveTail {
     pid: std::sync::atomic::AtomicU32,
-    report_pid: Option<Box<dyn Fn(u32) + Send + Sync>>,
+    report_pid: Option<(ExecutionId, mpsc::Sender<SandboxEvent>)>,
     senders: Option<[mpsc::Sender<StreamChunk>; 2]>,
     #[cfg(test)]
     captured: std::sync::Mutex<Snapshot>,
@@ -24,21 +24,22 @@ pub struct LiveTail {
 impl LiveTail {
     pub fn reporter(
         senders: [mpsc::Sender<StreamChunk>; 2],
-        report_pid: impl Fn(u32) + Send + Sync + 'static,
+        id: ExecutionId,
+        control: mpsc::Sender<SandboxEvent>,
     ) -> Self {
         Self {
             pid: Default::default(),
-            report_pid: Some(Box::new(report_pid)),
+            report_pid: Some((id, control)),
             senders: Some(senders),
             #[cfg(test)]
             captured: Default::default(),
         }
     }
 
-    pub fn set_child_pid(&self, pid: u32) {
+    pub async fn set_child_pid(&self, pid: u32) {
         self.pid.store(pid, std::sync::atomic::Ordering::Release);
-        if let Some(report) = &self.report_pid {
-            report(pid);
+        if let Some((id, control)) = &self.report_pid {
+            let _ = control.send(SandboxEvent::LivePid { id: *id, pid }).await;
         }
     }
 

@@ -142,3 +142,31 @@ async fn lossless_streams_under_backpressure() {
         sender.await.unwrap().unwrap();
     }).await.unwrap();
 }
+
+#[tokio::test]
+async fn cancel_frame_is_read_before_saturated_stdin_queue() {
+    use aleph_sandbox_provider_ipc::{queue::outbound, SandboxRequest, QUEUE_FRAMES};
+    let id = ExecutionId {
+        generation: 5,
+        sequence: 1,
+    };
+    let (out, frames) = outbound();
+    for _ in 0..QUEUE_FRAMES {
+        out.data
+            .try_send(SandboxRequest::Stdin {
+                id,
+                chunk: StreamChunk::new(vec![1; MAX_STREAM_BYTES]).unwrap(),
+            })
+            .unwrap();
+    }
+    assert_eq!(out.data.capacity(), 0);
+    out.control.try_send(SandboxRequest::Cancel { id }).unwrap();
+    let (writer, mut reader) = tokio::io::duplex(1024);
+    let writer = tokio::spawn(frames.write_to(writer));
+    let first = tokio::time::timeout(std::time::Duration::from_secs(2), read_frame(&mut reader))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(first, Some(SandboxRequest::Cancel { id: reported }) if reported == id));
+    writer.abort();
+}

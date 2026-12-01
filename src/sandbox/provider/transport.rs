@@ -10,6 +10,7 @@ use aleph_sandbox_provider_ipc::{
     read_frame, write_frame, ExecutionId, ExecutionMode, ExecutionPlan, SandboxEvent,
     SandboxRequest, PROTOCOL_VERSION, PROVIDER_ID,
 };
+use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
 use tokio::sync::{mpsc, oneshot};
 use tokio::time::{self, Instant};
@@ -21,10 +22,11 @@ const HELLO_WAIT: Duration = Duration::from_secs(3);
 const CONFIG_WAIT: Duration = Duration::from_secs(5);
 const STOP_WAIT: Duration = Duration::from_secs(3);
 const CHILD_WAIT: Duration = Duration::from_secs(2);
-const CALLS: usize = 16;
 
 pub(super) struct Connection {
     pub generation: u64,
+    #[cfg(test)]
+    pub pid: u32,
     pub out: Outbound<SandboxRequest>,
     sequence: tokio::sync::Mutex<u64>,
     jobs: Mutex<HashMap<ExecutionId, JobRoute>>,
@@ -137,9 +139,6 @@ impl Connection {
         if self.closed.is_cancelled() {
             return Err(closed());
         }
-        if jobs.len() >= CALLS {
-            return Err(io::Error::other("sandbox execution capacity exhausted"));
-        }
         plan.timeout = deadline.saturating_duration_since(Instant::now());
         if plan.timeout.is_zero() {
             return Err(io::Error::new(
@@ -185,6 +184,7 @@ impl Connection {
             | SandboxEvent::StdinCredit { id }
             | SandboxEvent::Output { id, .. }
             | SandboxEvent::OutputEof { id, .. }
+            | SandboxEvent::ManagedReaped { id, .. }
             | SandboxEvent::Finished { id, .. } => *id,
             _ => return Err(io::Error::other("unexpected sandbox provider event")),
         };
@@ -222,33 +222,49 @@ impl Connection {
     }
 }
 
+#[derive(Clone)]
+pub(super) enum Launcher {
+    Installed,
+    #[cfg(test)]
+    Test(Arc<dyn Fn(u64) -> io::Result<std::path::PathBuf> + Send + Sync>),
+}
+
+pub(super) struct TransportFailure {
+    pub message: String,
+    pub retryable_startup: bool,
+}
+
 pub(super) async fn serve(
     generation: u64,
     config: aleph_sandbox_provider_ipc::config::NativeSandboxConfig,
     stop: CancellationToken,
     ready: oneshot::Sender<Result<Arc<Connection>, String>>,
-) -> Result<(), String> {
-    let verification = tokio::task::spawn_blocking(|| {
-        let server = std::env::current_exe().map_err(|error| error.to_string())?;
-        resolve_sandbox_provider(&server).map_err(|error| error.to_string())
-    });
-    let installed = tokio::select! {
+    launcher: Launcher,
+) -> Result<(), TransportFailure> {
+    let prepare = tokio::task::spawn_blocking(move || LaunchTarget::prepare(generation, launcher));
+    let target = tokio::select! {
         biased;
         _ = stop.cancelled() => {
             let _ = ready.send(Err("sandbox provider closed during artifact verification".into()));
             return Ok(());
         }
-        result = verification => result.map_err(|error| error.to_string()).and_then(|result| result),
+        result = prepare => result.map_err(io::Error::other).and_then(|result| result),
     };
-    let mut child = match installed
-        .and_then(|installed| spawn(generation, &installed).map_err(|error| error.to_string()))
-    {
+    let mut child = match target.and_then(|target| spawn(generation, target)) {
         Ok(child) => child,
         Err(error) => {
-            let _ = ready.send(Err(error.clone()));
-            return Err(error);
+            let message = error.to_string();
+            let _ = ready.send(Err(message.clone()));
+            return Err(TransportFailure {
+                message,
+                retryable_startup: true,
+            });
         }
     };
+    tokio::spawn(drain_stderr(
+        generation,
+        child.process.stderr.take().expect("piped sandbox stderr"),
+    ));
     let mut reader = child.process.stdout.take().expect("piped sandbox stdout");
     let mut writer = child.process.stdin.take().expect("piped sandbox stdin");
     let handshake = async {
@@ -295,19 +311,28 @@ pub(super) async fn serve(
         result = handshake => result,
     };
     if let Err(error) = handshake {
-        let _ = ready.send(Err(error.to_string()));
         drop(writer);
         let cleanup = reap(&mut child.process, true).await;
-        return if stop.is_cancelled() {
-            cleanup
+        let message = match &cleanup {
+            Ok(()) => error.to_string(),
+            Err(cleanup) => format!("{error}; provider cleanup: {cleanup}"),
+        };
+        let _ = ready.send(Err(message.clone()));
+        return if stop.is_cancelled() && cleanup.is_ok() {
+            Ok(())
         } else {
-            cleanup.and(Err(error.to_string()))
+            Err(TransportFailure {
+                message,
+                retryable_startup: cleanup.is_ok(),
+            })
         };
     }
 
     let (out, frames) = outbound();
     let connection = Arc::new(Connection {
         generation,
+        #[cfg(test)]
+        pid: child.process.id().expect("spawned provider PID"),
         out,
         sequence: Default::default(),
         jobs: Default::default(),
@@ -359,7 +384,10 @@ pub(super) async fn serve(
     reader_task.abort();
     writer_task.abort();
     let reaped = reap(&mut child.process, false).await;
-    outcome.and(reaped)
+    outcome.and(reaped).map_err(|message| TransportFailure {
+        message,
+        retryable_startup: false,
+    })
 }
 
 struct Spawned {
@@ -368,14 +396,44 @@ struct Spawned {
     descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
 }
 
-fn spawn(generation: u64, installed: &InstalledTerminalProvider) -> io::Result<Spawned> {
-    let mut command = Command::new(&installed.executable);
+enum LaunchTarget {
+    Installed(InstalledTerminalProvider),
+    #[cfg(test)]
+    Test(std::path::PathBuf),
+}
+
+impl LaunchTarget {
+    fn prepare(_generation: u64, launcher: Launcher) -> io::Result<Self> {
+        match launcher {
+            Launcher::Installed => {
+                let server = std::env::current_exe()?;
+                resolve_sandbox_provider(&server)
+                    .map(Self::Installed)
+                    .map_err(io::Error::other)
+            }
+            #[cfg(test)]
+            Launcher::Test(path) => path(_generation).map(Self::Test),
+        }
+    }
+}
+
+fn spawn(generation: u64, target: LaunchTarget) -> io::Result<Spawned> {
+    let path = match &target {
+        LaunchTarget::Installed(installed) => &installed.executable,
+        #[cfg(test)]
+        LaunchTarget::Test(path) => path,
+    };
+    let mut command = Command::new(path);
     command.args(["serve", &generation.to_string()]);
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .kill_on_drop(true);
+    #[cfg(unix)]
+    command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP);
     #[cfg(target_os = "linux")]
     let (descriptors, child_socket) = {
         use aleph_sandbox_provider_ipc::workspace_fd::{set_close_on_exec, DescriptorSocket};
@@ -392,7 +450,11 @@ fn spawn(generation: u64, installed: &InstalledTerminalProvider) -> io::Result<S
         }
         (parent, child)
     };
-    installed.revalidate().map_err(io::Error::other)?;
+    match &target {
+        LaunchTarget::Installed(installed) => installed.revalidate().map_err(io::Error::other)?,
+        #[cfg(test)]
+        LaunchTarget::Test(_) => {}
+    }
     let process = command.spawn()?;
     #[cfg(target_os = "linux")]
     drop(child_socket);
@@ -401,6 +463,32 @@ fn spawn(generation: u64, installed: &InstalledTerminalProvider) -> io::Result<S
         #[cfg(target_os = "linux")]
         descriptors,
     })
+}
+
+async fn drain_stderr(generation: u64, mut stderr: tokio::process::ChildStderr) {
+    let mut buffer = [0; 4096];
+    let mut pending = Vec::with_capacity(buffer.len());
+    loop {
+        match stderr.read(&mut buffer).await {
+            Ok(0) | Err(_) => break,
+            Ok(count) => {
+                for &byte in &buffer[..count] {
+                    if byte != b'\n' {
+                        pending.push(byte);
+                    }
+                    if byte == b'\n' || pending.len() == buffer.len() {
+                        if !pending.is_empty() {
+                            tracing::warn!(generation, diagnostic = %String::from_utf8_lossy(&pending).trim_end(), "sandbox provider stderr");
+                            pending.clear();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !pending.is_empty() {
+        tracing::warn!(generation, diagnostic = %String::from_utf8_lossy(&pending).trim_end(), "sandbox provider stderr");
+    }
 }
 
 async fn reap(child: &mut Child, kill: bool) -> Result<(), String> {
@@ -424,4 +512,52 @@ fn closed() -> io::Error {
         io::ErrorKind::BrokenPipe,
         "sandbox provider connection closed",
     )
+}
+
+#[cfg(test)]
+pub(super) async fn connected_test_job() -> (
+    Job,
+    aleph_sandbox_provider_ipc::queue::Frames<SandboxRequest>,
+) {
+    let (out, frames) = outbound();
+    let connection = Arc::new(Connection {
+        generation: 1,
+        pid: 0,
+        out,
+        sequence: Default::default(),
+        jobs: Default::default(),
+        closed: CancellationToken::new(),
+        #[cfg(target_os = "linux")]
+        descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket::pair()
+            .unwrap()
+            .0,
+    });
+    let id = ExecutionId {
+        generation: 1,
+        sequence: 1,
+    };
+    let (events, receiver) = mpsc::channel(8);
+    connection.jobs.lock().unwrap().insert(
+        id,
+        JobRoute {
+            events,
+            fixed: false,
+        },
+    );
+    (
+        Job {
+            id,
+            connection,
+            events: receiver,
+            finished: false,
+        },
+        frames,
+    )
+}
+
+#[cfg(test)]
+impl Connection {
+    pub(super) fn receive_test_event(&self, event: SandboxEvent) {
+        self.route(event).unwrap();
+    }
 }

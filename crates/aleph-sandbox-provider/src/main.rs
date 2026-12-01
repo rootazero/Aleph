@@ -45,16 +45,25 @@ fn serve(args: Vec<String>) -> std::io::Result<()> {
     }
     #[cfg(windows)]
     seal_protocol_handles()?;
-    tokio::runtime::Builder::new_multi_thread()
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .with_ansi(false)
+        .with_max_level(tracing::Level::INFO)
+        .init();
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()?
-        .block_on(session::serve(
-            generation,
-            tokio::io::stdin(),
-            tokio::io::stdout(),
-            #[cfg(target_os = "linux")]
-            descriptors,
-        ))
+        .build()?;
+    let result = runtime.block_on(session::serve(
+        generation,
+        tokio::io::stdin(),
+        tokio::io::stdout(),
+        #[cfg(target_os = "linux")]
+        descriptors,
+    ));
+    // Tokio stdin uses a blocking system read. An internal session failure
+    // must still exit when the parent holds its pipe open.
+    runtime.shutdown_timeout(std::time::Duration::from_millis(200));
+    result
 }
 
 #[cfg(windows)]

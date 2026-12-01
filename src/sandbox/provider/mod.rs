@@ -41,15 +41,21 @@ struct Owner {
     handle: ProviderHandle,
     launch: Mutex<Option<Launch>>,
     stop: CancellationToken,
+    launcher: transport::Launcher,
 }
 
 struct Launch {
     ready: watch::Receiver<Option<ConnectionResult>>,
     cleanup: watch::Receiver<Option<CleanupResult>>,
+    retryable_startup: bool,
 }
 
 impl SandboxProvider {
     pub fn new(config: SandboxConfig) -> Arc<Self> {
+        Self::with_launcher(config, transport::Launcher::Installed)
+    }
+
+    fn with_launcher(config: SandboxConfig, launcher: transport::Launcher) -> Arc<Self> {
         let id = ProviderId::new("sandbox").expect("static provider ID");
         let handle = ProviderHandle::new(ProviderLifecycle::new(id, ProviderTransport::Bridge));
         handle
@@ -72,6 +78,7 @@ impl SandboxProvider {
                 handle,
                 launch: Default::default(),
                 stop: CancellationToken::new(),
+                launcher,
             }),
         })
     }
@@ -117,7 +124,14 @@ impl SandboxProvider {
                 .unwrap_or_else(|error| error.into_inner());
             match self.handle().state() {
                 ProviderState::Ready => return Ok(()),
-                ProviderState::Cold if !self.owner.stop.is_cancelled() => {
+                state
+                    if !self.owner.stop.is_cancelled()
+                        && (state == ProviderState::Cold
+                            || state == ProviderState::Failed
+                                && launch
+                                    .as_ref()
+                                    .is_some_and(|attempt| attempt.retryable_startup)) =>
+                {
                     let generation = self
                         .handle()
                         .transition(ProviderState::Starting)
@@ -125,7 +139,11 @@ impl SandboxProvider {
                         .generation;
                     let (startup, ready) = watch::channel(None);
                     let (finished, cleanup) = watch::channel(None);
-                    *launch = Some(Launch { ready, cleanup });
+                    *launch = Some(Launch {
+                        ready,
+                        cleanup,
+                        retryable_startup: false,
+                    });
                     let owner = self.owner.clone();
                     let config = self.config.clone();
                     tokio::spawn(async move {
@@ -135,42 +153,62 @@ impl SandboxProvider {
                             config,
                             owner.stop.clone(),
                             connected,
+                            owner.launcher.clone(),
                         ));
                         let connected = rx
                             .await
                             .unwrap_or_else(|_| Err("sandbox provider startup task ended".into()));
-                        {
-                            let _launch = owner
-                                .launch
-                                .lock()
-                                .unwrap_or_else(|error| error.into_inner());
-                            let connected = match (owner.handle.state(), connected) {
-                                (ProviderState::Starting, Ok(connection)) => owner
-                                    .handle
-                                    .transition(ProviderState::Ready)
-                                    .map(|_| connection)
-                                    .map_err(|error| error.to_string()),
-                                (_, Err(error)) => Err(error),
-                                _ => Err("sandbox provider admission closed during startup".into()),
-                            };
-                            let _ = startup.send(Some(connected));
-                        }
-                        let result = process
-                            .await
-                            .map_err(|error| error.to_string())
-                            .and_then(|result| result);
-                        let _launch = owner
+                        let startup_error = match connected {
+                            Ok(connection) => {
+                                let _launch = owner
+                                    .launch
+                                    .lock()
+                                    .unwrap_or_else(|error| error.into_inner());
+                                let connected = if owner.handle.state() == ProviderState::Starting {
+                                    owner
+                                        .handle
+                                        .transition(ProviderState::Ready)
+                                        .map(|_| connection)
+                                        .map_err(|error| error.to_string())
+                                } else {
+                                    Err("sandbox provider admission closed during startup".into())
+                                };
+                                let _ = startup.send(Some(connected));
+                                None
+                            }
+                            Err(error) => Some(error),
+                        };
+                        let result = process.await.unwrap_or_else(|error| {
+                            Err(transport::TransportFailure {
+                                message: error.to_string(),
+                                retryable_startup: false,
+                            })
+                        });
+                        let mut launch = owner
                             .launch
                             .lock()
                             .unwrap_or_else(|error| error.into_inner());
+                        let retryable = result.as_ref().is_err_and(|error| error.retryable_startup);
+                        let cleanup = match result {
+                            Ok(()) => Ok(()),
+                            Err(_) if retryable => Ok(()),
+                            Err(error) => Err(error.message),
+                        };
                         let state = owner.handle.state();
-                        let target = if state == ProviderState::Stopping && result.is_ok() {
+                        let target = if state == ProviderState::Stopping && cleanup.is_ok() {
                             ProviderState::Stopped
                         } else {
                             ProviderState::Failed
                         };
+                        launch
+                            .as_mut()
+                            .expect("owner holds launch")
+                            .retryable_startup = retryable;
                         let _ = owner.handle.transition(target);
-                        let _ = finished.send(Some(result));
+                        if let Some(error) = startup_error {
+                            let _ = startup.send(Some(Err(error)));
+                        }
+                        let _ = finished.send(Some(cleanup));
                     });
                 }
                 ProviderState::Starting => {}
@@ -614,10 +652,17 @@ impl RemoteProcess {
         tokio::spawn({
             let cancel = cancel.clone();
             async move {
-                let result = supervise(job, input, out, err, cancel)
-                    .await
-                    .map_err(|error| error.to_string());
-                let _ = finished.send(Some(result));
+                if let Err(error) = supervise(job, input, out, err, cancel, &finished).await {
+                    finished.send_if_modified(|receipt| {
+                        if receipt.is_some() {
+                            return false;
+                        }
+                        *receipt = Some(Err(format!(
+                            "managed process cleanup is unconfirmed: {error}"
+                        )));
+                        true
+                    });
+                }
             }
         });
         Self {
@@ -655,7 +700,9 @@ impl ManagedProcess for RemoteProcess {
 
 impl Drop for RemoteProcess {
     fn drop(&mut self) {
-        self.cancel.cancel();
+        if !self.exited.borrow().as_ref().is_some_and(Result::is_ok) {
+            self.cancel.cancel();
+        }
     }
 }
 
@@ -665,7 +712,8 @@ async fn supervise(
     stdout: tokio::io::DuplexStream,
     stderr: tokio::io::DuplexStream,
     cancel: CancellationToken,
-) -> io::Result<ManagedExit> {
+    exited: &watch::Sender<Option<Result<ManagedExit, String>>>,
+) -> io::Result<()> {
     let mut senders = Vec::new();
     let mut output_tasks = Vec::new();
     for (stream, mut pipe) in [
@@ -733,11 +781,16 @@ async fn supervise(
                     senders[stream_index(stream)].as_ref().ok_or_else(|| io::Error::other("sandbox output arrived after EOF"))?.try_send(chunk).map_err(|_| io::Error::other("sandbox exceeded managed output credits"))?;
                 }
                 SandboxEvent::OutputEof { stream, .. } => { senders[stream_index(stream)].take(); }
-                SandboxEvent::Finished { completion, .. } if completion.reaped => {
+                SandboxEvent::ManagedReaped { exit_code, .. } if exited.borrow().is_none() => {
+                    exited.send_replace(Some(Ok(ManagedExit { code: exit_code })));
+                }
+                SandboxEvent::Finished { completion, .. } => {
                     job.finish();
-                    let outcome = result(completion, Default::default(), aleph_sandbox_provider_ipc::platform::sandbox_platform()).map_err(io::Error::other)?;
+                    if !completion.reaped || exited.borrow().is_none() {
+                        return Err(io::Error::other("provider did not report managed process exit"));
+                    }
                     if senders.iter().any(Option::is_some) { return Err(io::Error::other("sandbox child finished before output EOF")); }
-                    return Ok(ManagedExit { code: outcome.exit_code });
+                    return Ok(());
                 }
                 _ => return Err(io::Error::other("unexpected sandbox managed event")),
             }
@@ -863,10 +916,119 @@ mod tests {
     }
 
     #[tokio::test]
-    #[ignore = "requires a verified bundled Sandbox provider installed beside this test binary"]
+    async fn managed_wait_uses_receipt_before_both_output_pipes_are_drained() {
+        let (job, _requests) = transport::connected_test_job().await;
+        let id = job.id;
+        let connection = job.connection.clone();
+        let mut process = RemoteProcess::start(job, 456);
+        let pipes = process.take_stdio();
+        let chunks = [(OutputStream::Stdout, b'a'), (OutputStream::Stderr, b'b')];
+        for (stream, byte) in chunks {
+            connection.receive_test_event(SandboxEvent::Output {
+                id,
+                stream,
+                chunk: StreamChunk::new(vec![byte; MAX_STREAM_BYTES]).unwrap(),
+            });
+        }
+        tokio::task::yield_now().await;
+        for (stream, byte) in chunks {
+            connection.receive_test_event(SandboxEvent::Output {
+                id,
+                stream,
+                chunk: StreamChunk::new(vec![byte; 7]).unwrap(),
+            });
+        }
+        connection.receive_test_event(SandboxEvent::ManagedReaped {
+            id,
+            exit_code: Some(17),
+        });
+        let exit = tokio::time::timeout(Duration::from_secs(2), process.wait())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(exit.code, Some(17));
+        connection.receive_test_event(SandboxEvent::OutputEof {
+            id,
+            stream: OutputStream::Stderr,
+        });
+        connection.receive_test_event(SandboxEvent::OutputEof {
+            id,
+            stream: OutputStream::Stdout,
+        });
+        connection.receive_test_event(SandboxEvent::Finished {
+            id,
+            completion: Completion {
+                spawned: true,
+                reaped: true,
+                exit_code: Some(17),
+                ..Default::default()
+            },
+        });
+        drop(process);
+        let read = |pipe: Option<super::super::managed::ManagedOutput>, expected| async move {
+            let mut bytes = Vec::new();
+            pipe.unwrap().read_to_end(&mut bytes).await.unwrap();
+            assert_eq!(bytes, vec![expected; MAX_STREAM_BYTES + 7]);
+        };
+        tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::join!(read(pipes.stdout, b'a'), read(pipes.stderr, b'b'));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn managed_wait_refuses_disconnect_and_unconfirmed_terminal() {
+        for disconnect in [false, true] {
+            let (job, _requests) = transport::connected_test_job().await;
+            let id = job.id;
+            let connection = job.connection.clone();
+            let mut process = RemoteProcess::start(job, 456);
+            if disconnect {
+                connection.closed.cancel();
+            } else {
+                connection.receive_test_event(SandboxEvent::Finished {
+                    id,
+                    completion: Completion {
+                        spawned: true,
+                        ..Default::default()
+                    },
+                });
+            }
+            let error = tokio::time::timeout(Duration::from_secs(2), process.wait())
+                .await
+                .unwrap()
+                .unwrap_err();
+            assert!(
+                error.to_string().contains("cleanup is unconfirmed"),
+                "{error}"
+            );
+        }
+    }
+
+    fn test_provider_path() -> io::Result<std::path::PathBuf> {
+        let path = std::env::var_os("ALEPH_TEST_SANDBOX_PROVIDER").ok_or_else(|| {
+            io::Error::other("set ALEPH_TEST_SANDBOX_PROVIDER to the locally built provider")
+        })?;
+        Ok(path.into())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the locally built provider via ALEPH_TEST_SANDBOX_PROVIDER"]
     async fn sandbox_owner_keeps_launch_after_first_waiter_is_cancelled() {
         use std::future::{poll_fn, Future};
-        let provider = SandboxProvider::new(SandboxConfig::default());
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let starts = Arc::new(AtomicUsize::new(0));
+        let provider = SandboxProvider::with_launcher(
+            SandboxConfig::default(),
+            transport::Launcher::Test(Arc::new({
+                let starts = starts.clone();
+                move |_| {
+                    starts.fetch_add(1, Ordering::Relaxed);
+                    test_provider_path()
+                }
+            })),
+        );
         let mut first = Box::pin(provider.ensure_ready());
         poll_fn(|cx| {
             assert!(first.as_mut().poll(cx).is_pending());
@@ -878,10 +1040,109 @@ mod tests {
         let (first, second) = tokio::join!(provider.ensure_ready(), provider.ensure_ready());
         first.unwrap();
         second.unwrap();
+        assert_eq!(starts.load(Ordering::Relaxed), 1);
         assert_eq!(provider.connection().unwrap().generation, 1);
         provider.close().await.unwrap();
         assert_eq!(provider.handle().state(), ProviderState::Stopped);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires the locally built provider via ALEPH_TEST_SANDBOX_PROVIDER"]
+    async fn confirmed_startup_failure_retries_but_serving_disconnect_seals_admission() {
+        let provider = SandboxProvider::with_launcher(
+            SandboxConfig::default(),
+            transport::Launcher::Test(Arc::new(|generation| {
+                if generation == 1 {
+                    return Err(io::Error::other("test launch failure"));
+                }
+                test_provider_path()
+            })),
+        );
+        assert!(provider
+            .ensure_ready()
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("test launch failure"));
+        assert_eq!(provider.handle().state(), ProviderState::Failed);
+        provider.ensure_ready().await.unwrap();
+        let connection = provider.connection().unwrap();
+        assert_eq!(connection.generation, 2);
+        #[cfg(windows)]
+        let mut dispatched = {
+            let root = tempfile::tempdir().unwrap();
+            let policy = ExecutionPolicy {
+                capabilities: super::super::SandboxCapabilities {
+                    network: super::super::NetworkPolicy::AllowAll,
+                    spawn_subprocess: true,
+                    ..super::super::SandboxCapabilities::strict()
+                },
+                root: root.path().to_owned(),
+            };
+            let mut job = provider
+                .start_job(
+                    plan(
+                        ExecutionMode::ControlledShell,
+                        &std::env::var("COMSPEC").expect("Windows command interpreter"),
+                        &[
+                            "/D".into(),
+                            "/C".into(),
+                            "for /L %i in (1,1,1000000) do @echo no-replay".into(),
+                        ],
+                        &HashMap::new(),
+                        root.path(),
+                        &policy,
+                        Duration::from_secs(10),
+                        4096,
+                    ),
+                    None,
+                )
+                .await
+                .unwrap();
+            let first = tokio::time::timeout(Duration::from_secs(5), job.next())
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(matches!(first.event, SandboxEvent::Ready { id, .. } if id == job.id));
+            (job, root)
+        };
+        #[cfg(unix)]
+        {
+            // SAFETY: this is the privately spawned fixture process.
+            assert_eq!(
+                unsafe { libc::kill(connection.pid as i32, libc::SIGKILL) },
+                0
+            );
+        }
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::Foundation::CloseHandle;
+            use windows_sys::Win32::System::Threading::{
+                OpenProcess, TerminateProcess, PROCESS_TERMINATE,
+            };
+            // SAFETY: the handle belongs to the privately spawned fixture process.
+            unsafe {
+                let process = OpenProcess(PROCESS_TERMINATE, 0, connection.pid);
+                assert!(!process.is_null());
+                assert_ne!(TerminateProcess(process, 17), 0);
+                CloseHandle(process);
+            }
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while provider.handle().state() != ProviderState::Failed {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        #[cfg(windows)]
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while dispatched.0.next().await.is_ok() {}
+        })
+        .await
+        .unwrap();
         assert!(provider.ensure_ready().await.is_err());
-        assert_eq!(provider.handle().generation(), 1);
+        assert!(provider.close().await.is_err());
+        assert_eq!(provider.handle().generation(), 2);
     }
 }

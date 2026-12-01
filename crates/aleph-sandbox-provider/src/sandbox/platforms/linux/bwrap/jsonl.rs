@@ -194,8 +194,11 @@ impl BubblewrapDriver {
             lifecycle,
             start + timeout.min(STARTUP_LIMIT),
         )
-        .await
-        .and_then(|writer| lifecycle.ready_with_input(writer));
+        .await;
+        let ready = match ready {
+            Ok(writer) => lifecycle.ready_with_input(writer).await,
+            Err(error) => Err(error),
+        };
         if let Err(error) = ready {
             reap_strict_shell_child(&mut child, scope, true).await?;
             lifecycle.reaped(lifecycle.cancellation_requested());
@@ -224,7 +227,7 @@ impl BubblewrapDriver {
         if let Some(path) = std::env::var_os("ALEPH_TEST_FIXED_JSONL_SERVER") {
             return File::open(path);
         }
-        File::open("/proc/self/exe")
+        super::open_running_sandbox_init()
     }
 }
 
