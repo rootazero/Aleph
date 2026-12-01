@@ -1,7 +1,7 @@
 //! Bundled official skills and plugins, embedded at compile time.
 //!
-//! On startup, these are extracted to `~/.aleph/` if the bundled version
-//! differs from what's already installed.
+//! At Gateway boot the plugin snapshot is prepared. The Skills owner prepares
+//! its installed snapshot on the first authorized catalog request.
 
 mod extractor;
 pub mod manifest;
@@ -12,7 +12,7 @@ use include_dir::{include_dir, Dir};
 /// Official skills directory tree, embedded at compile time via `include_dir!`.
 ///
 /// At build time, the contents of `skills/` are read and embedded into the binary.
-/// On startup, `extract_bundled_content()` extracts these to `~/.aleph/skills/`.
+/// The Skills provider owner extracts these to `~/.aleph/skills/` on demand.
 pub static BUNDLED_SKILLS: Dir = include_dir!("$CARGO_MANIFEST_DIR/skills");
 
 /// Official plugins (marketplace), embedded at compile time via `include_dir!`.
