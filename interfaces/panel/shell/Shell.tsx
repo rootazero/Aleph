@@ -435,8 +435,12 @@ export function Shell() {
     return slot ? [{ slot, generation: generation() }] : [];
   });
 
-  const phoneApprovals = signal<ReturnType<typeof createExecutionApprovals> | null>(null);
-  const phoneApprovalCount = () => phoneApprovals()?.entries().length ?? 0;
+  const phoneApprovals = signal<{
+    generation: number;
+    approvals: ReturnType<typeof createExecutionApprovals>;
+    sdk: PanelSdk;
+  } | null>(null);
+  const phoneApprovalCount = () => phoneApprovals()?.approvals.entries().length ?? 0;
   const phoneApprovalsEnabled = computed(() => horizontalSizeClass() === "compact" &&
     view()?.slots.some((slot) => slot.state === "live") === true && connection().state === "connected");
   effect(() => {
@@ -444,8 +448,9 @@ export function Shell() {
       phoneApprovals.set(null);
       return;
     }
-    const sdk = createSdk("shell:alerts", generation(), access);
-    phoneApprovals.set(createExecutionApprovals(sdk));
+    const activeGeneration = generation();
+    const sdk = createSdk("shell:alerts", activeGeneration, access);
+    phoneApprovals.set({ generation: activeGeneration, approvals: createExecutionApprovals(sdk), sdk });
     return () => sdk.dispose();
   });
 
@@ -536,8 +541,12 @@ export function Shell() {
               pendingApprovals={phoneApprovalCount} close={() => showPhoneOverlay(null)} />
           </If>
           <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>
-            {(approvals) => <PhoneAlerts approvals={approvals()}
-              back={() => showPhoneOverlay("more", true)} close={() => showPhoneOverlay(null)} />}
+            {(state) => (
+              <Each of={[state()]} key={(item) => item.generation}>
+                {(item) => <PhoneAlerts approvals={item().approvals} sdk={item().sdk}
+                  back={() => showPhoneOverlay("more", true)} close={() => showPhoneOverlay(null)} />}
+              </Each>
+            )}
           </If>
           <If when={paletteOpen()}>
             <CommandPalette commands={commands} keyOf={keyOf} onClose={() => paletteOpen.set(false)} />

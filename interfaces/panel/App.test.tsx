@@ -1011,6 +1011,39 @@ test("Phone Alerts reuses approved execution actions across visible conversation
   await app.waitUntil(() => !app.shows("2 pending"));
 });
 
+test("Phone Telecom approvals resolve only the fully reviewed request", async () => {
+  const request = {
+    id: "telecom-fixture", stage: "disclosure", channel: "sms", preview: "Preview only",
+    binding_ref: "fixture-binding", connection_generation: 1, caller_digest: "fixture-caller",
+    turn_id: "fixture-turn", session_epoch: 2, expires_at_ms: Date.now() + 60000, truncated: true,
+  };
+  const body = "Full fixture request\nSecond line";
+  let pending = [request];
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({
+      "telecom.approval.pending": () => ({ pending }),
+      "telecom.approval.review": () => ({ ...request, body, complete: true }),
+      "telecom.approval.resolve": () => { pending = []; return { ok: true, stage: request.stage }; },
+    }),
+    "aleph.initialRoute": () => ({ overlay: "more" }),
+  } } });
+  await app.waitFor("More modules");
+  expect(rpcCalls(app, "telecom.approval.pending")).toBe(0);
+  await app.press("label:More: Alerts");
+  await app.waitFor("Telecom approval");
+  expect(app.shows("Preview only…")).toBe(true);
+  expect(rpcCalls(app, "telecom.approval.resolve")).toBe(0);
+  await app.press("Review full request");
+  await app.waitFor(body);
+  expect(app.shows("Binding fixture-binding")).toBe(true);
+  await app.press("Deny");
+  expect(rpcParams(app, "telecom.approval.resolve")).toEqual([{ id: request.id, stage: request.stage, body, approve: false }]);
+  await app.waitUntil(() => !app.shows("Telecom approval"));
+  await app.host.send("aleph.route.changed", { overlay: "more" });
+  await app.waitFor("More modules");
+  expect(app.shows(body)).toBe(false);
+});
+
 test("Web More uses a restorable route without replacing the active module", async () => {
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
     ...gateway({}),
