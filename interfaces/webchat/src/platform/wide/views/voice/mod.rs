@@ -100,6 +100,7 @@ fn VoiceSession() -> impl IntoView {
         caption_state,
         error_flash,
         mic_error,
+        capture_limit,
     } = ui;
 
     let status_text = move || match phase.get() {
@@ -168,6 +169,9 @@ fn VoiceSession() -> impl IntoView {
                 error_flash=Signal::derive(move || error_flash.get())
             />
             <div class="voice-caption mt-8">{caption_view}</div>
+            {move || capture_limit.get().then(|| view! {
+                <div class="voice-hint mt-2" role="status">{t!(i18n, voice.capture_limit)}</div>
+            })}
             <div class="voice-hint mt-2">{mic_hint}</div>
             <button
                 class="voice-hint mt-10 hover:text-text-primary transition-colors"

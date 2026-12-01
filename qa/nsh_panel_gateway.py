@@ -12,8 +12,6 @@ import tempfile
 import time
 from urllib.request import Request, urlopen
 
-from nsh_panel_launcher import file_sha256
-
 
 def free_port():
     with socket.socket() as listener:
@@ -21,7 +19,7 @@ def free_port():
         return listener.getsockname()[1]
 
 
-def capture_panel_assets(url, output=None):
+def capture_panel_assets(url, output=None, *, open_url=urlopen):
     """Bind debug HTTP bytes, which are not necessarily embedded in the binary."""
     if output is not None:
         output.mkdir(parents=True, exist_ok=True)
@@ -31,7 +29,7 @@ def capture_panel_assets(url, output=None):
         size = 0
         destination = (output / name).open("wb") if output is not None else None
         try:
-            with urlopen(Request(url + name, headers={"Accept-Encoding": "identity"}), timeout=30) as response:
+            with open_url(Request(url + name, headers={"Accept-Encoding": "identity"}), timeout=30) as response:
                 if response.headers.get("Content-Encoding", "identity") != "identity":
                     raise ValueError("panel_asset_identity_encoding_required")
                 while chunk := response.read(1048576):
@@ -54,24 +52,9 @@ def panel_assets_unchanged(url, before):
                for name, item in before.items())
 
 
-@contextmanager
-def isolated_gateway(binary, output, *, mid_turn_steering=True):
-    output.mkdir(parents=True, exist_ok=True)
-    children = []
-    streams = []
-    record = {"status": "STARTING", "children": []}
-    fixture = tempfile.TemporaryDirectory(prefix="p9-gateway-", dir="/tmp")
-    with fixture as directory:
-        root = Path(directory)
-        home, aleph = root / "home", root / "aleph"
-        home.mkdir()
-        aleph.mkdir()
-        port, provider_port = free_port(), free_port()
-        while provider_port == port:
-            provider_port = free_port()
-        if 18790 in (port, provider_port):
-            raise RuntimeError("fixture_must_not_use_default_gateway_port")
-        (aleph / "config.toml").write_text(f'''[execution]
+def panel_fixture_config(port, provider_port, *, mid_turn_steering=True, ping_interval_secs=None):
+    ping_interval = "" if ping_interval_secs is None else f"ping_interval_secs = {ping_interval_secs}\n"
+    return f'''[execution]
 mid_turn_steering = {str(mid_turn_steering).lower()}
 [general]
 default_provider = "phase9-qa"
@@ -86,7 +69,7 @@ timeout_seconds = 30
 [gateway]
 host = "127.0.0.1"
 port = {port}
-[agents]
+{ping_interval}[agents]
 [[agents.list]]
 id = "main"
 default = true
@@ -112,7 +95,31 @@ enabled = false
 enabled = false
 [skills]
 enabled = false
-''')
+'''
+
+
+@contextmanager
+def isolated_gateway(binary, output, *, mid_turn_steering=True):
+    from nsh_panel_launcher import file_sha256
+
+    output.mkdir(parents=True, exist_ok=True)
+    children = []
+    streams = []
+    record = {"status": "STARTING", "children": []}
+    fixture = tempfile.TemporaryDirectory(prefix="p9-gateway-", dir="/tmp")
+    with fixture as directory:
+        root = Path(directory)
+        home, aleph = root / "home", root / "aleph"
+        home.mkdir()
+        aleph.mkdir()
+        port, provider_port = free_port(), free_port()
+        while provider_port == port:
+            provider_port = free_port()
+        if 18790 in (port, provider_port):
+            raise RuntimeError("fixture_must_not_use_default_gateway_port")
+        (aleph / "config.toml").write_text(
+            panel_fixture_config(port, provider_port, mid_turn_steering=mid_turn_steering)
+        )
         try:
             commands = [
                 [sys.executable, str(Path(__file__).with_name("nsh_panel_provider.py")), "--port", str(provider_port), "--record", str(output / "model-requests.jsonl")],

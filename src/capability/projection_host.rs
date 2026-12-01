@@ -2026,7 +2026,7 @@ mod tests {
             .specials
             .iter()
             .any(|descriptor| descriptor.id == terminal_id));
-        assert!(replacement.registry_cursor > initial_cursor);
+        assert_eq!(replacement.registry_cursor, initial_cursor);
         assert_eq!(
             sort_specials(replacement.specials.clone()),
             special_descriptors(&facade),
@@ -2037,6 +2037,75 @@ mod tests {
             .capabilities
             .iter()
             .any(|descriptor| descriptor.id == terminal_id));
+        host.close_and_await().await;
+    }
+
+    #[tokio::test]
+    async fn tool_updates_reach_runtime_projection_when_special_revision_leads() {
+        let tools = ToolHandlerRegistry::new();
+        tools
+            .register(desc_labeled("a", "v1"), fake_labeled("a", "v1"))
+            .unwrap();
+        let tool_revision = tools.revision();
+        let specials = CapabilityHandlerRegistry::new();
+        for id in register_canonical_adapters(&specials).expect("canonical special adapters") {
+            assert!(specials.unregister(&id).expect("withdraw special"));
+        }
+        let ids = register_canonical_adapters(&specials).expect("restore special adapters");
+        assert!(specials.revision() > tool_revision + 2);
+        let tree = Arc::new(OwnershipTree::new());
+        for id in ids {
+            tree.register(
+                id,
+                OwnerRef::Runtime,
+                LifetimeScope::Runtime,
+                VisibilityScope::default(),
+            )
+            .expect("special owner binding");
+        }
+        let facade = ZahirFacade::new_with_specials(tools.clone(), Arc::clone(&tree), specials);
+        let host = ProjectionHost::mount_sources(
+            tools.clone(),
+            tree,
+            facade,
+            DEFAULT_PENDING_CAPACITY,
+            false,
+        );
+        let mut consumer = host.attach(Scope::default());
+        assert!(matches!(
+            recv_bounded(&mut consumer).await,
+            ProjectionEvent::Snapshot(_)
+        ));
+        let initial = await_snapshot_where(&host, |_| true).await;
+        assert!(!initial.specials.is_empty());
+        assert_eq!(initial.entries["a"].descriptor.description, "v1");
+
+        tools
+            .replace(desc_labeled("a", "v2"), fake_labeled("a", "v2"))
+            .expect("replace tool");
+        assert!(matches!(
+            recv_bounded(&mut consumer).await,
+            ProjectionEvent::Change(CapabilityChange::Replaced { id, revision })
+                if id == tool_id("a") && revision == CapabilityRevision(tool_revision + 1)
+        ));
+        let replaced = await_snapshot_where(&host, |snapshot| {
+            snapshot.registry_cursor == Cursor(tool_revision + 1)
+        })
+        .await;
+        assert_eq!(replaced.entries["a"].descriptor.description, "v2");
+        assert_eq!(replaced.entries["a"].handler.definition().description, "v2");
+
+        assert!(tools.unregister("a").is_some());
+        assert!(matches!(
+            recv_bounded(&mut consumer).await,
+            ProjectionEvent::Change(CapabilityChange::Unregistered { id, revision })
+                if id == tool_id("a") && revision == CapabilityRevision(tool_revision + 2)
+        ));
+        let removed = await_snapshot_where(&host, |snapshot| {
+            snapshot.registry_cursor == Cursor(tool_revision + 2)
+        })
+        .await;
+        assert!(!removed.entries.contains_key("a"));
         host.close_and_await().await;
     }
 

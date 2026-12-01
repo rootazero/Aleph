@@ -398,6 +398,9 @@ pub struct AgentTraceToolCallEnd {
     pub tool_name: String,
     pub input: Value,
     pub duration_ms: u64,
+    /// Run-scoped identity shared by the live and persisted scratchpad completion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scratchpad_completion_seq: Option<u64>,
     /// Same side-channel as `ToolResult.presentation`, so `trace.by_runs`
     /// replays the diff a live `tool_end` carried.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -473,6 +476,9 @@ pub enum AgentTraceEvent {
         iteration: usize,
         stream: AgentTraceTextKind,
         text: String,
+        /// Session event sequence of the successfully appended assistant message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        assistant_source_seq: Option<u64>,
     },
     /// The model's thinking for a Think iteration, authoritative and whole
     /// (the provider's summarized reasoning where the provider summarizes;
@@ -1094,6 +1100,7 @@ mod tests {
                     tool_name: "read_file".to_string(),
                     input: serde_json::json!({"path": "README.md"}),
                     duration_ms: 12,
+                    scratchpad_completion_seq: None,
                     presentation: None,
                 },
                 result: AgentTraceToolResult::Success {

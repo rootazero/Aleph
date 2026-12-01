@@ -41,7 +41,7 @@ use crate::{
             JsonRpcRequest, JsonRpcResponse, AUTH_REQUIRED, INTERNAL_ERROR, METHOD_NOT_FOUND,
         },
         security::store::OWNER_USER_ID,
-        server::{ConnectionState, GatewaySharedState},
+        server::{ConnectionState, GatewaySharedState, ServingReadiness},
     },
     sync_primitives::Arc,
 };
@@ -69,11 +69,33 @@ pub(in crate::gateway::server) fn bind(path: &Path) -> io::Result<UnixListener> 
     UnixListener::bind(path)
 }
 
+pub(in crate::gateway::server) struct ListenerExit {
+    readiness: ServingReadiness,
+    exited: oneshot::Sender<()>,
+}
+
+impl ListenerExit {
+    pub(in crate::gateway::server) fn new(
+        readiness: ServingReadiness,
+        exited: oneshot::Sender<()>,
+    ) -> Self {
+        Self { readiness, exited }
+    }
+
+    fn retire<L>(self, listener: L) {
+        // Withdraw before the endpoint closes, then notify the serving owner before peer drain.
+        self.readiness.withdraw();
+        drop(listener);
+        let _ = self.exited.send(());
+    }
+}
+
 #[cfg(unix)]
 pub(in crate::gateway::server) async fn serve(
     listener: UnixListener,
     state: Arc<GatewaySharedState>,
     stop: CancellationToken,
+    exit: ListenerExit,
 ) -> io::Result<()> {
     let mut tasks = JoinSet::new();
     let result = loop {
@@ -108,8 +130,7 @@ pub(in crate::gateway::server) async fn serve(
             }
         }
     };
-    stop.cancel();
-    drop(listener);
+    exit.retire(listener);
     while let Some(completed) = tasks.join_next().await {
         if let Err(error) = completed {
             tracing::warn!(%error, "Desktop IPC connection teardown failed");

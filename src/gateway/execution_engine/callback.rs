@@ -170,6 +170,7 @@ mod thought_source_tests {
             iteration: 1,
             stream: crate::harness::trace::LoopTraceTextKind::Final,
             text: "synthetic summary".into(),
+            assistant_source_seq: None,
         });
         persistence.flush().await;
         let traces = db.get_traces_by_task("run").await.unwrap();

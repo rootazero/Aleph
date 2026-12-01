@@ -52,6 +52,7 @@ pub(crate) fn mask_trace_event(masker: &SecretMasker, event: &mut LoopTraceEvent
             iteration: _,
             stream: _,
             text,
+            assistant_source_seq: _,
         } => Some(mask_in_place(masker, text)),
         LoopTraceEvent::ReasoningEmitted { iteration: _, text } => {
             Some(mask_in_place(masker, text))
@@ -78,6 +79,7 @@ pub(crate) fn mask_trace_event(masker: &SecretMasker, event: &mut LoopTraceEvent
                     tool_name,
                     input,
                     duration_ms: _,
+                    scratchpad_completion_seq: _,
                 },
             result,
         } => {
@@ -270,6 +272,7 @@ mod tests {
             iteration: 1,
             stream: LoopTraceTextKind::Final,
             text: "the key is sk-ant-api03-AAAABBBBCCCCDDDD".into(),
+            assistant_source_seq: None,
         });
         let events = cap.events.lock().unwrap();
         match &events[0] {
@@ -316,6 +319,7 @@ mod tests {
             iteration: 1,
             stream: LoopTraceTextKind::Final,
             text: "just a normal sentence".into(),
+            assistant_source_seq: None,
         });
         let events = cap.events.lock().unwrap();
         match &events[0] {
@@ -338,6 +342,7 @@ mod tests {
                     "objective": "rotate key sk-ant-api03-AAAABBBBCCCCDDDD"
                 }),
                 duration_ms: 5,
+                scratchpad_completion_seq: None,
             },
             result: crate::tools::runtime::ToolResult::Success {
                 output: serde_json::json!({
@@ -376,6 +381,7 @@ mod tests {
                 tool_name: "read_file".into(),
                 input: serde_json::json!({"path": "README.md"}),
                 duration_ms: 3,
+                scratchpad_completion_seq: None,
             },
             result: crate::tools::runtime::ToolResult::Success {
                 output: serde_json::json!({"content": "plain text"}),
@@ -481,6 +487,7 @@ mod tests {
                 iteration: 1,
                 stream: LoopTraceTextKind::Final,
                 text: format!("the key is {KEY}"),
+                assistant_source_seq: None,
             },
             LoopTraceEvent::ReasoningEmitted {
                 iteration: 1,
@@ -501,6 +508,7 @@ mod tests {
                     tool_name: format!("n-{KEY}"),
                     input: serde_json::json!({ "objective": format!("rotate {KEY}") }),
                     duration_ms: 5,
+                    scratchpad_completion_seq: None,
                 },
                 result: crate::tools::runtime::ToolResult::Error {
                     error: format!("failed using {KEY}"),

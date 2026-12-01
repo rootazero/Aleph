@@ -1,7 +1,7 @@
 //! `RunTraceSinks` — the one place that decides which trace sinks a gateway
 //! run and the subagents it spawns write into. `run_loop/inner.rs` calls
-//! [`RunTraceSinks::build`] once per run and hands the result to the run's
-//! `SubagentTool`; nothing else composes these chains.
+//! [`RunTraceSinks::build`] once per provider attempt and hands the result to
+//! that attempt's `SubagentTool`; nothing else composes these chains.
 //!
 //! The route is chosen by PRODUCER, not by event variant:
 //!
@@ -43,7 +43,7 @@ use crate::agents::subagent_tool::SubagentTool;
 use crate::gateway::channel_registry::ChannelRegistry;
 use crate::harness::{NoopTraceSink, TraceSink};
 use crate::orchestrator::dispatch::FlowStreamEvent;
-use crate::sync_primitives::Arc;
+use crate::sync_primitives::{Arc, AtomicU64};
 
 use super::callback::{CallbackStateFlushHandle, StreamCallbackState};
 use super::{
@@ -105,13 +105,15 @@ pub(crate) struct RunTraceSinks {
 }
 
 impl RunTraceSinks {
-    /// Compose both chains over the run's persistence leaf and flow channel.
+    /// Compose both chains for one attempt over the run's persistence leaf
+    /// and scratchpad completion allocator. `event_tx` belongs to the attempt.
     /// `unattended` wraps each chain in `UnattendedRedactingSink` outermost,
     /// so every event is masked before any sink beneath it sees it.
     pub(crate) fn build(
         persistence: Arc<dyn TraceSink>,
         scratchpad: Option<ScratchpadTarget>,
         event_tx: &broadcast::Sender<FlowStreamEvent>,
+        next_scratchpad_completion: Arc<AtomicU64>,
         unattended: bool,
     ) -> Self {
         let scratchpad = scratchpad.map(|target| {
@@ -129,7 +131,11 @@ impl RunTraceSinks {
         };
         let run = redact_if(
             unattended,
-            Arc::new(AgentTraceEmitSink::new(below_emit, event_tx)),
+            Arc::new(AgentTraceEmitSink::new(
+                below_emit,
+                event_tx,
+                next_scratchpad_completion,
+            )),
         );
 
         // The child chain has no emit sink and no persistence: it ends at the
@@ -264,6 +270,7 @@ mod tests {
                 tool_name: "scratchpad".into(),
                 input: serde_json::json!({ "action": "complete_item" }),
                 duration_ms: 5,
+                scratchpad_completion_seq: None,
             },
             result: ToolResult::Success {
                 output: serde_json::json!({ "success": true, "progress": progress }),
@@ -304,6 +311,7 @@ mod tests {
                 chat_id: "conv-1".to_string(),
             }),
             &tx,
+            Arc::new(AtomicU64::new(1)),
             true,
         );
         let (child_harness, _accounting) = sinks.child_sinks().into_parts();

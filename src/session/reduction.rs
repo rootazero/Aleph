@@ -1525,6 +1525,7 @@ mod tests {
     fn carrier(turn_id: TurnId, m: PersistedTelecomMarker) -> SessionEvent {
         SessionEvent::SeedProvenance {
             turn_id,
+            source_run_id: None,
             telecom_provenance: m,
             at: 5,
         }

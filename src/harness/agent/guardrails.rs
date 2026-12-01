@@ -156,6 +156,7 @@ impl AgentHarness {
                     tool_name: call.name.clone(),
                     input: call.arguments.clone(),
                     duration_ms: dur_ms,
+                    scratchpad_completion_seq: None,
                 },
                 result: crate::tools::runtime::ToolResult::Error {
                     error: block_msg_for_trace.unwrap_or_default(),

@@ -26,7 +26,7 @@ use crate::gateway::{
     protocol::{AUTH_REQUIRED, INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND},
     router::SessionKey,
     security::store::{SecurityStore, UserStatus, OWNER_USER_ID},
-    server::GatewayServer,
+    server::{GatewayRunControl, GatewayServer},
     session_store::{
         file_backend::{FileSessionStore, FileSessionStoreConfig},
         SessionStore,
@@ -191,12 +191,32 @@ async fn desktop_ipc_uses_gateway_and_releases_its_connection() {
         }
     });
     let connections = gateway.connections.clone();
-    let (stop, shutdown) = oneshot::channel();
+    let readiness = gateway.ready.clone();
+    let (stop, control, addr) = GatewayRunControl::channel();
     let server_endpoint = endpoint.clone();
-    let task =
-        tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &server_endpoint).await });
+    let task = tokio::spawn(async move {
+        #[cfg(unix)]
+        return gateway
+            .run_with_desktop_ipc_ready(control, Some(&server_endpoint))
+            .await;
+        #[cfg(windows)]
+        gateway
+            .serve_listeners(control, Some(&server_endpoint))
+            .await
+    });
     timeout(Duration::from_secs(5), async {
-        let mut first = connect(&endpoint).await;
+        let addr = addr.await.unwrap().addr();
+        assert_ne!(addr.port(), 0);
+        let ready = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://{addr}/ready"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ready.status(), reqwest::StatusCode::OK);
+        let mut first = try_connect(&endpoint).await.unwrap();
         send(
             &mut first,
             json!({"jsonrpc":"2.0","method":"sessions.list","id":1}),
@@ -340,14 +360,19 @@ async fn desktop_ipc_uses_gateway_and_releases_its_connection() {
         )
         .await;
         assert_eq!(receive(&mut revoked).await["error"]["code"], AUTH_REQUIRED);
-        stop.send(()).unwrap();
+        stop.cancel();
         task.await.unwrap().unwrap();
         assert!(!connections.read().await.contains_key(revoked_id));
         assert_closed(&mut revoked).await;
         assert_retired(&endpoint).await;
+        assert!(std::net::TcpListener::bind(addr).is_ok());
+        assert!(!readiness.load(Ordering::Acquire));
     })
     .await
     .unwrap();
+    let root_path = root.path().to_owned();
+    drop(root);
+    assert!(!root_path.exists());
 }
 
 #[tokio::test]
@@ -356,17 +381,29 @@ async fn desktop_ipc_cleans_up_when_server_future_is_cancelled() {
     let mut gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
     gateway.set_security_store(Arc::new(SecurityStore::in_memory().unwrap()));
     let connections = gateway.connections.clone();
-    let (_stop, shutdown) = oneshot::channel();
+    let readiness = gateway.ready.clone();
+    let mut events = gateway.event_bus.subscribe();
+    let (_stop, control, addr) = GatewayRunControl::channel();
     let path = endpoint.clone();
-    let task = tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &path).await });
+    let task = tokio::spawn(async move { gateway.serve_listeners(control, Some(&path)).await });
     timeout(Duration::from_secs(3), async {
-        let mut stream = connect(&endpoint).await;
+        let addr = addr.await.unwrap().addr();
+        assert_ne!(addr.port(), 0);
+        let mut stream = try_connect(&endpoint).await.unwrap();
         send(&mut stream, hello(1, 1)).await;
         let response = receive(&mut stream).await;
         let id = response["result"]["connection_id"].as_str().unwrap();
         assert!(connections.read().await.contains_key(id));
+        loop {
+            let event = events.recv().await.unwrap();
+            if serde_json::from_str::<Value>(&event).unwrap()["topic"] == "system.tick" {
+                break;
+            }
+        }
         task.abort();
         assert!(task.await.unwrap_err().is_cancelled());
+        assert!(!readiness.load(Ordering::Acquire));
+        assert!(std::net::TcpListener::bind(addr).is_ok());
         assert_closed(&mut stream).await;
         while connections.read().await.contains_key(id) {
             tokio::task::yield_now().await;
@@ -375,6 +412,49 @@ async fn desktop_ipc_cleans_up_when_server_future_is_cancelled() {
     })
     .await
     .expect("cancelled service must retire its server-admitted connection");
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(61)).await;
+    tokio::task::yield_now().await;
+    while let Ok(event) = events.try_recv() {
+        assert_ne!(
+            serde_json::from_str::<Value>(&event).unwrap()["topic"],
+            "system.tick"
+        );
+    }
+}
+
+#[tokio::test]
+async fn desktop_ipc_exit_withdraws_startup_while_serving_is_unpolled() {
+    let (_root, endpoint) = fixture();
+    let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    let (_stop, mut control, ready) = GatewayRunControl::channel();
+    let (ipc_stop, ipc_started) = oneshot::channel();
+    control.ipc_stop = Some(ipc_stop);
+    let mut serving = Box::pin(gateway.serve_listeners(control, Some(&endpoint)));
+
+    timeout(Duration::from_secs(5), async {
+        let receipt = tokio::select! {
+            biased;
+            receipt = ready => receipt.unwrap(),
+            result = &mut serving => panic!("Gateway exited before delivering readiness: {result:?}"),
+        };
+        assert!(gateway.ready.load(Ordering::Acquire));
+
+        // Cancel only the IPC listener and leave the Gateway future unpolled
+        // until the platform endpoint has retired and the receipt is consumed.
+        ipc_started.await.unwrap().cancel();
+        #[cfg(unix)]
+        while try_connect(&endpoint).await.is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_retired(&endpoint).await;
+        assert_eq!(receipt.publish(|| ()), None);
+        assert!(!gateway.ready.load(Ordering::Acquire));
+
+        serving.await.unwrap();
+    })
+    .await
+    .expect("IPC exit must invalidate startup publication before the serving owner polls");
 }
 
 #[cfg(windows)]
@@ -391,7 +471,11 @@ async fn desktop_ipc_caps_unauthenticated_pipes_and_recovers_after_disconnect() 
     let connections = gateway.connections.clone();
     let (stop, shutdown) = oneshot::channel();
     let path = endpoint.clone();
-    let task = tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &path).await });
+    let task = tokio::spawn(async move {
+        gateway
+            .serve_listeners(GatewayRunControl::legacy(shutdown), Some(&path))
+            .await
+    });
     timeout(Duration::from_secs(3), async {
         // These peers never send bytes. Use plain OS handles so dropping them
         // closes immediately, with no client-side overlapped read to drain.
@@ -500,7 +584,11 @@ async fn desktop_ipc_mounts_chat_and_caches_sends_by_idempotency_key() {
     }
     let (stop, shutdown) = oneshot::channel();
     let path = endpoint.clone();
-    let task = tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &path).await });
+    let task = tokio::spawn(async move {
+        gateway
+            .serve_listeners(GatewayRunControl::legacy(shutdown), Some(&path))
+            .await
+    });
     timeout(Duration::from_secs(5), async {
         let mut stream = connect(&endpoint).await;
         send(&mut stream, hello(1, 1)).await;
@@ -563,7 +651,11 @@ async fn desktop_ipc_mounts_addressed_transcript_reads_but_not_raw_trace() {
         .await;
     let (stop, shutdown) = oneshot::channel();
     let path = endpoint.clone();
-    let task = tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &path).await });
+    let task = tokio::spawn(async move {
+        gateway
+            .serve_listeners(GatewayRunControl::legacy(shutdown), Some(&path))
+            .await
+    });
     timeout(Duration::from_secs(5), async {
         let mut stream = connect(&endpoint).await;
         send(&mut stream, hello(1, 1)).await;
@@ -642,7 +734,11 @@ async fn desktop_ipc_drops_transcript_read_completed_after_owner_revocation() {
         });
     let (stop, shutdown) = oneshot::channel();
     let path = endpoint.clone();
-    let task = tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &path).await });
+    let task = tokio::spawn(async move {
+        gateway
+            .serve_listeners(GatewayRunControl::legacy(shutdown), Some(&path))
+            .await
+    });
     timeout(Duration::from_secs(5), async {
         let mut stream = connect(&endpoint).await;
         send(&mut stream, hello(1, 1)).await;
@@ -698,7 +794,11 @@ async fn desktop_ipc_pushes_admitted_events_only_after_negotiation() {
     let bus = gateway.event_bus.clone();
     let (stop, shutdown) = oneshot::channel();
     let path = endpoint.clone();
-    let task = tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &path).await });
+    let task = tokio::spawn(async move {
+        gateway
+            .serve_listeners(GatewayRunControl::legacy(shutdown), Some(&path))
+            .await
+    });
     let stream_frame = |method: &str, params: Value| -> String {
         json!({"jsonrpc":"2.0","method":method,"params":params}).to_string()
     };
@@ -781,6 +881,8 @@ async fn desktop_ipc_pushes_admitted_events_only_after_negotiation() {
         send(&mut quiet, json!({"jsonrpc":"2.0","method":"health","id":2})).await;
         assert_eq!(receive(&mut quiet).await["id"], 2);
 
+        #[cfg(unix)]
+        {
         // Use the actual typed receiver the Desktop Panel consumes.
         let mut request = hello(1, 1);
         request["params"]["features"] = json!(["live_events", "chat_transcript"]);
@@ -812,6 +914,7 @@ async fn desktop_ipc_pushes_admitted_events_only_after_negotiation() {
         assert!(matches!(typed.recv().await, Some(StreamEvent::ResponseChunk { seq: 1, .. })));
         assert!(matches!(typed.recv().await, Some(StreamEvent::ChatTool { seq: 2, .. })));
         assert!(matches!(typed.recv().await, Some(StreamEvent::ResponseChunk { seq: 3, .. })));
+        }
         stop.send(()).unwrap();
         task.await.unwrap().unwrap();
     })
@@ -838,7 +941,11 @@ async fn voice_turn_v1_ingress_is_server_derived() {
     let tts_calls = mount_synthesis_bytes(gateway.handlers_mut(), 64_000);
     let (stop, shutdown) = oneshot::channel();
     let path = endpoint.clone();
-    let task = tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &path).await });
+    let task = tokio::spawn(async move {
+        gateway
+            .serve_listeners(GatewayRunControl::legacy(shutdown), Some(&path))
+            .await
+    });
     timeout(Duration::from_secs(8), async {
         let mut unauthenticated = connect(&endpoint).await;
         send(&mut unauthenticated, transcribe_request()).await;
@@ -964,7 +1071,11 @@ async fn blocked_voice_turn_ipc(exit: BlockedPeerExit) {
     let lanes = gateway.lane_manager.clone();
     let (stop, shutdown) = oneshot::channel();
     let path = endpoint.clone();
-    let server = tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &path).await });
+    let server = tokio::spawn(async move {
+        gateway
+            .serve_listeners(GatewayRunControl::legacy(shutdown), Some(&path))
+            .await
+    });
     timeout(Duration::from_secs(20), async {
         let mut stream = connect(&endpoint).await;
         send(&mut stream, hello(1, 1)).await;
@@ -1079,7 +1190,11 @@ async fn voice_snapshot_ipc_requires_negotiated_live_events() {
     }
     let (stop, shutdown) = oneshot::channel();
     let path = endpoint.clone();
-    let server = tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &path).await });
+    let server = tokio::spawn(async move {
+        gateway
+            .serve_listeners(GatewayRunControl::legacy(shutdown), Some(&path))
+            .await
+    });
     timeout(Duration::from_secs(10), async {
         for live_events in [true, false] {
             let mut stream = connect(&endpoint).await;
@@ -1186,7 +1301,11 @@ async fn voice_capture_ipc_seals_before_reply_and_consumes_one_private_clip() {
     let lanes = gateway.lane_manager.clone();
     let (stop, shutdown) = oneshot::channel();
     let path = endpoint.clone();
-    let server = tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &path).await });
+    let server = tokio::spawn(async move {
+        gateway
+            .serve_listeners(GatewayRunControl::legacy(shutdown), Some(&path))
+            .await
+    });
     timeout(Duration::from_secs(20), async {
         let mut stream = connect(&endpoint).await;
         send(&mut stream, hello(1, 1)).await;
@@ -1293,7 +1412,11 @@ async fn voice_capture_ipc_disconnect_keeps_device_until_adapter_release() {
     media.mount(gateway.handlers_mut());
     let (stop, shutdown) = oneshot::channel();
     let path = endpoint.clone();
-    let server = tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &path).await });
+    let server = tokio::spawn(async move {
+        gateway
+            .serve_listeners(GatewayRunControl::legacy(shutdown), Some(&path))
+            .await
+    });
     timeout(Duration::from_secs(20), async {
         let mut owner = connect(&endpoint).await;
         let mut next = connect(&endpoint).await;
@@ -1571,7 +1694,11 @@ async fn voice_turn_ipc_adapter_retains_slot_and_clip_until_release_during_shutd
     let clip_count = || std::fs::read_dir(scratch.path()).unwrap().count();
     let (stop, shutdown) = oneshot::channel();
     let path = endpoint.clone();
-    let mut server = tokio::spawn(async move { gateway.run_local_endpoint(shutdown, &path).await });
+    let mut server = tokio::spawn(async move {
+        gateway
+            .serve_listeners(GatewayRunControl::legacy(shutdown), Some(&path))
+            .await
+    });
 
     timeout(Duration::from_secs(8), async {
         let mut stream = connect(&endpoint).await;

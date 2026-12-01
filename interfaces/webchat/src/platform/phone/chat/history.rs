@@ -2,12 +2,13 @@
 //! history button. Tapping a row loads that session into ChatState and returns
 //! to the chat surface (`/`).
 
+use futures::FutureExt;
 use leptos::prelude::*;
 use leptos::task::spawn_local;
 use leptos_router::hooks::use_navigate;
 use leptos_router::NavigateOptions;
 
-use crate::components::chat_sidebar::hydrate_and_follow;
+use crate::components::chat_sidebar::{hydrate_and_follow, HistorySelection};
 use crate::context::DashboardState;
 use crate::i18n::{t, t_string};
 use crate::platform::phone::shell::PhoneShell;
@@ -127,15 +128,17 @@ pub fn PhoneChatHistory() -> impl IntoView {
         // run's `run_accepted` and so had no route for its frames. It now joins
         // from the open point on.
         let locale = i18n.get_locale_untracked();
-        let key = row.key.clone();
-        spawn_local(hydrate_and_follow(
-            dash,
-            chat,
-            Some(workspace),
-            sessions,
-            key,
-            locale,
-        ));
+        spawn_local(
+            hydrate_and_follow(
+                dash,
+                chat,
+                Some(workspace),
+                sessions,
+                HistorySelection::capture(dash, chat, sessions, None),
+                locale,
+            )
+            .map(|_| ()),
+        );
         navigate("/", NavigateOptions::default());
     };
 

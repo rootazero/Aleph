@@ -31,6 +31,11 @@ use super::untrusted;
 // and the SID returned by ConvertStringSidToSidW.
 struct LocalAllocation(*mut c_void);
 
+// SAFETY: The pointer uniquely owns process-local memory returned by Windows.
+// Moving the owner preserves its address, and LocalFree has no thread affinity.
+// The allocation is not shared across threads.
+unsafe impl Send for LocalAllocation {}
+
 impl Drop for LocalAllocation {
     fn drop(&mut self) {
         unsafe { LocalFree(self.0) };

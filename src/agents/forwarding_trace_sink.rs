@@ -250,6 +250,7 @@ mod tests {
                 tool_name: "grep".into(),
                 input: serde_json::json!({}),
                 duration_ms: 42,
+                scratchpad_completion_seq: None,
             },
             result: crate::tools::runtime::ToolResult::Success {
                 output: serde_json::json!({"hits": 3}),
@@ -269,6 +270,7 @@ mod tests {
             iteration: 1,
             stream: crate::harness::trace::LoopTraceTextKind::Final,
             text: "hello".into(),
+            assistant_source_seq: None,
         });
         // Inner sink received the event…
         assert_eq!(inner.events.lock().expect("test sink lock").len(), 1);

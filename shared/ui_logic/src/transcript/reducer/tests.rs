@@ -252,6 +252,7 @@ fn the_text_record_replaces_the_streamed_segment_it_covers() {
                 iteration: 1,
                 stream: AgentTraceTextKind::Final,
                 text: "Hello world".into(),
+                assistant_source_seq: None,
             }),
         ],
     );
@@ -708,6 +709,7 @@ fn a_tool_call_completed_with_a_presentation_lands_it_on_the_row() {
                     tool_name: "file_edit".into(),
                     input: json!({"file_path": "a.rs"}),
                     duration_ms: 9,
+                    scratchpad_completion_seq: None,
                     presentation: Some(Presentation::FileChanges {
                         changes: vec![FileChange::unavailable(
                             "a.rs",
@@ -734,6 +736,7 @@ fn text_record(i: usize, text: &str) -> StreamEvent {
         iteration: i,
         stream: AgentTraceTextKind::Final,
         text: text.into(),
+        assistant_source_seq: None,
     })
 }
 

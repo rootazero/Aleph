@@ -203,6 +203,18 @@ pub fn read_endpoint(data_dir: &Path) -> std::io::Result<Option<IpcEndpoint>> {
     Ok(Some(ep))
 }
 
+/// Withdraw this exact publication. The caller holds the instance lock for `data_dir`.
+pub fn remove_endpoint_if_matches(
+    data_dir: &Path,
+    expected: &IpcEndpoint,
+) -> std::io::Result<bool> {
+    if read_endpoint(data_dir)?.as_ref() != Some(expected) {
+        return Ok(false);
+    }
+    remove_endpoint(data_dir)?;
+    Ok(true)
+}
+
 pub fn remove_endpoint(data_dir: &Path) -> std::io::Result<()> {
     let path = endpoint_path(data_dir);
     match std::fs::remove_file(&path) {

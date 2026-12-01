@@ -13,7 +13,7 @@ pub(crate) enum VoiceEvent {
     /// Utterance captured + sent for transcription/chat.
     UtteranceSent,
     /// First TTS sentence is playing.
-    FirstAudioReady,
+    PlaybackStarted,
     /// TTS queue fully drained after run completion.
     PlaybackDrained,
     /// User spoke while assistant audio was playing.
@@ -35,7 +35,7 @@ pub(crate) fn on_event(phase: VoicePhase, ev: VoiceEvent) -> (VoicePhase, Action
     use {Action as A, VoiceEvent as E, VoicePhase as P};
     match (phase, ev) {
         (P::Listening, E::UtteranceSent) => (P::Processing, A::None),
-        (P::Processing, E::FirstAudioReady) => (P::Speaking, A::None),
+        (P::Processing, E::PlaybackStarted) => (P::Speaking, A::None),
         // A run may finish with nothing speakable — drain straight back.
         (P::Processing | P::Speaking, E::PlaybackDrained) => (P::Listening, A::None),
         (P::Speaking, E::BargeIn) => (P::Listening, A::StopPlayback),
@@ -44,7 +44,7 @@ pub(crate) fn on_event(phase: VoicePhase, ev: VoiceEvent) -> (VoicePhase, Action
         }
         (P::Listening, E::TranscribeFailed) => (P::Listening, A::ShowError),
         // Stale audio arriving after we've already returned to Listening.
-        (P::Listening, E::FirstAudioReady) => (P::Listening, A::StopPlayback),
+        (P::Listening, E::PlaybackStarted) => (P::Listening, A::StopPlayback),
         // Everything else: ignore.
         (p, _) => (p, A::None),
     }
@@ -60,7 +60,7 @@ mod tests {
         let (p, a) = on_event(p, VoiceEvent::UtteranceSent);
         assert_eq!(p, VoicePhase::Processing);
         assert_eq!(a, Action::None);
-        let (p, a) = on_event(p, VoiceEvent::FirstAudioReady);
+        let (p, a) = on_event(p, VoiceEvent::PlaybackStarted);
         assert_eq!(p, VoicePhase::Speaking);
         assert_eq!(a, Action::None);
         let (p, a) = on_event(p, VoiceEvent::PlaybackDrained);
@@ -95,8 +95,8 @@ mod tests {
         // run can complete with NO tts-able text: PlaybackDrained from Processing is legal
         let (p, _) = on_event(VoicePhase::Processing, VoiceEvent::PlaybackDrained);
         assert_eq!(p, VoicePhase::Listening);
-        // but FirstAudioReady when already back in Listening must not flip state
-        let (p, a) = on_event(VoicePhase::Listening, VoiceEvent::FirstAudioReady);
+        // A stale playback-start notification must not flip the listening state.
+        let (p, a) = on_event(VoicePhase::Listening, VoiceEvent::PlaybackStarted);
         assert_eq!(p, VoicePhase::Listening);
         assert_eq!(a, Action::StopPlayback); // stale audio gets cleaned up
     }

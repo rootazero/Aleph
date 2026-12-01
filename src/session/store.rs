@@ -191,6 +191,63 @@ pub trait SessionEventStore: Send + Sync + 'static {
         to: Option<EventSeq>,
     ) -> Result<Vec<SessionEventRecord>, SessionError>;
 
+    /// The receipt on the first persisted attachment user seed for this run.
+    /// A qualifying marker/seed pair consumes the receipt even when later
+    /// retired. Resolve against the durable prefix through `user_seq` so a
+    /// retry cannot acquire it during projection repair or rebuild.
+    async fn seed_source_run_id(
+        &self,
+        session_id: &SessionId,
+        turn: uuid::Uuid,
+        user_seq: EventSeq,
+    ) -> Result<Option<String>, SessionError> {
+        let mut markers = std::collections::HashMap::new();
+        let mut claimed = std::collections::HashSet::new();
+        for record in self.load_seed_receipt_events(session_id, user_seq).await? {
+            match record.event {
+                SessionEvent::SeedProvenance {
+                    turn_id,
+                    source_run_id,
+                    ..
+                } => {
+                    markers.insert(turn_id, source_run_id.filter(|id| !id.is_empty()));
+                }
+                SessionEvent::UserMessage {
+                    turn_id,
+                    content,
+                    synthetic: false,
+                    ..
+                } if !content.blocks.is_empty() => {
+                    if let Some(Some(receipt)) = markers.get(&turn_id) {
+                        if claimed.insert(receipt.clone())
+                            && record.seq == user_seq
+                            && turn_id == turn
+                        {
+                            return Ok(Some(receipt.clone()));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// Ordered durable marker and user events through `through` (inclusive),
+    /// including retired rows. This receipt-only read does not project them.
+    /// A store that cannot read retired rows must fail the lookup instead of
+    /// using the live prefix, which could assign the receipt to a retry.
+    #[doc(hidden)]
+    async fn load_seed_receipt_events(
+        &self,
+        _session_id: &SessionId,
+        _through: EventSeq,
+    ) -> Result<Vec<SessionEventRecord>, SessionError> {
+        Err(SessionError::Storage(
+            "durable seed receipt events are unavailable in this store".into(),
+        ))
+    }
+
     /// Read the run marker window and its position from a single session cut.
     async fn read_run_observation(
         &self,
@@ -1980,6 +2037,74 @@ impl SessionEventStore for SqliteEventStore {
             .map_err(SessionError::UndecodableRecord)
     }
 
+    async fn load_seed_receipt_events(
+        &self,
+        session_id: &SessionId,
+        through: EventSeq,
+    ) -> Result<Vec<SessionEventRecord>, SessionError> {
+        let session_key = session_id_to_string(session_id)?;
+        let through = i64::try_from(through).unwrap_or(i64::MAX);
+        let conn = self.conn.lock().await;
+        let mut stmt = conn
+            .prepare(
+                "SELECT seq, payload_json, created_at FROM session_events
+                 WHERE session_id = ?1 AND seq <= ?2
+                   AND event_type IN ('seed_provenance', 'user_message')
+                 ORDER BY seq ASC",
+            )
+            .map_err(recovery_sql_error)?;
+        fold_strict(query_decoded_rows(&mut stmt, params![session_key, through])?)
+            .map_err(SessionError::UndecodableRecord)
+    }
+
+    async fn seed_source_run_id(
+        &self,
+        session_id: &SessionId,
+        turn: uuid::Uuid,
+        user_seq: EventSeq,
+    ) -> Result<Option<String>, SessionError> {
+        let session_key = session_id_to_string(session_id)?;
+        let seq = i64::try_from(user_seq).unwrap_or(i64::MAX);
+        let conn = self.conn.lock().await;
+        // A marker can be written even when its seed append fails. Start with
+        // the target's exact preceding marker, then find the earliest real
+        // attachment row bound to that receipt within the same durable prefix.
+        // Retiring an event does not release a receipt already claimed by it.
+        conn.query_row(
+            "WITH receipt(run_id) AS (
+                 SELECT json_extract(payload_json, '$.source_run_id') FROM session_events
+                 WHERE session_id = ?1 AND seq < ?2
+                   AND event_type = 'seed_provenance' AND json_extract(payload_json, '$.turn_id') = ?3
+                 ORDER BY seq DESC LIMIT 1
+             ), owner(seq, turn_id) AS (
+                 SELECT user.seq, user.turn_id FROM receipt
+                 JOIN session_events AS seed ON seed.session_id = ?1
+                   AND seed.event_type = 'seed_provenance'
+                   AND json_extract(seed.payload_json, '$.source_run_id') = receipt.run_id
+                 JOIN session_events AS user ON user.session_id = seed.session_id
+                   AND user.turn_id = json_extract(seed.payload_json, '$.turn_id')
+                   AND user.event_type = 'user_message'
+                   AND user.seq > seed.seq AND user.seq <= ?2
+                 WHERE receipt.run_id <> ''
+                   AND COALESCE(json_extract(user.payload_json, '$.synthetic'), 0) = 0
+                   AND json_array_length(user.payload_json, '$.content.blocks') > 0
+                   AND NOT EXISTS (
+                       SELECT 1 FROM session_events AS later
+                       WHERE later.session_id = seed.session_id
+                         AND later.event_type = 'seed_provenance'
+                         AND json_extract(later.payload_json, '$.turn_id') = user.turn_id
+                         AND later.seq > seed.seq AND later.seq < user.seq
+                   )
+                 ORDER BY user.seq LIMIT 1
+             )
+             SELECT receipt.run_id FROM receipt, owner WHERE owner.seq = ?2 AND owner.turn_id = ?3",
+            params![session_key, seq, turn.to_string()],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(recovery_sql_error)
+    }
+
     async fn read_run_observation(
         &self,
         session_id: &SessionId,
@@ -2481,8 +2606,15 @@ fn query_rows(
         )
         .map_err(|e| SessionError::Storage(e.to_string()))?;
 
+    query_decoded_rows(&mut stmt, params![session_key, from, to])
+}
+
+fn query_decoded_rows(
+    stmt: &mut rusqlite::Statement<'_>,
+    params: impl rusqlite::Params,
+) -> Result<Vec<DecodedRow>, SessionError> {
     let rows = stmt
-        .query_map(params![session_key, from, to], |row| {
+        .query_map(params, |row| {
             let seq: i64 = row.get(0)?;
             let payload: String = row.get(1)?;
             let created_at: i64 = row.get(2)?;
@@ -3102,6 +3234,14 @@ pub(crate) mod test_support {
             to: Option<EventSeq>,
         ) -> Result<Vec<SessionEventRecord>, SessionError> {
             self.inner.load_events_range(session_id, from, to).await
+        }
+
+        async fn load_seed_receipt_events(
+            &self,
+            session_id: &SessionId,
+            through: EventSeq,
+        ) -> Result<Vec<SessionEventRecord>, SessionError> {
+            self.inner.load_seed_receipt_events(session_id, through).await
         }
 
         async fn load_head_seq(&self, session_id: &SessionId) -> Result<EventSeq, SessionError> {

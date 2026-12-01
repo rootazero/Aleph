@@ -510,14 +510,27 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         self.concurrency.snapshot()
     }
 
-    /// Session keys with a run currently in flight — the authoritative
-    /// in-memory admission gate (`SessionRunRegistry`), not the cosmetic
-    /// persisted store marker. Surfaced beside `concurrency_snapshot` in
-    /// `gateway.metrics.run_concurrency` so a Panel can render per-session
-    /// running indicators independent of which interface started the run.
+    /// Session keys with a run currently in flight in the authoritative
+    /// in-memory admission gate (`SessionRunRegistry`).
     #[must_use]
     pub fn running_sessions(&self) -> Vec<String> {
         self.session_run_registry.running_keys()
+    }
+
+    /// Running session keys and their revision from a single registry read.
+    #[must_use]
+    pub fn running_sessions_snapshot(&self) -> (u64, Vec<String>) {
+        self.session_run_registry.running_snapshot()
+    }
+
+    #[cfg(test)]
+    pub(in crate::gateway) fn claim_session_for_test(
+        &self,
+        key: &crate::routing::session_key::SessionKey,
+    ) {
+        assert!(self
+            .session_run_registry
+            .try_claim(key, &key.to_key_string()));
     }
 
     /// Get the status of a run
