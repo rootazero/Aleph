@@ -211,18 +211,6 @@ pub(crate) async fn reload_with_sources(
         json!(null)
     };
 
-    let terminal_provider = terminal_source
-        .as_ref()
-        .and_then(|source| source.native_lifecycle_snapshot())
-        .map(|snapshot| {
-            json!({
-                "state": snapshot.state,
-                "generation": snapshot.generation,
-                "desired_revision": snapshot.desired_revision,
-                "active_revision": snapshot.active_revision,
-            })
-        });
-
     JsonRpcResponse::success(
         request.id,
         json!({
@@ -233,9 +221,21 @@ pub(crate) async fn reload_with_sources(
                 "error": err,
             })).collect::<Vec<_>>(),
             "config": config_summary,
-            "terminal_provider": terminal_provider,
+            "terminal_provider": terminal_provider_status(terminal_source.as_deref()),
         }),
     )
+}
+
+fn terminal_provider_status(
+    source: Option<&TerminalCapabilitySource>,
+) -> Option<serde_json::Value> {
+    let snapshot = source?.native_lifecycle_snapshot()?;
+    Some(json!({
+        "state": snapshot.state,
+        "generation": snapshot.generation,
+        "desired_revision": snapshot.desired_revision,
+        "active_revision": snapshot.active_revision,
+    }))
 }
 
 /// Handle config.validate RPC request
@@ -408,7 +408,8 @@ pub async fn handle_schema(request: JsonRpcRequest) -> JsonRpcResponse {
 ///     "config": {
 ///       "ui.theme": "dark",
 ///       "auth.identity": "owner@local"
-///     }
+///     },
+///     "terminal_provider": null
 ///   }
 /// }
 /// ```
@@ -416,6 +417,7 @@ pub async fn handle_get_full_config(
     req: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     vault: Arc<crate::gateway::security::SharedTokenManager>,
+    terminal_source: Option<Arc<TerminalCapabilitySource>>,
 ) -> JsonRpcResponse {
     let config_snapshot = config.read().await.clone();
 
@@ -459,7 +461,8 @@ pub async fn handle_get_full_config(
         JsonRpcResponse::success(
             req.id,
             json!({
-                "config": config_json
+                "config": config_json,
+                "terminal_provider": terminal_provider_status(terminal_source.as_deref()),
             }),
         )
     }
@@ -1272,12 +1275,16 @@ model = "claude-opus-4-5"
             id: Some(json!(1)),
         };
 
-        let response = handle_get_full_config(req, config, vault).await;
+        let response = handle_get_full_config(req, config, vault, None).await;
 
         assert!(response.error.is_none());
         assert!(response.result.is_some());
         let result = response.result.unwrap();
         assert!(result.get("config").is_some());
+        assert_eq!(
+            result.get("terminal_provider"),
+            Some(&serde_json::Value::Null)
+        );
     }
 
     // ========================================================================
