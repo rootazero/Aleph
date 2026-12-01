@@ -30,6 +30,7 @@ const DASHBOARD_ROUTES = new Map([
   ["#/dashboard/cron", "jobs"],
   ["#/dashboard/subagents", "subagents"],
   ["#/dashboard/heartbeat", "heartbeat"],
+  ["#/dashboard/trace", "trace"],
   ["#/dashboard/logs", "logs"],
   ["#/dashboard/usage", "usage"],
 ]);

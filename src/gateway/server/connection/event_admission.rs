@@ -19,7 +19,8 @@ use tracing::{debug, info, warn};
 use super::{
     device_revoked_id, device_revoked_should_close, event_wire_form, extract_topic_and_data,
     is_token_rotated_frame, overflow_warning_frame, rotated_should_close_remote,
-    ui_display_admits_connection, v1_event_admitted, wall_admits, ConnectionContext,
+    ui_display_admits_connection, v1_event_admitted, visibility_payload, wall_admits,
+    ConnectionContext,
 };
 
 use crate::gateway::handlers::chat_presentation::{is_tool_source_topic, project_live_tool};
@@ -157,17 +158,7 @@ async fn admit_with_presentation(
             }
         };
 
-        // The owner-scoped filter needs the frame's OWN fields
-        // (run_id/session_key), which for stream.* notifications
-        // live directly under `.params` — `event_data` above only
-        // resolves for the TopicEvent `.data` and the
-        // double-wrapped `TopicEvent::to_notification()`
-        // `.params.data` shapes (both handled by
-        // `extract_topic_and_data`), not the bare stream-form
-        // `.params` (no `GatewayEventFrame` stream.* variant
-        // nests a second `.data` inside it), so fall back to the
-        // raw `.params` object for that one remaining case.
-        let visibility_payload = event_data.or_else(|| event_obj.get("params"));
+        let visibility_payload = visibility_payload(event_obj, event_data);
 
         // `note_frame` runs unconditionally, before the filter —
         // every connection's loop keeps the shared, process-wide
@@ -388,7 +379,7 @@ impl V1EventFeed {
             EventVerdict::Send(wire) => (wire, false),
             EventVerdict::ToolPresentation(wire) => (wire, true),
         };
-        if !v1_event_admitted(&wire) {
+        if !v1_event_admitted(&wire, ctx.session_store.is_some()) {
             return None;
         }
         // A frame the client cannot accept is one lost frame on a live
@@ -620,17 +611,25 @@ mod tests {
     fn v1_topics_narrow_by_the_wire_frames_own_topic() {
         use crate::gateway::server::connection::{overflow_warning_frame, v1_event_admitted};
         let chunk = stream("stream.response_chunk", json!({"run_id": "r"}));
-        assert!(v1_event_admitted(&chunk.to_string()));
-        assert!(v1_event_admitted(&overflow_warning_frame(1, 1)));
+        assert!(v1_event_admitted(&chunk.to_string(), true));
+        assert!(v1_event_admitted(&overflow_warning_frame(1, 1), false));
         for topic in ["stream.ask_user", "stream.clarification_ended"] {
             let frame = stream(topic, json!({"session_key": "session"}));
-            assert!(v1_event_admitted(&frame.to_string()), "{topic}");
+            assert!(v1_event_admitted(&frame.to_string(), true), "{topic}");
         }
         let reasoning = stream("stream.reasoning", json!({"run_id": "r"}));
-        assert!(!v1_event_admitted(&reasoning.to_string()));
+        assert!(!v1_event_admitted(&reasoning.to_string(), true));
         let wrapped = json!({"jsonrpc": "2.0", "method": "event", "params": {"topic": "session.created", "data": {}}});
-        assert!(!v1_event_admitted(&wrapped.to_string()));
-        assert!(!v1_event_admitted("not json"));
+        assert!(!v1_event_admitted(&wrapped.to_string(), true));
+        assert!(!v1_event_admitted("not json", true));
+
+        let trace = stream("stream.agent_trace", json!({"run_id": "r"}));
+        assert!(v1_event_admitted(&trace.to_string(), true));
+        assert!(!v1_event_admitted(&trace.to_string(), false));
+        for payload in [json!({}), json!({"run_id": ""}), json!({"run_id": 4})] {
+            let frame = stream("stream.agent_trace", payload);
+            assert!(!v1_event_admitted(&frame.to_string(), true));
+        }
     }
 
     #[tokio::test]
@@ -672,6 +671,15 @@ mod tests {
         let mut owner = feed("alice", &features);
         let mut foreign = feed("bob", &features);
         let mut old_client = feed("alice", &features[..1]);
+        let trace = stream("stream.agent_trace", json!({"run_id":"run", "seq":7})).to_string();
+        assert_eq!(
+            foreign.admit(&fixture.ctx, Ok(trace.clone())).await,
+            None
+        );
+        assert_eq!(
+            owner.admit(&fixture.ctx, Ok(trace.clone())).await,
+            Some(super::V1Event::Send(trace))
+        );
         assert_eq!(
             foreign.admit(&fixture.ctx, Ok(tool.to_string())).await,
             None
