@@ -249,6 +249,18 @@ pub(in crate::gateway::server) fn routes(
     let router = if panel_available && preview_bookmarks {
         let mut bookmarks = Router::new();
         for (path, destination) in [
+            ("/chat", "/v1/panel/#/chat"),
+            ("/chat/", "/v1/panel/#/chat"),
+            ("/dashboard", "/v1/panel/#/dashboard/overview"),
+            ("/dashboard/", "/v1/panel/#/dashboard/overview"),
+            ("/agents", "/v1/panel/#/agents"),
+            ("/agents/", "/v1/panel/#/agents"),
+            ("/teams", "/v1/panel/#/teams"),
+            ("/teams/", "/v1/panel/#/teams"),
+            ("/projects", "/v1/panel/#/projects"),
+            ("/projects/", "/v1/panel/#/projects"),
+            ("/settings", "/v1/panel/#/settings"),
+            ("/settings/", "/v1/panel/#/settings"),
             ("/dashboard/overview", "/v1/panel/#/dashboard/overview"),
             ("/dashboard/subagents", "/v1/panel/#/dashboard/subagents"),
             ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
