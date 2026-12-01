@@ -67,9 +67,19 @@ check_incumbent_provider() {
   check_install_entry "$provider_dir/$revision/$executable" file
   header="{\"revision\":\"$revision\",\"platform\":\"$platform\",\"protocol\":$protocol,\"sha256\":\""
   manifest="$(cat "$provider_dir/$revision/manifest.json")"
-  [[ $manifest == "$header"*'"}' ]] || install_fail "incumbent manifest or protocol is incompatible with this release"
-  checksum="${manifest#"$header"}"
-  checksum="${checksum%\"\}}"
+  if [[ $4 == computer-use && $manifest == "$header"*'","helper_sha256":"'*'"}' ]]; then
+    checksum="${manifest#"$header"}"
+    helper_hash="${checksum#*\",\"helper_sha256\":\"}"
+    checksum="${checksum%%\",\"helper_sha256\":*}"
+    helper_hash="${helper_hash%\"}"
+    [[ $helper_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "incumbent AlephBridge SHA-256 is invalid"
+    check_install_entry "$provider_dir/$revision/AlephBridge" file
+    [ "$(sha256_file "$provider_dir/$revision/AlephBridge")" = "$helper_hash" ] || install_fail "incumbent AlephBridge SHA-256 mismatch"
+  else
+    [[ $manifest == "$header"*'"}' ]] || install_fail "incumbent manifest or protocol is incompatible with this release"
+    checksum="${manifest#"$header"}"
+    checksum="${checksum%\"\}}"
+  fi
   [[ $checksum =~ ^[0-9a-f]{64}$ ]] && [ -x "$provider_dir/$revision/$executable" ] &&
     [ "$(sha256_file "$provider_dir/$revision/$executable")" = "$checksum" ] ||
     install_fail "incumbent provider SHA-256 or executable mode mismatch"
@@ -79,7 +89,7 @@ check_incumbent_provider() {
 # and is cleaned up on exit. An existing revision may only be reused verbatim.
 stage_provider() {
   local dest="$1" work="$2" provider="$3" platform="$4" revision="$5" protocol="$6" checksum="$7"
-  local kind="$8" dir
+  local kind="$8" dir helper_hash=""
   local executable="aleph-$kind-provider" provider_dir="$dest/aleph-providers/$kind"
   local staging_dir="$work/stage-$kind" installed="$provider_dir/$revision"
   local staged="$staging_dir/$revision"
@@ -102,8 +112,17 @@ stage_provider() {
   mkdir -m 755 "$staging_dir" "$staged"
   install -m 755 "$provider" "$staged/$executable"
   [ "$(sha256_file "$staged/$executable")" = "$checksum" ] || install_fail "provider SHA-256 mismatch"
+  if [[ $kind == computer-use && -n ${9:-} ]]; then
+    install -m 755 "${9}" "$staged/AlephBridge"
+  fi
   printf '{"revision":"%s","platform":"%s","protocol":%s,"sha256":"%s"}\n' \
     "$revision" "$platform" "$protocol" "$checksum" > "$staged/manifest.json"
+  if [[ $kind == computer-use && -f "$staged/AlephBridge" ]]; then
+    helper_hash="$(sha256_file "$staged/AlephBridge")"
+    [[ $helper_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid AlephBridge SHA-256"
+    printf '{"revision":"%s","platform":"%s","protocol":%s,"sha256":"%s","helper_sha256":"%s"}\n' \
+      "$revision" "$platform" "$protocol" "$checksum" "$helper_hash" > "$staged/manifest.json"
+  fi
   chmod 644 "$staged/manifest.json"
 
   # Passing the parent to mv makes its target exactly <kind>/<revision>.
@@ -117,8 +136,15 @@ stage_provider() {
   if [ -d "$staged" ]; then
     cmp -s "$staged/manifest.json" "$installed/manifest.json" || install_fail "revision $revision already has a different manifest"
   fi
+  if [[ $kind == computer-use && -f "$staged/AlephBridge" ]]; then
+    cmp -s "$staged/AlephBridge" "$installed/AlephBridge" || install_fail "revision $revision already has a different AlephBridge"
+  fi
   [ -x "$installed/$executable" ] && [ "$(sha256_file "$installed/$executable")" = "$checksum" ] ||
     install_fail "installed provider SHA-256 or executable mode mismatch"
+  if [[ $kind == computer-use && -n $helper_hash ]]; then
+    check_install_entry "$installed/AlephBridge" file
+    [ "$(sha256_file "$installed/AlephBridge")" = "$helper_hash" ] || install_fail "installed AlephBridge SHA-256 mismatch"
+  fi
   printf '%s\n' "$revision" > "$work/default-revision-$kind"
   chmod 644 "$work/default-revision-$kind"
 }
@@ -136,7 +162,7 @@ install_main() {
   local repo="${ALEPH_REPO:-rootazero/Aleph}" tag="${ALEPH_VERSION:-latest}"
   local platform triple base resolved dest work server companion revision protocol webhook_protocol
   local manifest_revision server_hash provider_hash webhook_hash webhook file extra os arch ancestor
-  local graph graph_protocol graph_hash
+  local graph graph_protocol graph_hash computer_use computer_use_protocol computer_use_hash helper helper_hash
   os="$(uname -s)"
   arch="$(uname -m)"
   case "$os-$arch" in
@@ -157,6 +183,8 @@ install_main() {
   base="$base/download/$tag"
   server="aleph-server-$triple"
   companion="aleph-terminal-provider-$triple"
+  computer_use="aleph-computer-use-provider-$triple"
+  helper="aleph-bridge-$triple"
   webhook="aleph-webhook-provider-$triple"
   graph="aleph-graph-provider-$triple"
 
@@ -181,25 +209,35 @@ install_main() {
   trap 'exit 143' TERM
   curl -fsSL "$base/aleph-checksums-$triple.txt" -o "$work/checksums"
   {
-    read -r manifest_revision protocol webhook_protocol graph_protocol extra && [ "$manifest_revision" = "$revision" ] && [ -z "$extra" ] ||
+    read -r manifest_revision protocol computer_use_protocol webhook_protocol graph_protocol extra && [ "$manifest_revision" = "$revision" ] && [ -z "$extra" ] ||
       install_fail "release metadata does not match $tag"
     read -r server_hash file extra && [ "$file" = "$server" ] && [ -z "$extra" ] || install_fail "invalid server checksum entry"
     read -r provider_hash file extra && [ "$file" = "$companion" ] && [ -z "$extra" ] || install_fail "invalid provider checksum entry"
+    read -r computer_use_hash file extra && [ "$file" = "$computer_use" ] && [ -z "$extra" ] || install_fail "invalid computer-use checksum entry"
     read -r webhook_hash file extra && [ "$file" = "$webhook" ] && [ -z "$extra" ] || install_fail "invalid webhook checksum entry"
     if [ -n "$graph_protocol" ]; then
       read -r graph_hash file extra && [ "$file" = "$graph" ] && [ -z "$extra" ] || install_fail "invalid graph checksum entry"
       [[ $graph_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid graph SHA-256"
     fi
+    if [ "$platform" = macos-aarch64 ]; then
+      read -r helper_hash file extra && [ "$file" = "$helper" ] && [ -z "$extra" ] || install_fail "invalid bridge checksum entry"
+      [[ $helper_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid bridge SHA-256"
+    fi
     if read -r extra || [ -n "$extra" ]; then install_fail "unexpected release metadata"; fi
   } < "$work/checksums"
   [[ $server_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid server SHA-256"
   [[ $provider_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid terminal SHA-256"
+  [[ $computer_use_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid computer-use SHA-256"
+  if [ "$platform" = macos-aarch64 ]; then [[ $helper_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid bridge SHA-256"; fi
   [[ $webhook_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid webhook SHA-256"
   curl -fsSL "$base/$server" -o "$work/aleph-server"
   curl -fsSL "$base/$companion" -o "$work/provider"
+  curl -fsSL "$base/$computer_use" -o "$work/computer-use-provider"
+  if [ "$platform" = macos-aarch64 ]; then curl -fsSL "$base/$helper" -o "$work/AlephBridge"; fi
   curl -fsSL "$base/$webhook" -o "$work/webhook"
   [ "$(sha256_file "$work/aleph-server")" = "$server_hash" ] || install_fail "server SHA-256 mismatch"
-  [ "$(sha256_file "$work/provider")" = "$provider_hash" ] || install_fail "terminal SHA-256 mismatch"
+  [ "$(sha256_file "$work/computer-use-provider")" = "$computer_use_hash" ] || install_fail "computer-use SHA-256 mismatch"
+  if [ "$platform" = macos-aarch64 ]; then [ "$(sha256_file "$work/AlephBridge")" = "$helper_hash" ] || install_fail "AlephBridge SHA-256 mismatch"; fi
   [ "$(sha256_file "$work/webhook")" = "$webhook_hash" ] || install_fail "webhook SHA-256 mismatch"
   if [ -n "$graph_protocol" ]; then
     curl -fsSL "$base/$graph" -o "$work/graph"
@@ -207,9 +245,14 @@ install_main() {
   fi
   chmod 755 "$work/aleph-server"
   lock_install "$dest"
-  check_incumbent_provider "$dest" "$platform" "$protocol" terminal
+  check_incumbent_provider "$dest" "$platform" "$computer_use_protocol" computer-use
   check_incumbent_provider "$dest" "$platform" "$webhook_protocol" webhook
   stage_provider "$dest" "$work" "$work/provider" "$platform" "$revision" "$protocol" "$provider_hash" terminal
+  if [ "$platform" = macos-aarch64 ]; then
+    stage_provider "$dest" "$work" "$work/computer-use-provider" "$platform" "$revision" "$computer_use_protocol" "$computer_use_hash" computer-use "$work/AlephBridge"
+  else
+    stage_provider "$dest" "$work" "$work/computer-use-provider" "$platform" "$revision" "$computer_use_protocol" "$computer_use_hash" computer-use
+  fi
   stage_provider "$dest" "$work" "$work/webhook" "$platform" "$revision" "$webhook_protocol" "$webhook_hash" webhook
   if [ -n "$graph_protocol" ]; then
     check_incumbent_provider "$dest" "$platform" "$graph_protocol" graph
@@ -221,6 +264,7 @@ install_main() {
   # Rename keeps the running inode intact. Publish the selector last.
   mv -f "$work/aleph-server" "$dest/aleph-server"
   [ "$(sha256_file "$dest/aleph-server")" = "$server_hash" ] || install_fail "installed server SHA-256 mismatch"
+  select_provider "$dest" "$work" computer-use
   select_provider "$dest" "$work" terminal
   select_provider "$dest" "$work" webhook
   if [ -n "$graph_protocol" ]; then select_provider "$dest" "$work" graph; fi
