@@ -79,10 +79,14 @@ enabled = true
 
 
 def process_pss(pid):
+    fields = {}
     for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
-        if line.startswith("Pss:"):
-            return int(line.split()[1])
-    raise ValueError(f"missing PSS for {pid}")
+        name, _, value = line.partition(":")
+        if name in {"Pss", "Pss_Anon", "Pss_File", "Pss_Shmem"}:
+            fields[name] = int(value.split()[0])
+    if "Pss" not in fields:
+        raise ValueError(f"missing PSS for {pid}")
+    return fields
 
 
 def browser_tree(gateway_pid, profile, known):
@@ -151,16 +155,24 @@ async def measure(gateway_pid, profile, known, worker_expected, engine_expected)
         if not engine_expected and not worker_expected and selected:
             raise RuntimeError(f"previous Browser descendants remain: {selected}")
         try:
-            gateway_pss = process_pss(gateway_pid)
-            browser_pss = sum(process_pss(pid) for pid in selected)
-            rows.append({"gateway_kib": gateway_pss, "browser_tree_kib": browser_pss,
-                         "total_kib": gateway_pss + browser_pss, "browser_pids": sorted(selected)})
+            gateway = process_pss(gateway_pid)
+            browser_pss = sum(process_pss(pid)["Pss"] for pid in selected)
+            rows.append({
+                "gateway_kib": gateway["Pss"],
+                "gateway_anon_kib": gateway.get("Pss_Anon"),
+                "gateway_file_kib": gateway.get("Pss_File"),
+                "gateway_shmem_kib": gateway.get("Pss_Shmem"),
+                "browser_tree_kib": browser_pss,
+                "total_kib": gateway["Pss"] + browser_pss,
+                "browser_pids": sorted(selected),
+            })
         except (FileNotFoundError, ProcessLookupError):
             # Resample a coherent view when a short-lived Chromium helper exits.
             pass
         await asyncio.sleep(INTERVAL_SECONDS)
-    return {"samples": rows, **{key: summarize([row[key] for row in rows])
-                               for key in ("gateway_kib", "browser_tree_kib", "total_kib")}}
+    numeric_keys = [key for key in rows[0] if key != "browser_pids"
+                    and all(row[key] is not None for row in rows)]
+    return {"samples": rows, **{key: summarize([row[key] for row in rows]) for key in numeric_keys}}
 
 
 async def serve_page(reader, writer):
