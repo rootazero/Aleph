@@ -1425,7 +1425,10 @@ impl GatewayServer {
         native_tls: bool,
     ) -> Router {
         let router = self.router_from_shared(state.clone());
-        if native_tls || (state.trusted_proxy_enabled && self.config.panel_web_dir.is_some()) {
+        if native_tls
+            || (state.trusted_proxy_enabled
+                && connection::web_v1::panel_assets_available(self.config.panel_web_dir.as_deref()))
+        {
             router.merge(connection::web_v1::routes(
                 state,
                 stop,

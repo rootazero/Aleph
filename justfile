@@ -337,20 +337,9 @@ panel-tsx-test:
     nsh check {{panel_tsx_dir}}
     node --test {{panel_tsx_dir}}/web/host.test.mjs
 
-# Package the TSX Panel for the Web (`out-web/`; the Gateway serves it at
-# `/v1/panel/` only when `panel_web_dir` points at it). NSH resolves its
-# generated workspace (`.nsh/rust`) on its own: seeding it with the root lock
-# keeps wasm-bindgen at the version the installed CLI and `just wasm` use.
+# Package the TSX Panel that the Gateway serves at `/v1/panel/`.
 panel-tsx-web:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    nsh check {{panel_tsx_dir}}
-    cp Cargo.lock {{panel_tsx_dir}}/.nsh/rust/Cargo.lock
-    llvm_ar="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-ar"
-    if [ -x "$llvm_ar" ]; then export AR_wasm32_unknown_unknown="${AR_wasm32_unknown_unknown:-$llvm_ar}"; fi
-    export CC_wasm32_unknown_unknown="${CC_wasm32_unknown_unknown:-clang}"
-    rm -rf {{panel_tsx_dir}}/out-web
-    nsh package --target web -o {{panel_tsx_dir}}/out-web {{panel_tsx_dir}}
+    scripts/nsh_web_package.sh
 
 # Build the TSX Panel's JS bundle (`out-bundle/`), which the NSH shell's
 # `tsx-panel` feature compiles in.
