@@ -196,6 +196,8 @@
 
 - [x] 同源候选 macOS 归档通过深度 ad hoc 校验，实际原生 AppView 经随包 IPC 连接，退出回收 Core、监听和 socket。相同 Core 还通过信任反代 Viewer 生命周期和模块化 DOM 撤回测试。 / The same-source macOS archive passed its deep ad hoc seal, native AppView over bundled IPC and managed shutdown. The same Core also passed the trusted-proxy Viewer lifecycle and modular DOM withdrawal checks. [回执 / Receipt](../runs/2026-12-01-nsh-s6-same-source-entry-receipt.md)
 
+- [x] 同源 macOS 候选通过开发签名验签、NSH 实装替换和上一整包恢复。替换与恢复的 Core 另行通过持久会话续写及升级前已配对 member 的回退读回。 / The same-source macOS candidate passed development signature verification, NSH installed replacement and whole-package restoration. The replaced and restored Cores also passed conversation continuation and pre-paired member continuity. [回执 / Receipt](../runs/2026-12-01-nsh-s6-same-source-entry-receipt.md#同源-macos-开发签名升级与整包恢复--same-source-macos-development-update-and-whole-package-restoration)
+
 - [x] 旧 macOS Core 签发的成员票据可在包内候选兑换，重启后仍解析为原成员。 / The packaged candidate redeemed the old member ticket and recovered the same paired member after restart. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#旧配对票据跨版本接续--pairing-ticket-continuity)
 - [x] Debian 13 对 Linux 新旧整包内的 Core 验证会话续写、停机快照恢复与升级前已配对成员的四次重连。 / Verified conversation continuity, snapshot restoration and the previously paired member across four reconnections on Debian. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#debian-上的-linux-整包数据与身份--packaged-linux-core-data-and-identity-on-debian)
 - [x] 在 Windows-test 复验新旧包内 Core 的会话续写、原地降级、再升级与停机快照恢复。 / Verified five Windows boots with the packaged Cores and SQLite snapshot restoration. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#windows-归档内的-core-迁移--migration-between-packaged-windows-cores)

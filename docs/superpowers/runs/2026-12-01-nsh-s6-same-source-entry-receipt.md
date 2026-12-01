@@ -49,4 +49,23 @@ The isolated macOS archive passed deep, strict signature verification. The nativ
 | Corrected DOM lifecycle report | `7a8b950cd8e2a4280e607cf7946bebfbde70040e176b6f398eea991e0d16ddab` |
 | Corrected DOM snapshot transcript | `36efa5673a1c95e51e5cf00eb94a58f3bb7db665d9e0a510dd3cb5fcfa44f751` |
 
+## 同源 macOS 开发签名升级与整包恢复 / Same-source macOS development update and whole-package restoration
+
+开发清单对本回执的同源 macOS 归档签名。NSH 0.7.2 updater 验证清单签名、大小和完整归档摘要，然后从上一份开发 NSH 整包安装替换、恢复旧整包并逐字节核对原 Core。两个归档内部版本同为 `26.9.1`，隔离 updater 配置标为 `26.9.0` 以演练受支持的较低版本更新路径。
+
+The development manifest signed the exact macOS archive above. The NSH 0.7.2 updater verified the signature, size and archive digest, replaced the previous development NSH installation, then restored its complete package and verified the original Core bytes. Both archives carry `26.9.1`. The isolated updater configuration used `26.9.0` to exercise the supported update from a lower version.
+
+从替换与恢复目录提取的 Core 又分别验证真实 SQLite 会话和升级前已配对的 member。候选续写同一会话，上一份开发 NSH Core 原地降级仍读到两轮。恢复停机快照后旧轮次可读。升级、降级、再启动和快照恢复均保留原成员及设备凭据。两组夹具分别有 5 次和 6 次正常退出。
+
+The Cores in the replacement and restored directories also verified a real SQLite conversation and a member paired before the update. The candidate continued the same conversation. The previous development NSH Core could read both turns after an in-place downgrade and the original turn after restoring the stopped snapshot. The original member and device credential survived upgrade, downgrade, restart and snapshot restoration. The fixtures recorded five and six clean exits respectively.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Previous macOS NSH archive | `b90668965979d2afe0d257b861858004dd3b53209528057ea82149b97afe8d5b` |
+| macOS manifest | `1456abe4abef782c2876ab67fab23a184d6459a3cbcc5a76c141b4574efb12ea` |
+| macOS manifest signature | `38b1a0692e2a1693318c5836bc052358e5ebf0968daff8432019c510e1a1d25b` |
+| Installed update and restoration transcript | `0a67e4f039b93c6c2acdc23b66bda6b214a968deac1131709e7788536d87aa1d` |
+| SQLite conversation round trip | `4170542189d23630fd5d8256106b181f5327224fa70e72e64613083c81776feb` |
+| Previously paired member round trip | `5a7e000afd5dc507045471eaa5c73de8954e258f41cbe1d5dc73bf39c4c541b6` |
+
 这组证据对应显式启用的候选根入口。切换后的实装回退见 S6 计划。 / These results cover the explicitly enabled candidate root. Installed rollback after the default changes is tracked in the S6 plan.
