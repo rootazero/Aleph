@@ -32,6 +32,8 @@ members = [
     "crates/aleph-webhook-provider",
     "crates/aleph-graph-provider-ipc",
     "crates/aleph-skills-provider-ipc",
+    "crates/aleph-skills-provider",
+    "crates/aleph-skills-parser",
     "crates/aleph-graph-provider",
 ]
 
@@ -312,6 +314,7 @@ aleph-terminal-provider-ipc = { path = "crates/aleph-terminal-provider-ipc" }
 aleph-webhook-provider-ipc = { path = "crates/aleph-webhook-provider-ipc" }
 aleph-graph-provider-ipc = { path = "crates/aleph-graph-provider-ipc" }
 aleph-skills-provider-ipc = { path = "crates/aleph-skills-provider-ipc" }
+aleph-skills-parser = { path = "crates/aleph-skills-parser", features = ["guard"] }
 strip-ansi-escapes = "0.2"
 printpdf = "0.12"
 # Already in the dependency tree transitively via printpdf; pinned to the
