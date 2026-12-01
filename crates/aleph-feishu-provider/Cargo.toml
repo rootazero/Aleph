@@ -1,0 +1,11 @@
+[package]
+name = "aleph-feishu-provider"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+aleph-feishu-provider-ipc = { path = "../aleph-feishu-provider-ipc" }
+tokio = { workspace = true, features = ["io-std"] }
