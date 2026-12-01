@@ -58,20 +58,31 @@ Goal: every loop rule has one implementation, every tool call gets a definite ou
 
 ### Stage 1 正确性
 
-- **G1 截断。** 响应以 `MaxTokens` 停止且带工具调用（原生或文本提升）时：不进续写重试，不执行任何调用；落 assistant 消息，每个调用经既有 `close_unexecuted_tool_uses` 得到“未执行：响应被截断”的错误，然后 Continue。纯文本续写不变。上界仍是连续失败看门狗与 `max_iterations`，不加计数器。`task10_wiring/extras.rs` 约 1500–1567 行固定 call_count 4 的用例会随之有意改变。
-- **G2 组内错误。** 出错后停止启动新调用，取消在途同组调用并有界等待其结束，再返回原始错误。**未开始**的调用写“未执行”；**已开始而无结局**的绝不写“未执行”，其结论只由 journal 与 `boundary_repair` 给出。等待上限 5 秒，到时丢弃 future，其 admission 无 receipt，即为未知。从源码看，同进程的下一轮提示会丢弃无结局的 `tool_use`（`prompt.rs` 的 `reconstruct_assistant_blocks`），模型看不到它，可能重做有副作用的调用；而 `boundary_repair` 目前只在启动与回收路径被调用。因此返回错误前，对本组已开始的无结局调用用既有 reduction 与 `repairs_for` 得到修复事件并写入，不另写措辞。写入失败则 fail-soft，仍由启动修复兜底。须测试：晚到的 receipt 不与已写的修复事件冲突，启动修复不重复写。
-- **G3 取消。** 串行循环每个调用开始前检查 `run_cancel`（内存读取，零存储成本），剩余调用按未开始收尾。steer 检查维持每组一次：这是既有的刻意取舍。若 `steer_signal` 能在不读库的前提下给出边沿，再提为逐调用；判断成本超过收益就维持现状。
-- **G4/G5 结局。** `TerminateReason` 是唯一事实；`hit_limit` 与 trace 结局由它推导（沿用 `is_hit_limit`）。因此 `StopHookHalt`、`MaxOutputTokensExhausted`、`EmptyResponseExhausted` 的 trace 由 `Completed` 变为 `HitLimit`，Panel/TUI 显示随之变化。follow-up 继续时原因复位。`subagent_spawner/mod.rs` 的“到达迭代上限”文案改按原因措辞。
+- **G1 截断。** 响应以 `MaxTokens` 停止且带原生工具调用时：不进续写重试，不执行任何调用；落 assistant 消息，每个调用经 `close_unexecuted_tool_uses` 得到“未执行：响应未完整结束”，然后 Continue。续写循环照旧处理纯文本；循环结束后仍为 `MaxTokens` 而文本提升出调用的，按同一规则处理，无须提前检测。该轮不写 `tool_history`、不跑 verifier，因为没有调用执行。
+  文案保持中性，不说“超长”：`openai_chat/sse.rs:220-222` 把 `content_filter`、`incomplete` 也映射成 `MaxTokens`。该映射是另一处设计异味，本期不改。
+  上界：连续此类轮次超过 `MAX_OUTPUT_TOKENS_RECOVERY_LIMIT` 时以 `MaxOutputTokensExhausted` 结束，任一正常轮次清零。连续失败看门狗是可选配置，公开运行为 `None`，不能当上界。`task10_wiring/extras.rs` 约 1500–1567 行固定 call_count 4 的用例随之有意改变。
+- **G2 组内错误。** 出错后停止启动新调用，取消在途同组调用，最多等 5 秒，再返回原始错误。等待期内完成的调用照常持久化与回调；到时仍未完成的丢弃 future。
+  “是否开始”不由 harness 另立判断，以 journal 为准：未登记请求的用 `close_unexecuted_tool_uses`；已登记的交给条件修复，由现有 `ToolExecutionState` 区分 Unadmitted（未执行）、Unknown（未知）与 Settled。
+  必要性：从源码看，同进程的下一轮提示会丢弃无结局的 `tool_use`（`prompt.rs` 的 `reconstruct_assistant_blocks`），模型看不到它，可能重做有副作用的调用；而 `boundary_repair` 目前只在启动与回收路径被调用。
+  接口：`SessionService` 增加“修复本轮指定调用”的方法，默认拒绝，与 `emit_batch` 同形；唯一生产实现是 `InProcessActorSessionService`，内部用 `append_tool_execution_repair` 做事务内复查。只处理本组给定的 call id。因此 `AppendOutcomeUnknown` 之后不会写出第二个答案。修复失败则 fail-soft，由启动修复兜底。
+  措辞：`DanglingProvenance` 增加“运行中止”一项，否则 `ThisRestart` 会对模型谎称“服务器重启”。测试：晚到的 receipt 仍被接受，启动修复不重复写。
+- **G3 取消。** 串行循环每个调用开始前检查 `run_cancel`（内存读取，零存储成本），剩余调用按未开始收尾。steer 检查维持每组一次，这是既有的刻意取舍。
+- **G4/G5 结局，连同 `run()` 出口收敛。** 两者改同一段代码，一起做，也为本阶段腾出行数。
+  - `Err` 退出：结局仍由 `Result` 决定（`Cancelled` / `Failed`），保持现状。`Ok` 退出：由 `TerminateReason::is_hit_limit` 推导 trace 结局与 `hit_limit`。
+  - “强制停止”是另一个问题，另设穷举判据：`StopHookHalt` 等强制结束挡住 follow-up；`MaxOutputTokensExhausted` 与 `EmptyResponseExhausted` **不挡**，保持今天的行为。
+  - `AgentHarness::hit_limit()` 改由这个判据给出，取值集合与今天相同，所以 subagent 的 `hit_limit`、`hit_iteration_limit` 线上含义不变。只改 `subagent_spawner/mod.rs` 的文案，使其按原因措辞。
+  - follow-up 继续时用专门的清除方法复位原因，不得写 `set_terminate_reason(Completed)`（有守卫测试）。
+  - 可见变化：`StopHookHalt`、`MaxOutputTokensExhausted`、`EmptyResponseExhausted` 的 trace 由 `Completed` 变为 `HitLimit`。
 
 ### Stage 2 合并 Act
 
 串行与并行共用一条单调用流程：请求与 journal → guardrail → 去重 → 执行 → 预算与持久化 → 回调。差别只剩调度方式。
 
-必须保持：请求序的记忆更新；sanitize 改写后整批降为串行；重复调用与私有 JSONL 强制串行；每调用时钟自首次 poll 起；完成序的实时回调；结果按请求序进入提示。G6 的统一结论：done 回调给预算后的输出；私有输入不进缓存键与预算文本；名称修复在分组前做一次，两条路径同样受益。注意名称修复可能改变并发归类，须有测试。
+必须保持：失败记忆在串行时逐调用即时更新、并行时组末按请求序更新（同批重复必走串行，两者不冲突）；sanitize 改写后整批降为串行；重复调用与私有 JSONL 强制串行；每调用时钟自首次 poll 起；完成序的实时回调；结果按请求序进入提示。G6 的统一结论：done 回调给预算后的输出；私有输入不进缓存键与预算文本；名称修复在分组前做一次，两条路径同样受益。注意名称修复可能改变并发归类，须有测试。
 
 ### Stage 3 拆分 run 与 Think
 
-- `run()`：七处强制结束收敛为一个出口，上限检查只写一次；运行状态由 `run()` 持有，外部只读的值才保留原子量。
+- `run()`：出口已在阶段 1 收敛；此处把运行状态收归 `run()` 持有，外部只读的值才保留原子量。
 - `run_turn_internal` 按已有编号阶段（组装、调用与恢复、护栏、verifier、落盘、分派）拆为具名方法。veto/Halt 的 assistant、合成 user 与收尾事件，若存储接口支持则改为单事务 `emit_batch`；不支持的实现维持逐条，行为不变。
 - 不新增文件，不新增事件类型；删除被取代的代码与孤立注释，`CEILING` 降到实测值。
 
@@ -83,14 +94,21 @@ Goal: every loop rule has one implementation, every tool call gets a definite ou
 - `execute_shell_jsonl` 改为中性命名的受保护分派，默认仍然拒绝，Allowlist/MCP 包装继续 fail-closed。
 - 完成后 Stage 0 的例外清单归零。
 
-**门槛：** 该阶段触碰 `tools/scoped/*` 等其他分支的热点文件。开始前 fetch；若终端/Shell 分支尚未合入，则停在 Stage 3 并报告，不抢改。阶段 0–3 的生产改动限于 `src/harness/`，例外是 `subagent_spawner` 文案及 G2 验证可能需要的 `src/session/` 投影。
+**门槛：** 该阶段触碰 `tools/scoped/*` 等其他分支的热点文件。开始前 fetch；若终端/Shell 分支尚未合入，则停在 Stage 3 并报告，不抢改。阶段 0–3 的生产改动限于 `src/harness/`，例外为：`subagent_spawner` 文案、`TerminateReason` 上的判据、G2 所需的 `src/session/{service,in_process,reduction,boundary_repair}.rs`。
 
 ## Composability contract / 可组合契约
 
 循环对能力只依赖：工具清单、调用、并发声明、取消令牌、类型化错误。lease 与 generation 校验留在 `tools/scoped/dispatch.rs`；能力在运行中被停用或替换时，旧句柄的拒绝以 `ToolError` 到达模型，循环既不重试也不改派（R10）。阶段 1 加一条测试：调用途中后端失效，本次调用有结局，循环继续，下一轮使用新清单。
 
+## Parallel work / 并行改造的边界
+
+- NSH 已取代 Tauri；Leptos/WASM 与 NSH 并存，下线工作在分支 `nsh-leptos-retirement`。循环核心不依赖任一前端，结局只经 `shared/protocol` 的 trace 事件送出；本任务不改事件形状，不为 Leptos 增加任何代码，也不碰 `interfaces/webchat`、`desktop/`、`src/gateway/server/`。
+- G4 的显示影响已查：共享 reducer 对 `Completed` 与 `HitLimit` 走同一分支（`shared/ui_logic/src/transcript/reducer/mod.rs:435`），面板状态不变；只有显示 trace 结局标签的地方文字会变。
+- 各阶段开始前 fetch 并与 `origin/main` 合并；遇到上述分支已改的文件，以其为准重做本任务的改动。
+
 ## Verification / 验证
 
+- 行数：阶段内可以暂时增长，每次提交前必须 ≤ `CEILING`，阶段 1 的增长由 `run()` 出口收敛抵消。基线按守卫口径手工计数为 5517，高于 5501，须先以阶段 0 的实跑为准；若基线已红，阶段 1 结束时必须转绿，不得上调上限。
 - 每阶段：harness、session、orchestrator 相关测试与 `clippy`；阶段 1 另跑 `tools/scoped` 与 subagent 测试。
 - `src/harness/tests/act.rs` 现有的重叠、顺序、延后、取消、未知结局用例须保持绿；除 G1 那条外，修改既有断言需在提交说明里写理由。
 - 阶段 2、3 完成后各做一次独立审阅。真机：隔离目录下的 server，覆盖截断、`/stop`、执行中追加消息。
