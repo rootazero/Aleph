@@ -36,9 +36,7 @@ use crate::capability::descriptor::{
     CapabilityRevision,
 };
 use crate::capability::ownership::{OwnershipTree, VisibilityScope};
-use crate::capability::provider::{
-    ProviderHandle, ProviderId, ProviderLifecycle, ProviderState,
-};
+use crate::capability::provider::{ProviderHandle, ProviderId, ProviderLifecycle, ProviderState};
 use crate::sync_primitives::{Arc, Mutex};
 use binding::{
     BoundChannelCapture, ChannelBindingError, ChannelInitialState, ChannelLifecycleContract,
@@ -157,6 +155,7 @@ pub struct SendReport {
 #[derive(Clone, Copy)]
 pub(crate) enum AttemptKind<'a> {
     Fresh,
+    DerivedOrigin,
     Replay {
         store: &'a super::delivery_queue::DeliveryStore,
         record_id: i64,
@@ -339,6 +338,7 @@ pub struct ChannelRegistry {
     factories: RwLock<HashMap<String, Arc<dyn ChannelFactory>>>,
     /// Unified inbound message sender
     inbound_tx: InboundMessageSender,
+    bound_ingress: std::sync::Mutex<binding::ingress::IngressState>,
     /// Unified inbound message receiver (for consumers)
     inbound_rx: Arc<Mutex<Option<broadcast::Receiver<InboundMessage>>>>,
     /// Per-channel voice mode state
@@ -388,6 +388,7 @@ impl ChannelRegistry {
             webhook_ownership: None,
             factories: RwLock::new(HashMap::new()),
             inbound_tx: InboundMessageSender::from(inbound_tx),
+            bound_ingress: std::sync::Mutex::default(),
             inbound_rx: Arc::new(Mutex::new(Some(inbound_rx))),
             voice_states: RwLock::new(HashMap::new()),
             send_retry: SendRetryPolicy::default(),
@@ -1176,6 +1177,7 @@ impl ChannelRegistry {
         bound.descriptor.revision = CapabilityRevision(descriptor_revision);
         bound.descriptor_fingerprint = canonical_descriptor_fingerprint(&bound.descriptor);
         channels.insert(channel_id.clone(), entry);
+        self.allow_bound_ingress_publication_locked(&channel_id);
         let desired_state = if claim_ownership && matches!(initial, ChannelInitialState::Cold) {
             DesiredChannelState::Enabled
         } else {
@@ -1210,6 +1212,7 @@ impl ChannelRegistry {
             descriptor_fingerprint: bound.descriptor_fingerprint,
             provider: bound.provider.clone(),
             provider_generation: bound.provider.snapshot().1,
+            ingress_cancellation: None,
         })
     }
 
@@ -1811,8 +1814,65 @@ impl ChannelRegistry {
         channel_id: &ChannelId,
         message: OutboundMessage,
     ) -> SendReport {
+        self.send_reported_inner(channel_id, message, false).await
+    }
+
+    pub(crate) async fn send_derived_origin_reported(
+        &self,
+        channel_id: &ChannelId,
+        message: OutboundMessage,
+        receipt: Option<binding::ingress::IngressReceipt>,
+    ) -> SendReport {
+        if let Some(receipt) = receipt {
+            let result = super::inbound_router::send_with_ingress_receipt(
+                self,
+                channel_id,
+                message,
+                Some(receipt),
+            )
+            .await;
+            return SendReport {
+                queue: if result.is_ok() {
+                    QueueDisposition::Delivered
+                } else {
+                    QueueDisposition::NotQueueable
+                },
+                result,
+                policy: None,
+            };
+        }
+        self.send_reported_inner(channel_id, message, true).await
+    }
+
+    async fn send_reported_inner(
+        &self,
+        channel_id: &ChannelId,
+        message: OutboundMessage,
+        derived_origin: bool,
+    ) -> SendReport {
         let bound = self.capture_bound_channel(channel_id).await.ok();
-        if let Some(store) = &self.delivery_store {
+        if derived_origin {
+            if let Some(capture) = &bound {
+                let opted_in = matches!(&capture.entry.registration, ChannelRegistration::Bound(entry) if entry.contract.ingress.is_some());
+                if opted_in
+                    || capture
+                        .channel
+                        .read()
+                        .await
+                        .info()
+                        .channel_type
+                        .eq_ignore_ascii_case("feishu")
+                {
+                    return SendReport {
+                        result: Err(ChannelError::ConfigError(
+                            "derived origin has no inbound receipt".into(),
+                        )),
+                        queue: QueueDisposition::NotQueueable,
+                        policy: None,
+                    };
+                }
+            }
+        } else if let Some(store) = &self.delivery_store {
             super::delivery_queue::flush_conversation(
                 self,
                 store,
@@ -1831,9 +1891,12 @@ impl ChannelRegistry {
         // deep copy of the payload — which for a message carrying inline
         // attachment bytes is the difference between one and two copies of the
         // whole media blob on every single outbound send.
-        let attempt = self
-            .send_attempt(channel_id, &message, AttemptKind::Fresh)
-            .await;
+        let kind = if derived_origin {
+            AttemptKind::DerivedOrigin
+        } else {
+            AttemptKind::Fresh
+        };
+        let attempt = self.send_attempt(channel_id, &message, kind).await;
         match attempt.result {
             Ok(sent) => SendReport {
                 result: Ok(sent),
@@ -1841,9 +1904,12 @@ impl ChannelRegistry {
                 queue: QueueDisposition::Delivered,
             },
             Err(e) => {
-                let queue = self
-                    .maybe_enqueue(channel_id, &message, &e, attempt.policy)
-                    .await;
+                let queue = if attempt.replay_refused {
+                    QueueDisposition::NotQueueable
+                } else {
+                    self.maybe_enqueue(channel_id, &message, &e, attempt.policy)
+                        .await
+                };
                 SendReport {
                     result: Err(e),
                     policy: attempt.policy,
@@ -2082,6 +2148,17 @@ impl ChannelRegistry {
             // guard; its owned future performs the transport call after release.
             let channel = channel_arc.read().await;
             let policy = channel.outbound_delivery_policy();
+            if matches!(kind, AttemptKind::DerivedOrigin)
+                && channel.info().channel_type.eq_ignore_ascii_case("feishu")
+            {
+                return Attempt {
+                    result: Err(ChannelError::ConfigError(
+                        "derived origin has no inbound receipt".into(),
+                    )),
+                    policy: Some(policy),
+                    replay_refused: true,
+                };
+            }
             if (matches!(kind, AttemptKind::Replay { .. }) || is_retry)
                 && policy == OutboundDeliveryPolicy::ExplicitOnly
             {

@@ -22,9 +22,9 @@ use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 
-use super::types::{EventEmitError, StreamEvent};
 use super::EventEmitter;
-use crate::gateway::channel::{outbound_chunk_len, ChannelId, OutboundMessage};
+use super::types::{EventEmitError, StreamEvent};
+use crate::gateway::channel::{ChannelId, OutboundMessage, outbound_chunk_len};
 use crate::gateway::channel_registry::ChannelRegistry;
 use crate::gateway::formatter::MessageFormatter;
 
@@ -60,6 +60,8 @@ pub struct OriginFanoutEmitter {
     registry: Arc<ChannelRegistry>,
     origin_channel: ChannelId,
     origin_conversation: String,
+    derived_origin:
+        Option<Option<crate::gateway::channel_registry::binding::ingress::IngressReceipt>>,
 }
 
 impl OriginFanoutEmitter {
@@ -76,7 +78,13 @@ impl OriginFanoutEmitter {
             registry,
             origin_channel: ChannelId::new(origin_channel),
             origin_conversation: origin_conversation.into(),
+            derived_origin: None,
         }
+    }
+
+    pub(crate) fn with_derived_origin(mut self) -> Self {
+        self.derived_origin = Some(crate::gateway::inbound_router::current_ingress_receipt());
+        self
     }
 
     /// Best-effort delivery to the origin channel. A delivery failure (channel
@@ -107,7 +115,14 @@ impl OriginFanoutEmitter {
 
         for chunk in chunks {
             let msg = OutboundMessage::text(self.origin_conversation.clone(), chunk);
-            let report = self.registry.send_reported(&self.origin_channel, msg).await;
+            let report = match &self.derived_origin {
+                Some(receipt) => {
+                    self.registry
+                        .send_derived_origin_reported(&self.origin_channel, msg, receipt.clone())
+                        .await
+                }
+                None => self.registry.send_reported(&self.origin_channel, msg).await,
+            };
             if let Err(e) = report.result {
                 let queued =
                     report.queue == crate::gateway::channel_registry::QueueDisposition::Queued;
@@ -476,9 +491,13 @@ mod tests {
                 .unwrap_or(&file)
                 .to_string_lossy()
                 .replace('\\', "/");
-            // This file's own test module builds two; they are the guard's own
-            // fixtures, not deliveries to a user.
-            if rel == "src/gateway/event_emitter/origin_fanout.rs" {
+            // These files construct fanout fixtures without adding a production
+            // caller. The ingress fixture exercises missing restart authority.
+            if matches!(
+                rel.as_str(),
+                "src/gateway/event_emitter/origin_fanout.rs"
+                    | "src/gateway/channel_registry/binding/ingress/tests.rs"
+            ) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&file) else {
