@@ -1,12 +1,14 @@
 # Loop core roadmap / 循环核心分级路线图
 
-**Status / 状态:** 待批准；仅设计。Pending approval; design only.
+**Status / 状态:** G1–G8 已由用户批准（2026-12-01）；G9、G10 为批准后的增补，待批准。G1–G8 approved; G9 and G10 are an amendment pending approval.
 Baseline / 基线 `9eafe4f89`, branch `loop-core`. 参考 pi `8d91521bf`（`packages/agent/src/agent-loop.ts`、`packages/durable`）。
 下文问题均来自读源码，尚未用测试复现；每阶段先写失败测试，复现不了的条目撤销并记录。 / Findings come from reading source. Each stage starts with a failing test; a finding that does not reproduce is withdrawn and recorded.
 
 ## Intent / 意图
 
 用户没有具体的使用故障，要求对照他人长处、从代码本身找差距来优化 Aleph，并且分级推进、避免顾此失彼。终极目标是 *Everything externally composable is a Capability*；终端、记忆星云图、sandbox、浏览器、computer-use、plugins、skills、MCP 正在其他分支改造。
+
+批准时用户补充了目的：为多线程并行打基础，一个主对话当协调者，把任务拆成多条线程并行跑。据此复查，循环核心对这个目的还欠两件事，即 G9 与 G10。
 
 Goal: every loop rule has one implementation, every tool call gets a definite outcome, and the loop knows no concrete backend.
 
@@ -18,8 +20,8 @@ Goal: every loop rule has one implementation, every tool call gets a definite ou
 
 ## Goals, non-goals, anti-goals / 目标与边界
 
-- 目标：下述阶段 0–4；`src/harness` 保持 12 文件，`CEILING` 只降不升。
-- 非目标：插件树、新 turn/step 事件词表、自动 Safe Replay、Chord 对象层、统一后台任务注册表、错误恢复矩阵（R10 与 FEATURE_LOCATOR §3.1 既有裁决）、EffectClaim producer、事件全量读取的缓存（本机最大会话 1112 事件，Python 解析约 7 ms，不构成问题）。
+- 目标：下述阶段 0–5；`src/harness` 保持 12 文件，`CEILING` 只降不升。
+- 非目标：嵌套协调者（子代理今天一律不得再派子代理，保持一层）、提高默认并发数（每会话 4，上限 64，已可配置）、插件树、新 turn/step 事件词表、自动 Safe Replay、Chord 对象层、统一后台任务注册表、错误恢复矩阵（R10 与 FEATURE_LOCATOR §3.1 既有裁决）、EffectClaim producer、事件全量读取的缓存（本机最大会话 1112 事件，Python 解析约 7 ms，不构成问题）。
 - 反目标：为了行数好看而压缩代码；把规则藏进新抽象；改变工具授权、审批或 journal 语义；与其他 capability 分支争用同一批文件。
 
 ## Approaches / 方案
@@ -45,7 +47,9 @@ Goal: every loop rule has one implementation, every tool call gets a definite ou
 | G5 | 同上 | `think.rs:1340/1344` 设下的原因在 follow-up 后不复位 | 1 |
 | G6 | 单一执行路径 | 串行/并行在 done 回调的输出版本、预算、失败记忆时机、名称修复上分歧 | 2 |
 | G7 | 两层短循环 | `run_turn_internal` 842 行、`run` 429、`dispatch_group` 386、`act_parallel` 254 | 2、3 |
-| G8 | 循环只认工具接口 | harness 六处直接引用 `builtin_tools::bash_jsonl`，`ToolService` 上有 `execute_shell_jsonl` | 0、4 |
+| G8 | 循环只认工具接口 | harness 六处直接引用 `builtin_tools::bash_jsonl`，`ToolService` 上有 `execute_shell_jsonl` | 0、5 |
+| G9 | 工具默认可并行 | `tools/scoped/mod.rs:665`：canonical 工具的调度声明恒为 `Global`，连只读也是；生产绑定了 canonical registry，所以 `act_parallel` 对这些工具走不到。`4c8a1e7de`（2026-10-08）为热替换安全有意如此，两个测试固定了它 | 4 |
+| G10 | 中止自上而下、等待自下而上 | `subagent_spawner/mod.rs:966`：子代理超时直接丢弃 future，不发取消，在途调用没有结局 | 1 |
 
 ## Stages / 阶段
 
@@ -74,6 +78,8 @@ Goal: every loop rule has one implementation, every tool call gets a definite ou
   - follow-up 继续时用专门的清除方法复位原因，不得写 `set_terminate_reason(Completed)`（有守卫测试）。
   - 可见变化：`StopHookHalt`、`MaxOutputTokensExhausted`、`EmptyResponseExhausted` 的 trace 由 `Completed` 变为 `HitLimit`。
 
+- **G10 子代理超时。** 子 harness 用 `req.cancel` 的 child token；超时后先取消它，限时等它收尾，再丢弃，返回的错误文本不变（`"Sub-agent timed out after {}s"`）。宽限必须长于 G2 的 5 秒，取 10 秒；批量派发的 `fanout_deadline` 要容得下它，计划阶段核对。`"sub-agent failed: cancelled"` 被按相等匹配，不得改动。父级取消的既有路径不变。
+
 ### Stage 2 合并 Act
 
 串行与并行共用一条单调用流程：请求与 journal → guardrail → 去重 → 执行 → 预算与持久化 → 回调。差别只剩调度方式。
@@ -86,7 +92,22 @@ Goal: every loop rule has one implementation, every tool call gets a definite ou
 - `run_turn_internal` 按已有编号阶段（组装、调用与恢复、护栏、verifier、落盘、分派）拆为具名方法。veto/Halt 的 assistant、合成 user 与收尾事件，若存储接口支持则改为单事务 `emit_batch`；不支持的实现维持逐条，行为不变。
 - 不新增文件，不新增事件类型；删除被取代的代码与孤立注释，`CEILING` 降到实测值。
 
-### Stage 4 能力接缝
+### Stage 4 恢复 canonical 工具并行
+
+今天的顾虑成立：调度早于 dispatch 捕获当代 handler，调度时的声明管不住之后真正执行的那一代。解法是在 dispatch 复核，不是相信调度：
+
+- 调度时询问当前 handler 的声明，只用于分组。
+- Act 把每个并行调用的已调度声明随调用带到 dispatch（仿照 `CallIdentity` 的任务作用域）。
+- dispatch 捕获 handler、得到最终 `effective_input` 之后、进入 handler 之前，用捕获的 handler 重算声明。两者相等才放行，否则以 `ToolError` 拒绝，未执行，由模型决定是否重试。查不到声明按 `Global` 处理，于是不等、拒绝。
+- 没有随带声明的调用（串行组、单调用）不复核，行为与今天相同。子代理工具、不在允许清单的工具、查不到的工具仍为 `Global`。
+
+这同时覆盖 hook 改写参数后资源范围变大的情形。授权、审批、lease 校验不变；审批等待期间 handler 被替换的情形由已捕获的 handler 与既有 lease 校验负责。
+
+测试：两个只读调用在绑定 canonical registry 的真实 `ScopedToolService` 上确实重叠；调度后换代使声明变宽的，拒绝且 handler 未进入；hook 改写使声明变宽的，同样拒绝；冲突的写仍串行。`tools/scoped/tests.rs:6360` 与 `:7445` 固定了旧行为，须有意改写并在提交说明写理由。
+
+依赖阶段 2。触碰 `tools/scoped/{mod,dispatch}.rs`，门槛与阶段 5 相同。
+
+### Stage 5 能力接缝
 
 私有输入由参数形状判定（任意工具携带 `stdin_profile` 等即命中），不能改成查 descriptor：查不到就会变成放行。方案：
 
@@ -94,7 +115,7 @@ Goal: every loop rule has one implementation, every tool call gets a definite ou
 - `execute_shell_jsonl` 改为中性命名的受保护分派，默认仍然拒绝，Allowlist/MCP 包装继续 fail-closed。
 - 完成后 Stage 0 的例外清单归零。
 
-**门槛：** 该阶段触碰 `tools/scoped/*` 等其他分支的热点文件。开始前 fetch；若终端/Shell 分支尚未合入，则停在 Stage 3 并报告，不抢改。阶段 0–3 的生产改动限于 `src/harness/`，例外为：`subagent_spawner` 文案、`TerminateReason` 上的判据、G2 所需的 `src/session/{service,in_process,reduction,boundary_repair}.rs`。
+**门槛（阶段 4、5）：** 触碰 `tools/scoped/*` 等其他分支的热点文件。开始前 fetch。阶段 4 只在动到的函数与已合入的改动冲突时停下报告；阶段 5 若终端/Shell 分支尚未合入，则停在阶段 4 并报告，不抢改。阶段 0–3 的生产改动限于 `src/harness/`，例外为：`subagent_spawner` 的文案与 G10 超时处理、`TerminateReason` 上的判据、G2 所需的 `src/session/{service,in_process,reduction,boundary_repair}.rs`。
 
 ## Composability contract / 可组合契约
 
@@ -111,7 +132,7 @@ Goal: every loop rule has one implementation, every tool call gets a definite ou
 - 行数：阶段内可以暂时增长，每次提交前必须 ≤ `CEILING`，阶段 1 的增长由 `run()` 出口收敛抵消。基线按守卫口径手工计数为 5517，高于 5501，须先以阶段 0 的实跑为准；若基线已红，阶段 1 结束时必须转绿，不得上调上限。
 - 每阶段：harness、session、orchestrator 相关测试与 `clippy`；阶段 1 另跑 `tools/scoped` 与 subagent 测试。
 - `src/harness/tests/act.rs` 现有的重叠、顺序、延后、取消、未知结局用例须保持绿；除 G1 那条外，修改既有断言需在提交说明里写理由。
-- 阶段 2、3 完成后各做一次独立审阅。真机：隔离目录下的 server，覆盖截断、`/stop`、执行中追加消息。
+- 阶段 2、3、4 完成后各做一次独立审阅。真机：隔离目录下的 server，覆盖截断、`/stop`、执行中追加消息；阶段 4 后加一条：一轮多个只读调用的时间区间确有重叠。
 
 ## Documentation / 文档
 
