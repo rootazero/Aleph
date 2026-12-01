@@ -54,7 +54,29 @@ The verified compact Gateway was 220,051,120 bytes. Four interleaved runs of the
 
 ## Linux desktop package / Linux 桌面包
 
-NSH 0.7.2 构建了 `Aleph-26.9.1-linux-x86_64.tar.gz`，SHA-256 为 `ad7f942ea2f2a75579c939f9d5a3996d3627988351f1f940f6134687c166e200`。在 Hyprland 真机上从解包目录启动 NSH Local 模式。验收核对了包内 Gateway 子进程和 Browser Provider 可执行文件，观察到 `Cold`，用真实 Chromium 打开页面并读取快照后观察到 `Ready`，通过磁盘配置重载得到 `Disabled`，随后观察到零浏览器进程。 / The archive built with NSH 0.7.2 launched on a real Hyprland desktop. The harness identified the Gateway child and the Browser Provider inside the unpacked release, observed `Cold`, opened a page in Chromium and read its snapshot, then observed `Ready`, `Disabled` after config reload, and zero Browser processes. [Linux desktop harness](../../../qa/browser_provider/verify_nsh_linux.py)
+NSH 0.7.2 在 Hyprland 真机上验证了两份发布包。初版 `Aleph-26.9.1-linux-x86_64.tar.gz` 的 SHA-256 为 `ad7f942ea2f2a75579c939f9d5a3996d3627988351f1f940f6134687c166e200`，含紧凑 Gateway 的最终包为 `31e3e54b0395689caa070a23f87666baaee5bccada9030aedce13ed704847670`。两份包均从解包目录启动 NSH Local 模式，经真实 Chromium 打开页面、读取快照，从 `Cold` 进入 `Ready`，通过磁盘配置重载进入 `Disabled`，随后确认浏览器进程归零。
+
+The NSH 0.7.2 archives each launched from the extracted release on a real Hyprland desktop. The harness identified the bundled Gateway and Browser Provider, opened a page in Chromium, read its snapshot, and observed `Cold`, `Ready`, then `Disabled` after config reload with zero Browser processes. The compact Gateway also passed real CDP tools, managed tools, both Browser and Auto PDF rendering, Chrome DevTools MCP Existing Session, CDP-to-Obscura switching, and live Viewer closure on target destruction. [Linux desktop harness](../../../qa/browser_provider/verify_nsh_linux.py)
+
+## macOS desktop package / macOS 桌面包
+
+在 Apple Silicon Mac 上使用 NSH 0.7.2 构建 `Aleph-26.9.1-macos-aarch64.tar.gz`，SHA-256 为 `8094158f08e94a518d07f6e145f20ace75f11147ea42a596318ac6c635587dcd`。验证了本地 ad-hoc 签名、四个 Provider 的独立签名、协议和 SHA-256，并比对归档与包内文件。将应用复制到正常用户安装路径后，实机看到 NSH 主窗口和包内 Gateway，首次空闲时 Browser Provider 未启动。通过原生菜单执行 **Quit Aleph and Stop Server** 后，确认包内 Gateway 退出并释放监听端口。Browser Provider SHA-256 为 `e865c46b4d4594fbbce309881f5b64f9f994591f81a4e580c86696c6d4c305b7`。
+
+The Apple Silicon host built and opened the locally ad-hoc-signed NSH 0.7.2 archive. The fixture verified the independent provider signatures, protocols, checksums and archived contents. The native window opened with the bundled Gateway and zero Browser processes while idle. The native Quit Aleph and Stop Server menu reaped the Gateway and closed its listener.
+
+同一原生包也完成了真实 Chrome 打开页面、读取快照和停用 Browser Provider。另一次停用复现 Darwin 的 `EPERM`：进程已退出但尚未回收时，向其进程组发送信号会返回该错误。Gateway 现先回收已退出的子进程，再等待进程组消失。用 Darwin 上实际退出的子进程执行回归测试通过。 [退出确认](../../../src/gateway/browser_provider/lifecycle.rs)
+
+The native package also opened the fixture in Chrome, read its snapshot, and disabled the Browser Provider. Another run reproduced Darwin's `EPERM` when signaling a group with an exited, unreaped member. The updated Gateway reaps the exited child and waits for the process group to disappear before confirming shutdown. The regression passed against a real exited child on Darwin.
+
+## Windows desktop package / Windows 桌面包
+
+Windows x86_64 真机使用 NSH 0.7.2 生成 `Aleph-26.9.1-windows-x86_64.zip`，SHA-256 为 `01b7933b08aa400c5efc2020a607a383793f3864d28ba7bbde2bff2f92ed2266`。包从当前用户的受信安装目录启动，在已登录的 RDP 桌面出现原生窗口；WebView2 加载实际 Aleph Panel。核对包内 Gateway 的监听端口归属后，观察 Browser Provider 从 `Cold` 到真实 Chrome 打开页面并读取快照的 `Ready`，再通过配置重载进入 `Disabled`，确认 Provider 和私有 Chrome 进程归零。包内 Browser Provider SHA-256 为 `537172b28d9698b051ab129789e18cabdb1d5856f514a7d2fb85de41c604754e`。
+
+The native Windows x86_64 build produced an NSH 0.7.2 ZIP. The extracted app opened a window in the logged-on RDP session, and WebView2 loaded the Aleph Panel. The harness checked local listener ownership against the bundled Gateway, opened a page in real Chrome, read its snapshot, and verified the Provider and private Chrome exited after config reload. The archive was built on a host without Inno Setup and contains the portable application.
+
+配置显式 Viewer origin 后，真机通过一次性配对票据注册设备。经过实际 Agent 工具发布资源、用户确认和帧权限授权，独立 Viewer 收到真实 JPEG。最后确认 Gateway 监听和私有安装的 WebView2 进程均退出。直接调用托管伴侣工具被拒绝，原因是缺少会话上下文。Windows 的托管启动预检还要求当前构建未提供的 AppContainer 和 WFP 约束。 [Windows 托管启动预检](../../../src/sandbox/platforms/windows/managed_launch.rs)
+
+With the isolated Gateway's explicit Viewer origin configured, the native fixture enrolled a device with a one-use ticket. A real Agent tool published the resource. The paired user decided its safety status, granted frame access and received a real JPEG in the standalone Viewer. The Gateway listener and the private install's WebView2 processes were absent after cleanup. A direct managed-companion request was denied for lack of a session context. The Windows managed-launch preflight also requires AppContainer and WFP enforcement absent from the current build.
 
 ## Obscura online provisioning / Obscura 在线安装
 
