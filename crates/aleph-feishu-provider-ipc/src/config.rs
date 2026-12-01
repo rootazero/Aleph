@@ -48,6 +48,53 @@ pub struct FeishuActivation {
     pub app_secret: String,
     pub verification_token: Option<String>,
     pub encrypt_key: Option<String>,
+    pub inbound: InboundProjection,
+    /// Private root provisioned by the parent for this child and generation.
+    pub staging_root: Option<std::path::PathBuf>,
+    pub render_mode: RenderMode,
+}
+
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+pub enum RenderMode {
+    #[default]
+    Auto,
+    Raw,
+    Card,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+pub enum GroupSessionScope {
+    Group,
+    User,
+    Thread,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub enum GroupPolicy {
+    Open,
+    Allowlist(Vec<String>),
+    Disabled,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct InboundProjection {
+    pub channel_id: String,
+    pub dm_allowed: bool,
+    pub group_policy: GroupPolicy,
+    pub require_mention: bool,
+    pub group_session_scope: GroupSessionScope,
+}
+
+impl Default for InboundProjection {
+    fn default() -> Self {
+        Self {
+            channel_id: "feishu".into(),
+            dm_allowed: true,
+            group_policy: GroupPolicy::Disabled,
+            require_mention: true,
+            group_session_scope: GroupSessionScope::Group,
+        }
+    }
 }
 
 impl fmt::Debug for FeishuActivation {
@@ -58,9 +105,15 @@ impl fmt::Debug for FeishuActivation {
 
 impl FeishuActivation {
     pub fn is_valid(&self) -> bool {
-        [&self.app_id, &self.app_secret]
-            .into_iter()
-            .all(|field| !field.trim().is_empty() && field.len() <= 4096)
+        !self.inbound.channel_id.trim().is_empty()
+            && self.inbound.channel_id.len() <= 256
+            && self
+                .staging_root
+                .as_ref()
+                .is_none_or(|root| root.is_absolute())
+            && [&self.app_id, &self.app_secret]
+                .into_iter()
+                .all(|field| !field.trim().is_empty() && field.len() <= 4096)
             && [&self.verification_token, &self.encrypt_key]
                 .into_iter()
                 .all(|field| field.as_ref().is_none_or(|value| value.len() <= 4096))

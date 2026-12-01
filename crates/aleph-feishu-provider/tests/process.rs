@@ -10,12 +10,24 @@ use tokio::{
     time::{timeout, Instant},
 };
 
-const LIMIT: Duration = Duration::from_secs(5);
+mod transport;
+
+const LIMIT: Duration = Duration::from_secs(10);
 
 /// Keep process ownership outside the assertion task. A panic or timeout
 /// closes the fixture's pipes, and the owner still kills and waits if needed.
 async fn fixture<F>(scenario: impl FnOnce(ChildStdin, ChildStdout) -> F, success: bool)
 where
+    F: Future<Output = ()> + Send + 'static,
+{
+    fixture_at(None, scenario, success).await;
+}
+
+async fn fixture_at<F>(
+    platform: Option<std::net::SocketAddr>,
+    scenario: impl FnOnce(ChildStdin, ChildStdout) -> F,
+    success: bool,
+) where
     F: Future<Output = ()> + Send + 'static,
 {
     let mut command = Command::new(env!("CARGO_BIN_EXE_aleph-feishu-provider"));
@@ -28,6 +40,9 @@ where
     #[cfg(windows)]
     if let Some(system_root) = std::env::var_os("SystemRoot") {
         command.env("SystemRoot", system_root);
+    }
+    if let Some(platform) = platform {
+        command.env("ALEPH_FEISHU_TEST_ENDPOINT", platform.to_string());
     }
     let mut child = command.spawn().unwrap();
     let mut assertion = tokio::spawn(scenario(
@@ -110,6 +125,9 @@ fn activation(binding: BindingId, generation: u64) -> Frame {
             app_secret: "fixture-secret".into(),
             verification_token: Some("fixture-token".into()),
             encrypt_key: Some("fixture-key".into()),
+            inbound: Default::default(),
+            staging_root: None,
+            render_mode: Default::default(),
         })),
     }
 }
@@ -162,11 +180,20 @@ async fn actual_child_preflights_with_callback_occupied_and_stops_before_activat
 
 #[tokio::test]
 async fn actual_child_echoes_the_host_generation_and_stops_after_activation() {
-    fixture(
-        |mut writer, mut reader| async move {
+    let platform = transport::Platform::start().await;
+    let callback = transport::free_callback();
+    fixture_at(
+        Some(platform.address),
+        move |mut writer, mut reader| async move {
             let binding = BindingId::fresh();
             let generation = 23;
-            handshake(&mut writer, &mut reader, binding, TransportShape::WebSocket).await;
+            handshake(
+                &mut writer,
+                &mut reader,
+                binding,
+                transport::webhook_shape(callback),
+            )
+            .await;
             write_frame(
                 &mut writer,
                 &activation(binding, generation),
@@ -200,7 +227,11 @@ async fn actual_child_echoes_the_host_generation_and_stops_after_activation() {
                     Effect::DefinitelyUnsent
                 )))
             ));
-            assert_eq!(*connection.health().borrow(), None);
+            let mut health = connection.health();
+            health
+                .wait_for(|health| *health == Some(aleph_feishu_provider_ipc::Health::Ready))
+                .await
+                .unwrap();
             assert!(matches!(
                 connection
                     .call(

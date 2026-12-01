@@ -11,7 +11,7 @@ use std::{io, time::Duration};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use uuid::Uuid;
 
-pub const PROTOCOL_VERSION: u16 = 1;
+pub const PROTOCOL_VERSION: u16 = 2;
 pub const CONTROL_TIMEOUT: Duration = Duration::from_secs(5);
 pub const DELIVERY_TIMEOUT: Duration = Duration::from_secs(15);
 pub const FRAME_LIMIT: usize = 256 * 1024;
@@ -70,7 +70,7 @@ pub enum CoreRequest {
         shape: FeishuConfigShape,
     },
     Activate(FeishuActivation),
-    Send(OutboundMessage),
+    Send(FeishuSend),
     OpenStream {
         stream: StreamId,
         target: BoundReplyTargetWire,
@@ -84,6 +84,20 @@ pub enum CoreRequest {
         text: String,
     },
     Stop,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct FeishuSend {
+    pub message: OutboundMessage,
+    pub attachment: Option<StagedAttachment>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct StagedAttachment {
+    pub id: Uuid,
+    pub size: u64,
+    pub mime_type: String,
+    pub filename: String,
 }
 
 #[derive(Serialize, Deserialize)]

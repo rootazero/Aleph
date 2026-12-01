@@ -36,9 +36,16 @@ for a path empties the mock goes back to answering normally. That is what lets
 one assertion span "rejected twice, then accepted" — a fixed failure could only
 ever prove the client gives up.
 
+`POST /__ws_events` queues base64-encoded protobuf frames for the next binary
+WebSocket session. Endpoint, WebSocket heartbeat/ack, and REST effects appear
+in the same observations file. The mock never records application credentials.
+
 Usage:  mock_lark.py <port> <observations-path>
 """
+import base64
+import hashlib
 import json
+import struct
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -50,6 +57,55 @@ _lock = threading.Lock()
 
 # path -> [directive, ...], consumed oldest-first.
 _injected = {}
+_ws_events = []
+_WS_GUID = b"258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+_WS_CONFIG = {"PingInterval": 1, "ReconnectCount": 4, "ReconnectInterval": 1, "ReconnectNonce": 0}
+
+
+def read_varint(iterator):
+    value = 0
+    for shift in range(0, 70, 7):
+        byte = next(iterator)
+        value |= (byte & 127) << shift
+        if byte < 128:
+            return value
+    raise ValueError("oversized protobuf varint")
+
+
+def protobuf_fields(payload):
+    iterator = iter(payload)
+    while True:
+        try:
+            key = read_varint(iterator)
+        except StopIteration:
+            return
+        tag, wire = key >> 3, key & 7
+        if wire == 0:
+            yield tag, read_varint(iterator)
+        elif wire == 2:
+            length = read_varint(iterator)
+            if length > 1048576:
+                raise ValueError("oversized protobuf field")
+            yield tag, bytes(next(iterator) for _ in range(length))
+        else:
+            raise ValueError("unexpected protobuf wire type")
+
+
+def varint(value):
+    data = bytearray()
+    while value > 127:
+        data.append((value & 127) | 128)
+        value >>= 7
+    data.append(value)
+    return bytes(data)
+
+
+def field(tag, payload):
+    return varint((tag << 3) | 2) + varint(len(payload)) + payload
+
+
+def binary_pong():
+    return bytes((8, 0, 16, 0, 24, 47, 32, 0)) + field(5, field(1, b"type") + field(2, b"pong")) + field(8, json.dumps(_WS_CONFIG).encode())
 
 
 def record(method, path, body, injected=None):
@@ -145,8 +201,72 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             return {"_raw": raw.decode("utf-8", "replace")}
 
+    def _write_ws(self, opcode, payload):
+        size = len(payload)
+        length = bytes((size,)) if size < 126 else (b"\x7e" + struct.pack("!H", size) if size < 65536 else b"\x7f" + struct.pack("!Q", size))
+        self.wfile.write(bytes((0x80 | opcode,)) + length + payload)
+        self.wfile.flush()
+    def _read_ws(self):
+        header = self.rfile.read(2)
+        if len(header) != 2 or not header[1] & 128:
+            raise EOFError()
+        size = header[1] & 127
+        if size in (126, 127):
+            size = struct.unpack("!H" if size == 126 else "!Q", self.rfile.read(2 if size == 126 else 8))[0]
+        if size > 1048576:
+            raise ValueError("oversized WebSocket frame")
+        mask = self.rfile.read(4)
+        payload = self.rfile.read(size)
+        if len(mask) != 4 or len(payload) != size:
+            raise EOFError()
+        return header[0] & 15, bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+    def _serve_ws(self):
+        key = self.headers.get("Sec-WebSocket-Key")
+        if self.headers.get("Upgrade", "").lower() != "websocket" or not key or self.path != "/__lark_ws?device_id=mock-device&service_id=47":
+            return self._reply({"code": 400}, status=400)
+        self.send_response(101)
+        self.send_header("Upgrade", "websocket")
+        self.send_header("Connection", "Upgrade")
+        self.send_header("Sec-WebSocket-Accept", base64.b64encode(hashlib.sha1(key.encode() + _WS_GUID).digest()).decode())
+        self.end_headers()
+        self.close_connection = True
+        record("WS", "/__lark_ws", {"type": "connected"})
+        try:
+            with _lock:
+                frames = list(_ws_events)
+                _ws_events.clear()
+            for payload in frames:
+                self._write_ws(2, payload)
+            while True:
+                opcode, payload = self._read_ws()
+                if opcode == 8:
+                    self._write_ws(8, payload)
+                    return
+                if opcode == 9:
+                    self._write_ws(10, payload)
+                    continue
+                if opcode != 2:
+                    continue
+                fields = list(protobuf_fields(payload))
+                headers = {}
+                for tag, value in fields:
+                    if tag == 5:
+                        pair = dict(protobuf_fields(value))
+                        headers[pair[1].decode()] = pair[2].decode()
+                values = dict(fields)
+                if headers.get("type") == "ping" and values.get(4) == 0:
+                    record("WS", "/__lark_ws", {"type": "ping", "service": values.get(3)})
+                    self._write_ws(2, binary_pong())
+                elif "biz_rt" in headers:
+                    record("WS", "/__lark_ws", {"type": "ack", "sequence": values.get(1), "headers": headers, "response": json.loads(values[8])})
+        except (EOFError, OSError, ValueError, KeyError, RuntimeError, struct.error):
+            pass
+        finally:
+            record("WS", "/__lark_ws", {"type": "closed"})
     def do_GET(self):
         path = self.path.split("?", 1)[0]
+        if path == "/__lark_ws":
+            return self._serve_ws()
         if path == "/__observations":
             try:
                 with open(OBS_PATH) as fh:
@@ -201,9 +321,33 @@ class Handler(BaseHTTPRequestHandler):
                 queue_injection(directive)
             self._reply({"queued": pending_injections()})
             return
-        if self._serve_injection(path, "POST", body):
+        if path == "/__ws_events":
+            try:
+                frames = [base64.b64decode(encoded, validate=True) for encoded in body]
+            except (TypeError, ValueError):
+                return self._reply({"code": 400}, status=400)
+            if len(frames) > 64 or sum(map(len, frames)) > 1048576:
+                return self._reply({"code": 400}, status=400)
+            with _lock:
+                _ws_events[:] = frames
+            return self._reply({"queued": len(frames)})
+        if path == "/callback/ws/endpoint":
+            if (not isinstance(body, dict) or set(body) != {"AppID", "AppSecret"}
+                    or not all(isinstance(value, str) and value for value in body.values())
+                    or self.headers.get("Authorization")):
+                record("POST", path, {"valid": False})
+                return self._reply({"code": 400}, status=400)
+            if self._serve_injection(path, "POST", {"valid": True}):
+                return
+            record("POST", path, {"valid": True})
+            url = f"ws://127.0.0.1:{self.server.server_port}/__lark_ws?device_id=mock-device&service_id=47"
+            return self._reply({"code": 0, "data": {"URL": url, "ClientConfig": _WS_CONFIG}})
+        observation = body
+        if path == "/open-apis/auth/v3/app_access_token/internal" and isinstance(body, dict):
+            observation = {"app_id": body.get("app_id"), "secret_present": bool(body.get("app_secret"))}
+        if self._serve_injection(path, "POST", observation):
             return
-        record("POST", path, body)
+        record("POST", path, observation)
         if path == "/open-apis/auth/v3/app_access_token/internal":
             # `TokenManager::refresh_token` reads code / app_access_token /
             # expire. A short expiry would make the refresher fire mid-run and
@@ -226,7 +370,9 @@ class Handler(BaseHTTPRequestHandler):
                 "data": {"card_id": "card_qa_1"},
             })
             return
-        if path == "/open-apis/im/v1/messages":
+        if path == "/open-apis/im/v1/images":
+            return self._reply({"code": 0, "msg": "ok", "data": {"image_key": "img_qa_1"}})
+        if path == "/open-apis/im/v1/messages" or (path.startswith("/open-apis/im/v1/messages/") and path.endswith("/reply")):
             self._reply({
                 "code": 0,
                 "msg": "ok",
