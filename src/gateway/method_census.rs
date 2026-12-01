@@ -101,6 +101,7 @@ pub(crate) mod tests {
         ("artifacts.list", Class::Open),
         ("artifacts.read_text", Class::Open),
         ("artifacts.read_image", Class::Open),
+        (aleph_protocol::artifact::READ_CHUNK_METHOD, Class::Open),
         ("artifacts.summary", Class::Open),
         ("behavior_config.get", Class::Admin),
         ("behavior_config.update", Class::Admin),

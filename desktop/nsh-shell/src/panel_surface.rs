@@ -52,8 +52,26 @@ thread_local! {
 
 pub(crate) fn register(local_socket: Option<OsString>) {
     if LOCAL_SOCKET.set(local_socket).is_ok() {
+        aleph_panel_ui::install_artifact_saver(|session_key, id| {
+            Box::pin(save_artifact(session_key, id))
+        });
         platform::register();
     }
+}
+
+async fn save_artifact(session_key: String, id: String) -> Result<bool, String> {
+    use nsh_core::{element::host_call, file_dialog::SaveDialog, prelude::pick_save_path};
+
+    let binding = host_call(panel_host::artifact_save::BINDING_METHOD, Value::Null)
+        .await
+        .map_err(|_| "The desktop Panel has stopped")?;
+    let binding = binding.as_str().ok_or("The desktop Panel has stopped")?;
+    let save = panel_host::artifact_save::prepare(binding, session_key, id).await?;
+    let Some(path) = pick_save_path(SaveDialog::new().file_name(save.filename())).await? else {
+        return Ok(false);
+    };
+    save.save(path).await?;
+    Ok(true)
 }
 
 pub(crate) fn registered() -> bool {

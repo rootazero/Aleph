@@ -389,12 +389,34 @@ fn text_field<'a>(value: &'a JsonValue, name: &str) -> &'a str {
         .unwrap_or_default()
 }
 
+type ArtifactSaveFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>;
+type ArtifactSaver = fn(String, String) -> ArtifactSaveFuture;
+static ARTIFACT_SAVER: std::sync::OnceLock<ArtifactSaver> = std::sync::OnceLock::new();
+
+/// Install the desktop host operation for a user-selected artifact destination.
+pub fn install_artifact_saver(saver: ArtifactSaver) {
+    let _ = ARTIFACT_SAVER.set(saver);
+}
+
 /// The Panel model the TSX shell reads: projection, layout and its edits.
 #[module]
 pub struct PanelModel;
 
 #[module]
 impl PanelModel {
+    pub fn native_artifact_save_available() -> bool {
+        ARTIFACT_SAVER.get().is_some()
+    }
+
+    /// Returns false if the user cancels the native save dialog.
+    pub async fn save_native_artifact(session_key: String, id: String) -> Result<bool, String> {
+        let saver = ARTIFACT_SAVER
+            .get()
+            .ok_or("Native file saving is unavailable")?;
+        saver(session_key, id).await
+    }
+
     /// Explain the Gateway policy for transcripts after an unbind.
     pub fn project_channel_unbind_notice() -> String {
         aleph_protocol::projects::UNBIND_KEEPS_TRANSCRIPT_NOTICE.to_owned()

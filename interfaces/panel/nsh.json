@@ -7,6 +7,7 @@
   "capabilities": {
     "picker": true,
     "host": [
+      "aleph.artifactSaveBinding",
       "aleph.rpc", "aleph.pair", "aleph.connect", "aleph.connection", "aleph.initialRoute", "aleph.navigate", "aleph.fontScale",
       "aleph.legacyBrowserPrefs",
       "aleph.downloadArtifact",
