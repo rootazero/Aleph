@@ -135,6 +135,10 @@ pub(crate) async fn is_enabled(metadata: &crate::domain::skill::SkillMetadata) -
 }
 
 impl SkillTurn {
+    pub(crate) fn passive_catalog(&self) -> Option<Arc<super::SkillCatalog>> {
+        super::cached_catalog(&self.provider.shared, &self.context, false)
+    }
+
     pub async fn prepare(
         &self,
         uses_skill_prompt: bool,
