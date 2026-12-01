@@ -975,11 +975,11 @@ impl ExtensionManager {
             // Route to the cheapest correct reload path.
             match effective.change_type {
                 ExtensionChangeType::Skill => {
-                    // SkillWatcher already handles SKILL.md targeted reloads;
-                    // running full reload() here would double-fire.
+                    // The Gateway callback invalidates the Skills provider
+                    // catalog. Skill edits do not require remounting plugins.
                     tracing::trace!(
                         paths = ?effective.changed_paths,
-                        "Extension watcher: skill change deferred to SkillWatcher"
+                        "Extension watcher: reported Skills source change"
                     );
                 }
                 ExtensionChangeType::HooksConfig => {
