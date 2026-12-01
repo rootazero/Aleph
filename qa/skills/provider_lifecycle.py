@@ -1,0 +1,307 @@
+#!/usr/bin/env python3
+"""Run the Linux Skills lifecycle and paired Gateway memory comparison."""
+
+import argparse
+import asyncio
+import hashlib
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import signal
+import statistics
+import sys
+import tempfile
+import time
+
+QA = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(QA / "memory"))
+sys.path.insert(0, str(QA / "channels"))
+from graph_provider_lifecycle import Gateway, connect
+from webhook_provider_lifecycle import Fixtures, HOST, socket_port
+
+MARKER = "SkillsCapabilityQaMarker"
+TARGET = "skills.provider"
+COMPANION = "aleph-skills-provider"
+
+
+def configure(root, port, model_port, count):
+    home = root / "home"
+    aleph = home / ".aleph"
+    config = aleph / "config.toml"
+    workspace = root / "workspace"
+    workspace.mkdir()
+    for index in range(count):
+        skill_id = "skills-qa" if index == 0 else f"zz-skills-qa-{index:04}"
+        directory = aleph / "skills" / skill_id
+        directory.mkdir(parents=True)
+        description = MARKER if index == 0 else f"QA fixture skill {index}"
+        (directory / "SKILL.md").write_text(
+            f"---\nname: {skill_id}\ndescription: {description}\n---\n\n"
+            + "Synthetic skill instructions for memory measurement.\n" * 30,
+            encoding="utf-8",
+        )
+    config.write_text(f'''[gateway]
+host = "{HOST}"
+port = {port}
+[general]
+default_provider = "qa-local"
+[providers.qa-local]
+enabled = true
+verified = true
+protocol = "anthropic"
+base_url = "http://{HOST}:{model_port}"
+api_key = "local-fixture"
+models = ["qa-model"]
+[agents.defaults]
+workspace_root = {json.dumps(str(workspace))}
+[[agents.list]]
+id = "main"
+name = "Skills QA"
+default = true
+model = "qa-model"
+provider = "qa-local"
+[execution]
+prompt_mode = "full"
+''' + "".join(f"\n[{section}]\nenabled = false\n"
+              for section in ("cron", "heartbeat", "mcp", "acp", "evolution", "memory", "strategy")),
+                      encoding="utf-8")
+    env = {key: os.environ[key] for key in ("PATH", "TMPDIR") if key in os.environ}
+    env.update(HOME=str(home), ALEPH_HOME=str(aleph), XDG_CONFIG_HOME=str(home / ".config"),
+               XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
+               RUST_LOG="info", NO_PROXY="localhost,127.0.0.1")
+    return env
+
+
+def stage(root, binary, revision):
+    base = root / "aleph-providers" / "skills"
+    install = base / revision
+    install.mkdir(parents=True)
+    path = install / COMPANION
+    shutil.copy2(binary, path)
+    digest = hashlib.file_digest(path.open("rb"), "sha256").hexdigest()
+    (install / "manifest.json").write_text(json.dumps({
+        "revision": revision, "platform": f"linux-{platform.machine()}",
+        "protocol": 1, "sha256": digest,
+    }), encoding="utf-8")
+    if revision == "qa-v1":
+        (base / "default-revision").write_text(revision + "\n", encoding="utf-8")
+
+
+def descendants(pid):
+    children = set()
+    tasks = Path(f"/proc/{pid}/task")
+    for task in tasks.iterdir():
+        try:
+            children.update(int(child) for child in (task / "children").read_text().split())
+        except FileNotFoundError:
+            continue
+    for child in sorted(children):
+        yield child
+        try:
+            yield from descendants(child)
+        except FileNotFoundError:
+            continue
+
+
+def skill_children(pid):
+    children = []
+    for child in descendants(pid):
+        try:
+            if Path(os.readlink(f"/proc/{child}/exe")).name == COMPANION:
+                children.append(child)
+        except FileNotFoundError:
+            continue
+    return children
+
+
+def memory(pid):
+    keys = {"Pss", "Pss_Anon", "Pss_File", "Rss"}
+    values = {}
+    for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
+        key, _, value = line.partition(":")
+        if key in keys:
+            values[key] = int(value.split()[0])
+    return values
+
+
+async def sample(pid):
+    snapshots = []
+    for _ in range(5):
+        gateway = memory(pid)
+        total = gateway.copy()
+        for child in descendants(pid):
+            try:
+                for key, value in memory(child).items():
+                    total[key] += value
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+        snapshots.append({"gateway": gateway, "tree": total})
+        await asyncio.sleep(0.1)
+    return {kind: {key: {"median": statistics.median(row[kind][key] for row in snapshots),
+                         "min": min(row[kind][key] for row in snapshots),
+                         "max": max(row[kind][key] for row in snapshots)}
+                   for key in snapshots[0][kind]} for kind in snapshots[0]}
+
+
+async def wait_until(predicate, timeout=20):
+    async with asyncio.timeout(timeout):
+        while not predicate():
+            await asyncio.sleep(0.01)
+
+
+async def chat(rpc, fixture, message, expected, *, project=None, marker=MARKER):
+    count = len(fixture.turns)
+    start = time.monotonic()
+    params = {"message": message, "channel": f"gui:skills-qa-{count}"}
+    if project is not None:
+        params["project_root"] = str(project)
+    await rpc.result("chat.send", params)
+    await wait_until(lambda: len(fixture.turns) > count)
+    observed = json.dumps(fixture.turns[count])
+    assert (marker in observed) == expected, observed[:1500]
+    return round((time.monotonic() - start) * 1000, 2)
+
+
+async def patch(rpc, **changes):
+    return await rpc.result("config.patch", {"path": TARGET, "patch": changes,
+                                             "health_check": False, "dry_run": False})
+
+
+async def measure(root, gateway, companion, count, lifecycle):
+    root.mkdir()
+    server = root / "aleph-server"
+    shutil.copy2(gateway, server)
+    if companion:
+        stage(root, companion, "qa-v1")
+        stage(root, companion, "qa-v2")
+    fixture = Fixtures()
+    async with await asyncio.start_server(fixture.handle, HOST, 0) as model:
+        port = socket_port()
+        env = configure(root, port, model.sockets[0].getsockname()[1], count)
+        with (root / "gateway.log").open("wb") as log:
+            started = time.monotonic()
+            process = await asyncio.create_subprocess_exec(
+                str(server), "--port", str(port), "start", "--bundled-content-only",
+                cwd=root, env=env, stdout=log, stderr=log,
+            )
+            try:
+                async with await connect(process, port) as ws:
+                    rpc = Gateway(ws)
+                    await rpc.result("connect", {"client_type": "cli"})
+                    result = {"ready_ms": round((time.monotonic() - started) * 1000, 2)}
+                    assert not skill_children(process.pid)
+                    if companion:
+                        status = await rpc.result("skills.status")
+                        assert status["catalog"] == "dormant", status
+                        assert status["provider"]["state"] == "Cold", status
+                        assert not skill_children(process.pid)
+                    result["cold"] = await sample(process.pid)
+                    result["first_turn_ms"] = await chat(rpc, fixture, "First Skills QA turn", True)
+                    result["first_use"] = await sample(process.pid)
+                    result["warm_turn_ms"] = await chat(rpc, fixture, "Warm Skills QA turn", True)
+                    result["warm"] = await sample(process.pid)
+                    if companion:
+                        running = skill_children(process.pid)
+                        assert len(running) == 1, running
+                        refresh = await rpc.result("skills.refresh")
+                        assert any(row["id"] == "skills-qa" for row in refresh["skills"]), refresh
+                        if lifecycle:
+                            await patch(rpc, provider_revision="missing-revision")
+                            rejected = await rpc.result("skills.status")
+                            assert rejected["provider"]["selected_revision"] == "qa-v1", rejected
+                            assert skill_children(process.pid) == running
+                            replacement = await patch(rpc, provider_revision="qa-v2")
+                            assert TARGET in replacement["live_applied"], replacement
+                            assert not Path(f"/proc/{running[0]}").exists()
+                            running = skill_children(process.pid)
+                            assert len(running) == 1, running
+                        disabled = await patch(rpc, enabled=False)
+                        assert TARGET in disabled["live_applied"], disabled
+                        status = await rpc.result("skills.status")
+                        assert status["catalog"] == "disabled", status
+                        assert not skill_children(process.pid)
+                        assert not Path(f"/proc/{running[0]}").exists()
+                        result["disabled"] = await sample(process.pid)
+                        if lifecycle:
+                            await chat(rpc, fixture, "Disabled Skills QA turn", False)
+                            enabled = await patch(rpc, enabled=True)
+                            assert TARGET in enabled["live_applied"], enabled
+                            assert not skill_children(process.pid)
+                            await chat(rpc, fixture, "Re-enabled Skills QA turn", True)
+                            running = skill_children(process.pid)
+                            assert len(running) == 1, running
+                            crashed = running[0]
+                            os.kill(crashed, signal.SIGKILL)
+                            await wait_until(lambda: not Path(f"/proc/{crashed}").exists())
+                            for _ in range(8):
+                                recovered = await rpc.result("skills.refresh")
+                                if recovered["catalog"] == "ready":
+                                    break
+                                await asyncio.sleep(0.25)
+                            else:
+                                raise AssertionError(f"Skills provider did not recover: {recovered}")
+                            running = skill_children(process.pid)
+                            assert len(running) == 1 and running[0] != crashed, running
+                            result["crash_recovery"] = True
+
+                            private_marker = "SKILLS_QA_WORKSPACE_ALPHA_932C"
+                            projects = [root / "alpha", root / "beta"]
+                            skill = projects[0] / ".aleph" / "skills" / "qa-workspace" / "SKILL.md"
+                            skill.parent.mkdir(parents=True)
+                            skill.write_text(
+                                f"---\nname: qa-workspace\ndescription: {private_marker}\n---\n"
+                                "Use this skill for the private workspace fixture.\n"
+                            )
+                            projects[1].mkdir()
+                            for project in projects:
+                                await rpc.result("projects.add", {"path": str(project), "name": project.name})
+                            await chat(rpc, fixture, "Workspace alpha Skills QA", True,
+                                       project=projects[0], marker=private_marker)
+                            await chat(rpc, fixture, "Workspace beta Skills QA", False,
+                                       project=projects[1], marker=private_marker)
+                            result["workspace_isolation"] = True
+                    await rpc.result("daemon.shutdown")
+                await asyncio.wait_for(process.wait(), 45)
+                assert process.returncode == 0, process.returncode
+                if companion and lifecycle:
+                    assert not Path(f"/proc/{running[0]}").exists()
+                return result
+            finally:
+                if process.returncode is None:
+                    process.kill()
+                    await process.wait()
+
+
+async def run(args, root):
+    for index in range(args.repeats):
+        pairs = [("base", args.base, None), ("branch", args.branch, args.companion)]
+        if index % 2:
+            pairs.reverse()
+        for label, gateway, companion in pairs:
+            if gateway:
+                result = await measure(root / f"{index}-{label}", gateway, companion, args.skills,
+                                       index == 0)
+                print(json.dumps({"trial": index, "build": label, **result}), flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--branch", type=lambda path: Path(path).resolve(), required=True)
+    parser.add_argument("--companion", type=lambda path: Path(path).resolve(), required=True)
+    parser.add_argument("--base", type=lambda path: Path(path).resolve())
+    parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--skills", type=int, default=120)
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args()
+    if args.output:
+        args.output.mkdir(parents=True)
+        asyncio.run(run(args, args.output.resolve()))
+    else:
+        with tempfile.TemporaryDirectory(prefix="aleph-skills-qa-") as path:
+            asyncio.run(run(args, Path(path)))
+
+
+if __name__ == "__main__":
+    main()

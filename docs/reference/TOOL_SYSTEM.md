@@ -287,6 +287,10 @@ Aleph's tool system provides:
 
 **Location**: `src/tools/`, `src/builtin_tools/`
 
+### Skills and Markdown Tools / 技能与 Markdown 工具
+
+`skill_list`, `skill_read` and the Skills management tools use scoped Skills catalog observations in the Gateway. The Skills provider supplies manifest bytes and resources. Core checks invocation policy and applies inline-command consent. Native Markdown CLI declarations can additionally register Tool handlers through `MarkdownSkillRegistryOwner` after passing the existing compiler and admission checks. Provider retirement withdraws those bindings. / Gateway 的技能列表、读取和管理工具使用作用域内的 Skills 目录。提供者返回清单正文和资源，Core 校验调用策略并执行内联命令的同意流程。原生 Markdown CLI 声明通过既有编译器和准入检查后，可经 `MarkdownSkillRegistryOwner` 注册 Tool handler。提供者退出时撤销这些绑定。 [Skills Capability](SKILLS_CAPABILITY.md)
+
 ---
 
 ## AlephTool Trait
