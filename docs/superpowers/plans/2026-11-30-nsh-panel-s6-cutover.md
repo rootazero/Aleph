@@ -234,8 +234,8 @@
 
 ### Task 6 — 分别提交桌面和 Web 默认值 / Switch desktop and Web defaults
 
-- [ ] 所有前置门槛满足后，先提交正式桌面入口及对应打包接线，实装验证三平台 Local/Remote、批准的 Windows 约束和进程生命周期。 / Commit and verify desktop selection and packaging with the accepted Windows restrictions.
-- [ ] 独立提交 Gateway 正式浏览器入口切换，执行 Task 4 正式 URL 矩阵，并在切换后的实际整包复演 Task 5。每个提交附包和验证回执，保留可回退入口和整包。 / Commit the browser default separately and rerun the production URL and rollback matrices against the packaged result.
+- [x] `cf06637ec` 切换发行包和 `just shell-build` 的桌面默认入口。最终整包通过三平台可见窗口、Local 与进程生命周期验证，Windows Local 使用 WebView2。LAN TLS 与保存目标的证据见第 2 项。 / `cf06637ec` selects the native desktop package for releases and `just shell-build`. Final archives passed visible Local window and lifecycle checks on all three platforms. Windows Local uses WebView2. Task 2 records LAN TLS and saved-target evidence.
+- [x] `3e4734f2e` 独立切换内嵌 NSH 资产的 Gateway Web 默认入口。最终整包通过第 4 项正式 URL 和第 5 项安装回退矩阵。两项 Web 开关可独立显式关闭。 / `3e4734f2e` independently selects the NSH Web entry for Gateways with embedded NSH assets. The final packages passed the production URL and installed rollback matrices. Both Web flags can be set to false independently. [最终整包 / Final package](../runs/2026-12-01-nsh-s6-final-package-receipt.md)
 
 ### Task 7 — 依证据退役旧入口 / Retire legacy entry points by evidence
 
