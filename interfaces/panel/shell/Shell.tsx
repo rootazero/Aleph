@@ -583,6 +583,8 @@ function ModuleSlot(props: {
       return <Teams sdk={sdk} />;
     case "aleph:projects":
       return <Projects sdk={sdk} />;
+    case "aleph:terminal":
+      return <Terminal sdk={sdk} />;
     case "aleph:voice":
       return <Voice sdk={sdk} />;
     case "aleph:capabilities":
@@ -625,5 +627,3 @@ function Offline(props: { connection: () => ConnectionState }) {
     </If>
   );
 }
-    case "aleph:terminal":
-      return <Terminal sdk={sdk} />;
