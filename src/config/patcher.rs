@@ -309,7 +309,7 @@ impl ConfigPatcher {
     /// 15. Return `PatchResult`
     pub async fn apply(&self, request: PatchRequest) -> Result<PatchResult> {
         let mut warnings: Vec<String> = Vec::new();
-        let terminal_patch = match request.path.as_str() {
+        let retry_terminal_intent = match request.path.as_str() {
             "policies.terminal.enabled" | "policies.terminal.provider_revision" => true,
             TERMINAL_TARGET => {
                 request.patch.get("enabled").is_some()
@@ -400,7 +400,7 @@ impl ConfigPatcher {
             debug!(path = %request.path, "Config patch is a no-op (empty diff); skipping write");
             let mut result = early_patch_result(top_section, diff, health_check, warnings);
             // Retry an unapplied terminal lifecycle intent without rewriting disk.
-            if terminal_patch {
+            if retry_terminal_intent {
                 let apply = {
                     let cfg = self.config.read().await;
                     let terminal = &cfg.policies.terminal;
@@ -445,7 +445,7 @@ impl ConfigPatcher {
         // latest config, we only mutate the targeted section and preserve
         // concurrent changes to other sections.
         let terminal = self
-            .commit_patch(&request, &top_section, terminal_patch)
+            .commit_patch(&request, &top_section, retry_terminal_intent)
             .await?;
         self.record_mtime().await;
 
@@ -519,7 +519,7 @@ impl ConfigPatcher {
         &self,
         request: &PatchRequest,
         top_section: &str,
-        terminal_patch: bool,
+        retry_terminal_intent: bool,
     ) -> Result<Option<TerminalLiveApply>> {
         let mut config = self.config.write().await;
 
@@ -548,17 +548,36 @@ impl ConfigPatcher {
             return Err(e);
         }
         discovery_authority::config_replaced(&previous, &config);
-        // Publish terminal intent before readers can observe the committed settings.
-        let current = &config.policies.terminal;
-        let pending = terminal_patch
+        // Apply terminal changes before readers can observe the committed settings.
+        Ok(self.apply_terminal_change(
+            &previous.policies.terminal,
+            &config.policies.terminal,
+            retry_terminal_intent,
+        ))
+    }
+
+    fn apply_terminal_change(
+        &self,
+        before: &TerminalConfig,
+        after: &TerminalConfig,
+        retry_intent: bool,
+    ) -> Option<TerminalLiveApply> {
+        let pending = retry_intent
             && self
                 .terminal_source
                 .as_ref()
-                .is_some_and(|source| source.terminal_config_pending(current));
-        Ok(
-            (pending || terminal_intent_changed(&previous.policies.terminal, current))
-                .then(|| self.submit_terminal_intent(current)),
-        )
+                .is_some_and(|source| source.terminal_config_pending(after));
+        if pending || terminal_intent_changed(before, after) {
+            return Some(self.submit_terminal_intent(after));
+        }
+        if before.idle_timeout_seconds == after.idle_timeout_seconds {
+            return None;
+        }
+        let mounted = self.terminal_source.as_ref().is_some_and(|source| {
+            source.update_idle_timeout(after.idle_timeout_seconds);
+            source.manager().is_some()
+        });
+        Some(TerminalLiveApply::immediate(mounted || !after.enabled))
     }
 
     fn submit_terminal_intent(&self, terminal: &TerminalConfig) -> TerminalLiveApply {
@@ -788,8 +807,7 @@ impl ConfigPatcher {
             discovery_authority::config_replaced(&previous, &config);
             let before = &previous.policies.terminal;
             let after = &config.policies.terminal;
-            let terminal =
-                terminal_intent_changed(before, after).then(|| self.submit_terminal_intent(after));
+            let terminal = self.apply_terminal_change(before, after, false);
             (terminal, before != after)
         };
 

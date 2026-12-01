@@ -2253,6 +2253,7 @@ async fn start_server_body(
         &mut server,
         app_config.clone(),
         config_patcher,
+        terminal_source.clone(),
         event_bus.clone(),
         agent_result.multi_registry.clone(),
         auth_bundle.auth_ctx.shared_token_mgr.clone(),

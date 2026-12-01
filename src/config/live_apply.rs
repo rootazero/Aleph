@@ -50,6 +50,10 @@ pub(crate) struct TerminalLiveApply(
 );
 
 impl TerminalLiveApply {
+    pub(crate) fn immediate(landed: bool) -> Self {
+        Self(Ok(None), landed)
+    }
+
     pub(crate) async fn wait(self) -> Result<bool, TerminalResidual> {
         match self.0? {
             Some(receipt) => receipt.wait().await.map(|()| true),
@@ -66,7 +70,11 @@ pub(crate) fn submit_terminal_live(
 ) -> TerminalLiveApply {
     let receipt = match (source, event_bus) {
         (Some(source), Some(_)) => source.submit_terminal_config(terminal, explicit_reload),
-        (Some(source), None) if !terminal.enabled => source.submit_terminal_shutdown(),
+        (Some(source), None) if !terminal.enabled => {
+            let receipt = source.submit_terminal_shutdown();
+            source.update_idle_timeout(terminal.idle_timeout_seconds);
+            receipt
+        }
         _ => Ok(None),
     };
     TerminalLiveApply(receipt, !terminal.enabled)

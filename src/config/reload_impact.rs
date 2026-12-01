@@ -109,6 +109,8 @@ pub(crate) const LIVE_SECTIONS: &[&str] =
 ///     source cleanup and retained flush-driver join complete. Persistence
 ///     alone is not live evidence; identical patches remain no-ops, with
 ///     incomplete application recoverable through explicit `config.reload`.
+///   * `idle_timeout_seconds` — forwarded to the mounted provider runtime in
+///     config write order. A timeout-only edit leaves revision intent intact.
 ///   * `max_sessions` — read fresh at spawn time (deliberately NOT a
 ///     `const`; a bare constant would make the key inert while this list
 ///     advertised it as live).
