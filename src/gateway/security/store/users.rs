@@ -7,7 +7,7 @@ use super::{current_timestamp_ms, SecurityStore};
 
 /// The implicit owner minted on first boot; adopts all pre-existing
 /// single-user data so the single-machine experience is byte-identical.
-pub const OWNER_USER_ID: &str = "u-owner";
+pub use aleph_slot_api::scope_id::OWNER_USER_ID;
 
 pub(crate) const USERS_SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS users (

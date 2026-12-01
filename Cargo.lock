@@ -82,6 +82,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-browser-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-protocol",
+ "aleph-slot-api",
+ "base64 0.23.1",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.1.8+spec-1.1.0",
+]
+
+[[package]]
 name = "aleph-cdp"
 version = "26.9.1"
 dependencies = [
@@ -511,6 +526,7 @@ dependencies = [
  "aes",
  "aes-gcm",
  "aho-corasick",
+ "aleph-browser-provider-ipc",
  "aleph-cdp",
  "aleph-client",
  "aleph-desktop",

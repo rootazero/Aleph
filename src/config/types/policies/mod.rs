@@ -23,6 +23,7 @@
 //! turn_threshold = 15
 //! ```
 
+pub mod browser;
 pub mod capability_constraints;
 pub mod exec_tier;
 pub mod memory;
@@ -40,6 +41,7 @@ pub use exec_tier::{
 // `pub(crate)`, not `pub`: `PLAN_REACHABLE_TOOLS` is a crate-internal
 // derivation source (the side-question floor reads it), not part of this
 // module's external surface — see its doc comment in `exec_tier.rs`.
+pub use browser::BrowserPolicyConfig;
 pub(crate) use exec_tier::PLAN_REACHABLE_TOOLS;
 pub use memory::{CompressionPolicy, MemoryPolicies};
 pub use metrics::MetricsPolicy;
@@ -142,6 +144,10 @@ pub struct PoliciesConfig {
     /// liveness.
     #[serde(default)]
     pub terminal: TerminalConfig,
+
+    /// Browser provider admission and signed revision selection.
+    #[serde(default)]
+    pub browser: BrowserPolicyConfig,
 
     /// How many complete main-session turns a COLD `/btw` side seed carries.
     /// Unset = [`DEFAULT_BTW_FORK_TURNS`]. `0` carries nothing — a side thread
