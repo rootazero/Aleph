@@ -197,7 +197,7 @@ pub struct ScopedToolService {
     /// ([`Self::explicitly_named`]), so the argument-level cards stay. Empty
     /// on every turn that is not a skill's.
     pub(super) pregranted: BTreeSet<String>,
-    pub(super) skill_pregrant: Option<SkillPregrantPolicy>,
+    skill_pregrant: Option<SkillPregrantPolicy>,
     /// Effective execution tier for this turn (global → session → channel
     /// clamp, resolved by the run loop). Consulted by `permission_for` only
     /// for tools no explicit override names, and it reads the tool's DECLARED
