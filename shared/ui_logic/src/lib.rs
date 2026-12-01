@@ -1,4 +1,5 @@
 pub mod browser_viewer;
+pub mod canvas_ops;
 pub mod connection;
 pub mod markdown_stream;
 pub mod nebula;

@@ -29,7 +29,9 @@ use shared_ui_logic::prefs::commands::{
 use shared_ui_logic::prefs::{self, Binding, PanelPrefs, PrefsRepair};
 use shared_ui_logic::transcript::chat_panel::ChatState;
 
+mod canvas;
 mod viewer;
+use canvas::CanvasModel;
 use viewer::ViewerModel;
 
 #[native_module("aleph/panel")]
@@ -38,6 +40,7 @@ fn native(registry: &mut Registry) {
     registry.module::<NebulaModel>();
     registry.class::<ChatModel>();
     registry.class::<BrowserCaptureVad>();
+    registry.class::<CanvasModel>();
     registry.class::<ViewerModel>();
 }
 

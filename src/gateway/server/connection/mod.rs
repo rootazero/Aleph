@@ -212,6 +212,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD,
     "chat.history",
     "canvas.list",
+    "canvas.get",
     "canvas.create",
     "canvas.apply",
     "chat.models.list",
