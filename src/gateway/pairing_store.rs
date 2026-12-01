@@ -63,9 +63,27 @@ pub enum PairingError {
     Expired,
 }
 
+/// A live capture of one channel sender's approval state. The permit is held
+/// only across a synchronous admission decision, never across transport work.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct PairingAuthority(Arc<std::sync::Mutex<bool>>);
+
+impl PairingAuthority {
+    pub(crate) fn permit(&self) -> Option<std::sync::MutexGuard<'_, bool>> {
+        let current = self.0.lock().unwrap();
+        (*current).then_some(current)
+    }
+}
+
+type PairingAuthorities = HashMap<(String, String), std::sync::Weak<std::sync::Mutex<bool>>>;
+
 /// Trait for pairing request storage
 #[async_trait]
 pub trait PairingStore: Send + Sync {
+    #[doc(hidden)]
+    fn capture_authority(&self, channel: &str, sender_id: &str) -> PairingAuthority;
+
     /// Create or get existing pairing request for a sender
     /// Returns (code, `was_created`)
     async fn upsert(
@@ -133,17 +151,32 @@ const DEFAULT_PAIRING_EXPIRY_SECS: u64 = 86_400;
 /// SQLite-based pairing store
 pub struct SqlitePairingStore {
     conn: Arc<Mutex<Connection>>,
+    authorities: std::sync::Mutex<PairingAuthorities>,
     /// Max age (seconds) a pairing code stays approvable; `0` disables expiry.
     expiry_secs: u64,
 }
 
 impl SqlitePairingStore {
+    // Callers hold the pairing connection until the mutation completes. A
+    // capture that creates a replacement authority must read approval through
+    // that same connection, so it cannot authorize from the superseded row.
+    fn invalidate_authority(&self, channel: &str, sender_id: &str) {
+        let mut authorities = self.authorities.lock().unwrap();
+        if let Some(authority) = authorities
+            .remove(&(channel.to_owned(), sender_id.to_owned()))
+            .and_then(|authority| authority.upgrade())
+        {
+            *authority.lock().unwrap() = false;
+        }
+    }
+
     /// Create a new `SQLite` pairing store
     pub fn new(db_path: impl AsRef<Path>) -> Result<Self, PairingError> {
         let conn = crate::utils::sqlite_open::open_sqlite_safe(db_path.as_ref())?;
         Self::init_schema(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            authorities: Default::default(),
             expiry_secs: DEFAULT_PAIRING_EXPIRY_SECS,
         })
     }
@@ -154,6 +187,7 @@ impl SqlitePairingStore {
         Self::init_schema(&conn)?;
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
+            authorities: Default::default(),
             expiry_secs: DEFAULT_PAIRING_EXPIRY_SECS,
         })
     }
@@ -259,6 +293,18 @@ impl SqlitePairingStore {
 
 #[async_trait]
 impl PairingStore for SqlitePairingStore {
+    fn capture_authority(&self, channel: &str, sender_id: &str) -> PairingAuthority {
+        let mut authorities = self.authorities.lock().unwrap();
+        let key = (channel.to_owned(), sender_id.to_owned());
+        if let Some(authority) = authorities.get(&key).and_then(std::sync::Weak::upgrade) {
+            return PairingAuthority(authority);
+        }
+        authorities.retain(|_, authority| authority.strong_count() != 0);
+        let authority = Arc::new(std::sync::Mutex::new(true));
+        authorities.insert(key, Arc::downgrade(&authority));
+        PairingAuthority(authority)
+    }
+
     async fn upsert(
         &self,
         channel: &str,
@@ -397,6 +443,7 @@ impl PairingStore for SqlitePairingStore {
         // must be atomic (a crash between the INSERT and the DELETE would
         // otherwise leave the request pending while the sender is already
         // approved).
+        self.invalidate_authority(channel, &sender_id);
         let tx = conn.transaction()?;
         tx.execute(
             "INSERT INTO approved_senders (channel, sender_id, approved_at, user_id)
@@ -546,6 +593,7 @@ impl PairingStore for SqlitePairingStore {
 
     async fn revoke(&self, channel: &str, sender_id: &str) -> Result<(), PairingError> {
         let conn = self.conn.lock().await;
+        self.invalidate_authority(channel, sender_id);
         conn.execute(
             "DELETE FROM approved_senders WHERE channel = ?1 AND sender_id = ?2",
             params![channel, sender_id],
@@ -570,6 +618,9 @@ impl PairingStore for SqlitePairingStore {
             out
         };
         if !revoked.is_empty() {
+            for (channel, sender) in &revoked {
+                self.invalidate_authority(channel, sender);
+            }
             conn.execute(
                 "DELETE FROM approved_senders WHERE user_id = ?1",
                 params![user_id],
