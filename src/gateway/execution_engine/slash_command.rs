@@ -107,7 +107,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
     /// requires. `execute()`'s safety net, which stamps text other producers
     /// put in a request, calls `Self::stamp_slash_mode_unattested` instead.
     pub async fn stamp_slash_mode(&self, input: &str, metadata: &mut HashMap<String, String>) {
-        self.stamp_slash_mode_in_workspace(input, metadata, None)
+        self.stamp_slash_mode_in_workspace(input, metadata, None, "main")
             .await;
     }
 
@@ -116,8 +116,12 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         input: &str,
         metadata: &mut HashMap<String, String>,
         workspace: Option<&std::path::Path>,
+        agent: &str,
     ) {
-        if self.stamp_mode(input, metadata, workspace, true).await {
+        if self
+            .stamp_mode(input, metadata, workspace, Some(agent))
+            .await
+        {
             super::slash_skill_scope::mark_typed(metadata);
         }
     }
@@ -132,7 +136,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         metadata: &mut HashMap<String, String>,
         workspace: Option<&std::path::Path>,
     ) {
-        self.stamp_mode(input, metadata, workspace, false).await;
+        self.stamp_mode(input, metadata, workspace, None).await;
     }
 
     /// Stamp `/btw` and the slash mode; `true` when this call stamped the
@@ -142,7 +146,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         input: &str,
         metadata: &mut HashMap<String, String>,
         workspace: Option<&std::path::Path>,
-        typed: bool,
+        typed_agent: Option<&str>,
     ) -> bool {
         // Side questions first: they are resolved without the command parser,
         // and they must be stamped even when the parser cell is empty.
@@ -151,7 +155,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             return false;
         }
         let Some(mode_json) = self
-            .try_resolve_slash_command(input, workspace, typed)
+            .try_resolve_slash_command(input, workspace, typed_agent)
             .await
         else {
             return false;
@@ -188,7 +192,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         &self,
         input: &str,
         workspace: Option<&std::path::Path>,
-        typed: bool,
+        typed_agent: Option<&str>,
     ) -> Option<String> {
         let trimmed = input.trim();
         if !trimmed.starts_with('/') {
@@ -198,8 +202,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let parser = self.command_parser.read().await.clone()?;
         let parsed = match parser.parse_in_workspace(trimmed, workspace).await {
             Some(parsed) => parsed,
-            None if typed => parser.resolve_provider_skill(trimmed, workspace).await?,
-            None => return None,
+            None => {
+                parser
+                    .resolve_provider_skill(trimmed, workspace, typed_agent?)
+                    .await?
+            }
         };
 
         let mode_json = crate::gateway::inbound_router::serialize_parsed_command(&parsed)?;

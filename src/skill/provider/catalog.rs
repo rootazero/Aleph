@@ -17,11 +17,16 @@ const MAX_PARTITIONS: usize = 32;
 pub struct SkillContext {
     pub(crate) visibility: VisibilityScope,
     pub(crate) roots: Vec<RootSpec>,
+    pub(super) plugin_revision: Option<u64>,
 }
 
 impl SkillContext {
     pub(crate) fn new(visibility: VisibilityScope, roots: Vec<RootSpec>) -> Self {
-        Self { visibility, roots }
+        Self {
+            visibility,
+            roots,
+            plugin_revision: None,
+        }
     }
 }
 
@@ -93,6 +98,21 @@ impl CatalogCache {
         self.by_scope
             .get(&context.visibility)
             .filter(|catalog| &catalog.context == context)
+            .cloned()
+    }
+
+    pub(super) fn latest_for_roots(&self, context: &SkillContext) -> Option<Arc<SkillCatalog>> {
+        self.order
+            .iter()
+            .rev()
+            .filter_map(|scope| self.by_scope.get(scope))
+            .find(|catalog| {
+                let observed = &catalog.context;
+                observed.visibility.principal == context.visibility.principal
+                    && observed.visibility.workspace == context.visibility.workspace
+                    && observed.plugin_revision == context.plugin_revision
+                    && observed.roots == context.roots
+            })
             .cloned()
     }
 

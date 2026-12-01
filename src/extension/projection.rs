@@ -256,11 +256,13 @@ impl Views {
     /// Returns the projection that was installed, for logging and tests.
     pub(crate) async fn republish_plugin_projections(&self) -> PluginProjection {
         let projection = self.project_plugins().await;
-        // Replace the root declarations before withdrawing any observation that used them.
-        crate::utils::paths::publish_plugin_skill_dirs(projection.plugin_skill_dirs.clone());
+        let publish_roots = || {
+            crate::utils::paths::publish_plugin_skill_dirs(projection.plugin_skill_dirs.clone());
+        };
         if let Some(provider) = crate::skill::provider::current() {
-            provider.invalidate(crate::skill::provider::SkillCatalogChange::All);
+            provider.replace_plugin_roots(publish_roots);
         } else {
+            publish_roots();
             let skill_dirs = self
                 .discovery
                 .discover_skill_dirs()

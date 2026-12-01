@@ -127,6 +127,20 @@ pub struct CommandParser {
     tool_registry: Arc<ToolCatalog>,
 }
 
+pub(crate) async fn provider_skill_is_invocable(
+    entry: &crate::skill::provider::SkillEntry,
+) -> bool {
+    let metadata = &entry.summary.metadata;
+    metadata.is_user_invocable()
+        && !metadata.id.as_str().is_empty()
+        && metadata
+            .id
+            .as_str()
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        && crate::skill::provider::is_enabled(metadata).await
+}
+
 impl CommandParser {
     /// Create a new command parser backed by `ToolCatalog`
     #[must_use]
@@ -191,6 +205,7 @@ impl CommandParser {
         &self,
         input: &str,
         workspace: Option<&std::path::Path>,
+        agent: &str,
     ) -> Option<ParsedCommand> {
         use crate::skill::provider::{SkillAccess, SkillContext};
 
@@ -205,15 +220,16 @@ impl CommandParser {
             return None;
         }
         let provider = crate::skill::provider::current()?;
-        let context = SkillContext::authorized(workspace, None, None);
+        let context = SkillContext::authorized(workspace, Some(agent), None);
         let catalog = provider
             .catalog(&context, SkillAccess::Explicit)
             .await
             .ok()?;
-        let entry = catalog.entries.iter().find(|entry| {
-            entry.summary.metadata.id.as_str() == id && entry.summary.metadata.is_user_invocable()
-        })?;
-        if !crate::skill::provider::is_enabled(&entry.summary.metadata).await {
+        let entry = catalog
+            .entries
+            .iter()
+            .find(|entry| entry.summary.metadata.id.as_str() == id)?;
+        if !provider_skill_is_invocable(entry).await {
             return None;
         }
         let metadata = &entry.summary.metadata;

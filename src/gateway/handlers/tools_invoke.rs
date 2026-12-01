@@ -229,13 +229,10 @@ where
         );
     }
 
+    let resolved_id = params.agent_id.as_deref().unwrap_or("main");
     // Allowlist gate — applied only when caller supplied an agent registry.
     if let Some(ref agents) = agents {
-        let resolved_id = params
-            .agent_id
-            .clone()
-            .unwrap_or_else(|| "main".to_string());
-        let agent_def = match agents.get(&resolved_id) {
+        let agent_def = match agents.get(resolved_id) {
             Some(d) => d,
             None => {
                 return JsonRpcResponse::error(
@@ -285,25 +282,36 @@ where
     let name = params.tool_name.clone();
     let cancel = tokio_util::sync::CancellationToken::new();
     let _caller_interest = cancel.clone().drop_guard();
-    let owner = tokio::spawn(crate::memory::runtime::carry(async move {
-        let result = journal
-            .clone()
-            .invoke_registry(registry.as_ref(), &name, arguments, || {
-                if cancel.is_cancelled() {
-                    return Err(crate::tools::service::ToolError::Cancelled { name: name.clone() });
-                }
-                if policy.is_configured(&capability_id) {
-                    return Err(crate::tools::service::ToolError::PermissionDenied {
-                        name: name.clone(),
-                        reason: "the capability now requires controlled dispatch".into(),
-                    });
-                }
-                Ok(())
-            })
-            .await?;
-        journal.finish_operation(result.is_ok()).await?;
-        Ok(result)
-    }));
+    let owner = tokio::spawn(crate::memory::runtime::carry(
+        crate::skill::provider::scope_explicit_invocation(
+            matches!(
+                name.as_str(),
+                "skill_list" | "skill_read" | "skill_status" | "skill_manage" | "skill_install"
+            )
+            .then_some(resolved_id),
+            async move {
+                let result = journal
+                    .clone()
+                    .invoke_registry(registry.as_ref(), &name, arguments, || {
+                        if cancel.is_cancelled() {
+                            return Err(crate::tools::service::ToolError::Cancelled {
+                                name: name.clone(),
+                            });
+                        }
+                        if policy.is_configured(&capability_id) {
+                            return Err(crate::tools::service::ToolError::PermissionDenied {
+                                name: name.clone(),
+                                reason: "the capability now requires controlled dispatch".into(),
+                            });
+                        }
+                        Ok(())
+                    })
+                    .await?;
+                journal.finish_operation(result.is_ok()).await?;
+                Ok(result)
+            },
+        ),
+    ));
     let outcome = match owner.await {
         Ok(Ok(outcome)) => outcome.map_err(|error| match error {
             crate::tools::service::ToolError::Execution { cause, .. } => cause,

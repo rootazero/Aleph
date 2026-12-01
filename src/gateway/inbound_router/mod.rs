@@ -1162,9 +1162,18 @@ impl InboundMessageRouter {
                                 );
                                 !decision.gating_enabled || decision.allowed
                             });
-                        if skill_allowed {
+                        if skill_allowed && ctx.session_key.is_interactive() {
+                            let workspace = ctx.workspace.clone().or_else(|| {
+                                self.channel_policy
+                                    .get(ctx.message.channel_id.as_str())
+                                    .and_then(|policy| policy.resolved_default_workspace())
+                            });
                             if let Some(mode_json) = parser
-                                .resolve_provider_skill(slash_text, None)
+                                .resolve_provider_skill(
+                                    slash_text,
+                                    workspace.as_deref(),
+                                    ctx.session_key.agent_id(),
+                                )
                                 .await
                                 .as_ref()
                                 .and_then(serialize_parsed_command)

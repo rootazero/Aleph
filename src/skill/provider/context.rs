@@ -56,7 +56,10 @@ impl SkillContext {
             session: session.map(|name| SessionKey::with_name("aleph", "", Some(name))),
             ..Default::default()
         };
-        Self::new(visibility, authorized_roots(project.as_deref(), agent))
+        let plugin_revision = super::current().map(|provider| provider.plugin_revision());
+        let mut context = Self::new(visibility, authorized_roots(project.as_deref(), agent));
+        context.plugin_revision = plugin_revision;
+        context
     }
 }
 
