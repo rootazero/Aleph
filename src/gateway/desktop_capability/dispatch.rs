@@ -672,9 +672,11 @@ mod tests {
             Some("paired-test".into()),
             Some("operator".into()),
             super::super::PAIRED_DESKTOP_PRINCIPAL.scope(Some(principal), async {
-                let request = JsonRpcRequest::new(wire::SESSION_OPEN, Some(json!({})), Some(json!(1)));
+                let request =
+                    JsonRpcRequest::new(wire::SESSION_OPEN, Some(json!({})), Some(json!(1)));
                 let opened: DesktopResponse =
-                    serde_json::from_value(handlers.handle(&request).await.result.unwrap()).unwrap();
+                    serde_json::from_value(handlers.handle(&request).await.result.unwrap())
+                        .unwrap();
                 let session_id = &opened.data.unwrap()["session_id"];
                 let request = JsonRpcRequest::new(
                     wire::WINDOWS,
@@ -682,14 +684,19 @@ mod tests {
                     Some(json!(2)),
                 );
                 let result: DesktopResponse =
-                    serde_json::from_value(handlers.handle(&request).await.result.unwrap()).unwrap();
+                    serde_json::from_value(handlers.handle(&request).await.result.unwrap())
+                        .unwrap();
                 assert!(result.error.is_none(), "{:?}", result.error);
                 assert_eq!(result.data, Some(json!({ "windows": [] })));
 
                 assert!(canonical.unregister(TOOLS[0]).is_some());
                 let result: DesktopResponse =
-                    serde_json::from_value(handlers.handle(&request).await.result.unwrap()).unwrap();
-                assert_eq!(result.error.unwrap().code, DesktopErrorCode::CapabilityUnavailable);
+                    serde_json::from_value(handlers.handle(&request).await.result.unwrap())
+                        .unwrap();
+                assert_eq!(
+                    result.error.unwrap().code,
+                    DesktopErrorCode::CapabilityUnavailable
+                );
             }),
         )
         .await;

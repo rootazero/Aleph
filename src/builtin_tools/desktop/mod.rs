@@ -803,7 +803,9 @@ Pythonic action script — UI-TARS-finetuned models can emit `script` containing
         // a successful observation may have started this generation already.
         if args.action != "batch" {
             let needs_native_target = classify_approval(&args).is_some();
-            if let Err(error) = crate::capability::computer_use::ensure_current_call(needs_native_target).await {
+            if let Err(error) =
+                crate::capability::computer_use::ensure_current_call(needs_native_target).await
+            {
                 return Ok(DesktopOutput::failed(error.to_string()));
             }
         }
