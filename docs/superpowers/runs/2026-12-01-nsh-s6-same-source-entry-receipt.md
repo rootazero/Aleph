@@ -69,3 +69,33 @@ The Cores in the replacement and restored directories also verified a real SQLit
 | Previously paired member round trip | `5a7e000afd5dc507045471eaa5c73de8954e258f41cbe1d5dc73bf39c4c541b6` |
 
 这组证据对应显式启用的候选根入口。切换后的实装回退见 S6 计划。 / These results cover the explicitly enabled candidate root. Installed rollback after the default changes is tracked in the S6 plan.
+
+## PVE 同源整包、开发签名与数据恢复 / Same-source PVE archives, development signing and data restoration
+
+Windows-test 在 `zou` 的 Session 1 Limited 桌面从已校验 ZIP 启动 Local WebView2、发送 Chat 并关闭窗口。Ubuntu 24.04 amd64 构建产物在 Debian 13.8 x86_64 的隔离 GTK 桌面启动原生 Panel，接受 Chat 输入，关闭后回收其 Core。临时构建 swap 已释放。Debian 的 Terminal 用例在私有目录解包，目录所有权符合 provider 安装策略，真实 Chromium 完成输入、重连、重新附着和关闭。连续两次 `pty.spawn` 均到达包内 provider，Gateway 正常退出。
+
+Windows-test launched Local WebView2 from the verified ZIP in `zou`'s Limited Session 1, sent Chat and closed the window. Debian 13.8 x86_64 launched the Ubuntu 24.04 amd64 archive in an isolated GTK desktop, accepted Chat input and reaped its Core after closing. The temporary build swap was removed. The Debian Terminal fixture extracted the archive under a private directory that satisfied the provider's ownership policy. Chromium exercised input, reconnect, reattachment and close. Both `pty.spawn` calls reached the packaged provider, and the Gateway exited cleanly.
+
+同一份三平台开发清单通过 NSH 0.7.2 校验，Debian 和 Windows 各自执行安装替换和完整目录恢复。随后用两份实装 Core 测试同一 SQLite 会话及升级前已配对的 member，覆盖候选续写、旧 Core 原地回退、候选重启与恢复旧整包和停机数据快照。Debian 系统 Python 的 SQLite 3.46.1 在回退检查中无法读取 `sessions.db` 的 `quick_check`。使用从锁定的 `libsqlite3-sys 0.38.2` 编译的检查器后，全程 `quick_check` 与 Core RPC 读回均通过。Windows 验证脚本在恢复前显式关闭自己的 SQLite 连接。
+
+The same three-platform development manifest passed NSH 0.7.2 verification. Debian and Windows each applied the replacement and restored the complete previous installation. Tests then used the actual installed Cores to check a SQLite conversation and a member paired before the update. They covered candidate continuation, in-place rollback, candidate restart and restoration of the prior package and stopped data snapshot. Debian's system Python SQLite 3.46.1 could not run `quick_check` on `sessions.db` during the rollback check. The checker compiled from the locked `libsqlite3-sys 0.38.2` passed every `quick_check` alongside the Core RPC reads. The Windows fixture explicitly closed its SQLite connections before restoring the snapshot.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Windows x64 archive | `597e118b4ccc178080be8d5d5514bebc322e94147409d31ffadab72d748a6ce6` |
+| Windows x64 packaged Core | `c29cf223cf2e88ec76864098a51339136cfad36627e170b6e7daa398163c5e4f` |
+| Windows x64 packaged host | `3ca8318385330181870d4f4aa9f4c2be006c8786dabf095136db4919a2b722fa` |
+| Windows visible Local report | `41c2f60942e1d5acffbad9e7f11cd8d9fa3bf1f8a0fd157378321c143f31d466` |
+| Ubuntu amd64 archive | `3ce04debe052d4b2a7573e68e75507a0999c073ba4735aca42c26966676c2f46` |
+| Ubuntu amd64 packaged Core | `46cf0946c8eb4195c92e72f820e8385254fa7b36fa37ca0d575bdb36f1cf7ed7` |
+| Debian GTK transcript | `bbc68a19bba1e37a182f2699656ef3a5f756d630b344f6b9bccc1aafa3064b95` |
+| Debian Terminal transcript | `4db61b42b44080d109252f472b3d6eef9c70978c6059d9ed70a6d5b614f63ff7` |
+| Terminal embedded Leptos Wasm | `10d0d6317cb93404c800113bcd96fc06db9c0dea25f0d705930236e1f7b286e3` |
+| Three-platform development manifest | `fa62b1fc8a7ab1787386be77ef41e3f92c2c073c921d9697aee2d9c2a7ed4373` |
+| Development manifest signature | `442c0ae5db8112bf1ba1271f13a0253cb5308c366fbf390cac5e86dc6542e2aa` |
+| Windows updater transcript | `e630d450a4ebcf4eedc263142d8b9d7fee5e241a56e264e70cebce0048aa7343` |
+| Debian updater transcript | `6ee8d35e827a89a5fc74a4efb9f5d1fc80e730de8177aada89116be0e18ada4a` |
+| Windows SQLite conversation round trip | `8979503c53d65c59f9b7b522181d4f8ade954395e8d79ec20b356cff35a099a6` |
+| Windows previously paired member round trip | `6af6c906489c0c0bfc2f6f249362f860173b41d8030868f60f77b50b69b052d6` |
+| Debian SQLite conversation round trip | `8e644c62f9803243cb38b939aff266ad6569dd52b335885a00d1973612150c0f` |
+| Debian previously paired member round trip | `0ca4f9c78cdfc48d479eb748fe8f0d95d013da66cf590b607a4b6013d01a0224` |
