@@ -28,3 +28,14 @@
 | GTK transcript | `54c4b88bd0c0d45e088647b7d41e8ec0c2ba1954aa042a54552f3784f350c0c0` |
 
 `same-source-stage-dir` 下的 `debian-save-v13.exit` 记录退出 `0`。 / `debian-save-v13.exit` under `same-source-stage-dir` records exit `0`.
+
+## Windows-test 最终整包 / Final Windows-test archive
+
+`zou` Session 1 用最终 ZIP 连接独立 loopback Core。真实 Chat 归档 44 字节附件后，Remote 原生会话文件打开两次 Windows Save As。第一次取消，原路径无输出且按钮恢复。第二次向系统文件名控件提交选定目的地，关闭后读回字节一致，无临时文件。关闭了测试进程和监听端口。 / Under `zou` in Session 1, the final ZIP connected to an isolated loopback Core. A real Chat archived a 44-byte attachment. Two system Save As attempts verified cancellation, recovery of the Save button, byte-identical output at the chosen path and removal of staging files. Fixture processes and listeners closed.
+
+| 项目 / Item | SHA-256 |
+| --- | --- |
+| Fixture and saved file | `bf1a21bef1847c986db088c3fb728489afa578ae617e92724749a17bf81deed3` |
+| Windows transcript | `f1c4d66579eb7ba94973d1895444b0797dbb9d02b3b30639fdb250dfb86f771b` |
+
+[最终整包与 Core / Final ZIP and Core](2026-12-01-nsh-s6-final-package-receipt.md)
