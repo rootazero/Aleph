@@ -2,6 +2,7 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
 
 use aleph_skills_provider_ipc::{MAX_MANIFEST_BYTES, RootLayout, manifest_digest};
 
@@ -37,16 +38,16 @@ pub(crate) enum ManagementError {
 }
 
 pub(crate) struct Management<'a> {
-    provider: &'a SkillsProvider,
+    provider: &'a Arc<SkillsProvider>,
     context: SkillContext,
 }
 
 impl<'a> Management<'a> {
-    pub(crate) fn global(provider: &'a SkillsProvider) -> Self {
+    pub(crate) fn global(provider: &'a Arc<SkillsProvider>) -> Self {
         Self::scoped(provider, SkillContext::authorized(None, None, None))
     }
 
-    pub(crate) fn scoped(provider: &'a SkillsProvider, context: SkillContext) -> Self {
+    pub(crate) fn scoped(provider: &'a Arc<SkillsProvider>, context: SkillContext) -> Self {
         Self { provider, context }
     }
 
