@@ -385,6 +385,11 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   listeners.get("popstate")();
   assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "trace" });
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "trace" } });
+  assert.deepEqual(await host.call("aleph.navigate", { section: "extensions" }), { result: null });
+  assert.equal(env.location.hash, "#/extensions");
+  listeners.get("popstate")();
+  assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "extensions" });
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "extensions" } });
   assert.deepEqual(await host.call("aleph.navigate", { section: "overview", replace: true }), { result: null });
   assert.equal(env.location.hash, "#/dashboard/overview");
   assert.deepEqual(await host.call("aleph.navigate", { section: null, replace: true }), { result: null });
