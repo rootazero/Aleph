@@ -12,6 +12,30 @@ import { UsageMetrics } from "./UsageMetrics";
 
 type Health = { status?: string };
 
+function Tasks(props: { sdk: PanelSdk; onClose: () => void }) {
+  const tab = signal<"cron" | "heartbeat">("cron");
+  return (
+    <View class="flex-1">
+      <View class="flex-row gap-2 border-b border-border p-3">
+        <Button
+          class="rounded-md border border-border px-3 py-2 selected:bg-accent"
+          role="tab" selected={tab() === "cron"} onPress={() => tab.set("cron")}
+        >
+          <Text>Cron</Text>
+        </Button>
+        <Button
+          class="rounded-md border border-border px-3 py-2 selected:bg-accent"
+          role="tab" selected={tab() === "heartbeat"} onPress={() => tab.set("heartbeat")}
+        >
+          <Text>Heartbeat</Text>
+        </Button>
+      </View>
+      <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} onClose={props.onClose} /></If>
+      <If when={tab() === "heartbeat"}><Heartbeat sdk={props.sdk} onClose={props.onClose} /></If>
+    </View>
+  );
+}
+
 export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null }) {
   const { sdk } = props;
   const health = signal<Health | null>(null);
@@ -21,7 +45,7 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
   const requested = props.route
     ? route && "section" in route ? route.section : null
     : sdk.intent()?.section;
-  const sections: DashboardSection[] = ["overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace"];
+  const sections: DashboardSection[] = ["overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks"];
   const initialSection = sections.includes(requested as DashboardSection) ? requested as DashboardSection : "overview";
   const section = signal<DashboardSection>(initialSection);
   const openSection = (next: DashboardSection) => {
@@ -85,7 +109,8 @@ export function Overview(props: { sdk: PanelSdk; route?: () => PanelRoute | null
         </Scroll>
       </If>
       <If when={section() === "runtimes"}><Runtimes sdk={sdk} onClose={closeSection} /></If>
-      <If when={section() === "jobs"}><ScheduledJobs sdk={sdk} onClose={closeSection} /></If>
+      <If when={section() === "jobs"}><Tasks sdk={sdk} onClose={closeSection} /></If>
+      <If when={section() === "tasks"}><Tasks sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "heartbeat"}><Heartbeat sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "trace"}><AgentTrace sdk={sdk} onClose={closeSection} /></If>
       <If when={section() === "usage"}><UsageMetrics sdk={sdk} onClose={closeSection} /></If>
