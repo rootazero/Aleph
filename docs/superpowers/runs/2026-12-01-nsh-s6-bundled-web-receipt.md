@@ -19,3 +19,15 @@ The local isolated build enabled `bundled-web-panel`, omitted `panel_web_dir` an
 | Trusted proxy TLS · 1100 | `c6f449675bcc4a3fd0f84377dad87dcce552a867297d39fd7fa11e517b5cad3a` |
 
 隔离构建以 `1cb2dcc14` 为底。工作流 YAML 通过解析，打包脚本通过 Bash 语法检查。三平台正式候选包仍需按当前提交构建、签名并复验。 / The isolated build is based on `1cb2dcc14`. The workflow YAML and Bash script passed syntax checks. The three packaged release candidates still require a build, signature and verification from the selected source.
+
+## 增量重建 / Incremental rebuild
+
+使用仓库锁定的 `rust-embed` 8.13.0，在同一个 Cargo 目标目录验证资源更新。旧构建脚本复用可执行文件，漏掉新增的嵌套资源。启用 `bundled-web-panel` 时跟踪整个资源目录后，增量构建内嵌新增和更新的字节，并移除旧文件。
+
+An isolated release fixture used the repository's locked `rust-embed` 8.13.0 and reused one Cargo target directory. The original build script reused the executable and omitted a newly added nested asset. Tracking the asset directory when `bundled-web-panel` is enabled let the incremental build embed the new and updated bytes and remove the deleted file.
+
+| 运行输出 / Run output | SHA-256 |
+| --- | --- |
+| Missing new asset with the original script | `0ad783cbc77e43583cfe5ce94e8d47dde852f4aa88c4d1b68c1e58c6fbf4e4dc` |
+| Added and removed assets with directory tracking | `bf3cb0bcaaebec6302f296c972fedd7d11a860349ccef44a671888061904f453` |
+| Nested content update with directory tracking | `718c6bb88cdb07bc3e8ed2f1f958cc8c6b3d2ce0686894d8840fd0734267c382` |
