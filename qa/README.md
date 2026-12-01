@@ -6,6 +6,24 @@ provider** and drive it through a real surface. They are not part of
 are timing-shaped. Run them by hand when a round's claim is about *runtime*
 behaviour that a unit test can only assert about a pure function.
 
+### Skills provider lifecycle and memory / 技能提供者生命周期与内存
+
+Run the Linux fixture with Python 3 and `websockets` installed. It stages the provided binaries and creates private profiles, project roots and a local model endpoint. / 在安装了 `websockets` 的 Linux Python 3 环境运行。夹具会暂存指定二进制，并创建隔离的配置、项目根目录和本地模型端点。
+
+```bash
+python3 qa/skills/provider_lifecycle.py \
+  --branch /path/to/branch/aleph-server \
+  --companion /path/to/aleph-skills-provider \
+  --base /path/to/base/aleph-server \
+  --repeats 3 --skills 120 --output /path/to/new-output-directory
+```
+
+Omit `--base` and use `--repeats 1` for the branch lifecycle check alone. With `--base`, build both versions with the same profile and flags. The fixture alternates trial order and reports JSON lines with first-request latency, Gateway and process-tree PSS, and anonymous and file-backed PSS. It drives a separate branch lifecycle run after the paired samples. / 仅验证分支生命周期时，省略 `--base` 并使用 `--repeats 1`。做配对对照时，两份二进制使用相同的构建配置和参数。夹具交替安排运行顺序，以逐行 JSON 输出首轮延迟、Gateway 与进程树 PSS，以及匿名和文件映射 PSS。配对采样后另跑一次分支生命周期验证。
+
+[Fixture](skills/provider_lifecycle.py) · [Skills Capability](../docs/reference/SKILLS_CAPABILITY.md)
+
+### Other fixtures / 其他夹具
+
 ```bash
 ./qa/busy_input/run.sh burst-drain   # §4.8 Round-9 wake edge, RPC face
 ./qa/busy_input/run.sh interrupt     # §4.8 Round-8 ①, channel inbound
