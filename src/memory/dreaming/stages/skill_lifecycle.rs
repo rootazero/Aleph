@@ -34,7 +34,8 @@ use chrono::{DateTime, Utc};
 
 use crate::error::AlephError;
 use crate::memory::dreaming::DreamContext;
-use crate::skill::{default_skill_dirs, SkillState, UsageStore};
+use crate::skill::provider::passive_usage_roots;
+use crate::skill::{SkillState, UsageStore};
 
 use super::DreamStage;
 
@@ -58,7 +59,7 @@ impl DreamStage for SkillLifecycleStage {
     }
 
     async fn execute(&self, ctx: DreamContext) -> Result<DreamContext, AlephError> {
-        let dirs = default_skill_dirs();
+        let dirs = passive_usage_roots();
         if dirs.is_empty() {
             tracing::debug!("SkillLifecycle: no skill dirs registered; nothing to age");
             return Ok(ctx);

@@ -425,6 +425,19 @@ pub fn parse_skills_dir(
     rel_path: &str,
     plugin_id: &str,
 ) -> Result<Vec<CapabilityDeclaration>> {
+    if crate::skill::provider::current().is_some() {
+        let directory = base.join(rel_path);
+        if !directory.is_dir() {
+            return Ok(Vec::new());
+        }
+        return Ok(vec![CapabilityDeclaration::Skill(SkillRegistration {
+            name: format!("skill-root:{rel_path}"),
+            plugin_id: plugin_id.to_owned(),
+            skill_type: crate::extension::types::SkillType::Skill,
+            source_path: directory,
+            ..Default::default()
+        })]);
+    }
     scan_component_dir(
         base,
         rel_path,
@@ -450,6 +463,17 @@ pub(super) fn parse_skill_registration(
     plugin_id: &str,
     skill_type: crate::extension::types::SkillType,
 ) -> Result<CapabilityDeclaration> {
+    if skill_type == crate::extension::types::SkillType::Skill
+        && crate::skill::provider::current().is_some()
+    {
+        return Ok(CapabilityDeclaration::Skill(SkillRegistration {
+            name: default_name.to_owned(),
+            plugin_id: plugin_id.to_owned(),
+            skill_type,
+            source_path: md_path.to_path_buf(),
+            ..Default::default()
+        }));
+    }
     let content = inputs::read_to_string(md_path)
         .with_context(|| format!("Failed to read {}", md_path.display()))?;
     let (fm, body): (SkillFm, String) = parse_frontmatter(&content, md_path)?;

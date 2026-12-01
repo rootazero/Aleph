@@ -426,9 +426,19 @@ impl HandlerRegistry {
         registry.register("services.status", services::handle_status);
 
         // Mounted terminal handlers replace these static registrations.
-        for method in ["pty.input", "pty.resize", "pty.close", "pty.list", "pty.attach"] {
+        for method in [
+            "pty.input",
+            "pty.resize",
+            "pty.close",
+            "pty.list",
+            "pty.attach",
+        ] {
             registry.register(method, |request| async move {
-                JsonRpcResponse::error(request.id, INTERNAL_ERROR, "terminal source unavailable".to_owned())
+                JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    "terminal source unavailable".to_owned(),
+                )
             });
         }
 
@@ -556,6 +566,7 @@ impl HandlerRegistry {
 
         // Unified skill management (via SkillSystem)
         registry.register("skills.status", skills::handle_status);
+        registry.register("skills.refresh", skills::handle_refresh);
         registry.register("skills.update", skills::handle_update);
         registry.register("skills.install_dep", skills::handle_install_dep);
         registry.register("skills.remove", skills::handle_remove);
@@ -1364,7 +1375,10 @@ impl HandlerRegistry {
                 panel_capabilities::project_teams(result);
             }
             if ["projects.list", "projects.get"].iter().all(|method| {
-                matches!(self.handlers.get(*method), Some(RegisteredHandler::Plain(_)))
+                matches!(
+                    self.handlers.get(*method),
+                    Some(RegisteredHandler::Plain(_))
+                )
             }) {
                 panel_capabilities::project_projects(result);
             }
@@ -1669,6 +1683,7 @@ mod tests {
     fn test_skill_system_handlers_registered() {
         let registry = HandlerRegistry::new();
         assert!(registry.has_method("skills.status"));
+        assert!(registry.has_method("skills.refresh"));
         assert!(registry.has_method("skills.update"));
         assert!(registry.has_method("skills.install_dep"));
         assert!(registry.has_method("skills.remove"));

@@ -40,6 +40,7 @@ fn catalog_shape_and_document_share_one_identity() {
     let summary = SkillSummary {
         metadata: doc.manifest.metadata().clone(),
         ticket: doc.ticket.clone(),
+        unique_source: true,
     };
     let mut catalog = CatalogObservation {
         key: key.clone(),

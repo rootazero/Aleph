@@ -8,7 +8,7 @@ use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use domain::{SkillManifest, SkillMetadata, SkillSource};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -56,6 +56,8 @@ impl From<WirePath> for PathBuf {
 #[serde(rename_all = "snake_case")]
 pub enum RootLayout {
     Directory,
+    /// The native directory that declares Markdown CLI tools.
+    MarkdownTools,
     Manifest,
 }
 
@@ -91,6 +93,8 @@ pub struct SkillTicket {
 pub struct SkillSummary {
     pub metadata: SkillMetadata,
     pub ticket: SkillTicket,
+    /// True only when this observation found one physical candidate for the identifier.
+    pub unique_source: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

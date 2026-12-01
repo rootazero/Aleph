@@ -250,7 +250,7 @@ impl ToolPermissionsConfig {
 /// (`slash_skill_scope::stamp_pregrant_from_names`): a pre-grant folds exact
 /// entries, and a string this function accepts would be read back here as a
 /// glob — `?*` as "every tool".
-pub(crate) use aleph_skills_parser::frontmatter::is_glob_pattern;
+use aleph_skills_parser::frontmatter::is_glob_pattern;
 
 /// Return the more restrictive of two permission actions.
 ///

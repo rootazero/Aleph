@@ -2,8 +2,10 @@
 
 use crate::capability::backend::CapabilityBackend;
 use crate::capability::descriptor::{CapabilityDescriptor, CapabilityId};
-use crate::capability::facade::Scope;
-use crate::capability::provider_registry::{ProviderEntry, ProviderRegistry};
+use crate::capability::facade::{ResolveError, Scope};
+use crate::capability::ownership::{OwnerGeneration, OwnershipTree, VisibilityScope};
+use crate::capability::provider::ProviderLifecycle;
+use crate::capability::provider_registry::{skill_catalog_id, ProviderEntry, ProviderRegistry};
 
 #[derive(Clone)]
 pub struct ProviderBackendAdapter {
@@ -22,6 +24,103 @@ impl ProviderBackendAdapter {
 
     pub(crate) fn entries(&self) -> Vec<ProviderEntry> {
         self.registry.entries()
+    }
+
+    pub(crate) fn skill_entry(
+        &self,
+        id: &CapabilityId,
+        visibility: &VisibilityScope,
+    ) -> Result<ProviderEntry, ResolveError> {
+        self.registry.skill_entry(id, visibility)
+    }
+
+    pub(crate) fn admit_skill_entry(
+        &self,
+        entry: &ProviderEntry,
+        tree: &OwnershipTree,
+        expected_provider_generation: Option<u64>,
+    ) -> Result<(OwnerGeneration, u64), ResolveError> {
+        let catalog = self
+            .entry(&skill_catalog_id())
+            .ok_or(ResolveError::Unknown)?;
+        catalog.provider.with_snapshot(|lifecycle| {
+            let generation = expected_provider_generation.unwrap_or_else(|| lifecycle.generation());
+            let entry_generation = entry
+                .skill_binding
+                .as_ref()
+                .ok_or(ResolveError::Unknown)?
+                .provider_generation;
+            if entry_generation.is_some_and(|published| published != generation) {
+                return Err(ResolveError::StaleProvider);
+            }
+            lifecycle
+                .acquire_call(generation)
+                .map_err(|_| ResolveError::StaleProvider)?;
+            let owner_generation =
+                Self::skill_owner_generation(entry, &catalog, tree).ok_or_else(|| {
+                    if tree.is_revoked(&entry.descriptor.id)
+                        || tree.is_revoked(&catalog.descriptor.id)
+                    {
+                        ResolveError::Revoked
+                    } else {
+                        ResolveError::StaleOwner
+                    }
+                })?;
+            Ok((owner_generation, generation))
+        })
+    }
+
+    pub(crate) fn describe_skills(
+        &self,
+        scope: &Scope,
+        tree: &OwnershipTree,
+    ) -> Vec<CapabilityDescriptor> {
+        let Some(catalog) = self.entry(&skill_catalog_id()) else {
+            return Vec::new();
+        };
+        catalog.provider.with_snapshot(|lifecycle| {
+            self.registry.map_skill_entries(&scope.visibility, |entry| {
+                Self::descriptor_in_scope(&entry.descriptor, scope).then_some(())?;
+                Self::project_skill_entry(entry, &catalog, tree, lifecycle)
+            })
+        })
+    }
+
+    pub(crate) fn lookup_skill_descriptor(
+        &self,
+        id: &CapabilityId,
+        visibility: &VisibilityScope,
+        tree: &OwnershipTree,
+    ) -> Option<CapabilityDescriptor> {
+        let catalog = self.entry(&skill_catalog_id())?;
+        catalog.provider.with_snapshot(|lifecycle| {
+            let entry = self.skill_entry(id, visibility).ok()?;
+            Self::project_skill_entry(&entry, &catalog, tree, lifecycle)
+        })
+    }
+
+    fn project_skill_entry(
+        entry: &ProviderEntry,
+        catalog: &ProviderEntry,
+        tree: &OwnershipTree,
+        lifecycle: &ProviderLifecycle,
+    ) -> Option<CapabilityDescriptor> {
+        if let Some(generation) = entry.skill_binding.as_ref()?.provider_generation {
+            lifecycle.acquire_call(generation).ok()?;
+        }
+        Self::skill_owner_generation(entry, catalog, tree)?;
+        Some(entry.descriptor.clone())
+    }
+
+    fn skill_owner_generation(
+        entry: &ProviderEntry,
+        catalog: &ProviderEntry,
+        tree: &OwnershipTree,
+    ) -> Option<OwnerGeneration> {
+        tree.source_binding_generation(
+            &entry.skill_binding.as_ref()?.registration,
+            &catalog.skill_binding.as_ref()?.registration,
+        )
     }
 
     fn descriptor_in_scope(descriptor: &CapabilityDescriptor, scope: &Scope) -> bool {

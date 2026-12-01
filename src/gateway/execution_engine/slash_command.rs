@@ -117,7 +117,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         metadata: &mut HashMap<String, String>,
         workspace: Option<&std::path::Path>,
     ) {
-        if self.stamp_mode(input, metadata, workspace).await {
+        if self.stamp_mode(input, metadata, workspace, true).await {
             super::slash_skill_scope::mark_typed(metadata);
         }
     }
@@ -132,7 +132,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         metadata: &mut HashMap<String, String>,
         workspace: Option<&std::path::Path>,
     ) {
-        self.stamp_mode(input, metadata, workspace).await;
+        self.stamp_mode(input, metadata, workspace, false).await;
     }
 
     /// Stamp `/btw` and the slash mode; `true` when this call stamped the
@@ -142,6 +142,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         input: &str,
         metadata: &mut HashMap<String, String>,
         workspace: Option<&std::path::Path>,
+        typed: bool,
     ) -> bool {
         // Side questions first: they are resolved without the command parser,
         // and they must be stamped even when the parser cell is empty.
@@ -149,7 +150,10 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         if metadata.contains_key(crate::gateway::inbound_router::SLASH_COMMAND_MODE_KEY) {
             return false;
         }
-        let Some(mode_json) = self.try_resolve_slash_command(input, workspace).await else {
+        let Some(mode_json) = self
+            .try_resolve_slash_command(input, workspace, typed)
+            .await
+        else {
             return false;
         };
         metadata.insert(
@@ -184,6 +188,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         &self,
         input: &str,
         workspace: Option<&std::path::Path>,
+        typed: bool,
     ) -> Option<String> {
         let trimmed = input.trim();
         if !trimmed.starts_with('/') {
@@ -191,7 +196,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         }
 
         let parser = self.command_parser.read().await.clone()?;
-        let parsed = parser.parse_in_workspace(trimmed, workspace).await?;
+        let parsed = match parser.parse_in_workspace(trimmed, workspace).await {
+            Some(parsed) => parsed,
+            None if typed => parser.resolve_provider_skill(trimmed, workspace).await?,
+            None => return None,
+        };
 
         let mode_json = crate::gateway::inbound_router::serialize_parsed_command(&parsed)?;
         info!(
@@ -269,6 +278,16 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
             "skill" => {
                 let skill_name = mode["display_name"].as_str().unwrap_or("skill");
+                if mode.get("provider_selection").is_some()
+                    && mode
+                        .get("provider_admitted")
+                        .and_then(serde_json::Value::as_bool)
+                        != Some(true)
+                {
+                    return Err(ExecutionError::Failed(format!(
+                        "Skill '{skill_name}' changed or is unavailable"
+                    )));
+                }
                 // A `/<skill>` invocation IS a use, and this is the one place
                 // both faces reach it: the channel router and the Panel/CLI
                 // resolver both land here with the same serialized mode. The

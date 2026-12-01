@@ -18,6 +18,7 @@ pub(in crate::commands::start) struct StartupResources {
     acp_drain:
         Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AlephError>> + Send>>>,
     memory: Option<Arc<MemoryRuntime>>,
+    skills: Option<Arc<alephcore::skill::provider::SkillsProvider>>,
     projection_host: Option<Arc<ProjectionHost>>,
     ownership_tree: Option<Arc<alephcore::capability::ownership::OwnershipTree>>,
     runtime_withdrawn: bool,
@@ -42,6 +43,7 @@ impl StartupResources {
             acp_persistence: None,
             acp_drain: None,
             memory: None,
+            skills: None,
             projection_host: None,
             ownership_tree: None,
             runtime_withdrawn: false,
@@ -71,6 +73,13 @@ impl StartupResources {
 
     pub(in crate::commands::start) fn install_memory(&mut self, runtime: Arc<MemoryRuntime>) {
         self.memory = Some(runtime);
+    }
+
+    pub(in crate::commands::start) fn install_skills(
+        &mut self,
+        provider: Arc<alephcore::skill::provider::SkillsProvider>,
+    ) {
+        self.skills = Some(provider);
     }
 
     pub(in crate::commands::start) fn install_ownership_tree(
@@ -235,6 +244,14 @@ impl StartupResources {
             policy.stop_admission();
         }
         let mut observation_failure = None;
+        if let Some(skills) = &self.skills {
+            if let Err(error) = skills.stop().await {
+                observation_failure =
+                    Some(AlephError::other(format!("Skills cleanup failed: {error}")));
+            } else {
+                self.skills = None;
+            }
+        }
         if let Some(channels) = &self.channels {
             channels.close_channel_admission().await;
         }
@@ -566,9 +583,9 @@ mod tests {
         use alephcore::capability::facade::Zahir;
         use alephcore::capability::ownership::LifetimeScope;
         use alephcore::capability::projection_host::ProjectionHost;
-        use alephcore::tools::ToolRegistrationScope;
         use alephcore::tools::descriptor::ToolCapabilityDescriptor;
         use alephcore::tools::registry::ToolHandlerRegistry;
+        use alephcore::tools::ToolRegistrationScope;
 
         tokio::time::timeout(Duration::from_secs(10), async {
             for close_after_mutation in [false, true] {
