@@ -342,10 +342,31 @@ async def measure(root, gateway, companion, count, lifecycle):
                                 observations = await asyncio.gather(
                                     rpc.result("skills.refresh"), other.result("skills.refresh"),
                                 )
-                            assert all(observation["catalog"] == "ready" for observation in observations)
-                            running = skill_children(process.pid)
-                            assert len(running) == 1, running
-                            result["concurrent_first_use"] = True
+                                assert all(observation["catalog"] == "ready" for observation in observations)
+                                running = skill_children(process.pid)
+                                assert len(running) == 1, running
+                                result["concurrent_first_use"] = True
+
+                                await other.result("events.subscribe", {"topics": ["tools.changed"]})
+                                await patch(rpc, enabled=False)
+                                async with asyncio.timeout(10):
+                                    async for raw in other_ws:
+                                        envelope = json.loads(raw)
+                                        event = envelope.get("params", envelope)
+                                        if not isinstance(event, dict) or event.get("topic") != "tools.changed":
+                                            continue
+                                        data = event.get("data", {})
+                                        if (data.get("scope") == "skills"
+                                                and data.get("detail", {}).get("state") == "Disabled"):
+                                            assert data["detail"]["catalog_revision"] > 0
+                                            break
+                                    else:
+                                        raise AssertionError("Gateway disconnected before Skills invalidation")
+                                observed_off = await other.result("skills.status")
+                                assert observed_off["catalog"] == "disabled", observed_off
+                                assert not skill_children(process.pid)
+                                result["status_invalidation_event"] = True
+                            await patch(rpc, enabled=True)
 
                             private_marker = "SKILLS_QA_WORKSPACE_ALPHA_932C"
                             projects = [root / "alpha", root / "beta"]
