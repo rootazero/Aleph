@@ -1,10 +1,11 @@
 // Core owns committed history. Rust folds authorized live presentation into
 // the same list, while TSX owns RPC lifetimes and composer interaction.
-import { batch, cleanup, platform, signal, type Signal, Text, View } from "nsh";
+import { batch, cleanup, horizontalSizeClass, platform, signal, type Signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
+import { Sessions } from "./Sessions";
 import { ContextSheet } from "./chat/ContextSheet";
 import { ConversationFiles } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
@@ -329,23 +330,25 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   });
   void load();
 
-  const startNewConversation = () => {
-    if (sending() || savingReasoning() || !sdk.rememberChat(null)) return;
+  const canChangeConversation = () => !sending() && !savingReasoning() && !attachments.picking();
+  const switchConversation = (key: string | null) => {
+    if (!canChangeConversation() || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return;
     attachments.clear();
+    composing = false;
     showFiles.set(false);
     ++historyRequest;
     hasSessionRecord = false;
-    model.reset("");
+    model.reset(key ?? "");
     batch(() => {
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
-      sessionKey.set(null);
+      sessionKey.set(key);
       roomProjectId.set(null);
       rows.clear();
       keys.set([]);
-      loading.set(false);
-      historyReady.set(true);
-      waitingForAdmission.set(false);
+      loading.set(key !== null);
+      historyReady.set(key === null);
+      waitingForAdmission.set(key !== null);
       historyFailed.set(false);
       recovering.set(false);
       runState({ activeRun: null, missingPrefix: false, unconfirmed: false, droppedUnconfirmed: false, canResume: false });
@@ -357,6 +360,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       showContext.set(false);
       setFullscreen(null);
     });
+    if (key !== null) void load();
   };
 
   const selectReasoning = async (level: string | null) => {
@@ -467,147 +471,158 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   sdk.commands.register({ id: "stop", label: "Stop reply", keywords: ["abort", "cancel"], run: () => void stop() });
 
   return (
-    <View class="flex-1 gap-2 p-4">
-      <If when={!fullscreen()}>
-        <View class="gap-1">
-          <Text class="text-muted-foreground">{sessionKey() ?? "New conversation"}</Text>
-          <If when={sessionKey()}>
-            <View class="flex-row gap-2">
-              <Button accessibilityLabel="Start new conversation" disabled={sending() || savingReasoning()} onPress={startNewConversation}
-                class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-                <Text>New conversation</Text>
-              </Button>
-              <If when={historyReady() && !waitingForAdmission() && !showContext() && !showFiles()}>
-                <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showContext.set(true)}>
-                  <Text>Context</Text>
+    <View class="flex-1 flex-row">
+      <If when={horizontalSizeClass() !== "compact" && !fullscreen()}>
+        <View class="w-60 border-r border-border">
+          <Sessions sdk={sdk} workspace={{
+            selected: sessionKey,
+            disabled: () => !canChangeConversation(),
+            select: switchConversation,
+          }} />
+        </View>
+      </If>
+      <View class="flex-1 min-w-0 gap-2 p-4">
+        <If when={!fullscreen()}>
+          <View class="gap-1">
+            <Text class="text-muted-foreground">{sessionKey() ?? "New conversation"}</Text>
+            <If when={sessionKey()}>
+              <View class="flex-row gap-2">
+                <Button accessibilityLabel="Start new conversation" disabled={!canChangeConversation()} onPress={() => switchConversation(null)}
+                  class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+                  <Text>New conversation</Text>
                 </Button>
-                <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showFiles.set(true)}
-                  accessibilityLabel="Open conversation files">
-                  <Text>Files</Text>
-                </Button>
-              </If>
-            </View>
-          </If>
-        </View>
-      </If>
-      <If when={showContext() && sessionKey()}>
-        <ContextSheet session={sessionKey} sdk={sdk} project={(raw) => model.contextView(raw)} close={() => showContext.set(false)} />
-      </If>
-      <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
-      <If when={showFiles() ? sessionKey() : null}>
-        {(key) => <ConversationFiles sessionKey={key()} sdk={sdk} close={() => showFiles.set(false)} />}
-      </If>
-      <If when={!loading() && historyReady() && !showFiles()}>
-        <TranscriptList keys={keys} row={(key) => rows.get(key)!} sdk={sdk} session={sessionKey}
-          fullscreen={fullscreen} setFullscreen={setFullscreen}
-          scrollback={scrolling} loadingOlder={loadingOlder} olderFailed={olderFailed}
-          loadOlder={() => void loadOlder()} reloadLatest={() => void load()}
-          canLoadOlder={() => !waitingForAdmission()}
-          diagram={(source) => model.mermaidView(source) as Diagram}
-          diff={(key, expanded) => model.diffView(key, expanded) as Change[]} />
-      </If>
-      <If when={!fullscreen() && activeRun()}>
-        <Text class="text-muted-foreground">{canResume() ? "Aleph reports no active run; the previous outcome is unknown." : "Aleph · replying"}</Text>
-        <If when={canResume()} else={
-          <If when={missingPrefix()}>
-            <Button onPress={() => void load()} class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-              <Text>Check live status</Text>
-            </Button>
-          </If>
-        }>
-          <Button onPress={() => apply(model.resumeComposing() as Patch)}
-            class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-            <Text>Resume composing</Text>
-          </Button>
-        </If>
-      </If>
-      <If when={missingPrefix()}><Text class="text-muted-foreground">Earlier live updates may be missing.</Text></If>
-      <If when={unconfirmed()}>
-        <View class="flex-row items-center gap-2">
-          <Text class="text-muted-foreground">Some turns are not yet confirmed in history.</Text>
-          <Button onPress={() => void load()} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-            <Text>Refresh history</Text>
-          </Button>
-        </View>
-      </If>
-      <If when={droppedUnconfirmed()}><Text class="text-muted-foreground">The oldest unconfirmed turn exceeded the preview limit.</Text></If>
-      <If when={limited()}><Text class="text-muted-foreground">Some earlier tool details are unavailable.</Text></If>
-      <If when={recovering() && !historyFailed()}><Text class="text-muted-foreground">Resyncing conversation…</Text></If>
-      <If when={notice()}><Text class="text-destructive">{notice()}</Text></If>
-      <If when={!fullscreen() && historyFailed()}>
-        <Button onPress={() => { notice.set(null); void load(); }} class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-          <Text>Retry history</Text>
-        </Button>
-      </If>
-      <If when={!fullscreen() && sdk.chatSendUnknown()}>
-        <View class="flex-row items-center gap-2">
-          <Text class="text-muted-foreground">A send may have reached Aleph. Check Sessions before sending again.</Text>
-          <Button accessibilityLabel="Dismiss send notice" onPress={sdk.dismissChatSendUnknown} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
-            <Text>Dismiss</Text>
-          </Button>
-        </View>
-      </If>
-      <If when={!fullscreen() && !showFiles()}>
-        <Questionnaire state={clarification} />
-        <If when={historyReady() && !waitingForAdmission() && sessionKey()}>
-          <ExecutionApprovals sdk={sdk} sessionKey={sessionKey()!} />
-        </If>
-        <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
-          disabled={sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
-        <ReasoningPicker sdk={sdk} level={reasoning()} select={selectReasoning}
-          disabled={sending() || savingReasoning() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
-        <View class="gap-1">
-          <View class="flex-row items-center gap-2">
-            <Button disabled={sending() || waitingForAdmission() || attachments.picking() || !attachments.available()}
-              onPress={() => void attachments.choose()}>
-              <Text>Attach files</Text>
-            </Button>
-            <If when={attachments.files().length > 0}>
-              <Text class="text-muted-foreground">512 KiB per message</Text>
+                <If when={historyReady() && !waitingForAdmission() && !showContext() && !showFiles()}>
+                  <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showContext.set(true)}>
+                    <Text>Context</Text>
+                  </Button>
+                  <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showFiles.set(true)}
+                    accessibilityLabel="Open conversation files">
+                    <Text>Files</Text>
+                  </Button>
+                </If>
+              </View>
             </If>
           </View>
-          <Each of={attachments.files()} key={(entry) => entry.id}>
-            {(entry) => (
-              <View class="flex-row items-center gap-2">
-                <Text class="flex-1">{entry().file.name}</Text>
-                <Button disabled={sending() || attachments.picking()} accessibilityLabel={`Remove ${entry().file.name}`}
-                  onPress={() => attachments.remove(entry().id)}>
-                  <Text>Remove</Text>
-                </Button>
-              </View>
-            )}
-          </Each>
-          <If when={attachments.error()}><Text class="text-destructive">{attachments.error()}</Text></If>
-        </View>
-      </If>
-      <View class={fullscreen() || showFiles() ? "hidden" : "flex-row items-end gap-2"}>
-        <Input
-          value={draft()}
-          onChange={({ value }) => draft.set(value)}
-          onCompositionChange={({ composing: active }) => { composing = active; }}
-          onSubmit={() => {
-            // GTK submits only after its input method declines Enter. IBus
-            // can commit the text without reporting the end of preedit to JS.
-            if (platform.os === "linux") composing = false;
-            void send();
-          }}
-          multiline
-          submitBehavior="submit"
-          placeholder="Message Aleph"
-          accessibilityLabel="Message"
-          autoFocus
-          class="flex-1 rounded-(--radius) border border-input px-3 py-2 text-foreground"
-        />
-        <If when={activeRun()} else={
-          <Button disabled={sending() || savingReasoning() || attachments.picking() || waitingForAdmission() || recovering() || !!clarification.pending() || !draft().trim()} onPress={() => void send()}
-            class="rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40">
-            <Text class="text-primary-foreground">Send</Text>
-          </Button>
-        }>
-          <Button onPress={() => void stop()} class="rounded-(--radius) border border-input px-4 py-2">
-            <Text class="text-foreground">Stop</Text>
+        </If>
+        <If when={showContext() && sessionKey()}>
+          <ContextSheet session={sessionKey} sdk={sdk} project={(raw) => model.contextView(raw)} close={() => showContext.set(false)} />
+        </If>
+        <If when={loading()}><Text class="text-muted-foreground">Loading conversation…</Text></If>
+        <If when={showFiles() ? sessionKey() : null}>
+          {(key) => <ConversationFiles sessionKey={key()} sdk={sdk} close={() => showFiles.set(false)} />}
+        </If>
+        <If when={!loading() && historyReady() && !showFiles()}>
+          <TranscriptList keys={keys} row={(key) => rows.get(key)!} sdk={sdk} session={sessionKey}
+            fullscreen={fullscreen} setFullscreen={setFullscreen}
+            scrollback={scrolling} loadingOlder={loadingOlder} olderFailed={olderFailed}
+            loadOlder={() => void loadOlder()} reloadLatest={() => void load()}
+            canLoadOlder={() => !waitingForAdmission()}
+            diagram={(source) => model.mermaidView(source) as Diagram}
+            diff={(key, expanded) => model.diffView(key, expanded) as Change[]} />
+        </If>
+        <If when={!fullscreen() && activeRun()}>
+          <Text class="text-muted-foreground">{canResume() ? "Aleph reports no active run; the previous outcome is unknown." : "Aleph · replying"}</Text>
+          <If when={canResume()} else={
+            <If when={missingPrefix()}>
+              <Button onPress={() => void load()} class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+                <Text>Check live status</Text>
+              </Button>
+            </If>
+          }>
+            <Button onPress={() => apply(model.resumeComposing() as Patch)}
+              class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+              <Text>Resume composing</Text>
+            </Button>
+          </If>
+        </If>
+        <If when={missingPrefix()}><Text class="text-muted-foreground">Earlier live updates may be missing.</Text></If>
+        <If when={unconfirmed()}>
+          <View class="flex-row items-center gap-2">
+            <Text class="text-muted-foreground">Some turns are not yet confirmed in history.</Text>
+            <Button onPress={() => void load()} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+              <Text>Refresh history</Text>
+            </Button>
+          </View>
+        </If>
+        <If when={droppedUnconfirmed()}><Text class="text-muted-foreground">The oldest unconfirmed turn exceeded the preview limit.</Text></If>
+        <If when={limited()}><Text class="text-muted-foreground">Some earlier tool details are unavailable.</Text></If>
+        <If when={recovering() && !historyFailed()}><Text class="text-muted-foreground">Resyncing conversation…</Text></If>
+        <If when={notice()}><Text class="text-destructive">{notice()}</Text></If>
+        <If when={!fullscreen() && historyFailed()}>
+          <Button onPress={() => { notice.set(null); void load(); }} class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+            <Text>Retry history</Text>
           </Button>
         </If>
+        <If when={!fullscreen() && sdk.chatSendUnknown()}>
+          <View class="flex-row items-center gap-2">
+            <Text class="text-muted-foreground">A send may have reached Aleph. Check Sessions before sending again.</Text>
+            <Button accessibilityLabel="Dismiss send notice" onPress={sdk.dismissChatSendUnknown} class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted">
+              <Text>Dismiss</Text>
+            </Button>
+          </View>
+        </If>
+        <If when={!fullscreen() && !showFiles()}>
+          <Questionnaire state={clarification} />
+          <If when={historyReady() && !waitingForAdmission() && sessionKey()}>
+            <ExecutionApprovals sdk={sdk} sessionKey={sessionKey()!} />
+          </If>
+          <ModelPicker sdk={sdk} selected={selectedModel()} select={(choice) => selectedModel.set(choice)}
+            disabled={sending() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
+          <ReasoningPicker sdk={sdk} level={reasoning()} select={selectReasoning}
+            disabled={sending() || savingReasoning() || !!activeRun() || waitingForAdmission() || recovering() || !!clarification.pending()} />
+          <View class="gap-1">
+            <View class="flex-row items-center gap-2">
+              <Button disabled={sending() || waitingForAdmission() || attachments.picking() || !attachments.available()}
+                onPress={() => void attachments.choose()}>
+                <Text>Attach files</Text>
+              </Button>
+              <If when={attachments.files().length > 0}>
+                <Text class="text-muted-foreground">512 KiB per message</Text>
+              </If>
+            </View>
+            <Each of={attachments.files()} key={(entry) => entry.id}>
+              {(entry) => (
+                <View class="flex-row items-center gap-2">
+                  <Text class="flex-1">{entry().file.name}</Text>
+                  <Button disabled={sending() || attachments.picking()} accessibilityLabel={`Remove ${entry().file.name}`}
+                    onPress={() => attachments.remove(entry().id)}>
+                    <Text>Remove</Text>
+                  </Button>
+                </View>
+              )}
+            </Each>
+            <If when={attachments.error()}><Text class="text-destructive">{attachments.error()}</Text></If>
+          </View>
+        </If>
+        <View class={fullscreen() || showFiles() ? "hidden" : "flex-row items-end gap-2"}>
+          <Input
+            value={draft()}
+            onChange={({ value }) => draft.set(value)}
+            onCompositionChange={({ composing: active }) => { composing = active; }}
+            onSubmit={() => {
+              // GTK submits only after its input method declines Enter. IBus
+              // can commit the text without reporting the end of preedit to JS.
+              if (platform.os === "linux") composing = false;
+              void send();
+            }}
+            multiline
+            submitBehavior="submit"
+            placeholder="Message Aleph"
+            accessibilityLabel="Message"
+            autoFocus
+            class="flex-1 rounded-(--radius) border border-input px-3 py-2 text-foreground"
+          />
+          <If when={activeRun()} else={
+            <Button disabled={sending() || savingReasoning() || attachments.picking() || waitingForAdmission() || recovering() || !!clarification.pending() || !draft().trim()} onPress={() => void send()}
+              class="rounded-(--radius) bg-primary px-4 py-2 disabled:opacity-40">
+              <Text class="text-primary-foreground">Send</Text>
+            </Button>
+          }>
+            <Button onPress={() => void stop()} class="rounded-(--radius) border border-input px-4 py-2">
+              <Text class="text-foreground">Stop</Text>
+            </Button>
+          </If>
+        </View>
       </View>
     </View>
   );
