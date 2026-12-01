@@ -4,9 +4,9 @@
 
 ## 当前边界
 
-终端事实由服务端 PTY 与 VT screen 持有。`src/gateway/pty/` 管理会话、输入、尺寸、attach 快照、screen frame、OSC 7 cwd、title 和退出事件。客户端通过 RPC 与事件维护自己的 tab 选择和渲染状态，不运行第二套 VT。
+Core 的 `src/gateway/pty/` 持有公开会话、所有权和生命周期。`crates/aleph-terminal-provider/` 持有原生 PTY、唯一 VT screen、输入、尺寸、attach 快照、OSC 7 cwd、title 和退出事件。客户端通过 RPC 与事件维护 tab 选择并渲染 screen frame。
 
-The server PTY and VT in `src/gateway/pty/` own session state, input, geometry, attach snapshots, incremental frames, OSC 7 cwd, title changes and exits. Clients use these RPCs and events to maintain local tab selection and paint; they do not run a second VT.
+Core owns public sessions, ownership and lifecycle in `src/gateway/pty/`. The native companion in `crates/aleph-terminal-provider/` owns the PTY and VT screen, input, geometry, attach snapshots, OSC 7 cwd, title changes and exits. Clients maintain tab selection and paint screen frames received through RPCs and events.
 
 保留的主要入口：
 
@@ -31,13 +31,23 @@ Production startup creates one `TerminalCapabilitySource`, binds it to `ZahirFac
 
 ## Provider lifecycle / Provider 生命周期
 
-`PtyManager` owns the session IDs, retained owners, process journal and event bus. `ProviderHandle` owns a separate native process and bounded private IPC. Enabled startup is `Cold`. The first authorized Spawn verifies and pins the provider artifact, completes the private Hello handshake and then admits requests in `Ready`. The provider and its default shell inherit an allowlisted baseline of OS, user and locale variables. Terminal child bootstrap no longer inherits arbitrary Core environment variables such as service credentials.
+`PtyManager` owns the session IDs, retained owners, process journal and event bus. `TerminalProviderRuntime` owns the native child and bounded private IPC. It uses `ProviderHandle` to fence admissions by generation. Enabled startup is `Cold`. The first authorized Spawn verifies and pins the provider artifact, completes the private Hello handshake and then admits requests in `Ready`. The provider and its default shell inherit an allowlisted baseline of OS, user and locale variables. Terminal child bootstrap no longer inherits arbitrary Core environment variables such as service credentials.
 
-`PtyManager` 持有会话 ID、留存所有者、进程日志和事件总线。`ProviderHandle` 管理独立原生进程和有界私有 IPC。启用后从 `Cold` 开始，首个获授权的 Spawn 校验并固定制品、完成私有 Hello 握手，再进入 `Ready` 接受请求。Provider 与默认 Shell 继承允许列表中的系统、用户和区域设置变量，子进程启动环境由此隔离 Core 的任意环境变量及服务凭据。
+`PtyManager` 持有会话 ID、留存所有者、进程日志和事件总线。`TerminalProviderRuntime` 管理独立原生进程和有界私有 IPC，通过 `ProviderHandle` 按 generation 控制请求准入。启用后从 `Cold` 开始，首个获授权的 Spawn 校验并固定制品、完成私有 Hello 握手，再进入 `Ready` 接受请求。Provider 与默认 Shell 继承允许列表中的系统、用户和区域设置变量，子进程启动环境由此隔离 Core 的任意环境变量及服务凭据。
 
 A release stages `aleph-providers/terminal/<revision>/` next to `aleph-server` with `aleph-terminal-provider[.exe]` and `manifest.json`. Core checks the revision, installed path, ownership and permissions, platform, protocol and SHA-256. `policies.terminal.provider_revision` optionally pins one installed revision. Clearing it and explicitly reloading returns to the trusted `default-revision`. Explicit `config.reload` reports the desired and active revisions, state and generation. A cold change verifies the artifact for the next Spawn. During live replacement, the incumbent keeps serving through candidate preflight. The selected candidate receives admission after the incumbent generation is fenced and its cleanup confirmed. Preflight failure preserves incumbent sessions. A successful replacement ends incumbent sessions.
 
 发行版在 `aleph-server` 旁的 `aleph-providers/terminal/<revision>/` 放置 `aleph-terminal-provider[.exe]` 和 `manifest.json`。Core 校验版本、安装路径、所有权及权限、平台、协议与 SHA-256。`policies.terminal.provider_revision` 可固定在已安装的版本。清除此项并显式 reload 后回到可信 `default-revision`。显式 `config.reload` 返回目标版本、运行版本、状态及 generation。Cold 时先校验制品，下一次 Spawn 再启用。在线替换预检期间旧版本继续服务，待旧 generation 撤销且收尾得到确认后，候选进程接管。预检失败保留旧会话，替换成功结束旧会话。
+
+### Idle unloading and status / 空闲卸载与状态
+
+`policies.terminal.idle_timeout_seconds` applies live. It accepts `0–86400` seconds, defaults to `60`, and disables idle unloading at `0`. The deadline starts after the Ready generation has no retained sessions, startup callers or admitted IPC work. A detached shell still holds its session. While a revision change remains pending, including after rejected preflight, the incumbent remains available. Expiry uses the normal generation fence and native cleanup. A Spawn arriving during idle cleanup can wait up to 10 seconds for confirmed cleanup before demand startup, which has its own 5-second budget. Unconfirmed cleanup blocks restart.
+
+`policies.terminal.idle_timeout_seconds` 支持实时更新，取值 `0–86400` 秒，默认 `60`，`0` 关闭空闲卸载。Ready generation 直到留存会话、启动调用和已受理 IPC 都结束才开始计时。断开客户端后仍运行的 Shell 继续占用会话。版本变更尚未协调时保留 incumbent，候选预检失败也适用。到期通过现有 generation 撤销和原生清理路径回收。此期间到达的 Spawn 最多等待 10 秒取得清理确认，再按独立的 5 秒预算冷启动。清理无法确认时阻止重启。
+
+An authorized full `config.get` reports `terminal_provider` with the same `state`, `generation`, `desired_revision` and `active_revision` fields as `config.reload`. The state values include `Cold` and `Ready`. An unmounted source yields `null`. Full status reads, section reads and `pty.list` leave a cold companion stopped. See `src/gateway/pty/provider/idle.rs` and `qa/terminal/provider_lifecycle.py`.
+
+授权后的完整 `config.get` 在 `terminal_provider` 返回与 `config.reload` 相同的 `state`、`generation`、`desired_revision` 和 `active_revision` 字段。状态值包括 `Cold` 和 `Ready`。未挂载时为 `null`。完整查询、分区查询和 `pty.list` 都保留 Cold。实现和验收见 `src/gateway/pty/provider/idle.rs` 与 `qa/terminal/provider_lifecycle.py`。
 
 Disable and shutdown fence admission before awaiting process cleanup. Windows uses Job Objects. Linux uses a guardian and pidfd-based signals within its managed process boundary. macOS uses a guardian and identity-bound signaling. If the native signaling API is unavailable, Terminal activation fails closed. The NSH application keeps its macOS 14 minimum. Standalone installers preserve installed revisions so operators can select a previous compatible revision. Remote uses the connected Gateway's provider installation. [Package and standalone delivery](RELEASE.md)
 
@@ -98,7 +108,7 @@ The terminal no longer detects foreground processes or infers agent state. The c
 
 增加新的终端事实时，先在 `shared/protocol/src/pty.rs` 定义 wire 类型，再由 server screen/session 派生并通过 `pty.screen` 或 attach snapshot 传出；前端只渲染和维护本地选择。不要重新引入进程表读取、agent manifest 识别、运行时状态广播或面板专用观察 RPC。
 
-VT 行为继续扩展 `src/gateway/pty/screen/` 的唯一实现。终端视图保持纯渲染边界；Channel、CLI 和 Panel 不承载终端业务判断。
+VT 行为继续扩展 `crates/aleph-terminal-provider/src/screen/` 的唯一实现。终端视图保持纯渲染边界；Channel、CLI 和 Panel 不承载终端业务判断。
 
 ## 终端验证 / Terminal verification
 
@@ -107,6 +117,7 @@ VT 行为继续扩展 `src/gateway/pty/screen/` 的唯一实现。终端视图�
 ```text
 cargo check --workspace
 cargo test -p alephcore --lib gateway::pty
+cargo test -p aleph-terminal-provider -p aleph-terminal-provider-ipc
 cargo test -p aleph-panel --lib
 ```
 
@@ -133,4 +144,6 @@ The first mounts the generated Terminal module against a deterministic SDK fixtu
 
 The generic host boundary delivery is recorded in [`2026-10-27-panel-shell-projection-delivery.md`](../superpowers/plans/2026-10-27-panel-shell-projection-delivery.md). This stage adds only a controlled, explicitly trusted, self-contained community ES module fixture to the existing loader. It does not claim a second built-in Tab, community install/update/uninstall, production discovery, arbitrary multi-file JS/WASM loading, production ExtensionManager or ZahirFacade mounting, live Gateway parity, a safe same-origin sandbox, or a default release flip.
 
-真机 QA 只覆盖仍存在的 PTY spawn、resize、attach、input、screen 和 exit 行为；已删除的 agent detection/runtime/panel 阶段不应重新加入 QA 路由。
+Use `qa/terminal/provider_lifecycle.py` with `--server`, `--companion` and the matching `--revision` from one build. The disposable Gateway verifies native process ownership, cold reads, retained detached sessions, idle cleanup and the next generation. The script checks the PID and the process creation identity.
+
+用同一构建的服务端、companion 和对应版本设置 `qa/terminal/provider_lifecycle.py` 的 `--server`、`--companion` 和 `--revision`。一次性 Gateway 验证进程归属、冷态查询、断连会话保留、空闲回收与下一 generation。脚本核对 PID 和进程创建标识。 [Windows 验收记录 / Windows verification](../superpowers/runs/2026-12-01-terminal-idle-unloading-verification.md)
