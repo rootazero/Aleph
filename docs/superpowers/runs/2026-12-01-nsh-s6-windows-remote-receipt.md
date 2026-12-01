@@ -18,4 +18,13 @@ The authorized Windows-test `zou` account ran a Limited task in console Session 
 | Windows 窗口驱动 / Windows window driver | `4988ee29854363ab711dd56f269291f9d2273230f1183046f9fefb188d1a316f` |
 | `windows-native-paired-chat` 报告 / Report | `aed2a5cc596be0c60407d2c977bb5ed3765b4ff2ed5ba12a5211c9945601b3cf` |
 
-此批 Chat 使用 UI Automation 的 ValuePattern 写入文本。Microsoft Pinyin 的实际按键、组合和提交属于后续验收。 / This run used UI Automation’s ValuePattern to enter the Chat text. A separate run verifies Microsoft Pinyin keystrokes, composition and commit.
+## Microsoft Pinyin 与 Core 回读 / Microsoft Pinyin and Core readback
+
+在同一 Limited console Session 1 复跑原生 Remote。UI Automation 用于定位输入框并核对其值。驱动确认前台壳拥有焦点、活动输入布局为 `0x0804`，以实际扫描码发送 `n` 和 `i`，观察到拼音预编辑，再用 Space 提交 `你`。Chat 发送后可见该字。退出后查询该次夹具的 Core SQLite，找到两条用户消息，其中恰有一条正文为 U+4F60。计划任务退出 `0`。
+
+The native Remote repeat used the same Limited console session. UI Automation located the composer and read its value. The driver verified foreground ownership and the active `0x0804` input layout, sent scan codes for `n` and `i`, observed Pinyin preedit and committed `你` with Space. The character appeared in Chat after sending. After shutdown, the fixture’s Core SQLite contained two user messages, exactly one with U+4F60 as its full body. The scheduled task exited `0`.
+
+| 材料 / Artifact | SHA-256 |
+| --- | --- |
+| `windows-native-pinyin-db-only/windows.log` | `b3d707fcb328136e900a38d577eb83256508b547855bc776da315ccd07cdfe25` |
+| `core-readback.json` | `b91bb1e098027e5c7123c1c3dafc03a51cb08d668a2672fcd5bee060414db7d3` |
