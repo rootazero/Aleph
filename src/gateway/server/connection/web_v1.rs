@@ -166,6 +166,7 @@ pub(in crate::gateway::server) fn routes(
         let mut bookmarks = Router::new();
         for (path, destination) in [
             ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
+            ("/dashboard/tasks", "/v1/panel/#/dashboard/tasks"),
             ("/chat/history", "/v1/panel/#/chat/history"),
             ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
             ("/dashboard/runtimes", "/v1/panel/#/dashboard/runtimes"),

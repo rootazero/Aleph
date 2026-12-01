@@ -664,6 +664,7 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
     let bookmarks = [
         ("/chat/history", "/v1/panel/#/chat/history"),
         ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
+        ("/dashboard/tasks", "/v1/panel/#/dashboard/tasks"),
         ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
         ("/dashboard/runtimes", "/v1/panel/#/dashboard/runtimes"),
         ("/dashboard/trace", "/v1/panel/#/dashboard/trace"),
