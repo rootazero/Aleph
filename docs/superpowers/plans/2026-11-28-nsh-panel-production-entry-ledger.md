@@ -19,7 +19,7 @@
 
 发行工作流按平台选择唯一归档，上传与解包校验复用同一文件。本地 Bash 验证缺失、唯一匹配和多重匹配。 / The release workflow uses the same unique platform archive for upload and extraction checks. Local Bash verification covered missing, unique and ambiguous matches. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#平台归档选择--platform-archive-selection)
 
-S6 的候选签名工作流已通过本地夹具校验。正式公钥下的同提交三平台候选仍待验签。 / Local fixtures verified the candidate signing workflow. The three archives from one commit still require a manifest signed by the configured production key. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#候选签名工作流--candidate-signing-workflow)
+S6 的隔离开发密钥已对同一源码版本的三平台先期归档完成签名、验签、安装替换和整包恢复。最终候选还需用同一开发信任复演，生产签名由独立发版流程负责。 / The isolated development key signed all three earlier archives from one source revision. Verification, installed replacement, and whole-package restoration ran on every platform. Repeat the rehearsal with the final candidate. The separate release workflow owns production signing. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#候选签名工作流--candidate-signing-workflow)
 
 ## Dashboard 书签 / Dashboard bookmarks
 
