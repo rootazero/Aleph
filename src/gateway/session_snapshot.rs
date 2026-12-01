@@ -140,7 +140,19 @@ pub fn snapshot_from_metadata(meta: &SessionMetadata) -> SessionSnapshot {
 /// something here: this face looked.
 #[must_use]
 pub fn last_run_from_events(events: &[SessionEventRecord]) -> LastRunState {
-    let reduction = match reduce_run(events) {
+    last_run_from_reduction(reduce_run(events))
+}
+
+pub(crate) fn last_run_from_recovery_events(
+    snapshot: &crate::session::store::RecoveryEvents,
+) -> LastRunState {
+    last_run_from_reduction(crate::session::reduction::reduce_recovery_run(snapshot))
+}
+
+fn last_run_from_reduction(
+    result: Result<crate::session::reduction::RunReduction, LogContradiction>,
+) -> LastRunState {
+    let reduction = match result {
         Ok(r) => r,
         Err(contradiction) => return last_run_refused(&contradiction),
     };

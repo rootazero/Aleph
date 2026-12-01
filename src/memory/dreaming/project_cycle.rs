@@ -79,6 +79,7 @@ pub(super) struct ProjectCycleDeps<'a> {
     pub embedder: &'a Arc<dyn EmbeddingProvider>,
     pub config: &'a ConfigDreamingConfig,
     pub decay_policy: &'a MemoryDecayPolicy,
+    pub graph_recompute: &'a Arc<super::recompute::GraphRecomputeOwner>,
     pub orientation: &'a Option<Arc<dyn crate::memory::notes::orientation::NoteOrientation>>,
     pub activity_checker: &'a Arc<dyn Fn() -> bool + Send + Sync>,
 }
@@ -140,6 +141,16 @@ pub(super) enum NamespaceCycle {
 ///   stage's own predicate ([`has_undistilled_tool_failures`]) — same
 ///   watermark, same window, same quorum — so gate and stage cannot disagree.
 ///
+/// * **a stale derived graph.** A corpus that once had a note graph and has
+///   since shrunk to fewer than two notes still carries the rows that
+///   population left behind — community memberships, insight payloads and
+///   similarity edges for notes that are gone. Nothing else in this gate can
+///   see that: those rows live in the store, not in the note index, and the
+///   notes they described moved no `updated_at` because they were deleted.
+///   `graph_recompute` is the only thing that clears them and it runs inside
+///   this cycle — so without this leg a shrunken corpus keeps serving a graph
+///   of itself that no longer exists, forever.
+///
 /// Deliberately **not** a config knob: this is not a policy about how eager
 /// maintenance should be, it is the observation that re-judging unchanged bytes
 /// cannot produce a different answer.
@@ -153,10 +164,12 @@ pub(super) fn corpus_needs_maintenance(
     pending_reviews: usize,
     has_corrections: bool,
     has_tool_failures: bool,
+    has_stale_graph: bool,
 ) -> bool {
     has_corrections
         || has_tool_failures
         || pending_reviews > 0
+        || has_stale_graph
         || index.iter().any(|n| n.updated_at >= since)
 }
 
@@ -237,12 +250,24 @@ pub(super) async fn run_namespace_cycle(
             agent_id,
         )
         .await;
+    // Fifth leg: a corpus that once had a note graph and now has fewer than two
+    // notes still carries the derived rows of its old population. Only
+    // `graph_recompute` clears them, and it runs inside this cycle — so the
+    // gate has to admit the corpus, or the stale rows outlive the notes they
+    // describe.
+    let has_stale_graph = index.len() < 2
+        && deps
+            .database
+            .has_graph_derived(agent_id)
+            .await
+            .unwrap_or(false);
     if !corpus_needs_maintenance(
         &index,
         last_cycle_started_at,
         pending_reviews,
         has_corrections,
         has_tool_failures,
+        has_stale_graph,
     ) {
         tracing::debug!(
             agent = %agent_id,
@@ -281,7 +306,14 @@ pub(super) async fn run_namespace_cycle(
     // nothing — they move no watermark by sitting, and the first non-Conserve
     // night picks them up.
     if strategy == DreamStrategy::Conserve
-        && !corpus_needs_maintenance(&index, last_cycle_started_at, pending_reviews, false, false)
+        && !corpus_needs_maintenance(
+            &index,
+            last_cycle_started_at,
+            pending_reviews,
+            false,
+            false,
+            has_stale_graph,
+        )
     {
         tracing::debug!(
             agent = %agent_id,
@@ -321,10 +353,15 @@ pub(super) async fn run_namespace_cycle(
         orientation: deps.orientation.clone(),
         evolution_budget: EditBudget::default(),
     };
-    let mut report = DreamPipeline::from_strategy(strategy, deps.config, deps.decay_policy)
-        .retain_project_stages()
-        .run(ctx)
-        .await?;
+    let mut report = DreamPipeline::with_graph_recompute(
+        strategy,
+        deps.config,
+        deps.decay_policy,
+        deps.graph_recompute,
+    )
+    .retain_project_stages()
+    .run(ctx)
+    .await?;
     report.finished_at = now_timestamp();
     report.duration_ms = ((report.finished_at - started_at).max(0) as u64) * 1000;
 

@@ -413,6 +413,7 @@ fn legacy_trace_to_agent_trace(step_index: u32, role: &str, content_json: &str) 
             iteration,
             stream: AgentTraceTextKind::Final,
             text,
+            assistant_source_seq: None,
         },
     }
 }
@@ -779,6 +780,7 @@ mod tests {
                 iteration: 0,
                 stream: AgentTraceTextKind::Final,
                 text: "hello".to_string(),
+                assistant_source_seq: None,
             }
         );
 

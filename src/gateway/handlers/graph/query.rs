@@ -134,8 +134,22 @@ pub async fn handle_query_impl(req: JsonRpcRequest, db: MemoryBackend) -> JsonRp
             );
         }
     }
+    // The community map, the similarity edges and the insight payloads are one
+    // generation of derived data. Read them through ONE coherent snapshot so
+    // a response can never straddle a publication commit and mix two
+    // generations; a cold cache (nothing derived yet) reads as empty.
+    let visible: std::collections::HashSet<String> =
+        entries.iter().map(|e| e.path.clone()).collect();
+    let derived = db
+        .read_graph_derived(agent_id, &visible, 3)
+        .await
+        .unwrap_or_default();
     // Community map (cold cache => empty) + agent-scoped total for truncation.
-    let communities = db.community_ids(agent_id).await.unwrap_or_default();
+    let communities: std::collections::HashMap<String, i64> = derived
+        .communities
+        .iter()
+        .map(|(path, community, _, _)| (path.clone(), *community as i64))
+        .collect();
     let total = db
         .count_notes(agent_id)
         .await
@@ -164,38 +178,31 @@ pub async fn handle_query_impl(req: JsonRpcRequest, db: MemoryBackend) -> JsonRp
 
     // Similarity edges (5-signal + MinHash, materialized by GraphRecompute) —
     // top-3 per node, deduped against real links by undirected pair.
-    let visible: std::collections::HashSet<String> =
-        entries.iter().map(|e| e.path.clone()).collect();
     let mut seen: std::collections::HashSet<(String, String)> = edges
         .iter()
         .map(|e| undirected_key(&e.from, &e.to))
         .collect();
     let mut edges = edges;
-    if let Ok(related) = db.related_edges_between(agent_id, &visible, 3).await {
-        for (from, to, _score) in related {
-            let key = undirected_key(&from, &to);
-            if seen.insert(key) {
-                edges.push(NoteLinkDto {
-                    from,
-                    to,
-                    label: None,
-                    kind: Some("related_similarity".to_string()),
-                    confidence: None,
-                });
-            }
+    for (from, to, _score) in &derived.related {
+        let key = undirected_key(from, to);
+        if seen.insert(key) {
+            edges.push(NoteLinkDto {
+                from: from.clone(),
+                to: to.clone(),
+                label: None,
+                kind: Some("related_similarity".to_string()),
+                confidence: None,
+            });
         }
     }
 
     // Graph-health emphasis payloads (bridge nodes + surprising edges).
     // `sparse` stays orientation-only by design (spec S3).
-    let bridge_nodes: Vec<String> = db
-        .read_graph_insights(agent_id, Some("bridge"))
-        .await
-        .ok()
-        .and_then(|rows| {
-            rows.into_iter()
-                .find_map(|(_, p)| serde_json::from_str::<Vec<String>>(&p).ok())
-        })
+    let bridge_nodes: Vec<String> = derived
+        .insights
+        .iter()
+        .filter(|(kind, _)| kind == "bridge")
+        .find_map(|(_, payload)| serde_json::from_str::<Vec<String>>(payload).ok())
         .unwrap_or_default()
         .into_iter()
         .filter(|p| visible.contains(p))
@@ -205,14 +212,11 @@ pub async fn handle_query_impl(req: JsonRpcRequest, db: MemoryBackend) -> JsonRp
         from: String,
         to: String,
     }
-    let surprising_edges: Vec<(String, String)> = db
-        .read_graph_insights(agent_id, Some("surprising"))
-        .await
-        .ok()
-        .and_then(|rows| {
-            rows.into_iter()
-                .find_map(|(_, p)| serde_json::from_str::<Vec<SurprisingRow>>(&p).ok())
-        })
+    let surprising_edges: Vec<(String, String)> = derived
+        .insights
+        .iter()
+        .filter(|(kind, _)| kind == "surprising")
+        .find_map(|(_, payload)| serde_json::from_str::<Vec<SurprisingRow>>(payload).ok())
         .unwrap_or_default()
         .into_iter()
         .filter(|r| visible.contains(&r.from) && visible.contains(&r.to))
@@ -244,6 +248,7 @@ pub async fn handle_query_impl(req: JsonRpcRequest, db: MemoryBackend) -> JsonRp
 mod tests {
     use super::*;
     use crate::gateway::handlers::graph::test_helpers::{make_db, make_note};
+    use crate::memory::notes::store::GraphDerivedRows;
     use crate::memory::notes::store::NoteStore;
 
     /// Seed `db` with one note per agent. Returns (alpha_path, beta_path).
@@ -593,22 +598,23 @@ mod tests {
         db.index_note(&a, agent, "concept").await.unwrap();
         db.index_note(&b, agent, "concept").await.unwrap();
         // Materialized artifacts (what GraphRecompute would write).
-        db.replace_graph_related(agent, &[("concept/A".into(), "concept/B".into(), 3.2)])
-            .await
-            .unwrap();
-        db.replace_graph_insights(
+        db.replace_graph_derived(
             agent,
-            &[
-                (
-                    "bridge".into(),
-                    serde_json::json!(["concept/A"]).to_string(),
-                ),
-                (
-                    "surprising".into(),
-                    serde_json::json!([{"from": "concept/A", "to": "concept/B", "score": 0.9}])
-                        .to_string(),
-                ),
-            ],
+            &GraphDerivedRows {
+                communities: vec![],
+                insights: vec![
+                    (
+                        "bridge".into(),
+                        serde_json::json!(["concept/A"]).to_string(),
+                    ),
+                    (
+                        "surprising".into(),
+                        serde_json::json!([{"from": "concept/A", "to": "concept/B", "score": 0.9}])
+                            .to_string(),
+                    ),
+                ],
+                related: vec![("concept/A".into(), "concept/B".into(), 3.2)],
+            },
         )
         .await
         .unwrap();

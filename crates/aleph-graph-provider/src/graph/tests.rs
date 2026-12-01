@@ -2,7 +2,7 @@
 
 #[test]
 fn direct_link_and_type_affinity_score() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     let snap = GraphSnapshot {
         nodes: vec![
             GraphNode {
@@ -31,7 +31,7 @@ fn direct_link_and_type_affinity_score() {
 
 #[test]
 fn source_overlap_scores() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     let snap = GraphSnapshot {
         nodes: vec![
             GraphNode {
@@ -56,7 +56,7 @@ fn source_overlap_scores() {
 
 #[test]
 fn rare_shared_source_outscores_ubiquitous_one() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     let node = |p: &str, cat: &str, src: &[&str]| GraphNode {
         path: p.into(),
         category: cat.into(),
@@ -88,7 +88,7 @@ fn rare_shared_source_outscores_ubiquitous_one() {
 
 #[test]
 fn source_sharers_inverted_index_matches_full_scan() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     let node = |p: &str, src: &[&str]| GraphNode {
         path: p.into(),
         category: "x".into(),
@@ -117,7 +117,7 @@ fn source_sharers_inverted_index_matches_full_scan() {
 
 #[test]
 fn louvain_splits_barbell_into_two_communities() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     // Two triangles {a,b,c} and {d,e,f}, joined by a single c-d bridge edge.
     let node = |p: &str| GraphNode {
         path: p.into(),
@@ -192,7 +192,7 @@ fn louvain_splits_barbell_into_two_communities() {
 
 #[test]
 fn louvain_empty_and_edgeless() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     let empty_snap = GraphSnapshot::default();
     let g0 = GraphIndex::build(&empty_snap);
     assert!(community::detect(&g0).of_node.is_empty());
@@ -218,7 +218,7 @@ fn louvain_empty_and_edgeless() {
 
 #[test]
 fn refine_splits_internally_disconnected_community() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     // Two disjoint edges: {0-1} and {2-3}. If a (buggy) Louvain partition ever
     // lumps all four into one community, the Leiden-style refinement must split
     // it back into the two connected components — the guarantee cbm's Leiden
@@ -255,7 +255,7 @@ fn refine_splits_internally_disconnected_community() {
 
 #[test]
 fn detects_isolated_and_bridge() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     let node = |p: &str, cat: &str| GraphNode {
         path: p.into(),
         category: cat.into(),
@@ -368,7 +368,7 @@ fn detects_isolated_and_bridge() {
 
 #[test]
 fn edge_confidence_is_max_over_directions() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     let snap = GraphSnapshot {
         nodes: vec![
             GraphNode {
@@ -406,7 +406,7 @@ fn edge_confidence_is_max_over_directions() {
 
 #[test]
 fn missing_edge_confidence_is_zero() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     let snap = GraphSnapshot {
         nodes: vec![
             GraphNode {
@@ -429,7 +429,7 @@ fn missing_edge_confidence_is_zero() {
 
 #[test]
 fn half_confidence_edge_yields_half_direct_link_contribution() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     // Two isolated same-category nodes, single directed edge.
     // score = direct_link * conf + type_affinity (no AA, no source overlap).
     let nodes = vec![
@@ -480,10 +480,8 @@ fn half_confidence_edge_yields_half_direct_link_contribution() {
     assert!(score_half < score_full);
 }
 
-fn two_node_snapshot(
-    edges: Vec<crate::memory::notes::graph::GraphEdge>,
-) -> crate::memory::notes::graph::GraphSnapshot {
-    use crate::memory::notes::graph::{GraphNode, GraphSnapshot};
+fn two_node_snapshot(edges: Vec<crate::graph::GraphEdge>) -> crate::graph::GraphSnapshot {
+    use crate::graph::{GraphNode, GraphSnapshot};
     GraphSnapshot {
         nodes: vec![
             GraphNode {
@@ -503,7 +501,7 @@ fn two_node_snapshot(
 
 #[test]
 fn co_recall_edge_is_excluded_from_semantic_confidence() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     let snap = two_node_snapshot(vec![GraphEdge {
         from: "g/a".into(),
         to: "g/b".into(),
@@ -523,7 +521,7 @@ fn co_recall_edge_is_excluded_from_semantic_confidence() {
 
 #[test]
 fn semantic_edge_contributes_no_co_recall_signal() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     let snap = two_node_snapshot(vec![GraphEdge {
         from: "g/a".into(),
         to: "g/b".into(),
@@ -538,7 +536,7 @@ fn semantic_edge_contributes_no_co_recall_signal() {
 
 #[test]
 fn co_recall_edge_scores_with_fifth_signal_weight() {
-    use crate::memory::notes::graph::*;
+    use crate::graph::*;
     let snap = two_node_snapshot(vec![GraphEdge {
         from: "g/a".into(),
         to: "g/b".into(),

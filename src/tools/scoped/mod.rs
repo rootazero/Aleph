@@ -143,6 +143,7 @@ pub struct ScopedToolService {
     /// (sandbox escalation, `requires_confirmation`, `ask_user`) can route a
     /// prompt back to the originating channel.
     pub(super) turn_context: Option<crate::tools::turn_context::TurnContext>,
+    pub(super) desktop_invocation: Option<crate::gateway::desktop_capability::DesktopInvocation>,
     pub(super) remote_clarification: Option<crate::gateway::execution_adapter::ChatRunCancellation>,
     #[cfg(target_os = "linux")]
     pub(super) paired_shell:
@@ -340,6 +341,9 @@ impl ScopedToolService {
 
 #[async_trait]
 impl ToolService for ScopedToolService {
+    fn journals_tool_execution(&self) -> bool {
+        true
+    }
     #[cfg(all(feature = "test-helpers", target_os = "linux"))]
     fn paired_shell_test_service(&self) -> Option<&Self> {
         Some(self)
@@ -457,7 +461,11 @@ impl ToolService for ScopedToolService {
         input: Value,
         cancel: CancellationToken,
     ) -> Result<ToolOutput, ToolError> {
-        self.dispatch_shell_jsonl(name, input, cancel).await
+        let handler = self.dispatch_shell_jsonl(name, input, cancel);
+        if let Some(parent) = crate::tools::execution_journal::ExecutionJournal::in_handler() {
+            return parent.dispatch_child(name, handler).await;
+        }
+        handler.await
     }
 
     /// [`Self::execute_with_cancel`], plus the post-guardrail `effective_input`
@@ -472,6 +480,14 @@ impl ToolService for ScopedToolService {
     ) -> (Result<ToolOutput, ToolError>, Option<Value>) {
         if crate::builtin_tools::bash_jsonl::is_private(name, &input) {
             return (self.execute_shell_jsonl(name, input, cancel).await, None);
+        }
+        if let Some(parent) = crate::tools::execution_journal::ExecutionJournal::in_handler() {
+            let handler = async {
+                Box::pin(self.execute_with_cancel_effective(name, input, cancel))
+                    .await
+                    .0
+            };
+            return (parent.dispatch_child(name, handler).await, None);
         }
 
         use futures::FutureExt;
@@ -586,8 +602,11 @@ impl ToolService for ScopedToolService {
         // The unwind jumps over this call's post-hooks, ledger entry and
         // artifact harvest; that is the price of catching at the outermost
         // seam rather than putting a catch inside every gate stage.
+        let journaled = crate::tools::execution_journal::ExecutionJournal::current().is_some();
         match AssertUnwindSafe(fut.instrument(span)).catch_unwind().await {
-            Ok(result) => result,
+            Ok((result, effective_input)) => {
+                (result, if journaled { None } else { effective_input })
+            }
             Err(payload) => {
                 let cause = crate::utils::panic_payload::panic_message(&*payload);
                 tracing::error!(

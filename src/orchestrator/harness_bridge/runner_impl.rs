@@ -267,6 +267,7 @@ impl HarnessRunner for AgentHarnessRunner {
             &session_id,
             input,
             telecom_provenance.clone(),
+            Some(&run_id),
         )
         .await?;
 

@@ -32,6 +32,7 @@ pub mod capability_events;
 mod capability_events_tests;
 #[cfg(test)]
 mod capability_terminal_tests;
+pub mod desktop_capability;
 pub mod credential_planner;
 pub mod data_url;
 pub mod event_bus;

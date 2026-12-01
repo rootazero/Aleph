@@ -8,7 +8,7 @@ use base64::Engine as _;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
-use crate::sync_primitives::Arc;
+use crate::sync_primitives::{Arc, AtomicU64};
 
 use super::super::{
     tool_service_builder::build_scoped_request_tool_service, ExecutionError, RunRequest,
@@ -606,6 +606,8 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // === Retry loop: resolve provider → build agent loop → run ===
         const MAX_FALLBACK_ATTEMPTS: usize = 3;
         let mut attempt = 0usize;
+        // Retries rebuild the trace chain but share one scratchpad completion sequence.
+        let next_scratchpad_completion = Arc::new(AtomicU64::new(1));
         let callback_state = Arc::new(StreamCallbackState::new(trace_task_id.and_then(
             |task_id| {
                 self.state_database
@@ -924,6 +926,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 super::super::run_trace_sinks::persistence_leaf(callback_state.clone()),
                 scratchpad_target,
                 &event_tx,
+                Arc::clone(&next_scratchpad_completion),
                 unattended,
             );
             let trace_sink = run_trace_sinks.run_sink();

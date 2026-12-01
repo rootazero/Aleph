@@ -85,6 +85,8 @@ pub struct DreamReport {
     #[serde(default)]
     pub goal_lessons_promoted: u32,
     pub errors: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub graph_recompute: Option<String>,
     /// Per-action provenance produced by the `SkillDistill` and
     /// `FeedbackDistill` stages. Preserves which `DistillAction` variant
     /// fired, against which candidate, and the apply outcome — the layer

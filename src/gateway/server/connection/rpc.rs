@@ -1,5 +1,6 @@
 //! Shared ordinary JSON-RPC execution; transport control stays with the adapter.
 
+use aleph_protocol::desktop_capability::ACT as DESKTOP_ACT_METHOD;
 use aleph_protocol::memory_graph::{GraphMutateNoteParams, GRAPH_MUTATE_NOTE_METHOD};
 use aleph_protocol::panel_voice::{is_capture_control, VOICE_TURN_CANCEL_METHOD};
 use serde::Deserialize;
@@ -81,12 +82,15 @@ pub(super) fn prepare(
 ) -> Result<RpcPlan, Box<JsonRpcResponse>> {
     const SEP: char = '\u{1f}';
     let is_note_mutation = req.method == GRAPH_MUTATE_NOTE_METHOD;
+    // Desktop owns deduplication and settlement by (session_id, request_id).
+    // Caching a pending receipt at the transport would hide later settlement.
+    let uses_desktop_receipt = req.method == DESKTOP_ACT_METHOD;
     let raw_key = req
         .params
         .as_ref()
         .and_then(|params| params.get("idempotency_key"))
         .and_then(serde_json::Value::as_str)
-        .filter(|key| !is_note_mutation || !key.trim().is_empty());
+        .filter(|key| !uses_desktop_receipt && (!is_note_mutation || !key.trim().is_empty()));
     // Prevent a raw key from forging another principal/method's slot.
     if raw_key.is_some_and(|key| key.contains(SEP)) {
         return Err(Box::new(JsonRpcResponse::error(
@@ -102,7 +106,8 @@ pub(super) fn prepare(
         namespaced
     });
     let lane = Lane::for_method(&req.method);
-    if (is_note_mutation || require_key && lane.needs_idempotency()) && key.is_none() {
+    let needs_gateway_key = lane.needs_idempotency() && !uses_desktop_receipt;
+    if (is_note_mutation || require_key && needs_gateway_key) && key.is_none() {
         warn!(method = %req.method, %lane, "Rejecting mutating RPC without a required idempotency_key");
         return Err(Box::new(JsonRpcResponse::error_with_data(
             req.id.clone(),

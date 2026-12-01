@@ -194,14 +194,28 @@ impl SecurityStore {
         self.consume_bootstrap_ticket_transaction(code, device_id, |_, _| Ok(()))
     }
 
-    pub(in crate::gateway::security) fn exchange_bound_ticket(
+    pub(in crate::gateway::security) fn exchange_panel_ticket(
         &self,
         code: &str,
         device_id: &str,
+        require_bound: bool,
         persist: impl FnOnce(&rusqlite::Connection, &str) -> SqliteResult<()>,
     ) -> Result<(), BootstrapTicketError> {
         self.consume_bootstrap_ticket_transaction(code, Some(device_id), |tx, user_id| {
-            let user_id = user_id.ok_or(BootstrapTicketError::Invalid)?;
+            let existing_user;
+            let user_id = match user_id {
+                Some(user_id) => user_id,
+                None if require_bound => return Err(BootstrapTicketError::Invalid),
+                None => {
+                    // Legacy tickets retain an existing device binding and
+                    // use the owner only when the device has no bound user.
+                    existing_user = Self::device_user_on(tx, device_id)
+                        .map_err(|error| BootstrapTicketError::Store(error.to_string()))?;
+                    existing_user
+                        .as_deref()
+                        .unwrap_or(super::users::OWNER_USER_ID)
+                }
+            };
             let active: bool = tx
                 .query_row(
                     "SELECT EXISTS(SELECT 1 FROM users WHERE user_id = ?1 AND status = ?2)",
@@ -315,14 +329,8 @@ impl SecurityStore {
     /// Burn every still-redeemable bootstrap ticket minted for `user_id`.
     /// Returns how many were actually burned.
     ///
-    /// The fourth leg of the deactivation sweep. Without it, mint → deactivate
-    /// → redeem is a two-step, wholly legal path to a **fresh, non-revoked**
-    /// device row created *after* the sweep's other three legs have already
-    /// run: `exchange_bootstrap_ticket` performs no user-status check (both
-    /// status guards sit at mint time), so the device pairs, gets a 10-year
-    /// token, and `connect` then walls every frame it sends to
-    /// `(None, "guest")` — the exact "pairs successfully and then refuses
-    /// everything" state the mint-time guards exist to prevent.
+    /// Removes outstanding credentials during deactivation. Exchange also
+    /// checks the effective principal inside its write transaction.
     ///
     /// Scope, stated as a limit rather than left to be discovered:
     /// - **Only tickets bound to this user.** An unbound ticket
@@ -359,6 +367,9 @@ impl SecurityStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::gateway::security::device_token_manager::{
+        BootstrapExchangeResult, DeviceTokenError, DeviceTokenManager,
+    };
 
     fn store() -> SecurityStore {
         SecurityStore::in_memory().unwrap()
@@ -381,9 +392,24 @@ mod tests {
     }
 
     #[test]
-    fn bound_exchange_rolls_back_ticket_and_device_if_issuance_fails() {
+    fn web_exchange_rolls_back_ticket_and_device_if_issuance_fails() {
+        assert_exchange_rolls_back(DeviceTokenManager::exchange_principal_bound_bootstrap_ticket);
+    }
+
+    #[test]
+    fn websocket_exchange_rolls_back_ticket_and_device_if_issuance_fails() {
+        assert_exchange_rolls_back(|manager, ticket| {
+            manager.exchange_bootstrap_ticket(ticket, Some("fixture-device".into()), None, None)
+        });
+    }
+
+    fn assert_exchange_rolls_back(
+        exchange: impl Fn(
+            &DeviceTokenManager,
+            &str,
+        ) -> Result<BootstrapExchangeResult, DeviceTokenError>,
+    ) {
         use crate::gateway::security::store::UserRole;
-        use crate::gateway::security::DeviceTokenManager;
         use std::sync::Arc;
 
         let store = Arc::new(store());
@@ -398,14 +424,24 @@ mod tests {
             .conn
             .lock()
             .unwrap()
+            .execute_batch("ALTER TABLE users RENAME TO unavailable_users")
+            .unwrap();
+        assert!(matches!(
+            exchange(&manager, &ticket),
+            Err(DeviceTokenError::Storage(_))
+        ));
+        assert!(store.list_devices().unwrap().is_empty());
+        store
+            .conn
+            .lock()
+            .unwrap()
             .execute_batch(
-                "CREATE TEMP TRIGGER refuse_token BEFORE INSERT ON tokens
+                "ALTER TABLE unavailable_users RENAME TO users;
+                 CREATE TEMP TRIGGER refuse_token BEFORE INSERT ON tokens
              BEGIN SELECT RAISE(ABORT, 'fixture issuance failure'); END;",
             )
             .unwrap();
-        assert!(manager
-            .exchange_principal_bound_bootstrap_ticket(&ticket)
-            .is_err());
+        assert!(exchange(&manager, &ticket).is_err());
         assert!(store.list_devices().unwrap().is_empty());
 
         store
@@ -414,9 +450,7 @@ mod tests {
             .unwrap()
             .execute_batch("DROP TRIGGER refuse_token")
             .unwrap();
-        let result = manager
-            .exchange_principal_bound_bootstrap_ticket(&ticket)
-            .unwrap();
+        let result = exchange(&manager, &ticket).unwrap();
         let row = manager
             .validate_device_token(&result.device_token)
             .unwrap()
@@ -424,9 +458,7 @@ mod tests {
         assert_eq!(row.device_id, result.device_id);
         let device = store.get_device(&row.device_id).unwrap().unwrap();
         assert_eq!(device.user_id.as_deref(), Some("fixture-user"));
-        assert!(manager
-            .exchange_principal_bound_bootstrap_ticket(&ticket)
-            .is_err());
+        assert!(exchange(&manager, &ticket).is_err());
         assert_eq!(store.list_devices().unwrap().len(), 1);
     }
 

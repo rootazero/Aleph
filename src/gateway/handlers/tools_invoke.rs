@@ -90,7 +90,7 @@ pub async fn handle_invoke<R>(
     policy: Arc<crate::capability::policy::PolicyEngine>,
 ) -> JsonRpcResponse
 where
-    R: ToolRegistry + ?Sized,
+    R: ToolRegistry + ?Sized + 'static,
 {
     let params: InvokeParams = match parse_params(&request) {
         Ok(p) => p,
@@ -273,10 +273,50 @@ where
 
     let arguments = merge_agent_id(params.arguments, params.agent_id.as_deref());
 
-    let outcome = registry
-        .execute_tool(&params.tool_name, arguments)
-        .await
-        .map_err(|err| err.to_string());
+    let journal = match crate::tools::execution_journal::ExecutionJournal::start_operation(
+        &params.tool_name,
+        crate::gateway::caller_identity::current_caller_verified_user(),
+    )
+    .await
+    {
+        Ok(journal) => journal,
+        Err(error) => return journal_failure(request.id, error),
+    };
+    let name = params.tool_name.clone();
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let _caller_interest = cancel.clone().drop_guard();
+    let owner = tokio::spawn(crate::memory::runtime::carry(async move {
+        let result = journal
+            .clone()
+            .invoke_registry(registry.as_ref(), &name, arguments, || {
+                if cancel.is_cancelled() {
+                    return Err(crate::tools::service::ToolError::Cancelled { name: name.clone() });
+                }
+                if policy.is_configured(&capability_id) {
+                    return Err(crate::tools::service::ToolError::PermissionDenied {
+                        name: name.clone(),
+                        reason: "the capability now requires controlled dispatch".into(),
+                    });
+                }
+                Ok(())
+            })
+            .await?;
+        journal.finish_operation(result.is_ok()).await?;
+        Ok(result)
+    }));
+    let outcome = match owner.await {
+        Ok(Ok(outcome)) => outcome.map_err(|error| match error {
+            crate::tools::service::ToolError::Execution { cause, .. } => cause,
+            error => error.to_string(),
+        }),
+        Ok(Err(error)) => return journal_failure(request.id, error),
+        Err(error) => {
+            return journal_failure(
+                request.id,
+                crate::session::SessionError::Other(error.to_string()),
+            )
+        }
+    };
 
     match outcome {
         Ok(mut result) => {
@@ -378,9 +418,30 @@ fn merge_agent_id(mut arguments: Value, agent_id: Option<&str>) -> Value {
     arguments
 }
 
+fn journal_failure(
+    id: Option<serde_json::Value>,
+    error: crate::session::SessionError,
+) -> JsonRpcResponse {
+    tracing::error!(%error, "tools.invoke could not persist operation");
+    JsonRpcResponse::error(id, INTERNAL_ERROR, "tool operation could not be persisted")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    async fn handle_invoke<R>(
+        request: JsonRpcRequest,
+        registry: Arc<R>,
+        agents: Option<Arc<AgentRegistry>>,
+        policy: Arc<crate::capability::policy::PolicyEngine>,
+    ) -> JsonRpcResponse
+    where
+        R: ToolRegistry + ?Sized + 'static,
+    {
+        crate::session::in_process::install_test_session_service();
+        super::handle_invoke(request, registry, agents, policy).await
+    }
     use crate::error::Result as AlephResult;
     use crate::sync_primitives::Mutex;
     use crate::tool_metadata::UnifiedTool;

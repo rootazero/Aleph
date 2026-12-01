@@ -30,17 +30,19 @@ SPEC = importlib.util.spec_from_file_location("nsh_s2_fixture", HERE.parent / "n
 s2 = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(s2)
 
-CLASSIC_STREAM = ("stream-healthy", "stream-empty", "stream-late-ack")
+CLASSIC_STREAM = ("stream-healthy", "stream-empty", "stream-late-ack", "stream-limit")
 CLASSIC_ONLY = (*CLASSIC_STREAM, "close-capture", "close-send", "close-playback", "barge-in", "disconnect-send", "batch-empty",
-                "exact-queue")
+                "device-ended", "playback-failed", "exact-queue")
 CASES = ("success", "permission", "config-only", "limit", "cancel-stt", "cancel-chat", "disconnect", *CLASSIC_ONLY)
 EXPECTED = {
     "permission": {}, "config-only": {}, "cancel-stt": {"stt": 1},
     "disconnect": {"stt": 1}, "cancel-chat": {"stt": 1, "chat": 1},
     "limit": {"stt": 1, "chat": 1, "tts": 1},
-    "stream-healthy": {"chat": 1, "tts": 2},
+    "stream-healthy": {"stt": 1, "chat": 1, "tts": 2},
     "stream-empty": {"stt": 1, "chat": 1, "tts": 1},
     "stream-late-ack": {"stt": 1, "chat": 1, "tts": 1},
+    "stream-limit": {"stt": 1, "chat": 1, "tts": 1},
+    "device-ended": {}, "playback-failed": {"stt": 1, "chat": 1, "tts": 1},
     "close-capture": {}, "close-send": {"stt": 1, "chat": 1}, "batch-empty": {"stt": 1},
     "disconnect-send": {"stt": 1, "chat": 1}, "close-playback": {"stt": 1, "chat": 1, "tts": 1},
     "barge-in": {"stt": 1, "chat": 1, "tts": 1},
@@ -165,7 +167,7 @@ def execute(args, root, report):
     env = environment(root)
     aleph = Path(env["ALEPH_HOME"])
     clip, audio = root / "input.wav", root / "reply.mp3"
-    write_clip(clip, args.clip)
+    write_clip(clip, "classic-limit" if args.case == "stream-limit" else args.clip)
     with wave.open(str(clip)) as source:
         samples = source.getnframes()
     subprocess.run([args.ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i",
@@ -254,8 +256,10 @@ def execute(args, root, report):
         report["expected_provider_attempts"] = {"exact": expected, "minimum_chat": minimum_chat}
         chat_matches = actual_chat >= minimum_chat if minimum_chat else actual_chat == 0
         s2.require(actual == expected and chat_matches and not provider.overflow, "provider attempts differed")
-        s2.require(all(row["kind"] == delayed or row["response_body_bytes_written"] > 0
-                       for row in report["provider_attempts"]), "fixture response not written")
+        # exact.cjs proves the RUNNING probe was cancelled at the provider.
+        s2.require(all(row["kind"] == delayed or row.get("queue_marker") == "RUNNING" or
+                       row["response_body_bytes_written"] > 0 for row in report["provider_attempts"]),
+                   "fixture response not written")
 
 
 def main():

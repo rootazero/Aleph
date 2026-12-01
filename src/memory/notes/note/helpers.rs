@@ -78,41 +78,43 @@ fn needs_yaml_quote(s: &str) -> bool {
                 | '@'
                 | '`'
         )
-    }) || s.starts_with(' ')
-        || s.ends_with(' ')
-        || s.is_empty()
+    }) || s.trim() != s
+        || matches!(s, "-" | "?" | "---" | "...")
+        || s.starts_with("- ")
+        || s.starts_with("? ")
         || is_yaml_implicit_scalar(s)
 }
 
-/// Emit a YAML scalar value, single-quoting when the raw form would not
-/// round-trip (reserved chars, implicit scalars, edge whitespace). Used for
-/// frontmatter `title:` / `type:` / `category:` — an unquoted `title: [wip] x`
-/// makes the whole note permanently unparseable.
+/// Keep simple YAML scalars readable and use escaped double quotes for
+/// whitespace or control characters that YAML would otherwise fold.
 pub(crate) fn yaml_scalar(s: &str) -> String {
-    if needs_yaml_quote(s) {
+    if s.chars()
+        .any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))
+    {
+        // JSON string escapes are also valid in YAML double-quoted strings.
+        use std::fmt::Write as _;
+
+        let quoted = serde_json::to_string(s).expect("serializing a string to JSON cannot fail");
+        let mut escaped = String::with_capacity(quoted.len());
+        for c in quoted.chars() {
+            if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') {
+                let _ = write!(escaped, "\\u{:04x}", u32::from(c));
+            } else {
+                escaped.push(c);
+            }
+        }
+        escaped
+    } else if needs_yaml_quote(s) {
         format!("'{}'", s.replace('\'', "''"))
     } else {
         s.to_string()
     }
 }
 
-/// Emit a YAML flow-style array, quoting any element that contains a YAML
-/// reserved character so the round-trip survives `crate::yaml::from_str`.
-pub(crate) fn yaml_inline_array(items: &[String]) -> String {
-    if items.is_empty() {
-        return "[]".to_string();
-    }
-    let total_len = items.iter().map(|s| s.len() + 4).sum::<usize>() + 2;
-    let mut out = String::with_capacity(total_len);
-    out.push('[');
-    for (i, item) in items.iter().enumerate() {
-        if i > 0 {
-            out.push_str(", ");
-        }
-        out.push_str(&yaml_scalar(item));
-    }
-    out.push(']');
-    out
+/// Serialize a string-valued sequence with the same YAML backend as the reader.
+pub(super) fn yaml_string_list(key: &str, items: &[String]) -> String {
+    crate::yaml::to_string(&std::collections::BTreeMap::from([(key, items)]))
+        .expect("a mapping of strings to string sequences is representable in YAML")
 }
 
 /// Render passthrough frontmatter keys (see
@@ -148,16 +150,15 @@ pub(crate) fn yaml_extra_block(extra: &super::parsing::ExtraFrontmatter) -> Stri
     // than trusted, because the framing is a property of whichever emitter
     // `crate::yaml` resolves to today — see `skill_manage::compose_skill_md`,
     // which answers this same question the same way.
-    let body = rendered
-        .strip_prefix("---\n")
-        .unwrap_or(&rendered)
-        .trim_end_matches('\n')
-        .trim_end_matches("\n...")
-        .to_string();
-    if body.is_empty() {
-        return String::new();
+    let body = rendered.strip_prefix("---\n").unwrap_or(&rendered);
+    let body = body
+        .strip_suffix("\n...\n")
+        .map_or(body, |prefix| &body[..prefix.len() + 1]);
+    if body.is_empty() || body.ends_with('\n') {
+        body.to_owned()
+    } else {
+        format!("{body}\n")
     }
-    format!("{body}\n")
 }
 
 /// Sanitize a `category/filename` note path for safe use as a filesystem path.

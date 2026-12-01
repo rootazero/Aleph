@@ -463,6 +463,7 @@ category: preference
     // -----------------------------------------------------------------
 
     use crate::memory::embedding_provider::EmbeddingProvider;
+    use crate::memory::notes::store::GraphDerivedRows;
     use crate::memory::notes::{KnowledgeNote, NoteIndexer};
     use crate::memory::store::SqliteMemoryBackend;
     use crate::providers::mock::MockProvider;
@@ -666,7 +667,14 @@ category: preference
 
         let payload = serde_json::to_string(&vec!["a/x".to_string(), "b/y".to_string()]).unwrap();
         store
-            .replace_graph_insights("default", &[("isolated".to_string(), payload)])
+            .replace_graph_derived(
+                "default",
+                &GraphDerivedRows {
+                    communities: vec![],
+                    insights: vec![("isolated".to_string(), payload)],
+                    related: vec![],
+                },
+            )
             .await
             .unwrap();
         assert_eq!(orphan_count(&store, "default").await, 2);

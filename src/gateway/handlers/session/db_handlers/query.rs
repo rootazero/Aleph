@@ -240,11 +240,14 @@ pub async fn handle_history_db(
             let history: Vec<HistoryMessage> = messages
                 .into_iter()
                 .map(|m| HistoryMessage {
-                    // Timestamp first: `role`/`content` move out of `m`, and
-                    // the accessor needs `m` whole.
+                    // Timestamp reads the whole record before its fields move.
                     timestamp: m.rfc3339(),
+                    content: crate::session::projection::redact_projected_tool_request(
+                        &m.role,
+                        m.tool_name.as_deref(),
+                        m.content,
+                    ),
                     role: m.role,
-                    content: m.content,
                     metadata: m.metadata,
                 })
                 .collect();
@@ -434,20 +437,43 @@ pub async fn handle_preview_db(
         return visibility::not_found_response(request.id); // same error as missing (GC 4)
     }
 
-    match manager.get_session_preview(&session_key, limit).await {
+    match manager
+        .get_session_preview(&session_key, limit.max(1))
+        .await
+    {
         Ok(preview) => {
-            let messages: Vec<Value> = preview
+            let mut messages: Vec<Value> = preview
                 .messages
                 .into_iter()
                 .map(|m| {
+                    let timestamp = m.rfc3339();
+                    let content = crate::session::projection::redact_projected_tool_request(
+                        &m.role,
+                        m.tool_name.as_deref(),
+                        m.content,
+                    );
                     json!({
                         "role": m.role,
-                        "content": m.content,
-                        "timestamp": m.rfc3339(),
+                        "content": content,
+                        "timestamp": timestamp,
                         "metadata": m.metadata,
                     })
                 })
                 .collect();
+
+            // The cached summary can predate request redaction. Derive the
+            // preview from the sanitized tail, even when the caller asks for
+            // metadata only.
+            let last_message_preview = messages.last().and_then(|message| {
+                let content = message["content"].as_str()?.trim();
+                let mut chars = content.chars();
+                let mut preview: String = chars.by_ref().take(120).collect();
+                if chars.next().is_some() {
+                    preview.push_str("...");
+                }
+                Some(preview)
+            });
+            messages.truncate(limit);
 
             let meta_json = preview.meta.map(|m| {
                 json!({
@@ -465,7 +491,7 @@ pub async fn handle_preview_db(
                     "parent_session_key": m.parent_session_key,
                     "compaction_count": m.compaction_count,
                     "derived_title": m.derived_title,
-                    "last_message_preview": m.last_message_preview,
+                    "last_message_preview": last_message_preview,
                     "estimated_cost_usd": m.estimated_cost_usd,
                     "checkpoints": m.checkpoints.into_iter().map(|c| json!({
                         "checkpoint_id": c.checkpoint_id,

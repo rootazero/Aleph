@@ -100,6 +100,7 @@ impl MemoryServices {
         config: &MemoryRuntimeConfig,
         inputs: &MemoryServicesConfig,
         backend: Arc<SqliteMemoryBackend>,
+        graph_recompute: Arc<crate::memory::dreaming::recompute::GraphRecomputeOwner>,
     ) -> Result<Arc<Self>, AlephError> {
         // One activation reads one canonical snapshot, then owns that snapshot.
         let snapshot = inputs.app_config.read().await.clone();
@@ -264,6 +265,7 @@ impl MemoryServices {
             });
         let dream = if memory.dreaming.enabled {
             let daemon = DreamDaemon::from_config(backend, memory)?
+                .with_graph_recompute(graph_recompute)
                 .with_note_memory_dir(config.note_memory_dir.clone())
                 .with_optional_raw_store(Some(inputs.raw_store.clone()))
                 .with_orientation(orientation.clone());

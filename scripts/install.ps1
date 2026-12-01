@@ -72,14 +72,10 @@ $triple = 'x86_64-pc-windows-msvc'
 $platform = 'windows-x86_64'
 $base = "$base/download/$tag"
 $serverAsset = "aleph-server-$triple.exe"
-$providerAsset = "aleph-terminal-provider-$triple.exe"
-$providerName = 'aleph-terminal-provider.exe'
 $destDir = if ($env:ALEPH_INSTALL_DIR) { $env:ALEPH_INSTALL_DIR } else { Join-Path $env:LOCALAPPDATA 'Aleph' }
 $destDir = [IO.Path]::GetFullPath($destDir)
 $destExe = Join-Path $destDir 'aleph-server.exe'
 $providers = Join-Path $destDir 'aleph-providers'
-$terminal = Join-Path $providers 'terminal'
-$selector = Join-Path $terminal 'default-revision'
 $trustedOwners = @(
     [Security.Principal.WindowsIdentity]::GetCurrent().User.Value,
     'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464'
@@ -95,61 +91,84 @@ $stage = New-Item -ItemType Directory -Path (Join-Path $destDir ('.aleph-install
 $lock = $null
 try {
     $stageServer = Join-Path $stage.FullName 'aleph-server.exe'
-    $stageRevision = New-Item -ItemType Directory -Path (Join-Path $stage.FullName $revision)
-    $stageProvider = Join-Path $stageRevision.FullName $providerName
-    $stageManifest = Join-Path $stageRevision.FullName 'manifest.json'
-    $stageSelector = Join-Path $stage.FullName 'default-revision'
     $checksums = Join-Path $stage.FullName 'checksums'
     Invoke-WebRequest -UseBasicParsing -Uri "$base/aleph-checksums-$triple.txt" -OutFile $checksums
     $entries = [IO.File]::ReadAllLines($checksums)
-    if ($entries.Length -ne 3 -or $entries[0] -cnotmatch "\A$([regex]::Escape($revision)) ([1-9][0-9]{0,4})\z" -or
-        [int]$Matches[1] -gt 65535) { throw "Invalid release metadata for $tag" }
-    $protocol = [int]$Matches[1]
+    if ($entries.Length -notin @(4, 5) -or
+        $entries[0] -cnotmatch "\A$([regex]::Escape($revision)) ([1-9][0-9]{0,4}) ([1-9][0-9]{0,4})(?: ([1-9][0-9]{0,4}))?\z") {
+        throw "Invalid release metadata for $tag"
+    }
+    $terminalProtocol = [int]$Matches[1]
+    $webhookProtocol = [int]$Matches[2]
+    $graphProtocol = [int]$Matches[3]
+    if ($terminalProtocol -gt 65535 -or $webhookProtocol -gt 65535 -or $graphProtocol -gt 65535 -or
+        (($graphProtocol -gt 0) -ne ($entries.Length -eq 5))) { throw "Invalid release metadata for $tag" }
     if ($entries[1] -cnotmatch "\A([0-9a-f]{64}) $([regex]::Escape($serverAsset))\z") { throw 'Invalid server checksum entry' }
     $serverHash = $Matches[1]
-    if ($entries[2] -cnotmatch "\A([0-9a-f]{64}) $([regex]::Escape($providerAsset))\z") { throw 'Invalid provider checksum entry' }
-    $providerHash = $Matches[1]
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$serverAsset" -OutFile $stageServer
-    Invoke-WebRequest -UseBasicParsing -Uri "$base/$providerAsset" -OutFile $stageProvider
     Assert-Digest $stageServer $serverHash
-    Assert-Digest $stageProvider $providerHash
-    $manifest = [ordered]@{ revision = $revision; platform = $platform; protocol = $protocol; sha256 = $providerHash } | ConvertTo-Json -Compress
+
     $noBom = New-Object Text.UTF8Encoding($false)
-    [IO.File]::WriteAllText($stageManifest, "$manifest`n", $noBom)
-    [IO.File]::WriteAllText($stageSelector, "$revision`n", $noBom)
+    $companions = @(
+        @{ Kind = 'terminal'; Protocol = $terminalProtocol; Entry = $entries[2] },
+        @{ Kind = 'webhook'; Protocol = $webhookProtocol; Entry = $entries[3] }
+    )
+    if ($graphProtocol -gt 0) {
+        $companions += @{ Kind = 'graph'; Protocol = $graphProtocol; Entry = $entries[4] }
+    }
+    foreach ($companion in $companions) {
+        $kind = $companion.Kind
+        $providerAsset = "aleph-$kind-provider-$triple.exe"
+        $providerName = "aleph-$kind-provider.exe"
+        if ($companion.Entry -cnotmatch "\A([0-9a-f]{64}) $([regex]::Escape($providerAsset))\z") { throw "Invalid $kind checksum entry" }
+        $companion.Hash = $Matches[1]
+        $companion.Directory = Join-Path $providers $kind
+        $companion.Selector = Join-Path $companion.Directory 'default-revision'
+        $companion.StageRevision = (New-Item -ItemType Directory -Path (Join-Path $stage.FullName "$kind-$revision")).FullName
+        $companion.StageSelector = Join-Path $stage.FullName "default-revision-$kind"
+        $stageProvider = Join-Path $companion.StageRevision $providerName
+        Invoke-WebRequest -UseBasicParsing -Uri "$base/$providerAsset" -OutFile $stageProvider
+        Assert-Digest $stageProvider $companion.Hash
+        $companion.Manifest = [ordered]@{ revision = $revision; platform = $platform; protocol = $companion.Protocol; sha256 = $companion.Hash } | ConvertTo-Json -Compress
+        [IO.File]::WriteAllText((Join-Path $companion.StageRevision 'manifest.json'), "$($companion.Manifest)`n", $noBom)
+        [IO.File]::WriteAllText($companion.StageSelector, "$revision`n", $noBom)
+    }
 
     $lockPath = Join-Path $destDir '.aleph-install-lock'
     if (Test-Path -LiteralPath $lockPath) { Assert-InstallEntry $lockPath $false }
     $lock = [IO.File]::Open($lockPath, 'OpenOrCreate', 'ReadWrite', 'None')
-    foreach ($directory in @($providers, $terminal)) {
-        if (-not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory | Out-Null }
-        Assert-InstallEntry $directory $true
-    }
-    if (Test-Path -LiteralPath $selector) {
-        Assert-InstallEntry $selector $false
-        $incumbent = [IO.File]::ReadAllText($selector).TrimEnd("`r", "`n")
-        if ($incumbent -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -or $incumbent.Length -gt 128) { throw 'Invalid incumbent revision' }
-        $incumbentDir = Join-Path $terminal $incumbent
-        Assert-InstallEntry $incumbentDir $true
-        $incumbentManifest = Join-Path $incumbentDir 'manifest.json'
-        $incumbentProvider = Join-Path $incumbentDir $providerName
-        Assert-InstallEntry $incumbentManifest $false
-        Assert-InstallEntry $incumbentProvider $false
-        $expected = '{"revision":"' + $incumbent + '","platform":"' + $platform + '","protocol":' + $protocol + ',"sha256":"'
-        if ([IO.File]::ReadAllText($incumbentManifest).TrimEnd("`r", "`n") -cnotmatch ('\A' + [regex]::Escape($expected) + '([0-9a-f]{64})"\}\z')) {
-            throw 'Incumbent manifest or protocol is incompatible with this release'
+    foreach ($companion in $companions) {
+        $providerName = "aleph-$($companion.Kind)-provider.exe"
+        foreach ($directory in @($providers, $companion.Directory)) {
+            if (-not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory | Out-Null }
+            Assert-InstallEntry $directory $true
         }
-        Assert-Digest $incumbentProvider $Matches[1]
+        if (Test-Path -LiteralPath $companion.Selector) {
+            Assert-InstallEntry $companion.Selector $false
+            $incumbent = [IO.File]::ReadAllText($companion.Selector).TrimEnd("`r", "`n")
+            if ($incumbent -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -or $incumbent.Length -gt 128) { throw 'Invalid incumbent revision' }
+            $incumbentDir = Join-Path $companion.Directory $incumbent
+            Assert-InstallEntry $incumbentDir $true
+            $incumbentManifest = Join-Path $incumbentDir 'manifest.json'
+            $incumbentProvider = Join-Path $incumbentDir $providerName
+            Assert-InstallEntry $incumbentManifest $false
+            Assert-InstallEntry $incumbentProvider $false
+            $expected = '{"revision":"' + $incumbent + '","platform":"' + $platform + '","protocol":' + $companion.Protocol + ',"sha256":"'
+            if ([IO.File]::ReadAllText($incumbentManifest).TrimEnd("`r", "`n") -cnotmatch ('\A' + [regex]::Escape($expected) + '([0-9a-f]{64})"\}\z')) {
+                throw 'Incumbent manifest or protocol is incompatible with this release'
+            }
+            Assert-Digest $incumbentProvider $Matches[1]
+        }
+        $installed = Join-Path $companion.Directory $revision
+        if (-not (Test-Path -LiteralPath $installed)) { [IO.Directory]::Move($companion.StageRevision, $installed) }
+        Assert-InstallEntry $installed $true
+        $installedManifest = Join-Path $installed 'manifest.json'
+        $installedProvider = Join-Path $installed $providerName
+        Assert-InstallEntry $installedManifest $false
+        Assert-InstallEntry $installedProvider $false
+        if ([IO.File]::ReadAllText($installedManifest) -cne "$($companion.Manifest)`n") { throw "Revision $revision already has a different manifest" }
+        Assert-Digest $installedProvider $companion.Hash
     }
-    $installed = Join-Path $terminal $revision
-    if (-not (Test-Path -LiteralPath $installed)) { [IO.Directory]::Move($stageRevision.FullName, $installed) }
-    Assert-InstallEntry $installed $true
-    $installedManifest = Join-Path $installed 'manifest.json'
-    $installedProvider = Join-Path $installed $providerName
-    Assert-InstallEntry $installedManifest $false
-    Assert-InstallEntry $installedProvider $false
-    if ([IO.File]::ReadAllText($installedManifest) -cne "$manifest`n") { throw "Revision $revision already has a different manifest" }
-    Assert-Digest $installedProvider $providerHash
 
     # An isolated install never sends a stop RPC to a user's existing service.
     if (Test-Path -LiteralPath $destExe) {
@@ -158,7 +177,7 @@ try {
     }
     Set-InstallFile $stageServer $destExe
     Assert-Digest $destExe $serverHash
-    Set-InstallFile $stageSelector $selector
+    foreach ($companion in $companions) { Set-InstallFile $companion.StageSelector $companion.Selector }
 } finally {
     if ($null -ne $lock) { $lock.Dispose() }
     Remove-Item -LiteralPath $stage.FullName -Recurse -Force

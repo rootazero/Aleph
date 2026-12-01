@@ -194,13 +194,16 @@ def kill_execution(pid, identity):
                 raise ctypes.WinError(ctypes.get_last_error())
         finally:
             kernel.CloseHandle(ctypes.c_void_p(handle))
-    else:
+    elif hasattr(os, 'pidfd_open'):
         handle = os.pidfd_open(pid)
         try:
             assert process_table().get(pid) == identity, f'provider identity changed for PID {pid}'
             signal.pidfd_send_signal(handle, signal.SIGKILL)
         finally:
             os.close(handle)
+    else:
+        assert process_table().get(pid) == identity, f'provider identity changed for PID {pid}'
+        os.kill(pid, signal.SIGKILL)
 
 
 async def eventually(read, description, timeout=20):
@@ -703,10 +706,12 @@ if __name__ == '__main__':
         args.incompatible = args.incompatible.resolve(strict=True)
     args.server = args.server.resolve(strict=True)
     if args.companion is None:
-        provider_anchor = args.server.parent
-        if platform.system() == 'Darwin' and provider_anchor.parts[-2:] == ('Contents', 'MacOS'):
-            provider_anchor = provider_anchor.parent / 'Resources'
-        provider_root = provider_anchor / 'aleph-providers' / 'terminal'
+        installation = args.server.parent
+        if platform.system() == 'Darwin' and installation.parts[-2:] == ('Contents', 'MacOS'):
+            resources = installation.parent / 'Resources'
+            if (resources / 'aleph-providers').is_dir():
+                installation = resources
+        provider_root = installation / 'aleph-providers' / 'terminal'
         args.revision = args.revision or (provider_root / 'default-revision').read_text(encoding='utf-8').strip()
         args.companion = provider_root / args.revision / f'aleph-terminal-provider{args.server.suffix}'
     elif args.revision is None:

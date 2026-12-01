@@ -11,10 +11,11 @@ const digest = (value) => typeof value === 'string' && value.length > 0
 const length = (value) => typeof value === 'string' ? Buffer.byteLength(value) : 0;
 const MAX_PCM = 20 * 16000 * 2;
 const MAX_FRAME = 2 * 1024 * 1024;
+const MAX_CLASSIC_FRAME = 16 * 1024 * 1024;
 const MAX_BASE64 = Math.ceil((MAX_PCM + 44) / 3) * 4;
 
 function pcmInfo(encoded, classic) {
-  if (typeof encoded !== 'string' || encoded.length < 60 || encoded.length > (classic ? MAX_FRAME : MAX_BASE64) ||
+  if (typeof encoded !== 'string' || encoded.length < 60 || encoded.length > (classic ? MAX_CLASSIC_FRAME : MAX_BASE64) ||
       encoded.length % 4) return null;
   const pad = encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0;
   const size = encoded.length / 4 * 3 - pad;
@@ -31,7 +32,7 @@ function pcmInfo(encoded, classic) {
 
 function decode(payload, direction, socket, at = performance.now(), classic = false) {
   const bytes = typeof payload === 'string' ? Buffer.byteLength(payload) : payload.length;
-  if (bytes < 4 || bytes > MAX_FRAME) return null;
+  if (bytes < 4 || bytes > (classic ? MAX_CLASSIC_FRAME : MAX_FRAME)) return null;
   if (classic ? typeof payload !== 'string' : typeof payload === 'string' || payload.readUInt32BE(0) !== bytes - 4) return null;
   const { id, method, params: p, result: r, error, topic, data } = JSON.parse(classic ? payload : payload.subarray(4).toString('utf8'));
   const body = direction === 'sent' ? p : r ?? (method === 'event' ? p?.data : data ?? p);
@@ -58,6 +59,9 @@ function decode(payload, direction, socket, at = performance.now(), classic = fa
       streamingDisabled: r?.stream_id === null,
       streamId: digest(direction === 'sent' ? p?.stream_id : r?.stream_id ?? body?.stream_id),
       audioAdmission: r?.accepted,
+      finishStatus: r?.status,
+      streamPcmBytes: method === 'voice.stream.audio' && typeof p?.pcm_base64 === 'string'
+        ? Buffer.from(p.pcm_base64, 'base64').length : null,
       caption: typeof body?.delta?.committed === 'string' && body.delta.committed.length > 0,
     } : {}),
   };

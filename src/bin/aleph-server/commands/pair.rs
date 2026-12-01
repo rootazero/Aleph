@@ -33,14 +33,9 @@ use std::sync::Arc;
 /// bare ticket into the Panel's authorize box.
 ///
 /// `--user` is the second half of the invite flow whose first half is
-/// `aleph users create`. Without it the ticket is **unbound**: the device that
-/// redeems it resolves through `resolve_connection_identity`'s
-/// unbound-device arm to `(OWNER_USER_ID, "operator")`, which is the correct
-/// zero-config behaviour for pairing your own phone and the wrong one for
-/// handing a colleague access. With it, `set_device_user_if_unbound` binds the
-/// redeeming device to that principal, and every P0/P1/P2 predicate downstream
-/// — session visibility, memory partition, roster membership, event delivery —
-/// finally has a second subject to distinguish.
+/// `aleph users create`. A user-bound ticket assigns the device to that
+/// principal when redeemed. An unbound ticket retains the device's current
+/// user or assigns a new device to the owner.
 ///
 /// The parameter has been sitting in `create_bootstrap_ticket`'s signature
 /// since P0 with `None` hard-coded at this one call site, which is why the

@@ -2,7 +2,7 @@
 //!
 //! - `/health` always returns 200 OK with version + instance id + uptime.
 //!   Used as a k8s liveness probe / reverse-proxy upstream check.
-//! - `/ready` returns 200 once boot phase-2 completes, 503 before that
+//! - `/ready` returns 200 once all required listeners are serving, 503 before that
 //!   (and during graceful shutdown). Used as a k8s readiness probe.
 
 use crate::sync_primitives::{Arc, Ordering};
@@ -33,7 +33,7 @@ pub async fn handle_health(State(state): State<Arc<GatewaySharedState>>) -> impl
     )
 }
 
-/// `GET /ready` — 200 OK once boot phase-2 has flipped the ready flag,
+/// `GET /ready` — 200 OK once all required listeners are serving,
 /// 503 `SERVICE_UNAVAILABLE` before that or during shutdown. The body
 /// always includes the current phase for diagnostic visibility.
 pub async fn handle_ready(State(state): State<Arc<GatewaySharedState>>) -> impl IntoResponse {

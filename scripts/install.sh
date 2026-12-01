@@ -50,9 +50,10 @@ lock_install() {
 }
 
 check_incumbent_provider() {
-  local terminal="$1/aleph-providers/terminal" platform="$2" protocol="$3"
-  local selector="$1/aleph-providers/terminal/default-revision" revision manifest header checksum
-  for dir in "$1/aleph-providers" "$terminal"; do
+  local provider_dir="$1/aleph-providers/$4" platform="$2" protocol="$3"
+  local executable="aleph-$4-provider" dir
+  local selector="$provider_dir/default-revision" revision manifest header checksum
+  for dir in "$1/aleph-providers" "$provider_dir"; do
     if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then return; fi
     check_install_entry "$dir" directory
   done
@@ -61,48 +62,54 @@ check_incumbent_provider() {
   revision="$(cat "$selector")"
   # Verify the release-managed manifest in its canonical on-disk format.
   [[ $revision =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ${#revision} -le 128 ]] || install_fail "invalid incumbent revision"
-  check_install_entry "$terminal/$revision" directory
-  check_install_entry "$terminal/$revision/manifest.json" file
-  check_install_entry "$terminal/$revision/aleph-terminal-provider" file
+  check_install_entry "$provider_dir/$revision" directory
+  check_install_entry "$provider_dir/$revision/manifest.json" file
+  check_install_entry "$provider_dir/$revision/$executable" file
   header="{\"revision\":\"$revision\",\"platform\":\"$platform\",\"protocol\":$protocol,\"sha256\":\""
-  manifest="$(cat "$terminal/$revision/manifest.json")"
+  manifest="$(cat "$provider_dir/$revision/manifest.json")"
   [[ $manifest == "$header"*'"}' ]] || install_fail "incumbent manifest or protocol is incompatible with this release"
   checksum="${manifest#"$header"}"
   checksum="${checksum%\"\}}"
-  [[ $checksum =~ ^[0-9a-f]{64}$ ]] && [ -x "$terminal/$revision/aleph-terminal-provider" ] &&
-    [ "$(sha256_file "$terminal/$revision/aleph-terminal-provider")" = "$checksum" ] ||
+  [[ $checksum =~ ^[0-9a-f]{64}$ ]] && [ -x "$provider_dir/$revision/$executable" ] &&
+    [ "$(sha256_file "$provider_dir/$revision/$executable")" = "$checksum" ] ||
     install_fail "incumbent provider SHA-256 or executable mode mismatch"
 }
 
 # The staging area belongs to the caller, sits on the installation filesystem,
 # and is cleaned up on exit. An existing revision may only be reused verbatim.
-stage_terminal_provider() {
+stage_provider() {
   local dest="$1" work="$2" provider="$3" platform="$4" revision="$5" protocol="$6" checksum="$7"
-  local executable="aleph-terminal-provider" terminal="$1/aleph-providers/terminal"
-  local staged="$2/$5" installed="$terminal/$5"
+  local kind="$8" dir
+  local executable="aleph-$kind-provider" provider_dir="$dest/aleph-providers/$kind"
+  local staging_dir="$work/stage-$kind" installed="$provider_dir/$revision"
+  local staged="$staging_dir/$revision"
   [[ $platform =~ ^(macos|linux|windows)-(aarch64|x86_64)$ ]] || install_fail "invalid provider platform"
-  [[ $revision =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ${#revision} -le 128 ]] || install_fail "invalid release revision"
+  if [[ ${9:-} == development && $kind == graph ]]; then
+    [[ $revision == "dev-$checksum" ]] || install_fail "invalid development revision"
+  else
+    [[ $revision =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ${#revision} -le 128 ]] || install_fail "invalid release revision"
+  fi
   [[ $protocol =~ ^[1-9][0-9]{0,4}$ ]] && (( protocol <= 65535 )) || install_fail "invalid provider protocol"
   [[ $checksum =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid provider SHA-256"
   [ "$platform" != "windows-x86_64" ] || executable+=.exe
   check_install_entry "$dest" directory
-  for dir in "$dest/aleph-providers" "$terminal"; do
+  for dir in "$dest/aleph-providers" "$provider_dir"; do
     if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
       mkdir -m 755 "$dir" || [ -d "$dir" ]
     fi
     check_install_entry "$dir" directory
   done
-  mkdir -m 755 "$staged"
+  mkdir -m 755 "$staging_dir" "$staged"
   install -m 755 "$provider" "$staged/$executable"
   [ "$(sha256_file "$staged/$executable")" = "$checksum" ] || install_fail "provider SHA-256 mismatch"
   printf '{"revision":"%s","platform":"%s","protocol":%s,"sha256":"%s"}\n' \
     "$revision" "$platform" "$protocol" "$checksum" > "$staged/manifest.json"
   chmod 644 "$staged/manifest.json"
 
-  # Passing the parent directory to mv makes its rename target exactly
-  # <terminal>/<revision>. A concurrent nonempty revision cannot be replaced.
+  # Passing the parent to mv makes its target exactly <kind>/<revision>.
+  # A concurrent nonempty revision cannot be replaced.
   if [ ! -e "$installed" ] && [ ! -L "$installed" ]; then
-    mv "$staged" "$terminal" 2>/dev/null || [ -d "$installed" ]
+    mv "$staged" "$provider_dir" 2>/dev/null || [ -d "$installed" ]
   fi
   check_install_entry "$installed" directory
   check_install_entry "$installed/manifest.json" file
@@ -112,23 +119,24 @@ stage_terminal_provider() {
   fi
   [ -x "$installed/$executable" ] && [ "$(sha256_file "$installed/$executable")" = "$checksum" ] ||
     install_fail "installed provider SHA-256 or executable mode mismatch"
-  printf '%s\n' "$revision" > "$work/default-revision"
-  chmod 644 "$work/default-revision"
+  printf '%s\n' "$revision" > "$work/default-revision-$kind"
+  chmod 644 "$work/default-revision-$kind"
 }
 
-select_terminal_provider() {
-  local selector="$1/aleph-providers/terminal/default-revision"
+select_provider() {
+  local selector="$1/aleph-providers/$3/default-revision"
   if [ -e "$selector" ] || [ -L "$selector" ]; then
     check_install_entry "$selector" file
   fi
-  mv -f "$2/default-revision" "$selector"
+  mv -f "$2/default-revision-$3" "$selector"
 }
 
 install_main() {
   set -euo pipefail
   local repo="${ALEPH_REPO:-rootazero/Aleph}" tag="${ALEPH_VERSION:-latest}"
-  local platform triple base resolved dest work server companion revision protocol
-  local manifest_revision server_hash provider_hash file extra os arch ancestor
+  local platform triple base resolved dest work server companion revision protocol webhook_protocol
+  local manifest_revision server_hash provider_hash webhook_hash webhook file extra os arch ancestor
+  local graph graph_protocol graph_hash
   os="$(uname -s)"
   arch="$(uname -m)"
   case "$os-$arch" in
@@ -149,6 +157,8 @@ install_main() {
   base="$base/download/$tag"
   server="aleph-server-$triple"
   companion="aleph-terminal-provider-$triple"
+  webhook="aleph-webhook-provider-$triple"
+  graph="aleph-graph-provider-$triple"
 
   dest="${ALEPH_INSTALL_DIR:-/usr/local/bin}"
   if [ -z "${ALEPH_INSTALL_DIR:-}" ] && [ ! -w "$dest" ]; then
@@ -171,27 +181,49 @@ install_main() {
   trap 'exit 143' TERM
   curl -fsSL "$base/aleph-checksums-$triple.txt" -o "$work/checksums"
   {
-    read -r manifest_revision protocol extra && [ "$manifest_revision" = "$revision" ] && [ -z "$extra" ] ||
+    read -r manifest_revision protocol webhook_protocol graph_protocol extra && [ "$manifest_revision" = "$revision" ] && [ -z "$extra" ] ||
       install_fail "release metadata does not match $tag"
     read -r server_hash file extra && [ "$file" = "$server" ] && [ -z "$extra" ] || install_fail "invalid server checksum entry"
     read -r provider_hash file extra && [ "$file" = "$companion" ] && [ -z "$extra" ] || install_fail "invalid provider checksum entry"
+    read -r webhook_hash file extra && [ "$file" = "$webhook" ] && [ -z "$extra" ] || install_fail "invalid webhook checksum entry"
+    if [ -n "$graph_protocol" ]; then
+      read -r graph_hash file extra && [ "$file" = "$graph" ] && [ -z "$extra" ] || install_fail "invalid graph checksum entry"
+      [[ $graph_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid graph SHA-256"
+    fi
     if read -r extra || [ -n "$extra" ]; then install_fail "unexpected release metadata"; fi
   } < "$work/checksums"
   [[ $server_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid server SHA-256"
+  [[ $provider_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid terminal SHA-256"
+  [[ $webhook_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid webhook SHA-256"
   curl -fsSL "$base/$server" -o "$work/aleph-server"
   curl -fsSL "$base/$companion" -o "$work/provider"
+  curl -fsSL "$base/$webhook" -o "$work/webhook"
   [ "$(sha256_file "$work/aleph-server")" = "$server_hash" ] || install_fail "server SHA-256 mismatch"
+  [ "$(sha256_file "$work/provider")" = "$provider_hash" ] || install_fail "terminal SHA-256 mismatch"
+  [ "$(sha256_file "$work/webhook")" = "$webhook_hash" ] || install_fail "webhook SHA-256 mismatch"
+  if [ -n "$graph_protocol" ]; then
+    curl -fsSL "$base/$graph" -o "$work/graph"
+    [ "$(sha256_file "$work/graph")" = "$graph_hash" ] || install_fail "graph SHA-256 mismatch"
+  fi
   chmod 755 "$work/aleph-server"
   lock_install "$dest"
-  check_incumbent_provider "$dest" "$platform" "$protocol"
-  stage_terminal_provider "$dest" "$work" "$work/provider" "$platform" "$revision" "$protocol" "$provider_hash"
+  check_incumbent_provider "$dest" "$platform" "$protocol" terminal
+  check_incumbent_provider "$dest" "$platform" "$webhook_protocol" webhook
+  stage_provider "$dest" "$work" "$work/provider" "$platform" "$revision" "$protocol" "$provider_hash" terminal
+  stage_provider "$dest" "$work" "$work/webhook" "$platform" "$revision" "$webhook_protocol" "$webhook_hash" webhook
+  if [ -n "$graph_protocol" ]; then
+    check_incumbent_provider "$dest" "$platform" "$graph_protocol" graph
+    stage_provider "$dest" "$work" "$work/graph" "$platform" "$revision" "$graph_protocol" "$graph_hash" graph
+  fi
   if [ -e "$dest/aleph-server" ] || [ -L "$dest/aleph-server" ]; then
     check_install_entry "$dest/aleph-server" file
   fi
   # Rename keeps the running inode intact. Publish the selector last.
   mv -f "$work/aleph-server" "$dest/aleph-server"
   [ "$(sha256_file "$dest/aleph-server")" = "$server_hash" ] || install_fail "installed server SHA-256 mismatch"
-  select_terminal_provider "$dest" "$work"
+  select_provider "$dest" "$work" terminal
+  select_provider "$dest" "$work" webhook
+  if [ -n "$graph_protocol" ]; then select_provider "$dest" "$work" graph; fi
   exec 9>&-
 
   echo "Installed Aleph $revision in $dest."

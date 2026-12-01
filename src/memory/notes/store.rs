@@ -8,6 +8,8 @@ use async_trait::async_trait;
 use crate::error::AlephError;
 use crate::memory::notes::KnowledgeNote;
 
+pub use aleph_graph_provider_ipc::GraphDerivedRows;
+
 /// One row from `notes_review_queue` — async LLM review pending decision.
 #[derive(Debug, Clone)]
 pub struct ReviewQueueRow {
@@ -521,26 +523,56 @@ pub trait NoteStore: Send + Sync {
         Ok(crate::memory::notes::graph::GraphSnapshot::default())
     }
 
-    /// Replace the materialized graph cache (community/cohesion/degree) for
-    /// `agent_id`. Rows are `(node_path, community_id, cohesion, degree)`.
-    async fn replace_graph_cache(
+    /// Replace every materialized derived row of one partition
+    /// (`partition` = the agent/namespace the rows belong to).
+    ///
+    /// Implementations MUST replace all three derived tables in ONE
+    /// transaction: a failure in the last table must leave the previous
+    /// generation intact in all three, and a reader must never observe a
+    /// half-published generation.
+    ///
+    /// The default impl fails: a store that cannot publish derived rows must
+    /// say so rather than silently accept rows it never writes.
+    async fn replace_graph_derived(
         &self,
-        agent_id: &str,
-        rows: &[(String, usize, f32, usize)],
+        partition: &str,
+        rows: &GraphDerivedRows,
     ) -> Result<(), AlephError> {
-        let _ = (agent_id, rows);
-        Ok(())
+        let _ = (partition, rows);
+        Err(AlephError::other(
+            "this note store does not support publishing graph derived rows",
+        ))
     }
 
-    /// Replace materialized insights for `agent_id`. Rows are
-    /// `(kind, payload_json)`.
-    async fn replace_graph_insights(
+    /// Read one partition's derived rows from a single read snapshot.
+    ///
+    /// `visible` is the set of note paths the caller is about to show; the
+    /// returned similarity edges are restricted to edges whose BOTH endpoints
+    /// are visible, capped at `per_node` per `node_path` (highest score
+    /// first). Communities and insights are returned whole — the community map
+    /// is keyed by path, and insight payloads carry their own visibility
+    /// semantics that the caller applies.
+    ///
+    /// The default impl returns empty rows (a cold cache), so non-SQLite
+    /// stores and test mocks compile unchanged.
+    async fn read_graph_derived(
         &self,
-        agent_id: &str,
-        rows: &[(String, String)],
-    ) -> Result<(), AlephError> {
-        let _ = (agent_id, rows);
-        Ok(())
+        partition: &str,
+        visible: &std::collections::HashSet<String>,
+        per_node: usize,
+    ) -> Result<GraphDerivedRows, AlephError> {
+        let _ = (partition, visible, per_node);
+        Ok(GraphDerivedRows::default())
+    }
+
+    /// Whether one partition holds any materialized derived row.
+    ///
+    /// Used to tell "this partition was never computed" from "this partition
+    /// was computed and has since lost its notes" — the second case is the one
+    /// that needs a refresh to clear what the old population left behind.
+    async fn has_graph_derived(&self, partition: &str) -> Result<bool, AlephError> {
+        let _ = partition;
+        Ok(false)
     }
 
     /// Read materialized insights for `agent_id`, optionally filtered by `kind`.
@@ -581,17 +613,6 @@ pub trait NoteStore: Send + Sync {
         Ok(vec![])
     }
 
-    /// Replace the materialized 5-signal relatedness edges for `agent_id`.
-    /// Rows are `(node_path, related_path, score)`.
-    async fn replace_graph_related(
-        &self,
-        agent_id: &str,
-        rows: &[(String, String, f32)],
-    ) -> Result<(), AlephError> {
-        let _ = (agent_id, rows);
-        Ok(())
-    }
-
     /// Top related peers for `node_path` by materialized 5-signal score
     /// (descending), capped at `limit`. Returns `(related_path, score)`.
     ///
@@ -607,22 +628,6 @@ pub trait NoteStore: Send + Sync {
     ) -> Result<Vec<(String, f32)>, AlephError> {
         let _ = (agent_id, node_path, limit);
         Ok(vec![])
-    }
-
-    /// Materialized 5-signal relatedness edges (`notes_graph_related`) whose
-    /// endpoints are both in `visible`, top `per_node` by score per
-    /// `node_path`. Batch/visibility-filtered counterpart to `related_peers`,
-    /// used by `graph.query` to surface similarity edges alongside real
-    /// links. Default impl returns empty so non-SQLite stores and test mocks
-    /// compile unchanged; the real body lives on `SqliteMemoryBackend`.
-    async fn related_edges_between(
-        &self,
-        agent_id: &str,
-        visible: &std::collections::HashSet<String>,
-        per_node: usize,
-    ) -> Result<Vec<(String, String, f32)>, AlephError> {
-        let _ = (agent_id, visible, per_node);
-        Ok(Vec::new())
     }
 
     /// Replace the behavioral `co_recalled` edge set for `agent_id` with

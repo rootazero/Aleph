@@ -5,6 +5,9 @@
 //! Whisper-compatible STT path as the channel inbound voice middleware
 //! ([`crate::gateway::voice::inbound`]) — no second transcription implementation.
 
+use std::collections::HashMap;
+
+use aleph_protocol::panel_voice::VoiceStreamFinishParams;
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use tokio::sync::RwLock;
 
@@ -401,6 +404,7 @@ pub async fn handle_stream_start(
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
     registry: Arc<StreamRegistry>,
+    connections: Arc<RwLock<HashMap<String, crate::gateway::server::ConnectionState>>>,
 ) -> JsonRpcResponse {
     #[derive(serde::Deserialize, Default)]
     struct Params {
@@ -427,9 +431,23 @@ pub async fn handle_stream_start(
             vocabulary: cfg.voice_local.vocabulary_hint().unwrap_or_default(),
         }
     };
-    // `open()` falls back to `target.language` when the per-call language is None.
+    let connection = if let Some(id) = crate::gateway::caller_identity::current_caller_conn_id() {
+        connections
+            .read()
+            .await
+            .get(&id)
+            .map(|state| state.voice_stream_lifetime.clone())
+    } else {
+        None
+    };
+    let Some(connection) =
+        connection.filter(|_| crate::gateway::visibility::ambient_principal().is_some())
+    else {
+        return JsonRpcResponse::success(request.id, serde_json::json!({ "stream_id": null }));
+    };
+    // The adapter resolves configured language when this call omits it.
     let cfg = StreamConfig::new(params.language);
-    match streaming::relay::start_stream(&registry, event_bus, target, cfg).await {
+    match streaming::relay::start_stream(&registry, event_bus, connection, target, cfg).await {
         Ok(id) => JsonRpcResponse::success(request.id, serde_json::json!({ "stream_id": id })),
         Err(e) => JsonRpcResponse::error(
             request.id,
@@ -487,52 +505,37 @@ pub async fn handle_stream_audio(
     if bytes.is_empty() {
         return JsonRpcResponse::success(request.id, serde_json::json!({}));
     }
-    // Whose stream is this? Injecting PCM into someone else's transcription
-    // puts words in their mouth — the deltas they and their surfaces read come
-    // back carrying it. An unknown id keeps the existing silent no-op, so a
-    // refusal is indistinguishable from a stream that just stopped.
-    if !registry.caller_may_act_on_known_id(&params.stream_id).await {
-        return JsonRpcResponse::success(request.id, serde_json::json!({}));
-    }
-    let Some(tx) = registry.audio_sender(&params.stream_id).await else {
-        return JsonRpcResponse::success(request.id, serde_json::json!({}));
-    };
-    let result = tx.try_send(bytes);
-    if matches!(result, Err(tokio::sync::mpsc::error::TrySendError::Full(_))) {
-        tracing::debug!(
-            stream_id = %params.stream_id,
-            "voice stream backend is not draining — dropped a PCM frame"
-        );
-    }
-    let reply = if params.ack {
-        serde_json::json!({ "accepted": result.is_ok() })
-    } else {
-        serde_json::json!({})
+    let accepted = registry.admit_audio(&params.stream_id, bytes).await;
+    let reply = match (params.ack, accepted) {
+        (true, Some(accepted)) => serde_json::json!({ "accepted": accepted }),
+        _ => serde_json::json!({}),
     };
     JsonRpcResponse::success(request.id, reply)
 }
 
-/// `voice.stream.stop` — params `{ stream_id: String }` → `{}`.
-///
-/// Removes the registry entry, dropping the sole audio sender so the backend
-/// session finishes and the delta pump shuts down cleanly.
+/// Closes frame admission and schedules completion behind the admitted PCM.
+pub async fn handle_stream_finish(
+    request: JsonRpcRequest,
+    registry: Arc<StreamRegistry>,
+) -> JsonRpcResponse {
+    let params: VoiceStreamFinishParams = match parse_params(&request) {
+        Ok(params) => params,
+        Err(error) => return error,
+    };
+    let status = registry.request_finish(&params.stream_id).await;
+    JsonRpcResponse::success(request.id, serde_json::json!(status))
+}
+
+/// Cancels the stream belonging to the issuing connection.
 pub async fn handle_stream_stop(
     request: JsonRpcRequest,
     registry: Arc<StreamRegistry>,
 ) -> JsonRpcResponse {
-    #[derive(serde::Deserialize)]
-    struct Params {
-        stream_id: String,
-    }
-    let params: Params = match parse_params(&request) {
-        Ok(p) => p,
-        Err(e) => return e,
+    let params: VoiceStreamFinishParams = match parse_params(&request) {
+        Ok(params) => params,
+        Err(error) => return error,
     };
-    // Same ownership question, same silent shape: `stop` on a foreign stream
-    // cuts off someone else's dictation mid-sentence.
-    if registry.caller_may_act_on_known_id(&params.stream_id).await {
-        registry.remove(&params.stream_id).await;
-    }
+    registry.stop(&params.stream_id).await;
     JsonRpcResponse::success(request.id, serde_json::json!({}))
 }
 
@@ -674,6 +677,71 @@ mod tests {
             send(&id, true).await.result,
             Some(serde_json::json!({"accepted": false}))
         );
+    }
+
+    #[tokio::test]
+    async fn stream_mutations_require_the_issuing_connection() {
+        use crate::gateway::caller_identity::with_caller_identity;
+
+        let registry = Arc::new(StreamRegistry::default());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let id = with_caller_identity(
+            None,
+            Some("speaker".into()),
+            false,
+            Some("issuing-connection".into()),
+            registry.insert(tx),
+        )
+        .await;
+        let audio = |id: &str| {
+            JsonRpcRequest::with_id(
+                "voice.stream.audio",
+                Some(serde_json::json!({"stream_id": id, "pcm_base64": "AQI=", "ack": true})),
+                serde_json::json!(1),
+            )
+        };
+        let unknown = with_caller_identity(
+            None,
+            Some("speaker".into()),
+            false,
+            Some("reconnected".into()),
+            handle_stream_audio(audio("unknown"), registry.clone()),
+        )
+        .await;
+        let foreign = with_caller_identity(
+            None,
+            Some("speaker".into()),
+            false,
+            Some("reconnected".into()),
+            handle_stream_audio(audio(&id), registry.clone()),
+        )
+        .await;
+        assert_eq!(foreign.result, unknown.result);
+        assert!(rx.try_recv().is_err());
+
+        let stop = JsonRpcRequest::with_id(
+            "voice.stream.stop",
+            Some(serde_json::json!({"stream_id": id})),
+            serde_json::json!(2),
+        );
+        with_caller_identity(
+            None,
+            Some("speaker".into()),
+            false,
+            Some("reconnected".into()),
+            handle_stream_stop(stop, registry.clone()),
+        )
+        .await;
+        let owned = with_caller_identity(
+            None,
+            Some("speaker".into()),
+            false,
+            Some("issuing-connection".into()),
+            handle_stream_audio(audio(&id), registry),
+        )
+        .await;
+        assert_eq!(owned.result, Some(serde_json::json!({"accepted": true})));
+        assert_eq!(rx.try_recv().unwrap(), vec![1, 2]);
     }
 
     #[tokio::test]

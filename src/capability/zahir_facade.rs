@@ -12,7 +12,7 @@
 //! fresh snapshot and emits [`CapabilityChange::Invalidated`] rather than
 //! pretending it delivered every event.
 
-use crate::capability::backend::{CapabilityBackend, TOOL_NAMESPACE, ToolBackendAdapter};
+use crate::capability::backend::{CapabilityBackend, ToolBackendAdapter, TOOL_NAMESPACE};
 use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityId, CapabilityKind, CapabilityRevision, ProjectionMetadata,
     ServiceRelation,
@@ -33,7 +33,7 @@ use crate::capability::provider_backend::ProviderBackendAdapter;
 use crate::capability::provider_registry::ActivationError;
 use crate::capability::provider_registry::ProviderRegistry;
 use crate::capability::special::{
-    AdmittedSpecialCall, CapabilityHandlerCall, CapabilityHandlerRegistry,
+    AdmittedSpecialCall, CapabilityHandlerCall, CapabilityHandlerRegistry, CapturedSpecialEntry,
 };
 use crate::capability::special_dispatch::{CapabilityInvocationError, CapabilityInvocationOrigin};
 use crate::memory::runtime::{MemoryHandle, MemoryOperation, MemoryRuntime};
@@ -82,6 +82,15 @@ fn change_id(change: &CapabilityChange) -> Option<&CapabilityId> {
 /// that can tell the two apart can enumerate the sessions on the host, so
 /// both refuse as `Unknown`. The resolve observation still records the true
 /// variant for the audit trail; only the refusal the caller sees is folded.
+fn terminal_journal_failure(error: crate::session::SessionError) -> CapabilityInvocationError {
+    tracing::error!(%error, "terminal execution journal failed");
+    CapabilityInvocationError::Handler(
+        crate::capability::special::CapabilityDispatchError::Execution(
+            "terminal execution journal failed".into(),
+        ),
+    )
+}
+
 fn terminal_denial(error: ResolveError) -> ResolveError {
     match error {
         ResolveError::NotVisible => ResolveError::Unknown,
@@ -1055,15 +1064,75 @@ impl ZahirFacade {
         let call = call
             .with_observation(observation)
             .with_running_call(running);
-        self.specials
-            .dispatch_admitted(AdmittedSpecialCall {
-                capture: capture.clone(),
-                input,
-                call,
-                cancel,
-            })
+        let dispatch = async {
+            self.specials
+                .dispatch_admitted(AdmittedSpecialCall {
+                    capture: capture.clone(),
+                    input,
+                    call,
+                    cancel: cancel.clone(),
+                })
+                .await
+                .map_err(Into::into)
+        };
+        if lease.descriptor.kind != CapabilityKind::Terminal {
+            return dispatch.await;
+        }
+
+        use crate::session::tool_execution::ToolExecutionInputEvidence;
+        use crate::tools::execution_journal::ExecutionJournal;
+        let storage_failure = |error: crate::tools::service::ToolError| {
+            CapabilityInvocationError::Handler(
+                crate::capability::special::CapabilityDispatchError::Execution(error.to_string()),
+            )
+        };
+        let invoke = async {
+            ExecutionJournal::invoke_typed(
+                ExecutionJournal::current(),
+                lease.descriptor.id.clone(),
+                ToolExecutionInputEvidence::Withheld,
+                Some(lease.owner_generation.0),
+                || {
+                    if cancel.is_cancelled() {
+                        return Err(CapabilityInvocationError::Cancelled);
+                    }
+                    self.validate_lease(lease)
+                        .map_err(CapabilityInvocationError::Resolve)
+                },
+                dispatch,
+                storage_failure,
+                |result| match result {
+                    Ok(_) => crate::session::tool_execution::ToolExecutionSettlement::Succeeded,
+                    Err(CapabilityInvocationError::Cancelled) => {
+                        crate::session::tool_execution::ToolExecutionSettlement::Cancelled
+                    }
+                    Err(_) => crate::session::tool_execution::ToolExecutionSettlement::Failed,
+                },
+            )
             .await
-            .map_err(Into::into)
+        };
+        if let Some(parent) = ExecutionJournal::in_handler() {
+            return parent
+                .dispatch_child_typed("terminal_capability", invoke, storage_failure)
+                .await;
+        }
+        if origin != CapabilityInvocationOrigin::GatewayDomain {
+            return invoke.await;
+        }
+        let journal = ExecutionJournal::start_operation(
+            "terminal_capability",
+            crate::gateway::caller_identity::current_caller_verified_user(),
+        )
+        .await
+        .map_err(terminal_journal_failure)?;
+        let result = ExecutionJournal::scope(Some(journal.clone()), invoke)
+            .await
+            .map_err(terminal_journal_failure)?;
+        journal
+            .finish_operation(result.is_ok())
+            .await
+            .map_err(terminal_journal_failure)?;
+        result
     }
 
     /// Prepare restrictions for an exact captured Tool source. Admission later
@@ -1168,6 +1237,41 @@ impl ZahirFacade {
         }
     }
 
+    /// Discover Special records with their descriptors and source revision.
+    pub(crate) fn describe_special(
+        &self,
+        scope: &Scope,
+    ) -> (Cursor, Vec<(CapabilityDescriptor, CapturedSpecialEntry)>) {
+        let source_snapshot = self.adapter.registry.snapshot_state();
+        let (revision, captures) = self.specials.describe_with_revision(scope);
+        if source_snapshot.is_closed() {
+            return (Cursor(revision), Vec::new());
+        }
+        self.reconcile_snapshot(&source_snapshot);
+        let entries = captures
+            .into_iter()
+            .filter_map(|capture| {
+                let descriptor = self.project_special_descriptor(scope, &capture)?;
+                Some((descriptor, capture))
+            })
+            .collect();
+        (Cursor(revision), entries)
+    }
+
+    fn project_special_descriptor(
+        &self,
+        scope: &Scope,
+        capture: &CapturedSpecialEntry,
+    ) -> Option<CapabilityDescriptor> {
+        let mut descriptor = capture.projected_descriptor()?;
+        descriptor.visibility = scope.visibility.clone();
+        if !ToolBackendAdapter::descriptor_in_scope(&descriptor, scope) {
+            return None;
+        }
+        self.tree.generation(&descriptor.id, &scope.visibility)?;
+        Some(descriptor)
+    }
+
     /// Project the live registry entries, owner generations, and registry state
     /// into one [`FacadeEntriesSnapshot`], reconciling ownership bindings from
     /// the SAME frozen entries.
@@ -1201,15 +1305,7 @@ impl ZahirFacade {
     ) -> FacadeEntriesSnapshot {
         self.reconcile_snapshot(snap);
 
-        // KNOWN DEFECT (2026-11-20 severed-wire audit PH-01): this cursor
-        // MIXES two independent revision domains — the tool registry's
-        // revision and the special registry's — with `max`. A consumer that
-        // compares a registry-only publication cursor against this mixed
-        // value (src/capability/projection_host.rs) therefore drops
-        // publications that are not "new". Giving the two domains separate
-        // cursors changes the snapshot contract, which is larger than this
-        // audit pass; it is left open and documented rather than patched.
-        let registry_cursor = Cursor(snap.revision().max(self.specials.revision()));
+        let registry_cursor = Cursor(snap.revision());
         let registry_closed = snap.is_closed();
 
         // Special records are part of the same facade publication cut, but are
@@ -1654,21 +1750,42 @@ impl ZahirFacade {
             .ok_or(ResolveError::Unknown)
     }
 
+    pub(crate) fn describe_graph_recompute(
+        &self,
+        scope: &Scope,
+    ) -> Option<(
+        CapabilityDescriptor,
+        aleph_protocol::capability::ProviderStatus,
+    )> {
+        if self.adapter.registry.is_closed() {
+            return None;
+        }
+        let (descriptor, status) = self
+            .memory_source()
+            .ok()?
+            .describe_graph_recompute(&scope.visibility)?;
+        ToolBackendAdapter::descriptor_in_scope(&descriptor, scope).then_some((descriptor, status))
+    }
+
     fn resources_in_scope(&self, scope: &Scope) -> Vec<CapabilityDescriptor> {
+        let mut capabilities = self.provider_adapter.enumerate(scope);
         if self
             .provider_adapter
             .entry(&crate::memory::runtime::resource_id())
-            .is_some()
+            .is_none()
         {
-            return self.provider_adapter.enumerate(scope);
+            capabilities.extend(
+                self.memory_source()
+                    .and_then(|memory| memory.descriptor(&scope.visibility))
+                    .into_iter()
+                    .filter(|descriptor| {
+                        ToolBackendAdapter::descriptor_in_scope(descriptor, scope)
+                    }),
+            );
         }
-        let mut capabilities = self.provider_adapter.enumerate(scope);
-        capabilities.extend(
-            self.memory_source()
-                .and_then(|memory| memory.descriptor(&scope.visibility))
-                .into_iter()
-                .filter(|descriptor| ToolBackendAdapter::descriptor_in_scope(descriptor, scope)),
-        );
+        if let Some((descriptor, _)) = self.describe_graph_recompute(scope) {
+            capabilities.push(descriptor);
+        }
         capabilities
     }
 
@@ -2069,17 +2186,7 @@ impl Zahir for ZahirFacade {
             .specials
             .describe(&scope)
             .into_iter()
-            .filter_map(|capture| {
-                let mut descriptor = capture.projected_descriptor()?;
-                descriptor.visibility = scope.visibility.clone();
-                Some(descriptor)
-            })
-            .filter(|descriptor| ToolBackendAdapter::descriptor_in_scope(descriptor, &scope))
-            .filter(|descriptor| {
-                self.tree
-                    .generation(&descriptor.id, &scope.visibility)
-                    .is_some()
-            })
+            .filter_map(|capture| self.project_special_descriptor(&scope, &capture))
             .collect();
         let special_ids: std::collections::HashSet<_> = special_descriptors
             .iter()
@@ -2109,7 +2216,7 @@ impl Zahir for ZahirFacade {
         capabilities.extend(self.resources_in_scope(&scope));
         CapabilitySnapshot {
             capabilities,
-            committed_cursor: Cursor(source_snapshot.revision().max(self.specials.revision())),
+            committed_cursor: Cursor(source_snapshot.revision()),
         }
     }
 
@@ -2244,13 +2351,14 @@ mod tests {
         ProviderHandle, ProviderId, ProviderLifecycle, ProviderState, ProviderTransport,
     };
     use crate::capability::provider_registry::{ProviderRegistration, ProviderRegistry};
+    use crate::capability::tool_adapters::register_canonical_adapters;
     use crate::session::events::ToolOutput;
     use crate::sync_primitives::Mutex;
     use crate::tools::descriptor::ToolCapabilityDescriptor;
     use crate::tools::handlers::ToolHandler;
     use crate::tools::service::{ToolDefinition, ToolDefinitionMetadata, ToolError, ToolSource};
     use async_trait::async_trait;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     fn fake_def(name: &str) -> ToolDefinition {
         ToolDefinition {
@@ -2394,12 +2502,10 @@ mod tests {
             kind: Some(CapabilityKind::Resource),
             ..Default::default()
         });
-        assert!(
-            snapshot
-                .capabilities
-                .iter()
-                .any(|entry| entry.id == provider_id)
-        );
+        assert!(snapshot
+            .capabilities
+            .iter()
+            .any(|entry| entry.id == provider_id));
 
         let lease = host
             .resolve(ref_for(&provider_id))
@@ -2690,8 +2796,8 @@ mod tests {
     #[test]
     fn shell_effect_rejects_same_descriptor_replacement() {
         use crate::sandbox::shell_input::{
-            JsonlFrame, ShellEffectDenied, ShellEffectResult, ShellInputAction, ShellPipeAttempt,
-            nonblocking_test_pipe,
+            nonblocking_test_pipe, JsonlFrame, ShellEffectDenied, ShellEffectResult,
+            ShellInputAction, ShellPipeAttempt,
         };
         use crate::sandbox::shell_lifecycle::ShellLifecycle;
         use std::io::{ErrorKind, Read};
@@ -2785,12 +2891,10 @@ mod tests {
         let snapshot = host.describe(scope_all());
         assert_eq!(snapshot.committed_cursor, Cursor(2));
         assert_eq!(snapshot.capabilities.len(), 2);
-        assert!(
-            snapshot
-                .capabilities
-                .iter()
-                .all(|d| d.kind == crate::capability::descriptor::CapabilityKind::Tool)
-        );
+        assert!(snapshot
+            .capabilities
+            .iter()
+            .all(|d| d.kind == crate::capability::descriptor::CapabilityKind::Tool));
     }
 
     #[test]
@@ -2799,6 +2903,55 @@ mod tests {
         let stream = host.subscribe(scope_all(), Cursor(0));
         assert_eq!(stream.committed_cursor, Cursor(1));
         assert!(stream.changes.is_empty());
+    }
+
+    #[test]
+    fn tool_stream_cursor_ignores_special_revision() {
+        let registry = ToolHandlerRegistry::new();
+        registry
+            .register(
+                ToolCapabilityDescriptor::from_definition(&fake_def("a"), 0),
+                Arc::new(fake_handler("a")),
+            )
+            .expect("register initial tool");
+        let receiver = registry.subscribe_publications();
+        let tool_revision = registry.revision();
+        let specials = CapabilityHandlerRegistry::new();
+        let ids = register_canonical_adapters(&specials).expect("canonical special adapters");
+        assert!(specials.unregister(&ids[0]).expect("withdraw special"));
+        assert!(specials.revision() > tool_revision + 1);
+        let tree = Arc::new(OwnershipTree::new());
+        tree.register(
+            ids[1].clone(),
+            OwnerRef::Runtime,
+            LifetimeScope::Runtime,
+            VisibilityScope::default(),
+        )
+        .expect("special owner binding");
+        let host = ZahirFacade::new_with_specials(registry.clone(), tree, specials);
+        let scope = scope_all();
+        let snapshot = host.describe(scope.clone());
+        assert!(snapshot.capabilities.iter().any(|d| d.id == tool_id("a")));
+        assert!(snapshot.capabilities.iter().any(|d| d.id == ids[1]));
+        let baseline = snapshot.committed_cursor;
+
+        registry
+            .register(
+                ToolCapabilityDescriptor::from_definition(&fake_def("b"), 0),
+                Arc::new(fake_handler("b")),
+            )
+            .expect("publish next tool");
+        let stream = host.drain_registry(&scope, snapshot, receiver);
+
+        assert_eq!(baseline, Cursor(tool_revision));
+        assert_eq!(stream.committed_cursor, Cursor(tool_revision + 1));
+        assert_eq!(
+            stream.changes,
+            vec![CapabilityChange::Registered {
+                id: tool_id("b"),
+                revision: CapabilityRevision(tool_revision + 1),
+            }]
+        );
     }
 
     #[test]
@@ -3095,10 +3248,9 @@ mod tests {
         assert_eq!(tree.claim_state(&claim, &id, &vis), ClaimState::Active);
         // The incumbent can still claim; the Runtime reconcile owner cannot.
         assert!(tree.claim(&id, &vis, incumbent, "r2".to_string()).is_some());
-        assert!(
-            tree.claim(&id, &vis, OwnerRef::Runtime, "r3".to_string())
-                .is_none()
-        );
+        assert!(tree
+            .claim(&id, &vis, OwnerRef::Runtime, "r3".to_string())
+            .is_none());
     }
 
     #[test]
@@ -3218,11 +3370,10 @@ mod tests {
             facet: None,
             visibility: VisibilityScope::default(),
         };
-        assert!(
-            host.snapshot_entries_in_scope(&skill_scope)
-                .entries
-                .is_empty()
-        );
+        assert!(host
+            .snapshot_entries_in_scope(&skill_scope)
+            .entries
+            .is_empty());
 
         // Foreign namespace → no entries.
         let foreign = Scope {

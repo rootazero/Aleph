@@ -3,9 +3,12 @@
 // Top dropdown selects agent, list shows that agent's sessions.
 // Auto-refreshed via stream.session_updated Gateway events.
 //
+use futures::FutureExt;
 use leptos::prelude::*;
 use leptos_router::hooks::use_navigate;
 
+use std::collections::HashMap;
+use std::ops::RangeInclusive;
 use std::sync::Arc;
 
 use crate::api::chat::ChatApi;
@@ -15,7 +18,9 @@ use crate::i18n::{t, t_string, td_string, use_i18n};
 use crate::state::layout::WorkspaceState;
 use crate::state::sessions::SessionMap;
 use crate::views::chat::agent_identity::agent_color_for_id;
-use crate::views::chat::state::{ChatState, ContextUsage};
+use crate::views::chat::state::{
+    ChatMessage, ChatPhase, ChatState, ContextUsage, TOOL_STATUS_UNKNOWN,
+};
 // The topic grammar is the protocol crate's, not a view module's: the server
 // classifies delivery from the same parser (`event_visibility`).
 use aleph_protocol::team_topic::{parse_team_topic, TeamTopicKind};
@@ -60,9 +65,77 @@ async fn await_current_history<T>(
 
 #[cfg(test)]
 mod hydration_progress_tests {
-    use super::{await_current_history, ChatState, DashboardState};
+    use super::{apply_history_tool, await_current_history, ChatState, DashboardState};
+    use aleph_protocol::session_thread::{HistoryToolCall, HistoryToolStatus};
     use futures::{channel::oneshot, FutureExt};
     use leptos::prelude::*;
+
+    #[test]
+    fn history_tools_render_without_trace_and_merge_with_live_rows_by_run_and_call() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let chat = ChatState::new();
+            let first = HistoryToolCall {
+                run_id: "run-a".into(),
+                call_id: "call-1".into(),
+                name: "file_edit".into(),
+                status: HistoryToolStatus::Succeeded,
+                observed_through: 7,
+                delivery_missing: true,
+                duration_ms: None,
+                presentation: None,
+            };
+            let stale = HistoryToolCall {
+                status: HistoryToolStatus::Unknown,
+                observed_through: 4,
+                delivery_missing: false,
+                ..first.clone()
+            };
+            let later_run = HistoryToolCall {
+                run_id: "run-a-repair".into(),
+                name: "file_read".into(),
+                status: HistoryToolStatus::AuthorizationRefused,
+                ..stale.clone()
+            };
+            apply_history_tool(chat, None, &first, 0, None);
+            chat.start_assistant_message(&later_run.run_id);
+            chat.update_tool(
+                &later_run.run_id,
+                &later_run.call_id,
+                &later_run.name,
+                "running",
+                None,
+            );
+            apply_history_tool(chat, None, &later_run, 1, None);
+            apply_history_tool(chat, None, &stale, 2, None);
+            chat.update_tool(
+                &first.run_id,
+                &first.call_id,
+                &first.name,
+                "failed",
+                Some(5),
+            );
+            let index = crate::views::chat::state::ToolIndex::new(chat);
+            let first_status = index.status_of(&first.run_id, &first.call_id).unwrap();
+            assert_eq!(first_status.status, "completed");
+            assert!(first_status.delivery_missing);
+            let repaired = index.status_of(&later_run.run_id, &first.call_id).unwrap();
+            assert_eq!(repaired.status, "authorization_refused");
+            assert_eq!(
+                chat.messages
+                    .with(|rows| rows.iter().map(|row| row.tool_calls.len()).sum::<usize>()),
+                2
+            );
+            use crate::views::chat::timeline::{build_rows, TimelineRow};
+            let timeline = chat
+                .messages
+                .with(|messages| build_rows(messages, |_| 0, |_| String::new(), |_| String::new()));
+            assert!(timeline.iter().any(|row| {
+                matches!(row, TimelineRow::ToolLine { run_id, tool }
+                    if run_id == &later_run.run_id && tool.status == "authorization_refused")
+            }));
+        });
+    }
 
     #[test]
     fn delayed_reconnect_traces_cannot_replace_a_new_send_or_stream() {
@@ -299,32 +372,345 @@ pub(crate) fn occupancy_from_history(
     Some(ContextUsage::with_latest(latest, previous))
 }
 
-/// Fetch a session's history (+ persisted run traces) and rebuild the
-/// transcript in `chat.messages`. Shared by session selection and the
-/// external-update live refresh (`run.session_updated` with an
-/// `origin_channel`); callers must already have `chat.session_key`
-/// pointing at `key`.
-///
-/// Returns the run in flight on this session at fetch time, if any, plus the
-/// snapshot's wait lane. Callers that own a [`SessionMap`] should hand both to
-/// [`hydrate_and_follow`] rather than calling this directly — a transcript
-/// loaded while a turn is running is only half the answer, and the lane is
-/// what lets a client that attaches mid-wait repaint the queued phase that a
-/// live client would have learned from `RunQueued` frames it never saw.
-pub(crate) async fn hydrate_session_history(
+fn apply_history_tool(
+    chat: ChatState,
+    workspace: Option<WorkspaceState>,
+    call: &aleph_protocol::session_thread::HistoryToolCall,
+    position: usize,
+    timestamp: Option<i64>,
+) {
+    if chat.apply_history_tool(call, position, timestamp) {
+        if let Some(workspace) = workspace {
+            workspace.record_tool_presentation(
+                &call.run_id,
+                &call.call_id,
+                call.presentation.clone(),
+            );
+        }
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum HistoryLoadOutcome<T> {
+    Applied(T),
+    Superseded,
+    Failed,
+}
+
+/// Ownership of the visible transcript at the start of a load or reconnect.
+#[derive(Clone)]
+pub(crate) struct HistorySelection {
+    pub(crate) key: Option<String>,
+    revision: Option<u64>,
+    team_id: Option<String>,
+    room_project_id: Option<String>,
+    limit: usize,
+    epoch: u64,
+    recovery_epoch: Option<u64>,
+}
+
+impl HistorySelection {
+    pub(crate) fn capture(
+        dash: DashboardState,
+        chat: ChatState,
+        sessions: SessionMap,
+        recovery_epoch: Option<u64>,
+    ) -> Self {
+        Self {
+            key: chat.session_key.get_untracked(),
+            revision: sessions.selection_revision(),
+            team_id: chat.team_id.get_untracked(),
+            room_project_id: chat.room_project_id.get_untracked(),
+            limit: chat.history_limit.get_untracked(),
+            epoch: dash.connection_epoch.get_untracked(),
+            recovery_epoch,
+        }
+    }
+
+    pub(crate) fn is_current(
+        &self,
+        dash: DashboardState,
+        chat: ChatState,
+        sessions: SessionMap,
+    ) -> bool {
+        dash.connection_epoch.try_get_untracked() == Some(self.epoch)
+            && self
+                .recovery_epoch
+                .is_none_or(|epoch| dash.current_connection_epoch() == Some(epoch))
+            && self.revision.is_some()
+            && sessions.selection_revision() == self.revision
+            && chat.team_id.try_with_untracked(|id| id == &self.team_id) == Some(true)
+            && chat
+                .room_project_id
+                .try_with_untracked(|id| id == &self.room_project_id)
+                == Some(true)
+            && chat.history_limit.try_get_untracked() == Some(self.limit)
+            && chat.session_key.try_with_untracked(|key| key == &self.key) == Some(true)
+    }
+}
+
+enum HistoryReadError {
+    Superseded,
+    TerminalChanged,
+    Failed(String),
+}
+
+/// Join the durable and live cuts of one failed reply, keeping either cut's
+/// missing portion. Without overlap the durable text precedes the live tail.
+fn merge_failed_reply_text(durable: &mut String, live: String) {
+    fn suffix_overlap(first: &str, second: &str) -> usize {
+        let start = first.len().saturating_sub(second.len());
+        first
+            .char_indices()
+            .skip_while(|&(offset, _)| offset < start)
+            .find_map(|(offset, _)| {
+                second
+                    .starts_with(&first[offset..])
+                    .then_some(first.len() - offset)
+            })
+            .unwrap_or_default()
+    }
+
+    if durable.contains(&live) {
+        return;
+    }
+    if live.contains(durable.as_str()) {
+        *durable = live;
+        return;
+    }
+    let durable_overlap = suffix_overlap(durable, &live);
+    let live_overlap = suffix_overlap(&live, durable);
+    if live_overlap > durable_overlap {
+        durable.replace_range(..live_overlap, &live);
+    } else {
+        if durable_overlap == 0 {
+            durable.push_str("\n\n");
+        }
+        durable.push_str(&live[durable_overlap..]);
+    }
+}
+
+/// Overlay the observed terminal reply on the rows just rebuilt by history.
+/// Intermediate IDs contain a transcript offset, so matching steps use their iteration.
+fn merge_terminal_reply<'a>(
+    rows: &mut Vec<ChatMessage>,
+    start: usize,
+    run_id: &str,
+    live_rows: impl Iterator<Item = &'a ChatMessage>,
+) {
+    let final_id = format!("assistant-{run_id}");
+    for live in live_rows {
+        let mut live = live.clone();
+        live.tool_calls.retain(|tool| {
+            let Some(durable) = rows[start..]
+                .iter_mut()
+                .flat_map(|row| &mut row.tool_calls)
+                .find(|durable| durable.tool_id == tool.tool_id)
+            else {
+                return true;
+            };
+            // A live unknown only means the terminal frame lacked an outcome.
+            if tool.status != TOOL_STATUS_UNKNOWN {
+                durable.status.clone_from(&tool.status);
+                durable.duration_ms = tool.duration_ms.or(durable.duration_ms);
+            }
+            if durable.tool_name.is_empty() {
+                durable.tool_name.clone_from(&tool.tool_name);
+            }
+            durable.started_at_ms = tool.started_at_ms.or(durable.started_at_ms);
+            false
+        });
+
+        let is_trailing = live.id == final_id;
+        let matched = rows[start..].iter_mut().find(|row| {
+            if is_trailing {
+                row.id == final_id
+            } else {
+                row.is_intermediate && row.iteration == live.iteration
+            }
+        });
+        if let Some(durable) = matched {
+            if !live.content.trim().is_empty() {
+                if live.is_final || durable.content.trim().is_empty() {
+                    durable.content = live.content;
+                    durable.text_finalized = live.text_finalized;
+                } else if is_trailing && live.error.is_some() {
+                    merge_failed_reply_text(&mut durable.content, live.content);
+                }
+            }
+            durable.tool_calls.extend(live.tool_calls);
+            durable.error = live.error.or(durable.error.take());
+            durable.model_info = live.model_info.or(durable.model_info.take());
+            durable.agent_id = live.agent_id.or(durable.agent_id.take());
+            durable.timestamp = durable.timestamp.or(live.timestamp);
+            durable.iteration = durable.iteration.or(live.iteration);
+            durable.is_final |= live.is_final;
+        } else if is_trailing || !live.content.trim().is_empty() || !live.tool_calls.is_empty() {
+            let before = rows[start..]
+                .iter()
+                .position(|row| {
+                    !is_trailing
+                        && (row.id == final_id
+                            || (row.is_intermediate && row.iteration > live.iteration))
+                })
+                .map_or(rows.len(), |offset| start + offset);
+            // A replayed step can already use the offset from the live view.
+            if rows[start..].iter().any(|row| row.id == live.id) {
+                live.id = (rows.len()..)
+                    .map(|offset| format!("intermediate-{run_id}-{offset}"))
+                    .find(|id| rows[start..].iter().all(|row| row.id != *id))
+                    .expect("finite transcript has an unused step ID");
+            }
+            rows.insert(before, live);
+        }
+    }
+}
+
+struct ReplayPlacement {
+    durable: usize,
+    replay: RangeInclusive<usize>,
+    fallback_user: Option<usize>,
+}
+
+/// Collect monotonic history anchors. Each one carries the preceding replay
+/// rows that have no durable position of their own.
+fn collect_replay_placements(
+    placements: &mut Vec<ReplayPlacement>,
+    durable_assistants: &HashMap<u64, usize>,
+    rows: &[ChatMessage],
+    replay_start: usize,
+    mut fallback_user: Option<usize>,
+    replayed_text: Vec<(u64, String)>,
+) {
+    let sources: HashMap<_, _> = replayed_text
+        .into_iter()
+        .map(|(seq, id)| (id, seq))
+        .collect();
+    let replay = &rows[replay_start..];
+    // Starting a run can sink the previous run's completed plan.
+    let Some(start) = replay.iter().position(|row| row.plan_archive.is_none()) else {
+        return;
+    };
+    let mut group_start = replay_start + start;
+    let mut previous = placements.last().map(|placement| placement.durable);
+    let mut run_placements = Vec::new();
+    for (offset, row) in replay.iter().enumerate().skip(start) {
+        let Some(&durable) = sources
+            .get(&row.id)
+            .and_then(|seq| durable_assistants.get(seq))
+        else {
+            continue;
+        };
+        if durable >= replay_start || previous.is_some_and(|index| durable <= index) {
+            return;
+        }
+        let end = replay_start + offset;
+        run_placements.push(ReplayPlacement {
+            durable,
+            replay: group_start..=end,
+            // The durable user can be outside this window. Move only its
+            // local attachment fallback, with the first accepted anchor.
+            fallback_user: fallback_user.take().filter(|&user| user > durable),
+        });
+        group_start = end + 1;
+        previous = Some(durable);
+    }
+    placements.extend(run_placements);
+}
+
+fn place_replayed_history(rows: &mut Vec<ChatMessage>, placements: Vec<ReplayPlacement>) {
+    let mut original: Vec<_> = rows.drain(..).map(Some).collect();
+    let mut placements = placements.into_iter().peekable();
+    for index in 0..original.len() {
+        if placements
+            .peek()
+            .is_some_and(|placement| placement.durable == index)
+        {
+            let placement = placements.next().expect("placement exists at this row");
+            if let Some(user) = placement.fallback_user {
+                rows.push(original[user].take().expect("fallback user has one anchor"));
+            }
+            let timestamp = original[index].take().and_then(|row| row.timestamp);
+            let (anchor, preceding) = original[placement.replay]
+                .split_last_mut()
+                .expect("replay group has an anchor");
+            rows.extend(
+                preceding
+                    .iter_mut()
+                    .map(|row| row.take().expect("replay groups do not overlap")),
+            );
+            let mut anchor = anchor.take().expect("anchor belongs to one group");
+            anchor.timestamp = timestamp.or(anchor.timestamp);
+            rows.push(anchor);
+        } else if let Some(row) = original[index].take() {
+            rows.push(row);
+        }
+    }
+}
+
+/// Load and apply the current history window, with best-effort trace enrichment.
+async fn hydrate_session_history(
     dash: DashboardState,
     chat: ChatState,
     workspace: Option<WorkspaceState>,
-    key: String,
+    sessions: SessionMap,
+    selection: &HistorySelection,
     locale: crate::i18n::Locale,
-) -> (Option<String>, Vec<PendingRun>) {
-    // Read once, before the await: this is the window THIS hydration asked
-    // for, and "load earlier" may raise the signal again while the fetch is in
-    // flight. Comparing the response against the limit it was actually issued
-    // with is what keeps `history_has_more` honest.
-    let limit = chat.history_limit.get_untracked();
-    let Some(loaded) = await_current_history(dash, chat, &key, async {
-        let loaded = ChatApi::history(&dash, &key, Some(limit)).await?;
+) -> HistoryLoadOutcome<(Option<String>, Vec<PendingRun>)> {
+    let Some(key) = selection.key.as_deref() else {
+        return HistoryLoadOutcome::Superseded;
+    };
+    let is_current = || selection.is_current(dash, chat, sessions);
+    if !is_current() {
+        return HistoryLoadOutcome::Superseded;
+    }
+    let recovery = selection.recovery_epoch.is_some();
+    let observed_terminals = recovery.then(|| chat.observe_recovery_terminals());
+    let limit = selection.limit;
+    let sends = chat.sends.get_untracked();
+    let starting_run = chat.active_run_id.get_untracked();
+    let starting_routes = selection
+        .recovery_epoch
+        .and_then(|_| sessions.conv_for_session_key(key))
+        .map(|conv| (conv, sessions.routed_runs_for(conv)));
+    let starting_phase = chat.phase.get_untracked();
+    let starting_plan = chat.plan.get_untracked();
+    let starting_archives = recovery.then(|| {
+        chat.messages.with_untracked(|rows| {
+            rows.iter()
+                .filter(|row| row.plan_archive.is_some())
+                .map(|row| row.id.clone())
+                .collect::<std::collections::HashSet<_>>()
+        })
+    });
+    let check_read = |terminal_revision| {
+        if !is_current()
+            || chat.sends.try_get_untracked() != Some(sends)
+            || (!recovery
+                && chat.active_run_id.try_with_untracked(|current| {
+                    starting_run.is_none() || current == &starting_run
+                }) != Some(true))
+        {
+            return Err(HistoryReadError::Superseded);
+        }
+        match chat.live_terminal_revision() {
+            Some(revision) if Some(revision) == terminal_revision => Ok(()),
+            Some(_) => Err(HistoryReadError::TerminalChanged),
+            None => Err(HistoryReadError::Superseded),
+        }
+    };
+    let session_running =
+        || selection.recovery_epoch.is_none() || sessions.is_running_session_key_untracked(key);
+    let crossed_peer_rows = |starting: &std::collections::HashSet<String>| {
+        chat.messages.with_untracked(|rows| {
+            rows.iter()
+                .any(|row| row.id.starts_with("peer-") && !starting.contains(&row.id))
+        })
+    };
+    let read = |terminal_revision| async move {
+        let loaded = ChatApi::history(&dash, key, Some(limit)).await;
+        check_read(terminal_revision)?;
+        let loaded = loaded.map_err(HistoryReadError::Failed)?;
         let run_ids: Vec<String> = {
             let mut seen = std::collections::HashSet::new();
             loaded
@@ -335,29 +721,210 @@ pub(crate) async fn hydrate_session_history(
                 .filter(|r| seen.insert(r.clone()))
                 .collect()
         };
-        let traces: std::collections::HashMap<String, Vec<serde_json::Value>> =
-            if run_ids.is_empty() {
-                std::collections::HashMap::new()
-            } else {
-                match crate::api::trace::TraceApi::by_runs(&dash, &key, run_ids).await {
-                    Ok(runs) => runs,
-                    Err(e) => {
-                        web_sys::console::warn_1(&format!("trace.by_runs failed: {e}").into());
-                        std::collections::HashMap::new()
-                    }
+        let traces = if run_ids.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            let traces = crate::api::trace::TraceApi::by_runs(
+                &dash,
+                key,
+                run_ids,
+                loaded.durable_tool_history,
+            )
+            .await;
+            check_read(terminal_revision)?;
+            match traces {
+                Ok(runs) => runs,
+                Err(e) => {
+                    leptos::logging::warn!("trace.by_runs failed: {e}");
+                    std::collections::HashMap::new()
                 }
+            }
+        };
+        Ok((loaded, traces))
+    };
+    let load = async {
+        let mut retried_terminal = false;
+        let mut retried_peer = false;
+        // Each kind of overlap can request one fresh cut.
+        for _ in 0..3 {
+            let terminal_revision = chat.live_terminal_revision();
+            check_read(terminal_revision)?;
+            let starting_peers = if recovery {
+                chat.messages.with_untracked(|rows| {
+                    rows.iter()
+                        .filter(|row| row.id.starts_with("peer-"))
+                        .map(|row| row.id.clone())
+                        .collect()
+                })
+            } else {
+                std::collections::HashSet::new()
             };
-        Ok::<_, String>((loaded, traces))
-    })
-    .await
-    else {
-        return (None, Vec::new());
+            let (loaded, traces) = match read(terminal_revision).await {
+                Err(HistoryReadError::TerminalChanged) if recovery && !retried_terminal => {
+                    retried_terminal = true;
+                    continue;
+                }
+                result => result?,
+            };
+            // Older Core replies cannot identify an attributed row. Take one
+            // fresh cut after the observed overlap, keeping the live view if
+            // another peer arrives while that cut is in flight.
+            let unidentified_peer = loaded.messages.iter().any(|row| {
+                row.role == "user" && row.author_user_id.is_some() && row.source_seq.is_none()
+            });
+            if recovery && unidentified_peer && crossed_peer_rows(&starting_peers) {
+                if retried_peer {
+                    return Err(HistoryReadError::Superseded);
+                }
+                retried_peer = true;
+                continue;
+            }
+            return Ok((loaded, traces, starting_peers));
+        }
+        unreachable!("each overlap can only retry once")
+    };
+    let loaded = if recovery {
+        Some(load.await)
+    } else {
+        await_current_history(dash, chat, key, load).await
     };
     match loaded {
-        Ok((loaded, traces)) => {
-            let active_run = loaded.active_run;
-            let pending = loaded.pending;
+        Some(Ok((loaded, traces, starting_peers))) => {
+            let terminal_runs = observed_terminals
+                .map(|runs| std::mem::take(&mut *runs.lock().unwrap()))
+                .unwrap_or_default();
+            let crossed_terminal = !terminal_runs.is_empty();
+            // The running set can still describe the cut before a terminal
+            // frame. A history reply must never rebind that settled run.
+            let active_run = loaded.active_run.filter(|id| !terminal_runs.contains(id));
+            let pending: Vec<_> = loaded
+                .pending
+                .into_iter()
+                .filter(|run| !terminal_runs.contains(&run.run_id))
+                .collect();
             let history = loaded.messages;
+            // Persisted rows omit the in-flight assistant output. Replay can
+            // also change the active run as it reconstructs older turns.
+            let current_run = chat.active_run_id.get_untracked();
+            let is_reported_run = |run_id: &str| {
+                session_running()
+                    && (active_run.as_deref() == Some(run_id)
+                        || pending.iter().any(|p| p.run_id == run_id))
+            };
+            let live = current_run.clone().filter(|run_id| is_reported_run(run_id));
+            // A different live admission since the request owns the view.
+            // The pre-request route can instead be the run that ended offline.
+            if let Some((conv, routes)) = starting_routes {
+                let starting_run_settled = current_run.is_none()
+                    && starting_run
+                        .as_ref()
+                        .is_some_and(|id| terminal_runs.contains(id));
+                if live.is_none() && current_run != starting_run && !starting_run_settled {
+                    return HistoryLoadOutcome::Superseded;
+                }
+                for run_id in routes.into_iter().filter(|id| !is_reported_run(id)) {
+                    if sessions.route_lookup(&run_id) == Some(conv) {
+                        sessions.settle_run(&run_id);
+                    }
+                    chat.settle_abandoned_run(&run_id);
+                }
+                if let Some(run_id) = current_run.as_deref().filter(|id| !is_reported_run(id)) {
+                    chat.settle_abandoned_run(run_id);
+                }
+            }
+            let mut attachment_rows = std::collections::HashMap::new();
+            let running = session_running();
+            let run_ids = terminal_runs.iter().chain(
+                active_run
+                    .iter()
+                    .chain(pending.iter().map(|run| &run.run_id))
+                    .filter(|_| running),
+            );
+            chat.messages.with_untracked(|messages| {
+                for run_id in run_ids {
+                    let id = ChatState::attachment_row_id(run_id);
+                    if let Some(row) = messages.iter().find(|row| {
+                        row.role == "user" && row.id == id && !row.attachments.is_empty()
+                    }) {
+                        attachment_rows.insert(id, row.clone());
+                    }
+                }
+            });
+            let durable_terminal_users: std::collections::HashSet<_> = history
+                .iter()
+                .filter(|row| row.role == "user")
+                .filter_map(|row| row.run_id.as_ref())
+                .filter(|run| terminal_runs.contains(*run))
+                .collect();
+            let current_phase = chat.phase.get_untracked();
+            // A run that was queued when history was read may have been
+            // admitted while that reply was in flight.
+            let live_admitted = live.is_some()
+                && (current_phase == ChatPhase::Streaming
+                    || (current_phase == ChatPhase::Thinking
+                        && (current_run != starting_run || current_phase != starting_phase)));
+            let preserve_run_state = live.is_some() || crossed_terminal;
+            let live_usage = preserve_run_state
+                .then(|| chat.context_usage.get_untracked())
+                .flatten();
+            let current_plan = chat.plan.get_untracked();
+            let preserve_plan = crossed_terminal
+                || (live.is_some() && (current_plan != starting_plan || loaded.plan.is_none()));
+            let live_cache = preserve_run_state.then(|| chat.live_cache_pct.get_untracked());
+            let live_retry = preserve_run_state.then(|| chat.provider_retry.get_untracked());
+            let unseen_artifacts = workspace.map(|ws| {
+                if preserve_run_state {
+                    ws.unseen_artifacts.get_untracked()
+                } else {
+                    0
+                }
+            });
+            let durable_peers: std::collections::HashSet<String> = history
+                .iter()
+                .filter(|row| row.role == "user")
+                .filter_map(|row| row.source_seq.map(ChatState::peer_message_row_id))
+                .collect();
+            let assistant = live.as_ref().map(|run| format!("assistant-{run}"));
+            let intermediate = live.as_ref().map(|run| format!("intermediate-{run}-"));
+            let is_live_assistant_row = |id: &str| {
+                assistant.as_deref() == Some(id)
+                    || intermediate
+                        .as_ref()
+                        .is_some_and(|prefix| id.starts_with(prefix))
+            };
+            let mut tail_rows = chat.messages.with_untracked(|messages| {
+                messages
+                    .iter()
+                    .filter(|row| {
+                        is_live_assistant_row(&row.id)
+                            || (crossed_terminal
+                                && row.plan_archive.is_some()
+                                && starting_archives
+                                    .as_ref()
+                                    .is_some_and(|ids| !ids.contains(&row.id)))
+                            || (selection.recovery_epoch.is_some()
+                                && row.id.starts_with("peer-")
+                                && !starting_peers.contains(&row.id)
+                                && !durable_peers.contains(&row.id))
+                    })
+                    .cloned()
+                    .collect::<Vec<_>>()
+            });
+            let terminal_rows = if crossed_terminal {
+                chat.messages.with_untracked(|messages| {
+                    messages
+                        .iter()
+                        .filter(|row| row.role == "assistant")
+                        .filter_map(|row| {
+                            let run = crate::views::chat::messages::run_id_from_message_id(&row.id);
+                            terminal_runs.contains(&run).then(|| (run, row.clone()))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            } else {
+                Vec::new()
+            };
+            let live_reasoning = preserve_run_state.then(|| chat.reasoning_text.get_untracked());
             // What sits above the window we are about to render. `total` is
             // the server counting its own rows; the page length is the
             // fallback guess for a core that does not report it. Derived in
@@ -370,30 +937,129 @@ pub(crate) async fn hydrate_session_history(
             // Transcript, metadata and plan commit without an intervening
             // await. The optional gauge estimate must not delay their render.
             let usage = occupancy_from_history(&history);
-            let needs_estimate = usage.is_none();
-            if let Some(real) = usage {
+            let needs_estimate = usage.is_none()
+                && !matches!(
+                    live_usage,
+                    Some(ContextUsage::Current(_) | ContextUsage::Previous(_))
+                );
+            if let Some(real) = live_usage
+                .filter(|usage| matches!(usage, ContextUsage::Current(_)))
+                .or(usage)
+            {
                 chat.context_usage.set(Some(real));
             }
             chat.messages.set(Vec::new());
+            if crossed_terminal {
+                chat.plan.set(None);
+            }
+            let mut rendered_terminals = std::collections::HashSet::new();
+            let mut durable_assistants = HashMap::new();
+            let mut fallback_terminal_users = HashMap::new();
+            let mut replay_placements = Vec::new();
+            let mut tools = shared_ui_logic::transcript::merge_history_tool_calls(
+                history
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, row)| row.tool_call.as_ref().map(|call| (index, call))),
+            )
+            .into_iter()
+            .peekable();
             for (i, m) in history.iter().enumerate() {
+                let terminal_run = m
+                    .run_id
+                    .as_ref()
+                    .filter(|run| m.role == "assistant" && terminal_runs.contains(*run));
+                if let Some(run) = terminal_run {
+                    if rendered_terminals.insert(run) && !durable_terminal_users.contains(run) {
+                        if let Some(row) =
+                            attachment_rows.remove(&ChatState::attachment_row_id(run))
+                        {
+                            chat.messages.update(|rows| {
+                                fallback_terminal_users.insert(run, rows.len());
+                                rows.push(row);
+                            });
+                        }
+                    }
+                }
+                // Replay at the last assistant row for the run. Earlier durable
+                // rows can still carry text of their own.
+                let terminal_reply = terminal_run.filter(|run| {
+                    !history[i + 1..]
+                        .iter()
+                        .any(|row| row.role == "assistant" && row.run_id.as_ref() == Some(*run))
+                });
+                let reply_start = chat.messages.with_untracked(Vec::len);
                 let ts = m
                     .timestamp
                     .as_deref()
                     .and_then(crate::views::chat::timeline::parse_wire_timestamp);
 
+                if m.tool_call.is_some() {
+                    if tools.peek().is_some_and(|(position, _)| *position == i) {
+                        if let Some((_, call)) = tools.next() {
+                            apply_history_tool(chat, workspace, call, i, ts);
+                        }
+                    }
+                    continue;
+                }
+
                 let traced = m.role == "assistant"
+                    && (terminal_run.is_none() || terminal_reply.is_some())
                     && m.run_id
                         .as_deref()
                         .and_then(|r| traces.get(r))
                         .map(|evs| !evs.is_empty())
                         .unwrap_or(false);
 
+                let mut replayed_text = Vec::new();
                 let replayed = if traced {
                     if let (Some(run), Some(ws)) = (m.run_id.as_deref(), workspace) {
                         let evs = traces.get(run).cloned().unwrap_or_default();
-                        crate::views::chat::events::replay_run(
-                            chat, ws, run, &evs, &m.content, locale,
+                        let live_payloads = terminal_reply.map(|_| {
+                            ws.tool_payloads.with_untracked(|payloads| {
+                                payloads
+                                    .iter()
+                                    .filter(|((id, _), _)| id == run)
+                                    .map(|(key, payload)| (key.clone(), payload.clone()))
+                                    .collect::<Vec<_>>()
+                            })
+                        });
+                        let failed_reply_source = m.source_seq.filter(|_| {
+                            terminal_reply.is_some()
+                                && terminal_rows
+                                    .iter()
+                                    .any(|(id, row)| id == run && row.error.is_some())
+                        });
+                        replayed_text = crate::views::chat::events::replay_run(
+                            chat,
+                            ws,
+                            run,
+                            &evs,
+                            &m.content,
+                            failed_reply_source,
+                            locale,
                         );
+                        if let Some(live_payloads) = live_payloads {
+                            ws.tool_payloads.update(|payloads| {
+                                for (key, live) in live_payloads {
+                                    let durable = payloads.entry(key).or_default();
+                                    durable.args = durable.args.take().or(live.args);
+                                    if let Some(result) =
+                                        live.result.filter(|result| !result.is_null())
+                                    {
+                                        // Replay can fill in details for the same outcome.
+                                        // Keep the live result if the durable cut disagrees.
+                                        if durable.result.as_ref().is_none_or(|prior| {
+                                            prior.is_null()
+                                                || prior.get("Error").is_some()
+                                                    != result.get("Error").is_some()
+                                        }) {
+                                            durable.result = Some(result);
+                                        }
+                                    }
+                                }
+                            });
+                        }
                         // Stamp the final bubble's timestamp from history
                         // so day separators stay correct.
                         let target = format!("assistant-{run}");
@@ -417,22 +1083,47 @@ pub(crate) async fn hydrate_session_history(
                 // behind (text-less turn) so a trace-less reload doesn't render
                 // blank bubbles. `role="tool"` rows keep their content and
                 // render compactly via the timeline's tool-fallback row.
-                if !replayed && !m.content.trim().is_empty() {
+                let (row_id, attachments) = if m.role == "user" {
+                    let local_id = m.run_id.as_deref().map(ChatState::attachment_row_id);
+                    let local_row = local_id.as_ref().and_then(|id| attachment_rows.remove(id));
+                    let row_id = if local_row.is_some() {
+                        local_id
+                    } else {
+                        m.source_seq
+                            .map(ChatState::peer_message_row_id)
+                            .or(local_id)
+                    };
+                    (
+                        row_id,
+                        local_row.map_or_else(Vec::new, |row| row.attachments),
+                    )
+                } else {
+                    let id = if terminal_run.is_some() {
+                        terminal_reply.map(|run| format!("assistant-{run}"))
+                    } else {
+                        m.run_id.clone()
+                    };
+                    (id, Vec::new())
+                };
+                if !replayed && (!m.content.trim().is_empty() || !attachments.is_empty()) {
                     chat.messages.update(|msgs| {
+                        if let Some(seq) = m.source_seq.filter(|_| m.role == "assistant") {
+                            durable_assistants.insert(seq, msgs.len());
+                        }
                         msgs.push(crate::views::chat::state::ChatMessage {
                             timestamp: ts,
-                            id: m.run_id.clone().unwrap_or_else(|| format!("hist-{i}")),
+                            id: row_id.unwrap_or_else(|| format!("hist-{i}")),
                             role: m.role.clone(),
                             content: m.content.clone(),
-                            attachments: Vec::new(),
+                            attachments,
                             tool_calls: vec![],
                             is_streaming: false,
                             is_intermediate: false,
                             error: None,
                             model_info: None,
                             iteration: None,
-                            is_final: false,
-                            text_finalized: false,
+                            is_final: terminal_reply.is_some(),
+                            text_finalized: terminal_reply.is_some(),
                             agent_id: None,
                             plan_archive: None,
                             // The room member who typed this turn (P2 Task
@@ -441,13 +1132,37 @@ pub(crate) async fn hydrate_session_history(
                         });
                     });
                 }
+                if let Some(run) = terminal_reply {
+                    let live_rows = terminal_rows
+                        .iter()
+                        .filter_map(|(id, row)| (id == run).then_some(row));
+                    chat.messages
+                        .update(|rows| merge_terminal_reply(rows, reply_start, run, live_rows));
+                }
+                if !replayed_text.is_empty() {
+                    chat.messages.with_untracked(|rows| {
+                        collect_replay_placements(
+                            &mut replay_placements,
+                            &durable_assistants,
+                            rows,
+                            reply_start,
+                            terminal_reply
+                                .and_then(|run| fallback_terminal_users.get(run).copied()),
+                            replayed_text,
+                        );
+                    });
+                }
+            }
+            if !replay_placements.is_empty() {
+                chat.messages
+                    .update(|rows| place_replayed_history(rows, replay_placements));
             }
 
             // Loading an existing session = all activity already "seen";
             // clear the live-only badge + active-iteration marker that
             // replay set.
-            if let Some(ws) = workspace {
-                ws.unseen_artifacts.set(0);
+            if let Some((ws, unseen)) = workspace.zip(unseen_artifacts) {
+                ws.unseen_artifacts.set(unseen);
             }
 
             // The durable execution list, applied AFTER the replay loop.
@@ -474,8 +1189,16 @@ pub(crate) async fn hydrate_session_history(
             // one conversation disagreeing is the exact defect this whole
             // wiring exists to remove, so the cold path has to land on the same
             // state, not merely on the same data.
-            if let Some(plan) = loaded.plan {
+            if preserve_plan {
+                chat.plan.set(current_plan);
+            } else if let Some(plan) = loaded.plan {
                 chat.settle_plan(Some(&plan));
+            }
+            if let Some(cache) = live_cache {
+                chat.live_cache_pct.set(cache);
+            }
+            if let Some(retry) = live_retry {
+                chat.provider_retry.set(retry);
             }
 
             // What the PREVIOUS run did, as the last row of the transcript —
@@ -486,6 +1209,12 @@ pub(crate) async fn hydrate_session_history(
             if let Some(notice) = loaded
                 .last_run
                 .as_ref()
+                .filter(|last| {
+                    last.disposition() != aleph_protocol::LastRunDisposition::Interrupted
+                        || active_run.is_none()
+                        || last.run_id != active_run
+                        || !session_running()
+                })
                 .and_then(|lr| last_run_notice(lr, locale))
             {
                 chat.messages.update(|msgs| {
@@ -510,11 +1239,82 @@ pub(crate) async fn hydrate_session_history(
                 });
             }
 
+            if let Some(row) = active_run
+                .as_deref()
+                .and_then(|run_id| attachment_rows.remove(&ChatState::attachment_row_id(run_id)))
+            {
+                chat.messages.update(|messages| messages.push(row));
+            }
+            chat.messages.update(|messages| {
+                tail_rows.retain(|row| {
+                    if row.plan_archive.is_some() {
+                        if let Some(replayed) = messages.iter_mut().find(|m| m.id == row.id) {
+                            // Keep the live snapshot at the replayed event's position.
+                            *replayed = row.clone();
+                            return false;
+                        }
+                    }
+                    true
+                });
+                messages.retain(|message| tail_rows.iter().all(|row| row.id != message.id));
+                for (run, row) in terminal_rows {
+                    if !rendered_terminals.contains(&run) {
+                        if let Some(user) =
+                            attachment_rows.remove(&ChatState::attachment_row_id(&run))
+                        {
+                            messages.push(user);
+                        }
+                        messages.push(row);
+                    }
+                }
+                for run in &terminal_runs {
+                    if let Some(user) = attachment_rows.remove(&ChatState::attachment_row_id(run)) {
+                        messages.push(user);
+                    }
+                }
+                messages.extend(tail_rows);
+            });
+            if let Some(reasoning) = live_reasoning {
+                chat.active_run_id.set(live.clone());
+                chat.phase.set(current_phase);
+                chat.reasoning_text.set(reasoning);
+            }
+            // An active run's bubble belongs above the later queued messages.
+            if !live_admitted && active_run.is_some() {
+                follow_history_run(chat, sessions, selection, active_run.as_deref(), &pending);
+            }
+
+            for run in pending
+                .iter()
+                .filter(|run| active_run.as_ref() != Some(&run.run_id))
+            {
+                if let Some(row) =
+                    attachment_rows.remove(&ChatState::attachment_row_id(&run.run_id))
+                {
+                    chat.messages.update(|messages| {
+                        // A queued run admitted during the history request can
+                        // already have assistant output in the preserved tail.
+                        let before_assistant = if live_admitted && live.as_ref() == Some(&run.run_id)
+                        {
+                            messages
+                                .iter()
+                                .position(|message| is_live_assistant_row(&message.id))
+                        } else {
+                            None
+                        };
+                        messages.insert(before_assistant.unwrap_or(messages.len()), row);
+                    });
+                }
+            }
+            if !live_admitted && active_run.is_none() {
+                follow_history_run(chat, sessions, selection, active_run.as_deref(), &pending);
+            }
+
             #[cfg(all(target_arch = "wasm32", feature = "runtime-qa"))]
             if let Some(window) = web_sys::window() {
                 // Observe the production replay commit; the QA driver waits for a frame after it.
                 let applied = js_sys::Object::new();
-                let _ = js_sys::Reflect::set(&applied, &"session_key".into(), &key.as_str().into());
+                let _ = js_sys::Reflect::set(&applied, &"session_key".into(), &key.into());
                 let _ = js_sys::Reflect::set(
                     &applied,
                     &"connection_epoch".into(),
@@ -524,29 +1324,62 @@ pub(crate) async fn hydrate_session_history(
                     js_sys::Reflect::set(&window, &"__alephPanelQaHistoryApplied".into(), &applied);
             }
 
+            chat.history_apply_revision
+                .update(|revision| *revision = revision.wrapping_add(1));
+            #[cfg(target_arch = "wasm32")]
             if needs_estimate {
-                // Capture a fresh checkpoint after our own synchronous replay.
-                // A newer send/stream must keep its gauge and run-follow state.
-                let Some(estimate) =
-                    await_current_history(dash, chat, &key, ChatApi::context_estimate(&dash, &key))
-                        .await
-                else {
-                    return (None, Vec::new());
-                };
-                chat.context_usage
-                    .set(estimate.ok().flatten().map(|estimate| {
-                        ContextUsage::Estimate(shared_ui_logic::transcript::project_occupancy(
-                            Some(estimate.used_tokens),
-                            Some(estimate.window_tokens),
-                            None,
-                        ))
-                    }));
+                leptos::task::spawn_local(update_history_estimate(
+                    dash,
+                    chat,
+                    sessions,
+                    selection.clone(),
+                ));
             }
-            (active_run, pending)
+            #[cfg(not(target_arch = "wasm32"))]
+            let _ = needs_estimate;
+            HistoryLoadOutcome::Applied((active_run, pending))
         }
-        Err(e) => {
-            web_sys::console::error_1(&format!("Failed to load history: {e}").into());
-            (None, Vec::new())
+        Some(Err(HistoryReadError::Failed(e))) => {
+            leptos::logging::error!("Failed to load history: {e}");
+            HistoryLoadOutcome::Failed
+        }
+        _ => HistoryLoadOutcome::Superseded,
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+pub(crate) fn update_history_estimate(
+    dash: DashboardState,
+    chat: ChatState,
+    sessions: SessionMap,
+    selection: HistorySelection,
+) -> impl std::future::Future<Output = ()> {
+    let apply = chat.history_apply_revision.get_untracked();
+    let sends = chat.sends.get_untracked();
+    let usage = chat.context_usage.get_untracked();
+    async move {
+        let Some(key) = selection.key.as_deref() else {
+            return;
+        };
+        let Ok(estimate) = ChatApi::context_estimate(&dash, key).await else {
+            return;
+        };
+        if selection.is_current(dash, chat, sessions)
+            && chat.history_apply_revision.try_get_untracked() == Some(apply)
+            && chat.sends.try_get_untracked() == Some(sends)
+            && chat.context_usage.try_get_untracked() == Some(usage)
+            && !matches!(
+                usage,
+                Some(ContextUsage::Current(_) | ContextUsage::Previous(_))
+            )
+        {
+            chat.context_usage.set(estimate.map(|estimate| {
+                ContextUsage::Estimate(shared_ui_logic::transcript::project_occupancy(
+                    Some(estimate.used_tokens),
+                    Some(estimate.window_tokens),
+                    None,
+                ))
+            }));
         }
     }
 }
@@ -693,86 +1526,66 @@ impl RunBadge {
     }
 }
 
-/// Restore the queued phase for a run this client is now following.
-///
-/// Live clients reach it through `RunQueued`; a client that attached mid-wait
-/// never saw those frames — they fired before its socket existed — so the
-/// snapshot it already fetched is the only place the fact survives.
-///
-/// `mark_queued` is scoped to `active_run_id`, so a lane entry for a sibling
-/// run repaints nothing, and replaying the same value is idempotent.
-fn restore_queued_phase(chat: &ChatState, run_id: &str, pending: &[PendingRun]) {
-    if let Some(entry) = pending.iter().find(|p| p.run_id == run_id) {
-        chat.mark_queued(run_id, entry.ahead);
-    }
-}
-
-/// Hydrate `key`'s transcript and, when a turn is already in flight on it,
-/// **join** that turn instead of watching a frozen transcript.
-///
-/// # The gap this closes
-///
-/// Opening a conversation someone else is currently driving — a second Panel
-/// tab, another member of a project room, a run started from the CLI, a
-/// channel, or cron — used to render a complete-looking transcript that then
-/// never moved. Nothing was wrong with the stream: every `stream.*` frame for
-/// that run reached this client. They were dropped one layer up, because
-/// `resolve_target` routes by `run_id` and this client never saw the
-/// `run_accepted` that would have bound it. Meanwhile the sidebar's re-hydrate
-/// is deliberately suppressed while a session is running, so nothing else
-/// filled the gap either: the viewer waited out the whole turn and only saw it
-/// appear at the end.
-///
-/// Binding the run id here restores the route, so the rest of the turn renders
-/// live from the join point on, and `run_complete` finishes with the
-/// history-authoritative answer — the joiner loses the *animation* of the part
-/// that already happened, never the content.
-///
-/// # Deliberate non-goals
-///
-/// - **No replay of the already-streamed part.** The core does not buffer it,
-///   and inventing a buffer to animate the past would be a second source of
-///   truth for text the transcript already owns.
-/// - **A run that ends between the fetch and the bind leaves a placeholder.**
-///   Self-healing, not ignored: that run's terminal
-///   `run.session_updated` — which since 2026-08-10 fires on the failure path
-///   too — finds the session no longer running and re-hydrates over it.
+/// Load the selected transcript and follow any turn already in flight.
 pub(crate) async fn hydrate_and_follow(
     dash: DashboardState,
     chat: ChatState,
     workspace: Option<WorkspaceState>,
     sessions: SessionMap,
-    key: String,
+    selection: HistorySelection,
     locale: crate::i18n::Locale,
+) -> HistoryLoadOutcome<(Option<String>, Vec<PendingRun>)> {
+    hydrate_session_history(dash, chat, workspace, sessions, &selection, locale).await
+}
+
+fn follow_history_run(
+    chat: ChatState,
+    sessions: SessionMap,
+    selection: &HistorySelection,
+    active_run: Option<&str>,
+    pending: &[PendingRun],
 ) {
-    let (run_id, pending) =
-        hydrate_session_history(dash, chat, workspace, key.clone(), locale).await;
-    let Some(run_id) = run_id else {
+    let Some(key) = selection.key.as_deref() else {
         return;
     };
-    // Already following it — our own send bound it, or `run_accepted` did.
-    // A second bind would leave a residue in the double-bind witness that one
-    // `settle_run` cannot clear (see `SessionMap::running`), and the route is
-    // the thing being established here, so having it already IS the answer.
-    if sessions.route_lookup(&run_id).is_some() {
-        // `active_run_id` is already set on this path, so the phase can be
-        // restored right here — an early return is still a follow path.
-        restore_queued_phase(&chat, &run_id, &pending);
-        return;
-    }
-    // `hydrate_session_history` wrote into the singleton `ChatState`, which is
-    // the ACTIVE conversation's projection. Only bind when the session we just
-    // loaded is in fact the active one, so the route and the bubbles cannot
-    // point at two different conversations.
-    let Some(conv) = sessions.conv_for_session_key(&key) else {
+    let Some(conv) = sessions.conv_for_session_key(key) else {
         return;
     };
-    if sessions.active_conv() != Some(conv) {
+    if sessions.active_conv() != Some(conv)
+        || (selection.recovery_epoch.is_some() && !sessions.is_running_session_key_untracked(key))
+    {
         return;
     }
-    sessions.bind_run(&run_id, conv, Some(&key));
-    chat.start_assistant_message(&run_id);
-    restore_queued_phase(&chat, &run_id, &pending);
+
+    let current = chat.active_run_id.get_untracked();
+    let queued = current
+        .as_deref()
+        .and_then(|id| pending.iter().find(|p| p.run_id == id));
+    let (run_id, ahead) = if let Some(entry) = queued {
+        (entry.run_id.as_str(), Some(entry.ahead))
+    } else if let Some(run_id) = active_run {
+        (run_id, None)
+    } else if let Some(entry) = pending.first() {
+        (entry.run_id.as_str(), Some(entry.ahead))
+    } else {
+        return;
+    };
+    match sessions.route_lookup(run_id) {
+        Some(bound) if bound != conv => return,
+        Some(_) => {}
+        None => sessions.bind_run(run_id, conv, Some(key)),
+    }
+    if let Some(ahead) = ahead {
+        if current.as_deref() != Some(run_id) || selection.recovery_epoch.is_some() {
+            chat.active_run_id.set(Some(run_id.to_string()));
+            chat.phase.set(ChatPhase::Queued { ahead });
+        } else {
+            chat.mark_queued(run_id, ahead);
+        }
+    } else {
+        chat.start_assistant_message(run_id);
+        chat.mark_admitted(run_id);
+    }
 }
 
 #[component]
@@ -984,25 +1797,6 @@ pub fn ChatSidebar() -> impl IntoView {
     });
 
     let subscription_id = dashboard.subscribe_events(move |event| {
-        if event.topic == "run.running_set_changed" {
-            let seq = event
-                .data
-                .get("seq")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(0);
-            let running: std::collections::HashSet<String> = event
-                .data
-                .get("running")
-                .and_then(serde_json::Value::as_array)
-                .map(|a| {
-                    a.iter()
-                        .filter_map(|s| s.as_str().map(String::from))
-                        .collect()
-                })
-                .unwrap_or_default();
-            session_map.set_server_running(seq, running);
-            return;
-        }
         if event.topic == "team.changed" {
             groups.refetch();
             return;
@@ -1053,14 +1847,17 @@ pub fn ChatSidebar() -> impl IntoView {
         if session_map.is_running_session_key(sk) {
             return;
         }
-        leptos::task::spawn_local(hydrate_and_follow(
-            sub_dash,
-            chat,
-            workspace,
-            session_map,
-            sk.to_string(),
-            i18n.get_locale_untracked(),
-        ));
+        leptos::task::spawn_local(
+            hydrate_and_follow(
+                sub_dash,
+                chat,
+                workspace,
+                session_map,
+                HistorySelection::capture(sub_dash, chat, session_map, None),
+                i18n.get_locale_untracked(),
+            )
+            .map(|_| ()),
+        );
     });
 
     // Ask the Gateway to push stream.session_updated events to this client.
@@ -1078,7 +1875,6 @@ pub fn ChatSidebar() -> impl IntoView {
             "stream.run_accepted",
             "stream.run_complete",
             "stream.run_error",
-            "stream.running_set_changed",
             "team.changed",
         ] {
             if let Err(e) = dash_for_topic.subscribe_topic(topic).await {
@@ -1174,14 +1970,17 @@ pub fn ChatSidebar() -> impl IntoView {
         // only when there is nothing to preserve, i.e. a conversation being
         // opened here for the first time.
         if chat.messages.with_untracked(Vec::is_empty) {
-            leptos::task::spawn_local(hydrate_and_follow(
-                dash,
-                chat,
-                workspace,
-                session_map,
-                key,
-                i18n.get_locale_untracked(),
-            ));
+            leptos::task::spawn_local(
+                hydrate_and_follow(
+                    dash,
+                    chat,
+                    workspace,
+                    session_map,
+                    HistorySelection::capture(dash, chat, session_map, None),
+                    i18n.get_locale_untracked(),
+                )
+                .map(|_| ()),
+            );
         }
     };
 
@@ -2261,10 +3060,12 @@ mod gauge_tests {
             run_id: None,
             timestamp: None,
             metadata: None,
+            tool_call: None,
             context_tokens: None,
             context_window: None,
             total_tokens: None,
             author_user_id: None,
+            source_seq: None,
         }
     }
 
@@ -2275,10 +3076,12 @@ mod gauge_tests {
             run_id: Some("r".into()),
             timestamp: None,
             metadata: None,
+            tool_call: None,
             context_tokens: used,
             context_window: window,
             total_tokens: total,
             author_user_id: None,
+            source_seq: None,
         }
     }
 
@@ -2678,7 +3481,7 @@ mod last_run_face_tests {
             .collect::<Vec<_>>()
             .join("\n");
         let hydrate = production
-            .split("pub(crate) async fn hydrate_session_history")
+            .split("async fn hydrate_session_history(")
             .nth(1)
             .expect("hydrate_session_history must exist");
         let body = hydrate

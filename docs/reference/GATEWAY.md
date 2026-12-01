@@ -525,19 +525,17 @@ across the adapter call, so an unbounded sweep would block the write lock that
 
 ### A conversation can be bound to a project room
 
-There is a **fourth** thing worth keeping apart from the three above: the
-*binding key*. `projects.channel.bind` points a room at one channel
-conversation, and the table is keyed on
-`(channel_id, peer_kind, peer_id)` — the conversation's own identity — **not**
-on a session key. That is the whole reason it survives an `agent_switch`,
-which mints a new session key for the same group.
+`projects.channel.bind` points a room at a channel group. The table keys the
+binding by `(channel_id, peer_kind, peer_id)`, so the room survives an
+`agent_switch` that creates a new session key for the same group. Creation
+accepts `group`. Existing `thread` rows can still be listed and removed.
+/ 房间按频道群组的会话键绑定，切换 Agent 生成新会话键后仍沿用绑定。新建仅接受
+`group`，历史 `thread` 仍可列出和解绑。
 
-What binding buys: every turn spoken in that group now runs under the room's
-scope instead of under `personal:<speaker>`. Memory partition, the
-`<room_context>` roster, the speaker label and the room's bound workspace all
-follow, and the conversation's existing session rows are moved into the room so
-roster members see it in `sessions.list`. Before this, a group's turns
-fragmented into one partition per speaker.
+An attributed sender on the current room roster runs under the room scope.
+The memory partition, `<room_context>` roster, speaker label, and bound
+workspace follow. Binding also moves existing conversation sessions into the
+room so roster members can see them in `sessions.list`.
 
 Three things a reader would otherwise have to infer:
 
@@ -558,13 +556,13 @@ Three things a reader would otherwise have to infer:
   per-caller filter can express that, which is why the decision belongs to an
   operator rather than to a room owner who may be an ordinary member. `list`
   stays open and is narrowed to the roster by `gate_project`.
-- **A roster gate sits on the upgrade, not on the conversation.** Being in a
-  bound conversation is not itself a claim on the room: the *binding* is an
-  operator's declaration, being in the group is not. So `room_claiming`'s
-  `BoundConversation` arm leaves the producer's stamp alone for a speaker the
-  roster does not admit. An unpaired speaker gets no scope at all — the
-  fail-closed `stamped?` in `request_scope` reaches that before the room
-  question is asked.
+- **Current roster controls room scope and delivery.** `scope_for_session`
+  preserves personal scope for an attributed sender outside the roster and
+  leaves an unattributed sender without an explicit stamp. Session lists and
+  room-content events also check the current roster. `projects.changed` still
+  reaches the affected member on removal so their client can refresh.
+  / 当前名册决定入站消息能否采用房间作用域，以及房间会话和内容事件的可见性。
+  移除成员时，`projects.changed` 仍会提醒对方刷新。
 
 **The receipt is three-valued and the third value is load-bearing.** `bind`
 answers `Moved` / `NothingToMove` / `Unknown`. An `Err` from the session store
@@ -1263,6 +1261,30 @@ per-IP concurrent-connection cap (`gateway.max_connections_per_ip`, default 64,
 `0` disables, loopback exempt) bounds slot-exhaustion — a remote peer
 opening many idle sockets.
 
+### Serving lifecycle / 监听生命周期
+
+`GatewayServer` gives HTTP, TLS, and private IPC a common serving lifecycle. `/health` reports liveness and `/ready` reports acceptance after the requested listeners are bound. Readiness and shutdown contend under one lock. The CLI publishes the actual bound address, including an OS-assigned port. Startup publication and withdrawal share the run's readiness lock. When shutdown or listener exit wins, the CLI skips publication and `GatewayStart`. When publication wins, the hook runs outside the lock and later shutdown can overlap its execution. Shutdown withdraws readiness before drain, joins serving and maintenance workers, and removes the matching discovery record. `GatewayStop` runs after worker cleanup and before Runtime capability withdrawal so its hook still has authority. Cron and heartbeat timer loops are joined; already dispatched work can outlive the hook.
+
+`GatewayServer` 为 HTTP、TLS 与私有 IPC 共用监听生命周期。`/health` 报告存活，`/ready` 在请求的监听器完成绑定后报告就绪。就绪提交与关停使用同一把锁。CLI 发布实际绑定地址，包括操作系统分配的端口。启动发布与撤销共用本轮就绪锁。关停或监听退出先取得锁时，CLI 跳过发布和 `GatewayStart`。发布先取得锁时，Hook 在锁外执行，其运行可与后续关停重叠。关停先撤销就绪，再排空请求、等待监听和维护任务退出，并移除匹配的发现记录。`GatewayStop` 在任务收尾后、Runtime 能力撤回前执行，保留 Hook 的授权。Cron 和 heartbeat 定时循环会退出，已派发的任务可能晚于 Hook 结束。
+
+[Serving owner](../../src/gateway/server/mod.rs) · [CLI bind observer and discovery](../../src/bin/aleph-server/commands/start/mod.rs) · [CLI cleanup](../../src/bin/aleph-server/commands/start/builder/startup_resources.rs)
+
+### Panel recovery / Panel 恢复
+
+The production Leptos Panel connects through `/ws` with `connect`. The bound `/v1/ws` path uses the `/v1/session` credential and `system.hello`. For the current authorized connection, `events_overflow` enters the same reconnect path as an unexpected close. Recovery waits for current-generation application subscription acknowledgements before refreshing `gateway.metrics.run_concurrency`. Its optional `running_seq` and visible running keys come from one run-registry snapshot. The accepted running set drives indicators and route reconciliation. For older responses without a sequence, the Panel retries a bounded number of times when a running-set event crosses the read.
+
+生产 Leptos Panel 通过 `/ws` 与 `connect` 建连。绑定式 `/v1/ws` 使用 `/v1/session` 凭据与 `system.hello`。当前已授权连接收到 `events_overflow` 时，进入与意外断线相同的重连流程。Panel 等待当前连接的应用级订阅确认，再刷新 `gateway.metrics.run_concurrency`。可选的 `running_seq` 与当前调用者可见的运行集合来自同一份 run registry 快照。被采纳的运行集合统一驱动运行指示和路由对账。较旧响应缺少序号时，若运行集合事件与该读取交错，Panel 会有界重试。
+
+The selected session waits for its own `stream.*` subscription acknowledgement, then reloads its current history window from Core. Epoch, selection, and window guards fence the writeback. The reload reconciles later run routes and peer messages by durable identity where available. If a terminal event crosses the history or trace read, the Panel retries once while the same connection, selection, and history window remain current. It merges the live terminal reply with durable text, trace steps, and matching local attachments. An attachment receipt belongs to the first valid persisted user seed for its run, including when that seed later leaves the active prompt. The feed is live delivery. Recovery reads current snapshots and durable history.
+
+选中会话先等待自身的 `stream.*` 订阅确认，再从 Core 重读当前历史窗口。结果写回受连接代次、会话选择和窗口约束。重读时优先使用持久身份对账后续 run 路由和其他客户端的消息。终态事件与历史或 trace 读取交错时，若连接、会话选择和历史窗口仍有效，Panel 补读一次，并将实时终态回复与持久正文、trace 步骤及匹配的本地附件合并。附件回执归属于该 run 的首个有效持久化用户 seed，之后该 seed 退出活跃 prompt 也保留归属。事件流提供实时投递，恢复依赖当前快照和持久历史。
+
+For a Think reply, `chat.history.source_seq` and `TextEmitted.assistant_source_seq` identify the same persisted assistant event when both values are available. The Panel uses that identity to place the replayed step in history and preserves separate steps that happen to have identical text. It keeps failed previews and errors with the failed reply and places a locally retained attachment row before the earliest matched reply for its run. Scratchpad completions carry an optional run-scoped `scratchpad_completion_seq` shared by live and persisted trace across provider retries. The Panel uses it to display one archive for the same completion and keeps distinct completions separate. Older records without correlation fields are retained independently and may show duplicates.
+
+Think 回复成功写入持久事件后，`chat.history.source_seq` 与 `TextEmitted.assistant_source_seq` 可指向同一条 assistant 事件。Panel 据此将回放步骤放回历史中的对应位置，并保留正文相同的独立步骤。失败回复保留已收到的正文和错误，本地保留的附件行排在该 run 最早匹配的回复前。scratchpad 完成事件可携带 run 范围内的 `scratchpad_completion_seq`，实时和持久 trace 共享该序号，provider 重试也沿用同一序号空间。Panel 据此对同一次完成只显示一张归档卡，独立完成各自保留。旧记录缺少关联字段时仍独立保留，可能重复显示。
+
+[Leptos connection](../../interfaces/webchat/src/context.rs) · [Run reconciliation](../../interfaces/webchat/src/state/reattach.rs) · [Selected history](../../interfaces/webchat/src/components/chat_sidebar.rs) · [Session projection](../../src/gateway/session_projector.rs) · [Scratchpad trace identity](../../src/gateway/execution_engine/agent_trace_emit_sink.rs) · [Windows Edge fixture](../../qa/panel_ws_overflow/README.md)
+
 ### `[gateway.rate_limit]` — the per-principal ceilings, from the operator's side
 
 The rate limiter has keyed off the **principal** rather than the socket since
@@ -1373,7 +1395,13 @@ logging, a correlation feature.
 > global request-state registry on every connect, zeroing the `/metrics`
 > request-lifecycle counters and undercounting in-flight requests.
 
-### Channel webhook ingestion
+### Channel webhook ingestion / 通道 Webhook 入站
+
+Production Generic Webhook uses configured instance IDs in the Bound Channel path. Start mounts the admitted generation on the shared Core listener. Core checks the request HMAC and rechecks admission when the parsed message returns from the private provider. Stop or delete unmounts first, drains admitted work and confirms child exit. Admin sends, agent replies and proactive deliveries use the same generation fence. If a callback may have reached its destination, the Gateway reports `error.data.delivery_outcome = "indeterminate"`. Historical queue rows addressed only by channel ID are ineligible for Bound delivery.
+
+生产 Generic Webhook 使用配置中的实例 ID，走 Bound Channel 路径。启动成功后，共享 Core listener 挂载已准入的 generation。Core 验证请求 HMAC，收到 Provider 解析结果后再次校验准入。停止或删除先卸载路由，再排空已准入工作并确认子进程退出。管理员发送、Agent 回复和主动送达共用 generation 边界。回调可能已经到达时，Gateway 返回 `error.data.delivery_outcome = "indeterminate"`。仅以 channel ID 寻址的历史队列行无法向 Bound 实例派发。
+
+The shared mount table also serves existing adapters that provide their own in-process webhooks. / 共享挂载表也服务提供进程内 webhook 的既有 adapter。
 
 Channels that receive over HTTP POST (`generic webhook`, and future ones)
 return a handler from `Channel::webhook_handler()`. `build_router()` registers
@@ -1496,6 +1524,14 @@ The bounded Stage B slice uses `ChannelRegistry` as the sole Gateway association
 This evidence covers the test composition only. It does not establish production Bound mount or ingress, Feishu/R2 integration, Zahir routing, all-channel compatibility, crash recovery, durable replay, or external exactly-once effects. See the bilingual run record at [`docs/superpowers/runs/2026-10-27-gateway-bound-retirement-run.md`](../superpowers/runs/2026-10-27-gateway-bound-retirement-run.md).
 
 该证据仅覆盖测试组合，不代表 production Bound mount/ingress、Feishu/R2 integration、Zahir routing、全通道 compatibility、crash recovery、durable replay 或 external exactly-once effects 已完成。详见双语 run record：[`docs/superpowers/runs/2026-10-27-gateway-bound-retirement-run.md`](../superpowers/runs/2026-10-27-gateway-bound-retirement-run.md)。
+
+### Runtime Capability reads / 运行时能力读取
+
+Panel advertises Teams when both `teams.list` and `teams.list_tasks` have real handlers. Both RPC names stay dispatchable, including through their existing fallback when a store is absent. The Tool subscription and projection cut use the Tool registry's own captured revision. Special invalidation and Memory Resource changes continue on their respective paths. `capabilities.describe` returns mounted, visible Special descriptors and schemas from one registry capture with that capture's cursor. The read keeps the facade's owner and scope checks.
+
+`teams.list` 和 `teams.list_tasks` 均挂载真实处理器后，Panel 才宣告 Teams 可用。两个 RPC 名称都可分派，缺少存储时仍提供原有占位响应。Tool 订阅与投影使用 Tool registry 自身捕获的 revision。Special 失效和 Memory Resource 变更沿各自既有路径处理。`capabilities.describe` 从同一份捕获返回已挂载且可见的 Special 描述和 schema，并返回该捕获对应的 cursor。读取沿用 facade 的 owner 和 scope 判据。
+
+[RPC registration](../../src/gateway/handlers/mod.rs) · [Discovery handler](../../src/gateway/handlers/capabilities.rs) · [Capability facade](../../src/capability/zahir_facade.rs) · [Tool projection host](../../src/capability/projection_host.rs)
 
 ### Current source-owned Generic Gateway capability read/lease slice / 当前源所有 Generic Gateway capability read/lease 切片（2026-10-30）
 

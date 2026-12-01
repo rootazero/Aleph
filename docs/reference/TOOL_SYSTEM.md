@@ -147,6 +147,20 @@ translation output in memory. See [the gateway registration and bounds](../../sr
 and [the scoped capability dispatch](../../src/tools/scoped/ephemeral.rs).
 网关按触发请求的连接交付译文，结果只保存在内存中。
 
+## Durable execution boundary / 持久执行边界
+
+[`ExecutionJournal`](../../src/tools/execution_journal.rs) carries the existing session service and the `(turn_id, call_id)` key. A tracked call owns a conditional admission and settlement. Scoped handlers and the slash fast path write their receipts inside the invocation owner, including tasks that can outlive a waiting caller. A tracked key grants at most one handler attempt. If the waiter times out while the owner is still active, its delivery reports an unknown outcome, and the owner's eventual receipt remains authoritative. A journal failure propagates as a storage failure and blocks normal delivery. Tracked dispatch bypasses the legacy transparent rebind retry. An independently dispatched child opens its own tracked call with parent correlation. [Dispatch implementation](../../src/tools/scoped/dispatch.rs)
+
+`ExecutionJournal` 持有既有会话服务和 `(turn_id, call_id)` 键。每次受跟踪调用通过条件写入提交准入与结算。Scoped handler 和 slash 快速路径在执行方内部写回执，覆盖等待方退出后仍执行的任务。每个受跟踪调用键只准入一次。等待方超时时交付未知结果，执行方后续写入的回执仍是结算权威。日志写入失败按存储错误传播并阻止正常交付。受跟踪派发绕开旧版透明重绑重试。独立调度的子调用另开调用记录并关联父调用。 [派发实现](../../src/tools/scoped/dispatch.rs)
+
+The slash fast path opens and closes its run through atomic batches. Standalone `tools.invoke`, MCP `tools/call`, and Gateway Terminal calls use server-generated operation keys in the same store. A verified user can read their own status through the internal read API. Unbound operations are server-only. Operation records stay outside chat, prompt and automatic chat resumption, and their raw arguments and results stay out of the operation journal. Terminal retains the existing handler lease and `PtyManager` ownership. The paired shell launch records a child attempt around its sandbox launch, and background shell processes keep their own process journal. [Standalone status reader](../../src/session/tool_execution.rs) · [Terminal runtime](TERMINAL_RUNTIME.md)
+
+Slash 快速路径以原子批处理开启和关闭运行。独立 `tools.invoke`、MCP `tools/call` 与 Gateway Terminal 调用在同一个存储内使用服务端分配的操作键。已验证用户可通过内部读取接口获取自己的状态。无绑定主体的操作只允许服务器读取。操作记录避开聊天、模型 prompt 和聊天自动续跑，操作日志也避开原始参数和结果。Terminal 继续使用现有 handler 租约和 `PtyManager` 所有权。配对 Shell 在 sandbox 启动前后记录子尝试，后台 Shell 进程继续用自身的进程日志。 [独立状态读取](../../src/session/tool_execution.rs) · [Terminal 运行时](TERMINAL_RUNTIME.md)
+
+`aleph-server doctor --tool-operation <key> --json` reads status from the local sessions database using server authority. The debug trace at operation creation records the key for correlation. / `aleph-server doctor --tool-operation <key> --json` 使用服务器权限从本地会话数据库读取状态。创建操作时输出的 debug 日志可用于取得关联键。
+
+Native team task controls commit their state transitions through `CoordTaskStore` before returning. The dispatcher reads that persisted task state, and any tool a scheduled run invokes gets the session journal described above. Paired shell input records a child receipt from the pipe effect owner, with an unknown outcome when complete delivery cannot be established. / 团队任务控制通过 `CoordTaskStore` 提交状态转移后返回。调度器以已提交的任务状态为准，后续运行调用工具时走上述会话日志。配对 Shell 的输入由管道执行方提交子调用回执，无法确认完整交付时记录未知结果。 [Team task control](../../src/gateway/handlers/teams/workflow.rs) · [Paired shell effect](../../src/gateway/execution_engine/shell_effect.rs)
+
 ## `tools.invoke` compatibility boundary / 兼容调用边界
 
 Ordinary `tools.invoke` calls still dispatch through raw `ToolRegistry`, even
@@ -164,6 +178,14 @@ contract, not the unified scoped gate**. It reuses existing predicates to refuse
 for the first two floors only; it does not bypass operator/member/agent checks.
 PTY interaction stays on the dedicated `pty.*` capability surface; this raw
 invocation boundary does not provide a second terminal route.
+
+The paired desktop CLI uses the typed `capabilities.desktop.*` Gateway surface.
+It binds verified operator identity and a server-owned desktop session to the
+canonical `ScopedToolService` call. Native reference mutations use the existing
+Panel approval and expose a session receipt by request ID. / 配对桌面 CLI 使用类型化
+`capabilities.desktop.*` Gateway 入口。服务端校验运维身份，并将桌面会话绑定到规范
+`ScopedToolService` 调用。原生引用动作沿用 Panel 审批，按请求 ID 查询会话回执。
+[Desktop Bridge / 桌面 Bridge](DESKTOP_BRIDGE.md#paired-desktop-cli--配对桌面-cli)
 
 普通 RPC 没有真实 session、有效 exec tier、合并后的 global/agent/channel
 `tool_permissions` 或可路由的 approval context，也不经过 agent-loop hooks / ledger。

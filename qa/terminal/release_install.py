@@ -21,29 +21,40 @@ def sha256(path):
 def verify(installation, assets, triple):
     platform, suffix = PLATFORMS[triple]
     server_root = installation
-    provider_root = installation
     if triple == 'aarch64-apple-darwin' and installation.suffix == '.app':
         server_root = installation / 'Contents' / 'MacOS'
-        provider_root = installation / 'Contents' / 'Resources'
-    terminal = provider_root / 'aleph-providers' / 'terminal'
-    revision = (terminal / 'default-revision').read_text(encoding='utf-8').strip()
-    settings, server_entry, companion_entry = (assets / f'aleph-checksums-{triple}.txt').read_text(encoding='utf-8').splitlines()
-    release_revision, protocol = settings.split()
-    assert revision == release_revision, (revision, release_revision)
-    manifest = json.loads((terminal / revision / 'manifest.json').read_text(encoding='utf-8'))
-    for name, root, entry in (
-        ('aleph-server', server_root, server_entry),
-        ('aleph-terminal-provider', terminal / revision, companion_entry),
-    ):
+    provider_root = server_root
+    if triple == 'aarch64-apple-darwin' and server_root.parts[-2:] == ('Contents', 'MacOS'):
+        provider_root = server_root.parent / 'Resources'
+
+    settings, server_entry, terminal_entry, webhook_entry, graph_entry = (
+        assets / f'aleph-checksums-{triple}.txt'
+    ).read_text(encoding='utf-8').splitlines()
+    revision, terminal_protocol, webhook_protocol, graph_protocol = settings.split()
+
+    def verify_binary(name, root, entry):
         digest, asset = entry.split()
         assert asset == f'{name}-{triple}{suffix}', asset
         assert sha256(assets / asset) == digest, asset
         installed = root / f'{name}{suffix}'
         assert sha256(installed) == digest, installed
         print(f'{digest}  {installed}')
-    assert manifest == {
-        'revision': revision, 'platform': platform, 'protocol': int(protocol), 'sha256': digest,
-    }, manifest
+        return digest
+
+    verify_binary('aleph-server', server_root, server_entry)
+    for kind, protocol, entry in (
+        ('terminal', terminal_protocol, terminal_entry),
+        ('webhook', webhook_protocol, webhook_entry),
+        ('graph', graph_protocol, graph_entry),
+    ):
+        provider = provider_root / 'aleph-providers' / kind
+        assert (provider / 'default-revision').read_text(encoding='utf-8').strip() == revision, provider
+        root = provider / revision
+        digest = verify_binary(f'aleph-{kind}-provider', root, entry)
+        manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
+        assert manifest == {
+            'revision': revision, 'platform': platform, 'protocol': int(protocol), 'sha256': digest,
+        }, manifest
 
 
 if __name__ == '__main__':

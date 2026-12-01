@@ -50,7 +50,7 @@ use atspi::State;
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
 
-use aleph_desktop::traits::AccessibilityCapability;
+use aleph_desktop::traits::{ax::AxSubmissionGuard, AccessibilityCapability};
 use aleph_desktop::{rank_candidates, DesktopError, RankCandidate, Result};
 use aleph_protocol::desktop_bridge::methods::ax::{
     clamp_max_nodes, AxActionResult, AxElement, AxLocator, AxMutation, AxReferenceAction,
@@ -532,7 +532,7 @@ impl AccessibilityCapability for LinuxAccessibility {
                 "The matched element stopped answering before it could be written".into(),
             )
         })?;
-        write_value(&ifaces, matched, &params.value, None).await
+        write_value(&ifaces, matched, &params.value, None, None).await
     }
 
     async fn perform_action(&self, params: PerformActionParams) -> Result<AxActionResult> {
@@ -543,7 +543,7 @@ impl AccessibilityCapability for LinuxAccessibility {
                 "The matched element stopped answering before it could be acted on".into(),
             )
         })?;
-        invoke_action(&ifaces, matched, &params.action, None).await
+        invoke_action(&ifaces, matched, &params.action, None, None).await
     }
 
     async fn snapshot_references(&self, request: AxSnapshotRequest) -> Result<AxReferenceSnapshot> {
@@ -628,6 +628,24 @@ impl AccessibilityCapability for LinuxAccessibility {
     }
 
     async fn act_on_reference(&self, request: AxReferenceAction) -> Result<AxActionResult> {
+        self.act_bound(request, None).await
+    }
+
+    async fn act_on_reference_guarded(
+        &self,
+        request: AxReferenceAction,
+        submission: AxSubmissionGuard,
+    ) -> Result<AxActionResult> {
+        self.act_bound(request, Some(submission)).await
+    }
+}
+
+impl LinuxAccessibility {
+    async fn act_bound(
+        &self,
+        request: AxReferenceAction,
+        submission: Option<AxSubmissionGuard>,
+    ) -> Result<AxActionResult> {
         let (pid, root_path, lease, target) = {
             let mut leases = self.references.lock().expect("reference leases lock");
             leases.purge();
@@ -655,6 +673,7 @@ impl AccessibilityCapability for LinuxAccessibility {
             lease,
             target,
             request.mutation,
+            submission,
         ))
         .await
         .map_err(|_| {
@@ -672,6 +691,7 @@ async fn act_on_target(
     lease: Weak<Instant>,
     target: Arc<ReferenceTarget>,
     mutation: AxMutation,
+    submission: Option<AxSubmissionGuard>,
 ) -> Result<AxActionResult> {
     let deadline = *lease.upgrade().ok_or_else(stale_reference)?;
     let validation_deadline = deadline.min(Instant::now() + budget::AX_BUDGET);
@@ -694,7 +714,7 @@ async fn act_on_target(
                     "The AT-SPI element does not offer a writable value.",
                 ));
             }
-            write_value(&ifaces, matched, &value, Some(&dispatch)).await
+            write_value(&ifaces, matched, &value, Some(&dispatch), submission).await
         }
         AxMutation::Perform { action } => {
             if !set.contains(atspi::Interface::Action) || !target.actions.contains(&action) {
@@ -703,7 +723,7 @@ async fn act_on_target(
                     "The AT-SPI element does not offer the requested native action.",
                 ));
             }
-            invoke_action(&ifaces, matched, &action, Some(&dispatch)).await
+            invoke_action(&ifaces, matched, &action, Some(&dispatch), submission).await
         }
     }
 }
@@ -767,6 +787,7 @@ async fn write_value(
     matched: AxElement,
     wanted: &str,
     dispatch: Option<&ReferenceDispatch<'_>>,
+    submission: Option<AxSubmissionGuard>,
 ) -> Result<AxActionResult> {
     let secure = matched.secure == Some(true);
     // Text first, then the numeric `Value` interface. A slider, dial or spin
@@ -775,7 +796,7 @@ async fn write_value(
     // disabled shape this limb exists to avoid.
     let (performed, verification) = match ifaces.editable_text().await {
         Some(editable) => {
-            check_dispatch_lease(dispatch)?;
+            authorize_dispatch(dispatch, submission).await?;
             let performed = mutation_reply(
                 editable.set_text_contents(wanted).await,
                 "set_text_contents",
@@ -817,7 +838,7 @@ async fn write_value(
                     matched.role, wanted
                 ))
             })?;
-            check_dispatch_lease(dispatch)?;
+            authorize_dispatch(dispatch, submission).await?;
             let written = if dispatch.is_some() {
                 // The typed property setter discards the error reply's sender.
                 // Keep the same native Set call and its receipt for reference actions.
@@ -864,6 +885,7 @@ async fn invoke_action(
     matched: AxElement,
     wanted: &str,
     dispatch: Option<&ReferenceDispatch<'_>>,
+    submission: Option<AxSubmissionGuard>,
 ) -> Result<AxActionResult> {
     let action = ifaces.action().await.ok_or_else(|| {
         if dispatch.is_some() {
@@ -919,7 +941,7 @@ async fn invoke_action(
         ))
     })?;
 
-    check_dispatch_lease(dispatch)?;
+    authorize_dispatch(dispatch, submission).await?;
     let performed = mutation_reply(
         action.do_action(i32::try_from(index).unwrap_or(0)).await,
         "do_action",
@@ -954,6 +976,23 @@ struct ReferenceDispatch<'a> {
     pid: i32,
     validation_deadline: Instant,
     lease: Weak<Instant>,
+}
+
+async fn authorize_dispatch(
+    dispatch: Option<&ReferenceDispatch<'_>>,
+    submission: Option<AxSubmissionGuard>,
+) -> Result<()> {
+    check_dispatch_lease(dispatch)?;
+    if let Some(submission) = submission {
+        submission.authorize().await?;
+        check_dispatch_lease(dispatch).map_err(|_| {
+            reference_error(
+                AxReferenceError::PrewriteStaleReference,
+                "The retained AT-SPI reference expired before the native write.",
+            )
+        })?;
+    }
+    Ok(())
 }
 
 fn check_dispatch_lease(dispatch: Option<&ReferenceDispatch<'_>>) -> Result<()> {

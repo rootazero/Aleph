@@ -11,12 +11,18 @@ use crate::context::{DashboardState, GatewayEvent};
 use crate::i18n::{t_string, I18nCtx};
 use crate::state::sessions::{ConvId, SessionMap, VoiceRunEnd};
 use crate::views::chat::ChatState;
+use aleph_protocol::panel_voice::{
+    VoiceStreamCompletion, VoiceStreamFinishParams, VoiceStreamFinishResult,
+    VOICE_STREAM_FINISH_METHOD,
+};
 use gloo_timers::{callback::Interval, future::TimeoutFuture};
 use leptos::{prelude::*, task::spawn_local};
 use serde_json::json;
 use std::{rc::Rc, time::Duration};
 
 const FRAME_ACK_GRACE_MS: u32 = 250;
+// The Gateway allows 750 ms after admission. Leave room for the RPC and event.
+const FINISH_RECEIPT_TIMEOUT_MS: u32 = 1_000;
 const STREAM_STRIKE_LIMIT: u32 = 2;
 const TRANSCRIPT_TOPIC: &str = "voice.transcribe.delta";
 
@@ -28,6 +34,7 @@ pub(super) struct VoiceUi {
     pub caption_state: RwSignal<CaptionState>,
     pub error_flash: RwSignal<bool>,
     pub mic_error: RwSignal<Option<MicError>>,
+    pub capture_limit: RwSignal<bool>,
 }
 
 impl VoiceUi {
@@ -39,6 +46,7 @@ impl VoiceUi {
             caption_state: RwSignal::new(CaptionState::default()),
             error_flash: RwSignal::new(false),
             mic_error: RwSignal::new(None),
+            capture_limit: RwSignal::new(false),
         }
     }
 }
@@ -130,6 +138,9 @@ impl VoiceSession {
         };
         let (next, action) = on_event(phase, event);
         self.ui.phase.set(next);
+        if next == VoicePhase::Listening && phase != VoicePhase::Listening {
+            self.begin_listening();
+        }
         match action {
             Action::None => {}
             Action::StopPlayback => {
@@ -157,7 +168,7 @@ impl VoiceSession {
         let player = TtsPlayer::new(
             self.epoch,
             move || self.current(),
-            move || self.dispatch(VoiceEvent::FirstAudioReady),
+            move || self.dispatch(VoiceEvent::PlaybackStarted),
             move || self.dispatch(VoiceEvent::PlaybackDrained),
             move |sentence| self.ui.caption.set(Caption::Assistant(sentence)),
         );
@@ -176,22 +187,17 @@ impl VoiceSession {
                 self.mode.set_open(false);
             }
         });
-        Effect::new(move |previous: Option<VoicePhase>| {
-            let phase = self.ui.phase.get();
-            if phase == VoicePhase::Listening && previous != Some(VoicePhase::Listening) {
-                if let Some(mic) = self.mic.get_value() {
-                    self.begin_listening(mic);
-                }
-            }
-            phase
-        });
         Effect::new(move |_| self.drive_reply());
         spawn_local(async move {
             match MicSession::open(move || self.current()).await {
                 Ok(Some(mic)) => {
                     self.mic.set_value(Some(Rc::clone(&mic)));
+                    if !mic.set_ended_handler(move || self.handle_mic_ended()) {
+                        self.handle_mic_ended();
+                        return;
+                    }
                     player.resume_output();
-                    self.begin_listening(Rc::clone(&mic));
+                    self.begin_listening();
                     self.tick
                         .set_value(Some(Interval::new(50, self.tick_callback(mic, player))));
                 }
@@ -200,6 +206,14 @@ impl VoiceSession {
                 Err(_) => {}
             }
         });
+    }
+
+    fn handle_mic_ended(self) {
+        if self.current() {
+            self.shutdown();
+            self.ui.level.set(0.0);
+            self.ui.mic_error.set(Some(MicError::DeviceEnded));
+        }
     }
 
     fn shutdown(self) {
@@ -252,10 +266,12 @@ impl VoiceSession {
                     let (next, fire) = barge_step(barge, rms, output, &barge_config);
                     barge = next;
                     if fire {
-                        self.revoke_turn();
-                        vad = VadState::default();
                         self.dispatch(VoiceEvent::BargeIn);
-                        mic.start_segment();
+                        vad = VadState::Speech {
+                            speech_ms: vad_config.frame_ms,
+                            silence_ms: 0,
+                        };
+                        self.start_candidate(&mic);
                     }
                 }
                 VoicePhase::Processing => {
@@ -264,11 +280,20 @@ impl VoiceSession {
                 }
                 VoicePhase::Listening => {
                     barge = BargeState::default();
+                    if mic.segment_limit_reached() {
+                        vad = VadState::default();
+                        self.ui.capture_limit.set(true);
+                        self.seal(Rc::clone(&mic));
+                        return;
+                    }
                     let (next, event) = vad_step(vad, rms, &vad_config);
                     vad = next;
                     match event {
-                        Some(VadEvent::SpeechStart) => mic.start_segment(),
-                        Some(VadEvent::Discarded) => mic.discard_segment(),
+                        Some(VadEvent::SpeechStart) => self.start_candidate(&mic),
+                        Some(VadEvent::Discarded) => {
+                            mic.discard_segment();
+                            self.begin_listening();
+                        }
                         Some(VadEvent::UtteranceEnd { .. }) => self.seal(Rc::clone(&mic)),
                         None => {}
                     }
@@ -304,19 +329,28 @@ impl VoiceSession {
         });
     }
 
-    fn begin_listening(self, mic: Rc<MicSession>) {
+    fn begin_listening(self) {
         if !self.current() {
             return;
         }
         self.revoke_turn();
-        let Some(token) = self.turn.try_update(|turn| turn.begin(self.epoch)) else {
-            return;
-        };
+        self.turn.try_update(|turn| turn.begin(self.epoch));
         self.ui.caption_state.set(CaptionState::default());
         if self.ui.caption.get_untracked() == Caption::Live {
             self.ui.caption.set(Caption::Idle);
         }
-        if self.streaming_off.get_value() {
+    }
+
+    fn start_candidate(self, mic: &Rc<MicSession>) {
+        self.ui.capture_limit.set(false);
+        mic.start_segment();
+        if let Some(token) = self.turn.with_untracked(VoiceTurn::token) {
+            self.start_stream_for_candidate(Rc::clone(mic), token);
+        }
+    }
+
+    fn start_stream_for_candidate(self, mic: Rc<MicSession>, token: TurnToken) {
+        if !self.owns(token) || self.streaming_off.get_value() {
             return;
         }
         mic.start_streaming();
@@ -341,7 +375,9 @@ impl VoiceSession {
                 .ok()
                 .and_then(|value| value["stream_id"].as_str())
                 .map(str::to_owned);
-            let live = self.owns(token) && self.turn.with_untracked(VoiceTurn::capture_live);
+            let live = self.owns(token)
+                && self.turn.with_untracked(VoiceTurn::capture_live)
+                && mic.segment_active();
             if !live {
                 if let Some(id) = id {
                     self.stop_stream(token, id);
@@ -426,23 +462,26 @@ impl VoiceSession {
             return;
         }
         if event.topic == TRANSCRIPT_TOPIC {
-            let id = event.data["stream_id"].as_str();
-            if id.is_none()
-                || !self
-                    .turn
-                    .with_untracked(|turn| turn.stream_id.as_deref() == id && !turn.recognizing())
+            let Some(id) = event.data["stream_id"].as_str() else {
+                return;
+            };
+            if !self
+                .turn
+                .with_untracked(|turn| turn.stream_id.as_deref() == Some(id) && !turn.recognizing())
             {
                 return;
             }
             if event.data["closed"].as_bool() == Some(true)
                 || event.data["delta"]["error"].is_string()
             {
-                self.turn.update(|turn| {
-                    turn.frame_loss = true;
-                    if let Some(wake) = turn.frame_drain.take() {
-                        let _ = wake.send(());
-                    }
-                });
+                let receipt = event
+                    .data
+                    .get("completion")
+                    .cloned()
+                    .and_then(|value| serde_json::from_value(value).ok())
+                    .unwrap_or(VoiceStreamCompletion::Failed);
+                self.turn
+                    .update(|turn| turn.observe_stream_terminal(id, receipt));
                 if let Some(mic) = self.mic.get_value() {
                     mic.stop_streaming();
                 }
@@ -515,18 +554,58 @@ impl VoiceSession {
         });
     }
 
+    async fn finish_stream(self, token: TurnToken) -> (Option<String>, bool) {
+        let Some((stream_id, receipt)) = self
+            .turn
+            .try_update(|turn| turn.await_stream_completion(token))
+            .flatten()
+        else {
+            return (
+                None,
+                self.turn
+                    .with_untracked(|turn| turn.frame_loss || turn.frame_requests != 0),
+            );
+        };
+        let finish = async {
+            let params = VoiceStreamFinishParams { stream_id };
+            let response = self
+                .dash
+                .rpc_call_at_epoch(token.epoch, VOICE_STREAM_FINISH_METHOD, json!(params))
+                .await
+                .ok()
+                .and_then(|value| serde_json::from_value(value).ok());
+            match response {
+                Some(VoiceStreamFinishResult::Accepted) => {
+                    receipt.await.unwrap_or(VoiceStreamCompletion::Failed)
+                }
+                Some(VoiceStreamFinishResult::Unsupported) => VoiceStreamCompletion::Empty,
+                Some(VoiceStreamFinishResult::Unavailable) | None => VoiceStreamCompletion::Failed,
+            }
+        };
+        match futures::future::select(
+            Box::pin(finish),
+            TimeoutFuture::new(FINISH_RECEIPT_TIMEOUT_MS),
+        )
+        .await
+        {
+            futures::future::Either::Left((VoiceStreamCompletion::Confirmed { text }, _)) => {
+                let text = aleph_protocol::voice_text::filter_transcript(&text);
+                ((!text.trim().is_empty()).then_some(text), false)
+            }
+            futures::future::Either::Left((VoiceStreamCompletion::Empty, _)) => (None, false),
+            _ => (None, true),
+        }
+    }
+
     async fn recognize(self, token: TurnToken, clip: Option<CapturedUtterance>) {
-        let preview = self.ui.caption_state.with_untracked(|caption| {
-            let raw =
-                aleph_protocol::voice_text::merge_utterance(&caption.committed, &caption.interim);
-            aleph_protocol::voice_text::filter_transcript(&raw)
-        });
+        let (confirmed, stream_failed) = self.finish_stream(token).await;
+        if !self.owns(token) {
+            return;
+        }
         let Some((path, stream)) = self
             .turn
             .try_update(|turn| {
-                let intact =
-                    turn.stream_id.is_some() && !turn.frame_loss && turn.frame_requests == 0;
-                let path = turn.finish_recognition(token, !preview.trim().is_empty(), intact)?;
+                let path = turn.finish_recognition(token, confirmed.is_some())?;
                 Some((path, turn.stream_id.take()))
             })
             .flatten()
@@ -536,22 +615,26 @@ impl VoiceSession {
         if let Some(id) = stream {
             self.stop_stream(token, id);
         }
+        if !stream_failed {
+            self.strikes.set_value(0);
+        }
         let text = match path {
             RecognitionPath::Streaming => {
-                self.strikes.set_value(0);
-                self.ui.caption_state.update(lock);
-                self.ui
-                    .caption_state
-                    .update(|caption| caption.committed.clone_from(&preview));
+                let text = confirmed.expect("streaming path requires confirmed text");
+                self.ui.caption_state.update(|caption| {
+                    caption.committed.clone_from(&text);
+                    caption.interim.clear();
+                    lock(caption);
+                });
                 self.ui.caption.set(Caption::Live);
-                let raw = preview.clone();
+                let raw = text.clone();
                 spawn_local(async move {
                     self.format_caption(token, raw).await;
                 });
-                Some(preview)
+                Some(text)
             }
             RecognitionPath::Batch => {
-                if !self.streaming_off.try_get_value().unwrap_or(true) {
+                if stream_failed && !self.streaming_off.try_get_value().unwrap_or(true) {
                     let strikes = self
                         .strikes
                         .try_update_value(|strikes| {
@@ -562,9 +645,6 @@ impl VoiceSession {
                     if strikes >= STREAM_STRIKE_LIMIT {
                         self.streaming_off.set_value(true);
                     }
-                }
-                if self.ui.caption.try_get_untracked() == Some(Caption::Live) {
-                    self.ui.caption.set(Caption::Idle);
                 }
                 let transcript = match clip {
                     Some(clip) => self.transcribe(token, clip).await,

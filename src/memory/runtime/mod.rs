@@ -86,6 +86,19 @@ pub(crate) fn resource_id() -> CapabilityId {
     }
 }
 
+pub(crate) fn graph_recompute_resource_id() -> CapabilityId {
+    CapabilityId {
+        namespace: "aleph/resources".into(),
+        name: "memory.graph.recompute".into(),
+    }
+}
+
+pub(crate) fn graph_recompute_status_schema() -> serde_json::Value {
+    serde_json::json!(schemars::schema_for!(
+        aleph_protocol::capability::ProviderStatus
+    ))
+}
+
 pub(crate) fn required_service() -> aleph_slot_api::capability::Service {
     aleph_slot_api::capability::Service {
         relation: aleph_slot_api::capability::ServiceRelation::Requires,
@@ -292,6 +305,57 @@ impl MemoryRuntime {
                 _ = futures::future::poll_fn(|cx| self.poll_driver(cx)) => {},
             }
         }
+    }
+
+    fn graph_recompute_owner(
+        &self,
+    ) -> Option<Arc<crate::memory::dreaming::recompute::GraphRecomputeOwner>> {
+        let inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner
+            .bundle
+            .as_ref()
+            .map(|bundle| bundle.graph_recompute.clone())
+    }
+
+    pub(crate) async fn reconcile_graph_recompute(self: &Arc<Self>) -> Result<bool, AlephError> {
+        let runtime = self.clone();
+        tokio::spawn(async move {
+            let Some(config) = runtime.services_config.get().and_then(Option::as_ref) else {
+                return Ok(false);
+            };
+            let config = config.app_config.read().await;
+            let Some(owner) = runtime.graph_recompute_owner() else {
+                return Ok(false);
+            };
+            owner
+                .reconcile(&config.memory.dreaming.graph_recompute)
+                .await?;
+            Ok(true)
+        })
+        .await
+        .map_err(|error| {
+            AlephError::other(format!("graph recompute control task failed: {error}"))
+        })?
+    }
+
+    pub(crate) fn describe_graph_recompute(
+        &self,
+        visibility: &VisibilityScope,
+    ) -> Option<(
+        crate::capability::descriptor::CapabilityDescriptor,
+        aleph_protocol::capability::ProviderStatus,
+    )> {
+        use sha2::{Digest, Sha256};
+        let mut descriptor = self.descriptor(visibility).ok()?;
+        let status = self.graph_recompute_owner()?.status();
+        let mut canonical = Vec::new();
+        crate::tools::descriptor::canonicalize_json(
+            &graph_recompute_status_schema(),
+            &mut canonical,
+        );
+        descriptor.id = graph_recompute_resource_id();
+        descriptor.schema.fingerprint = Sha256::digest(canonical).into();
+        Some((descriptor, status))
     }
 
     pub async fn stop(self: &Arc<Self>) -> Result<MemoryStatus, AlephError> {
@@ -604,6 +668,11 @@ impl MemoryRuntime {
                     .flatten()
             };
             if let Some(bundle) = draining {
+                if let Err(error) = bundle.graph_recompute.stop().await {
+                    let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+                    Self::record_error(&mut inner, error.to_string());
+                    inner.rotation_failed = true;
+                }
                 if let Err(error) = bundle.drain_watcher().await {
                     let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
                     Self::record_error(&mut inner, error.to_string());

@@ -168,7 +168,7 @@ pub(crate) fn apply_trace_event(
     run_id: &str,
     trace_event: &serde_json::Value,
     locale: Locale,
-) {
+) -> Option<(usize, Option<u64>)> {
     // The harness serializes `LoopTraceEvent` with `#[serde(tag =
     // "type")]`, so the discriminator arrives as `type`. The
     // protocol `AgentTraceEvent` form tags it `kind`; accept either
@@ -262,7 +262,10 @@ pub(crate) fn apply_trace_event(
                 // not archive. Gated on `has_activity` so a pristine refinement
                 // is silently replaced.
                 if action == "set_plan" || action == "clear" {
-                    chat.archive_active_plan(super::state::ArchiveGate::Activity);
+                    let completion_seq = call
+                        .and_then(|c| c.get("scratchpad_completion_seq"))
+                        .and_then(serde_json::Value::as_u64);
+                    chat.archive_scratchpad_plan(run_id, completion_seq);
                 }
                 chat.apply_plan_update(super::plan::scratchpad_plan_update(action, snapshot));
             }
@@ -278,7 +281,7 @@ pub(crate) fn apply_trace_event(
                 .and_then(serde_json::Value::as_u64)
                 .map(|v| v as usize)
             else {
-                return;
+                return None;
             };
             chat.begin_step(run_id, iteration);
             // Turn boundary reached with prompts still queued → ask the composer
@@ -292,18 +295,17 @@ pub(crate) fn apply_trace_event(
             }
         }
         "text_emitted" => {
-            let Some(iteration) = trace_event
-                .get("iteration")
-                .and_then(serde_json::Value::as_u64)
-                .map(|v| v as usize)
-            else {
-                return;
-            };
+            let iteration = trace_event.get("iteration")?.as_u64()? as usize;
             let text = trace_event
                 .get("text")
                 .and_then(|t| t.as_str())
                 .unwrap_or("");
-            chat.set_step_text(run_id, iteration, text);
+            let row = chat.set_step_text(run_id, iteration, text)?;
+            let source_seq = trace_event
+                .get("assistant_source_seq")
+                .and_then(serde_json::Value::as_u64);
+            // A later or legacy text event may replace the text on this row.
+            return Some((row, source_seq));
         }
         // Recovery: context overflowed → history compacted → retried. Surface
         // the "what problem / how handled / outcome" so a long run isn't a
@@ -496,6 +498,7 @@ pub(crate) fn apply_trace_event(
         }
         _ => {}
     }
+    None
 }
 
 /// The `cache N%` chip value from one live `provider_usage` trace event, or
@@ -537,24 +540,51 @@ pub(crate) fn replay_run(
     run_id: &str,
     events: &[serde_json::Value],
     final_content: &str,
+    failed_reply_source: Option<u64>,
     locale: Locale,
-) {
+) -> Vec<(u64, String)> {
+    let start = chat.messages.with_untracked(Vec::len);
     chat.start_assistant_message(run_id);
+    let mut sources = std::collections::HashMap::new();
     for ev in events {
         // Replay always reconstructs the conversation being viewed — treat
         // it as foreground so live-follow behaves the same as it did live.
-        apply_trace_event(chat, workspace, run_id, ev, locale);
+        if let Some((row, source_seq)) = apply_trace_event(chat, workspace, run_id, ev, locale) {
+            sources.insert(row, source_seq);
+        }
     }
     chat.complete_run(run_id);
     // A persisted trace that ends mid-tool (run killed / process died between
     // `ToolCallStarted` and `ToolCallCompleted`) would otherwise replay a row
     // that pulses `running` forever in a conversation that ended days ago.
     chat.settle_orphan_tools(run_id);
-    // Same authoritative promotion as the live `run_complete` path: overwrite
-    // the trailing bubble with the history-authoritative answer and flag it
-    // `is_final` so a turn that ended with text + a tool call still renders the
-    // answer as a bubble, not a trapped step.
-    chat.finalize_answer(run_id, final_content);
+    // During a failed Think, the last durable message can belong to the prior
+    // step. Its trace already renders it there, and the live tail can carry
+    // a different step's preview and error.
+    let earlier_think_is_visible = failed_reply_source.is_some_and(|expected| {
+        chat.messages.with_untracked(|rows| {
+            sources.iter().any(|(&index, &source)| {
+                index >= start
+                    && source == Some(expected)
+                    && rows[index].is_intermediate
+                    && !rows[index].content.trim().is_empty()
+            })
+        })
+    });
+    if !earlier_think_is_visible {
+        // Mirror the live run_complete promotion of the trailing answer.
+        chat.finalize_answer(run_id, final_content);
+    }
+    // Only text still on screen can stand in for a durable row. A final answer
+    // promotes the current history row, replacing any trace text in its bubble.
+    chat.messages.with_untracked(|rows| {
+        rows.iter()
+            .enumerate()
+            .skip(start)
+            .filter(|(_, row)| !row.is_final && !row.content.trim().is_empty())
+            .filter_map(|(index, row)| Some(((*sources.get(&index)?)?, row.id.clone())))
+            .collect()
+    })
 }
 
 fn append_reasoning(chat: ChatState, summary: &str) {
@@ -1184,6 +1214,9 @@ pub fn subscribe_run_events(
             return;
         };
 
+        if matches!(event_type, "run_complete" | "run_error") {
+            chat.record_live_terminal(run_id);
+        }
         match event_type {
             "run_queued" => {
                 // Backfill the key exactly like `run_accepted` does, for the
@@ -1570,6 +1603,7 @@ mod projection_tests {
             "run-1",
             &events,
             "AUTHORITATIVE ANSWER",
+            None,
             Locale::default(),
         );
 
@@ -1833,9 +1867,10 @@ mod projection_tests {
             "r1",
             &[scratchpad_event("set_plan", &[("completed", "a")])],
             "done",
+            None,
             Locale::default(),
         );
-        replay_run(rep, ws2, "r2", &[], "next", Locale::default());
+        replay_run(rep, ws2, "r2", &[], "next", None, Locale::default());
         let rep_caps = rep.messages.with(|m| {
             m.iter()
                 .filter_map(|x| x.plan_archive.clone())
@@ -2011,9 +2046,7 @@ mod projection_tests {
         assert_eq!(sessions.running_count_for(conv), 1);
         resolve_target(&sessions, singleton, "run_complete", "run-a", None);
         assert_eq!(
-            sessions
-                .rejoin_target(&std::collections::HashSet::new())
-                .as_deref(),
+            sessions.meta(conv).unwrap().session_key.as_deref(),
             Some("sk-a")
         );
     }
@@ -2310,7 +2343,7 @@ mod projection_tests {
             json!({ "kind": "tool_call_started", "iteration": 1,
                     "call": { "tool_id": "t1", "tool_name": "bash", "input": {} } }),
         ];
-        replay_run(chat, ws, "r1", &events, "killed", Locale::default());
+        replay_run(chat, ws, "r1", &events, "killed", None, Locale::default());
         assert_eq!(
             status_of(&chat, "t1").unwrap().0,
             crate::views::chat::state::TOOL_STATUS_UNKNOWN

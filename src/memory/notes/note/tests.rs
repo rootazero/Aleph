@@ -3,9 +3,83 @@ mod tests {
     use super::super::*;
 
     #[test]
-    fn extract_provenance_markers_handles_all_origins() {
+    fn markdown_roundtrip_preserves_verbatim_body_and_yaml_values() {
+        let body = "\r\n\r\n  first line  \r\n\r\n- actual fact\r\n\r\nEOF \t";
+        let document = format!(
+            "\u{feff}\r\n--- \t\r\ncategory: \"a\\\"b\\t\\u0001\\n---\\nend\"\r\n\
+             aliases: ['?fallback']\r\n\
+             tags: [\"null\", \"a\\\\b\", \" line\\nend \" ]\r\n\
+             'unknown:key': {{nested: [true, null, \"a\\n\\n\"]}}\r\nlast: |+\r\n  keep\r\n\r\n\r\n---\r\n{body}"
+        );
+        let note = KnowledgeNote::from_markdown("Title", &document).unwrap();
+        assert_eq!(note.body.as_deref(), Some(body));
+        assert_eq!(note.facts, ["actual fact"]);
+        assert_eq!(note.category, "a\"b\t\u{0001}\n---\nend");
+        assert_eq!(note.tags, ["null", "a\\b", " line\nend "]);
+        let rendered = note.to_markdown();
+        let (_, rendered_body) =
+            crate::memory::markdown_frontmatter::split_frontmatter(&rendered).unwrap();
+        assert_eq!(rendered_body, body);
+        let reparsed = KnowledgeNote::from_markdown("Title", &rendered).unwrap();
+        assert_eq!(reparsed.body, note.body);
+        assert_eq!(reparsed.category, note.category);
+        assert_eq!(reparsed.tags, note.tags);
+        assert_eq!(reparsed.aliases, ["?fallback"]);
+        assert_eq!(reparsed.extra_frontmatter, note.extra_frontmatter);
+    }
+
+    #[test]
+    fn literal_examples_do_not_add_facts_or_provenance() {
+        let body = concat!(
+            "- first <!-- src: raw/first, origin: raw_source, inferred: false -->\n",
+            "  - nested continuation\n",
+            "  ~~~~yaml\n",
+            "  - nested example <!-- origin: system, inferred: false -->\n",
+            "  ~~~\n",
+            "  - still an example\n",
+            "  ~~~~\n",
+            "\n```md\n- top example <!-- origin: system, inferred: false -->\n```\n\n",
+            "<!--\n- commented example <!-- origin: system, inferred: false -->\n\n",
+            "- - -\n\n",
+            "- legacy\n    legacy continuation\n",
+            "- last <!-- origin: inferred, inferred: true -->\n",
+            "\n```md\n- unclosed example\n    ```"
+        );
+        let expected = [
+            "first <!-- src: raw/first, origin: raw_source, inferred: false -->\n  - nested continuation",
+            "legacy\n    legacy continuation",
+            "last <!-- origin: inferred, inferred: true -->",
+        ];
+        let mut note =
+            KnowledgeNote::from_markdown("Title", &format!("---\ncategory: other\n---\n{body}"))
+                .unwrap();
+        assert_eq!(note.facts, expected);
+        assert_eq!(note.fact_provenance.len(), expected.len());
+        assert_eq!(
+            note.fact_provenance[0].source_id.as_deref(),
+            Some("raw/first")
+        );
+        assert_eq!(note.fact_provenance[1], FactProvenance::default());
+        assert_eq!(note.fact_provenance[2].origin, ProvenanceOrigin::Inferred);
+        assert!(note.fact_provenance[2].inferred);
+        let provenance = note.fact_provenance.clone();
+        note.set_body(body);
+        assert_eq!(note.facts, expected);
+        assert_eq!(note.fact_provenance, provenance);
+
+        note.append_facts(&["explicit append".into()]).unwrap();
+        let reparsed = KnowledgeNote::from_markdown("Title", &note.to_markdown()).unwrap();
+        assert_eq!(note.facts, reparsed.facts);
+        assert_eq!(
+            reparsed.facts.last().map(String::as_str),
+            Some("explicit append")
+        );
+    }
+
+    #[test]
+    fn extract_facts_and_provenance_handles_all_origins() {
         let body = "- a <!-- src: raw/abc, origin: raw_source, inferred: false -->\n- b <!-- origin: inferred, inferred: true -->\n- c <!-- src: note/x, origin: prior_note, inferred: false -->\n- d <!-- origin: system, inferred: false -->\n- legacy fact with no marker\n";
-        let provs = parsing::extract_provenance_markers(body, &parsing::extract_facts(body));
+        let provs = parsing::extract_facts_and_provenance(body).1;
         assert_eq!(provs.len(), 5);
         assert_eq!(provs[0].origin, types::ProvenanceOrigin::RawSource);
         assert_eq!(provs[0].source_id.as_deref(), Some("raw/abc"));
@@ -24,7 +98,7 @@ mod tests {
     /// round-trip through a private inverse in the same file — which proved
     /// the two halves of that pair agreed with *each other* and said nothing
     /// about the contract the doc actually claimed ("mirrors the literals
-    /// parsed by `extract_provenance_markers`"). Those literals are in this
+    /// parsed by `extract_facts_and_provenance`"). Those literals are in this
     /// module, so only a check that runs both directions can see them drift.
     ///
     /// It goes through the real parser rather than `PROVENANCE_RE`: a word the
@@ -42,9 +116,8 @@ mod tests {
         ] {
             let word = o.as_str();
             let body = format!("- a claim <!-- origin: {word}, inferred: false -->");
-            let facts = parsing::extract_facts(&body);
+            let (facts, parsed) = parsing::extract_facts_and_provenance(&body);
             assert_eq!(facts.len(), 1, "self-guard: the fixture must be one fact");
-            let parsed = parsing::extract_provenance_markers(&body, &facts);
             assert_eq!(
                 parsed[0].origin, o,
                 "the origin column writes {word:?} for {o:?}, and the marker \
@@ -83,11 +156,7 @@ mod tests {
             superseded_by: vec!["preference/new".into()],
             ..Default::default()
         };
-        let md = n.to_markdown();
-        assert!(md.contains("supersedes: [preference/old]"));
-        assert!(md.contains("superseded_by: [preference/new]"));
-
-        let parsed = KnowledgeNote::from_markdown("x", &md).unwrap();
+        let parsed = KnowledgeNote::from_markdown("x", &n.to_markdown()).unwrap();
         assert_eq!(parsed.supersedes, vec!["preference/old".to_string()]);
         assert_eq!(parsed.superseded_by, vec!["preference/new".to_string()]);
     }
@@ -319,7 +388,12 @@ Related: [[Rust Learning]] [[Dev Environment]]
         let output = note.to_markdown();
 
         assert!(output.contains("category: preference"));
-        assert!(output.contains("tags: [editor, vim]"));
+        assert_eq!(
+            KnowledgeNote::from_markdown("Editor Preferences", &output)
+                .unwrap()
+                .tags,
+            ["editor", "vim"]
+        );
         assert!(output.contains("- The user prefers Vim for coding"));
         assert!(output.contains("- The user uses LazyVim configuration"));
         assert!(output.contains("[[Rust Learning]]"));
@@ -403,20 +477,32 @@ Related: [[Rust Learning]] [[Dev Environment]]
     }
 
     #[test]
-    fn yaml_inline_array_quotes_special_chars() {
-        let items = vec![
-            "plain".to_string(),
-            "has, comma".to_string(),
-            "has: colon".to_string(),
-            "has '' quote".to_string(),
-        ];
-        let s = helpers::yaml_inline_array(&items);
-        assert_eq!(s, "[plain, 'has, comma', 'has: colon', 'has '''' quote']");
-    }
-
-    #[test]
-    fn yaml_inline_array_empty() {
-        assert_eq!(helpers::yaml_inline_array(&[]), "[]");
+    fn yaml_string_list_round_trips_special_strings() {
+        let items = [
+            "plain",
+            "has, comma",
+            "has: colon",
+            "has '' quote",
+            "?fallback",
+            " lead",
+            "trail ",
+            "",
+            "null",
+            "true",
+            "on",
+            "123",
+            "0x1a",
+            "a\nb",
+            "a\u{0085}b",
+            "a\u{2028}b",
+            "---",
+        ]
+        .map(str::to_owned);
+        let yaml = helpers::yaml_string_list("tags", &items);
+        let parsed: std::collections::BTreeMap<String, Vec<String>> =
+            crate::yaml::from_str(&yaml).unwrap();
+        assert_eq!(parsed["tags"], items);
+        assert_eq!(helpers::yaml_string_list("tags", &[]), "tags: []\n");
     }
 
     #[test]
@@ -435,21 +521,6 @@ Related: [[Rust Learning]] [[Dev Environment]]
             parsed.tags,
             vec!["has, comma".to_string(), "has: colon".to_string()]
         );
-    }
-
-    #[test]
-    fn yaml_inline_array_quotes_implicit_scalars() {
-        let cases = [
-            "null", "Null", "NULL", "~", "true", "false", "Yes", "NO", "on", "OFF", "123", "-1",
-            "1.5", ".inf", ".nan", "0x1a", "0o7",
-        ];
-        for c in cases {
-            let s = helpers::yaml_inline_array(&[c.to_string()]);
-            assert!(
-                s.starts_with("['") && s.ends_with("']"),
-                "expected {c:?} to be quoted, got {s:?}"
-            );
-        }
     }
 
     #[test]
@@ -513,16 +584,6 @@ Related: [[Rust Learning]] [[Dev Environment]]
             "---\ncategory: entity\nrelations:\n  - to: entity/bob\n    type: knows\n---\n\n- hi\n";
         let parsed = KnowledgeNote::from_markdown("a", md).unwrap();
         assert_eq!(parsed.relations[0].confidence, 1.0);
-    }
-
-    #[test]
-    fn yaml_inline_array_quotes_leading_and_trailing_space() {
-        let s = helpers::yaml_inline_array(&[
-            " lead".to_string(),
-            "trail ".to_string(),
-            "".to_string(),
-        ]);
-        assert_eq!(s, "[' lead', 'trail ', '']");
     }
 
     #[test]
@@ -594,8 +655,10 @@ Related: [[Rust Learning]] [[Dev Environment]]
         let md = n.to_markdown();
         assert!(md.contains("type: reference"));
         assert!(md.contains("title: rust-ownership"));
-        // yaml_inline_array emits unquoted items when no special chars present
-        assert!(md.contains("aliases: [ownership]"));
+        assert_eq!(
+            KnowledgeNote::from_markdown("t", &md).unwrap().aliases,
+            ["ownership"]
+        );
         let back = KnowledgeNote::from_markdown("rust-ownership", &md).unwrap();
         assert_eq!(back.note_type.as_deref(), Some("reference"));
         assert_eq!(back.aliases, vec!["ownership".to_string()]);
@@ -669,7 +732,7 @@ tags: []
     #[test]
     fn extract_facts_keeps_subbullets() {
         let body = "- top fact\n  - sub fact\n- second top\n";
-        let facts = parsing::extract_facts(body);
+        let facts = parsing::extract_facts_and_provenance(body).0;
         assert_eq!(facts.len(), 2);
         assert!(facts[0].contains("top fact"));
         assert!(
@@ -684,7 +747,7 @@ tags: []
     fn extract_facts_keeps_continuation_lines() {
         let body =
             "- claim line one\n  continuation line two\n  continuation line three\n- next claim\n";
-        let facts = parsing::extract_facts(body);
+        let facts = parsing::extract_facts_and_provenance(body).0;
         assert_eq!(facts.len(), 2);
         assert!(facts[0].contains("continuation line two"));
         assert!(facts[0].contains("continuation line three"));
@@ -693,7 +756,7 @@ tags: []
     #[test]
     fn extract_facts_empty_line_ends_fact() {
         let body = "- one\n\n  this should NOT belong to one\n- two\n";
-        let facts = parsing::extract_facts(body);
+        let facts = parsing::extract_facts_and_provenance(body).0;
         assert_eq!(facts.len(), 2);
         assert!(!facts[0].contains("should NOT"));
     }
@@ -780,7 +843,7 @@ tags: []
     fn append_facts_keeps_prose_and_adds_bullets() {
         let md = "---\ncategory: reference\ntags: []\n---\n\nSome prose to keep.\n\n- old fact\n";
         let mut n = KnowledgeNote::from_markdown("t", md).unwrap();
-        n.append_facts(&["new fact".to_string()]);
+        n.append_facts(&["new fact".to_string()]).unwrap();
         let out = n.to_markdown();
         assert!(out.contains("Some prose to keep."));
         assert!(out.contains("- old fact"));
@@ -1062,12 +1125,76 @@ tags: []
     fn appended_facts_land_above_the_related_block() {
         let md = "---\ncategory: reference\ntags: []\n---\n\nProse.\n\nRelated: [[A]]\n";
         let mut n = KnowledgeNote::from_markdown("t", md).unwrap();
-        n.append_facts(&["a new fact".to_string()]);
+        n.append_facts(&["a new fact".to_string()]).unwrap();
         let body = n.body.as_deref().unwrap();
         let fact_at = body.find("- a new fact").expect("fact missing");
         let related_at = body.find("Related:").expect("footer missing");
         assert!(fact_at < related_at, "fact landed below the footer: {body}");
         assert_eq!(body.matches("Related:").count(), 1, "{body}");
+    }
+
+    #[test]
+    fn append_preserves_related_lines_inside_literal_blocks() {
+        for literal in [
+            "```md\r\nRelated: literal text",
+            "<!--\nRelated: [[literal target]]",
+            "<!--\nRelated: [[literal target]] -->",
+            "    Related: [[literal target]]",
+            "Use `an example\nRelated: [[literal target]]`\n\n",
+            "Use `an example\nRelated: [[literal target]]\n`\n\n",
+            "Related: [[literal target|display label]]",
+            "Related: read [[literal target]] for context.",
+        ] {
+            let document = format!("---\ncategory: reference\n---\nNote prose.\n\n{literal}");
+            let mut note = KnowledgeNote::from_markdown("t", &document).unwrap();
+            note.append_facts(&["new fact".into()]).unwrap();
+            note.add_links(&["real target".into()]);
+            note.add_links(&["second target".into()]);
+            let reloaded = KnowledgeNote::from_markdown("t", &note.to_markdown()).unwrap();
+            let body = reloaded.body.as_deref().unwrap();
+            assert!(body.contains(literal), "{body}");
+            assert!(
+                body.contains("Related: [[real target]] [[second target]]"),
+                "{body}"
+            );
+            assert_eq!(reloaded.facts, ["new fact"]);
+        }
+    }
+
+    #[test]
+    fn a_standalone_footer_after_authored_related_prose_still_merges() {
+        let prose = "See also\nRelated: [[Reading]]";
+        let md = format!("---\ncategory: reference\n---\n{prose}\n\nRelated: [[A]]\n");
+        let mut note = KnowledgeNote::from_markdown("t", &md).unwrap();
+        note.append_facts(&["A new fact".into()]).unwrap();
+        note.add_links(&["B".into()]);
+        note.add_links(&["C".into()]);
+        let body = note.body.unwrap();
+        assert!(body.starts_with(prose), "{body}");
+        assert!(
+            body.ends_with("- A new fact\n\nRelated: [[A]] [[B]] [[C]]\n"),
+            "{body}"
+        );
+        assert_eq!(body.matches("Related:").count(), 2, "{body}");
+    }
+
+    #[test]
+    fn fact_continues_after_a_literal_block_inside_its_item() {
+        let md = "---\ncategory: reference\n---\n- Payment terms\n  <!-- Internal comment -->\n  Invoices are due after 30 days.\n";
+        let mut note = KnowledgeNote::from_markdown("t", md).unwrap();
+        note.append_facts(&["A new fact".into()]).unwrap();
+        let reloaded = KnowledgeNote::from_markdown("t", &note.to_markdown()).unwrap();
+        assert_eq!(
+            reloaded.facts,
+            [
+                "Payment terms\n  Invoices are due after 30 days.",
+                "A new fact"
+            ]
+        );
+        assert!(reloaded
+            .body
+            .unwrap()
+            .contains("  <!-- Internal comment -->"));
     }
 
     #[test]
@@ -1086,10 +1213,10 @@ tags: []
     fn related_mentioned_mid_prose_is_not_treated_as_a_footer() {
         let md = "---\ncategory: reference\ntags: []\n---\n\nRelated: work is tracked elsewhere.\n\nMore prose.\n";
         let mut n = KnowledgeNote::from_markdown("t", md).unwrap();
-        n.append_facts(&["f".to_string()]);
+        n.append_facts(&["f".to_string()]).unwrap();
         let body = n.body.as_deref().unwrap();
         assert!(
-            body.starts_with("Related: work is tracked elsewhere."),
+            body.starts_with("\nRelated: work is tracked elsewhere.\n\nMore prose.\n"),
             "prose line was consumed as a footer: {body}"
         );
     }

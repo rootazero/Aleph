@@ -267,6 +267,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-graph-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-graph-provider-ipc",
+ "serde_json",
+]
+
+[[package]]
+name = "aleph-graph-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "aleph-logging"
 version = "26.9.1"
 dependencies = [
@@ -462,6 +478,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-webhook-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-slot-api",
+ "aleph-webhook-provider-ipc",
+ "chrono",
+ "hex",
+ "hmac",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "tokio",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "aleph-webhook-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-slot-api",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "alephcore"
 version = "26.9.1"
 dependencies = [
@@ -474,10 +518,12 @@ dependencies = [
  "aleph-desktop-linux",
  "aleph-desktop-macos",
  "aleph-desktop-windows",
+ "aleph-graph-provider-ipc",
  "aleph-logging",
  "aleph-protocol",
  "aleph-slot-api",
  "aleph-terminal-provider-ipc",
+ "aleph-webhook-provider-ipc",
  "anyhow",
  "arc-swap",
  "async-imap",
@@ -563,6 +609,7 @@ dependencies = [
  "rusqlite",
  "rust-embed",
  "rustls",
+ "same-file",
  "schemars 1.2.3",
  "scraper",
  "seccompiler",

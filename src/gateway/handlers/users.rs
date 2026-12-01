@@ -711,7 +711,7 @@ const ROLE_GUARD_PRUNE_AT: usize = 128;
 /// The upgrade-or-insert happens under the table's own mutex, so two tasks
 /// racing on the same key always resolve to the SAME guard — the check and
 /// the insert cannot interleave.
-fn role_update_guard(user_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+pub(super) fn role_update_guard(user_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     static GUARDS: std::sync::OnceLock<
         std::sync::Mutex<HashMap<String, Weak<tokio::sync::Mutex<()>>>>,
     > = std::sync::OnceLock::new();
@@ -1572,7 +1572,11 @@ mod tests {
              was approved on must lose her"
         );
         assert!(
-            pairing.sender_user("telegram", "tg-alice").await.is_none(),
+            pairing
+                .approved_sender("telegram", "tg-alice")
+                .await
+                .unwrap()
+                .is_none(),
             "the resolver the inbound router reads must no longer know her"
         );
 

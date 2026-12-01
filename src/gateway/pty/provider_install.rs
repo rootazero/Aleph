@@ -55,9 +55,9 @@ struct Manifest {
 }
 
 pub(crate) struct InstalledTerminalProvider {
-    pub(super) executable: PathBuf,
-    pub(super) revision: String,
-    pub(super) digest: [u8; 32],
+    pub(crate) executable: PathBuf,
+    pub(crate) revision: String,
+    pub(crate) digest: [u8; 32],
     // Keep verified objects open through CreateProcess/exec. This also pins
     // the Windows files and directories against write/delete sharing.
     entries: Vec<VerifiedEntry>,
@@ -65,7 +65,7 @@ pub(crate) struct InstalledTerminalProvider {
 }
 
 impl InstalledTerminalProvider {
-    pub(super) fn revalidate(&self) -> Result<(), ProviderInstallError> {
+    pub(crate) fn revalidate(&self) -> Result<(), ProviderInstallError> {
         for entry in &self.entries {
             let current = entry.reopen(&self.trust)?;
             if current.identity != entry.identity {
@@ -83,6 +83,58 @@ pub(crate) fn resolve_terminal_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,
 ) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "terminal",
+        EXECUTABLE,
+        TERMINAL_PROVIDER_PROTOCOL,
+    )
+}
+
+pub(crate) fn resolve_webhook_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-webhook-provider.exe"
+    } else {
+        "aleph-webhook-provider"
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "webhook",
+        executable,
+        aleph_webhook_provider_ipc::PROTOCOL_VERSION,
+    )
+}
+
+pub(crate) fn resolve_graph_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-graph-provider.exe"
+    } else {
+        "aleph-graph-provider"
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "graph",
+        executable,
+        aleph_graph_provider_ipc::PROTOCOL_VERSION,
+    )
+}
+
+fn resolve_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+    provider: &str,
+    executable: &str,
+    protocol: u16,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
     // Invoking the server through a symlink is supported. Everything resolved
     // from the real server, including its ancestors, is then checked directly.
     let server = fs::canonicalize(server_exe).map_err(|error| path_error(server_exe, error))?;
@@ -97,24 +149,37 @@ pub(crate) fn resolve_terminal_provider(
         .collect::<Result<Vec<_>, _>>()?;
     entries.reverse();
     entries.push(VerifiedEntry::open(&server, false, false, &trust)?);
-    let provider_root = if cfg!(target_os = "macos") && anchor.ends_with("Contents/MacOS") {
-        let contents = anchor.parent().ok_or(ProviderInstallError::Metadata)?;
-        let resources = contents.join("Resources");
-        entries.push(VerifiedEntry::open(&resources, true, false, &trust)?);
-        resources
+    let resources = if cfg!(target_os = "macos") && anchor.ends_with("Contents/MacOS") {
+        anchor
+            .parent()
+            .filter(|contents| {
+                contents.parent().is_some_and(|bundle| {
+                    bundle
+                        .extension()
+                        .is_some_and(|extension| extension == "app")
+                })
+            })
+            .map(|contents| contents.join("Resources"))
     } else {
-        anchor.to_path_buf()
+        None
     };
-    let providers = provider_root.join("aleph-providers");
-    let terminal = providers.join("terminal");
-    for path in [&providers, &terminal] {
+    let providers = if let Some(resources) =
+        resources.filter(|path| path.join("aleph-providers").symlink_metadata().is_ok())
+    {
+        entries.push(VerifiedEntry::open(&resources, true, false, &trust)?);
+        resources.join("aleph-providers")
+    } else {
+        anchor.join("aleph-providers")
+    };
+    let installation = providers.join(provider);
+    for path in [&providers, &installation] {
         entries.push(VerifiedEntry::open(path, true, false, &trust)?);
     }
     let revision = match selected_revision {
         Some(revision) => revision.to_owned(),
         None => {
             let entry =
-                VerifiedEntry::open(&terminal.join("default-revision"), false, false, &trust)?;
+                VerifiedEntry::open(&installation.join("default-revision"), false, false, &trust)?;
             let contents = entry.read_metadata()?;
             // The selector is atomically replaceable. Pin its containing
             // directory and the selected revision, not the selector itself.
@@ -128,7 +193,14 @@ pub(crate) fn resolve_terminal_provider(
         return Err(ProviderInstallError::InvalidRevision);
     }
 
-    let installed = verify_revision(&terminal, &revision, entries, trust);
+    let installed = verify_revision(
+        &installation,
+        &revision,
+        entries,
+        trust,
+        executable,
+        protocol,
+    );
     if selected_revision.is_none() {
         return installed.map_err(|source| ProviderInstallError::SelectedDefault {
             revision,
@@ -139,18 +211,20 @@ pub(crate) fn resolve_terminal_provider(
 }
 
 fn verify_revision(
-    terminal: &Path,
+    installation: &Path,
     revision: &str,
     mut entries: Vec<VerifiedEntry>,
     trust: platform::Trust,
+    executable: &str,
+    protocol: u16,
 ) -> Result<InstalledTerminalProvider, ProviderInstallError> {
-    let directory = terminal.join(revision);
+    let directory = installation.join(revision);
     entries.push(VerifiedEntry::open(&directory, true, false, &trust)?);
     let manifest = VerifiedEntry::open(&directory.join("manifest.json"), false, false, &trust)?;
     let metadata: Manifest = serde_json::from_slice(&manifest.read_metadata()?)?;
     if metadata.revision != revision
         || metadata.platform != platform_id()
-        || metadata.protocol != TERMINAL_PROVIDER_PROTOCOL
+        || metadata.protocol != protocol
     {
         return Err(ProviderInstallError::Metadata);
     }
@@ -158,7 +232,7 @@ fn verify_revision(
     hex::decode_to_slice(&metadata.sha256, &mut digest)
         .map_err(|_| ProviderInstallError::Metadata)?;
     entries.push(manifest);
-    let executable = directory.join(EXECUTABLE);
+    let executable = directory.join(executable);
     let entry = VerifiedEntry::open(&executable, false, false, &trust)?;
     platform::validate_executable(&entry.file).map_err(|error| path_error(&executable, error))?;
     let mut hasher = Sha256::new();
