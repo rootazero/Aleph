@@ -26,7 +26,7 @@ INTERVAL_SECONDS = 0.5
 PAGE_TITLE = "Aleph browser provider PSS fixture"
 
 
-def configure(root, browser, port):
+def configure(root, browser, port, *, open_policy="allow"):
     home = root / "home"
     aleph_home = home / ".aleph"
     aleph_home.mkdir(parents=True)
@@ -66,7 +66,7 @@ enabled = true
         "cron", "heartbeat", "mcp", "acp", "evolution", "skills", "strategy", "memory",
     )), encoding="utf-8")
     (aleph_home / "approval-policy.json").write_text(json.dumps({
-        "defaults": {"browser_open": "allow"}, "allowlist": [], "blocklist": [],
+        "defaults": {"browser_open": open_policy}, "allowlist": [], "blocklist": [],
     }), encoding="utf-8")
     env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL") if key in os.environ}
     env.update(HOME=str(home), ALEPH_HOME=str(aleph_home),
@@ -214,11 +214,11 @@ async def passive_status(rpc, required=True):
     return await provider_status(rpc, required=required)
 
 
-async def check_cold_variant(args, root, policy, expected_state):
-    """Run passive discovery with a disabled policy or an absent revision."""
+async def check_cold_variant(args, root, policy, expected_state, *, denied=False):
+    """Run passive discovery and optionally assert approval denial before activation."""
     root.mkdir()
     port = socket_port()
-    config, profile, env = configure(root, args.chrome, port)
+    config, profile, env = configure(root, args.chrome, port, open_policy="deny" if denied else "allow")
     config.write_text(config.read_text().replace("[policies.browser]\nenabled = true", policy))
     with (root / "gateway.log").open("wb") as log:
         gateway = subprocess.Popen([args.server, "--config", config, "--port", str(port), "start"],
@@ -230,10 +230,17 @@ async def check_cold_variant(args, root, policy, expected_state):
                 if "error" in connected:
                     raise RuntimeError(f"connect: {connected['error']}")
                 status = await passive_status(rpc)
+                if denied:
+                    ok, result = await rpc.invoke(
+                        "browser_open", {"url": f"http://{HOST}:1/", "profile": "default"}
+                    )
+                    if ran(ok, result) or "Action denied by approval policy" not in json.dumps(result):
+                        raise RuntimeError(f"browser_open did not reach the approval denial: {result}")
+                    status = await provider_status(rpc)
                 if status["state"] != expected_state or status["generation"] != 0:
-                    raise RuntimeError(f"unexpected passive state with {policy!r}: {status}")
+                    raise RuntimeError(f"unexpected dormant state with {policy!r}: {status}")
                 if browser_tree(gateway.pid, profile, {})[0]:
-                    raise RuntimeError(f"passive discovery started Browser processes with {policy!r}")
+                    raise RuntimeError(f"Browser processes started during dormant QA with {policy!r}")
                 return status["state"]
         finally:
             stop_gateway(gateway)
@@ -386,6 +393,9 @@ async def verify(args, root):
         measured["cold_start_variants"] = {
             "disabled": await check_cold_variant(
                 args, root / "disabled", "[policies.browser]\nenabled = false", "Disabled"
+            ),
+            "approval_denied": await check_cold_variant(
+                args, root / "denied", "[policies.browser]\nenabled = true", "Cold", denied=True
             ),
             "missing_revision": await check_cold_variant(
                 args, root / "missing-revision",

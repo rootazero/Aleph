@@ -8,6 +8,7 @@ Aleph 发布两种产物。NSH 桌面整包包含 `aleph-server`，可在运行�
 | --- | --- | --- |
 | Panel | `interfaces/webchat/` | 业务界面，构建资源编译进服务器。 / Business UI embedded in the server. |
 | Core | `alephcore` → `aleph-server` | 授权、业务数据、代理和 HTTP/WS Gateway。 / Authorization, business state, agents and Gateway. |
+| Browser Provider | `crates/aleph-browser-provider/` → `aleph-browser-provider` | 由 Gateway 监督的按需浏览器执行进程，随两种发布产物交付。 / Gateway supervises this on-demand browser execution process. Both distributions ship it. [Browser Provider](BROWSER_PROVIDER.md) |
 | Desktop shell | `desktop/nsh-shell/` | NSH WebView、平台集成和本机服务管理，桥契约在 `shared/protocol/src/panel_shell.rs`。 / Native host and packaged-service lifecycle. |
 
 ## 部署方式 / Deployment
@@ -24,6 +25,7 @@ Gateway 默认绑定回环地址。远程访问遵循 Gateway 的认证、Origin
 | --- | --- |
 | Panel | `just wasm` 后重建服务器，使 `rust_embed` 重新嵌入生产资源。随包服务与独立服务均需更新。 / Rebuild the server after the Panel. |
 | Core | 重建服务器及包含它的整包。 / Rebuild the server and its desktop archive. |
+| Browser Provider | 通过对应平台的发布流程重建、校验并打包 Provider。 / Rebuild, verify, and package the provider through the target platform's release workflow. [Provider packaging](RELEASE.md) |
 | NSH host | `just shell-build` 重建桌面整包。 / Rebuild the desktop archive. |
 
 `just shell-dev` 启动本机开发宿主，`just verify-build` 构建三平台发版候选。macOS、Windows、Linux 使用各自系统 WebView，检查渲染问题时用目标机对应引擎。 / The release matrix publishes desktop archives and standalone binaries for all three platforms. [Release and rollback](RELEASE.md)
