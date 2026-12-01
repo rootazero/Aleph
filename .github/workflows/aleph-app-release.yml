@@ -21,12 +21,36 @@ env:
 
 jobs:
   panel-dist-check:
-    name: Panel dist pairing and WebView baseline
-    runs-on: ubuntu-latest
+    name: Panel dist pairing, WebView baseline and NSH Web package
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - run: node scripts/check_panel_dist.mjs
       - run: node scripts/check_webview_baseline.mjs
+      - name: Build the shared NSH Web package
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm
+          curl -fsSL "https://raw.githubusercontent.com/longbridge/nsh/$NSH_VERSION/website/public/install.sh" \
+            -o "$RUNNER_TEMP/install-nsh.sh"
+          bash "$RUNNER_TEMP/install-nsh.sh"
+          export PATH="$HOME/.nsh/bin:$PATH"
+          read -r _ nsh_version _ <<< "$(nsh --version)"
+          test "$nsh_version" = "${NSH_VERSION#v}"
+          bindgen_version=$(awk '$0 == "name = \"wasm-bindgen\"" { getline; split($0, field, "\""); print field[2]; exit }' Cargo.lock)
+          cargo install --locked wasm-bindgen-cli --version "${bindgen_version:?}"
+          scripts/nsh_web_package.sh
+          test -s 'interfaces/panel/out-web/Aleph Panel/index.html'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nsh-web-panel
+          path: interfaces/panel/out-web/Aleph Panel/
+          if-no-files-found: error
 
   desktop-app:
     name: Desktop App (${{ matrix.platform }})
@@ -107,6 +131,11 @@ jobs:
         with:
           python-version: '3.13'
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: nsh-web-panel
+          path: target/nsh-web-panel
+
       - name: Build and package NSH with the bundled server and terminal provider
         shell: bash
         env:
@@ -124,7 +153,7 @@ jobs:
           version=$(tr -d '[:space:]' < VERSION)
           protocol=$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' shared/protocol/src/terminal_provider.rs)
           export ALEPH_TERMINAL_PROVIDER_REVISION="$version"
-          cargo build --locked --release -p alephcore -p aleph-terminal-provider --bin aleph-server --bin aleph-terminal-provider
+          cargo build --locked --release -p alephcore -p aleph-terminal-provider --features alephcore/bundled-web-panel --bin aleph-server --bin aleph-terminal-provider
           server="target/release/aleph-server$SUFFIX"
           provider="target/release/aleph-terminal-provider$SUFFIX"
           scripts/nsh_package.sh --target "$package_platform" --out target/nsh-out --server "$server" --provider "$provider"

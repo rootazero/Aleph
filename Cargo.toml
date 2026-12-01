@@ -159,6 +159,8 @@ bench = false
 
 [features]
 default = []
+# Release Core binaries embed the staged NSH Web package under /v1/panel/.
+bundled-web-panel = []
 # Loom concurrency testing (replaces std sync primitives)
 loom = ["dep:loom"]
 # Test helpers for integration tests.

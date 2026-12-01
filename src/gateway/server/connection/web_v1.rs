@@ -120,11 +120,14 @@ pub(in crate::gateway::server) fn routes(
     preview_bookmarks: bool,
     panel_web_root: bool,
 ) -> Router {
-    let artifacts = panel_web_dir.and_then(|_| {
+    let panel_available = panel_assets_available(panel_web_dir);
+    let artifacts = if panel_available {
         crate::artifacts::ArtifactStore::default_root()
             .ok()
             .map(crate::artifacts::ArtifactStore::new)
-    });
+    } else {
+        None
+    };
     let router = Router::new()
         .route(
             "/v1/session",
@@ -147,13 +150,8 @@ pub(in crate::gateway::server) fn routes(
         artifacts,
         stop,
     }));
-    let router = match panel_web_dir {
-        Some(dir) => router.merge(panel_routes(dir)),
-        None => router,
-    };
-    let root_available = panel_web_root
-        && panel_web_dir.is_some_and(|dir| dir.join("index.html").is_file());
-    let router = if root_available {
+    let router = router.merge(panel_routes(panel_web_dir));
+    let router = if panel_web_root && panel_available {
         router.merge(
             Router::new()
                 .route("/", get(|query| redirect_panel_entry(query, "/v1/panel/")))
@@ -162,7 +160,7 @@ pub(in crate::gateway::server) fn routes(
     } else {
         router
     };
-    let router = if panel_web_dir.is_some() && preview_bookmarks {
+    let router = if panel_available && preview_bookmarks {
         let mut bookmarks = Router::new();
         for (path, destination) in [
             ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
@@ -244,11 +242,52 @@ async fn require_https(
 const PANEL_CSP: &str =
     "script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self'";
 
+#[cfg(feature = "bundled-web-panel")]
+#[derive(rust_embed::RustEmbed)]
+#[folder = "target/nsh-web-panel/"]
+struct BundledWebPanel;
+
+#[cfg(feature = "bundled-web-panel")]
+const _: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/target/nsh-web-panel/index.html"));
+
+pub(in crate::gateway::server) fn panel_assets_available(dir: Option<&Path>) -> bool {
+    match dir {
+        Some(dir) => dir.join("index.html").is_file(),
+        None => cfg!(feature = "bundled-web-panel"),
+    }
+}
+
+#[cfg(feature = "bundled-web-panel")]
+async fn bundled_panel_file(path: &str) -> Response {
+    let Some(asset) = BundledWebPanel::get(path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let content_type = mime_guess::from_path(path).first_or_octet_stream();
+    ([(header::CONTENT_TYPE, content_type.as_ref())], asset.data).into_response()
+}
+
 /// Static TSX Panel package at the same HTTPS origin as Web v1.
-fn panel_routes(dir: &Path) -> Router {
-    Router::new()
-        .nest_service("/v1/panel", tower_http::services::ServeDir::new(dir))
-        .layer(axum::middleware::map_response(
+fn panel_routes(dir: Option<&Path>) -> Router {
+    let router = Router::new();
+    let router = if let Some(dir) = dir {
+        router.nest_service("/v1/panel", tower_http::services::ServeDir::new(dir))
+    } else {
+        #[cfg(feature = "bundled-web-panel")]
+        let router = router
+            .route(
+                "/v1/panel",
+                get(|| async { Redirect::temporary("/v1/panel/") }),
+            )
+            .route("/v1/panel/", get(|| bundled_panel_file("index.html")))
+            .route(
+                "/v1/panel/{*path}",
+                get(|axum::extract::Path(path): axum::extract::Path<String>| async move {
+                    bundled_panel_file(&path).await
+                }),
+            );
+        router
+    };
+    router.layer(axum::middleware::map_response(
             |mut response: Response| async move {
                 let headers = response.headers_mut();
                 headers.insert(
