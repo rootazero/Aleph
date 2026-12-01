@@ -89,7 +89,7 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
     ///
     /// Single-process contract: the owner reaps the service PID only and no
     /// process-tree kill exists, so the profile reaching here has
-    /// `process.allow_fork == false` (`ManagedSandbox::spawn_managed` refuses
+    /// `process.allow_fork == false` (`Sandbox::spawn_managed` refuses
     /// otherwise) and the driver must not let the service fork around it.
     async fn spawn_managed(
         &self,

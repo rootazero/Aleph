@@ -6,7 +6,7 @@
 //! secret, stdout for the ready report, `wait` for the real exit). That must
 //! NOT become a way around the sandbox, so this seam is deliberately narrow:
 //!
-//! * [`ManagedSandbox::spawn_managed`] runs the SAME admission pass as
+//! * [`Sandbox::spawn_managed`](crate::sandbox::Sandbox::spawn_managed) runs the SAME admission pass as
 //!   `execute` (hooks, cwd containment, approval request, second cwd
 //!   revalidation, proxy/DNS, profile generation) before any spawn;
 //! * the OS driver, not the caller, builds the `Command`
@@ -32,7 +32,7 @@ use std::any::Any;
 use async_trait::async_trait;
 use tokio::io::{AsyncRead, AsyncWrite};
 
-use crate::sandbox::command::{SandboxCommand, SandboxError};
+use crate::sandbox::command::SandboxError;
 
 /// Owner-side write end of the service's stdin pipe.
 pub type ManagedStdin = Box<dyn AsyncWrite + Send + Unpin>;
@@ -149,18 +149,6 @@ pub struct ManagedChild {
 pub struct ManagedSpawn {
     pub process: Box<dyn ManagedProcess>,
     pub keepalive: Vec<Box<dyn Any + Send>>,
-}
-
-#[async_trait]
-pub trait ManagedSandbox: Send + Sync {
-    /// Admit `command` exactly like `Sandbox::execute` would, then spawn it and
-    /// return the live child instead of waiting for it. `command.stdin` must be
-    /// `None`: the owner writes the launch secret to the child's stdin pipe.
-    async fn spawn_managed(&self, command: SandboxCommand) -> Result<ManagedSpawn, SandboxError>;
-
-    /// Side-effect-free "can this sandbox ever do a managed spawn here?",
-    /// answered before any approval card is raised.
-    fn preflight(&self) -> Result<(), SandboxError>;
 }
 
 #[cfg(test)]

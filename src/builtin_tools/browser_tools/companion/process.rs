@@ -1,5 +1,5 @@
 //! The real launcher. The child is spawned ONLY through
-//! `ManagedSandbox::spawn_managed` (same approval/profile/second-check chain as
+//! `Sandbox::spawn_managed` (same approval/profile/second-check chain as
 //! `Sandbox::execute`), is owned by one supervisor task until `Child::wait`
 //! returns, and is registered in the existing `ProcessRegistry` so that the
 //! reap acknowledgement is observable. The service PID is whatever the driver
@@ -130,7 +130,7 @@ fn capabilities(req: &LaunchRequest) -> Result<SandboxCapabilities, LaunchError>
         // forked descendant is stopped (the supervisor kills and waits for the
         // service PID only, never a process tree), so forking is not granted
         // and a driver that cannot deny it refuses the spawn
-        // (`ManagedSandbox::spawn_managed`, `managed_spawn_fork`).
+        // (`Sandbox::spawn_managed`, `managed_spawn_fork`).
         spawn_subprocess: false,
         timeout_secs: Some(req.lifetime.as_secs()),
         ..SandboxCapabilities::strict()
@@ -248,12 +248,8 @@ async fn read_ready_line(
 #[async_trait]
 impl CompanionLauncher for SandboxLauncher {
     fn preflight(&self) -> Result<(), LaunchError> {
-        let managed = self
-            .sandbox
-            .managed()
-            .ok_or_else(|| LaunchError::Unsupported("this sandbox has no managed spawn".into()))?;
-        managed
-            .preflight()
+        self.sandbox
+            .managed_preflight()
             .map_err(|e| LaunchError::Unsupported(e.to_string()))
     }
 
@@ -263,10 +259,6 @@ impl CompanionLauncher for SandboxLauncher {
         creds: &LaunchCredentials,
     ) -> Result<Arc<dyn CompanionProcess>, LaunchError> {
         self.preflight()?;
-        let managed = self
-            .sandbox
-            .managed()
-            .ok_or_else(|| LaunchError::Unsupported("this sandbox has no managed spawn".into()))?;
         let session_id = current_session().ok_or(LaunchError::NoSession)?;
         let command = SandboxCommand {
             session_id,
@@ -280,7 +272,8 @@ impl CompanionLauncher for SandboxLauncher {
             capabilities: capabilities(req)?,
             timeout: Some(req.lifetime),
         };
-        let spawn = managed
+        let spawn = self
+            .sandbox
             .spawn_managed(command)
             .await
             .map_err(|e| LaunchError::Spawn(e.to_string()))?;
