@@ -1,5 +1,6 @@
 import { cleanup, host, Image, platform, Scroll, signal, Text, View } from "nsh";
 import { Button, TextView } from "nsh/base";
+import { PanelModel } from "aleph/panel";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
 
 type Artifact = {
@@ -114,17 +115,23 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
     }
   }
 
+  const nativeSave = PanelModel.nativeArtifactSaveAvailable();
+
   async function download(row: Artifact) {
     if (!active() || downloading()) return;
     downloading.set(true);
     failure.set(null);
     try {
+      if (nativeSave) {
+        await PanelModel.saveNativeArtifact(props.sessionKey, row.id);
+        return;
+      }
       const answer = await host.call("aleph.downloadArtifact", {
         session_key: props.sessionKey, id: row.id, size: row.size,
       }) as { ok?: boolean } | null;
       if (!answer?.ok) throw new Error();
     } catch {
-      if (active()) failure.set("Could not download this file.");
+      if (active()) failure.set(nativeSave ? "Could not save this file." : "Could not download this file.");
     } finally {
       if (active()) downloading.set(false);
     }
@@ -164,9 +171,9 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
                 <If when={row().text_preview || row().image_preview}>
                   <Button accessibilityLabel={`Preview ${row().filename}`} onPress={() => void open(row())}><Text>Preview</Text></Button>
                 </If>
-                <If when={platform.os === "web" && host.available()}>
-                  <Button accessibilityLabel={`Download ${row().filename}`} disabled={downloading()}
-                    onPress={() => void download(row())}><Text>Download</Text></Button>
+                <If when={nativeSave || (platform.os === "web" && host.available())}>
+                  <Button accessibilityLabel={`${nativeSave ? "Save" : "Download"} ${row().filename}`} disabled={downloading()}
+                    onPress={() => void download(row())}><Text>{nativeSave ? "Save As…" : "Download"}</Text></Button>
                 </If>
               </View>
             )}

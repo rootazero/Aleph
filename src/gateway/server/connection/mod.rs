@@ -223,6 +223,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "artifacts.summary",
     "artifacts.read_text",
     "artifacts.read_image",
+    aleph_protocol::artifact::READ_CHUNK_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_TRANSCRIBE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_CANCEL_METHOD,

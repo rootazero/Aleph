@@ -1,0 +1,16 @@
+# S6 原生会话文件保存 / Native conversation-file saving
+
+日期 / Date: 2026-12-01. 在 macOS arm64 的隔离资料和真实桌面会话中，从候选 Native Chat 附件、送出、进入会话文件和预览，再通过系统保存面板验收两次。第一次取消，目的地没有生成文件。第二次保存后读回 26 字节，与原附件 SHA-256 相同，目的目录无暂存文件，Core 正常退出。 / In an isolated macOS arm64 desktop session, the fixture attached and sent a file from native Chat, opened it from the conversation files, and exercised the system save dialog twice. Cancel left no destination file. Save produced 26 matching bytes, left no staging file in the destination directory, and shut down Core cleanly.
+
+同一隔离 Core 还通过独立 Unix socket `/v1` 客户端回读现存会话的附件分块，返回的 26 字节相同。桌面目的地来自系统选择器，宿主校验面板绑定和当前连接，在目的目录暂存并原子落盘。Core 沿用会话归属检查，以及现有 ArtifactStore 的上限。浏览器继续通过同源下载入口保存。 / A separate Unix socket `/v1` client read the 26 matching bytes from the same Core and session. The desktop uses the system picker, validates the surface binding and current connection, and stages and atomically writes in the destination directory. Core applies session ownership and the existing ArtifactStore bound. The browser retains its same-origin download route.
+
+| 项目 / Item | SHA-256 |
+| --- | --- |
+| Core release | `89abbbe874b9ad43e8da51f48fd396f9c8c3aa6e102820528ee1c9613701c245` |
+| Native TSX host | `cfbbce9f1c98ea8f2919e603df66fcbe51c41fe8dcf608e998f90f7a62feec7a` |
+| Fixture and saved file | `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5` |
+| Desktop report | `54e9a469932f3371e339f9dfe17d78d006a8e215582880a03fad408e9541692d` |
+| Save readback | `0aa69c4825c4322349d15f67fde0707a47ed9b7fe4d3681e9d582667f0c9858a` |
+| Standalone IPC readback | `36162d93fc2da84046fd1392d29786cbf8a629fb86471b40cca56c61e8f4b790` |
+
+隔离实测退出 `0`，当前 Web host 单测 48 项通过。本回执覆盖 macOS Local 的系统保存面板，Linux、Windows Native Remote 与完整发行包在目标平台独立复验。实测证据位于 `native-artifact-save-dir` 所指的本地忽略目录。 / The isolated fixture exited with `0`, and all 48 current Web host tests passed. This receipt covers the macOS Local system picker. Linux, Windows Native Remote and the release archives have separate target-platform acceptance. Evidence is in the ignored directory identified by `native-artifact-save-dir`.
