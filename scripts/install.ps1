@@ -196,7 +196,7 @@ if (-not $env:ALEPH_INSTALL_DIR) {
 }
 Write-Host "Installed Aleph $revision in $destDir."
 if (-not $env:ALEPH_INSTALL_DIR -and $env:ALEPH_AUTOSTART -ne '0') {
-    Write-Host "Enabling start-on-boot (set ALEPH_AUTOSTART=0 to skip)…"
+    Write-Host "Enabling start-on-boot (set ALEPH_AUTOSTART=0 to skip)..."
     & $destExe service install
     if ($LASTEXITCODE -ne 0) { Write-Warning "Could not enable autostart (exit $LASTEXITCODE). Run '$destExe service install' later." }
 } else {
