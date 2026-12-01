@@ -4,7 +4,9 @@
 
 This directory preserves the retired source, the Leptos dist files tracked by Git, and the original versions of mixed files touched by the removal. Each selection `revision` is a full commit ID. The archiver reads bytes from that commit's tree and blobs, retaining repository-relative paths and Git file modes. The manifest identifies deleted files and the preimages of modified files. The S6 receipt identifies the signed product rollback packages, which follow the release contract. [S6 final package receipt](../../docs/superpowers/runs/2026-12-01-nsh-s6-final-package-receipt.md) · [Release](../../docs/reference/RELEASE.md)
 
-归档输入在删除切片冻结时写入 `selection.json`，并随清单和归档包一起提交。 / The frozen removal inputs are recorded in `selection.json` alongside the manifest and tarballs.
+`migration-preimages/` 保存 Viewer、Canvas、Terminal 和系统提醒四次共享逻辑迁移前的 14 份原件，共 576,979 字节。输入由 `migration-preimages.json` 指定，逐个指向实际修改的父提交。两次独立生成的清单和压缩包逐字节一致，临时索引以本轮起始提交 `9eafe4f897e8ad96bede50cf94fc38e6e4bafd42` 为基线核对了 14 处修改。最终删除的输入将由独立的 `selection.json` 记录。
+
+`migration-preimages/` preserves 14 original files totaling 576,979 bytes from before the Viewer, Canvas, Terminal and system alerts migrations. `migration-preimages.json` selects the actual parent commits. Two independent runs produced identical manifests and tarballs. A temporary index verified all 14 modified preimages against the starting commit `9eafe4f897e8ad96bede50cf94fc38e6e4bafd42`. A separate `selection.json` will specify the final removal inputs.
 
 ## 生成和校验 / Reproduce and verify
 
