@@ -141,9 +141,9 @@ pub trait ToolService: Send + Sync + 'static {
     }
 
     /// Resource-scope-aware concurrency claim for the named call, given the
-    /// concrete input the LLM emitted. The harness parallel fast path admits a
-    /// batch only when [`crate::tools::concurrency::batch_parallelizable`]
-    /// returns `true` for the claims of every call — letting disjoint-scope
+    /// concrete input the LLM emitted. The harness partitions a batch
+    /// with [`crate::tools::concurrency::partition_parallel_groups`] over the
+    /// claims of every call — letting disjoint-scope
     /// mutations (e.g. writes to different files) run concurrently while
     /// same-path or whole-world mutations fall back to serial.
     ///

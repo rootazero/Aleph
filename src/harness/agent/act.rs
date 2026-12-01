@@ -1,37 +1,20 @@
 //! Act phase — tool-call execution with caching, guardrails, and an
 //! opencode-parity parallel fast path.
 //!
-//! [`AgentHarness::act`] first **partitions** the batch into contiguous,
+//! [`AgentHarness::act`] **partitions** the batch into contiguous,
 //! order-preserving groups that are each internally resource-disjoint (see
-//! [`crate::tools::concurrency::partition_parallel_groups`]) and dispatches the
-//! groups sequentially through [`AgentHarness::dispatch_group`]. This lets a
-//! mixed batch — say three reads followed by one `bash` — parallelize the reads
-//! and serialize only across the conflict boundary, a schedule the reference
-//! agents (openclaw / hermes / Pi, all whole-batch deciders) cannot produce.
-//! Every non-mixed shape (single call, parallelism disabled, within-batch
-//! duplicate, or a batch with no parallel group) routes through one
-//! `dispatch_group` over the whole batch, byte-identical to the prior behaviour.
+//! [`crate::tools::concurrency::partition_parallel_groups`]) and runs the groups
+//! one after another, so three reads followed by one `bash` parallelize the
+//! reads and serialize only across the conflict boundary. A single call,
+//! disabled parallelism, a within-batch duplicate, private input, or a batch
+//! with no group of two runs as one serial group.
 //!
-//! The default loop is serial in input order (every existing test relies on
-//! that). When all of the following hold for a single dispatch group, the
-//! harness routes through [`AgentHarness::act_parallel`] instead, dispatching
-//! the actual `tools.execute(...)` futures concurrently via
+//! The serial loop runs in input order. A group of two or more calls goes to
+//! [`AgentHarness::act_parallel`], which executes them concurrently via
 //! `buffer_unordered`. Live "done" callbacks fire in COMPLETION order (a fast
 //! read is not head-of-line blocked behind a slow sibling, and its duration is
-//! its real wall clock), while the transcript — `SessionEvent` emit, trace,
-//! layer-3 budget, timeline push — stays strictly in input order (the
-//! live/transcript split pi, openclaw and codex all share):
-//!
-//! * [`HarnessDeps::parallel_tool_concurrency`](crate::harness::deps::HarnessDeps)
-//!   is `Some(n)` with `n >= 2`.
-//! * the batch has at least two calls.
-//! * the resource-scope claims of every call admit parallel dispatch —
-//!   [`batch_parallelizable`](crate::tools::concurrency::batch_parallelizable)
-//!   over each call's [`ToolService::call_concurrency_claim`](crate::tools::service::ToolService::call_concurrency_claim).
-//! * no two calls in the batch carry the same canonical `(name, args)` —
-//!   parallel mode skips within-batch dedup, so duplicates fall back to the
-//!   serial path where the memo correctly emits a cached result for the
-//!   second occurrence.
+//! its real wall clock), each after its result is committed. Only the failure
+//! memo is updated in input order.
 //!
 //! A wired guardrail registry no longer forces a serial fall-back. The
 //! tool-call guardrail (Block / Sanitize / Pass) is applied sequentially in
@@ -41,13 +24,11 @@
 //! None-future plumbing (the call is skipped and the guardrail emits its own
 //! `ToolError`); Sanitize rewrites the args the execute phase runs.
 //!
-//! Any failing precondition falls through to the existing serial loop with no
-//! observable behavior change.
+//! A batch that aborts still answers every call it holds; see `act`.
 //!
 //! ## Cooperative steer checkpoint
 //!
-//! Before dispatching each serial group (and before each parallel
-//! group), Act re-checks `AgentHarness::has_unanswered_user_message`. If a
+//! Before dispatching each group, Act re-checks `AgentHarness::has_unanswered_user_message`. If a
 //! non-synthetic user message arrived after this turn's prompt boundary
 //! (the `last_prompt_seq` watermark) — the user changed their mind
 //! mid-batch — the remaining not-yet-started tools are skipped, each gets a
@@ -59,8 +40,8 @@
 //! no message is injected mid-turn, so the predicate never fires and
 //! behaviour is unchanged.
 
-use std::collections::HashMap;
-use std::time::Instant;
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
 
 use futures::future::BoxFuture;
 use futures::stream;
@@ -70,6 +51,9 @@ use futures::StreamExt;
 type ExecOutcome = Result<ToolOutput, crate::tools::service::ToolError>;
 type JournaledOutcome =
     Result<(ExecOutcome, Option<serde_json::Value>), crate::session::SessionError>;
+
+/// How long an aborting parallel group waits for calls already in flight.
+const GROUP_ABORT_WAIT: Duration = Duration::from_secs(5);
 
 /// RAII guard that calls `end_turn` on drop so per-turn budget state is
 /// always released even when `act()` exits early via `?`.
@@ -91,21 +75,24 @@ use crate::harness::callback::HarnessCallback;
 use crate::harness::trait_def::HarnessError;
 use crate::providers::adapter::NativeToolCall;
 use crate::session::events::{now_ms, SessionEvent, ToolOutput, TurnId};
-use crate::session::service::SessionId;
+use crate::session::service::{SessionError, SessionId};
 use crate::session::tool_execution::ToolExecutionKey;
+use crate::sync_primitives::{Arc, AtomicBool, Ordering};
 use crate::thinker::nudges::{CROSS_BATCH_REFUSED_CAUSE, DEFERRED_TOOL_RESULT_REASON};
 use crate::tools::execution_journal::ExecutionJournal;
 use tokio_util::sync::CancellationToken;
 
 impl AgentHarness {
-    /// Act phase: execute each `tool_call` sequentially, emitting a
-    /// `ToolCallRequested` event before every call and either a `ToolResult`
-    /// or `ToolError` event after.
+    /// Act phase: run every `tool_call`, emitting a `ToolCallRequested` event
+    /// before it and either a `ToolResult` or `ToolError` event after.
     ///
     /// Tool failures are persisted as `SessionEvent::ToolError` and do NOT
     /// abort the batch — all tool calls in the batch are attempted. The next
     /// Think turn will see failures via `tool_result.is_error=true` (produced
     /// by the prompt assembler) and can decide whether to retry or give up.
+    ///
+    /// A storage failure does abort the batch. Every call still gets an answer:
+    /// a requested call from its execution record, the rest as not executed.
     ///
     /// Returns the number of tool calls that succeeded (not errored).
     pub(crate) async fn act(
@@ -132,158 +119,149 @@ impl AgentHarness {
             turn_id: &budget_turn_id,
         };
 
-        // Fast path: a single call, or parallelism disabled, cannot partition —
-        // run the whole batch through one dispatch group (identical to the
-        // legacy path, including the shared within-batch dedup memo).
+        let call_ids: Vec<String> = tool_calls.iter().map(|call| call.id.clone()).collect();
+        let mut requested = HashSet::new();
+        let result = self
+            .dispatch_batch(
+                session_id,
+                turn_id,
+                tool_calls,
+                callback,
+                iteration,
+                &budget_turn_id,
+                run_cancel,
+                &mut requested,
+            )
+            .await;
+        if result.is_err() {
+            let (started, unstarted): (Vec<_>, Vec<_>) = call_ids
+                .into_iter()
+                .partition(|call_id| requested.contains(call_id));
+            let session = &self.deps.session;
+            let repaired = session.repair_tool_calls(session_id, turn_id, &started);
+            if let Err(error) = repaired.await {
+                tracing::warn!(?session_id, %error, "aborted batch: call repair failed");
+            }
+            let reason = "the run aborted before this call started";
+            self.close_unexecuted_tool_uses(session_id, turn_id, &unstarted, reason)
+                .await;
+        }
+        result
+    }
+
+    /// Partition the batch and run its groups in input order.
+    ///
+    /// `requested` collects the calls that must not be closed as unexecuted
+    /// when the batch aborts: their request was recorded, or they were answered.
+    #[allow(clippy::too_many_arguments)]
+    async fn dispatch_batch(
+        &self,
+        session_id: &SessionId,
+        turn_id: TurnId,
+        tool_calls: Vec<NativeToolCall>,
+        callback: &mut dyn HarnessCallback,
+        iteration: usize,
+        budget_turn_id: &crate::tools::turn_budget::TurnId,
+        run_cancel: &CancellationToken,
+        requested: &mut HashSet<String>,
+    ) -> Result<usize, HarnessError> {
         let parallel_enabled = matches!(self.deps.parallel_tool_concurrency, Some(n) if n >= 2);
-        if !parallel_enabled
-            || tool_calls.len() < 2
-            || tool_calls.iter().any(|call| {
-                crate::builtin_tools::bash_jsonl::is_private(&call.name, &call.arguments)
-            })
-        {
-            return self
-                .dispatch_group(
-                    session_id,
-                    turn_id,
-                    tool_calls,
-                    callback,
-                    iteration,
-                    &budget_turn_id,
-                    run_cancel,
-                    None,
-                    None,
-                )
-                .await;
-        }
-
-        // Resource-scope-aware partition. Collect each call's concurrency claim
-        // once, then split the batch into contiguous, order-preserving groups
-        // (see `crate::tools::concurrency::partition_parallel_groups`). Unlike
-        // the references (openclaw / hermes / Pi all make one whole-batch
-        // parallel-or-serial decision), a batch of N reads followed by one
-        // `bash` now parallelizes the reads and only serializes across the
-        // conflict boundary. A within-batch duplicate collapses to a single
-        // whole-batch group so the serial dedup memo retains ownership of that
-        // semantics (mirrors `can_parallel_dispatch`, which rejects duplicates).
-        // Canonical arg signatures and concurrency claims are computed once
-        // per batch here and threaded down to `dispatch_group` /
-        // `can_parallel_dispatch` / `act_parallel`, so the per-group paths do
-        // not re-serialize the args or re-query the claim per call.
-        let mut canonical: Vec<String> = Vec::with_capacity(tool_calls.len());
-        let mut claims = Vec::with_capacity(tool_calls.len());
-        for call in &tool_calls {
-            canonical.push(super::canonical_json_string(&call.arguments));
-            claims.push(
-                self.deps
-                    .tools
-                    .call_concurrency_claim(&call.name, &call.arguments)
-                    .await,
-            );
-        }
-        let mut seen = std::collections::HashSet::new();
-        let has_duplicate = tool_calls
+        let has_private_input = tool_calls
             .iter()
-            .zip(&canonical)
-            .any(|(call, canon)| !seen.insert((call.name.as_str(), canon.as_str())));
-        let groups = if has_duplicate {
-            vec![(0usize, tool_calls.len())]
-        } else {
-            crate::tools::concurrency::partition_parallel_groups(&claims)
-        };
-
-        // Only take the multi-group path when at least one group actually
-        // parallelizes (>= 2 calls). Otherwise every group is a singleton and a
-        // whole-batch serial dispatch is identical work with one memo and one
-        // offered-tool snapshot — so route there instead (zero behaviour change).
-        if !groups.iter().any(|&(s, e)| e - s >= 2) {
-            return self
-                .dispatch_group(
-                    session_id,
-                    turn_id,
-                    tool_calls,
-                    callback,
-                    iteration,
-                    &budget_turn_id,
-                    run_cancel,
-                    Some(&canonical),
-                    Some(&claims),
-                )
-                .await;
+            .any(|call| crate::builtin_tools::bash_jsonl::is_private(&call.name, &call.arguments));
+        let mut groups = Vec::new();
+        let mut canonical: Vec<String> = Vec::new();
+        if parallel_enabled && tool_calls.len() >= 2 && !has_private_input {
+            // Signatures and claims are computed once per batch; `act_parallel`
+            // reuses the signatures.
+            let mut claims = Vec::with_capacity(tool_calls.len());
+            for call in &tool_calls {
+                canonical.push(super::canonical_json_string(&call.arguments));
+                claims.push(
+                    self.deps
+                        .tools
+                        .call_concurrency_claim(&call.name, &call.arguments)
+                        .await,
+                );
+            }
+            // The serial memo owns within-batch duplicates.
+            let mut seen = HashSet::new();
+            let has_duplicate = tool_calls
+                .iter()
+                .zip(&canonical)
+                .any(|(call, canon)| !seen.insert((call.name.as_str(), canon.as_str())));
+            if !has_duplicate {
+                groups = crate::tools::concurrency::partition_parallel_groups(&claims);
+            }
+        }
+        // Without a group of two, one serial group does the same work with one
+        // memo and one offered-tool snapshot.
+        if !groups.iter().any(|&(start, end)| end - start >= 2) {
+            groups = vec![(0, tool_calls.len())];
+            canonical.clear();
         }
 
-        // Multi-group: dispatch each contiguous slice in input order. Groups run
-        // sequentially (a later group may observe an earlier group's side
-        // effects); `dispatch_group` parallelizes within any group of >= 2 calls.
         let mut executed_count: usize = 0;
         let mut remaining = tool_calls.into_iter();
         for (start, end) in groups {
-            // Cancel checkpoint at the group boundary. Without it `/stop` still
-            // walks every remaining group: each logs a ToolCallRequested,
-            // registers in-flight, dispatches (taking an instant cancellation
-            // error) and logs a ToolError — phantom failures the model reads
-            // next turn and `tool_summaries` counts as real. Closing the pending
-            // blocks supplies the tool_use↔result pairing dispatch would have.
-            // R7/R10: mechanical; an explicit user stop is not a completeness
-            // judgement.
+            // Cancel checkpoint. Without it `/stop` still walks every remaining
+            // group: each call is logged, dispatched into an instant
+            // cancellation error and logged again, and the model reads those
+            // phantom failures next turn. Closing the pending blocks supplies
+            // the tool_use↔result pairing dispatch would have.
             if run_cancel.is_cancelled() {
-                let pending: Vec<String> = remaining.by_ref().map(|c| c.id).collect();
-                self.close_unexecuted_tool_uses(
-                    session_id,
-                    turn_id,
-                    &pending,
-                    "the run was cancelled before this tool group started",
-                )
-                .await;
+                let pending: Vec<String> = remaining.by_ref().map(|call| call.id).collect();
+                let reason = "the run was cancelled before this call started";
+                self.close_unexecuted_tool_uses(session_id, turn_id, &pending, reason)
+                    .await;
                 break;
             }
-            // Cooperative steer checkpoint at the group boundary. Groups run
-            // sequentially; a parallel group's `buffer_unordered` wave is not
-            // interruptible mid-flight by design, so we stop *before*
-            // launching the next group when a mid-turn user message arrived,
-            // and defer everything still pending. R7/R10: mechanical.
+            // Cooperative steer checkpoint, once per group: each check is a
+            // seq-ranged store read, and a parallel group is not interruptible
+            // mid-flight by design. A newer user message defers everything still
+            // pending. R7/R10: mechanical, no intent judgement here.
             if self.has_unanswered_user_message(session_id).await {
-                let deferred: Vec<NativeToolCall> = remaining.by_ref().collect();
-                self.emit_deferred_tool_results(session_id, turn_id, &deferred)
+                for call in remaining.by_ref() {
+                    self.emit_deferred_tool_results(
+                        session_id,
+                        turn_id,
+                        std::slice::from_ref(&call),
+                    )
                     .await?;
+                    requested.insert(call.id);
+                }
                 if let Some(ref tracker) = self.stall_tracker {
                     tracker.record_activity().await;
                 }
                 break;
             }
             let group: Vec<NativeToolCall> = remaining.by_ref().take(end - start).collect();
-            match self
-                .dispatch_group(
+            executed_count += if group.len() >= 2 && !canonical.is_empty() {
+                self.act_parallel(
                     session_id,
                     turn_id,
                     group,
                     callback,
                     iteration,
-                    &budget_turn_id,
+                    budget_turn_id,
                     run_cancel,
-                    Some(&canonical[start..end]),
-                    Some(&claims[start..end]),
+                    &canonical[start..end],
+                    requested,
                 )
-                .await
-            {
-                Ok(n) => executed_count = executed_count.saturating_add(n),
-                Err(e) => {
-                    // A group that aborts the run (a session-store failure, a
-                    // guardrail registry error) closes out the not-yet-started
-                    // later groups, so their tool_use blocks keep their result
-                    // pairing and the prompt builder does not drop the whole
-                    // assistant turn as orphaned on the next build.
-                    let pending_ids: Vec<String> = remaining.by_ref().map(|c| c.id).collect();
-                    self.close_unexecuted_tool_uses(
-                        session_id,
-                        turn_id,
-                        &pending_ids,
-                        "the run aborted during an earlier tool group in this batch",
-                    )
-                    .await;
-                    return Err(e);
-                }
-            }
+                .await?
+            } else {
+                self.act_serial(
+                    session_id,
+                    turn_id,
+                    group,
+                    callback,
+                    iteration,
+                    budget_turn_id,
+                    run_cancel,
+                    requested,
+                )
+                .await?
+            };
         }
         Ok(executed_count)
     }
@@ -294,18 +272,6 @@ impl AgentHarness {
     /// rejects the next request, so a skipped call still gets a result — one
     /// whose body says, in the only channel the model reads, that the call did
     /// not run: `{"deferred": true, "reason": …, "tool": …}`.
-    ///
-    /// ⚠️ This doc used to assert the opposite ("as `ToolError` … NOT as a
-    /// `ToolResult`", citing H4 in review/harness-statics) while the code, the
-    /// comment inside the loop, and three tests in `tests/act.rs`
-    /// (`deferred_results_emit_one_tool_result_per_skipped_call` and the two
-    /// steer-checkpoint counters) all pinned `ToolResult`. The H4 direction was
-    /// never the shipped behaviour; the paragraph is kept here — as history,
-    /// not as a contract — so the next reader does not "restore" it and flip a
-    /// model-visible shape three tests are holding down. The reasoning for the
-    /// shipped choice is in the loop body: neither "succeeded" nor "the tool
-    /// failed" is true of a deferred call, so the marker states the third thing
-    /// explicitly rather than picking the less-wrong lie.
     ///
     /// R10-safe: pure mechanical bookkeeping. Whether a deferred call is
     /// re-run is the model's decision next Think, not the harness's.
@@ -342,23 +308,11 @@ impl AgentHarness {
         Ok(())
     }
 
-    /// Dispatch a single group of tool calls: route through the opencode-parity
-    /// parallel fast path when [`Self::can_parallel_dispatch`] admits the group,
-    /// else fall to the serial loop. This is the former body of `act` minus the
-    /// per-turn budget boundary, which `act` now owns so it spans all groups.
-    ///
-    /// Tool failures are persisted as `SessionEvent::ToolError` and do NOT
-    /// abort the group — all calls are attempted. Returns the number of tool
-    /// calls that succeeded (not errored).
-    ///
-    /// `canonical` / `claims` carry the per-call canonical arg signatures and
-    /// concurrency claims pre-computed by `act()` (aligned by index with
-    /// `tool_calls`) so admission does not recompute them. They are `None`
-    /// only on `act()`'s single-call / parallelism-disabled fast path, which
-    /// by construction cannot be admitted to the parallel route — so absence
-    /// short-circuits straight to the serial loop.
+    /// Run one group in input order. Tool failures are persisted as
+    /// `SessionEvent::ToolError` and do not stop the group. Returns the number
+    /// of tool calls that succeeded (not errored).
     #[allow(clippy::too_many_arguments)]
-    async fn dispatch_group(
+    async fn act_serial(
         &self,
         session_id: &SessionId,
         turn_id: TurnId,
@@ -367,27 +321,8 @@ impl AgentHarness {
         iteration: usize,
         budget_turn_id: &crate::tools::turn_budget::TurnId,
         run_cancel: &CancellationToken,
-        canonical: Option<&[String]>,
-        claims: Option<&[crate::tools::concurrency::ConcurrencyClaim]>,
+        requested: &mut HashSet<String>,
     ) -> Result<usize, HarnessError> {
-        // Cross-length invariant: `canonical` and `claims` (when provided)
-        // are pre-computed by the parallel-admission probe in `act()` to
-        // match `tool_calls.len()` element-for-element. The `start..end`
-        // slicing below trusts that alignment; pin it locally so a future
-        // edit to the probe surfaces here instead of in an
-        // out-of-bounds panic at the call site.
-        if let (Some(c), Some(cl)) = (canonical, claims) {
-            debug_assert_eq!(
-                c.len(),
-                tool_calls.len(),
-                "canonical slice length must match tool_calls"
-            );
-            debug_assert_eq!(
-                cl.len(),
-                tool_calls.len(),
-                "claims slice length must match tool_calls"
-            );
-        }
         let mut executed_count: usize = 0;
 
         // Within-batch idempotency memo. Scoped to this single dispatch group:
@@ -397,57 +332,23 @@ impl AgentHarness {
         // against fresh state instead of replaying a stale result.
         let mut tool_call_cache: HashMap<(String, String), ToolOutput> = HashMap::new();
 
-        // opencode-parity parallel fast path. Falls through to the serial loop
-        // below when any precondition fails (see module docs). Missing
-        // pre-computed batch data is one such precondition, and not a special
-        // case: it happens only on `act()`'s fast path, whose entry condition
-        // (`!parallel_enabled || tool_calls.len() < 2`) is the same condition
-        // `can_parallel_dispatch` rejects on. Recomputing it here would be a
-        // branch with no caller.
-        if let (Some(canonical), Some(claims)) = (canonical, claims) {
-            if self.can_parallel_dispatch(&tool_calls, canonical, claims) {
-                return self
-                    .act_parallel(
-                        session_id,
-                        turn_id,
-                        tool_calls,
-                        callback,
-                        iteration,
-                        budget_turn_id,
-                        run_cancel,
-                        canonical,
-                    )
-                    .await;
-            }
-        }
-
-        // Offered-tool snapshot for tool-name repair, taken once per batch (the
-        // dispatchable set is stable across a single `act()` call). Used by the
-        // unified resolver below; the parallel fast path naturally routes any
-        // unrepaired/typo'd name back here (an unknown name yields a
-        // conservative `Global` concurrency claim → non-parallelizable → serial).
+        // Offered-tool snapshot for tool-name repair. An unknown name yields a
+        // conservative `Global` concurrency claim, so a typo always lands here.
         let offered_defs = self.deps.tools.dispatchable_list().await;
         let offered_names: Vec<&str> = offered_defs.iter().map(|d| d.name.as_str()).collect();
 
-        // Cooperative steer checkpoint, hoisted to once per group (was per
-        // tool call, which paid a seq-ranged session-store read for every
-        // call in the batch). If a non-synthetic user message arrived after
-        // this turn's prompt boundary (the user changed their mind
-        // mid-batch), defer every call in this group so the model sees the
-        // message next Think and decides to pivot or resume. A message
-        // arriving mid-group is now caught at the next group boundary
-        // (multi-group path) or by the run loop's Done-arm follow-up check.
-        // R7/R10: mechanical — no intent judgement here.
-        if self.has_unanswered_user_message(session_id).await {
-            self.emit_deferred_tool_results(session_id, turn_id, &tool_calls)
-                .await?;
-            if let Some(ref tracker) = self.stall_tracker {
-                tracker.record_activity().await;
+        let mut remaining = tool_calls.into_iter();
+        while let Some(mut call) = remaining.next() {
+            if run_cancel.is_cancelled() {
+                let pending: Vec<String> = std::iter::once(call)
+                    .chain(remaining)
+                    .map(|call| call.id)
+                    .collect();
+                let reason = "the run was cancelled before this call started";
+                self.close_unexecuted_tool_uses(session_id, turn_id, &pending, reason)
+                    .await;
+                break;
             }
-            return Ok(executed_count);
-        }
-
-        for mut call in tool_calls {
             // G3 (opencode-inspired): mechanical tool-name auto-repair via the
             // unified resolver (`tools::name_repair`). Models emit names that
             // miss the offered set by case (`Read`→`read`), separator
@@ -491,7 +392,7 @@ impl AgentHarness {
                     input: call.arguments.clone(),
                 },
             });
-            let requested = SessionEvent::tool_call_requested(
+            let request = SessionEvent::tool_call_requested(
                 turn_id,
                 call.id.clone(),
                 call.name.clone(),
@@ -507,7 +408,7 @@ impl AgentHarness {
                     .flatten(),
             );
             let journal = self
-                .record_tool_request(session_id, turn_id, &call.id, requested)
+                .record_tool_request(session_id, turn_id, &call.id, request, requested)
                 .await?;
 
             // Stage 5b (#9): Tool-call guardrail (Block skips THIS call).
@@ -751,66 +652,17 @@ impl AgentHarness {
 // =============================================================================
 
 impl AgentHarness {
-    /// Whether the current batch is eligible for the parallel fast path.
-    ///
-    /// Preconditions are checked in O(n) for batch size n; the
-    /// `call_concurrency_claim` query is one trait await per call, followed by
-    /// an O(n²) pairwise conflict scan over the (tiny) batch. Returns `false`
-    /// cheaply when concurrency is disabled or when there are fewer than two
-    /// calls. Admission is resource-scope-aware (see
-    /// [`crate::tools::concurrency`]): disjoint-path mutations parallelize,
-    /// same-path / whole-world mutations fall back to the serial loop.
-    ///
-    /// Guardrails no longer force a serial fall-back: the tool-call guardrail
-    /// (Block / Sanitize / Pass) is applied sequentially in `act_parallel`'s
-    /// PASS 0 — the same prep/execute split Pi uses (sequential validate +
-    /// approval, then concurrent execute) — so guardrailed deployments keep
-    /// the parallel fast path instead of paying a full-serial penalty.
-    ///
-    /// `canonical` / `claims` are the per-call canonical arg signatures and
-    /// concurrency claims pre-computed by `act()`, aligned by index with
-    /// `tool_calls`.
-    fn can_parallel_dispatch(
-        &self,
-        tool_calls: &[NativeToolCall],
-        canonical: &[String],
-        claims: &[crate::tools::concurrency::ConcurrencyClaim],
-    ) -> bool {
-        let Some(par_n) = self.deps.parallel_tool_concurrency else {
-            return false;
-        };
-        if par_n < 2 || tool_calls.len() < 2 {
-            return false;
-        }
-        // Reject batches with within-batch duplicates so the serial dedup
-        // memo continues to own that semantics. (Duplicates are rare; the
-        // common LLM pattern is N distinct read-only calls.)
-        let mut seen = std::collections::HashSet::new();
-        for (call, canon) in tool_calls.iter().zip(canonical) {
-            if !seen.insert((call.name.as_str(), canon.as_str())) {
-                return false;
-            }
-        }
-        // Resource-scope-aware admission: collect each call's concurrency
-        // claim (Shared / Exclusive{Global|Paths}) and admit the batch only
-        // when no pair conflicts. This generalizes the old "every call must be
-        // concurrent-safe" check — a batch of disjoint-path file mutations now
-        // parallelizes, while same-path or whole-world mutations still fall
-        // back to the serial loop. See `crate::tools::concurrency`.
-        crate::tools::concurrency::batch_parallelizable(claims)
-    }
-
     /// Parallel fast path. Pre-emits `ToolCallRequested` events in input
-    /// order, dispatches all executes concurrently via `FuturesOrdered`, and
-    /// then walks the completion results in input order to emit
-    /// `ToolResult` / `ToolError`, record the Layer 3 turn budget, and push
-    /// the timeline entry. Side-effect ordering matches the serial loop.
+    /// order, dispatches the executes concurrently, and commits each result as
+    /// it completes. The first commit failure aborts the group: queued calls do
+    /// not start, running ones are cancelled and get [`GROUP_ABORT_WAIT`] to
+    /// finish, and that first error is returned.
     ///
     /// Like the serial path, it owns no wall clock: each call's budget is
     /// enforced by the tool layer, below the approval gate.
     ///
     /// `canonical` carries the per-call canonical arg signatures pre-computed
-    /// by `act()` (aligned by index with `tool_calls`, pre-guardrail — PASS 0
+    /// by `dispatch_batch` (aligned by index with `tool_calls`, pre-guardrail — PASS 0
     /// re-canonicalizes any guardrail-sanitised call).
     #[allow(clippy::too_many_arguments)]
     async fn act_parallel(
@@ -823,6 +675,7 @@ impl AgentHarness {
         budget_turn_id: &crate::tools::turn_budget::TurnId,
         run_cancel: &CancellationToken,
         canonical: &[String],
+        requested: &mut HashSet<String>,
     ) -> Result<usize, HarnessError> {
         let mut executed_count: usize = 0;
 
@@ -856,7 +709,7 @@ impl AgentHarness {
                     input: call.arguments.clone(),
                 },
             });
-            let requested = SessionEvent::tool_call_requested(
+            let request = SessionEvent::tool_call_requested(
                 turn_id,
                 call.id.clone(),
                 call.name.clone(),
@@ -867,7 +720,7 @@ impl AgentHarness {
                     .and_then(|lookup| lookup.tool_call_identity(&call.name)),
             );
             journals.push(
-                self.record_tool_request(session_id, turn_id, &call.id, requested)
+                self.record_tool_request(session_id, turn_id, &call.id, request, requested)
                     .await?,
             );
 
@@ -944,8 +797,12 @@ impl AgentHarness {
         // dedup / guardrail Block) already emitted their synthetic ToolError
         // in PASS 0. Each future carries its original index to address its
         // request and failure memo entry.
-        let mut live_futs: Vec<BoxFuture<'static, (usize, JournaledOutcome, u64)>> =
+        let mut live_futs: Vec<BoxFuture<'static, Option<(usize, JournaledOutcome, u64)>>> =
             Vec::with_capacity(tool_calls.len());
+        // Separate from `run_cancel`: a user stop keeps its own path for calls
+        // that are still queued.
+        let abort = run_cancel.child_token();
+        let aborting = Arc::new(AtomicBool::new(false));
         // Keep cancellation registrations alive while dispatches are in flight.
         let mut in_flight_guards: Vec<crate::tools::in_flight::InFlightGuard> = Vec::new();
         for (idx, (call, journal)) in tool_calls.iter().zip(journals).enumerate() {
@@ -959,11 +816,10 @@ impl AgentHarness {
             let args = sanitized[idx]
                 .take()
                 .unwrap_or_else(|| call.arguments.clone());
-            // Each parallel call owns a fresh child token forked from the
-            // run-level cancel. If the run is cancelled mid-batch, every
-            // in-flight call short-circuits without waiting for the entire
-            // batch to drain.
-            let call_cancel = run_cancel.child_token();
+            // Each parallel call owns a fresh child token, so a cancelled run
+            // or an aborting group short-circuits every in-flight call.
+            let call_cancel = abort.child_token();
+            let aborting = aborting.clone();
             if let Some(reg) = self.deps.in_flight_tool_calls.as_ref() {
                 in_flight_guards.push(reg.register(&call.id, &call.name, call_cancel.clone()));
             }
@@ -977,6 +833,9 @@ impl AgentHarness {
             let admission_fabric = self.deps.context_fabric.clone();
             let admission_session = session_id.to_key_string();
             live_futs.push(Box::pin(async move {
+                if aborting.load(Ordering::SeqCst) {
+                    return None;
+                }
                 // Start the wall clock on first poll, not admission.
                 let started = Instant::now();
                 let outcome = crate::context::fabric::tool_admission::with_tool_admission(
@@ -994,61 +853,48 @@ impl AgentHarness {
                 )
                 .await;
                 let dur_ms = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
-                (idx, outcome, dur_ms)
+                Some((idx, outcome, dur_ms))
             }));
         }
         // Commit each completed call before publishing its result. Keep memo
         // transitions in request order, independent of the storage order.
         let mut memo_updates = vec![None; tool_calls.len()];
         let mut completions = stream::iter(live_futs).buffer_unordered(parallelism);
-        while let Some((idx, outcome, dur_ms)) = completions.next().await {
-            let (exec, effective_input) = outcome?;
-            let call = &tool_calls[idx];
-            if let Some(input) = effective_input {
-                self.deps
-                    .session
-                    .emit_event(
-                        session_id,
-                        SessionEvent::tool_call_effective_input(turn_id, call.id.clone(), input),
-                    )
-                    .await?;
-            }
-            match exec {
-                Ok(output) => {
-                    let mut deliverable = output.clone();
-                    self.apply_turn_budget(budget_turn_id, call, &mut deliverable);
-                    self.persist_tool_success(
-                        session_id,
-                        turn_id,
-                        call,
-                        deliverable,
-                        dur_ms,
-                        iteration,
-                    )
-                    .await?;
-                    callback.on_tool_call_done(&call.id, Some(&output), None, dur_ms);
-                    executed_count = executed_count.saturating_add(1);
-                    memo_updates[idx] = Some(true);
+        let mut aborted: Option<(HarnessError, tokio::time::Instant)> = None;
+        loop {
+            let next = match &aborted {
+                None => completions.next().await,
+                Some((_, deadline)) => tokio::time::timeout_at(*deadline, completions.next())
+                    .await
+                    .unwrap_or(None),
+            };
+            let Some(completed) = next else { break };
+            let Some((idx, outcome, dur_ms)) = completed else {
+                continue;
+            };
+            let committed = self
+                .commit_parallel_outcome(
+                    session_id,
+                    turn_id,
+                    &tool_calls[idx],
+                    outcome,
+                    dur_ms,
+                    callback,
+                    iteration,
+                    budget_turn_id,
+                )
+                .await;
+            match committed {
+                Ok(update) => {
+                    executed_count += usize::from(update == Some(true));
+                    memo_updates[idx] = update;
                 }
-                Err(error) => {
-                    let retryable = error.is_retryable();
-                    let message = self.compose_tool_error_msg(call, &error);
-                    self.persist_tool_error(
-                        session_id,
-                        turn_id,
-                        call,
-                        &message,
-                        retryable,
-                        error.is_delivery_unavailable(),
-                        dur_ms,
-                        iteration,
-                    )
-                    .await?;
-                    callback.on_tool_call_done(&call.id, None, Some(&message), dur_ms);
-                    if !retryable {
-                        memo_updates[idx] = Some(false);
-                    }
+                Err(error) if aborted.is_none() => {
+                    aborting.store(true, Ordering::SeqCst);
+                    abort.cancel();
+                    aborted = Some((error, tokio::time::Instant::now() + GROUP_ABORT_WAIT));
                 }
+                Err(error) => tracing::warn!(?session_id, %error, "aborting group: commit failed"),
             }
             if let Some(ref tracker) = self.stall_tracker {
                 tracker.record_activity().await;
@@ -1065,12 +911,67 @@ impl AgentHarness {
             }
         }
 
-        Ok(executed_count)
+        aborted.map_or(Ok(executed_count), |(error, _)| Err(error))
+    }
+
+    /// Commit one finished parallel call, then publish it. Returns its failure
+    /// memo transition: `true` clears the memo, `false` records the call.
+    #[allow(clippy::too_many_arguments)]
+    async fn commit_parallel_outcome(
+        &self,
+        session_id: &SessionId,
+        turn_id: TurnId,
+        call: &NativeToolCall,
+        outcome: JournaledOutcome,
+        dur_ms: u64,
+        callback: &mut dyn HarnessCallback,
+        iteration: usize,
+        budget_turn_id: &crate::tools::turn_budget::TurnId,
+    ) -> Result<Option<bool>, HarnessError> {
+        let (exec, effective_input) = outcome?;
+        if let Some(input) = effective_input {
+            let marker = SessionEvent::tool_call_effective_input(turn_id, call.id.clone(), input);
+            self.deps.session.emit_event(session_id, marker).await?;
+        }
+        match exec {
+            Ok(output) => {
+                let mut deliverable = output.clone();
+                self.apply_turn_budget(budget_turn_id, call, &mut deliverable);
+                self.persist_tool_success(
+                    session_id,
+                    turn_id,
+                    call,
+                    deliverable,
+                    dur_ms,
+                    iteration,
+                )
+                .await?;
+                callback.on_tool_call_done(&call.id, Some(&output), None, dur_ms);
+                Ok(Some(true))
+            }
+            Err(error) => {
+                let retryable = error.is_retryable();
+                let message = self.compose_tool_error_msg(call, &error);
+                self.persist_tool_error(
+                    session_id,
+                    turn_id,
+                    call,
+                    &message,
+                    retryable,
+                    error.is_delivery_unavailable(),
+                    dur_ms,
+                    iteration,
+                )
+                .await?;
+                callback.on_tool_call_done(&call.id, None, Some(&message), dur_ms);
+                Ok((!retryable).then_some(false))
+            }
+        }
     }
 }
 
 // =============================================================================
-// Shared helpers — used by both the serial path (`act`) and the parallel
+// Shared helpers — used by both the serial path (`act_serial`) and the parallel
 // fast path (`act_parallel`). Extracted to eliminate ~240 LOC of dual-
 // maintenance risk: fixes to budget-spill semantics or event emission only
 // have to land in one place.
@@ -1121,21 +1022,34 @@ impl AgentHarness {
         turn_id: TurnId,
         call_id: &str,
         request: SessionEvent,
+        requested: &mut HashSet<String>,
     ) -> Result<Option<ExecutionJournal>, HarnessError> {
-        if !self.deps.tools.journals_tool_execution() {
-            self.deps.session.emit_event(session_id, request).await?;
-            return Ok(None);
+        let journal = self.deps.tools.journals_tool_execution().then(|| {
+            ExecutionJournal::new(
+                self.deps.session.clone(),
+                session_id.clone(),
+                ToolExecutionKey {
+                    turn_id,
+                    call_id: call_id.to_owned(),
+                },
+            )
+        });
+        let recorded = match &journal {
+            Some(journal) => journal.open(request).await.map(drop),
+            None => {
+                let emitted = self.deps.session.emit_event(session_id, request).await;
+                emitted.map(drop)
+            }
+        };
+        // A lost acknowledgement may still have committed the request.
+        if matches!(
+            recorded,
+            Ok(()) | Err(SessionError::AppendOutcomeUnknown(_))
+        ) {
+            requested.insert(call_id.to_owned());
         }
-        let journal = ExecutionJournal::new(
-            self.deps.session.clone(),
-            session_id.clone(),
-            ToolExecutionKey {
-                turn_id,
-                call_id: call_id.to_owned(),
-            },
-        );
-        journal.open(request).await?;
-        Ok(Some(journal))
+        recorded?;
+        Ok(journal)
     }
 
     /// Commit a tool result and derive its trace and timeline entry.
