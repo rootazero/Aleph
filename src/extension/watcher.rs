@@ -226,6 +226,9 @@ impl ExtensionWatcher {
         let callback = Arc::clone(&self.callback);
 
         let runtime_data_dirs = self.effective_runtime_data_dirs();
+        let skills_install_manifest = crate::utils::paths::get_skills_dir()
+            .ok()
+            .map(|root| crate::bundled::manifest::InstallRegistry::path(&root));
 
         // Create debounced watcher
         let mut debouncer = new_debouncer(
@@ -241,6 +244,9 @@ impl ExtensionWatcher {
                             .filter(|event| Self::observes_change(event.kind))
                             .flat_map(|event| event.paths.iter().cloned())
                             .filter(|p| Self::should_watch_file(p))
+                            // Asset producers publish invalidation after a committed install.
+                            // The installation ledger is bookkeeping, not a skill source.
+                            .filter(|p| skills_install_manifest.as_ref() != Some(p))
                             .filter(|p| !Self::is_runtime_data_path(p, &runtime_data_dirs))
                             .collect();
 

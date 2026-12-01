@@ -73,6 +73,10 @@ prompt_mode = "full"
     env.update(HOME=str(home), ALEPH_HOME=str(aleph), XDG_CONFIG_HOME=str(home / ".config"),
                XDG_DATA_HOME=str(home / ".local/share"), XDG_CACHE_HOME=str(home / ".cache"),
                RUST_LOG="info", NO_PROXY="localhost,127.0.0.1")
+    for variable, default in (("RUSTUP_HOME", ".rustup"), ("CARGO_HOME", ".cargo")):
+        existing = Path(os.environ.get(variable, Path.home() / default))
+        if existing.is_dir():
+            env[variable] = str(existing)
     return env
 
 
@@ -154,16 +158,24 @@ async def wait_until(predicate, timeout=20):
 
 
 async def chat(rpc, fixture, message, expected, *, project=None, marker=MARKER):
-    count = len(fixture.turns)
     start = time.monotonic()
-    params = {"message": message, "channel": f"gui:skills-qa-{count}"}
+    params = {"message": message, "channel": f"gui:skills-qa-{len(fixture.turns)}"}
     if project is not None:
         params["project_root"] = str(project)
+    count = len(fixture.turns)
     await rpc.result("chat.send", params)
-    await wait_until(lambda: len(fixture.turns) > count)
-    observed = json.dumps(fixture.turns[count])
-    assert (marker in observed) == expected, observed[:1500]
-    return round((time.monotonic() - start) * 1000, 2)
+    observed = None
+
+    def received_turn():
+        nonlocal observed
+        observed = next((request for request in fixture.turns[count:]
+                         if any(row.get("role") == "user" and message in str(row.get("content"))
+                                for row in request.get("messages", []))), None)
+        return observed is not None
+
+    await wait_until(received_turn)
+    assert (marker in json.dumps(observed)) == expected, (message, json.dumps(observed)[:1500])
+    return round((time.monotonic() - start) * 1000, 2), observed
 
 
 async def patch(rpc, **changes):
@@ -225,17 +237,17 @@ async def measure(root, gateway, companion, count, lifecycle):
                         commands = await rpc.result("commands.list")
                         assert all(command["name"] != "skills-qa" for command in commands["commands"])
                         assert not skill_children(process.pid)
-                    result["first_turn_ms"] = await chat(rpc, fixture, "First Skills QA turn", True)
+                    result["first_turn_ms"], first_request = await chat(rpc, fixture, "First Skills QA turn", True)
                     if companion and lifecycle:
-                        offered = {tool["name"] for tool in fixture.turns[0]["tools"]}
+                        offered = {tool["name"] for tool in first_request["tools"]}
                         assert markdown_tool in offered, offered
                         assert "skills-qa" not in offered, offered
-                        observed = json.dumps(fixture.turns[0])
+                        observed = json.dumps(first_request)
                         assert "SKILLS_QA_MODEL_ONLY_932C" in observed
                         assert "SKILLS_QA_USER_ONLY_932C" not in observed
                         result["markdown_cli_first_turn"] = True
                     result["first_use"] = await sample(process.pid)
-                    result["warm_turn_ms"] = await chat(rpc, fixture, "Warm Skills QA turn", True)
+                    result["warm_turn_ms"], _ = await chat(rpc, fixture, "Warm Skills QA turn", True)
                     result["warm"] = await sample(process.pid)
                     if companion:
                         running = skill_children(process.pid)
@@ -286,8 +298,8 @@ async def measure(root, gateway, companion, count, lifecycle):
                         assert not Path(f"/proc/{running[0]}").exists()
                         result["disabled"] = await sample(process.pid)
                         if lifecycle:
-                            await chat(rpc, fixture, "Disabled Skills QA turn", False)
-                            offered = {tool["name"] for tool in fixture.turns[-1]["tools"]}
+                            _, disabled_request = await chat(rpc, fixture, "Disabled Skills QA turn", False)
+                            offered = {tool["name"] for tool in disabled_request["tools"]}
                             assert markdown_tool not in offered, offered
                             result["markdown_cli_withdrawn"] = True
                             enabled = await patch(rpc, enabled=True)
@@ -426,7 +438,9 @@ def main():
         args.output.mkdir(parents=True)
         asyncio.run(run(args, args.output.resolve()))
     else:
-        with tempfile.TemporaryDirectory(prefix="aleph-skills-qa-") as path:
+        cache = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))
+        cache.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="aleph-skills-qa-", dir=cache) as path:
             asyncio.run(run(args, Path(path)))
 
 
