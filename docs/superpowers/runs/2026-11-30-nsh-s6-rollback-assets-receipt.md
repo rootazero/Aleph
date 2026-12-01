@@ -34,6 +34,18 @@ macOS 整包已在隔离目录解开。`CFBundleShortVersionString` 为 `26.9.1`
 
 用 `nsh-updater` 0.7.2 的 `Config::check` 和 `Download` 核验每个目标的选择、大小和完整内容。以 `26.9.0` 测试配置选出 `26.9.1`，缺签名、篡改清单和同长度的归档字节篡改均被拒绝。`26.9.1` 配置跳过同版本更新。验收日志 SHA-256 `025141137adfd95bdbd61dc6da8fd6207d4ddc66e132b05584fdc4eaf7deda3f`。实际安装、升级和回退见独立实装验收。 / The updater library selected the 26.9.1 assets for a 26.9.0 test configuration and verified the size and full content for every platform. It rejected a missing signature, a changed manifest and an equal-length archive mutation, and skipped a 26.9.1 to 26.9.1 update. Installation, upgrade and rollback have separate acceptance checks.
 
+## 开发签名整包安装演练 / Development-signed installation rehearsal
+
+2026-12-01，macOS arm64、Debian-test 13 x86_64 与 Windows-test x64 在各自的隔离安装目录运行 NSH 0.7.2 的 `Config::check`、`Download` 和 `Installation::of`、`stage`、`finish`。验证通过后替换完整应用目录，再由夹具把先前目录移回原处。三端均检查原安装的标记随替换消失、恢复后重现，并在替换与恢复两个阶段运行各自包内 `aleph-server --version`。 / On 2026-12-01, macOS arm64, Debian-test 13 x86_64, and Windows-test x64 ran NSH 0.7.2's `Config::check`, `Download`, `Installation::of`, `stage`, and `finish` in isolated installation directories. After verification and full-directory replacement, the fixture moved the previous installation back. Every run checked that the previous installation's marker disappeared after replacement and reappeared after restoration, and ran the bundled `aleph-server --version` after both operations.
+
+| 平台 / Platform | 安装日志 SHA-256 / Installation log SHA-256 | 退出码 / Exit |
+| --- | --- | --- |
+| macOS arm64 | `b803f058f66abfa7a99131eda8ce3c2b1f9f9cc5037e9e36a0ba618f92790778` | `0` |
+| Debian-test x86_64 | `860051a830bf25745f7b7b4e4892f7f94944727b0d455612aea4cd46c1a590d0` | `0` |
+| Windows-test x64 | `1d0164a38e02ee458f9912ed58086b4bd3c10c3197961f959f3dc81d60554473` | `0` |
+
+夹具以 `26.9.0` 配置选中开发签名的 `26.9.1`，原目录用同一份包加标记建立。实际旧版 Tauri 包的会话和设备迁移另见下方回执。切换默认入口后须对新归档复演。 / The fixture selected the development-signed `26.9.1` using a `26.9.0` configuration and seeded the previous directory with the same archive plus a marker. The earlier Tauri release's actual conversation and device migration is recorded below. Rerun the rehearsal with the new archives after switching defaults.
+
 ## 候选签名工作流 / Candidate signing workflow
 
 工作流 SHA-256 `8d23c71d8ebec77acfa5f3c3523d5bb45edc9afb46fc7b3e900ca1118b238116` 通过 actionlint 1.7.9。配置解析确认签名候选只需 `contents: read`，发布任务另需 `publish`。本地执行工作流的准备步骤，候选缺密钥时退出失败。 / The workflow passed actionlint. The preparation step failed when signing was requested without a key. Only the separate publication job has write access.
