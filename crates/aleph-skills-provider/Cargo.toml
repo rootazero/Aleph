@@ -1,0 +1,17 @@
+[package]
+name = "aleph-skills-provider"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+aleph-skills-provider-ipc = { path = "../aleph-skills-provider-ipc" }
+aleph-skills-parser = { path = "../aleph-skills-parser", features = ["guard"] }
+cap-std = "4.0.3"
+
+[dev-dependencies]
+tempfile = "3.8"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
