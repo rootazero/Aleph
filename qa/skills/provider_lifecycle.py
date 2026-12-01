@@ -185,7 +185,7 @@ async def measure(root, gateway, companion, count, lifecycle):
         with (root / "gateway.log").open("wb") as log:
             started = time.monotonic()
             process = await asyncio.create_subprocess_exec(
-                str(server), "--port", str(port), "start", "--bundled-content-only",
+                str(server), "--port", str(port), "--bundled-content-only", "start",
                 cwd=root, env=env, stdout=log, stderr=log,
             )
             try:

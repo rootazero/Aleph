@@ -344,6 +344,10 @@ pub fn extract_bundled_plugins(aleph_home: &Path) -> Result<(), String> {
 
 /// Materialize the offline Skills snapshot before the first catalog observation.
 pub(crate) fn extract_bundled_skills(aleph_home: &Path) -> Result<bool, String> {
+    prepare_skills_snapshot(aleph_home, &BUNDLED_SKILLS)
+}
+
+fn prepare_skills_snapshot(aleph_home: &Path, bundled: &Dir<'_>) -> Result<bool, String> {
     let directory = aleph_home.join("skills");
     std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
     let mut manifest =
@@ -352,10 +356,14 @@ pub(crate) fn extract_bundled_skills(aleph_home: &Path) -> Result<bool, String> 
     manifest
         .reconcile(&directory)
         .map_err(|error| error.to_string())?;
-    if !extract_skills(&BUNDLED_SKILLS, &directory, &mut manifest) {
-        return Err("embedded Skills snapshot could not be extracted".into());
+    if bundled.dirs().next().is_none() {
+        debug!("No embedded Skills assets; using installed Skills");
+    } else {
+        if !extract_skills(bundled, &directory, &mut manifest) {
+            return Err("embedded Skills snapshot could not be extracted".into());
+        }
+        manifest.bundled_version = BUNDLED_VERSION.to_string();
     }
-    manifest.bundled_version = BUNDLED_VERSION.to_string();
     manifest
         .save(&directory)
         .map_err(|error| error.to_string())?;
@@ -969,6 +977,22 @@ fn cleanup_legacy_dir(aleph_home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absent_embedded_assets_preserve_the_installed_skills_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("skills");
+        let installed = directory.join("local").join("SKILL.md");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, b"# Local instructions").unwrap();
+
+        assert!(prepare_skills_snapshot(home.path(), &Dir::new("skills", &[])).unwrap());
+
+        let manifest = InstallRegistry::load(&directory).unwrap();
+        assert!(manifest.bundled_version.is_empty());
+        assert!(manifest.skills.contains_key("local"));
+        assert_eq!(std::fs::read(installed).unwrap(), b"# Local instructions");
+    }
 
     /// Regression: an upgrade swaps the staged cache over a *non-empty* existing
     /// cache. On Unix this rename fails with ENOTEMPTY; the swap must fall back
