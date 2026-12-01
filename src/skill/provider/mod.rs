@@ -7,7 +7,8 @@ mod process;
 mod turn;
 
 pub(crate) use turn::{
-    admitted_entry, current_turn, is_enabled, scope_explicit_invocation, with_turn, SkillTurn,
+    SkillPregrant, SkillTurn, admitted_entry, current_turn, is_enabled, scope_explicit_invocation,
+    with_turn,
 };
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
@@ -16,12 +17,12 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use aleph_skills_provider_ipc::{
-    ObservationKey, ProviderReply, ProviderRequest, SkillDocument, WireError, WirePath, PROVIDER_ID,
+    ObservationKey, PROVIDER_ID, ProviderReply, ProviderRequest, SkillDocument, WireError, WirePath,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot, watch};
-use tokio::time::{timeout_at, Instant};
+use tokio::time::{Instant, timeout_at};
 
 use crate::capability::descriptor::{
     CapabilityDescriptor, CapabilityFacet, CapabilityFacets, CapabilityKind, CapabilityRevision,
@@ -33,15 +34,15 @@ use crate::capability::provider::{
     ProviderCallError, ProviderHandle, ProviderId, ProviderLifecycle, ProviderLifecycleError,
     ProviderState, ProviderTransport,
 };
-use crate::capability::provider_registry::{skill_source_id, SkillCatalogError};
+use crate::capability::provider_registry::{SkillCatalogError, skill_source_id};
 use crate::capability::zahir_facade::ZahirFacade;
 use crate::gateway::pty::provider_install::{
-    resolve_skills_provider, InstalledTerminalProvider, ProviderInstallError,
+    InstalledTerminalProvider, ProviderInstallError, resolve_skills_provider,
 };
 
 use catalog::CatalogCache;
 pub use catalog::{SkillCatalog, SkillCatalogChange, SkillContext, SkillEntry};
-use process::{Process, OPERATION_TIMEOUT, RESTART_BACKOFF};
+use process::{OPERATION_TIMEOUT, Process, RESTART_BACKOFF};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
@@ -169,6 +170,23 @@ struct Shared {
 }
 
 impl Shared {
+    fn validate_entry(
+        &self,
+        context: &SkillContext,
+        entry: &SkillEntry,
+    ) -> Result<(), SkillProviderError> {
+        let catalog = cached_catalog(self, context, false).ok_or(SkillProviderError::Stale)?;
+        if !catalog.contains(entry) {
+            return Err(SkillProviderError::Stale);
+        }
+        self.handle.acquire_call(entry.generation)?;
+        self.facade
+            .get()
+            .ok_or(SkillProviderError::Stale)?
+            .validate_lease(&entry.lease)
+            .map_err(SkillProviderError::Lease)
+    }
+
     fn with_data<R>(&self, update: impl FnOnce(&mut Bookkeeping) -> R) -> R {
         let mut data = self
             .data
@@ -1159,25 +1177,6 @@ impl Actor {
             .collect()
     }
 
-    fn check_current(
-        &self,
-        context: &SkillContext,
-        entry: &SkillEntry,
-    ) -> Result<(), SkillProviderError> {
-        let catalog =
-            cached_catalog(&self.shared, context, false).ok_or(SkillProviderError::Stale)?;
-        if !catalog.contains(entry) {
-            return Err(SkillProviderError::Stale);
-        }
-        self.shared.handle.acquire_call(entry.generation)?;
-        self.shared
-            .facade
-            .get()
-            .ok_or(SkillProviderError::Stale)?
-            .validate_lease(&entry.lease)
-            .map_err(SkillProviderError::Lease)
-    }
-
     async fn read_entry(
         &mut self,
         context: &SkillContext,
@@ -1186,7 +1185,7 @@ impl Actor {
         deadline: Instant,
         epoch: u64,
     ) -> Result<ProviderReply, SkillProviderError> {
-        self.check_current(context, entry)?;
+        self.shared.validate_entry(context, entry)?;
         let result = self.exchange(&request, deadline, epoch).await;
         if matches!(
             &result,
@@ -1196,7 +1195,7 @@ impl Actor {
                 .invalidate(SkillCatalogChange::Scope(context.visibility.clone()));
         }
         let reply = result?;
-        self.check_current(context, entry)?;
+        self.shared.validate_entry(context, entry)?;
         Ok(reply)
     }
 

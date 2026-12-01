@@ -73,7 +73,7 @@ use crate::extension::visibility::ScopeKey;
 use crate::gateway::inbound_router::SLASH_COMMAND_MODE_KEY;
 use crate::skill::SkillSystem;
 
-use super::{slash_skill_scope, RunRequest};
+use super::{RunRequest, slash_skill_scope};
 
 #[cfg(test)]
 mod tests;
@@ -187,26 +187,32 @@ async fn admit_provider_skill(
         .insert(SLASH_COMMAND_MODE_KEY.to_owned(), mode.to_string());
 }
 
-pub(super) async fn validate_provider_pregrant(request: &RunRequest, agent_id: &str) -> bool {
-    use crate::skill::provider::admitted_entry;
+pub(super) fn permits_legacy_pregrant(request: &RunRequest) -> bool {
+    crate::skill::provider::current().is_none()
+        && skill_mode(&request.metadata)
+            .is_some_and(|mode| mode.get("provider_selection").is_none())
+}
 
-    let Some(mode) = skill_mode(&request.metadata) else {
-        return false;
-    };
-    if mode.get("provider_selection").is_none() {
-        return crate::skill::provider::current().is_none();
-    }
-    let Some(provider) = crate::skill::provider::current() else {
-        return false;
-    };
+pub(super) async fn validate_provider_pregrant(
+    request: &RunRequest,
+    agent_id: &str,
+) -> Option<std::sync::Arc<crate::skill::provider::SkillPregrant>> {
+    use crate::skill::provider::{SkillPregrant, admitted_entry};
+
+    let provider = crate::skill::provider::current()?;
     let context = request_skill_context(request, agent_id).await;
-    let Some(entry) = admitted_entry(&request.metadata, &provider, &context).await else {
-        return false;
+    let entry = admitted_entry(&request.metadata, &provider, &context).await?;
+    if !entry.summary.unique_source
+        || !provider_skill_dir_is_operator_owned(&context, &entry.summary.ticket).await
+    {
+        return None;
+    }
+    let grant = SkillPregrant {
+        provider,
+        context,
+        entry,
     };
-    entry.summary.unique_source
-        && crate::skill::provider::is_enabled(&entry.summary.metadata).await
-        && provider_skill_dir_is_operator_owned(&context, &entry.summary.ticket).await
-        && provider.read(&context, &entry).await.is_ok()
+    grant.revalidate().await.then(|| std::sync::Arc::new(grant))
 }
 
 async fn request_skill_context(

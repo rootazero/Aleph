@@ -109,6 +109,37 @@ pub(crate) fn current_turn() -> Option<SkillTurn> {
     TURN.try_with(Clone::clone).ok().flatten()
 }
 
+/// The exact manifest and lease that admitted a human slash command.
+#[derive(Clone)]
+pub(crate) struct SkillPregrant {
+    pub provider: Arc<SkillsProvider>,
+    pub context: SkillContext,
+    pub entry: SkillEntry,
+}
+
+impl std::fmt::Debug for SkillPregrant {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("SkillPregrant")
+            .field("lease", &self.entry.lease)
+            .finish()
+    }
+}
+
+impl SkillPregrant {
+    pub(crate) fn is_current(&self) -> bool {
+        self.provider
+            .shared
+            .validate_entry(&self.context, &self.entry)
+            .is_ok()
+    }
+
+    pub(crate) async fn revalidate(&self) -> bool {
+        is_enabled(&self.entry.summary.metadata).await
+            && self.provider.read(&self.context, &self.entry).await.is_ok()
+    }
+}
+
 pub(crate) async fn admitted_entry(
     metadata: &HashMap<String, String>,
     provider: &SkillsProvider,

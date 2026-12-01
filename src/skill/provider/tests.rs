@@ -2,7 +2,7 @@ use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use aleph_skills_provider_ipc::{manifest_digest, PROTOCOL_VERSION};
+use aleph_skills_provider_ipc::{PROTOCOL_VERSION, manifest_digest};
 
 use super::*;
 use crate::capability::ownership::{OwnershipTree, VisibilityScope};
@@ -44,8 +44,20 @@ while True:
             print('catalog', file=catalogs)
         if revision.name == 'stall':
             time.sleep(120)
+        document_path = revision / 'document.json'
+        entries = []
+        if document_path.exists():
+            document = json.loads(document_path.read_text())
+            document['ticket']['key'] = request['catalog']['key']
+            entries.append({'metadata': document['manifest']['metadata'],
+                            'ticket': document['ticket'], 'unique_source': True})
         send({'catalog': {'key': request['catalog']['key'], 'complete': True,
-                          'entries': [], 'issues': []}})
+                          'entries': entries, 'issues': []}})
+    elif 'read' in request:
+        if document['ticket'] == request['read']['ticket']:
+            send({'read': document})
+        else:
+            send({'error': 'stale_ticket'})
 "#;
 
 struct Fixture {
@@ -230,6 +242,122 @@ async fn retiring_generation_is_reaped_after_waiter_cancellation() {
         skills.catalog(&context(), SkillAccess::Explicit).await,
         Err(SkillProviderError::Disabled)
     ));
+    skills.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn withdrawn_slash_pregrant_restores_the_tool_approval_gate() {
+    use crate::config::types::policies::{ExecTier, ToolPermissionsConfig};
+    use crate::domain::skill::{SkillManifest, SkillSource};
+    use crate::extension::PermissionAction;
+    use crate::tools::ScopedToolService;
+    use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult};
+    use crate::tools::service::ToolService;
+    use aleph_skills_provider_ipc::{RootLayout, RootSpec, SkillTicket};
+    use serde_json::{Value, json};
+    use tokio_util::sync::CancellationToken;
+
+    struct FixtureTool;
+
+    #[async_trait::async_trait]
+    impl LoopTool for FixtureTool {
+        fn name(&self) -> &str {
+            "fixture_write"
+        }
+        fn description(&self) -> &str {
+            "Fixture mutating tool"
+        }
+        fn schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn is_idempotent(&self) -> bool {
+            false
+        }
+        async fn execute(&self, _input: Value, _cancel: CancellationToken) -> ToolResult {
+            ToolResult::Success {
+                output: json!({"executed": true}),
+            }
+        }
+    }
+
+    let fixture = Fixture::new();
+    fixture.install("healthy");
+    let source_text =
+        "---\nname: grant-fixture\ndescription: Fixture for a withdrawn lease\n---\nBody\n";
+    let document = SkillDocument {
+        ticket: SkillTicket {
+            key: ObservationKey {
+                scope: String::new(),
+                input_revision: 0,
+            },
+            root_id: "native".into(),
+            relative_manifest_path: PathBuf::from("grant-fixture/SKILL.md").into(),
+            digest: manifest_digest(source_text.as_bytes()),
+        },
+        manifest: SkillManifest::new(
+            "grant-fixture",
+            "grant-fixture",
+            "Fixture for a withdrawn lease",
+            "Body",
+            SkillSource::Global,
+        ),
+        source_text: source_text.into(),
+        resources: Vec::new(),
+    };
+    fs::write(
+        fixture.revision("healthy").join("document.json"),
+        serde_json::to_vec(&document).unwrap(),
+    )
+    .unwrap();
+    let skills = fixture.boot("healthy").await;
+    let scope = SkillContext::new(
+        context().visibility,
+        vec![RootSpec {
+            id: "native".into(),
+            path: fixture.temp.path().to_path_buf().into(),
+            layout: RootLayout::Directory,
+            source: SkillSource::Global,
+            optional: false,
+        }],
+    );
+    let entry = skills
+        .catalog(&scope, SkillAccess::Explicit)
+        .await
+        .unwrap()
+        .entries[0]
+        .clone();
+    let grant = Arc::new(SkillPregrant {
+        provider: skills.clone(),
+        context: scope,
+        entry,
+    });
+    assert!(grant.revalidate().await);
+    let baseline = ToolPermissionsConfig::default();
+    let mut folded = baseline.clone();
+    folded
+        .overrides
+        .insert("fixture_write".into(), PermissionAction::Allow);
+    let mut registry = LoopToolRegistry::new();
+    registry.register(Box::new(FixtureTool));
+    let tool_service = ScopedToolService::new(Arc::new(registry), Default::default())
+        .with_exec_tier(ExecTier::Ask)
+        .with_tool_permissions(folded)
+        .with_pregranted(["fixture_write".to_owned()].into())
+        .with_skill_pregrant(grant.clone(), baseline);
+    assert!(
+        tool_service
+            .execute("fixture_write", json!({}))
+            .await
+            .is_ok()
+    );
+    skills.invalidate(SkillCatalogChange::All);
+    assert!(!grant.is_current());
+    assert!(
+        tool_service
+            .execute("fixture_write", json!({}))
+            .await
+            .is_err()
+    );
     skills.stop().await.unwrap();
 }
 
