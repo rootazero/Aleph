@@ -764,6 +764,11 @@ impl SkillManifest {
         &self.metadata
     }
 
+    /// Assemble a manifest view from previously validated fields.
+    pub fn from_metadata(metadata: SkillMetadata, content: SkillContent) -> Self {
+        Self { metadata, content }
+    }
+
     /// The prompt content.
     #[must_use]
     pub const fn content(&self) -> &SkillContent {

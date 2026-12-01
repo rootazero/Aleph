@@ -2,7 +2,7 @@ pub use aleph_skills_parser::frontmatter::{
     ALLOWED_TOOLS_KEY, NoFrontmatter, normalize_allowed_tools, split,
 };
 pub(crate) use aleph_skills_parser::frontmatter::{
-    UnusableAllowedTools, parse_frontmatter_yaml, pregrant_tool_name, read_allowed_tools,
+    parse_frontmatter_yaml, pregrant_tool_name, read_allowed_tools,
 };
 
 #[cfg(test)]

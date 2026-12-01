@@ -93,7 +93,7 @@ impl ResolvedRoot {
         };
         check_path_bound(&canonical)?;
         let base = match spec.layout {
-            RootLayout::Directory => canonical.as_path(),
+            RootLayout::Directory | RootLayout::MarkdownTools => canonical.as_path(),
             RootLayout::Manifest => canonical.parent().ok_or(WireError::InvalidPath)?,
         };
         // Only the explicit root may resolve outside its lexical location. All

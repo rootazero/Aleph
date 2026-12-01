@@ -417,6 +417,7 @@ pub(crate) mod tests {
         ("skills.install", Class::Admin),
         ("skills.install_dep", Class::Admin),
         ("skills.remove", Class::Admin),
+        ("skills.refresh", Class::Admin),
         ("skills.status", Class::Admin),
         ("skills.update", Class::Admin),
         ("spend.query", Class::Admin),

@@ -260,6 +260,30 @@ impl ConfigPatcher {
         }
     }
 
+    async fn apply_skills_provider(
+        &self,
+        path: &str,
+        applied: &mut Vec<&'static str>,
+        warnings: &mut Vec<String>,
+    ) {
+        use crate::config::live_apply::{reconcile_skills_provider, SKILLS_PROVIDER_TARGET};
+        if !dotted_prefix_matches(path, SKILLS_PROVIDER_TARGET)
+            && !dotted_prefix_matches(SKILLS_PROVIDER_TARGET, path)
+        {
+            return;
+        }
+        // Serialize lifecycle requests with config replacement. Reconcile the
+        // latest committed value if another patch has already won the lock.
+        let config = self.config.read().await;
+        match reconcile_skills_provider(&config).await {
+            Ok(true) => applied.push(SKILLS_PROVIDER_TARGET),
+            Ok(false) => {}
+            Err(error) => {
+                warnings.push(format!("Skills provider live application failed: {error}"))
+            }
+        }
+    }
+
     /// Get the config file path.
     pub fn config_path(&self) -> &std::path::Path {
         &self.config_path
@@ -424,6 +448,12 @@ impl ConfigPatcher {
             }
             self.reconcile_graph_recompute(&request.path, &mut result)
                 .await;
+            self.apply_skills_provider(
+                &request.path,
+                &mut result.live_applied,
+                &mut result.warnings,
+            )
+            .await;
             return Ok(result);
         }
 
@@ -495,6 +525,12 @@ impl ConfigPatcher {
         };
         self.reconcile_graph_recompute(&request.path, &mut result)
             .await;
+        self.apply_skills_provider(
+            &request.path,
+            &mut result.live_applied,
+            &mut result.warnings,
+        )
+        .await;
         Ok(result)
     }
 
@@ -825,6 +861,8 @@ impl ConfigPatcher {
                     live_applied.push(TERMINAL_TARGET);
                 }
             }
+            self.apply_skills_provider("skills", &mut live_applied, &mut warnings)
+                .await;
             let complete = live_targets
                 .iter()
                 .all(|target| live_applied.contains(target));

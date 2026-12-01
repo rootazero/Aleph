@@ -2,18 +2,18 @@ use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use aleph_skills_parser::{
-    guard::{Finding, MAX_SCAN_BYTES, ScanVerdict, ThreatLevel},
+    guard::{Finding, ScanVerdict, ThreatLevel, MAX_SCAN_BYTES},
     manifest::{enforce_guard, guard_manifest_bytes, parse_skill_content_from, trust_for_source},
 };
 use aleph_skills_provider_ipc::{
-    CatalogIssue, CatalogObservation, MAX_MANIFEST_BYTES, MAX_MANIFESTS, MAX_RESOURCE_BYTES,
-    MAX_RESOURCE_PATHS, ObservationKey, RootLayout, RootSpec, SkillDocument, SkillSummary,
-    SkillTicket, WireError, WirePath, domain::SkillManifest, manifest_digest,
-    validate_catalog_request,
+    domain::SkillManifest, manifest_digest, validate_catalog_request, CatalogIssue,
+    CatalogObservation, ObservationKey, RootLayout, RootSpec, SkillDocument, SkillSummary,
+    SkillTicket, WireError, WirePath, MAX_MANIFESTS, MAX_MANIFEST_BYTES, MAX_RESOURCE_BYTES,
+    MAX_RESOURCE_PATHS,
 };
 use cap_std::fs::Dir;
 
-use crate::filesystem::{Budget, FileIdentity, ResolvedRoot, hidden, map_file_error, read_file};
+use crate::filesystem::{hidden, map_file_error, read_file, Budget, FileIdentity, ResolvedRoot};
 
 const MAX_PARTITIONS: usize = 32;
 const MAX_COMPANION_SCAN_FILES: usize = 64;
@@ -91,12 +91,16 @@ impl Catalog {
                         }
                     };
                 let id = manifest.id().as_str();
-                if entries
-                    .get(id)
-                    .is_some_and(|entry| entry.root.source.priority() >= root.source.priority())
-                {
-                    continue;
-                }
+                let unique_source = match entries.get_mut(id) {
+                    Some(entry) => {
+                        entry.summary.unique_source = false;
+                        if entry.root.source.priority() >= root.source.priority() {
+                            continue;
+                        }
+                        false
+                    }
+                    None => true,
+                };
                 let ticket = SkillTicket {
                     key: key.clone(),
                     root_id: root.id.clone(),
@@ -113,6 +117,7 @@ impl Catalog {
                         summary: SkillSummary {
                             metadata: manifest.metadata().clone(),
                             ticket,
+                            unique_source,
                         },
                     },
                 );
@@ -215,6 +220,12 @@ fn skill_name(path: &Path) -> bool {
         .is_some_and(|name| name.eq_ignore_ascii_case("SKILL.md"))
 }
 
+fn markdown_tool_name(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| name.to_ascii_lowercase().ends_with(".skill.md"))
+}
+
 fn children(
     directory: &Dir,
     path: &Path,
@@ -262,7 +273,9 @@ fn manifests(
             crate::filesystem::check_path_bound(&child)?;
             if is_dir {
                 directories.push(child);
-            } else if skill_name(&child) {
+            } else if skill_name(&child)
+                || (spec.layout == RootLayout::MarkdownTools && markdown_tool_name(&child))
+            {
                 paths.push(child);
             }
         }

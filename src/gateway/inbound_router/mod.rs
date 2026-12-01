@@ -16,19 +16,19 @@ mod types;
 pub use command_handler::serialize_parsed_command;
 pub use types::{
     ChannelConfig, ChannelPermissionLevel, ChannelPolicyConfig, DmPolicy, GroupPolicy,
-    RoutingError, SLASH_COMMAND_MODE_KEY, SlashAccessConfig,
+    RoutingError, SlashAccessConfig, SLASH_COMMAND_MODE_KEY,
 };
 
 use crate::sync_primitives::Arc;
 use std::collections::HashMap;
 use std::time::Duration;
-use tokio::sync::{Mutex, broadcast};
+use tokio::sync::{broadcast, Mutex};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use super::agent_instance::AgentRegistry;
-use super::channel::{CB_MESSAGE_ID_PREFIX, InboundMessage, OutboundMessage};
+use super::channel::{InboundMessage, OutboundMessage, CB_MESSAGE_ID_PREFIX};
 use super::channel_policy::ChannelPolicyProjection;
 use super::channel_registry::ChannelRegistry;
 use super::execution_adapter::ExecutionAdapter;
@@ -37,19 +37,19 @@ use super::handlers::group_chat::SharedOrchestrator;
 use super::agent_env::AgentEnvStore;
 use super::inbound_context::InboundContext;
 use super::pair_loop_guard::{
-    PairLoopFacts, PairLoopGuard, PairLoopGuardConfig, resolve_pair_loop_settings,
+    resolve_pair_loop_settings, PairLoopFacts, PairLoopGuard, PairLoopGuardConfig,
 };
 use super::pairing_store::PairingStore;
 use super::routing_config::RoutingConfig;
 use crate::command::CommandParser;
-use crate::gateway::telecom::SmsInboundMeta;
 use crate::gateway::telecom::operator_control::OperatorControl;
+use crate::gateway::telecom::SmsInboundMeta;
 use crate::group_chat::GroupChatExecutor;
 use crate::routing::config::{RouteBinding, SessionConfig};
 
 use command_handler::{
-    ClarificationCommand, SpecialSlash, classify_clarification_command, classify_special_slash,
-    strip_bot_mention,
+    classify_clarification_command, classify_special_slash, strip_bot_mention,
+    ClarificationCommand, SpecialSlash,
 };
 use dedup::InboundDedupTracker;
 use types::check_link_access;
@@ -1151,6 +1151,30 @@ impl InboundMessageRouter {
                             }
                         }
 
+                        let skill_allowed = self
+                            .channel_policy
+                            .get(ctx.message.channel_id.as_str())
+                            .is_none_or(|policy| {
+                                let decision = policy.slash_command_gate(
+                                    &ctx.sender_normalized,
+                                    namespace,
+                                    ctx.message.is_group,
+                                );
+                                !decision.gating_enabled || decision.allowed
+                            });
+                        if skill_allowed {
+                            if let Some(mode_json) = parser
+                                .resolve_provider_skill(slash_text, None)
+                                .await
+                                .as_ref()
+                                .and_then(serialize_parsed_command)
+                            {
+                                return self
+                                    .execute_for_context_with_metadata(&ctx, mode_json)
+                                    .await;
+                            }
+                        }
+
                         // Last-mile suggestion: surface near-matches before
                         // falling through to the agent. Avoids the "silent
                         // typo" footgun where /seasion_new is passed to the
@@ -1324,9 +1348,9 @@ impl InboundMessageRouter {
             return true;
         }
 
-        use crate::clarification::ResolveOutcome;
-        use crate::clarification::render::{CLARIFICATION_BUTTON_PREFIX, parse_button_callback};
+        use crate::clarification::render::{parse_button_callback, CLARIFICATION_BUTTON_PREFIX};
         use crate::clarification::session::ChannelReplyDisposition;
+        use crate::clarification::ResolveOutcome;
         use crate::gateway::i18n::Msg;
 
         // Reserve the namespace even for old or malformed buttons. Only a
@@ -1660,7 +1684,7 @@ mod tests {
         use crate::gateway::channel_policy::parse_channel_activation_policy;
         use crate::gateway::inbound_context::{InboundContext, ReplyRoute};
         use crate::gateway::interfaces::telegram::{
-            TelegramChannel, config::parse_activation_config,
+            config::parse_activation_config, TelegramChannel,
         };
         use crate::routing::session_key::SessionKey;
         use serde_json::json;
@@ -1895,8 +1919,8 @@ mod tests {
         use crate::gateway::inbound_context::{InboundContext, ReplyRoute};
         use crate::gateway::interfaces::telegram::{TelegramChannel, TelegramConfigV2};
         use crate::gateway::security::{
-            SecurityStore,
             store::{UserRole, UserStatus},
+            SecurityStore,
         };
         use crate::routing::session_key::SessionKey;
 
@@ -1925,14 +1949,12 @@ mod tests {
                 ReplyRoute::new(message.channel_id.clone(), message.conversation_id.clone());
             InboundContext::new(message, route, SessionKey::ephemeral("channel-user"))
         };
-        assert!(
-            router
-                .check_permission(context("bot"))
-                .await
-                .unwrap()
-                .sender_user_id
-                .is_none()
-        );
+        assert!(router
+            .check_permission(context("bot"))
+            .await
+            .unwrap()
+            .sender_user_id
+            .is_none());
 
         rusqlite::Connection::open(&path)
             .unwrap()
@@ -1942,14 +1964,12 @@ mod tests {
                 [],
             )
             .unwrap();
-        assert!(
-            router
-                .check_permission(context("paired"))
-                .await
-                .unwrap()
-                .sender_user_id
-                .is_none()
-        );
+        assert!(router
+            .check_permission(context("paired"))
+            .await
+            .unwrap()
+            .sender_user_id
+            .is_none());
 
         users
             .create_user("u-alice", "Alice", UserRole::Member)
@@ -2209,12 +2229,10 @@ mod tests {
         )
         .with_approval_callback_sink(Arc::new(CountingSink(calls.clone())));
 
-        assert!(
-            router
-                .handle_message(public_sms_message("cb_public"))
-                .await
-                .is_ok()
-        );
+        assert!(router
+            .handle_message(public_sms_message("cb_public"))
+            .await
+            .is_ok());
         assert_eq!(
             calls.load(std::sync::atomic::Ordering::SeqCst),
             0,
@@ -2274,7 +2292,7 @@ mod tests {
             CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
         };
         use crate::workflow::clarify::{
-            CLARIFY_DELIVERED_AT_KEY, CLARIFY_META_KEY, ClarifyTaskMeta,
+            ClarifyTaskMeta, CLARIFY_DELIVERED_AT_KEY, CLARIFY_META_KEY,
         };
 
         let store = SqliteCoordTaskStore::new(rusqlite::Connection::open_in_memory().unwrap());

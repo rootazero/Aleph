@@ -36,12 +36,16 @@ pub struct SyncReport {
 
 /// Explicit refresh (the `bundled.sync` RPC / CLI) against the official repos.
 pub fn sync_official_now(aleph_home: &Path, kind: SyncKind) -> Result<SyncReport, String> {
-    sync_official_with_urls(
+    let report = sync_official_with_urls(
         aleph_home,
         kind,
         crate::bundled::OFFICIAL_SKILLS_REPO,
         crate::bundled::OFFICIAL_PLUGINS_REPO,
-    )
+    )?;
+    if let (true, Some(provider)) = (report.skills, crate::skill::provider::current()) {
+        provider.invalidate(crate::skill::provider::SkillCatalogChange::All);
+    }
+    Ok(report)
 }
 
 /// URL-injectable core of the explicit refresh. Clones each requested repo's
@@ -112,7 +116,8 @@ pub(crate) fn sync_official_with_urls(
                 // function), so a partial sync is retried on next
                 // startup.
                 if let Err(e) = manifest.save(&skills_dir) {
-                    warn!("save failed: {e}");
+                    report.skills = false;
+                    last_err = Some(format!("save official Skills manifest: {e}"));
                 }
             }
             Err(e) => last_err = Some(e),
@@ -324,6 +329,40 @@ pub fn extract_bundled_content(
 }
 
 /// True if `dir` exists and holds at least one entry.
+/// Materialize the embedded plugin marketplace independently of Skills.
+pub fn extract_bundled_plugins(aleph_home: &Path) -> Result<(), String> {
+    let cache = aleph_home.join("plugins/cache/aleph-official");
+    if dir_has_content(&cache) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(cache.parent().expect("plugin cache parent"))
+        .map_err(|error| error.to_string())?;
+    extract_plugins(&BUNDLED_PLUGINS, &cache)
+        .then_some(())
+        .ok_or_else(|| "embedded plugin marketplace could not be extracted".into())
+}
+
+/// Materialize the offline Skills snapshot before the first catalog observation.
+pub(crate) fn extract_bundled_skills(aleph_home: &Path) -> Result<bool, String> {
+    let directory = aleph_home.join("skills");
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let mut manifest =
+        InstallRegistry::load(&directory).unwrap_or_else(|| InstallRegistry::new(""));
+    let needs_online_sync = manifest.bundled_version.is_empty();
+    manifest
+        .reconcile(&directory)
+        .map_err(|error| error.to_string())?;
+    if !extract_skills(&BUNDLED_SKILLS, &directory, &mut manifest) {
+        return Err("embedded Skills snapshot could not be extracted".into());
+    }
+    manifest.bundled_version = BUNDLED_VERSION.to_string();
+    manifest
+        .save(&directory)
+        .map_err(|error| error.to_string())?;
+    cleanup_legacy_dir(aleph_home);
+    Ok(needs_online_sync)
+}
+
 fn dir_has_content(dir: &Path) -> bool {
     std::fs::read_dir(dir)
         .map(|rd| rd.filter_map(|e| e.ok()).next().is_some())

@@ -121,6 +121,7 @@ pub(crate) const LIVE_SUBSECTIONS: &[&str] = &[
     "policies.spend",
     "policies.terminal",
     super::live_apply::GRAPH_RECOMPUTE_TARGET,
+    super::live_apply::SKILLS_PROVIDER_TARGET,
 ];
 
 /// Legacy top-level sections that are parsed but inert (no runtime consumer).

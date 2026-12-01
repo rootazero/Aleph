@@ -38,6 +38,7 @@ use crate::capability::diagnostic_control::{
 };
 use crate::capability::facade::{CapabilityChange, Cursor, Scope};
 use crate::capability::ownership::{OwnerGeneration, OwnershipChange, OwnershipTree};
+use crate::capability::provider_registry::SkillPublication;
 use crate::capability::special::{CapabilityHandlerRegistry, SpecialPublication};
 use crate::capability::zahir_facade::{FacadeEntriesSnapshot, ZahirFacade};
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
@@ -684,6 +685,7 @@ impl ProjectionHost {
         let registry_rx = registry.subscribe_publications();
         let ownership_rx = tree.subscribe_changes();
         let special_rx = specials.subscribe();
+        let skill_rx = facade.subscribe_skill_changes();
 
         let default_scope = Scope::default();
         let initial = HostSnapshot::from_facade(facade.snapshot_entries_in_scope(&default_scope));
@@ -752,6 +754,7 @@ impl ProjectionHost {
             registry_rx,
             ownership_rx,
             special_rx,
+            skill_rx,
         ));
         let applier = tokio::spawn(applier_worker(
             Arc::clone(&default_consumer),
@@ -1590,6 +1593,7 @@ async fn source_worker(
     mut registry_rx: broadcast::Receiver<RegistryPublication>,
     mut ownership_rx: broadcast::Receiver<OwnershipChange>,
     mut special_rx: broadcast::Receiver<SpecialPublication>,
+    mut skill_rx: broadcast::Receiver<SkillPublication>,
 ) {
     let Some(initial_inner) = inner.upgrade() else {
         return;
@@ -1667,6 +1671,22 @@ async fn source_worker(
                         if let Some(inner) = inner.upgrade() {
                             deliver_close(&inner);
                         }
+                        return;
+                    }
+                }
+            }
+            res = skill_rx.recv() => {
+                let Some(inner) = inner.upgrade() else {
+                    return;
+                };
+                match res {
+                    Ok(publication) => invalidate_matching(&inner, |scope| publication.affects(scope)),
+                    Err(broadcast::error::RecvError::Lagged(_)) => {
+                        inner.lag_count.fetch_add(1, Ordering::Relaxed);
+                        invalidate_matching(&inner, SkillPublication::scope_includes_skills);
+                    }
+                    Err(broadcast::error::RecvError::Closed) => {
+                        deliver_close(&inner);
                         return;
                     }
                 }
@@ -1764,18 +1784,30 @@ fn process_registry_publication(inner: &HostInner, publication: RegistryPublicat
 /// Invalidate every consumer: enqueue `Invalidated` + a fresh snapshot. The
 /// registry cursor is NOT advanced — only the registry advances it.
 fn invalidate_all(inner: &HostInner) {
+    invalidate_matching(inner, |_| true);
+}
+
+fn invalidate_matching(inner: &HostInner, includes: impl Fn(&Scope) -> bool) {
     let _publish = inner.publish.lock().unwrap_or_else(PoisonError::into_inner);
     if inner.closed.load(Ordering::SeqCst) {
         return;
     }
     let registry_cut = inner.registry.snapshot_state();
-    invalidate_all_from_cut(inner, &registry_cut);
+    invalidate_matching_from_cut(inner, &registry_cut, includes);
+}
+
+fn invalidate_all_from_cut(inner: &HostInner, registry_cut: &RegistrySnapshot) {
+    invalidate_matching_from_cut(inner, registry_cut, |_| true);
 }
 
 /// Fan out invalidation snapshots derived from one registry cut. The caller
 /// must hold `publish` and must already have checked the host lifecycle.
-fn invalidate_all_from_cut(inner: &HostInner, registry_cut: &RegistrySnapshot) {
-    if !inner.default_consumer.is_closed() {
+fn invalidate_matching_from_cut(
+    inner: &HostInner,
+    registry_cut: &RegistrySnapshot,
+    includes: impl Fn(&Scope) -> bool,
+) {
+    if !inner.default_consumer.is_closed() && includes(&inner.default_consumer.scope) {
         let snapshot = build_snapshot_from_cut(inner, &inner.default_consumer.scope, registry_cut);
         // The DEFAULT consumer uses the SAME Invalidated + replacement Snapshot
         // semantics as attached consumers (not a bare Snapshot).
@@ -1788,7 +1820,7 @@ fn invalidate_all_from_cut(inner: &HostInner, registry_cut: &RegistrySnapshot) {
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
     for consumer in consumers.by_id.values() {
-        if consumer.is_closed() {
+        if consumer.is_closed() || !includes(&consumer.scope) {
             continue;
         }
         let snapshot = build_snapshot_from_cut(inner, &consumer.scope, registry_cut);

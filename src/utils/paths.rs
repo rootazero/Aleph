@@ -713,7 +713,7 @@ pub fn find_git_root(start: &std::path::Path) -> Option<PathBuf> {
 ///     // Scan for SKILL.md files
 /// }
 /// ```
-fn collect_project_skills_dirs(
+pub(crate) fn collect_project_skills_dirs(
     start_dir: &std::path::Path,
     stop_at: Option<&std::path::Path>,
 ) -> Vec<PathBuf> {
@@ -883,7 +883,7 @@ fn unsafe_agent_id_reason(agent_id: &str) -> Option<&'static str> {
 ///
 /// Derived from [`unsafe_agent_id_reason`] so the predicate and the explanation
 /// can never disagree about what is safe.
-fn is_safe_agent_id(agent_id: &str) -> bool {
+pub(crate) fn is_safe_agent_id(agent_id: &str) -> bool {
     unsafe_agent_id_reason(agent_id).is_none()
 }
 
@@ -1368,11 +1368,9 @@ mod tests {
         })
         .unwrap();
         let skills = scanner.discover_skill_dirs().unwrap();
-        assert!(
-            skills
-                .iter()
-                .any(|skill| skill.path.starts_with(home.join(".agents")))
-        );
+        assert!(skills
+            .iter()
+            .any(|skill| skill.path.starts_with(home.join(".agents"))));
         assert!(skills.iter().all(|skill| skill.path.starts_with(&home)));
         crate::config::Config::default()
             .save_to_file(get_config_dir().unwrap().join("config.toml"))
@@ -1878,20 +1876,16 @@ mod tests {
         );
         // Text-blind to comments — this defect is discussed by name, in this
         // very file and in build.rs, using the spelling it hunts.
-        assert!(
-            link_args_naming_the_source_tree(
-                "// println!(\"cargo:rustc-link-arg={CARGO_MANIFEST_DIR}/x\");"
-            )
-            .is_empty()
-        );
+        assert!(link_args_naming_the_source_tree(
+            "// println!(\"cargo:rustc-link-arg={CARGO_MANIFEST_DIR}/x\");"
+        )
+        .is_empty());
         // And a link-arg carrying no path at all is not an offender.
-        assert!(
-            link_args_naming_the_source_tree(
-                "let manifest_dir = env!(\"CARGO_MANIFEST_DIR\");\n\
+        assert!(link_args_naming_the_source_tree(
+            "let manifest_dir = env!(\"CARGO_MANIFEST_DIR\");\n\
              println!(\"cargo:rustc-link-arg=-lz\");"
-            )
-            .is_empty()
-        );
+        )
+        .is_empty());
     }
 
     /// The guard's predicate itself: it must see the spellings the line-level

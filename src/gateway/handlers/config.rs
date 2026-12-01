@@ -169,6 +169,17 @@ pub(crate) async fn reload_with_sources(
                     Err(error) => failed.push((GRAPH_RECOMPUTE_TARGET.into(), error.to_string())),
                 }
             }
+            {
+                use crate::config::live_apply::{
+                    reconcile_skills_provider, SKILLS_PROVIDER_TARGET,
+                };
+                let config = app_config.read().await;
+                match reconcile_skills_provider(&config).await {
+                    Ok(true) => live_applied.push(SKILLS_PROVIDER_TARGET),
+                    Ok(false) => {}
+                    Err(error) => failed.push((SKILLS_PROVIDER_TARGET.into(), error.to_string())),
+                }
+            }
             reloaded.push("app_config".to_string());
             reloaded.extend(live_applied.iter().map(|s| format!("live:{s}")));
 
@@ -185,12 +196,17 @@ pub(crate) async fn reload_with_sources(
     }
 
     #[cfg(not(test))]
-    if let Some(channels) = _channels.filter(|_| reloaded.iter().any(|value| value == "app_config")) {
+    if let Some(channels) = _channels.filter(|_| reloaded.iter().any(|value| value == "app_config"))
+    {
         let webhook_failures = channels.refresh_webhook_providers().await;
         if webhook_failures.is_empty() {
             reloaded.push("live:webhook_provider".into());
         }
-        failed.extend(webhook_failures.into_iter().map(|(id, error)| (format!("webhook_provider:{id}"), error)));
+        failed.extend(
+            webhook_failures
+                .into_iter()
+                .map(|(id, error)| (format!("webhook_provider:{id}"), error)),
+        );
     }
 
     let ok = failed.is_empty();
@@ -234,6 +250,7 @@ pub(crate) async fn reload_with_sources(
             })).collect::<Vec<_>>(),
             "config": config_summary,
             "terminal_provider": terminal_provider,
+            "skills_provider": crate::skill::provider::current().map(|provider| provider.status()),
         }),
     )
 }
