@@ -134,6 +134,8 @@ pub(super) const V1_METHODS: &[&str] = &[
     "gateway.metrics.run_concurrency",
     "subagent.tree",
     "sessions.list",
+    "sessions.set_topic",
+    "sessions.delete",
     "agents.list",
     "agents.get",
     "agents.create",
