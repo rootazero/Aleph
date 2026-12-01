@@ -2,9 +2,9 @@ use std::{io::ErrorKind, num::NonZeroU64, path::PathBuf};
 
 use aleph_browser_provider_ipc::config::{BrowserDriver, BrowserSystemConfig, ProfileConfig};
 use aleph_browser_provider_ipc::{
-    read_frame, write_frame, AuthorizedProfile, BulkEndpoint, Hello, Operation, ProfileScope,
-    Ready, Reply, ReplyEnvelope, Request, RequestEnvelope, StagedUpload, TransferChunk, TransferId,
-    TransferManifest, ValidationError, CONTROL_FRAME_LIMIT, PROTOCOL_VERSION,
+    AuthorizedProfile, BulkEndpoint, CONTROL_FRAME_LIMIT, Hello, Operation, PROTOCOL_VERSION,
+    ProfileScope, Ready, Reply, ReplyEnvelope, Request, RequestEnvelope, StagedUpload,
+    TransferChunk, TransferId, TransferManifest, ValidationError, read_frame, write_frame,
 };
 use aleph_slot_api::browser::{BrowserOperation, BrowserReply, RecordStartOptions};
 use tokio::io::AsyncWriteExt;
@@ -106,18 +106,26 @@ fn passive_profile_admission_preserves_default_aliases_and_owner_boundary() {
             .driver,
         BrowserDriver::ExistingSession
     );
-    assert!(profile("user", member.clone())
-        .configured_profile(&settings)
-        .is_err());
-    assert!(profile("default__u-alice", owner.clone())
-        .configured_profile(&settings)
-        .is_err());
-    assert!(profile("missing", owner)
-        .configured_profile(&settings)
-        .is_err());
-    assert!(profile("office", member)
-        .configured_profile(&settings)
-        .is_ok());
+    assert!(
+        profile("user", member.clone())
+            .configured_profile(&settings)
+            .is_err()
+    );
+    assert!(
+        profile("default__u-alice", owner.clone())
+            .configured_profile(&settings)
+            .is_err()
+    );
+    assert!(
+        profile("missing", owner)
+            .configured_profile(&settings)
+            .is_err()
+    );
+    assert!(
+        profile("office", member)
+            .configured_profile(&settings)
+            .is_ok()
+    );
 }
 
 #[test]
@@ -213,6 +221,7 @@ fn reply_correlates_with_one_pending_request() {
         reply: Reply::Executed {
             value: BrowserReply::ListTabs { value: vec![] },
             artifact: None,
+            effect: None,
             receipt: None,
         },
     };
@@ -221,6 +230,21 @@ fn reply_correlates_with_one_pending_request() {
     assert!(envelope.validate(2, 1).is_ok());
     assert_eq!(envelope.validate(1, 1), Err(ValidationError::Generation));
     assert_eq!(envelope.validate(2, 3), Err(ValidationError::Id));
+}
+
+#[test]
+fn native_failure_preserves_its_recovery_class() {
+    use aleph_browser_provider_ipc::{Failure, FailureKind};
+    use aleph_slot_api::browser::{BrowserError, BrowserFailureClass, StaleReason};
+
+    let error = BrowserError::StaleRef {
+        ref_id: "e11".into(),
+        reason: StaleReason::Navigated,
+    };
+    let failure = Failure::from_browser(FailureKind::Browser, &error);
+    let decoded: Failure = serde_json::from_slice(&serde_json::to_vec(&failure).unwrap()).unwrap();
+    assert_eq!(decoded.browser_class, Some(BrowserFailureClass::StaleRef));
+    assert_eq!(decoded.detail, error.to_string());
 }
 
 #[tokio::test]
