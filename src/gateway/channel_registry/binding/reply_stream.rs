@@ -1,8 +1,9 @@
 use async_trait::async_trait;
 
 use super::super::ChannelRegistration;
+use super::ingress::IngressReceipt;
 use super::{
-    lock_runtime, ActiveWorkRelease, BoundObservation, ChannelBindingError, ChannelRegistry,
+    ActiveWorkRelease, BoundObservation, ChannelBindingError, ChannelRegistry, lock_runtime,
 };
 use crate::gateway::channel::{ChannelError, ChannelId};
 use crate::sync_primitives::Arc;
@@ -16,6 +17,20 @@ pub(crate) struct BoundReplyTarget {
     pub conversation_id: String,
     pub reply_to: Option<String>,
     pub inbound_message_id: Option<String>,
+}
+
+impl From<&crate::gateway::inbound_context::ReplyRoute> for BoundReplyTarget {
+    fn from(route: &crate::gateway::inbound_context::ReplyRoute) -> Self {
+        Self {
+            channel_id: route.channel_id.clone(),
+            conversation_id: route.conversation_id.as_str().to_owned(),
+            reply_to: route.reply_to.as_ref().map(|id| id.as_str().to_owned()),
+            inbound_message_id: route
+                .inbound_message_id
+                .as_ref()
+                .map(|id| id.as_str().to_owned()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +69,7 @@ pub(crate) struct BoundReplyStream {
     id: String,
     source: std::sync::Weak<ChannelRegistry>,
     observation: BoundObservation,
+    receipt: Option<IngressReceipt>,
     target: BoundReplyTarget,
 }
 
@@ -75,7 +91,7 @@ impl BoundReplyStream {
             .upgrade()
             .ok_or_else(|| ChannelError::NotConnected("channel registry was dropped".into()))?;
         source
-            .admit_reply_stream(&self.observation, &self.target)
+            .admit_reply_stream(&self.observation, self.receipt.as_ref(), &self.target)
             .await
     }
 
@@ -118,6 +134,7 @@ impl ChannelRegistry {
     async fn admit_reply_stream(
         &self,
         observation: &BoundObservation,
+        receipt: Option<&IngressReceipt>,
         target: &BoundReplyTarget,
     ) -> Result<Option<(Arc<dyn ReplyStreamTransport>, ActiveWorkRelease)>, ChannelError> {
         let _lifecycle = self.lifecycle_sync.lock().await;
@@ -135,6 +152,7 @@ impl ChannelRegistry {
             .get(&target.channel_id)
             .cloned()
             .ok_or_else(|| admission_error(ChannelBindingError::NotFound))?;
+        let saved = self.lock_feishu_saved_config(&entry).await;
         self.validate_bound_capture(&observation.capture, &entry)
             .map_err(admission_error)?;
         let ChannelRegistration::Bound(bound) = &entry.registration else {
@@ -163,43 +181,79 @@ impl ChannelRegistry {
         if target.reply_to.is_some() && !bound.capabilities.replies {
             return Err(ChannelError::UnsupportedFeature("threaded replies".into()));
         }
-        let work = bound
-            .ownership
-            .with_current_binding(
-                &bound.descriptor.id,
-                &observation.visibility,
-                observation.owner_generation,
-                &bound.contract.owner,
-                &bound.contract.lifetime,
-                || {
-                    bound.provider.with_call_admission(
-                        observation.capture.provider_generation,
+        let work = self
+            .with_current_feishu_policy(&entry, &target.channel_id, saved.as_deref(), || {
+                bound
+                    .ownership
+                    .with_current_binding(
+                        &bound.descriptor.id,
+                        &observation.visibility,
+                        observation.owner_generation,
+                        &bound.contract.owner,
+                        &bound.contract.lifetime,
                         || {
-                            let (mut runtime, poisoned) = lock_runtime(&entry);
-                            if poisoned || runtime.active_work >= 32 {
-                                return Err(ChannelBindingError::Busy);
-                            }
-                            if runtime.retiring {
-                                return Err(ChannelBindingError::Retiring);
-                            }
-                            runtime.active_work += 1;
-                            Ok(ActiveWorkRelease::new(entry.clone()))
+                            bound.provider.with_call_admission(
+                                observation.capture.provider_generation,
+                                || {
+                                    let (mut runtime, poisoned) = lock_runtime(&entry);
+                                    if poisoned || runtime.active_work >= 32 {
+                                        return Err(ChannelBindingError::Busy);
+                                    }
+                                    if runtime.retiring {
+                                        return Err(ChannelBindingError::Retiring);
+                                    }
+                                    let _approval = receipt
+                                        .map(|receipt| {
+                                            receipt
+                                                .effect_permit()
+                                                .ok_or(ChannelBindingError::UnprovedDestination)
+                                        })
+                                        .transpose()?;
+                                    runtime.active_work += 1;
+                                    Ok(ActiveWorkRelease::new(entry.clone()))
+                                },
+                            )
                         },
                     )
-                },
-            )
-            .map_err(|error| admission_error(error.into()))?
-            .map_err(|error| admission_error(error.into()))?
-            .map_err(admission_error)?;
+                    .map_err(|error| admission_error(error.into()))?
+                    .map_err(|error| admission_error(error.into()))?
+                    .map_err(admission_error)
+            })
+            .map_err(admission_error)??;
         Ok(Some((transport.clone(), work)))
     }
 
+    pub(crate) async fn open_receipt_reply_stream(
+        self: &Arc<Self>,
+        receipt: IngressReceipt,
+    ) -> Result<Option<BoundReplyStream>, ChannelError> {
+        use crate::gateway::inbound_router::BoundRoute;
+        let (BoundRoute::Authorized(context) | BoundRoute::Pairing(context)) =
+            receipt.route.as_ref();
+        let target = BoundReplyTarget::from(&context.reply_route);
+        self.open_reply_stream(receipt.observation.clone(), Some(receipt), target)
+            .await
+    }
+
+    #[cfg(test)]
     pub(crate) async fn open_bound_reply_stream(
         self: &Arc<Self>,
         observation: BoundObservation,
         target: BoundReplyTarget,
     ) -> Result<Option<BoundReplyStream>, ChannelError> {
-        let Some((transport, _work)) = self.admit_reply_stream(&observation, &target).await? else {
+        self.open_reply_stream(observation, None, target).await
+    }
+
+    async fn open_reply_stream(
+        self: &Arc<Self>,
+        observation: BoundObservation,
+        receipt: Option<IngressReceipt>,
+        target: BoundReplyTarget,
+    ) -> Result<Option<BoundReplyStream>, ChannelError> {
+        let Some((transport, _work)) = self
+            .admit_reply_stream(&observation, receipt.as_ref(), &target)
+            .await?
+        else {
             return Ok(None);
         };
         let id = uuid::Uuid::new_v4().to_string();
@@ -208,6 +262,7 @@ impl ChannelRegistry {
             id,
             source: Arc::downgrade(self),
             observation,
+            receipt,
             target,
         }))
     }

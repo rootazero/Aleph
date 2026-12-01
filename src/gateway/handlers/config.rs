@@ -5,17 +5,17 @@
 use crate::providers::model_catalog::discovery_authority;
 use crate::sync_primitives::Arc;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tracing::{debug, info};
 
 use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::config::patcher::{ConfigPatcher, PatchRequest};
-use crate::config::{generate_config_schema_json, Config, ConfigUiHints};
+use crate::config::{Config, ConfigUiHints, generate_config_schema_json};
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::handlers::parse_params;
 use crate::gateway::hot_reload::ConfigWatcher;
-use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
+use crate::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse};
 
 #[cfg(test)]
 mod terminal_tests;
@@ -187,12 +187,20 @@ pub(crate) async fn reload_with_sources(
     #[cfg(not(test))]
     if let Some(channels) = _channels.filter(|_| reloaded.iter().any(|value| value == "app_config")) {
         let feishu_failures = channels.refresh_feishu_providers(None).await;
-        failed.extend(feishu_failures.into_iter().map(|(id, error)| (format!("feishu_provider:{id}"), error)));
+        failed.extend(
+            feishu_failures
+                .into_iter()
+                .map(|(id, error)| (format!("feishu_provider:{id}"), error)),
+        );
         let webhook_failures = channels.refresh_webhook_providers().await;
         if webhook_failures.is_empty() {
             reloaded.push("live:webhook_provider".into());
         }
-        failed.extend(webhook_failures.into_iter().map(|(id, error)| (format!("webhook_provider:{id}"), error)));
+        failed.extend(
+            webhook_failures
+                .into_iter()
+                .map(|(id, error)| (format!("webhook_provider:{id}"), error)),
+        );
     }
 
     let ok = failed.is_empty();
@@ -563,7 +571,11 @@ pub async fn handle_patch_config(
     }
 
     // Delegate to ConfigPatcher (full pipeline: validate, backup, save)
-    let result = match patcher.apply(patch_request).await {
+    let secrets = (!pending_secrets.is_empty()).then_some((&*vault, pending_secrets.as_slice()));
+    let result = match patcher
+        .apply_with_channel_secrets(patch_request, secrets)
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             return JsonRpcResponse::error(
@@ -573,32 +585,6 @@ pub async fn handle_patch_config(
             );
         }
     };
-
-    // Now that the patch is applied, the channel secrets it carried may
-    // become live. A dry run applied nothing, so it must change no
-    // credential either. A failure here is reported as a failure: the
-    // credential stays as it was, so the operator's rotation did not
-    // half-happen, and the error names the field that did not land.
-    if !dry_run {
-        for secret in &pending_secrets {
-            if let Err(e) = vault.store_secret(&secret.key, &secret.value) {
-                tracing::error!(
-                    channel = %secret.key,
-                    field = secret.field,
-                    error = %e,
-                    "Config applied, but the channel secret could not be stored"
-                );
-                return JsonRpcResponse::error(
-                    req.id,
-                    INTERNAL_ERROR,
-                    format!(
-                        "Config applied, but storing the channel secret '{}' failed: {e}",
-                        secret.field
-                    ),
-                );
-            }
-        }
-    }
 
     let feishu_failures = if !dry_run && (path == "channels" || path.starts_with("channels.")) {
         if let Some(registry) = crate::gateway::event_emitter::origin_fanout::channel_registry() {
@@ -910,7 +896,7 @@ pub async fn handle_update_tool_permissions(
                          `plan` is a per-conversation posture, not an install default — \
                          set it on a session with sessions.patch or chat.send."
                     ),
-                )
+                );
             }
         },
         None => None,
@@ -924,7 +910,7 @@ pub async fn handle_update_tool_permissions(
                     request.id,
                     INVALID_PARAMS,
                     format!("Unknown mode '{id}' (expected chat / work / code)"),
-                )
+                );
             }
         },
         None => None,
@@ -981,7 +967,7 @@ pub async fn handle_update_tool_permissions(
                     request.id,
                     INTERNAL_ERROR,
                     format!("Failed to serialize tool permissions: {e}"),
-                )
+                );
             }
         }
     };
@@ -1265,8 +1251,8 @@ model = "claude-opus-4-5"
 
     #[tokio::test]
     async fn test_handle_get_full_config() {
-        use crate::gateway::security::store::SecurityStore;
         use crate::gateway::security::SharedTokenManager;
+        use crate::gateway::security::store::SecurityStore;
 
         let dir = tempfile::TempDir::new().unwrap();
         let store = Arc::new(SecurityStore::in_memory().unwrap());
@@ -1510,7 +1496,7 @@ model = "claude-opus-4-5"
     /// `interfaces/webchat/src/api/tool_permissions.rs`.
     #[tokio::test]
     async fn the_emitted_key_sets_are_exactly_the_declared_wire_contract() {
-        use aleph_protocol::tool_permissions::{all_keys, MEMBER_VISIBLE_KEYS};
+        use aleph_protocol::tool_permissions::{MEMBER_VISIBLE_KEYS, all_keys};
 
         let member: Vec<String> = tool_permissions_as(Some("member"))
             .await

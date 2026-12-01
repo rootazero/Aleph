@@ -3,9 +3,9 @@ use super::config::{FeishuConfig, GroupSessionScope};
 use super::process::{FeishuArtifact, FeishuArtifactIdentity, FeishuProcess};
 use crate::gateway::channel::*;
 use crate::gateway::channel_registry::binding::{
+    BoundDeliveryAccount, BoundDeliveryAuthority, BoundDeliveryRoute,
     ingress::{BoundIngressAuthority, IngressRouteCompatibility, SelectedIngressAccount},
     reply_stream::*,
-    BoundDeliveryAccount, BoundDeliveryAuthority, BoundDeliveryRoute,
 };
 use aleph_feishu_provider_ipc::{config as wire, *};
 use async_trait::async_trait;
@@ -16,6 +16,18 @@ use std::{
 };
 use tokio::{sync::watch, task::JoinHandle, time::Instant};
 
+pub(crate) fn saved_activation_signature(
+    id: &ChannelId,
+    saved: serde_json::Value,
+) -> Option<[u8; 32]> {
+    let config = serde_json::from_value(saved).ok()?;
+    Some(
+        FeishuProjection::resolve(id, &config, Vec::new(), [])
+            .ok()?
+            .activation_signature(),
+    )
+}
+
 pub(crate) struct FeishuProjection {
     pub(crate) ingress: BoundIngressAuthority,
     pub(crate) delivery: BoundDeliveryAuthority,
@@ -25,14 +37,46 @@ pub(crate) struct FeishuProjection {
 }
 
 impl FeishuProjection {
-    pub(crate) fn resolve(
+    fn activation_signature(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        hasher.update(b"Aleph Feishu activation v1");
+        let activation = &self.activation;
+        for value in [
+            Some(self.ingress.route.0.as_str()),
+            Some(activation.app_secret.as_str()),
+            activation.verification_token.as_deref(),
+            activation.encrypt_key.as_deref(),
+        ] {
+            hasher.update([u8::from(value.is_some())]);
+            if let Some(value) = value {
+                hasher.update((value.len() as u64).to_be_bytes());
+                hasher.update(value.as_bytes());
+            }
+        }
+        let render_mode = match activation.render_mode {
+            wire::RenderMode::Auto => 0,
+            wire::RenderMode::Raw => 1,
+            wire::RenderMode::Card => 2,
+        };
+        hasher.update([
+            render_mode,
+            u8::from(activation.streaming),
+            u8::from(activation.typing_indicator),
+        ]);
+        hasher.finalize().into()
+    }
+
+    fn ingress_projection(
         id: &ChannelId,
         config: &FeishuConfig,
-        aliases: Vec<ChannelId>,
-        routes: impl IntoIterator<Item = BoundDeliveryRoute>,
-    ) -> ChannelResult<Self> {
-        config.validate()?;
-        let (selected_account, app_id, app_secret) = config.resolve_active_account()?;
+        selected_account: &str,
+        app_id: &str,
+    ) -> ChannelResult<(
+        wire::FeishuConfigShape,
+        wire::InboundProjection,
+        BoundIngressAuthority,
+    )> {
         let endpoint = wire::FeishuConfigShape::canonical_endpoint(&config.base_url())
             .ok_or_else(|| ChannelError::ConfigError("invalid Feishu endpoint".into()))?;
         let transport = if config.is_webhook_mode() {
@@ -68,15 +112,28 @@ impl FeishuProjection {
         };
         let identity = serde_json::json!([selected_account, endpoint, app_id]);
         let ingress = BoundIngressAuthority {
-            account: SelectedIngressAccount(selected_account.clone()),
+            account: SelectedIngressAccount(selected_account.to_owned()),
             route: IngressRouteCompatibility(
                 serde_json::json!([identity, shape, inbound]).to_string(),
             ),
         };
+        Ok((shape, inbound, ingress))
+    }
+
+    pub(crate) fn resolve(
+        id: &ChannelId,
+        config: &FeishuConfig,
+        aliases: Vec<ChannelId>,
+        routes: impl IntoIterator<Item = BoundDeliveryRoute>,
+    ) -> ChannelResult<Self> {
+        config.validate()?;
+        let (selected_account, app_id, app_secret) = config.resolve_active_account()?;
+        let (shape, inbound, ingress) =
+            Self::ingress_projection(id, config, &selected_account, &app_id)?;
         let delivery = BoundDeliveryAuthority::from_resolved(
             BoundDeliveryAccount {
                 selected_account,
-                region: endpoint,
+                region: shape.endpoint.clone(),
                 app_id: app_id.clone(),
             },
             routes,
@@ -115,6 +172,44 @@ impl FeishuProjection {
             activation,
         })
     }
+}
+
+/// Compare the non-secret authority of already acknowledged Core work.
+pub(crate) fn saved_ingress_is_compatible(
+    id: &str,
+    before: Option<&serde_json::Value>,
+    after: Option<&serde_json::Value>,
+) -> bool {
+    let id = ChannelId::new(id);
+    let authority = |declared: &serde_json::Value| {
+        if crate::ChannelInstanceConfig::declared_type(id.as_str(), declared) != Some("feishu")
+            || crate::ChannelInstanceConfig::is_explicitly_disabled(declared)
+        {
+            return None;
+        }
+        let mut config = declared.clone();
+        // Managed declarations resolve the top-level secret from the vault at activation.
+        config
+            .as_object_mut()?
+            .entry("app_secret")
+            .or_insert_with(|| serde_json::Value::String(String::new()));
+        let policy = crate::gateway::channel_policy::parse_channel_activation_policy(
+            "feishu", &config, declared,
+        )
+        .ok()?;
+        let config: FeishuConfig = serde_json::from_value(config).ok()?;
+        let (account, app_id, _) = config.resolve_active_account().ok()?;
+        if app_id.is_empty() {
+            return None;
+        }
+        let (_, _, ingress) =
+            FeishuProjection::ingress_projection(&id, &config, &account, &app_id).ok()?;
+        Some((ingress, policy))
+    };
+    before
+        .and_then(authority)
+        .zip(after.and_then(authority))
+        .is_some_and(|(old, new)| old == new)
 }
 
 pub(crate) struct DisabledFeishu {
@@ -159,6 +254,7 @@ impl Channel for DisabledFeishu {
 }
 
 pub(crate) struct FeishuBoundChannel {
+    pub(crate) intent_revision: Option<u64>,
     info: ChannelInfo,
     state: ChannelState,
     projection: FeishuProjection,
@@ -166,6 +262,7 @@ pub(crate) struct FeishuBoundChannel {
     revision: Option<String>,
     process: Option<FeishuProcess>,
     prepared: Option<(FeishuProcess, Arc<Staging>)>,
+    unproved_preflight_cleanup: bool,
     transport: Arc<FeishuBoundTransport>,
     worker: Option<JoinHandle<()>>,
     exit: Option<watch::Receiver<bool>>,
@@ -188,6 +285,7 @@ impl FeishuBoundChannel {
             ..Default::default()
         };
         Self {
+            intent_revision: None,
             info: ChannelInfo {
                 id,
                 name: "Feishu".into(),
@@ -201,6 +299,7 @@ impl FeishuBoundChannel {
             revision,
             process: None,
             prepared: None,
+            unproved_preflight_cleanup: false,
             transport: Arc::new(FeishuBoundTransport::default()),
             worker: None,
             exit: None,
@@ -216,9 +315,34 @@ impl FeishuBoundChannel {
         self.process.as_ref().map(|process| &process.artifact)
     }
 
+    pub(crate) fn verify_artifact(&self) -> ChannelResult<FeishuArtifactIdentity> {
+        FeishuArtifact::resolve(&self.server, self.revision.as_deref())
+            .map(|artifact| artifact.identity())
+    }
+
+    pub(crate) fn has_unproved_preflight_cleanup(&self) -> bool {
+        self.unproved_preflight_cleanup
+    }
+
+    pub(crate) fn owns_preflight_process(&self) -> bool {
+        self.prepared.is_some() || self.has_unproved_preflight_cleanup()
+    }
+
     pub(crate) async fn preflight(&mut self) -> ChannelResult<()> {
-        if self.prepared.is_some() {
-            return Ok(());
+        self.preflight_tracked(None).await
+    }
+
+    pub(crate) async fn preflight_tracked(
+        &mut self,
+        unpublished: Option<Arc<std::sync::atomic::AtomicBool>>,
+    ) -> ChannelResult<()> {
+        self.verify_preflight_cleanup()?;
+        if let Some((process, _)) = &self.prepared {
+            return if process.is_stopping() {
+                Err(ChannelError::Busy("Feishu process still stopping".into()))
+            } else {
+                Ok(())
+            };
         }
         let artifact = FeishuArtifact::resolve(&self.server, self.revision.as_deref())?;
         let staging = Arc::new(Staging::new()?);
@@ -226,9 +350,19 @@ impl FeishuBoundChannel {
             artifact,
             self.projection.shape.clone(),
             staging.root.clone(),
+            &mut self.unproved_preflight_cleanup,
+            unpublished,
         )
         .await?;
         self.prepared = Some((process, staging));
+        Ok(())
+    }
+    fn verify_preflight_cleanup(&self) -> ChannelResult<()> {
+        if self.has_unproved_preflight_cleanup() {
+            return Err(ChannelError::Internal(
+                "could not verify Feishu provider exit after preflight".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -240,34 +374,17 @@ impl FeishuBoundChannel {
         self.prepared.as_ref().map(|(process, _)| &process.artifact)
     }
 
-    pub(crate) fn preserves_authorization(&self, candidate: &Self) -> bool {
-        let old = &self.projection.activation;
-        let new = &candidate.projection.activation;
-        self.projection.ingress == candidate.projection.ingress
-            && old.app_id == new.app_id
-            && old.app_secret == new.app_secret
-            && old.verification_token == new.verification_token
-            && old.encrypt_key == new.encrypt_key
+    #[cfg(test)]
+    pub(crate) fn set_test_server(&mut self, server: std::path::PathBuf) {
+        self.server = server;
+    }
+
+    pub(crate) fn activation_signature(&self) -> [u8; 32] {
+        self.projection.activation_signature()
     }
 
     pub(crate) fn matches_saved_activation(&self, saved: serde_json::Value) -> bool {
-        let Ok(config) = serde_json::from_value(saved) else {
-            return false;
-        };
-        let Ok(projection) = FeishuProjection::resolve(&self.info.id, &config, Vec::new(), [])
-        else {
-            return false;
-        };
-        let old = &self.projection.activation;
-        let new = &projection.activation;
-        self.projection.ingress == projection.ingress
-            && old.app_id == new.app_id
-            && old.app_secret == new.app_secret
-            && old.verification_token == new.verification_token
-            && old.encrypt_key == new.encrypt_key
-            && std::mem::discriminant(&old.render_mode) == std::mem::discriminant(&new.render_mode)
-            && old.streaming == new.streaming
-            && old.typing_indicator == new.typing_indicator
+        saved_activation_signature(&self.info.id, saved) == Some(self.activation_signature())
     }
 
     pub(crate) async fn start_bound<F, Fut>(
@@ -384,20 +501,26 @@ impl Channel for FeishuBoundChannel {
     }
     async fn stop(&mut self) -> ChannelResult<()> {
         self.transport.live.write().unwrap().take();
-        let result = match &mut self.process {
+        let active = match &mut self.process {
             Some(process) => process.shutdown().await,
-            None => match self.prepared.take() {
-                Some((mut process, _)) => process.shutdown().await,
-                None => Ok(()),
-            },
+            None => Ok(()),
         };
+        if active.is_ok() {
+            self.process = None;
+        }
+        let prepared = match &mut self.prepared {
+            Some((process, _)) => process.shutdown().await,
+            None => self.verify_preflight_cleanup(),
+        };
+        if prepared.is_ok() {
+            self.prepared = None;
+        }
         if let Some(worker) = self.worker.take() {
             worker.abort();
             let _ = worker.await;
         }
         self.exit = None;
-        result?;
-        self.process = None;
+        active.and(prepared)?;
         self.state.set_status(ChannelStatus::Disconnected).await;
         Ok(())
     }
@@ -599,6 +722,9 @@ fn effect_result(effect: Effect) -> ChannelResult<Option<String>> {
         Effect::DefinitelyUnsent => Err(ChannelError::SendFailed(
             "Feishu effect was rejected".into(),
         )),
+        Effect::HttpForbidden => Err(ChannelError::AuthFailed(
+            "Feishu message request rejected (HTTP 403)".into(),
+        )),
         Effect::RateLimited { retry_after_secs } => {
             Err(ChannelError::RateLimited { retry_after_secs })
         }
@@ -711,6 +837,59 @@ mod tests {
         FeishuBoundChannel::new(id, projection, std::env::current_exe().unwrap(), None)
     }
 
+    #[tokio::test]
+    async fn feishu_stop_preserves_exit_proof_for_prepared_and_active_children() {
+        for prepared in [true, false] {
+            let mut channel = channel("http://127.0.0.1:9911/proxy/");
+            let (report_exit, exit) = tokio::sync::oneshot::channel();
+            let process =
+                FeishuProcess::with_test_owner(tokio::spawn(async { exit.await.unwrap() }));
+            if prepared {
+                channel.prepared = Some((process, Arc::new(Staging::new().unwrap())));
+            } else {
+                channel.process = Some(process);
+            }
+
+            // Cancel one stop while the owner is still awaiting exit proof.
+            {
+                let mut stop = std::pin::pin!(channel.stop());
+                assert!(futures::poll!(stop.as_mut()).is_pending());
+            }
+            if prepared {
+                assert!(matches!(
+                    channel.preflight().await,
+                    Err(ChannelError::Busy(_))
+                ));
+            }
+            report_exit
+                .send(Err(std::io::Error::other("synthetic reap failure")))
+                .unwrap();
+            for _ in 0..2 {
+                let error = channel.stop().await.unwrap_err();
+                assert!(error
+                    .to_string()
+                    .contains("could not verify Feishu provider exit"));
+            }
+        }
+    }
+    #[tokio::test]
+    async fn feishu_stop_proves_prepared_exit_even_with_an_active_owner() {
+        let mut channel = channel("http://127.0.0.1:9911/proxy/");
+        channel.process = Some(FeishuProcess::with_test_owner(tokio::spawn(async {
+            Ok(())
+        })));
+        channel.prepared = Some((
+            FeishuProcess::with_test_owner(tokio::spawn(async {
+                Err(std::io::Error::other("synthetic reap failure"))
+            })),
+            Arc::new(Staging::new().unwrap()),
+        ));
+        for _ in 0..2 {
+            assert!(channel.stop().await.is_err());
+            assert!(channel.process.is_none());
+            assert!(channel.prepared.is_some());
+        }
+    }
     #[tokio::test]
     async fn feishu_bound_adapter_reports_capabilities_and_rejects_send_before_activation() {
         let channel = channel("http://127.0.0.1:9911/proxy/");

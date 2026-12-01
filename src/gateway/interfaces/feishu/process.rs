@@ -1,23 +1,32 @@
 //! Verified Feishu companion lifecycle. Production mounting follows in Task 7.
 
-use std::{io, path::Path, process::Stdio, sync::Arc};
+use std::{
+    io,
+    path::Path,
+    process::Stdio,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use aleph_feishu_provider_ipc::{
+    BindingId, CONTROL_TIMEOUT, Compatibility, CoreRequest, Duplex, Frame, FrameBody,
+    HANDSHAKE_LIMIT, Incoming, ProviderReply, RequestId, Role,
     config::{FeishuActivation, FeishuConfigShape},
-    read_frame, write_frame, BindingId, Compatibility, CoreRequest, Duplex, Frame, FrameBody,
-    Incoming, ProviderReply, RequestId, Role, CONTROL_TIMEOUT, HANDSHAKE_LIMIT,
+    read_frame, write_frame,
 };
 use tokio::{
     process::{Child, ChildStdin, ChildStdout, Command},
     task::JoinHandle,
-    time::{timeout, timeout_at, Instant},
+    time::{Instant, timeout, timeout_at},
 };
 use tokio_util::sync::CancellationToken;
 
 use crate::gateway::channel::{ChannelError, ChannelResult};
 #[cfg(windows)]
 use crate::gateway::pty::provider::windows_job::ManagedJob;
-use crate::gateway::pty::provider_install::{resolve_feishu_provider, InstalledTerminalProvider};
+use crate::gateway::pty::provider_install::{InstalledTerminalProvider, resolve_feishu_provider};
 
 pub(crate) struct FeishuArtifact(InstalledTerminalProvider);
 
@@ -26,6 +35,13 @@ impl FeishuArtifact {
         resolve_feishu_provider(server_exe, selected)
             .map(Self)
             .map_err(|_| failure("could not verify Feishu provider artifact"))
+    }
+
+    pub(crate) fn identity(&self) -> FeishuArtifactIdentity {
+        FeishuArtifactIdentity {
+            revision: self.0.revision.clone(),
+            digest: self.0.digest,
+        }
     }
 }
 
@@ -95,10 +111,32 @@ impl Drop for ChildOwner {
 }
 
 impl FeishuProcess {
+    #[cfg(test)]
+    pub(super) fn with_test_owner(task: JoinHandle<io::Result<()>>) -> Self {
+        Self {
+            artifact: FeishuArtifactIdentity {
+                revision: "test".into(),
+                digest: [0; 32],
+            },
+            binding: BindingId::fresh(),
+            pipes: None,
+            connection: None,
+            monitor: None,
+            stopping: CancellationToken::new(),
+            cleanup_unproved: false,
+            owner: ChildOwner {
+                kill: CancellationToken::new(),
+                task: Some(task),
+                cleanup_failed: false,
+            },
+        }
+    }
     pub(crate) async fn prepare(
         artifact: FeishuArtifact,
         shape: FeishuConfigShape,
         staging: Arc<tempfile::TempDir>,
+        cleanup_unproved: &mut bool,
+        unpublished: Option<Arc<AtomicBool>>,
     ) -> ChannelResult<Self> {
         if !shape.is_valid() {
             return Err(ChannelError::ConfigError(
@@ -126,6 +164,9 @@ impl FeishuProcess {
         let job = ManagedJob::new().map_err(launch_error)?;
         artifact.revalidate_feishu().map_err(launch_error)?;
         let mut child = command.spawn().map_err(launch_error)?;
+        if let Some(pending) = &unpublished {
+            pending.store(true, Ordering::Release);
+        }
         drop(artifact);
         #[cfg(not(windows))]
         let assignment: io::Result<()> = Ok(());
@@ -152,6 +193,8 @@ impl FeishuProcess {
             if result.is_err() {
                 // The directory may still be in use if the OS could not prove exit.
                 std::mem::forget(staging);
+            } else if let Some(pending) = unpublished {
+                pending.store(false, Ordering::Release);
             }
             result
         });
@@ -160,10 +203,13 @@ impl FeishuProcess {
             task: Some(task),
             cleanup_failed: false,
         };
+        // A dropped preparation future cannot transfer the owner or attest exit.
+        *cleanup_unproved = true;
         let pipes = match (assignment, pipes) {
             (Ok(()), Some(pipes)) => pipes,
             _ => {
                 owner.finish(false, Instant::now()).await?;
+                *cleanup_unproved = false;
                 return Err(failure("could not own Feishu provider pipes"));
             }
         };
@@ -191,8 +237,10 @@ impl FeishuProcess {
             .await;
         if !matches!(result, Ok(ProviderReply::Preflight(reply)) if reply == compatibility) {
             process.abort().await?;
+            *cleanup_unproved = false;
             return Err(failure("Feishu provider preflight failed"));
         }
+        *cleanup_unproved = false;
         Ok(process)
     }
 
@@ -267,10 +315,17 @@ impl FeishuProcess {
         self.shutdown_by(Instant::now() + CONTROL_TIMEOUT).await
     }
 
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.is_cancelled()
+    }
     pub(crate) async fn shutdown_by(&mut self, deadline: Instant) -> ChannelResult<()> {
         let cancel_on_drop = self.owner.kill.clone().drop_guard();
+        let was_stopping = self.is_stopping();
         self.stopping.cancel();
-        let orderly = if let Some(connection) = &self.connection {
+        let orderly = if was_stopping {
+            // A previous stop may already have reached the provider.
+            false
+        } else if let Some(connection) = &self.connection {
             matches!(
                 connection
                     .call(FrameBody::CoreRequest(CoreRequest::Stop), deadline)
@@ -389,23 +444,8 @@ mod tests {
 
     #[tokio::test]
     async fn reaping_cannot_discharge_unproved_platform_cleanup() {
-        let mut process = FeishuProcess {
-            artifact: FeishuArtifactIdentity {
-                revision: "test".into(),
-                digest: [0; 32],
-            },
-            binding: BindingId::fresh(),
-            pipes: None,
-            connection: None,
-            monitor: None,
-            stopping: CancellationToken::new(),
-            cleanup_unproved: true,
-            owner: ChildOwner {
-                kill: CancellationToken::new(),
-                task: Some(tokio::spawn(async { Ok(()) })),
-                cleanup_failed: false,
-            },
-        };
+        let mut process = FeishuProcess::with_test_owner(tokio::spawn(async { Ok(()) }));
+        process.cleanup_unproved = true;
         for _ in 0..2 {
             let error = process.shutdown().await.unwrap_err();
             assert!(error
