@@ -1,0 +1,25 @@
+[package]
+name = "aleph-a2a-outbound"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+tracing = { workspace = true }
+aleph-a2a-wire = { path = "../aleph-a2a-wire" }
+aleph-ssrf-connect = { path = "../aleph-ssrf-connect" }
+async-stream = "0.3"
+futures = { workspace = true }
+reqwest = { version = "0.13", default-features = false, features = ["json", "stream", "native-tls", "system-proxy"] }
+serde = { workspace = true }
+uuid = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+aleph-ssrf-connect = { path = "../aleph-ssrf-connect", features = ["test-support"] }
+chrono = { workspace = true }
+wiremock = "0.6"
