@@ -89,6 +89,7 @@ enum ChannelRegistration {
 
 #[allow(dead_code)] // Immutable source publication, consumed by later lifecycle tasks.
 struct BoundChannelRegistration {
+    feishu: bool,
     source: Arc<()>,
     entry_revision: u64,
     descriptor_revision: u64,
@@ -380,7 +381,14 @@ pub struct ChannelRegistry {
     /// lifecycle methods on this type, read by the health monitor.
     desired_state: RwLock<HashMap<ChannelId, DesiredChannelState>>,
     feishu_reconcile: tokio::sync::Mutex<()>,
-    feishu_source: Option<(Arc<tokio::sync::RwLock<crate::Config>>, Arc<super::security::SharedTokenManager>, Arc<super::channel_policy::ChannelPolicyProjection>)>,
+    feishu_failed_candidates: std::sync::Mutex<
+        HashMap<ChannelId, super::interfaces::feishu::process::FeishuArtifactIdentity>,
+    >,
+    feishu_source: Option<(
+        Arc<tokio::sync::RwLock<crate::Config>>,
+        Arc<super::security::SharedTokenManager>,
+        Arc<super::channel_policy::ChannelPolicyProjection>,
+    )>,
 }
 
 impl ChannelRegistry {
@@ -414,6 +422,7 @@ impl ChannelRegistry {
             desired_state: RwLock::new(HashMap::new()),
             feishu_source: None,
             feishu_reconcile: tokio::sync::Mutex::new(()),
+            feishu_failed_candidates: std::sync::Mutex::new(HashMap::new()),
         }
     }
 
@@ -999,7 +1008,8 @@ impl ChannelRegistry {
             facets: CapabilityFacets::new().with(CapabilityFacet::ProviderLifecycle),
         };
         let capabilities = channel.capabilities().clone();
-        if contract.delivery.is_some() || channel.info().channel_type.eq_ignore_ascii_case("feishu") {
+        let feishu = channel.info().channel_type.eq_ignore_ascii_case("feishu");
+        if contract.delivery.is_some() || feishu {
             self.observe_delivery_policy(&channel_id, &*channel, contract.delivery.is_some())
                 .map_err(|_| ChannelBindingError::DeliveryStore)?;
         }
@@ -1009,6 +1019,7 @@ impl ChannelRegistry {
             drained: tokio::sync::Notify::new(),
             forwarder_task: Mutex::new(None),
             registration: ChannelRegistration::Bound(Box::new(BoundChannelRegistration {
+                feishu,
                 source: self.source.clone(),
                 entry_revision: source_revision,
                 descriptor_revision,
@@ -1048,37 +1059,54 @@ impl ChannelRegistry {
         self: &Arc<Self>,
         target: Option<&str>,
     ) -> Vec<(ChannelId, String)> {
-        let Some((config, vault, policy)) = &self.feishu_source else { return Vec::new(); };
-        use super::handlers::channel::inject_channel_secrets;
-        use super::channel_policy::parse_channel_activation_policy;
-        let instances = config.read().await.resolved_channels();
-        let mut failures = Vec::new();
-        let declarations: std::collections::HashSet<_> = instances.iter()
+        let Some((config, _, _)) = &self.feishu_source else {
+            return Vec::new();
+        };
+        let _reconcile = self.feishu_reconcile.lock().await;
+        let saved = config.read().await.clone();
+        let instances = saved.resolved_channels();
+        let declarations: std::collections::HashSet<_> = instances
+            .iter()
             .filter(|instance| instance.channel_type == "feishu")
-            .map(|instance| ChannelId::new(&instance.id)).collect();
-        let entries = self.list().await;
-        for entry in entries.into_iter().filter(|entry| entry.channel_type == "feishu") {
-            if target.is_none_or(|target| target == entry.id.as_str()) && !declarations.contains(&entry.id) {
-                if let Err(error) = self.remove_managed_channel(&entry.id).await {
+            .map(|instance| ChannelId::new(&instance.id))
+            .collect();
+        let mut failures = Vec::new();
+        for entry in self
+            .list()
+            .await
+            .into_iter()
+            .filter(|entry| entry.channel_type == "feishu")
+        {
+            if target.is_none_or(|target| target == entry.id.as_str())
+                && !declarations.contains(&entry.id)
+            {
+                self.wait_for_bound_driver(&entry.id).await;
+                if let Err(error) = self
+                    .unregister_bound_channel_at_intent(
+                        &entry.id,
+                        Some(saved.feishu_intent_revision(entry.id.as_str())),
+                    )
+                    .await
+                {
                     failures.push((entry.id, error.to_string()));
+                } else {
+                    self.feishu_failed_candidates
+                        .lock()
+                        .unwrap()
+                        .remove(&entry.id);
                 }
             }
         }
         for instance in instances.into_iter().filter(|instance| instance.channel_type == "feishu"
             && target.is_none_or(|target| target == instance.id)) {
             let id = ChannelId::new(&instance.id);
-            let declared = instance.config;
-            let mut resolved = declared.clone();
-            inject_channel_secrets(id.as_str(), &mut resolved, vault);
-            let result = if crate::ChannelInstanceConfig::is_explicitly_disabled(&declared) {
-                self.publish_disabled_feishu(&id).await.map(|_| ())
+            self.wait_for_bound_driver(&id).await;
+            let result = if crate::ChannelInstanceConfig::is_explicitly_disabled(&instance.config) {
+                self.publish_disabled_feishu(&id, Some(saved.feishu_intent_revision(id.as_str())))
+                    .await
+                    .map(|_| ())
             } else {
-                match parse_channel_activation_policy("feishu", &resolved, &declared) {
-                    Ok((activation, pair_loop)) => self.start_configured_feishu(&id, resolved, || {
-                        policy.set_activation(id.as_str(), activation, pair_loop);
-                    }).await,
-                    Err(error) => Err(ChannelError::ConfigError(error.to_string())),
-                }
+                self.reconcile_enabled_feishu(&id).await
             };
             if let Err(error) = result {
                 failures.push((id, error.to_string()));
@@ -1093,13 +1121,35 @@ impl ChannelRegistry {
         config: serde_json::Value,
         enabled: bool,
     ) -> ChannelResult<ChannelId> {
-        if !enabled { return self.publish_disabled_feishu(id).await; }
-        let (channel, contract, ownership) = self.configured_feishu(id, config)?;
-        self.publish_bound_channel(channel, contract, ownership, ChannelInitialState::Cold, true)
-            .await.map_err(|error| ChannelError::Internal(error.to_string()))
+        if !enabled {
+            return self.publish_disabled_feishu(id, None).await;
+        }
+        let (mut channel, contract, ownership) = self.configured_feishu(id, config)?;
+        if let Some((saved, _, _)) = &self.feishu_source {
+            let adapter = channel
+                .as_any_mut()
+                .and_then(|adapter| {
+                    adapter.downcast_mut::<super::interfaces::feishu::bound::FeishuBoundChannel>()
+                })
+                .expect("configured Feishu adapter");
+            adapter.intent_revision = Some(saved.write().await.prepare_feishu_intent(id.as_str()));
+        }
+        self.publish_bound_channel(
+            channel,
+            contract,
+            ownership,
+            ChannelInitialState::Cold,
+            true,
+        )
+        .await
+        .map_err(|error| ChannelError::Internal(error.to_string()))
     }
 
-    async fn publish_disabled_feishu(self: &Arc<Self>, id: &ChannelId) -> ChannelResult<ChannelId> {
+    async fn publish_disabled_feishu(
+        self: &Arc<Self>,
+        id: &ChannelId,
+        revision: Option<u64>,
+    ) -> ChannelResult<ChannelId> {
         use crate::capability::descriptor::ProjectionMetadata;
         use crate::capability::ownership::{LifetimeScope, OwnerRef};
         self.prepare_feishu_outbox(std::slice::from_ref(id))?;
@@ -1110,7 +1160,15 @@ impl ChannelRegistry {
         ).map_err(|error| ChannelError::Internal(error.to_string()))?;
         let adapter = Box::new(super::interfaces::feishu::bound::DisabledFeishu::new(id.clone()).await);
         if self.contains(id).await {
-            self.replace_bound_channel(id, adapter, contract, ownership, ChannelInitialState::Disabled).await
+            self.replace_bound_channel_at_intent(
+                id,
+                adapter,
+                contract,
+                ownership,
+                ChannelInitialState::Disabled,
+                revision,
+            )
+            .await
         } else {
             self.publish_bound_channel(adapter, contract, ownership, ChannelInitialState::Disabled, true).await
         }.map_err(|error| ChannelError::Internal(error.to_string()))
@@ -1132,12 +1190,21 @@ impl ChannelRegistry {
         })?;
         let projection = FeishuProjection::resolve(id, &config, Vec::new(), [])?;
         let mut contract = ChannelLifecycleContract::new(
-            OwnerRef::Runtime, LifetimeScope::Runtime, VisibilityScope::default(),
-            binding::ChannelLifecycleDeclarationV1::bridge_schema(), ProjectionMetadata::default(),
-        ).map_err(|error| ChannelError::Internal(error.to_string()))?
-            .with_ingress_authority(projection.ingress.clone())
-            .with_delivery_authority(projection.delivery.clone());
-        let server = std::env::current_exe().map_err(|error| ChannelError::Internal(error.to_string()))?;
+            OwnerRef::Runtime,
+            LifetimeScope::Runtime,
+            VisibilityScope::default(),
+            binding::ChannelLifecycleDeclarationV1::bridge_schema(),
+            ProjectionMetadata::default(),
+        )
+        .map_err(|error| ChannelError::Internal(error.to_string()))?
+        .with_ingress_authority(projection.ingress.clone())
+        .with_delivery_authority(projection.delivery.clone());
+        let server =
+            std::env::current_exe().map_err(|error| ChannelError::Internal(error.to_string()))?;
+        #[cfg(test)]
+        let server = FEISHU_FALLBACK_FIXTURE
+            .try_with(|fixture| fixture.0.clone())
+            .unwrap_or(server);
         let channel = FeishuBoundChannel::new(id.clone(), projection, server, None);
         if let Some(stream) = channel.reply_transport() {
             contract = contract.with_reply_stream(stream);
@@ -1145,49 +1212,159 @@ impl ChannelRegistry {
         Ok((Box::new(channel), contract, ownership))
     }
 
-    async fn saved_feishu_config(&self, id: &ChannelId) -> Option<(serde_json::Value, serde_json::Value)> {
-        let (config, vault, _) = self.feishu_source.as_ref()?;
-        let mut declared = config.read().await.channels.get(id.as_str())?.clone();
+    fn resolve_saved_feishu(
+        config: &crate::Config,
+        vault: &super::security::SharedTokenManager,
+        id: &ChannelId,
+    ) -> Option<(serde_json::Value, serde_json::Value, u64)> {
+        vault.with_secret_reader(|read| Self::resolve_saved_feishu_with(config, id, read))
+    }
+
+    fn resolve_saved_feishu_with(
+        config: &crate::Config,
+        id: &ChannelId,
+        read: impl Fn(
+            &str,
+        ) -> Result<
+            Option<crate::secrets::types::DecryptedSecret>,
+            super::security::shared_token::SharedTokenError,
+        >,
+    ) -> Option<(serde_json::Value, serde_json::Value, u64)> {
+        let mut declared = config.channels.get(id.as_str())?.clone();
         if crate::ChannelInstanceConfig::declared_type(id.as_str(), &declared) != Some("feishu")
             || crate::ChannelInstanceConfig::is_explicitly_disabled(&declared) {
             return None;
         }
-        if let Some(fields) = declared.as_object_mut() {
-            fields.remove("type");
-        }
+        declared.as_object_mut()?.remove("type");
         let mut resolved = declared.clone();
-        super::handlers::channel::inject_channel_secrets(id.as_str(), &mut resolved, vault);
-        Some((declared, resolved))
+        super::handlers::channel::inject_channel_secrets_from(id.as_str(), &mut resolved, read);
+        Some((
+            declared,
+            resolved,
+            config.feishu_intent_revision(id.as_str()),
+        ))
+    }
+
+    async fn lock_current_feishu_policy(
+        &self,
+        entry: &ChannelRegistrationEntry,
+        id: &ChannelId,
+    ) -> Result<Option<tokio::sync::RwLockReadGuard<'_, crate::Config>>, ChannelBindingError> {
+        let Some((config, vault, policy)) = self.feishu_source.as_ref() else {
+            return Ok(None);
+        };
+        if !matches!(&entry.registration, ChannelRegistration::Bound(bound) if bound.feishu) {
+            return Ok(None);
+        }
+        let saved = config.read().await;
+        let (declared, resolved, revision) =
+            Self::resolve_saved_feishu(&saved, vault, id).ok_or(ChannelBindingError::StaleEntry)?;
+        if entry.runtime.lock().unwrap().feishu_ready_revision != Some(revision) {
+            return Err(ChannelBindingError::StaleEntry);
+        }
+        let (expected, pair_loop) =
+            super::channel_policy::parse_channel_activation_policy("feishu", &resolved, &declared)
+                .map_err(|_| ChannelBindingError::StaleEntry)?;
+        if policy.get(id.as_str()).as_ref() != Some(&expected)
+            || policy.pair_loop(id.as_str()) != pair_loop
+        {
+            return Err(ChannelBindingError::StaleEntry);
+        }
+        Ok(Some(saved))
     }
 
     pub(crate) async fn start_configured_feishu(
         self: &Arc<Self>,
         id: &ChannelId,
-        config: serde_json::Value,
-        install_policy: impl FnOnce(),
     ) -> ChannelResult<()> {
-        use super::interfaces::feishu::bound::FeishuBoundChannel;
         let _reconcile = self.feishu_reconcile.lock().await;
+        self.reconcile_enabled_feishu(id).await
+    }
+
+    async fn reconcile_enabled_feishu(self: &Arc<Self>, id: &ChannelId) -> ChannelResult<()> {
+        use super::interfaces::feishu::bound::FeishuBoundChannel;
+        self.wait_for_bound_driver(id).await;
+        let (source, vault, policy) = self.feishu_source.as_ref().ok_or_else(|| {
+            ChannelError::Internal("Feishu saved intent source unavailable".into())
+        })?;
+        let changed = || ChannelError::Busy("Feishu saved intent changed".into());
+        source.write().await.prepare_feishu_intent(id.as_str());
+        let (declared, config, revision) =
+            Self::resolve_saved_feishu(&*source.read().await, vault, id).ok_or_else(changed)?;
+        let stop = || async {
+            Self::observe_bound_lifecycle(
+                self.stop_bound_channel_at_intent(id, Some(revision)).await,
+            )
+            .await
+        };
         let current = || async {
-            if self.feishu_source.is_none() || self.saved_feishu_config(id).await.is_some_and(|(_, saved)| saved == config) {
-                Ok(())
-            } else {
-                Err(ChannelError::Busy("Feishu saved intent changed".into()))
+            Self::resolve_saved_feishu(&*source.read().await, vault, id)
+                .filter(|(_, saved, epoch)| *epoch == revision && *saved == config)
+                .ok_or_else(changed)
+        };
+        let (activation, pair_loop) = match super::channel_policy::parse_channel_activation_policy(
+            "feishu", &config, &declared,
+        ) {
+            Ok(policy) => policy,
+            Err(error) => {
+                {
+                    let _publication = self.lifecycle_sync.lock().await;
+                    let saved = source.read().await;
+                    if saved.feishu_intent_revision(id.as_str()) != revision {
+                        return Err(changed());
+                    }
+                    self.block_bound_ingress_locked(id);
+                    policy.project_cold_declaration(id.as_str(), &declared);
+                }
+                if self.contains(id).await {
+                    stop().await?;
+                }
+                return Err(ChannelError::ConfigError(error.to_string()));
             }
+        };
+        let policy_compatible = {
+            let _publication = self.lifecycle_sync.lock().await;
+            let saved = source.read().await;
+            if saved.feishu_intent_revision(id.as_str()) != revision {
+                return Err(changed());
+            }
+            let compatible = policy.get(id.as_str()).as_ref() == Some(&activation)
+                && policy.pair_loop(id.as_str()) == pair_loop;
+            if !compatible {
+                self.block_bound_ingress_locked(id);
+                policy.set_activation(id.as_str(), activation, pair_loop);
+            }
+            compatible
         };
         current().await?;
         let configured = self.configured_feishu(id, config.clone());
         let (mut channel, contract, ownership) = match configured {
             Ok(candidate) => candidate,
             Err(error) => {
-                if self.contains(id).await { self.stop_channel(id).await?; }
+                if self.contains(id).await {
+                    stop().await?;
+                }
                 return Err(error);
             }
         };
-        let candidate = channel.as_any_mut().and_then(|adapter| adapter.downcast_mut::<FeishuBoundChannel>()).expect("configured Feishu adapter");
-        let incumbent = self.channels.read().await.get(id).map(|entry| entry.channel.clone());
-        let prior = if let Some(incumbent) = &incumbent {
-            incumbent.read().await.as_any().and_then(|adapter| adapter.downcast_ref::<FeishuBoundChannel>())
+        let candidate = channel
+            .as_any_mut()
+            .and_then(|adapter| adapter.downcast_mut::<FeishuBoundChannel>())
+            .expect("configured Feishu adapter");
+        candidate.intent_revision = Some(revision);
+        let incumbent = self
+            .channels
+            .read()
+            .await
+            .get(id)
+            .map(|entry| entry.channel.clone());
+        let prior = if let (true, Some(incumbent)) = (policy_compatible, &incumbent) {
+            incumbent
+                .read()
+                .await
+                .as_any()
+                .and_then(|adapter| adapter.downcast_ref::<FeishuBoundChannel>())
+                .filter(|adapter| adapter.preserves_authorization(candidate))
                 .and_then(|adapter| adapter.artifact().cloned())
         } else { None };
         let preflight = candidate.preflight().await;
@@ -1196,42 +1373,148 @@ impl ChannelRegistry {
             let compatible = if let Some(incumbent) = incumbent {
                 incumbent.read().await.as_any().and_then(|adapter| adapter.downcast_ref::<FeishuBoundChannel>())
                     .is_some_and(|old| old.preserves_authorization(candidate))
-            } else { false };
-            if !compatible && self.contains(id).await { self.stop_channel(id).await?; }
+            } else {
+                false
+            };
+            if compatible && policy_compatible {
+                let _publication = self.lifecycle_sync.lock().await;
+                let saved = source.read().await;
+                if Self::resolve_saved_feishu(&saved, vault, id).as_ref()
+                    != Some(&(declared, config, revision))
+                {
+                    return Err(changed());
+                }
+                if let Some(entry) = self.channels.read().await.get(id) {
+                    entry.runtime.lock().unwrap().feishu_ready_revision = Some(revision);
+                }
+            } else if self.contains(id).await {
+                stop().await?;
+            }
             return Err(error);
         }
+        let candidate_identity = candidate.prepared_artifact().cloned();
         if self.contains(id).await {
-            self.replace_bound_channel(id, channel, contract, ownership, ChannelInitialState::Cold)
-                .await.map_err(|error| ChannelError::Internal(error.to_string()))?;
+            self.replace_bound_channel_at_intent(
+                id,
+                channel,
+                contract,
+                ownership,
+                ChannelInitialState::Cold,
+                Some(revision),
+            )
+            .await
+            .map_err(|error| ChannelError::Internal(error.to_string()))?;
         } else {
             self.publish_bound_channel(channel, contract, ownership, ChannelInitialState::Cold, true)
                 .await.map_err(|error| ChannelError::Internal(error.to_string()))?;
         }
         if let Err(error) = current().await {
-            self.stop_channel(id).await?;
+            stop().await?;
             return Err(error);
         }
-        install_policy();
-        let error = match self.start_channel(id).await {
-            Ok(()) => return Ok(()),
+        let candidate_identity =
+            candidate_identity.expect("successful Feishu preflight verified an artifact");
+        #[cfg(test)]
+        let occupied_port = FEISHU_FALLBACK_FIXTURE
+            .try_with(|fixture| std::net::TcpListener::bind(fixture.1).unwrap())
+            .ok();
+        let activation = self.start_channel(id).await;
+        #[cfg(test)]
+        {
+            drop(occupied_port);
+            if activation.is_err()
+                && FEISHU_FALLBACK_FIXTURE
+                    .try_with(|fixture| fixture.2)
+                    .unwrap_or(false)
+            {
+                let mut saved = source.write().await;
+                saved.channels.get_mut(id.as_str()).unwrap()["enabled"] = false.into();
+                saved.advance_feishu_intent(id.as_str());
+            }
+        }
+        let error = match activation {
+            Ok(()) => {
+                self.feishu_failed_candidates.lock().unwrap().remove(id);
+                return Ok(());
+            }
             Err(error) => error,
         };
-        let Some(prior) = prior else { return Err(error); };
+        let distinct_prior = prior.filter(|artifact| artifact != &candidate_identity);
+        self.feishu_failed_candidates
+            .lock()
+            .unwrap()
+            .insert(id.clone(), candidate_identity);
+        let Some(prior) = distinct_prior else {
+            return Err(error);
+        };
         current().await?;
-        self.stop_channel(id).await?;
+        stop().await?;
         current().await?;
-        let (mut fallback, contract, ownership) = self.configured_feishu(id, config.clone())?;
-        let adapter = fallback.as_any_mut().and_then(|value| value.downcast_mut::<FeishuBoundChannel>())
+        let (_, fallback_config, _) = current().await?;
+        let (mut fallback, contract, ownership) = self.configured_feishu(id, fallback_config)?;
+        let adapter = fallback
+            .as_any_mut()
+            .and_then(|value| value.downcast_mut::<FeishuBoundChannel>())
             .expect("configured Feishu adapter");
+        adapter.intent_revision = Some(revision);
         adapter.select_prior_artifact(&prior);
         adapter.preflight().await?;
-        if adapter.prepared_artifact() != Some(&prior) { return Err(error); }
+        if adapter.prepared_artifact() != Some(&prior) {
+            return Err(ChannelError::Internal(
+                "Feishu fallback artifact changed".into(),
+            ));
+        }
         current().await?;
-        self.replace_bound_channel(id, fallback, contract, ownership, ChannelInitialState::Cold)
-            .await.map_err(|error| ChannelError::Internal(error.to_string()))?;
+        self.replace_bound_channel_at_intent(
+            id,
+            fallback,
+            contract,
+            ownership,
+            ChannelInitialState::Cold,
+            Some(revision),
+        )
+        .await
+        .map_err(|error| ChannelError::Internal(error.to_string()))?;
         current().await?;
         self.start_channel(id).await?;
         Err(error)
+    }
+
+    pub(crate) async fn feishu_activation_status(
+        &self,
+        id: &ChannelId,
+    ) -> Option<serde_json::Value> {
+        fn identity(
+            artifact: &super::interfaces::feishu::process::FeishuArtifactIdentity,
+        ) -> serde_json::Value {
+            serde_json::json!({"revision": artifact.revision, "sha256": hex::encode(artifact.digest)})
+        }
+        let failed = self
+            .feishu_failed_candidates
+            .lock()
+            .unwrap()
+            .get(id)?
+            .clone();
+        let entry = self.channels.read().await.get(id)?.clone();
+        let ChannelRegistration::Bound(bound) = &entry.registration else {
+            return None;
+        };
+        let adapter = entry.channel.read().await;
+        let active = (bound.provider.state() == crate::capability::provider::ProviderState::Ready)
+            .then(|| {
+                adapter
+                    .as_any()?
+                    .downcast_ref::<super::interfaces::feishu::bound::FeishuBoundChannel>()?
+                    .artifact()
+                    .map(identity)
+            })
+            .flatten();
+        Some(serde_json::json!({
+            "failed_candidate": identity(&failed),
+            "failure_phase": "activation",
+            "state": if active.is_some() { "fallback_active" } else { "failed" },
+            "active_artifact": active,
+        }))
     }
 
     pub async fn register_webhook(
@@ -1600,12 +1883,24 @@ impl ChannelRegistry {
         self.channels.read().await.contains_key(id)
     }
 
+    fn management_channel_status(
+        entry: &ChannelRegistrationEntry,
+        channel: &dyn Channel,
+    ) -> ChannelStatus {
+        if matches!(&entry.registration, ChannelRegistration::Bound(bound) if bound.feishu
+            && bound.provider.state() == crate::capability::provider::ProviderState::Starting)
+        {
+            return ChannelStatus::Connecting;
+        }
+        channel.status()
+    }
+
     /// Read either kind of registration without exposing a bound channel handle.
     pub(crate) async fn channel_info(&self, id: &ChannelId) -> Option<ChannelInfo> {
         let entry = self.channels.read().await.get(id).cloned()?;
         let channel = entry.channel.read().await;
         let mut info = channel.info().clone();
-        info.status = channel.status();
+        info.status = Self::management_channel_status(&entry, channel.as_ref());
         Some(info)
     }
 
@@ -1649,7 +1944,7 @@ impl ChannelRegistry {
         for entry in channels.values() {
             let channel = entry.channel.read().await;
             let mut info = channel.info().clone();
-            info.status = channel.status(); // override with live status
+            info.status = Self::management_channel_status(entry, channel.as_ref());
             infos.push(info);
         }
         infos.sort_by(|a, b| {
@@ -1672,7 +1967,7 @@ impl ChannelRegistry {
             let channel = entry.channel.read().await;
             if channel.channel_type() == channel_type {
                 let mut info = channel.info().clone();
-                info.status = channel.status();
+                info.status = Self::management_channel_status(entry, channel.as_ref());
                 infos.push(info);
             }
         }
@@ -3306,7 +3601,322 @@ pub struct ChannelHealthSummary {
 }
 
 #[cfg(test)]
+tokio::task_local! {
+    static FEISHU_FALLBACK_FIXTURE: (std::path::PathBuf, std::net::SocketAddr, bool);
+}
+
+#[cfg(test)]
 mod tests {
+    #[tokio::test]
+    #[ignore = "requires a disposable trusted installed v4 companion bundle"]
+    async fn feishu_failed_candidate_reports_verified_fallback() {
+        use std::{
+            fs,
+            net::{TcpListener, TcpStream},
+            path::PathBuf,
+        };
+        let server = PathBuf::from(std::env::var_os("ALEPH_FEISHU_7A_SERVER").unwrap());
+        let installation = server
+            .parent()
+            .unwrap()
+            .join("../Resources/aleph-providers/feishu");
+        let selector = installation.join("default-revision");
+        let prior = fs::read_to_string(&selector).unwrap();
+        let prior = prior.trim();
+        let candidate = "99.0.0";
+        let candidate_dir = installation.join(candidate);
+        fs::create_dir(&candidate_dir).unwrap();
+        let prior_dir = installation.join(prior);
+        fs::copy(
+            prior_dir.join("aleph-feishu-provider"),
+            candidate_dir.join("aleph-feishu-provider"),
+        )
+        .unwrap();
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&fs::read(prior_dir.join("manifest.json")).unwrap()).unwrap();
+        manifest["revision"] = candidate.into();
+        fs::write(
+            candidate_dir.join("manifest.json"),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        let socket = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = socket.local_addr().unwrap();
+        drop(socket);
+        let id = ChannelId::new("feishu");
+        let mut saved = crate::Config::default();
+        let declaration = serde_json::json!({
+            "app_id": "cli_qa_app", "app_secret": "qa-app-secret", "connection_mode": "webhook",
+            "webhook_host": "127.0.0.1", "webhook_port": address.port(),
+            "verification_token": "fixture-token", "encrypt_key": "fixture-encryption-key",
+        });
+        saved
+            .channels
+            .insert(id.as_str().into(), declaration.clone());
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Arc::new(crate::gateway::security::SharedTokenManager::new(
+            Arc::new(crate::gateway::security::SecurityStore::in_memory().unwrap()),
+            tmp.path().join("test.vault"),
+        ));
+        let registry = Arc::new(
+            ChannelRegistry::new()
+                .with_webhook_ownership(Arc::new(OwnershipTree::new()))
+                .with_feishu_source(
+                    Arc::new(tokio::sync::RwLock::new(saved)),
+                    vault,
+                    Default::default(),
+                ),
+        );
+        let (mut incumbent, contract, ownership) =
+            registry.configured_feishu(&id, declaration).unwrap();
+        incumbent
+            .as_any_mut()
+            .unwrap()
+            .downcast_mut::<crate::gateway::interfaces::feishu::bound::FeishuBoundChannel>()
+            .unwrap()
+            .set_test_server(server.clone());
+        registry
+            .publish_bound_channel(
+                incumbent,
+                contract,
+                ownership,
+                ChannelInitialState::Cold,
+                true,
+            )
+            .await
+            .unwrap();
+        registry.start_channel(&id).await.unwrap();
+        fs::write(&selector, format!("{candidate}\n")).unwrap();
+        let result = FEISHU_FALLBACK_FIXTURE
+            .scope(
+                (server.clone(), address, false),
+                registry.start_configured_feishu(&id),
+            )
+            .await;
+        assert!(result.is_err());
+        let status = registry.feishu_activation_status(&id).await.unwrap();
+        assert_eq!(status["state"], "fallback_active");
+        assert_eq!(status["failure_phase"], "activation");
+        assert_eq!(status["failed_candidate"]["revision"], candidate);
+        assert_eq!(status["active_artifact"]["revision"], prior);
+        assert_eq!(status["active_artifact"]["sha256"], manifest["sha256"]);
+        assert!(TcpStream::connect(address).is_ok());
+        let result = FEISHU_FALLBACK_FIXTURE
+            .scope(
+                (server, address, true),
+                registry.start_configured_feishu(&id),
+            )
+            .await;
+        assert!(result.is_err());
+        let status = registry.feishu_activation_status(&id).await.unwrap();
+        assert_eq!(status["state"], "failed");
+        assert!(status["active_artifact"].is_null());
+        assert!(TcpStream::connect(address).is_err());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ALEPH_FEISHU_7A_SERVER pointing to a trusted installed v4 companion"]
+    async fn feishu_activated_child_cannot_publish_superseded_ready() {
+        exercise_feishu_saved_intent(false, false).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ALEPH_FEISHU_7A_SERVER pointing to a trusted installed v4 companion"]
+    async fn feishu_activated_child_cannot_publish_after_disable_enable_aba() {
+        exercise_feishu_saved_intent(false, true).await;
+    }
+
+    #[tokio::test]
+    #[ignore = "requires ALEPH_FEISHU_7A_SERVER pointing to a trusted installed v4 companion"]
+    async fn feishu_preflight_failure_retires_incumbent_after_policy_downgrade() {
+        exercise_feishu_saved_intent(true, false).await;
+    }
+
+    async fn exercise_feishu_saved_intent(downgrade: bool, reenable: bool) {
+        let server = std::env::var_os("ALEPH_FEISHU_7A_SERVER").unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        drop(listener);
+        let declaration = serde_json::json!({
+            "app_id": "cli_qa_app", "app_secret": "qa-app-secret", "connection_mode": "webhook",
+            "webhook_host": "127.0.0.1", "webhook_port": address.port(),
+            "verification_token": "fixture-token", "encrypt_key": "fixture-encryption-key",
+            "permission_level": "config",
+        });
+        let id = ChannelId::new("feishu");
+        let mut config = crate::Config::default();
+        config
+            .channels
+            .insert(id.as_str().into(), declaration.clone());
+        let config = Arc::new(tokio::sync::RwLock::new(config));
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = Arc::new(crate::gateway::security::SharedTokenManager::new(
+            Arc::new(crate::gateway::security::SecurityStore::in_memory().unwrap()),
+            tmp.path().join("test.vault"),
+        ));
+        let policy = Arc::new(crate::gateway::channel_policy::ChannelPolicyProjection::default());
+        let registry = Arc::new(
+            ChannelRegistry::new()
+                .with_webhook_ownership(Arc::new(OwnershipTree::new()))
+                .with_feishu_source(config.clone(), vault, policy.clone()),
+        );
+        let (mut adapter, contract, ownership) =
+            registry.configured_feishu(&id, declaration).unwrap();
+        let adapter_ref = adapter
+            .as_any_mut()
+            .unwrap()
+            .downcast_mut::<crate::gateway::interfaces::feishu::bound::FeishuBoundChannel>()
+            .unwrap();
+        adapter_ref.set_test_server(server.into());
+        adapter_ref.intent_revision = Some(0);
+        registry
+            .publish_bound_channel(
+                adapter,
+                contract,
+                ownership,
+                ChannelInitialState::Cold,
+                true,
+            )
+            .await
+            .unwrap();
+        let entry = registry.channels.read().await[&id].clone();
+        if downgrade {
+            registry.start_channel(&id).await.unwrap();
+            assert!(std::net::TcpStream::connect(address).is_ok());
+            // Reconciliation resolves the candidate relative to the test executable,
+            // which has no installed Feishu artifact. The incumbent uses the fixture.
+            assert_eq!(
+                registry
+                    .refresh_feishu_providers(Some("feishu"))
+                    .await
+                    .len(),
+                1
+            );
+            assert!(Arc::ptr_eq(&entry, &registry.channels.read().await[&id]));
+            assert!(std::net::TcpStream::connect(address).is_ok());
+            {
+                let mut saved = config.write().await;
+                saved.channels.get_mut(id.as_str()).unwrap()["permission_level"] = "chat".into();
+                saved.advance_feishu_intent(id.as_str());
+            }
+            assert_eq!(
+                registry
+                    .refresh_feishu_providers(Some("feishu"))
+                    .await
+                    .len(),
+                1
+            );
+            assert!(Arc::ptr_eq(&entry, &registry.channels.read().await[&id]));
+            assert_eq!(
+                serde_json::to_value(policy.get(id.as_str()).unwrap().permission_level).unwrap(),
+                "chat"
+            );
+            assert!(std::net::TcpStream::connect(address).is_err());
+            return;
+        }
+        let barrier = Arc::new((tokio::sync::Notify::new(), tokio::sync::Notify::new()));
+        entry.runtime.lock().unwrap().feishu_ready_barrier = Some(barrier.clone());
+        let start = tokio::spawn({
+            let registry = registry.clone();
+            let id = id.clone();
+            async move { registry.start_channel(&id).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(15), barrier.0.notified())
+            .await
+            .unwrap();
+        assert!(std::net::TcpStream::connect(address).is_ok());
+        assert_eq!(
+            registry.channel_info(&id).await.unwrap().status,
+            ChannelStatus::Connecting
+        );
+        {
+            let mut saved = config.write().await;
+            saved.channels.get_mut(id.as_str()).unwrap()["enabled"] = false.into();
+            saved.advance_feishu_intent(id.as_str());
+            if reenable {
+                saved
+                    .channels
+                    .get_mut(id.as_str())
+                    .unwrap()
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("enabled");
+                saved.advance_feishu_intent(id.as_str());
+            }
+        }
+        let disable = (!reenable).then(|| {
+            tokio::spawn({
+                let registry = registry.clone();
+                async move { registry.refresh_feishu_providers(Some("feishu")).await }
+            })
+        });
+        barrier.1.notify_one();
+        assert!(start.await.unwrap().is_err());
+        if let Some(disable) = disable {
+            assert!(disable.await.unwrap().is_empty());
+            assert_eq!(registry.list().await[0].status, ChannelStatus::Disabled);
+        }
+        assert!(std::net::TcpStream::connect(address).is_err());
+        assert!(
+            entry
+                .channel
+                .read()
+                .await
+                .as_any()
+                .and_then(|adapter| adapter
+                    .downcast_ref::<crate::gateway::interfaces::feishu::bound::FeishuBoundChannel>(
+                ))
+                .unwrap()
+                .artifact()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn feishu_saved_intent_detects_disable_enable_aba() {
+        let mut saved = crate::Config::default();
+        let enabled = serde_json::json!({"type": "feishu", "enabled": true});
+        saved.channels.insert("feishu".into(), enabled.clone());
+        let mut disabled = saved.clone();
+        disabled.channels.insert(
+            "feishu".into(),
+            serde_json::json!({"type": "feishu", "enabled": false}),
+        );
+        disabled.inherit_feishu_intent(&saved);
+        let mut reenabled = disabled.clone();
+        reenabled.channels.insert("feishu".into(), enabled);
+        reenabled.inherit_feishu_intent(&disabled);
+        assert_eq!(saved.channels, reenabled.channels);
+        assert_ne!(
+            saved.feishu_intent_revision("feishu"),
+            reenabled.feishu_intent_revision("feishu")
+        );
+    }
+
+    #[test]
+    fn feishu_saved_compatible_replacement_preserves_ingress_authority() {
+        let mut saved = crate::Config::default();
+        let id = "feishu";
+        saved.channels.insert(
+            id.into(),
+            serde_json::json!({"type": "feishu", "app_id": "cli_fixture", "permission_level": "config"}),
+        );
+        let revision = saved.prepare_feishu_intent(id);
+        let receipt = saved.feishu_intent_token(id).unwrap().child_token();
+
+        let mut replacement = saved.clone();
+        replacement.channels.get_mut(id).unwrap()["streaming"] = false.into();
+        replacement.inherit_feishu_intent(&saved);
+        replacement.advance_feishu_activation(id);
+        assert_ne!(replacement.feishu_intent_revision(id), revision);
+        assert!(!receipt.is_cancelled());
+
+        let mut restricted = replacement.clone();
+        restricted.channels.get_mut(id).unwrap()["permission_level"] = "chat".into();
+        restricted.inherit_feishu_intent(&replacement);
+        assert!(receipt.is_cancelled());
+    }
+
     #[tokio::test]
     async fn feishu_production_registration_fences_configured_alias_before_discovery() {
         use crate::gateway::delivery_queue::{DeadLetterReason, DeliveryQueueConfig, DeliveryStore};

@@ -308,6 +308,17 @@ impl ConfigPatcher {
     /// 14. Run post-patch provider health check when `health_check` is set
     /// 15. Return `PatchResult`
     pub async fn apply(&self, request: PatchRequest) -> Result<PatchResult> {
+        self.apply_with_channel_secrets(request, None).await
+    }
+
+    pub(crate) async fn apply_with_channel_secrets(
+        &self,
+        request: PatchRequest,
+        secrets: Option<(
+            &crate::gateway::security::SharedTokenManager,
+            &[crate::gateway::handlers::channel::ChannelSecret],
+        )>,
+    ) -> Result<PatchResult> {
         let mut warnings: Vec<String> = Vec::new();
         let terminal_patch = match request.path.as_str() {
             "policies.terminal.enabled" | "policies.terminal.provider_revision" => true,
@@ -391,7 +402,7 @@ impl ConfigPatcher {
         // changed (the agent asked "is it reachable", not "did I change it").
         // Mirrors openclaw's `respondConfigPatchNoop`, which skips the file
         // write + restart when the merged config diffs to nothing.
-        if diff.is_empty() {
+        if diff.is_empty() && secrets.is_none() {
             let health_check = if request.health_check {
                 Some(self.run_provider_health_check(&request.path).await)
             } else {
@@ -431,7 +442,7 @@ impl ConfigPatcher {
         self.check_conflict().await?;
 
         // 11. Backup snapshot
-        if self.config_path.exists() {
+        if !diff.is_empty() && self.config_path.exists() {
             if let Err(e) = self.backup.create_snapshot(&self.config_path) {
                 warnings.push(format!("Backup warning: {e}"));
             }
@@ -445,7 +456,7 @@ impl ConfigPatcher {
         // latest config, we only mutate the targeted section and preserve
         // concurrent changes to other sections.
         let terminal = self
-            .commit_patch(&request, &top_section, terminal_patch)
+            .commit_patch(&request, &top_section, terminal_patch, secrets)
             .await?;
         self.record_mtime().await;
 
@@ -520,6 +531,10 @@ impl ConfigPatcher {
         request: &PatchRequest,
         top_section: &str,
         terminal_patch: bool,
+        secrets: Option<(
+            &crate::gateway::security::SharedTokenManager,
+            &[crate::gateway::handlers::channel::ChannelSecret],
+        )>,
     ) -> Result<Option<TerminalLiveApply>> {
         let mut config = self.config.write().await;
 
@@ -529,25 +544,31 @@ impl ConfigPatcher {
         self.check_conflict().await?;
 
         let latest_json = config_to_json(&config)?;
-        let mut re_patched = latest_json;
+        let mut re_patched = latest_json.clone();
         set_nested_value(&mut re_patched, &request.path, &request.patch)?;
         // Re-validate the value actually being committed. A concurrent
         // writer may have changed the base between the preview snapshot and
         // now, so `re_patched` can be a different document than the one
         // already validated. Without this, an invalid config could be
         // persisted and installed live under concurrency.
-        let final_config = self.validate_candidate(re_patched)?;
+        let final_config = self.validate_candidate(re_patched.clone())?;
         ensure_offline_stt_unchanged(&config.desktop, &final_config.desktop)?;
         // Commit to disk first; only swap in-memory on success. If the
         // save fails, restore the previous live config so the in-memory
         // state never diverges from what is on disk.
+        if latest_json == re_patched && secrets.is_some() {
+            Self::install_channel_patch_secrets(&mut config, &request.path, secrets)?;
+            return Ok(None);
+        }
         let previous = config.clone();
         *config = final_config;
         if let Err(e) = config.save_incremental_to_file(&self.config_path, &[top_section]) {
             *config = previous;
             return Err(e);
         }
+        config.inherit_feishu_intent(&previous);
         discovery_authority::config_replaced(&previous, &config);
+        Self::install_channel_patch_secrets(&mut config, &request.path, secrets)?;
         // Publish terminal intent before readers can observe the committed settings.
         let current = &config.policies.terminal;
         let pending = terminal_patch
@@ -559,6 +580,39 @@ impl ConfigPatcher {
             (pending || terminal_intent_changed(&previous.policies.terminal, current))
                 .then(|| self.submit_terminal_intent(current)),
         )
+    }
+
+    fn install_channel_patch_secrets(
+        config: &mut Config,
+        path: &str,
+        secrets: Option<(
+            &crate::gateway::security::SharedTokenManager,
+            &[crate::gateway::handlers::channel::ChannelSecret],
+        )>,
+    ) -> Result<()> {
+        let Some((vault, secrets)) = secrets else {
+            return Ok(());
+        };
+        vault
+            .store_secret_batch(
+                secrets
+                    .iter()
+                    .map(|secret| (secret.key.as_str(), secret.value.as_str())),
+            )
+            .map_err(|_| {
+                AlephError::invalid_config("Config applied, but channel credential storage failed")
+            })?;
+        if let Some(id) = path.strip_prefix("channels.") {
+            if config
+                .channels
+                .get(id)
+                .and_then(|value| crate::ChannelInstanceConfig::declared_type(id, value))
+                == Some("feishu")
+            {
+                config.advance_feishu_activation(id);
+            }
+        }
+        Ok(())
     }
 
     fn submit_terminal_intent(&self, terminal: &TerminalConfig) -> TerminalLiveApply {
@@ -785,6 +839,7 @@ impl ConfigPatcher {
                 *config = previous;
                 return Err(e);
             }
+            config.inherit_feishu_intent(&previous);
             discovery_authority::config_replaced(&previous, &config);
             let before = &previous.policies.terminal;
             let after = &config.policies.terminal;

@@ -563,7 +563,11 @@ pub async fn handle_patch_config(
     }
 
     // Delegate to ConfigPatcher (full pipeline: validate, backup, save)
-    let result = match patcher.apply(patch_request).await {
+    let secrets = (!pending_secrets.is_empty()).then_some((&*vault, pending_secrets.as_slice()));
+    let result = match patcher
+        .apply_with_channel_secrets(patch_request, secrets)
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             return JsonRpcResponse::error(
@@ -573,32 +577,6 @@ pub async fn handle_patch_config(
             );
         }
     };
-
-    // Now that the patch is applied, the channel secrets it carried may
-    // become live. A dry run applied nothing, so it must change no
-    // credential either. A failure here is reported as a failure: the
-    // credential stays as it was, so the operator's rotation did not
-    // half-happen, and the error names the field that did not land.
-    if !dry_run {
-        for secret in &pending_secrets {
-            if let Err(e) = vault.store_secret(&secret.key, &secret.value) {
-                tracing::error!(
-                    channel = %secret.key,
-                    field = secret.field,
-                    error = %e,
-                    "Config applied, but the channel secret could not be stored"
-                );
-                return JsonRpcResponse::error(
-                    req.id,
-                    INTERNAL_ERROR,
-                    format!(
-                        "Config applied, but storing the channel secret '{}' failed: {e}",
-                        secret.field
-                    ),
-                );
-            }
-        }
-    }
 
     let feishu_failures = if !dry_run && (path == "channels" || path.starts_with("channels.")) {
         if let Some(registry) = crate::gateway::event_emitter::origin_fanout::channel_registry() {

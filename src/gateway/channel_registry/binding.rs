@@ -389,6 +389,9 @@ fn session_value(session: &SessionKey) -> Value {
 /// Source-owned, bounded in-process bookkeeping, not a discovery catalog.
 #[derive(Default)]
 pub(super) struct EntryRuntime {
+    pub(super) feishu_ready_revision: Option<u64>,
+    #[cfg(test)]
+    pub(super) feishu_ready_barrier: Option<Arc<(tokio::sync::Notify, tokio::sync::Notify)>>,
     pub(super) operation: Option<Arc<()>>,
     pub(super) retiring: bool,
     pub(super) driver: Option<LifecycleDriver>,
@@ -860,6 +863,9 @@ impl super::ChannelRegistry {
             ))
             .cloned()
             .ok_or(ChannelBindingError::NotFound)?;
+        let _saved_policy = self
+            .lock_current_feishu_policy(&entry, &super::ChannelId::new(observation.channel_id()))
+            .await?;
         self.validate_bound_capture(&observation.capture, &entry)?;
         let super::ChannelRegistration::Bound(bound) = &entry.registration else {
             unreachable!()
@@ -1073,6 +1079,21 @@ impl super::ChannelRegistry {
         ownership: Arc<OwnershipTree>,
         initial: ChannelInitialState,
     ) -> Result<super::ChannelId, ChannelBindingError> {
+        self.replace_bound_channel_at_intent(
+            channel_id, channel, contract, ownership, initial, None,
+        )
+        .await
+    }
+
+    pub(super) async fn replace_bound_channel_at_intent(
+        self: &Arc<Self>,
+        channel_id: &super::ChannelId,
+        channel: Box<dyn super::Channel>,
+        contract: ChannelLifecycleContract,
+        ownership: Arc<OwnershipTree>,
+        initial: ChannelInitialState,
+        revision: Option<u64>,
+    ) -> Result<super::ChannelId, ChannelBindingError> {
         let candidate_id = channel.id().clone();
         if candidate_id != *channel_id {
             return Err(ChannelBindingError::InvalidContract);
@@ -1081,6 +1102,7 @@ impl super::ChannelRegistry {
         self.ensure_channel_admission_open()?;
         {
             let _publication = self.lifecycle_sync.lock().await;
+            let _intent = self.lock_feishu_revision(channel_id, revision).await?;
             if let Some(incumbent) = self.channels.read().await.get(channel_id) {
                 if let super::ChannelRegistration::Bound(old) = &incumbent.registration {
                     if old.contract.ingress.is_some()
@@ -1107,6 +1129,7 @@ impl super::ChannelRegistry {
         )?;
         let incumbent = {
             let _publication = self.lifecycle_sync.lock().await;
+            let _intent = self.lock_feishu_revision(channel_id, revision).await?;
             self.begin_bound_retirement_locked(channel_id).await?
         };
         let (receiver, marker) = self.spawn_bound_retirement(&incumbent).await?;
@@ -1119,10 +1142,25 @@ impl super::ChannelRegistry {
         self: &Arc<Self>,
         channel_id: &super::ChannelId,
     ) -> Result<(), ChannelBindingError> {
+        self.unregister_bound_channel_at_intent(channel_id, None)
+            .await
+    }
+
+    pub(super) async fn unregister_bound_channel_at_intent(
+        self: &Arc<Self>,
+        channel_id: &super::ChannelId,
+        revision: Option<u64>,
+    ) -> Result<(), ChannelBindingError> {
         let _source_publication = self.source_publication_sync.lock().await;
         let _ = self.next_bound_revision()?;
         let _ = self.next_bound_descriptor_revision()?;
-        let incumbent = self.begin_bound_retirement(channel_id).await?;
+        let incumbent = {
+            let _publication = self.lifecycle_sync.lock().await;
+            let _intent = self.lock_feishu_revision(channel_id, revision).await?;
+            let entry = self.begin_bound_retirement_locked(channel_id).await?;
+            self.invalidate_bound_ingress_locked(channel_id);
+            entry
+        };
         let (receiver, marker) = self.spawn_bound_retirement(&incumbent).await?;
         self.await_bound_retirement(&incumbent, receiver).await?;
         self.commit_bound_unregistration(channel_id, incumbent, marker)
@@ -1151,14 +1189,23 @@ impl super::ChannelRegistry {
         self.try_advance_descriptor_revision()
     }
 
-    async fn begin_bound_retirement(
+    async fn lock_feishu_revision(
         &self,
         id: &super::ChannelId,
-    ) -> Result<Arc<ChannelRegistrationEntry>, ChannelBindingError> {
-        let _source = self.lifecycle_sync.lock().await;
-        let entry = self.begin_bound_retirement_locked(id).await?;
-        self.invalidate_bound_ingress_locked(id);
-        Ok(entry)
+        revision: Option<u64>,
+    ) -> Result<Option<tokio::sync::RwLockReadGuard<'_, crate::Config>>, ChannelBindingError> {
+        let Some(revision) = revision else {
+            return Ok(None);
+        };
+        let (config, _, _) = self
+            .feishu_source
+            .as_ref()
+            .ok_or(ChannelBindingError::StaleEntry)?;
+        let saved = config.read().await;
+        if saved.feishu_intent_revision(id.as_str()) != revision {
+            return Err(ChannelBindingError::StaleEntry);
+        }
+        Ok(Some(saved))
     }
 
     async fn begin_bound_retirement_locked(
@@ -1469,6 +1516,18 @@ impl super::ChannelRegistry {
         })
     }
 
+    pub(super) async fn wait_for_bound_driver(&self, id: &super::ChannelId) {
+        let driver = self
+            .channels
+            .read()
+            .await
+            .get(id)
+            .and_then(|entry| entry.runtime.lock().unwrap().driver.clone());
+        if let Some(driver) = driver {
+            let _ = driver.await;
+        }
+    }
+
     async fn activate_bound(
         self: &Arc<Self>,
         id: &super::ChannelId,
@@ -1482,6 +1541,9 @@ impl super::ChannelRegistry {
         let super::ChannelRegistration::Bound(bound) = &entry.registration else {
             unreachable!()
         };
+        let mut saved_activation = None;
+        let mut saved_channel_policy = None;
+        let mut is_feishu = false;
         let setup = {
             let mut channel = entry.channel.write().await;
             let inbound = channel.inbound_subscribe();
@@ -1489,10 +1551,29 @@ impl super::ChannelRegistry {
                 .as_any_mut()
                 .and_then(|adapter| adapter.downcast_mut::<FeishuBoundChannel>())
             {
-                if self.feishu_source.is_some()
-                    && !self.saved_feishu_config(id).await.is_some_and(|(_, resolved)| feishu.matches_saved_activation(resolved))
-                {
-                    Err(super::ChannelError::Busy("Feishu saved authorization changed before activation".into()))
+                is_feishu = true;
+                if let Some((config, vault, _)) = &self.feishu_source {
+                    saved_activation = Self::resolve_saved_feishu(&*config.read().await, vault, id)
+                        .filter(|(_, resolved, revision)| {
+                            feishu
+                                .intent_revision
+                                .is_none_or(|expected| expected == *revision)
+                                && feishu.matches_saved_activation(resolved.clone())
+                        });
+                    saved_channel_policy =
+                        saved_activation
+                            .as_ref()
+                            .and_then(|(declared, resolved, _)| {
+                                super::super::channel_policy::parse_channel_activation_policy(
+                                    "feishu", resolved, declared,
+                                )
+                                .ok()
+                            });
+                }
+                if self.feishu_source.is_some() && saved_channel_policy.is_none() {
+                    Err(super::ChannelError::Busy(
+                        "Feishu saved authorization changed before activation".into(),
+                    ))
                 } else {
                     let owner_generation = bound
                         .ownership
@@ -1548,6 +1629,9 @@ impl super::ChannelRegistry {
         let (mut inbound, exit, webhook) = match setup {
             Ok(setup) => setup,
             Err(error) => {
+                if is_feishu {
+                    return Err(self.fail_feishu_start(entry, error).await?);
+                }
                 let _source = self.lifecycle_sync.lock().await;
                 bound.provider.transition(ProviderState::Failed)?;
                 self.notify_bound_change();
@@ -1558,7 +1642,30 @@ impl super::ChannelRegistry {
                 });
             }
         };
+        #[cfg(test)]
+        if is_feishu {
+            let barrier = entry.runtime.lock().unwrap().feishu_ready_barrier.take();
+            if let Some(barrier) = barrier {
+                barrier.0.notify_one();
+                barrier.1.notified().await;
+            }
+        }
         let _source = self.lifecycle_sync.lock().await;
+        let saved_config = if let (Some((config, _, _)), Some((_, _, revision))) =
+            (&self.feishu_source, &saved_activation)
+        {
+            let saved = config.read().await;
+            if saved.feishu_intent_revision(id.as_str()) != *revision {
+                drop(saved);
+                drop(_source);
+                return Err(self
+                    .fail_feishu_start(entry, "Feishu saved intent superseded activation".into())
+                    .await?);
+            }
+            Some(saved)
+        } else {
+            None
+        };
         if let Some((handler, status, health)) = webhook {
             let mounted = if let Some(owner_generation) = bound
                 .ownership
@@ -1587,6 +1694,16 @@ impl super::ChannelRegistry {
                 false
             };
             if !mounted {
+                if is_feishu {
+                    drop(saved_config);
+                    drop(_source);
+                    return Err(self
+                        .fail_feishu_start(
+                            entry,
+                            "could not publish the bound webhook route".into(),
+                        )
+                        .await?);
+                }
                 if exit.is_some() {
                     drop(_source);
                     let stop = entry.channel.write().await.stop().await;
@@ -1615,6 +1732,7 @@ impl super::ChannelRegistry {
         }
         let cancel = tokio_util::sync::CancellationToken::new();
         let cancelled = cancel.clone();
+        let cancel_uncommitted = cancel.clone();
         let source = Arc::downgrade(self);
         let watched_entry = Arc::downgrade(entry);
         let watched_id = id.clone();
@@ -1689,29 +1807,89 @@ impl super::ChannelRegistry {
             .cloned()
             .ok_or(ChannelBindingError::NotFound)?;
         let mut desired = self.desired_state.write().await;
-        bound.provider.with_ready_commit(generation, |_| {
-            let (mut runtime, poisoned) = lock_runtime(entry);
-            if poisoned {
-                return Err(ChannelBindingError::Busy);
+        let commit = || {
+            bound.provider.with_ready_commit(generation, |_| {
+                let (mut runtime, poisoned) = lock_runtime(entry);
+                if poisoned {
+                    return Err(ChannelBindingError::Busy);
+                }
+                if !Arc::ptr_eq(&current, entry)
+                    || !runtime
+                        .operation
+                        .as_ref()
+                        .is_some_and(|active| Arc::ptr_eq(active, marker))
+                {
+                    return Err(ChannelBindingError::StaleEntry);
+                }
+                runtime.forwarder = Some(OwnedForwarder { cancel, task });
+                runtime.feishu_ready_revision =
+                    saved_activation.as_ref().map(|(_, _, revision)| *revision);
+                runtime.residual.unjoined_forwarder = true;
+                runtime.operation = None;
+                // The current driver ends without any more I/O; retain its handle
+                // until stop joins it (or a later management call observes it).
+                desired.insert(id.clone(), super::DesiredChannelState::Running);
+                Ok(())
+            })
+        };
+        let committed = match (
+            &self.feishu_source,
+            saved_config.as_deref(),
+            &saved_activation,
+        ) {
+            (Some((_, vault, policy)), Some(saved), Some(expected)) => {
+                vault.with_secret_reader(|read| {
+                    if Self::resolve_saved_feishu_with(saved, id, read).as_ref() != Some(expected) {
+                        Err(ChannelBindingError::StaleEntry)
+                    } else {
+                        commit()?;
+                        if let Some((activation, pair_loop)) = saved_channel_policy {
+                            policy.set_activation(id.as_str(), activation, pair_loop);
+                        }
+                        Ok(())
+                    }
+                })
             }
-            if !Arc::ptr_eq(&current, entry)
-                || !runtime
-                    .operation
-                    .as_ref()
-                    .is_some_and(|active| Arc::ptr_eq(active, marker))
-            {
-                return Err(ChannelBindingError::StaleEntry);
+            _ => commit(),
+        };
+        if let Err(error) = committed {
+            cancel_uncommitted.cancel();
+            if !is_feishu {
+                return Err(error);
             }
-            runtime.forwarder = Some(OwnedForwarder { cancel, task });
-            runtime.residual.unjoined_forwarder = true;
-            runtime.operation = None;
-            // The current driver ends without any more I/O; retain its handle
-            // until stop joins it (or a later management call observes it).
-            desired.insert(id.clone(), super::DesiredChannelState::Running);
-            Ok(())
-        })?;
+            self.webhook_mounts.unmount_channel(id).await;
+            drop(desired);
+            drop(saved_config);
+            drop(_source);
+            return Err(self.fail_feishu_start(entry, error.to_string()).await?);
+        }
         self.notify_bound_change();
         Ok(())
+    }
+
+    async fn fail_feishu_start(
+        &self,
+        entry: &ChannelRegistrationEntry,
+        error: String,
+    ) -> Result<ChannelBindingError, ChannelBindingError> {
+        let super::ChannelRegistration::Bound(bound) = &entry.registration else {
+            unreachable!()
+        };
+        let stop = entry.channel.write().await.stop().await;
+        let _source = self.lifecycle_sync.lock().await;
+        bound
+            .provider
+            .transition(crate::capability::provider::ProviderState::Failed)?;
+        let mut runtime = entry.runtime.lock().unwrap();
+        runtime.residual.transport_may_be_live = stop.is_err();
+        self.notify_bound_change();
+        Ok(ChannelBindingError::Runtime {
+            phase: ChannelRuntimePhase::Start,
+            error: stop
+                .err()
+                .map_or(error.clone(), |stop| format!("{error}; cleanup: {stop}")),
+            residual: runtime.residual.clone(),
+        })
     }
 
     async fn fail_bound_transport(
@@ -1818,7 +1996,16 @@ impl super::ChannelRegistry {
         self: &Arc<Self>,
         id: &super::ChannelId,
     ) -> Result<LifecycleResult, ChannelBindingError> {
+        self.stop_bound_channel_at_intent(id, None).await
+    }
+
+    pub(super) async fn stop_bound_channel_at_intent(
+        self: &Arc<Self>,
+        id: &super::ChannelId,
+        revision: Option<u64>,
+    ) -> Result<LifecycleResult, ChannelBindingError> {
         let _source = self.lifecycle_sync.lock().await;
+        let _intent = self.lock_feishu_revision(id, revision).await?;
         let (entry, marker) = self.admit_bound_stop(id).await?;
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let source = self.clone();
