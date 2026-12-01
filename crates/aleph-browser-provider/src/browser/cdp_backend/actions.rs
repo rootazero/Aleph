@@ -1748,6 +1748,15 @@ pub(super) async fn drag(
         )
         .await?;
     }
+    // Chromium first dispatches dragenter at the destination. A further
+    // move lets the destination accept the drop in its dragover handler.
+    send_mouse(
+        be,
+        &handle,
+        &session,
+        &mouse(input::MouseType::Moved, tx, ty, 0),
+    )
+    .await?;
     send_mouse(
         be,
         &handle,

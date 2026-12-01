@@ -742,7 +742,12 @@ fn classify_failure(
         // failure would be its own small lie.
         BrowserError::ActionFailed(detail.trim().to_string())
     } else {
-        BrowserError::PlaywrightCliError(format!("exit {exit_code}: {detail}"))
+        let error = if detail.trim().is_empty() {
+            parse_error_section(stdout).unwrap_or_default()
+        } else {
+            detail.trim().to_string()
+        };
+        BrowserError::PlaywrightCliError(format!("exit {exit_code}: {error}"))
     }
 }
 
@@ -1213,6 +1218,16 @@ mod tests {
     fn test_classify_stderr_generic() {
         let err = classify_failure("", "something else", 2, "foo", 5000);
         assert!(matches!(err, BrowserError::PlaywrightCliError(_)));
+    }
+
+    #[test]
+    fn nonzero_exit_preserves_a_stdout_error_section() {
+        let stdout = "### Error\nError: No file chooser visible\n### Snapshot\nPage content";
+        let err = classify_failure(stdout, "", 1, "foo", 5000);
+        assert_eq!(
+            err.to_string(),
+            "Playwright CLI error: exit 1: Error: No file chooser visible"
+        );
     }
 
     #[test]

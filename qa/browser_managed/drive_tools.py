@@ -448,8 +448,9 @@ async def scenario_tools(rpc, led, args):
 
     # ---- exec --------------------------------------------------------------
     led.log("\n--- browser_exec (multi-step procedure) ---")
-    ok, res = await p.call("browser_navigate", url=args.page_url)
-    led.check("the procedure starts on a fresh document", ran(ok, res))
+    ok, res = await p.call("browser_navigate", action={"goto": {"url": args.page_url}})
+    led.check("the procedure navigates to the fixture", ran(ok, res), json.dumps(res)[:200])
+    await p.effect("the procedure starts on a fresh document", "#clicked", "clicked:no")
     ok, snap, _ = await p.snapshot()
     go_ref = ref_for(snap, "Go button")
     led.check("the procedure receives a fresh button ref", ok and bool(go_ref))

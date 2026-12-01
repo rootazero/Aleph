@@ -19,6 +19,8 @@ enabled = true
 
 `general.browser` 继续配置 profile、driver、engine 和网络策略。省略 `provider_revision` 时使用已验证的安装默认版本。启用允许下一次执行启动 Provider，停用会关闭接纳并回收该代。`browser_config.update` 与 `config.reload` 分别报告保存和活跃代应用的结果。闲置判定同时检查 Gateway 持有者与 Provider 报告的资源占用。 / `general.browser` owns profiles, drivers, engines, and network policy. An omitted revision uses the verified installation's default selector. Enabling allows the next execution to start the provider. Disabling closes admission and reclaims the generation. `browser_config.update` and `config.reload` report persistence and application to the active generation. Idle reclamation checks both Gateway holders and provider-reported demand. [Config handler](../../src/gateway/handlers/browser_config.rs) · [Config patcher](../../src/config/patcher.rs) · [Packaging](RELEASE.md)
 
+macOS 上 Chrome DevTools MCP 需要显式提供已启动浏览器的 `--browser-url` 或 `--ws-endpoint`，并关闭 `--autoConnect`，以便 Provider 始终能确认自己管理的进程范围。 / On macOS, Chrome DevTools MCP requires `--browser-url` or `--ws-endpoint` for a browser already running, with `--autoConnect` off, so the provider can verify which processes it owns. [Chrome MCP attachment](../../crates/aleph-browser-provider/src/browser/chrome_mcp.rs)
+
 请求绑定已授权的 profile 和代际。控制通道有序，独立 bulk 通道运送可跳帧的画面和经大小与摘要校验的文件。若请求可能已派发而回复丢失，工具返回 `OutcomeUnknown`，由调用方决定如何查证效果。 / Requests bind the authorized profile and generation. An ordered control channel carries replies and lifecycle events. A separate bulk channel carries frames and size- and digest-verified artifacts. A lost reply after possible dispatch yields `OutcomeUnknown` so the caller can verify the effect. [Wire protocol](../../crates/aleph-browser-provider-ipc/) · [Core client](../../src/browser/provider_call.rs)
 
 ## 验证入口 / Verification entry points
