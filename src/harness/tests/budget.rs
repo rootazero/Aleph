@@ -893,3 +893,67 @@ fn the_harness_line_budget_does_not_grow() {
          per file: {per_file:#?}"
     );
 }
+
+/// Production mentions of a concrete backend that exist today, per file. All of
+/// them are `crate::builtin_tools::bash_jsonl`; the loop should reach tools only
+/// through `ToolService`.
+///
+/// The comparison is equality, so removing a mention also has to remove it here.
+const BACKEND_EXCEPTIONS: [(&str, usize); 4] = [
+    ("src/harness/agent.rs", 1),
+    ("src/harness/agent/act.rs", 2),
+    ("src/harness/agent/guardrails.rs", 1),
+    ("src/harness/agent/think.rs", 2),
+];
+
+/// Count path mentions of a concrete backend module in a file's production lines.
+fn backend_mentions(body: &str) -> usize {
+    const BACKENDS: [&str; 4] = [
+        "crate::builtin_tools",
+        "crate::capability",
+        "crate::gateway",
+        "crate::extension",
+    ];
+    body.lines()
+        .take(budgeted_lines(body))
+        .filter(|line| !line.trim_start().starts_with("//"))
+        .map(|line| {
+            BACKENDS
+                .iter()
+                .flat_map(|backend| {
+                    line.match_indices(backend)
+                        .map(|(at, _)| &line[at + backend.len()..])
+                })
+                // `crate::extension_points` is a different module.
+                .filter(|rest| !rest.starts_with(|c: char| c.is_alphanumeric() || c == '_'))
+                .count()
+        })
+        .sum()
+}
+
+/// The loop core must stay independent of concrete backends, so a capability can
+/// be replaced or withdrawn without editing the loop.
+///
+/// Scope: this reads path text. It does not see a backend reached through a
+/// re-export, nor one inside a braced `use crate::{..}` import.
+#[test]
+fn the_harness_names_no_concrete_backend() {
+    let root = repo_root();
+    let found: Vec<(&str, usize)> = BUDGETED
+        .into_iter()
+        .filter_map(|rel| {
+            let body = std::fs::read_to_string(root.join(rel))
+                .unwrap_or_else(|e| panic!("cannot read {rel}: {e}"));
+            let mentions = backend_mentions(&body);
+            (mentions > 0).then_some((rel, mentions))
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+
+    assert_eq!(
+        found,
+        BACKEND_EXCEPTIONS.to_vec(),
+        "src/harness/ names a concrete backend. Shrink BACKEND_EXCEPTIONS, never grow it."
+    );
+}
