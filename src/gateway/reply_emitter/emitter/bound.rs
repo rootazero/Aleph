@@ -4,15 +4,15 @@ use tracing::warn;
 use super::super::sanitize::sanitize_llm_output;
 use super::ReplyEmitter;
 use crate::gateway::channel::{ChannelError, OutboundMessage};
+use crate::gateway::channel_registry::binding::BoundObservation;
 use crate::gateway::channel_registry::binding::reply_stream::{
     BoundReplyStream, BoundReplyTarget, StreamCleanupOutcome, StreamSettlement, StreamTextOutcome,
 };
-use crate::gateway::channel_registry::binding::BoundObservation;
 use crate::gateway::channel_registry::{QueueDisposition, SendReport};
 use crate::gateway::event_emitter::EventEmitError;
 use crate::sync_primitives::Ordering;
 
-pub(super) struct BoundReplyDelivery {
+pub(in crate::gateway::reply_emitter) struct BoundReplyDelivery {
     pub(super) observation: BoundObservation,
     stream: Mutex<StreamState>,
 }
@@ -140,9 +140,9 @@ impl ReplyEmitter {
         let settlement = match stream {
             StreamState::Pending | StreamState::Ordinary => {
                 if !clean_text.is_empty() && self.should_voice().await {
-                    self.send_as_voice(&clean_text).await;
+                    let voice_delivery = self.send_as_voice(&clean_text).await;
                     self.deliver_run_media().await;
-                    return Ok(());
+                    return voice_delivery.map_err(EventEmitError::from);
                 }
                 StreamSettlement {
                     text: StreamTextOutcome::CardAbsent,
