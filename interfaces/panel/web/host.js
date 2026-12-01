@@ -114,7 +114,124 @@ function voiceTurnKey(id) {
   return uuid.replace(/-/g, "").toLowerCase();
 }
 
+const VIEWER_ASSET_PATH = "/v1/panel/viewer.html";
+const VIEWER_PAGE_PATH = "/viewer/browser";
+
+function createViewerHost(player, env) {
+  const { location } = env;
+  const lifetime = new env.AbortController();
+  let socket = null;
+  let timer = null;
+  let initialized = false;
+  let streamed = false;
+
+  function stop(notify) {
+    if (lifetime.signal.aborted) return;
+    lifetime.abort();
+    env.clearTimeout(timer);
+    if (socket) {
+      socket.onopen = socket.onmessage = socket.onclose = socket.onerror = null;
+      socket.close();
+      socket = null;
+    }
+    if (notify) player.hostEvent("aleph.viewer.closed", null);
+  }
+  env.addEventListener("pagehide", () => stop(true), { once: true });
+
+  async function request({ url, body, timeout, limit }) {
+    const endpoint = new URL(url);
+    if (endpoint.origin !== location.origin || endpoint.search || endpoint.hash || endpoint.username || endpoint.password ||
+        ![`${VIEWER_PAGE_PATH}/consume`, `${VIEWER_PAGE_PATH}/exchange`].includes(endpoint.pathname)) {
+      throw new Error("invalid Viewer endpoint");
+    }
+    const deadline = env.AbortSignal.any([lifetime.signal, env.AbortSignal.timeout(timeout)]);
+    const response = await env.fetch(endpoint.href, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      credentials: "omit", redirect: "error", referrerPolicy: "no-referrer", cache: "no-store", signal: deadline,
+    });
+    if (!response.ok) {
+      await response.body?.cancel();
+      return { status: response.status, body: "" };
+    }
+    const reader = response.body?.getReader();
+    if (!reader) throw new Error("missing Viewer response body");
+    const decoder = new env.TextDecoder("utf-8", { fatal: true });
+    let received = 0;
+    let text = "";
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) return { status: response.status, body: text + decoder.decode() };
+        received += chunk.value.byteLength;
+        if (received > limit) {
+          await reader.cancel();
+          return { status: 413, body: "" };
+        }
+        text += decoder.decode(chunk.value, { stream: true });
+      }
+    } finally {
+      reader.releaseLock();
+    }
+  }
+
+  function stream({ url, hello, timeout, binaryLimit, textLimit }) {
+    if (streamed || lifetime.signal.aborted || url !== `${location.origin.replace(/^http/, "ws")}${VIEWER_PAGE_PATH}/ws`) {
+      throw new Error("invalid Viewer WebSocket");
+    }
+    streamed = true;
+    socket = new env.WebSocket(url);
+    socket.binaryType = "arraybuffer";
+    timer = env.setTimeout(() => stop(true), timeout);
+    socket.onopen = () => {
+      try {
+        socket.send(hello);
+      } catch {
+        stop(true);
+      } finally {
+        hello = null;
+      }
+    };
+    socket.onclose = socket.onerror = () => stop(true);
+    socket.onmessage = ({ data }) => {
+      if (typeof data === "string") {
+        if (data.length > textLimit) stop(true);
+        else player.hostEvent("aleph.viewer.text", data);
+        return;
+      }
+      if (!(data instanceof env.ArrayBuffer) || data.byteLength === 0 || data.byteLength > binaryLimit) return;
+      const bytes = new Uint8Array(data);
+      let binary = "";
+      for (let offset = 0; offset < bytes.length; offset += 8192) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+      }
+      player.hostEvent("aleph.viewer.frame", env.btoa(binary));
+    };
+  }
+
+  return {
+    async call(name, data) {
+      switch (name) {
+        case "aleph.appSurface": return "viewer";
+        case "aleph.viewer.begin": {
+          if (initialized) return null;
+          initialized = true;
+          const fragment = location.search ? "" : location.hash;
+          env.history.replaceState(null, "", VIEWER_PAGE_PATH);
+          return { origin: location.origin, fragment };
+        }
+        case "aleph.viewer.request": return request(data);
+        case "aleph.viewer.stream": stream(data); return null;
+        case "aleph.viewer.authenticated": env.clearTimeout(timer); return null;
+        case "aleph.viewer.stop": stop(false); return null;
+        default: throw new Error(`no Viewer host function ${name}`);
+      }
+    },
+    post() {},
+  };
+}
+
 export async function createHost(player, env = globalThis) {
+  if (env.location?.pathname === VIEWER_ASSET_PATH) return createViewerHost(player, env);
   // Without a page origin or WebSocket (an embedding runtime that is not a
   // browser) the host loads, reports "unavailable" and never connects.
   const supported = typeof env.WebSocket === "function" && typeof env.location?.origin === "string";
@@ -567,6 +684,8 @@ export async function createHost(player, env = globalThis) {
   return {
     call(name, data) {
       switch (name) {
+        case "aleph.appSurface":
+          return Promise.resolve("panel");
         case "aleph.rpc":
           return rpc(data);
         case "aleph.pair":

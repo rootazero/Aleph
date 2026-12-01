@@ -1,3 +1,4 @@
+pub mod browser_viewer;
 pub mod connection;
 pub mod markdown_stream;
 pub mod nebula;

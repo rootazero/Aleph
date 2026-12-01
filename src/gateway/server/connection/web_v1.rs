@@ -448,9 +448,14 @@ async fn bundled_panel_file(path: &str) -> Response {
 
 /// Static TSX Panel package at the same HTTPS origin as Web v1.
 fn panel_routes(dir: Option<&Path>) -> Router {
-    let router = Router::new();
+    let router = Router::new().route("/viewer/browser", get(viewer_panel_entry));
     let router = if let Some(dir) = dir {
-        router.nest_service("/v1/panel", tower_http::services::ServeDir::new(dir))
+        router
+            .route_service(
+                "/v1/panel/viewer.html",
+                tower_http::services::ServeFile::new(dir.join("index.html")),
+            )
+            .nest_service("/v1/panel", tower_http::services::ServeDir::new(dir))
     } else {
         #[cfg(feature = "bundled-web-panel")]
         let router = router
@@ -459,6 +464,7 @@ fn panel_routes(dir: Option<&Path>) -> Router {
                 get(|| async { Redirect::temporary("/v1/panel/") }),
             )
             .route("/v1/panel/", get(|| bundled_panel_file("index.html")))
+            .route("/v1/panel/viewer.html", get(|| bundled_panel_file("index.html")))
             .route(
                 "/v1/panel/{*path}",
                 get(|axum::extract::Path(path): axum::extract::Path<String>| async move {
@@ -481,6 +487,18 @@ fn panel_routes(dir: Option<&Path>) -> Router {
                 response
             },
         ))
+}
+
+async fn viewer_panel_entry(
+    query: Option<Extension<crate::gateway::middleware::redact_query::RedactedQuery>>,
+) -> Response {
+    if query.is_some() {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    (
+        [(header::REFERRER_POLICY, "no-referrer"), (header::CACHE_CONTROL, "no-store")],
+        Redirect::temporary("/v1/panel/viewer.html"),
+    ).into_response()
 }
 
 fn same_origin<'a>(headers: &'a HeaderMap, uri: &Uri) -> Option<&'a str> {
