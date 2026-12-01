@@ -252,6 +252,10 @@ pub enum SandboxEvent {
         id: ExecutionId,
         stream: OutputStream,
     },
+    ManagedReaped {
+        id: ExecutionId,
+        exit_code: Option<i32>,
+    },
     Finished {
         id: ExecutionId,
         completion: Completion,

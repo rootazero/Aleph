@@ -678,18 +678,20 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         // policy (e.g. a future caller using OsSandboxProfile in a
         // non-bwrap path).
         let init_policy_json = profile.linux_init_policy.as_deref();
-        if init_policy_json.is_some() {
-            let aleph_exe = std::env::current_exe()
-                .and_then(std::fs::canonicalize)
-                .map_err(|e| {
-                    SandboxError::ExecutionFailed(format!(
-                        "cannot determine Sandbox provider path: {e}"
-                    ))
-                })?;
-            bwrap_args.push("--ro-bind".into());
-            bwrap_args.push(aleph_exe.to_string_lossy().into_owned());
+        let init_binary = if init_policy_json.is_some() {
+            use std::os::fd::AsRawFd;
+            let binary = open_running_sandbox_init().map_err(|error| {
+                SandboxError::ExecutionFailed(format!(
+                    "cannot open running Sandbox provider: {error}"
+                ))
+            })?;
+            bwrap_args.push("--ro-bind-fd".into());
+            bwrap_args.push(binary.as_raw_fd().to_string());
             bwrap_args.push("/aleph-sandbox-init".into());
-        }
+            Some(binary)
+        } else {
+            None
+        };
 
         debug!(
             "running bubblewrap with {} profile arguments",
@@ -732,6 +734,20 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
             // against future code paths that bypass that.
             .kill_on_drop(true);
 
+        if let Some(binary) = &init_binary {
+            use std::os::fd::AsRawFd;
+            let fd = binary.as_raw_fd();
+            // SAFETY: the descriptor remains owned through spawn and the
+            // child callback only clears CLOEXEC on its inherited copy.
+            unsafe {
+                cmd.pre_exec(move || {
+                    if libc::fcntl(fd, libc::F_SETFD, 0) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+        }
         self.apply_no_new_privs(&mut cmd);
         if let Some(mb) = profile.max_memory_mb {
             Self::apply_memory_rlimit(&mut cmd, mb);
@@ -790,7 +806,7 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
         // which rmdir's the cgroup directory — only fires after the
         // child has been reaped by the helper.
         if let Some(control) = lifecycle {
-            control.ready();
+            control.ready().await;
         }
         run_child_with_drain(child, stdin, timeout, max_output_bytes, lifecycle).await
     }
@@ -798,10 +814,24 @@ impl OsSandboxDriverTrait for BubblewrapDriver {
 
 mod jsonl;
 
+fn open_running_sandbox_init() -> std::io::Result<std::fs::File> {
+    std::fs::File::open("/proc/self/exe")
+}
+
 impl Default for BubblewrapDriver {
     fn default() -> Self {
         Self::new()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn linux_init_uses_the_running_executable_inode() {
+    use std::os::unix::fs::MetadataExt;
+    let pinned = open_running_sandbox_init().unwrap();
+    let running = std::fs::metadata("/proc/self/exe").unwrap();
+    let pinned = pinned.metadata().unwrap();
+    assert_eq!((pinned.dev(), pinned.ino()), (running.dev(), running.ino()));
 }
 
 #[cfg(test)]

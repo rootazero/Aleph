@@ -22,7 +22,9 @@ pub struct Reports {
     pub disconnected: CancellationToken,
     #[cfg(target_os = "linux")]
     pub descriptors: std::sync::Arc<
-        Mutex<std::sync::Arc<aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket>>,
+        tokio::sync::Mutex<
+            std::sync::Arc<aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket>,
+        >,
     >,
 }
 
@@ -103,51 +105,58 @@ impl ShellLifecycle {
         SandboxError::ExecutionFailed("shell launch cancelled".into())
     }
 
-    pub fn ready(&self) {
+    pub async fn ready(&self) {
         self.phase.store(RUNNING, Ordering::Release);
         if let Some(reports) = &self.reports {
-            if reports
-                .out
-                .control
-                .try_send(SandboxEvent::Ready {
-                    id: reports.id,
-                    service_pid: None,
-                })
-                .is_err()
-            {
-                reports.disconnected.cancel();
+            tokio::select! {
+                _ = self.cancelled() => {},
+                _ = reports.disconnected.cancelled() => {},
+                _ = tokio::time::sleep_until(reports.deadline) => {},
+                _ = reports.out.control.send(SandboxEvent::Ready { id: reports.id, service_pid: None }) => {},
             }
         }
     }
 
     #[cfg(target_os = "linux")]
-    pub fn ready_with_input(&self, writer: std::fs::File) -> std::io::Result<()> {
+    pub async fn ready_with_input(&self, writer: std::fs::File) -> std::io::Result<()> {
         use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
-
-        let _fence = self
-            .spawn_fence
-            .lock()
-            .unwrap_or_else(|err| err.into_inner());
-        if self.cancellation_requested() || self.phase.load(Ordering::Acquire) != SPAWNED {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::Interrupted,
-                "shell not starting",
-            ));
-        }
+        let interrupted =
+            || std::io::Error::new(std::io::ErrorKind::Interrupted, "shell not starting");
         let reports = self
             .reports
             .as_ref()
             .ok_or_else(|| std::io::Error::other("missing fixed stdin descriptor route"))?;
-        // The descriptor and its readiness frame must have the same order,
-        // even when different native jobs become ready concurrently.
-        let descriptors = reports
-            .descriptors
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        descriptors.send(RecordKind::FixedStdin, reports.id, &writer)?;
-        drop(writer);
-        self.ready();
-        Ok(())
+        let send = async {
+            let descriptors = reports.descriptors.lock().await;
+            let permit = reports
+                .out
+                .control
+                .reserve()
+                .await
+                .map_err(std::io::Error::other)?;
+            let _fence = self
+                .spawn_fence
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            if self.cancellation_requested() || self.phase.load(Ordering::Acquire) != SPAWNED {
+                return Err(interrupted());
+            }
+            descriptors.send(RecordKind::FixedStdin, reports.id, &writer)?;
+            drop(writer);
+            self.phase.store(RUNNING, Ordering::Release);
+            permit.send(SandboxEvent::Ready {
+                id: reports.id,
+                service_pid: None,
+            });
+            Ok(())
+        };
+        tokio::select! {
+            biased;
+            _ = self.cancelled() => Err(interrupted()),
+            _ = reports.disconnected.cancelled() => Err(interrupted()),
+            _ = tokio::time::sleep_until(reports.deadline) => Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "fixed stdin readiness deadline elapsed")),
+            result = send => result,
+        }
     }
 
     #[cfg(target_os = "linux")]
@@ -167,13 +176,17 @@ impl ShellLifecycle {
                 .send(SandboxEvent::InputRetired { id: reports.id })
                 .await
                 .map_err(std::io::Error::other)?;
-            self.input_closed.cancelled().await;
-            Ok::<(), std::io::Error>(())
+            tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                self.input_closed.cancelled(),
+            )
+            .await
+            .map_err(std::io::Error::other)
         };
         tokio::select! {
             _ = reports.disconnected.cancelled() => {},
-            receipt = tokio::time::timeout(std::time::Duration::from_millis(500), retirement) => {
-                if !matches!(receipt, Ok(Ok(()))) { reports.disconnected.cancel(); }
+            receipt = retirement => {
+                if receipt.is_err() { reports.disconnected.cancel(); }
             }
         }
     }

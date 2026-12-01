@@ -1117,7 +1117,7 @@ impl OsSandboxDriverTrait for SeatbeltDriver {
             None => spawn(),
         }?;
         if let Some(control) = lifecycle {
-            control.ready();
+            control.ready().await;
         }
 
         // Helper owns stdin write, output drain, timeout-with-kill, and

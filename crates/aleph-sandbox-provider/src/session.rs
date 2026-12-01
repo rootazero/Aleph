@@ -81,7 +81,7 @@ where
         }
     });
     #[cfg(target_os = "linux")]
-    let reports_descriptors = Arc::new(std::sync::Mutex::new(descriptors.clone()));
+    let reports_descriptors = Arc::new(tokio::sync::Mutex::new(descriptors.clone()));
     let mut sequence = Sequence::new(generation);
     let mut jobs: HashMap<ExecutionId, Job> = HashMap::new();
     let mut running = JoinSet::new();
@@ -106,9 +106,6 @@ where
         match request {
             SandboxRequest::Stop { generation: target } if target == generation => break Ok(true),
             SandboxRequest::Execute { id, plan } if sequence.admit(id) => {
-                if jobs.len() >= aleph_sandbox_provider_ipc::QUEUE_FRAMES {
-                    break Err(invalid("sandbox execution capacity exhausted"));
-                }
                 let fixed = plan.mode == ExecutionMode::FixedJsonl;
                 let workspace = if fixed {
                     #[cfg(target_os = "linux")]
@@ -355,12 +352,7 @@ async fn run_job(
         if plan.live_output {
             let (stdout, stdout_events) = mpsc::channel(1);
             let (stderr, stderr_events) = mpsc::channel(1);
-            let reports = output.clone();
-            let execution = LIVE_TAIL.scope(Arc::new(LiveTail::reporter([stdout, stderr], move |pid| {
-                if reports.out.control.try_send(SandboxEvent::LivePid { id: reports.id, pid }).is_err() {
-                    reports.disconnected.cancel();
-                }
-            })), execute);
+            let execution = LIVE_TAIL.scope(Arc::new(LiveTail::reporter([stdout, stderr], output.id, output.out.control.clone())), execute);
             let pump = |stream, mut receiver: mpsc::Receiver<StreamChunk>| {
                 let output = &output;
                 let control = &control;
@@ -464,7 +456,7 @@ async fn run_managed(
     if control.cancellation_requested() {
         return Err(control.cancel_before_spawn());
     }
-    let mut child = driver
+    let child = driver
         .spawn_managed(
             &plan.program,
             &plan.args,
@@ -474,6 +466,15 @@ async fn run_managed(
             Some(control),
         )
         .await?;
+    supervise_managed(child, stdin, output, control).await
+}
+
+async fn supervise_managed(
+    mut child: crate::sandbox::managed::ManagedChild,
+    stdin: &mut mpsc::Receiver<Option<StreamChunk>>,
+    output: &Output,
+    control: &ShellLifecycle,
+) -> Result<SandboxOutput, SandboxError> {
     let input_finished = CancellationToken::new();
     let id = output.id;
     let service_pid = child.process.service_pid();
@@ -527,6 +528,12 @@ async fn run_managed(
         match result {
             Ok(exit) => {
                 control.reaped(control.cancellation_requested());
+                // Exit proof follows Ready on the control lane independently
+                // of outstanding output credit and stream EOF.
+                tokio::select! {
+                    _ = output.disconnected.cancelled() => {},
+                    _ = output.out.control.send(SandboxEvent::ManagedReaped { id, exit_code: exit.code }) => {},
+                }
                 Ok(exit)
             }
             Err(error) => {
@@ -690,4 +697,107 @@ fn timeout_before_spawn(timeout: Duration) -> SandboxError {
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sandbox::managed::{ManagedChild, TokioManagedProcess};
+    use std::process::Stdio;
+    use tokio::process::Command;
+
+    #[tokio::test]
+    async fn managed_os_wait_precedes_credited_stdout_stderr_and_eof() {
+        let id = ExecutionId {
+            generation: 1,
+            sequence: 1,
+        };
+        let (out, frames) = outbound();
+        let (writer, mut reader) = tokio::io::duplex(1024);
+        let writer = tokio::spawn(frames.write_to(writer));
+        let output = Output::new(id, out, CancellationToken::new());
+        output
+            .credit(OutputStream::Stdout)
+            .acquire()
+            .await
+            .unwrap()
+            .forget();
+        output
+            .credit(OutputStream::Stderr)
+            .acquire()
+            .await
+            .unwrap()
+            .forget();
+        let control = ShellLifecycle::default();
+        let (_send, mut stdin) = mpsc::channel(1);
+        #[cfg(windows)]
+        let (program, args) = (
+            "cmd.exe",
+            ["/C", "echo stdout& echo stderr 1>&2& exit /b 17"],
+        );
+        #[cfg(not(windows))]
+        let (program, args) = ("/bin/sh", ["-c", "echo stdout; echo stderr >&2; exit 17"]);
+        let mut command = Command::new(program);
+        command
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .kill_on_drop(true);
+        let child = control
+            .spawn(|| {
+                command
+                    .spawn()
+                    .map_err(|error| SandboxError::Io(error.to_string()))
+            })
+            .unwrap();
+        let pid = child.id().unwrap();
+        let child = ManagedChild {
+            process: Box::new(TokioManagedProcess::new(child).unwrap()),
+            keepalive: None,
+        };
+        let run = supervise_managed(child, &mut stdin, &output, &control);
+        let frames = async {
+            assert!(
+                matches!(read_frame(&mut reader).await.unwrap(), Some(SandboxEvent::Ready { id: actual, service_pid: Some(actual_pid) }) if actual == id && actual_pid == pid)
+            );
+            assert!(
+                matches!(read_frame(&mut reader).await.unwrap(), Some(SandboxEvent::ManagedReaped { id: actual, exit_code: Some(17) }) if actual == id)
+            );
+            for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+                output.credit(stream).add_permits(1);
+            }
+            let mut eof = [false; 2];
+            let mut bytes = [Vec::new(), Vec::new()];
+            while eof != [true; 2] {
+                match read_frame(&mut reader).await.unwrap().unwrap() {
+                    SandboxEvent::Output {
+                        id: actual,
+                        stream,
+                        chunk,
+                    } => {
+                        assert_eq!(actual, id);
+                        let i = usize::from(stream == OutputStream::Stderr);
+                        assert!(!eof[i]);
+                        bytes[i].extend(chunk.into_bytes());
+                        output.credit(stream).add_permits(1);
+                    }
+                    SandboxEvent::OutputEof { id: actual, stream } => {
+                        assert_eq!(actual, id);
+                        let i = usize::from(stream == OutputStream::Stderr);
+                        assert!(!eof[i]);
+                        eof[i] = true;
+                    }
+                    event => panic!("unexpected managed event: {event:?}"),
+                }
+            }
+            assert!(bytes[0].starts_with(b"stdout") && bytes[1].starts_with(b"stderr"));
+        };
+        let (result, ()) =
+            tokio::time::timeout(Duration::from_secs(5), async { tokio::join!(run, frames) })
+                .await
+                .unwrap();
+        assert_eq!(result.unwrap().exit_code, Some(17));
+        writer.abort();
+    }
 }

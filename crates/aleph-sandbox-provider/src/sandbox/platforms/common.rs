@@ -494,7 +494,15 @@ async fn run_child(
     // causally before the settle. A pid-less `Child` (already reaped) has
     // nothing to report and the row keeps reading "no pid".
     if let (Some(tail), Some(pid)) = (&live, child.id()) {
-        tail.set_child_pid(pid);
+        if let Some(control) = lifecycle {
+            tokio::select! {
+                _ = control.cancelled() => {},
+                _ = tokio::time::sleep_until(start + timeout) => {},
+                _ = tail.set_child_pid(pid) => {},
+            }
+        } else {
+            tail.set_child_pid(pid).await;
+        }
     }
     let mut captured_stdout = Drained::default();
     let mut captured_stderr = Drained::default();
