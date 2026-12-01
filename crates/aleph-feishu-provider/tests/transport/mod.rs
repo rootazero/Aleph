@@ -1,3 +1,5 @@
+mod cards;
+
 use super::*;
 use aleph_feishu_provider_ipc::{
     config::{GroupPolicy, GroupSessionScope},
@@ -12,7 +14,7 @@ use axum::{
     },
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{any, get, post},
     Json, Router,
 };
 use futures_util::StreamExt;
@@ -53,6 +55,7 @@ struct PlatformState {
     visible: Mutex<Vec<String>>,
     retry_image_calls: AtomicUsize,
     changed: Notify,
+    card_fixture: cards::CardFixture,
 }
 
 impl Drop for Platform {
@@ -78,6 +81,7 @@ impl Platform {
             visible: Mutex::new(vec![]),
             retry_image_calls: AtomicUsize::new(0),
             changed: Notify::new(),
+            card_fixture: cards::CardFixture::default(),
         });
         let app = Router::new()
             .route("/callback/ws/endpoint", post(endpoint))
@@ -85,6 +89,16 @@ impl Platform {
             .route("/open-apis/auth/v3/app_access_token/internal", post(auth))
             .route("/open-apis/bot/v3/info", get(bot))
             .route("/open-apis/contact/v3/users/ou_sender", get(profile))
+            .route("/open-apis/cardkit/v1/cards", any(cards::effect))
+            .route("/open-apis/cardkit/v1/cards/{*path}", any(cards::effect))
+            .route(
+                "/open-apis/im/v1/messages/{message}/reactions",
+                any(cards::effect),
+            )
+            .route(
+                "/open-apis/im/v1/messages/{message}/reactions/{reaction}",
+                any(cards::effect),
+            )
             .route("/open-apis/im/v1/{*effect}", post(effect))
             .with_state(state.clone());
         let worker = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -889,7 +903,7 @@ async fn feishu_transport_ordinary_thread_and_media() {
         assert_eq!(effects[4].0, effects[0].0);
         assert_eq!(effects[5].0, effects[0].0);
         drop(effects);
-        // Stop remains available while the platform withholds a send response.
+        // Stop can drain a send whose platform response never arrives.
         platform.state.hold_send.store(true, SeqCst);
         platform.state.changed.notify_waiters();
         let mut slow = Box::pin(connection.call(
@@ -908,7 +922,7 @@ async fn feishu_transport_ordinary_thread_and_media() {
         admit(inbound(&mut incoming, "om_during_send").await, Admission::Accepted);
         assert_eq!(callback_request.await.unwrap().unwrap().status(), StatusCode::OK);
         stop(&connection).await;
-        assert!(matches!(slow.await, Err(aleph_feishu_provider_ipc::CallError::PossiblyWritten)));
+        assert!(matches!(slow.await, Ok(FrameBody::ProviderReply(ProviderReply::Sent(Effect::UnknownOutcome)))));
         assert!(tokio::net::TcpStream::connect(callback).await.is_err());
     }, true).await;
 }

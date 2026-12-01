@@ -313,6 +313,8 @@ fn activation_debug_and_invalid_frames_do_not_disclose_credentials() {
         inbound: Default::default(),
         staging_root: None,
         render_mode: Default::default(),
+        streaming: true,
+        typing_indicator: true,
     };
     assert_eq!(format!("{credentials:?}"), "FeishuActivation(<redacted>)");
     let frame = Frame {

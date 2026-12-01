@@ -1,17 +1,18 @@
 use aleph_feishu_provider_ipc::{
     read_frame, write_frame, Compatibility, CoreRequest, Duplex, Effect, Frame, FrameBody,
-    ProviderReply, RequestId, Role, StreamCleanupOutcomeWire, StreamSettlementWire,
-    StreamTextOutcomeWire, CONTROL_TIMEOUT, HANDSHAKE_LIMIT,
+    ProviderReply, RequestId, Role, CONTROL_TIMEOUT, HANDSHAKE_LIMIT,
 };
+mod card_stream;
 mod gateway;
 mod rest;
 mod runtime;
 mod websocket;
 
-use std::{io, process::ExitCode, sync::Arc};
+use card_stream::{CardStreams, StreamError, STALE};
+use std::{io, process::ExitCode, sync::Arc, time::Duration};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
-    time::{timeout, Instant},
+    time::{timeout, timeout_at, Instant},
 };
 
 fn main() -> ExitCode {
@@ -118,8 +119,11 @@ async fn run(
     runtime
         .state
         .health(aleph_feishu_provider_ipc::Health::Ready);
+    let streams = CardStreams::new(runtime.state.clone());
     let mut sends = tokio::task::JoinSet::new();
+    let mut settlements = tokio::task::JoinSet::new();
     let result = loop {
+        while settlements.try_join_next().is_some() {}
         let (frame, responder) = tokio::select! {
             incoming = incoming.recv() => match incoming { Some(incoming) => incoming, None => break Ok(None) },
             _ = sends.join_next(), if !sends.is_empty() => continue,
@@ -135,17 +139,32 @@ async fn run(
                 continue;
             }
             FrameBody::CoreRequest(CoreRequest::Send(_)) => ProviderReply::Busy,
-            FrameBody::CoreRequest(CoreRequest::OpenStream { .. }) => {
-                ProviderReply::Opened(Effect::DefinitelyUnsent)
+            FrameBody::CoreRequest(CoreRequest::OpenStream { stream, target }) => {
+                match streams.open(stream, target).await {
+                    Ok(_) => ProviderReply::Opened(Effect::Confirmed { message_id: None }),
+                    Err(StreamError::Busy) => ProviderReply::Busy,
+                    Err(StreamError::Invalid) => ProviderReply::Opened(Effect::DefinitelyUnsent),
+                }
             }
-            FrameBody::CoreRequest(CoreRequest::Snapshot { .. }) => {
-                ProviderReply::Snapshot(Effect::DefinitelyUnsent)
+            FrameBody::CoreRequest(CoreRequest::Snapshot { stream, text }) => {
+                let effect = match streams.snapshot(stream, text).await {
+                    Ok(()) => Effect::Confirmed { message_id: None },
+                    Err(_) => Effect::DefinitelyUnsent,
+                };
+                ProviderReply::Snapshot(effect)
             }
-            FrameBody::CoreRequest(CoreRequest::Settle { .. }) => {
-                ProviderReply::Settled(StreamSettlementWire {
-                    text: StreamTextOutcomeWire::CardAbsent,
-                    cleanup: StreamCleanupOutcomeWire::NotRequired,
-                })
+            FrameBody::CoreRequest(CoreRequest::Settle { stream, text }) => {
+                match streams.settle(stream, text) {
+                    Some(result) => {
+                        settlements.spawn(async move {
+                            let outcome = result.outcome().await;
+                            let _ = responder
+                                .reply(FrameBody::ProviderReply(ProviderReply::Settled(outcome)));
+                        });
+                        continue;
+                    }
+                    None => ProviderReply::Settled(STALE),
+                }
             }
             _ => break Err(protocol_error()),
         };
@@ -154,22 +173,55 @@ async fn run(
         }
     };
     connection.revoke_application();
-    sends.shutdown().await;
-    runtime.stop().await;
+    let now = Instant::now();
+    let drain_deadline = now + CONTROL_TIMEOUT - Duration::from_secs(1);
+    let (cleaned, transport_stopped, sends_drained) = tokio::join!(
+        streams.shutdown(drain_deadline),
+        runtime.stop(drain_deadline),
+        drain(&mut sends, drain_deadline),
+    );
+    let settlements_drained = drain(
+        &mut settlements,
+        drain_deadline + Duration::from_millis(250),
+    )
+    .await;
+    let drained = cleaned && transport_stopped && sends_drained && settlements_drained;
+    let stop_reply = if drained {
+        ProviderReply::Stopped
+    } else {
+        ProviderReply::Rejected
+    };
     let result = match result {
         Ok(Some(responder)) => {
             responder
-                .reply_and_flush(
-                    FrameBody::ProviderReply(ProviderReply::Stopped),
-                    Instant::now() + CONTROL_TIMEOUT,
-                )
+                .reply_and_flush(FrameBody::ProviderReply(stop_reply), now + CONTROL_TIMEOUT)
                 .await
         }
         Ok(None) => Ok(()),
         Err(error) => Err(error),
     };
-    connection.close_and_wait().await;
-    result
+    let pipes_closed = timeout_at(now + CONTROL_TIMEOUT, connection.close_and_wait()).await;
+    result?;
+    if drained && pipes_closed.is_ok() {
+        Ok(())
+    } else {
+        Err(io::Error::other("Feishu provider drain incomplete"))
+    }
+}
+
+async fn drain(tasks: &mut tokio::task::JoinSet<()>, deadline: Instant) -> bool {
+    let mut finished = true;
+    while !tasks.is_empty() {
+        match timeout_at(deadline, tasks.join_next()).await {
+            Ok(Some(result)) => finished &= result.is_ok(),
+            Ok(None) => break,
+            Err(_) => {
+                tasks.abort_all();
+                return false;
+            }
+        }
+    }
+    finished
 }
 
 fn protocol_error() -> io::Error {

@@ -52,6 +52,14 @@ pub struct FeishuActivation {
     /// Private root provisioned by the parent for this child and generation.
     pub staging_root: Option<std::path::PathBuf>,
     pub render_mode: RenderMode,
+    #[serde(default = "enabled")]
+    pub streaming: bool,
+    #[serde(default = "enabled")]
+    pub typing_indicator: bool,
+}
+
+fn enabled() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
