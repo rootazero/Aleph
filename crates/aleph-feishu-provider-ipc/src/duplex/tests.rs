@@ -310,6 +310,9 @@ fn activation_debug_and_invalid_frames_do_not_disclose_credentials() {
         app_secret: "fixture-secret".into(),
         verification_token: Some("fixture-token".into()),
         encrypt_key: Some("fixture-encrypt".into()),
+        inbound: Default::default(),
+        staging_root: None,
+        render_mode: Default::default(),
     };
     assert_eq!(format!("{credentials:?}"), "FeishuActivation(<redacted>)");
     let frame = Frame {

@@ -270,8 +270,30 @@ dependencies = [
 name = "aleph-feishu-provider"
 version = "26.9.1"
 dependencies = [
+ "aes",
  "aleph-feishu-provider-ipc",
+ "aleph-slot-api",
+ "axum",
+ "base64 0.23.1",
+ "cbc",
+ "chrono",
+ "futures-util",
+ "hex",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "prost",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "subtle",
+ "tempfile",
  "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

@@ -3,7 +3,12 @@ use aleph_feishu_provider_ipc::{
     ProviderReply, RequestId, Role, StreamCleanupOutcomeWire, StreamSettlementWire,
     StreamTextOutcomeWire, CONTROL_TIMEOUT, HANDSHAKE_LIMIT,
 };
-use std::{io, process::ExitCode};
+mod gateway;
+mod rest;
+mod runtime;
+mod websocket;
+
+use std::{io, process::ExitCode, sync::Arc};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     time::{timeout, Instant},
@@ -71,11 +76,11 @@ async fn run(
     if activation.binding != binding || activation.id != RequestId(2) {
         return Err(protocol_error());
     }
-    let generation = match (activation.generation, activation.body) {
+    let (generation, config) = match (activation.generation, activation.body) {
         (Some(generation), FrameBody::CoreRequest(CoreRequest::Activate(config)))
             if config.is_valid() =>
         {
-            generation
+            (generation, config)
         }
         (None, FrameBody::CoreRequest(CoreRequest::Stop)) => {
             timeout(
@@ -91,6 +96,11 @@ async fn run(
         }
         _ => return Err(protocol_error()),
     };
+    let prepared = tokio::select! {
+        biased;
+        _ = read_frame(&mut reader, HANDSHAKE_LIMIT) => return Err(protocol_error()),
+        prepared = timeout(CONTROL_TIMEOUT, runtime::FeishuRuntime::prepare(shape, config)) => prepared??,
+    };
     timeout(
         CONTROL_TIMEOUT,
         write_frame(
@@ -100,22 +110,31 @@ async fn run(
         ),
     )
     .await??;
-    let (_connection, mut incoming) =
+    let (connection, mut incoming) =
         Duplex::start(reader, writer, Role::Provider, binding, generation);
-    while let Some((frame, responder)) = incoming.recv().await {
+    let connection = Arc::new(connection);
+    let mut runtime =
+        runtime::FeishuRuntime::activate(prepared, runtime::ProviderIngress(connection.clone()));
+    runtime
+        .state
+        .health(aleph_feishu_provider_ipc::Health::Ready);
+    let mut sends = tokio::task::JoinSet::new();
+    let result = loop {
+        let (frame, responder) = tokio::select! {
+            incoming = incoming.recv() => match incoming { Some(incoming) => incoming, None => break Ok(None) },
+            _ = sends.join_next(), if !sends.is_empty() => continue,
+        };
         let reply = match frame.body {
-            FrameBody::CoreRequest(CoreRequest::Stop) => {
-                return responder
-                    .reply_and_flush(
-                        FrameBody::ProviderReply(ProviderReply::Stopped),
-                        Instant::now() + CONTROL_TIMEOUT,
-                    )
-                    .await;
+            FrameBody::CoreRequest(CoreRequest::Stop) => break Ok(Some(responder)),
+            FrameBody::CoreRequest(CoreRequest::Send(send)) if sends.len() < 8 => {
+                let state = runtime.state.clone();
+                sends.spawn(async move {
+                    let effect = state.send(send).await;
+                    let _ = responder.reply(FrameBody::ProviderReply(ProviderReply::Sent(effect)));
+                });
+                continue;
             }
-            // Platform effects and Ready publication arrive with their transports.
-            FrameBody::CoreRequest(CoreRequest::Send(_)) => {
-                ProviderReply::Sent(Effect::DefinitelyUnsent)
-            }
+            FrameBody::CoreRequest(CoreRequest::Send(_)) => ProviderReply::Busy,
             FrameBody::CoreRequest(CoreRequest::OpenStream { .. }) => {
                 ProviderReply::Opened(Effect::DefinitelyUnsent)
             }
@@ -128,11 +147,29 @@ async fn run(
                     cleanup: StreamCleanupOutcomeWire::NotRequired,
                 })
             }
-            _ => return Err(protocol_error()),
+            _ => break Err(protocol_error()),
         };
-        responder.reply(FrameBody::ProviderReply(reply))?;
-    }
-    Ok(())
+        if let Err(error) = responder.reply(FrameBody::ProviderReply(reply)) {
+            break Err(error);
+        }
+    };
+    connection.revoke_application();
+    sends.shutdown().await;
+    runtime.stop().await;
+    let result = match result {
+        Ok(Some(responder)) => {
+            responder
+                .reply_and_flush(
+                    FrameBody::ProviderReply(ProviderReply::Stopped),
+                    Instant::now() + CONTROL_TIMEOUT,
+                )
+                .await
+        }
+        Ok(None) => Ok(()),
+        Err(error) => Err(error),
+    };
+    connection.close_and_wait().await;
+    result
 }
 
 fn protocol_error() -> io::Error {
