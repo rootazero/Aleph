@@ -485,6 +485,18 @@ impl RequestEnvelope {
             Request::Cancel { request_id } if *request_id == 0 || *request_id == self.id => {
                 Err(ValidationError::Id)
             }
+            Request::AttachViewer { viewer }
+                if viewer.resource_id.is_empty()
+                    || viewer.permissions.is_empty()
+                    || viewer.expires_at_ms <= 0
+                    || viewer
+                        .permissions
+                        .iter()
+                        .enumerate()
+                        .any(|(i, permission)| viewer.permissions[..i].contains(permission)) =>
+            {
+                Err(ValidationError::Operation)
+            }
             Request::ViewerInput { attachment, .. }
             | Request::ReleaseViewer { attachment }
             | Request::RevokeViewer { attachment, .. } => {
