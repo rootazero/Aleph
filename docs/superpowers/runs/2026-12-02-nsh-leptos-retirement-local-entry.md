@@ -31,3 +31,21 @@ RUST_MIN_STACK=33554432 cargo test --locked -p alephcore --lib gateway::panel_pr
 | Windows x64 MSVC | `d10533574fac3f1ca876f104c6497538ac87918989bc78dd7c4888a826d81f29` | `zou` Console Session 1 的 Limited 任务读取可见 NSH Chat、发送文字并确认消息出现。关闭窗口隐藏宿主且 Core 保持健康。任务退出 0，随后清理。 / The unelevated interactive task observed visible NSH Chat and a sent message. Closing hid the shell while Core remained healthy. The task exited 0 and was removed. |
 
 Windows 出现可见编辑框、聚焦窗口与 `0804` 键盘语言后，实体按键测试仍缺少组合和提交事件。该结果退出 1。Linux GTK/IBus、Windows Save As、桌面 Remote、SQLite 原始值和签名整包回退仍有各自的实装验收。原 S6 的两个显式 `false` 配置继续抑制各自的入口重定向，最终删除旧 fallback 时仍需记录各自的兼容行为。/ The physical Windows Pinyin run exited 1 when preedit and commit events were absent with the focused composer and the `0804` keyboard language. GTK/IBus, Windows Save As, Remote desktop, raw SQLite values and signed rollback retain independent installed gates. The two explicit S6 opt-outs continue suppressing their redirects during coexistence. Their final behavior belongs to removal validation.
+
+## Dashboard 书签 / Dashboard bookmarks
+
+启用 `panel_web_preview_bookmarks` 时，旧 `/dashboard/overview` 和 `/dashboard/subagents` 跳转到各自的 NSH 路由。候选 Core SHA-256 为 `01293383d78254e7e59baac56249bbd949c425d16617ec8035fb4a87017a9f18`。两条路由在实际 Chromium 首次打开和刷新后分别显示健康状态和可见会话内的子代理空态，触发真实 `health` 和 `subagent.tree` RPC，加载旧资产次数为零。上一版候选 Core 未重定向这两条路径。/ With the S6 bookmark option enabled, both old URLs reached their exact NSH routes. Chromium verified the displayed state and real RPCs on navigation and reload with zero requests for legacy assets. The preceding candidate failed the redirect check.
+
+同一跟踪夹具用默认模式复验票据接续，用 `--dashboard-bookmarks` 独立复验路由。八套运行和各自的 Core 均退出 0。/ The tracked fixture runs ticket handoff by default and exercises the routes separately with `--dashboard-bookmarks`. All eight runs and their Core processes exited 0.
+
+```sh
+python3 qa/nsh_s2_shell/tls_query_handoff.py "$SERVER" target/nsh-web-panel "$OUT" native 390
+python3 qa/nsh_s2_shell/tls_query_handoff.py "$SERVER" target/nsh-web-panel "$OUT" proxy 1100 --dashboard-bookmarks
+```
+
+| TLS / Width | 票据接续报告 SHA-256 / Ticket handoff | 书签报告 SHA-256 / Dashboard bookmarks |
+| --- | --- | --- |
+| Native / 390 px | `fe5f040ba1356f2350ac0111eea22fbdb33fc7d4ae41cea9bf205b7194b69e70` | `2d7c9550c9c206ac2525ab72443b0c4f51bd71e8ebd748d3115aeb710b3c5d6f` |
+| Native / 1100 px | `b50655bc90151c08bb781eebdc30adae5ccdee8db52595e05a53eb24167cfa9f` | `db45a01103079bbd2f4c12bb776c9fdcad6e27c0a17dbf4e179823cfd1324b6d` |
+| Trusted proxy / 390 px | `3231f1021230897df16199b527b886eb5c420e57a19c0c9df20534bc8f7f20e9` | `a05c675e7263ce25985bf89b09565927faead4a1eab6a60737b82aa26a1e26dd` |
+| Trusted proxy / 1100 px | `8394416bbd36a8202935b99cd15a14affc53aff58f4fc0cc98e96d6f0d602a2b` | `de4cbbf22f4859b676f5053c74bcc210e9613fb6a293e7bb862ef9818c8d942f` |
