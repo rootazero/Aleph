@@ -392,9 +392,22 @@ if [ "$SCENARIO" = "existing" ]; then
           [ -n "$v" ] && printf '%s\t%s\n' "$v" "$d"
         done | sort -V | tail -1 | cut -f2)"
   fi
-  CDP_BIN="$CDP_MCP/build/src/bin/chrome-devtools-mcp.js"
-  if [ -z "$CDP_MCP" ] || [ ! -f "$CDP_BIN" ]; then
-    echo "no cached chrome-devtools-mcp under $REAL_HOME/.npm/_npx;" >&2
+  CDP_BIN=""
+  if [ -n "$CDP_MCP" ] && [ -f "$CDP_MCP/package.json" ]; then
+    CDP_BIN="$(python3 - "$CDP_MCP" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+package = Path(sys.argv[1])
+entrypoints = json.loads((package / "package.json").read_text(encoding="utf-8"))["bin"]
+entrypoint = entrypoints if isinstance(entrypoints, str) else entrypoints["chrome-devtools-mcp"]
+print(package / entrypoint)
+PY
+)"
+  fi
+  if [ ! -f "$CDP_BIN" ]; then
+    echo "no usable chrome-devtools-mcp package at ${CDP_MCP:-$REAL_HOME/.npm/_npx};" >&2
     echo "set ALEPH_QA_CHROME_MCP to a prepared package or prime the npx cache" >&2
     exit 69
   fi

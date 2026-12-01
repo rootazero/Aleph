@@ -34,21 +34,21 @@ MEASURED_ON = "0.2.7"
 
 def pinned_obscura_tag():
     """The tag Aleph installs, e.g. `v0.2.7` — read from the ledger's one
-    author (`obscura_tag!` in src/runtimes/specs.rs), never spelled here.
+    author (`obscura_tag!` in src/runtimes/obscura_tag.rs), never spelled here.
 
     Not `MEASURED_ON`: that dates this file's expectations, and a bump moves
     the pin first and the dates only once the stages have been re-run on the
     new build. Comparing an installed binary against the date instead of the
     pin is how `provision` once failed on a correct install.
     """
-    specs = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "..", "..", "src", "runtimes", "specs.rs")
-    with open(specs) as fh:
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "..", "..", "src", "runtimes", "obscura_tag.rs")
+    with open(source, encoding="utf-8") as fh:
         for line in fh:
             m = re.fullmatch(r'\s*"(v[0-9][0-9.]*)"\s*', line)
             if m:
                 return m.group(1)
-    raise SystemExit("could not read the pinned obscura tag from src/runtimes/specs.rs")
+    raise SystemExit(f"could not read the pinned obscura tag from {source}")
 
 
 def ps_lines(pattern):
