@@ -94,15 +94,16 @@ try {
     $checksums = Join-Path $stage.FullName 'checksums'
     Invoke-WebRequest -UseBasicParsing -Uri "$base/aleph-checksums-$triple.txt" -OutFile $checksums
     $entries = [IO.File]::ReadAllLines($checksums)
-    if ($entries.Length -notin @(4, 5) -or
-        $entries[0] -cnotmatch "\A$([regex]::Escape($revision)) ([1-9][0-9]{0,4}) ([1-9][0-9]{0,4})(?: ([1-9][0-9]{0,4}))?\z") {
+    if ($entries.Length -notin @(5, 6) -or
+        $entries[0] -cnotmatch "\A$([regex]::Escape($revision)) ([1-9][0-9]{0,4}) ([1-9][0-9]{0,4}) ([1-9][0-9]{0,4})(?: ([1-9][0-9]{0,4}))?\z") {
         throw "Invalid release metadata for $tag"
     }
     $terminalProtocol = [int]$Matches[1]
-    $webhookProtocol = [int]$Matches[2]
-    $graphProtocol = [int]$Matches[3]
-    if ($terminalProtocol -gt 65535 -or $webhookProtocol -gt 65535 -or $graphProtocol -gt 65535 -or
-        (($graphProtocol -gt 0) -ne ($entries.Length -eq 5))) { throw "Invalid release metadata for $tag" }
+    $computerUseProtocol = [int]$Matches[2]
+    $webhookProtocol = [int]$Matches[3]
+    $graphProtocol = if ($Matches[4]) { [int]$Matches[4] } else { 0 }
+    if ($terminalProtocol -gt 65535 -or $computerUseProtocol -gt 65535 -or $webhookProtocol -gt 65535 -or $graphProtocol -gt 65535 -or
+        (($graphProtocol -gt 0) -ne ($entries.Length -eq 6))) { throw "Invalid release metadata for $tag" }
     if ($entries[1] -cnotmatch "\A([0-9a-f]{64}) $([regex]::Escape($serverAsset))\z") { throw 'Invalid server checksum entry' }
     $serverHash = $Matches[1]
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$serverAsset" -OutFile $stageServer
@@ -111,10 +112,11 @@ try {
     $noBom = New-Object Text.UTF8Encoding($false)
     $companions = @(
         @{ Kind = 'terminal'; Protocol = $terminalProtocol; Entry = $entries[2] },
-        @{ Kind = 'webhook'; Protocol = $webhookProtocol; Entry = $entries[3] }
+        @{ Kind = 'computer-use'; Protocol = $computerUseProtocol; Entry = $entries[3] },
+        @{ Kind = 'webhook'; Protocol = $webhookProtocol; Entry = $entries[4] }
     )
     if ($graphProtocol -gt 0) {
-        $companions += @{ Kind = 'graph'; Protocol = $graphProtocol; Entry = $entries[4] }
+        $companions += @{ Kind = 'graph'; Protocol = $graphProtocol; Entry = $entries[5] }
     }
     foreach ($companion in $companions) {
         $kind = $companion.Kind
