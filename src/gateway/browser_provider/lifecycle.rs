@@ -184,15 +184,18 @@ impl Worker {
     }
 
     pub(super) async fn stop(&mut self, deadline: Instant) -> Result<(), BrowserProviderError> {
-        #[cfg(unix)]
+        #[cfg(target_os = "macos")]
+        stop_macos_group(&mut self.child, self.process_group, deadline).await?;
+        #[cfg(all(unix, not(target_os = "macos")))]
         if self.child.id().is_some() {
             // Signal the private group while its unreaped leader still pins the ID.
-            signal_group_with(self.process_group, libc::SIGKILL)?;
+            signal_group(self.process_group, libc::SIGKILL).map_err(cleanup_error)?;
         }
         #[cfg(windows)]
         if self.job.active_processes().map_err(cleanup_error)? != 0 {
             self.job.terminate().map_err(cleanup_error)?;
         }
+        #[cfg(not(target_os = "macos"))]
         self.child.start_kill().map_err(cleanup_error)?;
         timeout_at(deadline, self.child.wait())
             .await
@@ -230,14 +233,43 @@ async fn wait_for_poll(deadline: Instant) -> Result<(), BrowserProviderError> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+async fn stop_macos_group(
+    child: &mut tokio::process::Child,
+    group: u32,
+    deadline: Instant,
+) -> Result<(), BrowserProviderError> {
+    while child.id().is_some() {
+        // The unreaped leader pins the group ID. Darwin reports EPERM when
+        // only zombies remain, including just after graceful worker shutdown.
+        match signal_group(group, libc::SIGKILL) {
+            Ok(_) => break,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                if child.try_wait().map_err(cleanup_error)?.is_some() {
+                    break;
+                }
+                wait_for_poll(deadline).await?;
+            }
+            Err(error) => return Err(cleanup_error(error)),
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(unix, not(target_os = "linux")))]
 fn group_has_processes(group: u32) -> Result<bool, BrowserProviderError> {
-    signal_group_with(group, 0)
+    match signal_group(group, 0) {
+        // A zombie or inaccessible group is still present. Only ESRCH
+        // confirms that the group has disappeared.
+        #[cfg(target_os = "macos")]
+        Err(error) if error.kind() == io::ErrorKind::PermissionDenied => Ok(true),
+        result => result.map_err(cleanup_error),
+    }
 }
 
 #[cfg(unix)]
-fn signal_group_with(group: u32, signal: i32) -> Result<bool, BrowserProviderError> {
-    let group = i32::try_from(group).map_err(cleanup_error)?;
+fn signal_group(group: u32, signal: i32) -> io::Result<bool> {
+    let group = i32::try_from(group).map_err(io::Error::other)?;
     // The worker is the leader of a private group created at spawn.
     if unsafe { libc::kill(-group, signal) } == 0 {
         return Ok(true);
@@ -246,7 +278,38 @@ fn signal_group_with(group: u32, signal: i32) -> Result<bool, BrowserProviderErr
     if error.raw_os_error() == Some(libc::ESRCH) {
         return Ok(false);
     }
-    Err(cleanup_error(error))
+    Err(error)
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod macos_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn reaps_a_gracefully_exited_group_leader() {
+        let mut command = Command::new("/usr/bin/true");
+        command.process_group(0).kill_on_drop(true);
+        let mut child = command.spawn().unwrap();
+        let group = child.id().unwrap();
+        // Observe the exit without consuming the status. Tokio still owns the child.
+        let mut status = std::mem::MaybeUninit::<libc::siginfo_t>::uninit();
+        let waited = unsafe {
+            libc::waitid(
+                libc::P_PID,
+                group,
+                status.as_mut_ptr(),
+                libc::WEXITED | libc::WNOWAIT,
+            )
+        };
+        assert_eq!(waited, 0, "{}", io::Error::last_os_error());
+        assert!(group_has_processes(group).unwrap());
+
+        stop_macos_group(&mut child, group, Instant::now() + Duration::from_secs(2))
+            .await
+            .unwrap();
+        assert!(child.wait().await.unwrap().success());
+        assert!(!group_has_processes(group).unwrap());
+    }
 }
 
 fn startup_error(error: impl std::fmt::Display) -> BrowserProviderError {
