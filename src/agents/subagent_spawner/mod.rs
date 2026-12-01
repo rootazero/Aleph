@@ -36,6 +36,10 @@ use crate::session::service::{SessionId, SessionService};
 use crate::thinker::prompt_builder::{PromptBuilder, PromptConfig};
 use crate::tools::service::ToolService;
 
+/// How long a timed-out child may take to close its in-flight calls before its
+/// run is dropped. Longer than the harness's own wait for an aborting group.
+pub(crate) const CHILD_TIMEOUT_GRACE_SECS: u64 = 10;
+
 /// Shared infrastructure shared by all sub-agent spawns in a given
 /// orchestration context (session actor, parent tool service,
 /// provider, and the parent's chain context).
@@ -957,14 +961,31 @@ pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunR
         //    async closure completes — this lets us query `hit_limit()`
         //    directly instead of reconstructing it from the event log.
         let timeout = std::time::Duration::from_secs(req.timeout_secs);
-        let cancel = req.cancel.clone();
+        // A child token: this child's timeout must not cancel its parent.
+        let child_cancel = req.cancel.child_token();
+        let run_cancel = child_cancel.clone();
         let sid = child_id.clone();
         let harness_for_run = harness.clone();
         let run_fut = async move {
             let mut cb = NoopHarnessCallback;
-            harness_for_run.run(&sid, &mut cb, &cancel).await
+            harness_for_run.run(&sid, &mut cb, &run_cancel).await
         };
-        let outcome = tokio::time::timeout(timeout, AssertUnwindSafe(run_fut).catch_unwind()).await;
+        // Scoped so the child future is dropped before the cleanup below.
+        let outcome = {
+            let run_fut = AssertUnwindSafe(run_fut).catch_unwind();
+            tokio::pin!(run_fut);
+            let outcome = tokio::time::timeout(timeout, &mut run_fut).await;
+            if outcome.is_err() {
+                // Let the child close its in-flight calls. Whatever it returns
+                // in the grace, the run stays timed out.
+                child_cancel.cancel();
+                let grace = std::time::Duration::from_secs(CHILD_TIMEOUT_GRACE_SECS);
+                if tokio::time::timeout(grace, &mut run_fut).await.is_err() {
+                    tracing::warn!(child = ?child_id, "timed-out sub-agent ignored its cancel");
+                }
+            }
+            outcome
+        };
 
         match outcome {
             Err(_elapsed) => Err(format!("Sub-agent timed out after {}s", req.timeout_secs)),
