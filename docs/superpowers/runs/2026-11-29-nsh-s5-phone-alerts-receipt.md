@@ -64,3 +64,20 @@ With Memory enabled on the same Core, a separate 390 px Chromium run opened the 
 | Run log | `18aed3832d4c06f27d61fcb3344b13fbeef2d5641ed0367f279d03ea03e63397` |
 | Gateway fixture | `b4c4131b7d5f3e8545ebda9b0447ffeb794635bb111dd49525cd019c309b0b64` |
 | Browser fixture | `7c5a18caf00c7b72bd298f29e7a26478c976ba99a1302b75715950c308791547` |
+
+### 系统告警保留路径 / Retained system alert entry
+
+启用候选 Web 包和书签的 Gateway 上，390 px Chromium 在两条 TLS 路径均通过原 `/more/alerts` 得到 200。实际 Core 回包显示 `health=healthy`，`memory.stats` 仍缺少旧端使用的 `databaseSizeMb`，订阅成功且观察到零条系统告警。两个浏览器和 Core 进程均退出 0。
+
+At 390 px, Chromium received 200 from the original `/more/alerts` over both TLS paths with the candidate Web package and bookmark redirects enabled. Core returned `health=healthy` and the Memory stats fields already observed in the native TLS run. The alert subscription succeeded and delivered zero system alerts during observation. Both browser and Core runs exited 0.
+
+当前 Core 注册的 `health` 直接返回 `healthy`。源码中 `alerts.system` 的直接发布点是测试，旧未读角标和关闭状态仍由 Leptos 消费。切换正式 Web 根入口时保留 `/more/alerts` 和对应资源。系统告警接续的验收范围为现有生产输入和空态。
+
+The mounted Core health handler returns `healthy`. The direct `alerts.system` publish site in the tree is a test, while Leptos still consumes unread and dismissal state. Keep `/more/alerts` and its assets when switching the Web root. System alert continuity is verified for current production inputs and the resulting empty state. [Core health](../../../src/gateway/handlers/health.rs#L6) · [Alert sink](../../../interfaces/webchat/src/context.rs#L2974) · [Unread state](../../../interfaces/webchat/src/state/notifications.rs#L210)
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Release Core | `03b3c99b093bcaee4a422db0394d1ae6ed199aebbe3855cdac6cf5acf2e68adf` |
+| Candidate Web index | `d7d6a4a97f4d8f34c7f30fade49970c42d9c03f99ca8f8efd02ec39cfeb59a8d` |
+| Native TLS browser report | `6b22fc6912e45d27c6a603974d69952209aad25f54e99ef773f6421822138f8c` |
+| Trusted proxy TLS browser report | `e7d92ff2f857d6be84187cd01dda485511b45ce65b854672c5980f29c7779fa2` |
