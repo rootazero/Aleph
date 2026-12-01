@@ -1,4 +1,4 @@
-use std::{io, path::Path, time::Duration};
+use std::{collections::VecDeque, path::Path, time::Duration};
 
 use aleph_feishu_provider_ipc::{
     config::{FeishuActivation, Region, RenderMode},
@@ -6,14 +6,19 @@ use aleph_feishu_provider_ipc::{
 };
 use reqwest::{multipart, Client, Url};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use tokio::{io::AsyncReadExt, sync::Mutex, time::Instant};
 
 const MAX_IMAGE_SIZE: u64 = 10 * 1024 * 1024;
+const MAX_RETRY_IMAGE_KEYS: usize = 32;
+
+type ImageDigest = [u8; 32];
 
 pub struct Rest {
     pub http: Client,
     pub base: Url,
     token: Mutex<Option<(String, Instant)>>,
+    retry_image_keys: Mutex<VecDeque<(ImageDigest, String)>>,
 }
 
 impl Rest {
@@ -33,11 +38,13 @@ impl Rest {
             http: Client::builder()
                 .no_proxy()
                 .redirect(reqwest::redirect::Policy::none())
+                .retry(reqwest::retry::never())
                 .timeout(Duration::from_secs(3))
                 .build()
                 .ok()?,
             base: Url::parse(&base).ok()?,
             token: Mutex::new(None),
+            retry_image_keys: Mutex::new(VecDeque::new()),
         })
     }
 
@@ -152,31 +159,63 @@ impl Rest {
             let Some(root) = config.staging_root.as_ref() else {
                 return Effect::DefinitelyUnsent;
             };
-            let Some(form) = image_form(root, attachment).await else {
+            let Some(bytes) = verified_image_bytes(root, &attachment).await else {
                 return Effect::DefinitelyUnsent;
             };
-            let Some(upload_url) = self.base.join("/open-apis/im/v1/images").ok() else {
-                return Effect::DefinitelyUnsent;
-            };
-            let Some(upload) = read_platform(
-                self.http
-                    .post(upload_url)
-                    .bearer_auth(&token)
-                    .multipart(form),
-            )
-            .await
-            else {
-                return Effect::UnknownOutcome;
-            };
-            let Some(image_key) = upload.pointer("/data/image_key").and_then(Value::as_str) else {
-                return Effect::UnknownOutcome;
+            let digest = Sha256::digest(&bytes).into();
+            // Rest belongs to one activation. A cache hit only reuses an uploaded
+            // asset after the current staged reference has been verified.
+            let cached_key = self
+                .retry_image_keys
+                .lock()
+                .await
+                .iter()
+                .find(|(key, _)| *key == digest)
+                .map(|(_, image_key)| image_key.clone());
+            let image_key = match cached_key {
+                Some(image_key) => image_key,
+                None => {
+                    let Some(upload_url) = self.base.join("/open-apis/im/v1/images").ok() else {
+                        return Effect::DefinitelyUnsent;
+                    };
+                    let Ok(part) = multipart::Part::bytes(bytes)
+                        .file_name(attachment.filename)
+                        .mime_str("application/octet-stream")
+                    else {
+                        return Effect::DefinitelyUnsent;
+                    };
+                    let form = multipart::Form::new()
+                        .text("image_type", "message")
+                        .part("image", part);
+                    let Some(image_key) = read_platform(
+                        self.http
+                            .post(upload_url)
+                            .bearer_auth(&token)
+                            .multipart(form),
+                    )
+                    .await
+                    .and_then(|body| {
+                        body.pointer("/data/image_key")?
+                            .as_str()
+                            .filter(|key| !key.is_empty() && key.len() <= 256)
+                            .map(str::to_owned)
+                    }) else {
+                        return Effect::UnknownOutcome;
+                    };
+                    image_key
+                }
             };
             let image = deliver("image", json!({"image_key":image_key})).await;
-            if !matches!(image, Effect::Confirmed { .. }) {
-                // The upload may already exist even when message delivery was rejected.
-                return Effect::UnknownOutcome;
+            if matches!(image, Effect::RateLimited { .. }) {
+                let mut keys = self.retry_image_keys.lock().await;
+                keys.retain(|(key, _)| *key != digest);
+                if keys.len() == MAX_RETRY_IMAGE_KEYS {
+                    keys.pop_front();
+                }
+                keys.push_back((digest, image_key));
+                return image;
             }
-            if message.text.is_empty() {
+            if !matches!(image, Effect::Confirmed { .. }) || message.text.is_empty() {
                 return image;
             }
             let caption = deliver("text", json!({"text":message.text})).await;
@@ -223,8 +262,8 @@ async fn deliver_message(request: reqwest::RequestBuilder) -> Effect {
         .as_ref()
         .and_then(|body| body.get("code")?.as_i64())
         .and_then(|code| i32::try_from(code).ok());
-    if crate::gateway::platform_throttled(status, &headers, code) {
-        return Effect::DefinitelyUnsent;
+    if let Some(retry_after_secs) = crate::gateway::platform_retry_after(status, &headers, code) {
+        return Effect::RateLimited { retry_after_secs };
     }
     if !status.is_success() || code != Some(0) {
         return Effect::UnknownOutcome;
@@ -258,7 +297,7 @@ async fn platform_body(response: &mut reqwest::Response) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
-async fn image_form(root: &Path, attachment: StagedAttachment) -> Option<multipart::Form> {
+async fn verified_image_bytes(root: &Path, attachment: &StagedAttachment) -> Option<Vec<u8>> {
     if attachment.id.is_nil()
         || attachment.size == 0
         || attachment.size > MAX_IMAGE_SIZE
@@ -294,18 +333,6 @@ async fn image_form(root: &Path, attachment: StagedAttachment) -> Option<multipa
     file.take(attachment.size + 1)
         .read_to_end(&mut bytes)
         .await
-        .map_err(|_: io::Error| ())
         .ok()?;
-    if bytes.len() as u64 != attachment.size {
-        return None;
-    }
-    let part = multipart::Part::bytes(bytes)
-        .file_name(attachment.filename)
-        .mime_str("application/octet-stream")
-        .ok()?;
-    Some(
-        multipart::Form::new()
-            .text("image_type", "message")
-            .part("image", part),
-    )
+    (bytes.len() as u64 == attachment.size).then_some(bytes)
 }
