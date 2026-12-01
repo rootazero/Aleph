@@ -29,12 +29,16 @@ use shared_ui_logic::prefs::commands::{
 use shared_ui_logic::prefs::{self, Binding, PanelPrefs, PrefsRepair};
 use shared_ui_logic::transcript::chat_panel::ChatState;
 
+mod viewer;
+use viewer::ViewerModel;
+
 #[native_module("aleph/panel")]
 fn native(registry: &mut Registry) {
     registry.module::<PanelModel>();
     registry.module::<NebulaModel>();
     registry.class::<ChatModel>();
     registry.class::<BrowserCaptureVad>();
+    registry.class::<ViewerModel>();
 }
 
 /// The transcript state for one mounted Chat tab.

@@ -96,6 +96,62 @@ test("desktop open-chat goes through the NSH route for the current document", as
   assert.deepEqual(events, [{ name: "aleph.route.changed", data: { module: "aleph:chat" } }]);
 });
 
+test("standalone Viewer scrubs before I/O, isolates grants, and closes its own socket", async () => {
+  const { player, env, events } = harness();
+  const effects = [];
+  const listeners = new Map();
+  Object.assign(env, {
+    AbortController, AbortSignal, ArrayBuffer, TextDecoder, setTimeout, clearTimeout, btoa,
+    addEventListener: (name, handler) => listeners.set(name, handler),
+    location: { origin: env.location.origin, pathname: "/v1/panel/viewer.html", search: "", hash: "#grant_id=fixture&nonce=fixture" },
+    history: { replaceState: (_state, _title, route) => effects.push(route) },
+    fetch: async (url, request) => {
+      effects.push(new URL(url).pathname);
+      assert.equal(request.credentials, "omit");
+      assert.equal(request.redirect, "error");
+      assert.equal(request.referrerPolicy, "no-referrer");
+      return new Response('{"ticket":"fixture"}');
+    },
+    WebSocket: class {
+      constructor(url) { this.url = url; env.viewerSocket = this; }
+      send(text) { this.auth = text; }
+      close() { this.closed = true; }
+    },
+  });
+  const host = await createHost(player, env);
+  assert.equal(await host.call("aleph.appSurface", null), "viewer");
+  assert.deepEqual(await host.call("aleph.viewer.begin", null), {
+    origin: env.location.origin, fragment: env.location.hash,
+  });
+  assert.equal(await host.call("aleph.viewer.begin", null), null);
+  const options = { timeout: 1000, limit: 32, body: { grant_id: "fixture" } };
+  await assert.rejects(host.call("aleph.viewer.request", { ...options, url: "https://other.example/viewer/browser/consume" }));
+  const url = `${env.location.origin}/viewer/browser/consume`;
+  assert.equal((await host.call("aleph.viewer.request", { ...options, url })).status, 200);
+  assert.equal((await host.call("aleph.viewer.request", { ...options, url, limit: 1 })).status, 413);
+  assert.deepEqual(effects, ["/viewer/browser", "/viewer/browser/consume", "/viewer/browser/consume"]);
+  await assert.rejects(host.call("aleph.rpc", { method: "health" }));
+  assert.equal(env.viewerSocket, undefined);
+
+  const stream = {
+    url: `${env.location.origin.replace(/^http/, "ws")}/viewer/browser/ws`,
+    hello: "fixture auth", timeout: 1000, binaryLimit: 4, textLimit: 128,
+  };
+  await host.call("aleph.viewer.stream", stream);
+  const socket = env.viewerSocket;
+  socket.onopen();
+  assert.equal(socket.auth, "fixture auth");
+  socket.onmessage({ data: new Uint8Array(5).buffer });
+  assert.deepEqual(events, []);
+  socket.onmessage({ data: new Uint8Array([1, 2, 3]).buffer });
+  listeners.get("pagehide")();
+  assert.equal(socket.closed, true);
+  assert.deepEqual(events, [
+    { name: "aleph.viewer.frame", data: "AQID" },
+    { name: "aleph.viewer.closed", data: null },
+  ]);
+});
+
 test("encodes_and_decodes_golden_frames", () => {
   for (const { name, payload, wire_hex } of golden.frames) {
     assert.equal(hex(encodeFrame(payload, golden.max_payload)), wire_hex, name);
