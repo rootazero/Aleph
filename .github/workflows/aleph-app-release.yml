@@ -114,15 +114,15 @@ jobs:
           read -r _ nsh_version _ <<< "$(nsh --version)"
           test "$nsh_version" = "${NSH_VERSION#v}"
           source scripts/install.sh
+          source scripts/build_release_binaries.sh
           version=$(tr -d '[:space:]' < VERSION)
           protocol=$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' shared/protocol/src/terminal_provider.rs)
           webhook_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-webhook-provider-ipc/src/lib.rs")"
           graph_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-graph-provider-ipc/src/lib.rs")"
           browser_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-browser-provider-ipc/src/lib.rs")"
           export ALEPH_TERMINAL_PROVIDER_REVISION="$version" ALEPH_BROWSER_PROVIDER_REVISION="$version"
-          cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-browser-provider \
-            --bin aleph-server --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-browser-provider
-          server="target/release/aleph-server$SUFFIX"
+          build_release_binaries "$PLATFORM"
+          server="$(release_server_path "$PLATFORM" "target/release/aleph-server$SUFFIX")"
           provider="target/release/aleph-terminal-provider$SUFFIX"
           webhook_provider="target/release/aleph-webhook-provider$SUFFIX"
           graph_provider="target/release/aleph-graph-provider$SUFFIX"

@@ -33,6 +33,25 @@ Three interleaved runs each compared the same candidate under stock glibc, a two
 | Active Gateway plus Browser tree / 活跃合计 | 581,034 | 579,215 | 584,531 |
 | Stopped Gateway / Gateway 停止后 | 147,498 | 143,817 | 146,196 |
 
+## Compact Linux release / Linux 紧凑发布构建
+
+Linux 发布流水线与从源码打包 NSH 的入口对 `alephcore` 使用 `opt-level=s` 和 64 个 codegen units，并在发布前剥离 Gateway 副本的符号。三种构建各完成三次交错实测，每次启动真实 Chromium 并验证空闲、停用、崩溃清理和重新启动。紧凑版较同轮的原发布版少用 23.95 MiB Gateway 冷态 PSS，较重构前基线少用 3.79 MiB。活跃时 Gateway 与浏览器合计较原发布版少用 23.34 MiB，较重构前基线多用 4.73 MiB。 [发布构建入口](../../../scripts/build_release_binaries.sh)
+
+The Linux release workflow and source-built NSH packaging use size optimization and 64 codegen units for `alephcore` and strip the release copy of the Gateway. All nine interleaved runs launched Chromium and checked idle state, operator disable, crash cleanup, and restart. The compact build reduced cold Gateway PSS by 23.95 MiB versus the stock release and by 3.79 MiB versus the pre-refactor baseline. Combined active PSS was 23.34 MiB lower than stock and 4.73 MiB above the baseline.
+
+| PSS phase / 阶段 | Pre-refactor / 重构前 KiB | Stock release / 原发布版 KiB | Compact / 紧凑版 KiB |
+|---|---:|---:|---:|
+| Cold Gateway / Gateway 冷态 | 132,102 | 152,747 | 128,218 |
+| Active Gateway / Gateway 活跃 | 146,773 | 163,155 | 139,100 |
+| Active Gateway plus Browser tree / 活跃合计 | 565,323 | 594,067 | 570,171 |
+| Stopped Gateway / Gateway 停止后 | 147,306 | 163,258 | 140,217 |
+| Cold Gateway file-backed PSS / Gateway 冷态文件映射 | 84,010 | 103,575 | 77,982 |
+| Cold and stopped Browser tree / 冷态及停止后浏览器树 | 0 | 0 | 0 |
+
+独立验证的紧凑 Gateway 为 220,051,120 字节，SHA-256 `a2a2714da0cb603d2d5f80d2a53c262312712c7bbf1318bdc1f2a3cdca1297e0`。16 客户端各发送 30 个混合 RPC，四轮交错测试的 p95 中位数为 15.32→17.38 ms，总耗时中位数为 311.39→353.00 ms。这是降低 Linux 发布内存足迹的实测取舍。
+
+The verified compact Gateway was 220,051,120 bytes. Four interleaved runs of the 16-client, 480-request workload measured median run p95 of 15.32→17.38 ms and median elapsed time of 311.39→353.00 ms. These are the latency costs observed for the lower-memory Linux release.
+
 ## Linux desktop package / Linux 桌面包
 
 NSH 0.7.2 构建了 `Aleph-26.9.1-linux-x86_64.tar.gz`，SHA-256 为 `ad7f942ea2f2a75579c939f9d5a3996d3627988351f1f940f6134687c166e200`。在 Hyprland 真机上从解包目录启动 NSH Local 模式。验收核对了包内 Gateway 子进程和 Browser Provider 可执行文件，观察到 `Cold`，用真实 Chromium 打开页面并读取快照后观察到 `Ready`，通过磁盘配置重载得到 `Disabled`，随后观察到零浏览器进程。 / The archive built with NSH 0.7.2 launched on a real Hyprland desktop. The harness identified the Gateway child and the Browser Provider inside the unpacked release, observed `Cold`, opened a page in Chromium and read its snapshot, then observed `Ready`, `Disabled` after config reload, and zero Browser processes. [Linux desktop harness](../../../qa/browser_provider/verify_nsh_linux.py)
