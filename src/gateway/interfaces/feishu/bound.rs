@@ -220,6 +220,7 @@ pub(crate) struct FeishuBoundChannel {
     revision: Option<String>,
     process: Option<FeishuProcess>,
     prepared: Option<(FeishuProcess, Arc<Staging>)>,
+    unproved_preflight_cleanup: bool,
     transport: Arc<FeishuBoundTransport>,
     worker: Option<JoinHandle<()>>,
     exit: Option<watch::Receiver<bool>>,
@@ -256,6 +257,7 @@ impl FeishuBoundChannel {
             revision,
             process: None,
             prepared: None,
+            unproved_preflight_cleanup: false,
             transport: Arc::new(FeishuBoundTransport::default()),
             worker: None,
             exit: None,
@@ -271,9 +273,17 @@ impl FeishuBoundChannel {
         self.process.as_ref().map(|process| &process.artifact)
     }
 
+    pub(crate) fn has_unproved_preflight_cleanup(&self) -> bool {
+        self.unproved_preflight_cleanup
+    }
     pub(crate) async fn preflight(&mut self) -> ChannelResult<()> {
-        if self.prepared.is_some() {
-            return Ok(());
+        self.verify_preflight_cleanup()?;
+        if let Some((process, _)) = &self.prepared {
+            return if process.is_stopping() {
+                Err(ChannelError::Busy("Feishu process still stopping".into()))
+            } else {
+                Ok(())
+            };
         }
         let artifact = FeishuArtifact::resolve(&self.server, self.revision.as_deref())?;
         let staging = Arc::new(Staging::new()?);
@@ -281,9 +291,18 @@ impl FeishuBoundChannel {
             artifact,
             self.projection.shape.clone(),
             staging.root.clone(),
+            &mut self.unproved_preflight_cleanup,
         )
         .await?;
         self.prepared = Some((process, staging));
+        Ok(())
+    }
+    fn verify_preflight_cleanup(&self) -> ChannelResult<()> {
+        if self.has_unproved_preflight_cleanup() {
+            return Err(ChannelError::Internal(
+                "could not verify Feishu provider exit after preflight".into(),
+            ));
+        }
         Ok(())
     }
 
@@ -444,20 +463,26 @@ impl Channel for FeishuBoundChannel {
     }
     async fn stop(&mut self) -> ChannelResult<()> {
         self.transport.live.write().unwrap().take();
-        let result = match &mut self.process {
+        let active = match &mut self.process {
             Some(process) => process.shutdown().await,
-            None => match self.prepared.take() {
-                Some((mut process, _)) => process.shutdown().await,
-                None => Ok(()),
-            },
+            None => Ok(()),
         };
+        if active.is_ok() {
+            self.process = None;
+        }
+        let prepared = match &mut self.prepared {
+            Some((process, _)) => process.shutdown().await,
+            None => self.verify_preflight_cleanup(),
+        };
+        if prepared.is_ok() {
+            self.prepared = None;
+        }
         if let Some(worker) = self.worker.take() {
             worker.abort();
             let _ = worker.await;
         }
         self.exit = None;
-        result?;
-        self.process = None;
+        active.and(prepared)?;
         self.state.set_status(ChannelStatus::Disconnected).await;
         Ok(())
     }
@@ -771,6 +796,59 @@ mod tests {
         FeishuBoundChannel::new(id, projection, std::env::current_exe().unwrap(), None)
     }
 
+    #[tokio::test]
+    async fn feishu_stop_preserves_exit_proof_for_prepared_and_active_children() {
+        for prepared in [true, false] {
+            let mut channel = channel("http://127.0.0.1:9911/proxy/");
+            let (report_exit, exit) = tokio::sync::oneshot::channel();
+            let process =
+                FeishuProcess::with_test_owner(tokio::spawn(async { exit.await.unwrap() }));
+            if prepared {
+                channel.prepared = Some((process, Arc::new(Staging::new().unwrap())));
+            } else {
+                channel.process = Some(process);
+            }
+
+            // Cancel one stop while the owner is still awaiting exit proof.
+            {
+                let mut stop = std::pin::pin!(channel.stop());
+                assert!(futures::poll!(stop.as_mut()).is_pending());
+            }
+            if prepared {
+                assert!(matches!(
+                    channel.preflight().await,
+                    Err(ChannelError::Busy(_))
+                ));
+            }
+            report_exit
+                .send(Err(std::io::Error::other("synthetic reap failure")))
+                .unwrap();
+            for _ in 0..2 {
+                let error = channel.stop().await.unwrap_err();
+                assert!(error
+                    .to_string()
+                    .contains("could not verify Feishu provider exit"));
+            }
+        }
+    }
+    #[tokio::test]
+    async fn feishu_stop_proves_prepared_exit_even_with_an_active_owner() {
+        let mut channel = channel("http://127.0.0.1:9911/proxy/");
+        channel.process = Some(FeishuProcess::with_test_owner(tokio::spawn(async {
+            Ok(())
+        })));
+        channel.prepared = Some((
+            FeishuProcess::with_test_owner(tokio::spawn(async {
+                Err(std::io::Error::other("synthetic reap failure"))
+            })),
+            Arc::new(Staging::new().unwrap()),
+        ));
+        for _ in 0..2 {
+            assert!(channel.stop().await.is_err());
+            assert!(channel.process.is_none());
+            assert!(channel.prepared.is_some());
+        }
+    }
     #[tokio::test]
     async fn feishu_bound_adapter_reports_capabilities_and_rejects_send_before_activation() {
         let channel = channel("http://127.0.0.1:9911/proxy/");
