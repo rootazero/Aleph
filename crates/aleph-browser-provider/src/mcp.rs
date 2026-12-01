@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
@@ -27,6 +27,15 @@ use protocol::{
 };
 use transport::stdio::StdioTransport;
 use types::McpToolResult;
+
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChromeToolCallResult {
+    #[serde(flatten)]
+    result: ToolCallResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    structured_content: Option<Value>,
+}
 
 pub(crate) struct ExternalServerConfig {
     pub name: String,
@@ -166,7 +175,7 @@ impl McpClient {
             .ok_or_else(|| {
                 AlephError::IoError("Chrome MCP tool has an invalid server qualifier".into())
             })?;
-        let result: ToolCallResult = connection
+        let response: ChromeToolCallResult = connection
             .request(
                 "tools/call",
                 ToolCallParams {
@@ -175,8 +184,9 @@ impl McpClient {
                 },
             )
             .await?;
-        if result.is_error == Some(true) {
-            let text = result
+        if response.result.is_error == Some(true) {
+            let text = response
+                .result
                 .content
                 .into_iter()
                 .filter_map(|block| match block {
@@ -188,11 +198,26 @@ impl McpClient {
             return Ok(McpToolResult::error(text));
         }
         Ok(McpToolResult::success(
-            serde_json::to_value(result.content).map_err(io_error)?,
+            serde_json::to_value(response).map_err(io_error)?,
         ))
     }
 }
 
 fn io_error(error: impl std::fmt::Display) -> AlephError {
     AlephError::IoError(error.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chrome_tool_response_keeps_text_and_structured_content() {
+        let reply = json!({
+            "content": [{ "type": "text", "text": "## Pages" }],
+            "structuredContent": { "pages": [{ "id": 7, "url": "about:blank", "selected": true }] }
+        });
+        let decoded: ChromeToolCallResult = serde_json::from_value(reply.clone()).unwrap();
+        assert_eq!(serde_json::to_value(decoded).unwrap(), reply);
+    }
 }
