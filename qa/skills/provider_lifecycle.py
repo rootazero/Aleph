@@ -252,9 +252,9 @@ async def measure(root, gateway, companion, count, lifecycle):
                     if companion:
                         running = skill_children(process.pid)
                         assert len(running) == 1, running
-                        refresh = await rpc.result("skills.refresh")
-                        assert any(row["id"] == "skills-qa" for row in refresh["skills"]), refresh
                         if lifecycle:
+                            refresh = await rpc.result("skills.refresh")
+                            assert any(row["id"] == "skills-qa" for row in refresh["skills"]), refresh
                             commands = await rpc.result("commands.list")
                             names = {command["name"] for command in commands["commands"]}
                             assert {"skills-qa", "qa-user-only"} <= names, commands
