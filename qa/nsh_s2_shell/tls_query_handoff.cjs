@@ -116,6 +116,60 @@ async function verifyPrimaryBookmark(page, route) {
   return { route, method, successfulReplies: results.length, visibleAfterReload: true, legacyAssets: 0 };
 }
 
+async function verifyPhoneAlerts(page) {
+  const legacy = [];
+  const pending = [];
+  let polls = 0;
+  page.on('request', request => {
+    const pathname = new URL(request.url()).pathname;
+    if (/aleph_panel|leptos|trunk/i.test(pathname)) legacy.push(pathname);
+  });
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== '/v1/ws') return;
+    const requests = new Set();
+    socket.on('framesent', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const request = JSON.parse(payload.subarray(4));
+      if (request.method === 'telecom.approval.pending') {
+        requests.add(request.id);
+        polls += 1;
+      }
+    });
+    socket.on('framereceived', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const reply = JSON.parse(payload.subarray(4));
+      if (requests.delete(reply.id)) pending.push(reply.result?.pending);
+    });
+  });
+  const empty = page.getByText('No active system alerts.', { exact: true });
+  const compact = fixture.width === 390;
+  if (compact) {
+    await page.goto(`${fixture.origin}/more`);
+    await page.waitForURL(`${fixture.origin}/v1/panel/#/more`);
+    await page.getByRole('button', { name: 'More: Alerts' }).click();
+    await empty.waitFor();
+    await page.goBack();
+    await page.getByRole('button', { name: 'More: Alerts' }).waitFor();
+    await page.goForward();
+    await empty.waitFor();
+  }
+  await page.goto(`${fixture.origin}/more/alerts/`);
+  await page.waitForURL(`${fixture.origin}/v1/panel/#/more/alerts`);
+  await empty.waitFor();
+  const priorResponses = pending.length;
+  await page.reload();
+  await empty.waitFor();
+  await expect.poll(() => pending.length).toBeGreaterThan(priorResponses);
+  await page.getByRole('button', { name: 'Close alerts' }).click();
+  await empty.waitFor({ state: 'hidden' });
+  const lastPoll = polls;
+  await new Promise(resolve => setTimeout(resolve, 2300));
+  assert(pending.every(rows => Array.isArray(rows) && rows.length === 0));
+  assert.equal(polls, lastPoll, 'approval polling stopped when Alerts closed');
+  assert.deepEqual(legacy, []);
+  return { compactHistory: compact, emptyAlerts: true, pendingPolls: lastPoll, pollStopped: true, legacyAssets: 0 };
+}
+
 (async () => {
   const browser = await chromium.launch({
     channel: 'chrome', args: [`--ignore-certificate-errors-spki-list=${fixture.spki}`],
@@ -140,9 +194,11 @@ async function verifyPrimaryBookmark(page, route) {
       }, null, 2));
       return;
     }
-    if (fixture.primaryBookmark) {
+    if (fixture.primaryBookmark || fixture.phoneAlerts) {
       try {
-        const report = { bookmark: await verifyPrimaryBookmark(first.page, fixture.primaryBookmark) };
+        let report;
+        if (fixture.primaryBookmark) report = { bookmark: await verifyPrimaryBookmark(first.page, fixture.primaryBookmark) };
+        else report = { alerts: await verifyPhoneAlerts(first.page) };
         fs.writeFileSync(path.join(fixture.out, 'report.json'), JSON.stringify({
           width: fixture.width, transport: fixture.transport, ...report,
         }, null, 2));

@@ -15,9 +15,10 @@
 //!   * No new gateway event variant is required. Everything reads off the
 //!     existing `RwSignal<HashMap<String, SystemAlert>>`.
 
-use crate::components::sidebar::{AlertLevel, SystemAlert};
 use leptos::prelude::*;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
+
+pub use shared_ui_logic::alerts::{unread_count, visible_alerts};
 
 /// A pending operator-approval request rendered by the `NotificationCenter` with
 /// inline allow-once / allow-session / deny buttons. Sourced from the
@@ -188,58 +189,11 @@ impl NotificationsState {
     }
 }
 
-/// Severity weight for sorting — higher means surfaced earlier.
-const fn severity_weight(level: AlertLevel) -> u8 {
-    match level {
-        AlertLevel::Critical => 3,
-        AlertLevel::Warning => 2,
-        AlertLevel::Info => 1,
-        AlertLevel::None => 0,
-    }
-}
-
-/// Filter + sort the alert map into a deterministic list for the popover.
-///
-/// Skips:
-///   * `AlertLevel::None` entries (server may emit them as "cleared" sentinels)
-///   * Keys present in `dismissed`
-///
-/// Order: severity desc, then key asc — so Critical floats to the top and
-/// equal-severity rows have a stable lexicographic order.
-#[must_use]
-pub fn visible_alerts(
-    alerts: &HashMap<String, SystemAlert>,
-    dismissed: &HashSet<String>,
-) -> Vec<SystemAlert> {
-    let mut out: Vec<SystemAlert> = alerts
-        .values()
-        .filter(|a| a.level != AlertLevel::None)
-        .filter(|a| !dismissed.contains(&a.key))
-        .cloned()
-        .collect();
-    out.sort_by(|a, b| {
-        severity_weight(b.level)
-            .cmp(&severity_weight(a.level))
-            .then_with(|| a.key.cmp(&b.key))
-    });
-    out
-}
-
-/// Count of alerts the bell badge should display. Same filter as
-/// [`visible_alerts`] but returns a count to avoid an unnecessary clone in
-/// the hot reactive path (the badge re-renders on every alert update).
-#[must_use]
-pub fn unread_count(alerts: &HashMap<String, SystemAlert>, dismissed: &HashSet<String>) -> usize {
-    alerts
-        .values()
-        .filter(|a| a.level != AlertLevel::None)
-        .filter(|a| !dismissed.contains(&a.key))
-        .count()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::sidebar::{AlertLevel, SystemAlert};
+    use std::collections::HashMap;
 
     #[test]
     fn approval_countdown_ticks_down_and_clamps_at_zero() {

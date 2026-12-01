@@ -34,8 +34,8 @@ mod module_source;
 mod terminal;
 mod viewer;
 use canvas::CanvasModel;
-use viewer::ViewerModel;
 use terminal::TerminalModel;
+use viewer::ViewerModel;
 
 #[native_module("aleph/panel")]
 fn native(registry: &mut Registry) {
@@ -44,8 +44,43 @@ fn native(registry: &mut Registry) {
     registry.class::<ChatModel>();
     registry.class::<BrowserCaptureVad>();
     registry.class::<CanvasModel>();
-    registry.class::<ViewerModel>();
     registry.class::<TerminalModel>();
+    registry.class::<ViewerModel>();
+    registry.class::<AlertModel>();
+}
+
+/// System alerts for the Panel's current Gateway connection.
+#[class]
+pub struct AlertModel {
+    state: shared_ui_logic::alerts::AlertProjection,
+}
+
+#[class]
+impl AlertModel {
+    /// Constructs an empty connection-local projection.
+    pub fn new() -> Self {
+        Self { state: Default::default() }
+    }
+
+    /// Records an admitted Gateway notification and reports a change.
+    pub fn receive(&mut self, topic: String, data: JsonValue) -> bool {
+        self.state.receive(&topic, &data)
+    }
+
+    /// Dismisses one alert by key for the active connection.
+    pub fn dismiss(&mut self, key: String) {
+        self.state.dismiss(&key);
+    }
+
+    /// Dismisses every currently known alert.
+    pub fn dismiss_all(&mut self) {
+        self.state.dismiss_all();
+    }
+
+    /// Returns active undismissed alerts in display order.
+    pub fn visible(&self) -> JsonValue {
+        json!(self.state.visible())
+    }
 }
 
 /// The transcript state for one mounted Chat tab.
