@@ -149,15 +149,16 @@ async def measure(gateway_pid, profile, known, worker_expected, engine_expected)
         if not engine_expected and not worker_expected and selected:
             raise RuntimeError(f"previous Browser descendants remain: {selected}")
         try:
-            rows.append({"gateway_kib": process_pss(gateway_pid),
-                         "browser_tree_kib": sum(process_pss(pid) for pid in selected),
-                         "browser_pids": sorted(selected)})
+            gateway_pss = process_pss(gateway_pid)
+            browser_pss = sum(process_pss(pid) for pid in selected)
+            rows.append({"gateway_kib": gateway_pss, "browser_tree_kib": browser_pss,
+                         "total_kib": gateway_pss + browser_pss, "browser_pids": sorted(selected)})
         except (FileNotFoundError, ProcessLookupError):
             # Resample a coherent view when a short-lived Chromium helper exits.
             pass
         await asyncio.sleep(INTERVAL_SECONDS)
     return {"samples": rows, **{key: summarize([row[key] for row in rows])
-                               for key in ("gateway_kib", "browser_tree_kib")}}
+                               for key in ("gateway_kib", "browser_tree_kib", "total_kib")}}
 
 
 async def serve_page(reader, writer):
@@ -280,10 +281,7 @@ async def run(args, root):
                         ready = await provider_status(rpc)
                         if ready.get("state") != "Ready" or not ready.get("accepting"):
                             raise RuntimeError(f"Browser Provider did not become ready: {ready}")
-                        pending = config.with_suffix(".pending")
-                        pending.write_text(config.read_text().replace("[policies.browser]\nenabled = true",
-                                                                      "[policies.browser]\nenabled = false"))
-                        pending.replace(config)
+                        replace_browser_policy(config, "enabled = true", "enabled = false")
                         reply = await rpc.call("config.reload", {})
                         require_reload(reply, "Disabled")
                     else:
@@ -301,9 +299,7 @@ async def run(args, root):
                             raise RuntimeError(f"browser_open succeeded while disabled: {denied}")
                         if browser_tree(gateway.pid, profile, known)[0]:
                             raise RuntimeError("browser_open while disabled created a browser process")
-                        pending.write_text(config.read_text().replace("[policies.browser]\nenabled = false",
-                                                                      "[policies.browser]\nenabled = true"))
-                        pending.replace(config)
+                        replace_browser_policy(config, "enabled = false", "enabled = true")
                         resumed = await rpc.call("config.reload", {})
                         require_reload(resumed, "Cold")
                         if browser_tree(gateway.pid, profile, known)[0]:
@@ -317,11 +313,43 @@ async def run(args, root):
                         )
                         lifecycle["disabled_generation"] = disabled["generation"]
                         lifecycle["reenabled_generation"] = restarted["generation"]
+                        lifecycle["rejected_replacement_generation"] = await verify_bad_replacement(
+                            rpc, config, lifecycle["recovered_generation"]
+                        )
                     return {"cold": cold, "active": active, "stopped": stopped,
                             "stop_trigger": "disable" if args.provider else "fixture_chromium_sigterm",
                             **({"lifecycle": lifecycle} if lifecycle is not None else {})}
         finally:
             stop_gateway(gateway)
+
+
+def replace_browser_policy(config, current, replacement):
+    text = config.read_text()
+    before = f"[policies.browser]\n{current}"
+    if text.count(before) != 1:
+        raise RuntimeError("expected exactly one matching Browser Provider policy section")
+    pending = config.with_suffix(".pending")
+    pending.write_text(text.replace(before, f"[policies.browser]\n{replacement}"))
+    pending.replace(config)
+
+
+async def verify_bad_replacement(rpc, config, generation):
+    missing = f"qa-absent-{os.urandom(8).hex()}"
+    bad_policy = f'enabled = true\nprovider_revision = "{missing}"'
+    replace_browser_policy(config, "enabled = true", bad_policy)
+    try:
+        reply = await rpc.call("config.reload", {})
+        result = reply.get("result") or {}
+        if result.get("ok") is not False or not any(
+                failure.get("subsystem") == "policies.browser" for failure in result.get("failed", [])):
+            raise RuntimeError(f"config.reload did not reject the missing Browser Provider: {reply}")
+        status = await provider_status(rpc)
+        if status["state"] != "Ready" or status["generation"] != generation or not status["accepting"]:
+            raise RuntimeError(f"rejected replacement disrupted the current Browser Provider: {status}")
+        return generation
+    finally:
+        replace_browser_policy(config, bad_policy, "enabled = true")
+        require_reload(await rpc.call("config.reload", {}), "Ready")
 
 
 async def verify_worker_crash(rpc, gateway_pid, profile, known, page_url, generation):
