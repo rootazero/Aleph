@@ -35,7 +35,21 @@ Debian 整包在固定 Ubuntu 24.04 amd64 镜像 `sha256:bd3b1d444edb73ca9cd64df
 
 同一 Windows ZIP 另在私有的非默认回环端口启动 Core，并从该 unelevated Console 1 原生 Remote 窗口读取真实对话附件。第一次打开归属宿主的系统 Save As 并取消，目标文件未生成。第二次保存的 44 字节与源文件 SHA-256 `bf1a21bef1847c986db088c3fb728489afa578ae617e92724749a17bf81deed3` 完全一致。测试确认临时文件已清理、监听已关闭、交互任务实际退出 0 并已移除。报告 SHA-256 `646fcff688747050699138991512a6b11550b0fcad7a546edf61e24a11956b58`。使用 S6 `signing/windows-native-save-final-v3.ps1` 的对话框验收流程，将输入固定为本表的候选 ZIP 与源快照，并核对 `/` 跳转后的 NSH 入口。/ The same Windows ZIP completed Save As from a native Remote window connected to a private literal loopback port. The first owned dialog left no file after cancellation. The second saved 44 bytes matching the source digest. The run checked temporary-file cleanup and listener closure, recorded interactive exit 0 and removed its scheduled task. The S6 Save As driver was run with the package and revision above and checked the NSH entry after the root redirect.
 
-Windows Local 实体按键测试在可见编辑框、聚焦窗口及 `0804` 键盘语言下仍缺少组合和提交事件，实际退出 1。后续坐标检查发现物理点命中系统 PickerHost，夹具中止了输入。Windows Local 中文消息的 SQLite 原始值、Local 保存和 Remote TLS 仍需实装验收。原 S6 的两个显式 `false` 配置在共存阶段继续抑制各自的入口重定向，最终删除旧 fallback 时仍需记录各自的兼容行为。/ The physical Windows Local Pinyin run exited 1 when preedit and commit events were absent. A subsequent coordinate check identified the system PickerHost beneath the physical pointer, and the fixture halted input. Windows Local SQLite readback and saving, Remote over TLS, and the final rollback still have installed gates. The two explicit S6 opt-outs suppress their redirects during coexistence.
+### Windows Local WebView2 Save As
+
+后续实装快照 `c163045554f570cf0ad3bfb60a5adcbc7c3bb83d` 在同一基线包配方中增加 WebView2 下载处理。Gateway 对实际会话附件返回 HTTP 200 和 44 字节，WebView2 使用同源 Blob。系统对话框按进程所有者识别，即使打开时窗口不在前台。第一次取消没有生成文件，第二次保存了 SHA-256 `bf1a21bef1847c986db088c3fb728489afa578ae617e92724749a17bf81deed3` 的原始 44 字节。未留下临时文件，监听已关闭，交互任务退出 0 并移除。 / The follow-up snapshot added the WebView2 download handler to the same package recipe. Gateway served the actual conversation attachment with HTTP 200 and WebView2 downloaded a same-origin blob. The fixture located the visible system dialogs by process ownership, including when the dialog opened in the background. Cancel left no file, and Save wrote the original 44 bytes. No temporary files remained, the listener closed, and the interactive task exited 0 and was removed.
+
+| 验证输入 / Verification input | SHA-256 |
+| --- | --- |
+| Windows ZIP | `fc318f6808642a7755bd30027bec76cb2025c1e7e76993dd963b54872d45a0b3` |
+| Extracted Core | `acc65f65f6a7bb62c90b3a4db7ba8ba2042a8a0047393fffcfbcda64cc39c966` |
+| Extracted host | `2037d00f942456fef8b0e4ea4102888e077eb98e45bca85a01c9af70cfc2d523` |
+| Interactive report | `c02565a2e5f6e8c89eeeadf197cb23823235e0d2d56e4a5a33abaaba0c6f6f51` |
+| Local fixture script | `2abe0f943fd43e0935cf1ad59e1686516ef66f989583e1b284f1bcd6282b807a` |
+
+在固定 Windows-test 主机密钥下，从退役工作树的本地夹具目录运行 `python3 "$FIXTURE/run_windows_pinyin.py" "$FIXTURE/windows-phase2-local-save-diagnosis.ps1" "$FRESH_EVIDENCE_DIR"`。该脚本使用上表 ZIP，在 `zou` Console 1 的 Interactive Limited 任务中运行。ZIP 路径在远端 `aleph-nsh-retirement-local-c163045554f5-save3`，报告在 `retirement-local-save-8e754e6bb`，两者均位于 `zou` 用户目录。驱动用隔离 Core 归档附件，鼠标操作仅进入本次 WebView2，系统文件选择通过同一宿主 PID 的可见对话框验证。 / Run the command from the retirement worktree with its local fixture directory, a fresh evidence directory, and the pinned Windows-test host key. The harness uses the ZIP above and an Interactive Limited task in `zou` Console 1. Under `zou`'s home, the package stage is `aleph-nsh-retirement-local-c163045554f5-save3` and the report is in `retirement-local-save-8e754e6bb`. The driver archives an attachment on an isolated Core, uses the owned WebView2 for pointer actions, and verifies visible system dialogs belonging to the same host PID.
+
+Windows Local 实体按键测试在可见编辑框、聚焦窗口及 `0804` 键盘语言下仍缺少组合和提交事件，实际退出 1。后续坐标检查发现物理点命中系统 PickerHost，夹具中止了输入。Windows Local 中文消息的 SQLite 原始值、Remote TLS 和最终回退仍需实装验收。原 S6 的两个显式 `false` 配置在共存阶段继续抑制各自的入口重定向。 / The physical Windows Local Pinyin run exited 1 when preedit and commit events were absent. A subsequent coordinate check identified the system PickerHost beneath the physical pointer, and the fixture halted input. Windows Local SQLite readback, Remote over TLS and final rollback still have installed gates. The two explicit S6 opt-outs suppress their redirects during coexistence.
 
 ## Dashboard 书签 / Dashboard bookmarks
 
