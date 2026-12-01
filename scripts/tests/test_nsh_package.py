@@ -21,8 +21,7 @@ VERSION = (ROOT / "VERSION").read_text().strip()
 
 
 def tiny_executable(path: Path) -> None:
-    """A real Mach-O stand-in for aleph-server or AlephBridge, so the test
-    skips their release builds."""
+    """Build a native stand-in for a release executable."""
     subprocess.run(
         ["cc", "-x", "c", "-", "-o", str(path)],
         input=b"int main(void) { return 0; }\n",
@@ -32,6 +31,24 @@ def tiny_executable(path: Path) -> None:
 
 @unittest.skipUnless(sys.platform in ("darwin", "linux"), "requires the Unix installer")
 class StandaloneStaging(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "requires native ELF stripping")
+    def test_linux_release_stages_stripped_gateway_without_changing_cargo_output(self):
+        with tempfile.TemporaryDirectory(prefix="aleph-compact-") as work:
+            server = Path(work) / "aleph-server"
+            tiny_executable(server)
+            original_bytes = server.read_bytes()
+            staged = Path(subprocess.check_output(
+                ["bash", "-euo", "pipefail", "-c", '''
+                    source "$1"
+                    release_server_path linux "$2"
+                ''', "release-server", str(ROOT / "scripts" / "build_release_binaries.sh"),
+                 str(server)], text=True,
+            ).strip())
+            self.assertNotEqual(staged, server)
+            self.assertEqual(server.read_bytes(), original_bytes)
+            self.assertLess(staged.stat().st_size, len(original_bytes))
+            subprocess.run([staged], check=True)
+
     def test_provider_downloads_do_not_collide_with_staging_directories(self):
         with tempfile.TemporaryDirectory(prefix="aleph-install-") as work:
             dest = Path(work) / "installed"

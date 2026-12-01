@@ -57,6 +57,7 @@ fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 source "$root/scripts/install.sh"
+source "$root/scripts/build_release_binaries.sh"
 app_dir="$root/desktop/nsh-shell"
 name="Aleph"
 
@@ -82,15 +83,13 @@ webhook_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\)
 graph_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-graph-provider-ipc/src/lib.rs")"
 browser_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-browser-provider-ipc/src/lib.rs")"
 if [ -z "$server" ]; then
-    ALEPH_TERMINAL_PROVIDER_REVISION="$version" ALEPH_BROWSER_PROVIDER_REVISION="$version" cargo build --locked --release \
-        -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-browser-provider \
-        --bin aleph-server --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-browser-provider \
-        --manifest-path "$root/Cargo.toml"
+    ALEPH_TERMINAL_PROVIDER_REVISION="$version" ALEPH_BROWSER_PROVIDER_REVISION="$version" \
+        build_release_binaries "$target" --manifest-path "$root/Cargo.toml"
     # The workspace may build into a shared target directory; ask cargo
     # where. JSON escapes Windows backslashes, which Git Bash reads as `/`.
     target_dir="$(cargo metadata --format-version 1 --no-deps --manifest-path "$root/Cargo.toml" |
         sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's/\\\\/\//g')"
-    server="$target_dir/release/aleph-server$exe_suffix"
+    server="$(release_server_path "$target" "$target_dir/release/aleph-server$exe_suffix")"
     provider="$target_dir/release/aleph-terminal-provider$exe_suffix"
     webhook_provider="$target_dir/release/aleph-webhook-provider$exe_suffix"
     graph_provider="$target_dir/release/aleph-graph-provider$exe_suffix"
