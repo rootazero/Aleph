@@ -2,7 +2,7 @@ use super::*;
 use crate::capability::ownership::{OwnershipTree, VisibilityScope};
 use crate::capability::provider::ProviderState;
 use crate::gateway::channel::{
-    Channel, ChannelInfo, ChannelResult, ChannelState, ChannelStatus, ConversationId,
+    Channel, ChannelError, ChannelInfo, ChannelResult, ChannelState, ChannelStatus, ConversationId,
     InboundMessageSender, MessageId, OutboundMessage, SendOperation, SendResult, UserId,
 };
 use crate::gateway::channel_registry::{
@@ -18,6 +18,7 @@ struct TestTransport {
     state: ChannelState,
     exit: watch::Receiver<bool>,
     sends: mpsc::UnboundedSender<OutboundMessage>,
+    outcome: OutboxTestOutcome,
 }
 
 struct TestPeer {
@@ -43,6 +44,7 @@ impl TestTransport {
             state,
             exit: exit_rx,
             sends,
+            outcome: OutboxTestOutcome::Success,
         });
         (
             channel,
@@ -76,8 +78,20 @@ impl Channel for TestTransport {
     }
     fn send(&self, message: OutboundMessage) -> SendOperation {
         let sends = self.sends.clone();
+        let outcome = self.outcome;
         Box::pin(async move {
             sends.send(message).unwrap();
+            match outcome {
+                OutboxTestOutcome::RateLimited => {
+                    return Err(ChannelError::RateLimited {
+                        retry_after_secs: 0,
+                    })
+                }
+                OutboxTestOutcome::Eof => {
+                    return Err(ChannelError::Internal("IPC EOF after acceptance".into()))
+                }
+                OutboxTestOutcome::Success => {}
+            }
             Ok(SendResult {
                 message_id: MessageId::new("sent"),
                 timestamp: chrono::Utc::now(),
@@ -659,4 +673,350 @@ async fn bound_ingress_approval_callback_keeps_original_reply_authority() {
     assert_eq!(sink.0.load(Ordering::Relaxed), 2);
     assert!(old_peer.sends.try_recv().is_err());
     assert!(new_peer.sends.try_recv().is_err());
+}
+
+use super::super::{BoundDeliveryAccount, BoundDeliveryAuthority, BoundDeliveryRoute};
+use crate::gateway::channel_registry::{BoundSendMode, QueueDisposition, SendRetryPolicy};
+use crate::gateway::delivery_queue::{
+    drain_once, flush_conversation, now_secs, DeadLetterReason, DeliveryQueueConfig, DeliveryStore,
+};
+
+#[derive(Clone, Copy)]
+enum OutboxTestOutcome {
+    Success,
+    RateLimited,
+    Eof,
+}
+
+fn outbox_registry(store: &Arc<DeliveryStore>) -> Arc<ChannelRegistry> {
+    Arc::new(
+        ChannelRegistry::new()
+            .with_delivery_store(store.clone())
+            .with_send_retry_policy(SendRetryPolicy {
+                max_rate_limit_retries: 0,
+                ..Default::default()
+            }),
+    )
+}
+
+fn outbox_config() -> DeliveryQueueConfig {
+    DeliveryQueueConfig {
+        initial_backoff: Duration::ZERO,
+        ..Default::default()
+    }
+}
+
+fn outbox_contract(app: &str) -> super::super::ChannelLifecycleContract {
+    let authority = BoundDeliveryAuthority::from_resolved(
+        BoundDeliveryAccount {
+            selected_account: "account".into(),
+            region: "feishu".into(),
+            app_id: app.into(),
+        },
+        [BoundDeliveryRoute {
+            conversation: "chat".into(),
+            reply_to: None,
+            tenant: Some("tenant".into()),
+        }],
+    )
+    .unwrap();
+    contract().with_delivery_authority(authority)
+}
+
+async fn outbox_publish(
+    registry: &Arc<ChannelRegistry>,
+    outcome: OutboxTestOutcome,
+) -> (ChannelId, Arc<OwnershipTree>, TestPeer, BoundObservation) {
+    let tree = Arc::new(OwnershipTree::new());
+    let (mut transport, peer) = TestTransport::pair("feishu");
+    transport.outcome = outcome;
+    let id = registry
+        .register_bound_channel(
+            transport,
+            outbox_contract("app"),
+            tree.clone(),
+            ChannelInitialState::Cold,
+        )
+        .await
+        .unwrap();
+    let descriptor = registry
+        .capture_bound_channel(&id)
+        .await
+        .unwrap()
+        .descriptor;
+    tree.register(
+        descriptor.id,
+        descriptor.owner,
+        descriptor.lifetime,
+        descriptor.visibility,
+    )
+    .unwrap();
+    let observation = start(registry, &id).await;
+    (id, tree, peer, observation)
+}
+
+#[tokio::test]
+async fn feishu_outbox_definite_rate_limit_queues_once() {
+    let store = Arc::new(DeliveryStore::open_in_memory(outbox_config()).unwrap());
+    let registry = outbox_registry(&store);
+    let (id, tree, mut peer, _) = outbox_publish(&registry, OutboxTestOutcome::RateLimited).await;
+    let report = registry
+        .send_reported(&id, OutboundMessage::text("chat", "retry me"))
+        .await;
+    assert_eq!(report.queue, QueueDisposition::Queued);
+    assert_eq!(peer.sends.try_recv().unwrap().text, "retry me");
+    assert_eq!(store.len().unwrap(), 1);
+
+    let (replacement, mut next) = TestTransport::pair(id.as_str());
+    registry
+        .replace_bound_channel(
+            &id,
+            replacement,
+            outbox_contract("app"),
+            tree,
+            ChannelInitialState::Cold,
+        )
+        .await
+        .unwrap();
+    start(&registry, &id).await;
+    flush_conversation(&registry, &store, id.as_str(), "chat").await;
+    assert_eq!(next.sends.try_recv().unwrap().text, "retry me");
+    assert!(next.sends.try_recv().is_err());
+    assert!(store.is_empty());
+}
+
+#[tokio::test]
+async fn feishu_outbox_revalidates_identity_at_transport() {
+    let store = Arc::new(DeliveryStore::open_in_memory(outbox_config()).unwrap());
+    let registry = outbox_registry(&store);
+    let (id, tree, mut peer, old) = outbox_publish(&registry, OutboxTestOutcome::RateLimited).await;
+    assert_eq!(
+        registry
+            .send_reported(&id, OutboundMessage::text("chat", "old app"))
+            .await
+            .queue,
+        QueueDisposition::Queued
+    );
+    assert_eq!(peer.sends.try_recv().unwrap().text, "old app");
+    let rec = store.claim_due(now_secs(), 1).unwrap().remove(0);
+    let (replacement, mut next) = TestTransport::pair(id.as_str());
+    registry
+        .replace_bound_channel(
+            &id,
+            replacement,
+            outbox_contract("different-app"),
+            tree,
+            ChannelInitialState::Cold,
+        )
+        .await
+        .unwrap();
+    start(&registry, &id).await;
+    assert!(registry
+        .admit_bound_send(
+            old,
+            rec.message.clone(),
+            None,
+            rec.identity.as_ref(),
+            Some((&store, rec.id))
+        )
+        .await
+        .is_err());
+    flush_conversation(&registry, &store, id.as_str(), "chat").await;
+    assert!(next.sends.try_recv().is_err());
+    assert!(peer.sends.try_recv().is_err());
+    assert_eq!(
+        store.recent_dead_letters(1).unwrap()[0].reason,
+        DeadLetterReason::UnprovedDestination
+    );
+}
+
+#[tokio::test]
+async fn feishu_outbox_settlement_failure_retains_no_queue_item() {
+    let store = Arc::new(DeliveryStore::open_in_memory(outbox_config()).unwrap());
+    let registry = outbox_registry(&store);
+    let (id, _, mut peer, observation) =
+        outbox_publish(&registry, OutboxTestOutcome::RateLimited).await;
+    let report = registry
+        .send_bound_reported(
+            &id,
+            observation.capture,
+            OutboundMessage::text("chat", "settlement"),
+            BoundSendMode::Settlement,
+        )
+        .await;
+    assert_eq!(report.queue, QueueDisposition::NotQueueable);
+    assert!(matches!(
+        report.result,
+        Err(ChannelError::RateLimited { .. })
+    ));
+    assert_eq!(peer.sends.try_recv().unwrap().text, "settlement");
+    assert!(peer.sends.try_recv().is_err());
+    assert!(store.is_empty());
+    assert!(store.recent_dead_letters(1).unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn feishu_outbox_unknown_never_retries() {
+    let store = Arc::new(DeliveryStore::open_in_memory(outbox_config()).unwrap());
+    let registry = outbox_registry(&store);
+    let (id, tree, mut old, _) = outbox_publish(&registry, OutboxTestOutcome::RateLimited).await;
+    assert_eq!(
+        registry
+            .send_reported(&id, OutboundMessage::text("chat", "queued write"))
+            .await
+            .queue,
+        QueueDisposition::Queued
+    );
+    assert_eq!(old.sends.try_recv().unwrap().text, "queued write");
+    let (mut replacement, mut peer) = TestTransport::pair(id.as_str());
+    replacement.outcome = OutboxTestOutcome::Eof;
+    registry
+        .replace_bound_channel(
+            &id,
+            replacement,
+            outbox_contract("app"),
+            tree,
+            ChannelInitialState::Cold,
+        )
+        .await
+        .unwrap();
+    start(&registry, &id).await;
+    drain_once(&registry, &store).await;
+    assert_eq!(peer.sends.try_recv().unwrap().text, "queued write");
+    assert_eq!(
+        store.recent_dead_letters(1).unwrap()[0].reason,
+        DeadLetterReason::UnknownOutcome
+    );
+    let report = registry
+        .send_reported(&id, OutboundMessage::text("chat", "possible write"))
+        .await;
+    assert!(matches!(
+        report.result,
+        Err(ChannelError::DeliveryIndeterminate)
+    ));
+    assert_eq!(report.queue, QueueDisposition::NotQueueable);
+    assert_eq!(peer.sends.try_recv().unwrap().text, "possible write");
+    assert_eq!(
+        store.recent_dead_letters(1).unwrap()[0].reason,
+        DeadLetterReason::UnknownOutcome
+    );
+    assert_eq!(
+        store.redrive_dead_letters(now_secs(), None).unwrap().moved,
+        0
+    );
+    drain_once(&registry, &store).await;
+    assert!(peer.sends.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn feishu_outbox_restart_cannot_restore_run_authority() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("outbox.sqlite");
+    let generation = {
+        let store = Arc::new(DeliveryStore::open(&path, outbox_config()).unwrap());
+        let registry = outbox_registry(&store);
+        let (id, _, mut peer, observation) =
+            outbox_publish(&registry, OutboxTestOutcome::RateLimited).await;
+        let router = Arc::new(router(registry.clone(), &id, DmPolicy::Open));
+        let mut inbox = registry.open_bound_inbox(&router).await;
+        assert_eq!(
+            registry
+                .admit_bound_ingress(&observation, event(&id, "old", "run"))
+                .await,
+            IngressAdmission::Accepted
+        );
+        let receipt = inbox.try_recv().unwrap().receipt;
+        let report = registry
+            .send_receipt_reported(
+                &id,
+                OutboundMessage::text("chat", "run reply"),
+                receipt,
+                BoundSendMode::Ordinary,
+            )
+            .await;
+        assert_eq!(report.queue, QueueDisposition::Queued);
+        assert_eq!(peer.sends.try_recv().unwrap().text, "run reply");
+        observation.capture.provider_generation
+    };
+    let store = Arc::new(DeliveryStore::open(&path, outbox_config()).unwrap());
+    let registry = outbox_registry(&store);
+    let (id, _, mut peer, observation) =
+        outbox_publish(&registry, OutboxTestOutcome::Success).await;
+    let router = Arc::new(router(registry.clone(), &id, DmPolicy::Open));
+    let _inbox = registry.open_bound_inbox(&router).await;
+    assert_eq!(
+        registry
+            .admit_bound_ingress(&observation, event(&id, "new", "new run"))
+            .await,
+        IngressAdmission::Accepted
+    );
+    assert_eq!(observation.capture.provider_generation, generation);
+    drain_once(&registry, &store).await;
+    assert!(peer.sends.try_recv().is_err());
+    assert_eq!(
+        store.recent_dead_letters(1).unwrap()[0].reason,
+        DeadLetterReason::UnprovedDestination
+    );
+}
+
+#[tokio::test]
+async fn feishu_outbox_legacy_row_retained_without_redrive() {
+    use crate::gateway::channel::Attachment;
+    use rusqlite::{params, Connection};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("legacy-outbox.sqlite");
+    let message = OutboundMessage::text("chat", "legacy body").with_attachment(Attachment {
+        id: "media".into(),
+        mime_type: "image/png".into(),
+        filename: None,
+        size: None,
+        url: None,
+        path: Some("/legacy/media.png".into()),
+        data: None,
+        is_voice_note: false,
+        is_video_note: false,
+    });
+    {
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE outbound_deliveries (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id TEXT NOT NULL, payload TEXT NOT NULL,
+            attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at INTEGER NOT NULL,
+            created_at INTEGER NOT NULL, last_error TEXT);
+            CREATE TABLE dead_letters (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id TEXT NOT NULL, payload TEXT NOT NULL,
+            attempts INTEGER NOT NULL, last_error TEXT, created_at INTEGER NOT NULL, died_at INTEGER NOT NULL);").unwrap();
+        let payload = serde_json::to_string(&message).unwrap();
+        conn.execute(
+            "INSERT INTO outbound_deliveries (channel_id, payload, next_attempt_at, created_at)
+            VALUES ('feishu', ?1, ?2, ?2)",
+            params![payload, now_secs()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO dead_letters (channel_id, payload, attempts, created_at, died_at)
+            VALUES ('feishu', ?1, 2, ?2, ?2)",
+            params![payload, now_secs()],
+        )
+        .unwrap();
+    }
+    let store = Arc::new(DeliveryStore::open(&path, outbox_config()).unwrap());
+    let registry = outbox_registry(&store);
+    let (_, _, mut peer, _) = outbox_publish(&registry, OutboxTestOutcome::Success).await;
+    assert_eq!(
+        store.redrive_dead_letters(now_secs(), None).unwrap().moved,
+        0
+    );
+    drain_once(&registry, &store).await;
+    assert!(peer.sends.try_recv().is_err());
+    let letters = store.recent_dead_letters(10).unwrap();
+    assert_eq!(letters.len(), 2);
+    for letter in letters {
+        assert_eq!(letter.reason, DeadLetterReason::UnprovedDestination);
+        assert_eq!(letter.message.text, "legacy body");
+        assert_eq!(
+            letter.message.attachments[0].path.as_deref(),
+            Some("/legacy/media.png")
+        );
+        assert!(!letter.redrivable());
+    }
 }

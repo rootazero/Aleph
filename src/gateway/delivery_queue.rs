@@ -56,6 +56,7 @@
 //! `Arc<ChannelRegistry>` + `Arc<DeliveryStore>`. The store never points back,
 //! so there is no `Arc` cycle.
 
+use super::channel_registry::binding::BoundDeliveryIdentity;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -66,7 +67,7 @@ use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
 use super::channel::{ChannelError, ChannelId, OutboundDeliveryPolicy, OutboundMessage};
-use super::channel_registry::{AttemptKind, ChannelRegistry};
+use super::channel_registry::ChannelRegistry;
 
 /// Tuning for the durable delivery queue and its drain task.
 #[derive(Debug, Clone)]
@@ -221,6 +222,8 @@ pub struct DeliveryRecord {
     pub channel_id: String,
     /// The message to (re)deliver.
     pub message: OutboundMessage,
+    pub(crate) identity: Option<BoundDeliveryIdentity>,
+    pub(crate) has_stored_identity: bool,
     /// Number of attempts already made (0 on first enqueue).
     pub attempts: u32,
 }
@@ -360,6 +363,8 @@ pub enum DeadLetterReason {
     /// Exactly as ambiguous as [`Ambiguous`](Self::Ambiguous) — see the module
     /// docs' *crash window* section.
     UnknownOutcome,
+    /// The current destination cannot be proved from the admitting account and route.
+    UnprovedDestination,
     /// The serialized payload exceeded [`DeliveryQueueConfig::max_payload_bytes`]
     /// and was never admitted to the live queue.
     ///
@@ -403,6 +408,7 @@ impl DeadLetterReason {
         Self::Ambiguous,
         Self::Permanent,
         Self::UnknownOutcome,
+        Self::UnprovedDestination,
         Self::PayloadTooLarge,
         Self::ExplicitOnlyRetired,
         Self::QueueOverflow,
@@ -472,6 +478,7 @@ impl DeadLetterReason {
             Self::Ambiguous => "ambiguous",
             Self::Permanent => "permanent",
             Self::UnknownOutcome => "unknown_outcome",
+            Self::UnprovedDestination => "unproved_destination",
             Self::PayloadTooLarge => "payload_too_large",
             Self::ExplicitOnlyRetired => "explicit_only_retired",
             Self::QueueOverflow => "queue_overflow",
@@ -487,6 +494,7 @@ impl DeadLetterReason {
             "exhausted" => Self::Exhausted,
             "permanent" => Self::Permanent,
             "unknown_outcome" => Self::UnknownOutcome,
+            "unproved_destination" => Self::UnprovedDestination,
             "payload_too_large" => Self::PayloadTooLarge,
             "explicit_only_retired" => Self::ExplicitOnlyRetired,
             "queue_overflow" => Self::QueueOverflow,
@@ -706,13 +714,95 @@ impl DeliveryStore {
         // dropped by `claim_due` anyway).
         Self::backfill_conversation_ids(&conn, "outbound_deliveries");
         Self::backfill_conversation_ids(&conn, "dead_letters");
-        Ok(Self {
+        let store = Self {
             conn: Mutex::new(conn),
             policy_failures: Mutex::new(std::collections::HashSet::new()),
             config,
             drain_spawned: AtomicBool::new(false),
             drain_gate: tokio::sync::Mutex::new(()),
-        })
+        };
+        store.retire_unproved_feishu("feishu")?;
+        Ok(store)
+    }
+
+    /// Legacy rows have no platform discriminator. Callers classify configurable
+    /// IDs from the trusted registry publication before exposing replay/redrive.
+    pub(crate) fn retire_unproved_feishu(&self, channel: &str) -> rusqlite::Result<()> {
+        let mut conn = self.guard();
+        let tx = conn.transaction()?;
+        let has_proof = "CASE WHEN json_valid(payload) THEN json_type(payload, '$.bound_destination') = 'object' ELSE 0 END";
+        let safe = DeadLetterReason::redrivable_tokens();
+        let placeholders = vec!["?"; safe.len()].join(",");
+        tx.execute(
+            &format!(
+                "UPDATE dead_letters SET reason = 'unproved_destination'
+                WHERE channel_id = ?1 AND retired_by_policy = 0 AND reason IN ({placeholders})
+                AND NOT COALESCE({has_proof}, 0)"
+            ),
+            rusqlite::params_from_iter(std::iter::once(channel).chain(safe)),
+        )?;
+        let rows = {
+            let mut stmt = tx.prepare(&format!(
+                "SELECT id, conversation_id, payload, attempts, created_at
+                FROM outbound_deliveries WHERE channel_id = ?1 AND inflight_since IS NULL
+                AND NOT COALESCE({has_proof}, 0) ORDER BY id"
+            ))?;
+            let iter = stmt.query_map([channel], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, u32>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            })?;
+            iter.collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let died_at = now_secs();
+        for (id, conversation, payload, attempts, created_at) in rows {
+            Self::insert_dead_letter(
+                &tx,
+                self.config.max_queue_len,
+                DeadLetterInsert {
+                    channel_id: channel,
+                    conversation_id: conversation.as_deref().unwrap_or_default(),
+                    payload: &payload,
+                    attempts,
+                    last_error: "legacy Feishu delivery has no destination proof",
+                    reason: DeadLetterReason::UnprovedDestination,
+                    created_at,
+                    died_at,
+                },
+            )?;
+            tx.execute("DELETE FROM outbound_deliveries WHERE id = ?1", [id])?;
+        }
+        tx.commit()
+    }
+
+    pub(crate) fn record_unknown_bound_send(
+        &self,
+        channel: &str,
+        conversation: &str,
+    ) -> rusqlite::Result<()> {
+        let conn = self.guard();
+        if Self::has_marker(&conn, channel)? {
+            return Ok(());
+        }
+        let now = now_secs();
+        Self::insert_dead_letter(
+            &conn,
+            self.config.max_queue_len,
+            DeadLetterInsert {
+                channel_id: channel,
+                conversation_id: conversation,
+                payload: &Self::scrubbed_payload(conversation)?,
+                attempts: 1,
+                last_error: "delivery outcome is indeterminate",
+                reason: DeadLetterReason::UnknownOutcome,
+                created_at: now,
+                died_at: now,
+            },
+        )
     }
 
     fn backfill_conversation_ids(conn: &Connection, table: &str) {
@@ -928,6 +1018,7 @@ impl DeliveryStore {
             message,
             last_error,
             next_attempt_at,
+            None,
         )
     }
 
@@ -941,6 +1032,17 @@ impl DeliveryStore {
         last_error: &str,
         next_attempt_at: i64,
     ) -> rusqlite::Result<EnqueueOutcome> {
+        self.enqueue_with_identity(channel_id, message, last_error, next_attempt_at, None)
+    }
+
+    pub(crate) fn enqueue_with_identity(
+        &self,
+        channel_id: &str,
+        message: &OutboundMessage,
+        last_error: &str,
+        next_attempt_at: i64,
+        identity: Option<&BoundDeliveryIdentity>,
+    ) -> rusqlite::Result<EnqueueOutcome> {
         let failures = self
             .policy_failures
             .lock()
@@ -952,7 +1054,14 @@ impl DeliveryStore {
         if Self::has_marker(&conn, channel_id)? {
             return Ok(EnqueueOutcome::PolicyRefused);
         }
-        self.enqueue_on(&conn, channel_id, message, last_error, next_attempt_at)
+        self.enqueue_on(
+            &conn,
+            channel_id,
+            message,
+            last_error,
+            next_attempt_at,
+            identity,
+        )
     }
 
     fn enqueue_on(
@@ -962,9 +1071,20 @@ impl DeliveryStore {
         message: &OutboundMessage,
         last_error: &str,
         next_attempt_at: i64,
+        identity: Option<&BoundDeliveryIdentity>,
     ) -> rusqlite::Result<EnqueueOutcome> {
-        let payload = serde_json::to_string(message)
-            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
+        #[derive(serde::Serialize)]
+        struct Payload<'a> {
+            #[serde(flatten)]
+            message: &'a OutboundMessage,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            bound_destination: Option<&'a BoundDeliveryIdentity>,
+        }
+        let payload = serde_json::to_string(&Payload {
+            message,
+            bound_destination: identity,
+        })
+        .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
         let now = now_secs();
 
         if payload.len() > self.config.max_payload_bytes {
@@ -1334,6 +1454,13 @@ impl DeliveryStore {
                     id,
                     channel_id,
                     message,
+                    identity: serde_json::from_str::<serde_json::Value>(&payload)
+                        .ok()
+                        .and_then(|payload| payload.get("bound_destination").cloned())
+                        .and_then(|identity| serde_json::from_value(identity).ok()),
+                    has_stored_identity: serde_json::from_str::<serde_json::Value>(&payload)
+                        .ok()
+                        .is_some_and(|payload| payload.get("bound_destination").is_some()),
                     attempts: attempts.max(0) as u32,
                 }),
                 Err(e) => {
@@ -1825,6 +1952,7 @@ impl DeliveryStore {
         channel: Option<&str>,
     ) -> rusqlite::Result<RedriveOutcome> {
         self.scrub_marked_channels()?;
+        self.retire_unproved_feishu("feishu")?;
         type RedriveRow = (i64, String, Option<String>, String, Option<String>);
         fn map_row(r: &rusqlite::Row) -> rusqlite::Result<RedriveRow> {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
@@ -1975,7 +2103,7 @@ impl DeliveryStore {
 /// each record (delivered → delete, transient → reschedule with backoff,
 /// exhausted → dead-letter, ambiguous/permanent → drop). Factored out of
 /// [`drain_loop`] to keep the loop body readable.
-async fn drain_once(registry: &ChannelRegistry, store: &DeliveryStore) {
+pub(super) async fn drain_once(registry: &ChannelRegistry, store: &DeliveryStore) {
     // Held for the whole pass: claim → deliver → settle must not interleave
     // with the inline flush, which claims from the same unleased table.
     let _gate = store.drain_gate.lock().await;
@@ -2066,16 +2194,18 @@ async fn deliver_one(
 
     // Policy is enforced on the actual Arc/read guard at the transport choke
     // point. No earlier id-only observation authorizes a replay.
-    let attempt = registry
-        .send_attempt(
-            &channel,
-            &rec.message,
-            AttemptKind::Replay {
-                store,
-                record_id: rec.id,
-            },
-        )
-        .await;
+    let attempt = match registry.replay_outbox_record(store, &channel, rec).await {
+        Ok(attempt) => attempt,
+        Err(reason) => {
+            retire(store, rec, rec.attempts, reason.as_str(), reason);
+            return false;
+        }
+    };
+    if attempt.unproved_destination {
+        let reason = DeadLetterReason::UnprovedDestination;
+        retire(store, rec, rec.attempts, reason.as_str(), reason);
+        return false;
+    }
     if attempt.replay_refused {
         // No generic terminal settlement: it would reintroduce the original
         // claimed body into dead letters after a concurrent privacy scrub.
@@ -2132,7 +2262,14 @@ async fn deliver_one(
                 // Floor at 1s: a sub-second backoff truncates to 0 through
                 // `as_secs()`, which would reschedule the record as
                 // immediately-due and hot-retry a still-down channel.
-                let next = now + backoff_delay(cfg, attempts).as_secs().max(1) as i64;
+                let mut delay = backoff_delay(cfg, attempts);
+                if rec.identity.is_some() {
+                    if let ChannelError::RateLimited { retry_after_secs } = &e {
+                        delay =
+                            delay.max(Duration::from_secs(*retry_after_secs).min(cfg.max_backoff));
+                    }
+                }
+                let next = now + delay.as_secs().max(1) as i64;
                 let _ = store.reschedule(rec.id, attempts, next, &format!("{e:?}"));
                 // Carry the head's backoff to the rest of its conversation.
                 // Breaking out of this tick is not enough on its own: the head
@@ -2171,7 +2308,11 @@ async fn deliver_one(
                 rec,
                 rec.attempts + 1,
                 &format!("non-retryable: {e:?}"),
-                terminal_reason(&e),
+                if rec.identity.is_some() && matches!(e, ChannelError::DeliveryIndeterminate) {
+                    DeadLetterReason::UnknownOutcome
+                } else {
+                    terminal_reason(&e)
+                },
             );
             false
         }
@@ -3947,13 +4088,14 @@ mod tests {
                 | DeadLetterReason::Ambiguous
                 | DeadLetterReason::Permanent
                 | DeadLetterReason::UnknownOutcome
+                | DeadLetterReason::UnprovedDestination
                 | DeadLetterReason::PayloadTooLarge
                 | DeadLetterReason::ExplicitOnlyRetired
                 | DeadLetterReason::QueueOverflow => {}
             }
             assert_eq!(DeadLetterReason::from_str_lossy(r.as_str()), *r);
         }
-        assert_eq!(DeadLetterReason::ALL.len(), 7);
+        assert_eq!(DeadLetterReason::ALL.len(), 8);
     }
 
     /// The two questions must not collapse back into one boolean. Derived from

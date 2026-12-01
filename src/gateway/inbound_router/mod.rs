@@ -1871,18 +1871,15 @@ pub(crate) async fn send_with_ingress_receipt(
     let Some(receipt) = receipt else {
         return registry.send(channel_id, message).await;
     };
-    let (BoundRoute::Authorized(context) | BoundRoute::Pairing(context)) = receipt.route.as_ref();
-    if !receipt.is_live()
-        || channel_id != &context.reply_route.channel_id
-        || message.conversation_id != context.reply_route.conversation_id
-    {
-        return Err(super::channel::ChannelError::SendFailed(
-            "inbound reply authority is stale".into(),
-        ));
-    }
     registry
-        .send_bound_reply_once(channel_id, &receipt.observation, message)
+        .send_receipt_reported(
+            channel_id,
+            message,
+            receipt,
+            super::channel_registry::BoundSendMode::Ordinary,
+        )
         .await
+        .result
 }
 
 fn log_worker_exit(joined: Option<Result<(), tokio::task::JoinError>>) {

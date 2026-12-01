@@ -4,16 +4,17 @@ use tracing::warn;
 use super::super::sanitize::sanitize_llm_output;
 use super::ReplyEmitter;
 use crate::gateway::channel::{ChannelError, OutboundMessage};
-use crate::gateway::channel_registry::binding::BoundObservation;
 use crate::gateway::channel_registry::binding::reply_stream::{
     BoundReplyStream, BoundReplyTarget, StreamCleanupOutcome, StreamSettlement, StreamTextOutcome,
 };
-use crate::gateway::channel_registry::{QueueDisposition, SendReport};
+use crate::gateway::channel_registry::binding::{ingress::IngressReceipt, BoundObservation};
+use crate::gateway::channel_registry::{BoundSendMode, QueueDisposition, SendReport};
 use crate::gateway::event_emitter::EventEmitError;
 use crate::sync_primitives::Ordering;
 
 pub(in crate::gateway::reply_emitter) struct BoundReplyDelivery {
     pub(super) observation: BoundObservation,
+    receipt: Option<IngressReceipt>,
     stream: Mutex<StreamState>,
 }
 
@@ -33,9 +34,18 @@ impl ReplyEmitter {
         self.config.stream_enabled &= observation.supports_reply_stream();
         self.bound_reply = Some(BoundReplyDelivery {
             observation,
+            receipt: None,
             stream: Mutex::new(StreamState::Pending),
         });
         self
+    }
+
+    pub(crate) fn with_ingress_receipt(self, receipt: IngressReceipt) -> Self {
+        let mut emitter = self.with_bound_observation(receipt.observation.clone());
+        if let Some(delivery) = &mut emitter.bound_reply {
+            delivery.receipt = Some(receipt);
+        }
+        emitter
     }
 
     pub(super) async fn send_reply_reported(&self, message: OutboundMessage) -> SendReport {
@@ -45,6 +55,17 @@ impl ReplyEmitter {
                 .send_reported(&self.route.channel_id, message)
                 .await;
         };
+        if let Some(receipt) = &bound.receipt {
+            let mode = if self.bound_stream_selected() {
+                BoundSendMode::Settlement
+            } else {
+                BoundSendMode::Ordinary
+            };
+            return self
+                .channel_registry
+                .send_receipt_reported(&self.route.channel_id, message, receipt.clone(), mode)
+                .await;
+        }
         let result = self
             .channel_registry
             .send_bound_reply_once(&self.route.channel_id, &bound.observation, message)

@@ -43,6 +43,7 @@ pub(crate) enum IngressAdmission {
 #[derive(Clone)]
 pub(crate) struct IngressReceipt {
     pub(crate) observation: BoundObservation,
+    pub(super) lineage: uuid::Uuid,
     pub(crate) cancellation: CancellationToken,
     pub(crate) route: Arc<BoundRoute>,
     pub(crate) policy: Arc<crate::gateway::inbound_router::ChannelConfig>,
@@ -50,6 +51,15 @@ pub(crate) struct IngressReceipt {
 }
 
 impl IngressReceipt {
+    pub(in crate::gateway::channel_registry) fn run_origin(&self) -> super::BoundRunOrigin {
+        super::BoundRunOrigin {
+            lineage: self.lineage,
+            entry_revision: self.observation.capture.entry_revision,
+            provider_generation: self.observation.capture.provider_generation,
+            owner_generation: self.observation.owner_generation.0,
+        }
+    }
+
     pub(crate) fn is_live(&self) -> bool {
         if self.cancellation.is_cancelled() {
             return false;
@@ -84,6 +94,7 @@ pub(crate) struct AcceptedBoundIngress {
 }
 
 struct Lineage {
+    nonce: uuid::Uuid,
     authority: BoundIngressAuthority,
     cancellation: CancellationToken,
     dedup: VecDeque<(String, Instant)>,
@@ -106,6 +117,12 @@ pub(in crate::gateway::channel_registry) struct IngressState {
 }
 
 impl IngressState {
+    pub(super) fn is_current(&self, id: &ChannelId, nonce: uuid::Uuid) -> bool {
+        self.lineages
+            .get(id)
+            .is_some_and(|lineage| lineage.nonce == nonce && !lineage.cancellation.is_cancelled())
+    }
+
     fn invalidate(&mut self, id: &ChannelId) {
         if let Some(lineage) = self.lineages.remove(id) {
             lineage.cancellation.cancel();
@@ -222,7 +239,7 @@ impl ChannelRegistry {
                             }
                         }
                     });
-                    Lineage { authority: authority.clone(), cancellation, dedup: VecDeque::new() }
+                    Lineage { nonce: uuid::Uuid::new_v4(), authority: authority.clone(), cancellation, dedup: VecDeque::new() }
                 });
                 if &lineage.authority != authority || lineage.cancellation.is_cancelled() {
                     return IngressAdmission::Stale;
@@ -241,6 +258,7 @@ impl ChannelRegistry {
                 observation.capture.ingress_cancellation = Some(lineage.cancellation.clone());
                 let receipt = IngressReceipt {
                     observation,
+                    lineage: lineage.nonce,
                     cancellation: lineage.cancellation.clone(),
                     route: Arc::new(route),
                     policy: Arc::new(policy),
