@@ -27,7 +27,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     cleanup,
-    dispatch::{active_desktop_owner, DispatchPeer},
+    dispatch::{active_local_owner, DispatchPeer},
     event_admission::{next_received, V1Event, V1EventFeed},
     reply_writer::Writes,
     rpc, ConnectionContext,
@@ -149,7 +149,7 @@ async fn serve_peer(
     let Some(store) = state
         .security_store
         .clone()
-        .filter(|store| active_desktop_owner(store).is_some())
+        .filter(|store| active_local_owner(store).is_some())
     else {
         return Ok(());
     };
@@ -192,7 +192,7 @@ async fn serve_peer(
         };
         return send(&mut write, &response).await;
     }
-    let Some(role) = active_desktop_owner(&store) else {
+    let Some(role) = active_local_owner(&store) else {
         return Ok(());
     };
     {

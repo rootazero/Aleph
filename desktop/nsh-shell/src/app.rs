@@ -614,11 +614,12 @@ fn local_status(phase: ServerPhase, service: &LocalService, operation: Signal<bo
 
 /// Mounts the Panel for the current connection target.
 fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
+    let url = launch.settings.url.clone();
     #[cfg(all(
         feature = "tsx-panel",
         any(target_os = "linux", target_os = "macos", target_os = "windows")
     ))]
-    if crate::panel_surface::registered() && launch.qa.is_none() {
+    let url = if crate::panel_surface::registered() && launch.qa.is_none() {
         let gateway = matches!(
             launch.settings.target,
             aleph_client::ConnectionTarget::Remote(_)
@@ -628,7 +629,10 @@ fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
         if !cfg!(windows) || gateway.is_some() {
             return crate::panel_surface::render(gateway);
         }
-    }
+        format!("{}/v1/panel/", url.trim_end_matches('/'))
+    } else {
+        url
+    };
     let bridge_prefix = format!("aleph-shell-v1:{}:", uuid::Uuid::new_v4().simple());
     let script = injected_script(launch, &bridge_prefix);
     let nonce = launch.settings.qa_nonce.clone();
@@ -652,7 +656,7 @@ fn panel(launch: &launch::Launch, window: WindowRef) -> AnyElement {
     cleanup(move || retiring.retire());
     let navigation = bridge.clone();
     let terminated = bridge.clone();
-    web_view(launch.settings.url.clone())
+    web_view(url)
         .flex_1()
         .element_ref(&view)
         .injected_java_script_before_content(script)

@@ -538,7 +538,31 @@ export async function createHost(player, env = globalThis) {
     return Promise.resolve(null);
   };
 
+  const openChat = (replace = false) => {
+    env.history?.[replace ? "replaceState" : "pushState"]?.(null, "", "/v1/panel/#/chat");
+    player.hostEvent("aleph.route.changed", { module: "aleph:chat" });
+  };
   env.addEventListener?.("popstate", () => player.hostEvent("aleph.route.changed", currentRoute()));
+  const shell = env.__alephShellBridge;
+  const documentId = shell?.document;
+  if (typeof documentId === "string" && /^[a-f0-9]{32}$/.test(documentId)
+      && typeof shell.reply === "function") {
+    env.addEventListener?.("message", (event) => {
+      if (event.source !== null || event.origin !== ""
+          || typeof event.data !== "string" || event.data.length > 256) return;
+      let message;
+      try { message = JSON.parse(event.data); } catch { return; }
+      const request = message?.request;
+      if (!Number.isInteger(request) || request < 0 || request > 0xffffffff) return;
+      const fields = Object.keys(message).length;
+      if (message.kind === "probe" && fields === 2) {
+        shell.reply(JSON.stringify({ kind: "ready", request, document: documentId }));
+      } else if (message.kind === "open-chat" && fields === 3 && message.document === documentId) {
+        if (location.hash !== "#/chat") openChat();
+        shell.reply(JSON.stringify({ kind: "chat-opened", request, document: documentId }));
+      }
+    });
+  }
 
   return {
     call(name, data) {
@@ -556,8 +580,7 @@ export async function createHost(player, env = globalThis) {
           return Promise.resolve(currentRoute());
         case "aleph.navigate": {
           if (data?.module === "aleph:chat") {
-            env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", "/v1/panel/#/chat");
-            player.hostEvent("aleph.route.changed", { module: "aleph:chat" });
+            openChat(data.replace === true);
             return Promise.resolve({ result: null });
           }
           if (data?.overlay === "more" || data?.overlay === "alerts") {

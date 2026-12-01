@@ -1421,16 +1421,21 @@ impl GatewayServer {
         state: Arc<GatewaySharedState>,
         stop: tokio_util::sync::CancellationToken,
         native_tls: bool,
+        listen_addr: SocketAddr,
     ) -> Router {
         let router = self.router_from_shared(state.clone());
+        let plaintext_loopback =
+            (!native_tls && !state.trusted_proxy_enabled && listen_addr.ip().is_loopback())
+                .then_some(listen_addr);
         if native_tls
-            || (state.trusted_proxy_enabled
+            || ((state.trusted_proxy_enabled || plaintext_loopback.is_some())
                 && connection::web_v1::panel_assets_available(self.config.panel_web_dir.as_deref()))
         {
             router.merge(connection::web_v1::routes(
                 state,
                 stop,
                 native_tls,
+                plaintext_loopback,
                 self.config.panel_web_dir.as_deref(),
                 self.config.panel_web_preview_bookmarks,
                 self.config.panel_web_root,
@@ -1514,7 +1519,10 @@ impl GatewayServer {
         let stop = CancellationToken::new();
         let handle = axum_server::Handle::new();
         let state = self.build_shared_state();
-        let router = self.network_router(state.clone(), stop.clone(), tls.is_some());
+        let listen_addr = listener.local_addr().map_err(|error| {
+            GatewayError::ConnectionError(format!("Gateway bound address: {error}"))
+        })?;
+        let router = self.network_router(state.clone(), stop.clone(), tls.is_some(), listen_addr);
         let network = async {
             let server =
                 axum_server::Server::<SocketAddr>::from_listener(listener).handle(handle.clone());
