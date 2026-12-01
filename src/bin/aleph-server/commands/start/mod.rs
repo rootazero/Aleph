@@ -4211,6 +4211,7 @@ async fn start_server_body(
         args.daemon,
         Some(app_config_for_reload),
         channel_registry.clone(),
+        browser_source,
     )
     .await
     .map(|(_, handle)| handle);

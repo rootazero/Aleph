@@ -210,6 +210,8 @@ async def scenario_tools(rpc, led, args):
                      "Hover target", "Drag source", "Drop target", "Upload file",
                      "Alert button")
     }
+    refs["Drag source"] = ref_for_any(snap, "Drag source", "DRAGSRC")
+    refs["Drop target"] = ref_for_any(snap, "Drop target", "DROPHERE")
     missing = [k for k, v in refs.items() if not v]
     led.check("every labelled control resolved to a ref", not missing, f"missing={missing}")
 
@@ -446,12 +448,16 @@ async def scenario_tools(rpc, led, args):
 
     # ---- exec --------------------------------------------------------------
     led.log("\n--- browser_exec (multi-step procedure) ---")
+    ok, res = await p.call("browser_navigate", url=args.page_url)
+    led.check("the procedure starts on a fresh document", ran(ok, res))
+    ok, snap, _ = await p.snapshot()
+    go_ref = ref_for(snap, "Go button")
+    led.check("the procedure receives a fresh button ref", ok and bool(go_ref))
     ok, res = await p.call(
         "browser_exec",
         actions=[
-            {"action": "navigate", "url": args.page_url},
             {"action": "wait", "text": args.late_marker, "timeout_ms": 8000},
-            {"action": "click", "ref_id": "#go"},
+            {"action": "click", "ref_id": go_ref},
             {"action": "snapshot"},
         ],
     )
@@ -781,6 +787,22 @@ async def scenario_reap(rpc, led, args):
 # --------------------------------------------------------------------------
 # scenario: pdf  (pdf_generate's browser engine)
 # --------------------------------------------------------------------------
+def check_pdf_file(led, response, requested_path, home):
+    actual_path = (response or {}).get("output_path") if isinstance(response, dict) else None
+    workspace = os.path.realpath(os.path.join(home, ".aleph", "workspaces"))
+    actual = os.path.realpath(actual_path) if actual_path else ""
+    head = b""
+    size = 0
+    if (actual and os.path.commonpath([workspace, actual]) == workspace
+            and os.path.basename(actual) == os.path.basename(requested_path)
+            and os.path.isfile(actual)):
+        size = os.path.getsize(actual)
+        with open(actual, "rb") as fh:
+            head = fh.read(5)
+    led.check("…and wrote a real workspace PDF", head == b"%PDF-" and size > 1000,
+              f"{actual} size={size} head={head!r}")
+
+
 async def scenario_pdf(rpc, led, args):
     led.log("\n--- pdf_generate render_engine=browser ---")
     out = os.path.join(args.out_dir, "pdf_generate_browser.pdf")
@@ -802,20 +824,9 @@ async def scenario_pdf(rpc, led, args):
         "playwright-cli" in json.dumps(res),
         json.dumps(res)[:300],
     )
-    head = b""
-    size = 0
-    if os.path.exists(out):
-        size = os.path.getsize(out)
-        with open(out, "rb") as fh:
-            head = fh.read(5)
-    led.check("…and wrote a real PDF", head == b"%PDF-" and size > 1000, f"{out} size={size} head={head!r}")
+    check_pdf_file(led, res, out, args.home)
 
-    # The engine drives its OWN playwright-cli session (`aleph-pdf-gen`), built
-    # from `PlaywrightCliConfig::default()` rather than the configured browser
-    # config. The scenario pins `binary_path` to a CLI that is deliberately NOT
-    # the one bare `which` would find first, so this is the claim that separates
-    # "the engine uses the operator's configuration" from "it happened to find a
-    # binary on PATH".
+    # Check that the provider used the same scratch HOME and closed its session.
     listing = cli_sessions(args.cli, args.home)
     led.log(f"  cli sessions after the render:\n{listing.strip()[:400]}")
     led.check(
@@ -836,8 +847,7 @@ async def scenario_pdf(rpc, led, args):
         },
     )
     led.check("pdf_generate(auto) returns success", ran(ok, res), json.dumps(res)[:300])
-    led.check("…and wrote a file", os.path.exists(out2) and os.path.getsize(out2) > 1000,
-              f"{out2} size={os.path.getsize(out2) if os.path.exists(out2) else 0}")
+    check_pdf_file(led, res, out2, args.home)
     # `auto` picks its engine from an availability probe. With the CLI off PATH
     # and only `binary_path` pinned, a probe that asks `which` answers "Chrome
     # not available" and silently downgrades to the native renderer — a

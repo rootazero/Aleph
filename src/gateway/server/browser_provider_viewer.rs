@@ -220,7 +220,19 @@ impl PreparedProviderViewer {
         {
             return;
         }
-        let mut attached = false;
+        // The HTTP exchange supplies the snapshot. AuthOk commits the live
+        // socket, including for clients that never request an Attach refresh.
+        if !self
+            .send(
+                socket,
+                ViewerServerMessage::State {
+                    state: self.state.clone(),
+                },
+            )
+            .await
+        {
+            return;
+        }
         let mut last_frame = None;
         let remaining = self
             .expires_at_ms
@@ -239,7 +251,7 @@ impl PreparedProviderViewer {
                         Event::ViewerState { attachment, state } if attachment == self.transport.attachment => {
                             if state.binding != self.state.binding || state.resource_id != self.state.resource_id { break; }
                             self.state = state;
-                            if attached && !self.send(socket, ViewerServerMessage::State { state: self.state.clone() }).await { break; }
+                            if !self.send(socket, ViewerServerMessage::State { state: self.state.clone() }).await { break; }
                         }
                         Event::ViewerReleased { attachment, .. } if attachment == self.transport.attachment => break,
                         _ => {}
@@ -250,14 +262,12 @@ impl PreparedProviderViewer {
                     Some(Ok(Message::Text(text))) => {
                         let Ok(command) = serde_json::from_str::<ViewerClientMessage>(&text) else { break };
                         if let ViewerClientMessage::Attach { request } = command {
-                            if attached { break; }
-                            last_frame = request.last_frame_seq;
+                            last_frame = last_frame.max(request.last_frame_seq);
                             if !self.send(socket, ViewerServerMessage::Snapshot { snapshot: self.snapshot.clone() }).await
                                 || !self.send(socket, ViewerServerMessage::State { state: self.state.clone() }).await { break; }
-                            attached = true;
                             continue;
                         }
-                        if !attached || !self.current() { break; }
+                        if !self.current() { break; }
                         let input = match command {
                             ViewerClientMessage::Take { request } => ViewerInput::Take { request },
                             ViewerClientMessage::Cede { request } => ViewerInput::Cede { request },
@@ -281,7 +291,7 @@ impl PreparedProviderViewer {
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {},
                     _ => break,
                 },
-                frame = self.bulk.recv(), if attached && self.can_receive_frames => match frame {
+                frame = self.bulk.recv(), if self.can_receive_frames => match frame {
                     Ok(BulkMessage::Frame { frame }) if frame.attachment == self.transport.attachment
                         && frame.header.binding == self.state.binding && frame.header.resource_id == self.state.resource_id
                         && frame.header.connection_epoch == self.state.connection_epoch && frame.header.stream_epoch == self.state.stream_epoch

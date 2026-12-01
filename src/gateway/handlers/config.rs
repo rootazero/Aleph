@@ -9,6 +9,7 @@ use serde_json::{json, Value};
 use tokio::sync::RwLock;
 use tracing::{debug, info};
 
+use crate::capability::browser_source::BrowserCapabilitySource;
 use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::config::patcher::{ConfigPatcher, PatchRequest};
 use crate::config::{generate_config_schema_json, Config, ConfigUiHints};
@@ -99,6 +100,7 @@ pub(crate) async fn reload_with_terminal_source(
         terminal_source,
         None,
         None,
+        None,
     )
     .await
 }
@@ -109,6 +111,7 @@ pub(crate) async fn reload_with_sources(
     app_config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
+    browser_source: Option<Arc<BrowserCapabilitySource>>,
     _channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
 ) -> JsonRpcResponse {
@@ -116,6 +119,7 @@ pub(crate) async fn reload_with_sources(
 
     let mut reloaded = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
+    let mut browser_receipt = None;
 
     // 1. Reload gateway config (aleph.toml)
     let gateway_config = match watcher.reload().await {
@@ -131,15 +135,31 @@ pub(crate) async fn reload_with_sources(
 
     // 2. Reload app config (config.toml) and update shared state
     match Config::load() {
-        Ok(new_app_config) => {
+        Ok(mut new_app_config) => {
             let has_profiles = !new_app_config.profiles.is_empty();
             let has_providers = !new_app_config.generation.providers.is_empty();
 
-            let (mut live_applied, terminal) = {
+            let (mut live_applied, terminal, browser) = {
                 use crate::config::live_apply::{
                     apply_live_sections_without_terminal, submit_terminal_live,
+                    BROWSER_POLICY_TARGET,
                 };
+                use crate::gateway::browser_provider::BrowserProviderDesired;
+
                 let mut config_guard = app_config.write().await;
+                let browser = browser_source.as_ref().and_then(|source| {
+                    let runtime = source.runtime();
+                    let desired = BrowserProviderDesired::from_config(&new_app_config);
+                    match runtime.preflight(&desired) {
+                        Ok(()) => Some(runtime.submit_reconcile(desired)),
+                        Err(error) => {
+                            new_app_config.policies.browser = config_guard.policies.browser.clone();
+                            new_app_config.general.browser = config_guard.general.browser.clone();
+                            failed.push((BROWSER_POLICY_TARGET.into(), error.to_string()));
+                            None
+                        }
+                    }
+                });
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
                 let targets = crate::config::reload_impact::live_targets();
                 let terminal = submit_terminal_live(
@@ -151,8 +171,29 @@ pub(crate) async fn reload_with_sources(
                 (
                     apply_live_sections_without_terminal(&config_guard, &targets),
                     terminal,
+                    browser,
                 )
             };
+            if let Some(browser) = browser {
+                use crate::config::live_apply::{BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET};
+                browser_receipt = browser.wait().await;
+                match &browser_receipt {
+                    Some(receipt) if receipt.applied => {
+                        live_applied.extend([BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET]);
+                    }
+                    Some(receipt) => failed.push((
+                        BROWSER_POLICY_TARGET.into(),
+                        receipt.error.as_ref().map_or_else(
+                            || "Browser Provider did not confirm the configuration".into(),
+                            ToString::to_string,
+                        ),
+                    )),
+                    None => failed.push((
+                        BROWSER_POLICY_TARGET.into(),
+                        "Browser Provider did not return a configuration receipt".into(),
+                    )),
+                }
+            }
             match terminal.wait().await {
                 Ok(true) => live_applied.push(crate::config::live_apply::TERMINAL_TARGET),
                 Ok(false) => {}
@@ -185,12 +226,17 @@ pub(crate) async fn reload_with_sources(
     }
 
     #[cfg(not(test))]
-    if let Some(channels) = _channels.filter(|_| reloaded.iter().any(|value| value == "app_config")) {
+    if let Some(channels) = _channels.filter(|_| reloaded.iter().any(|value| value == "app_config"))
+    {
         let webhook_failures = channels.refresh_webhook_providers().await;
         if webhook_failures.is_empty() {
             reloaded.push("live:webhook_provider".into());
         }
-        failed.extend(webhook_failures.into_iter().map(|(id, error)| (format!("webhook_provider:{id}"), error)));
+        failed.extend(
+            webhook_failures
+                .into_iter()
+                .map(|(id, error)| (format!("webhook_provider:{id}"), error)),
+        );
     }
 
     let ok = failed.is_empty();
@@ -234,6 +280,11 @@ pub(crate) async fn reload_with_sources(
             })).collect::<Vec<_>>(),
             "config": config_summary,
             "terminal_provider": terminal_provider,
+            "browser_provider": browser_receipt.map(|receipt| json!({
+                "persisted": receipt.persisted,
+                "applied": receipt.applied,
+                "snapshot": receipt.snapshot,
+            })),
         }),
     )
 }
