@@ -6,6 +6,7 @@ import { PanelModel } from "aleph/panel";
 import { APPLE, type ResolvedKey } from "./commands";
 import { GatewayBehavior } from "./GatewayBehavior";
 import { GatewayExecution } from "./GatewayExecution";
+import { GatewayPlugins } from "./GatewayPlugins";
 import { GatewaySkills } from "./GatewaySkills";
 import { GatewayMemory } from "./GatewayMemory";
 import { SessionArchive } from "./SessionArchive";
@@ -85,7 +86,7 @@ const AXES: Axis[] = [
   },
 ];
 
-const SETTINGS_SECTIONS = ["all", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory"] as const;
+const SETTINGS_SECTIONS = ["all", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "plugins"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export function isSettingsSection(value: unknown): value is SettingsSection {
@@ -107,6 +108,7 @@ export function Settings(props: {
   gatewaySdk: () => PanelSdk | null;
 }) {
   const sdk = props.gatewaySdk();
+  const pluginsOpen = signal(false);
   cleanup(() => sdk?.dispose());
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const shows = (section: SettingsSection) => props.section() === "all" || props.section() === section;
@@ -165,6 +167,12 @@ export function Settings(props: {
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} />}</If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => pluginsOpen.set(!pluginsOpen())}><Text>{pluginsOpen() ? "Close plugin settings" : "Open plugin settings"}</Text></Button>
+        </If>
+        <If when={sdk && (props.section() === "plugins" || (props.section() === "all" && pluginsOpen()))}>
+          {() => sdk && <GatewayPlugins sdk={sdk} />}
+        </If>
         <If when={sdk && shows("memory")}>{() => sdk && <GatewayMemory sdk={sdk} />}</If>
       </View>
     </Scroll>
