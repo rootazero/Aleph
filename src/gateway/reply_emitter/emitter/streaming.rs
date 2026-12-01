@@ -36,12 +36,12 @@ impl ReplyEmitter {
     /// arm, called between [`ReplyEmitter::begin_answering`] and
     /// [`ReplyEmitter::end_answering`] so the side-answer badge covers exactly
     /// this call and nothing before or after it.
-    async fn deliver_final_answer(&self, summary: RunSummary) {
+    async fn deliver_final_answer(&self, summary: RunSummary) -> Result<(), EventEmitError> {
         // Stop the persistent typing indicator
         self.typing_cancel.cancel();
 
         // Finalize native stream if active
-        if !self.native_disabled.load(Ordering::SeqCst) {
+        if self.bound_reply.is_none() && !self.native_disabled.load(Ordering::SeqCst) {
             if let Some(ref handler) = self.native_handler {
                 let state = self.native_stream_state.lock().await.take();
                 if let Some(s) = state {
@@ -75,7 +75,7 @@ impl ReplyEmitter {
                                 self.typing_cancel.cancel();
                                 self.react_on_inbound("\u{1f44d}").await;
                                 self.deliver_run_media().await;
-                                return;
+                                return Ok(());
                             }
                             Err(e) => {
                                 warn!("Native stream_finalize failed, falling back: {}", e);
@@ -151,6 +151,9 @@ impl ReplyEmitter {
 
         text.push_str(&suffix);
         let reasoning = self.take_reasoning_buffer().await;
+        if self.bound_stream_selected() {
+            return self.settle_bound_reply(&text, reasoning.as_deref()).await;
+        }
 
         if !text.is_empty() {
             if self.should_voice().await {
@@ -246,6 +249,7 @@ impl ReplyEmitter {
         // queue full and the user with nothing. Idempotent: the buffer is
         // `mem::take`n, so a run that already drained finds it empty.
         self.deliver_run_media().await;
+        Ok(())
     }
 }
 
@@ -259,6 +263,16 @@ impl EventEmitter for ReplyEmitter {
                 is_intermediate,
                 ..
             } => {
+                if self.bound_stream_selected() {
+                    if is_intermediate {
+                        if !delta.is_empty() && !self.run_complete_handled.load(Ordering::SeqCst) {
+                            self.send_aside_to_channel(&delta).await;
+                        }
+                    } else {
+                        self.push_bound_snapshot(&delta).await;
+                    }
+                    return Ok(());
+                }
                 if is_intermediate {
                     if delta.is_empty() {
                         // Intermediate boundary marker from DeltaSink: the LLM
@@ -587,13 +601,25 @@ impl EventEmitter for ReplyEmitter {
                 // branch delivers and stops), and a latch closed at two exits
                 // is a latch that will one day be closed at one.
                 self.begin_answering();
-                self.deliver_final_answer(summary).await;
+                let delivery = self.deliver_final_answer(summary).await;
                 self.end_answering();
+                delivery?;
             }
 
             StreamEvent::RunError { error, .. } => {
                 // Stop the persistent typing indicator
                 self.typing_cancel.cancel();
+                if self.bound_stream_selected() {
+                    if self.run_complete_handled.swap(true, Ordering::SeqCst) {
+                        return Ok(());
+                    }
+                    let partial = std::mem::take(&mut *self.buffer.lock().await);
+                    let reasoning = self.take_reasoning_buffer().await;
+                    let delivery = self.settle_bound_reply(&partial, reasoning.as_deref()).await;
+                    warn!(run_id = %self.run_id, %error, "Run failed");
+                    self.send_error(&error).await;
+                    return delivery;
+                }
 
                 // Flush any partial response
                 let text = {
@@ -621,6 +647,15 @@ impl EventEmitter for ReplyEmitter {
                 // Drain any pending media before sending the question
                 let media_attachments = self.drain_and_send_media().await;
                 self.send_media_standalone(media_attachments).await;
+
+                if self.bound_stream_selected() {
+                    if self.should_voice().await {
+                        self.send_as_voice(&question).await;
+                    } else {
+                        self.send_to_channel(&question).await;
+                    }
+                    return Ok(());
+                }
 
                 // Flush buffer first
                 let text = {

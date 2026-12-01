@@ -129,11 +129,7 @@ impl ReplyEmitter {
                         metadata: Default::default(),
                     };
 
-                    match self
-                        .channel_registry
-                        .send(&self.route.channel_id, message)
-                        .await
-                    {
+                    match self.send_reply_reported(message).await.result {
                         Ok(result) => {
                             debug!(
                                 "Sent voice reply to channel {} (message_id: {})",
@@ -144,8 +140,14 @@ impl ReplyEmitter {
                         }
                         Err(e) => {
                             error!("Failed to send voice reply: {}", e);
-                            // Fall back to text
-                            self.send_to_channel(text).await;
+                            if self.bound_reply.is_none()
+                                || !matches!(
+                                    e,
+                                    crate::gateway::channel::ChannelError::DeliveryIndeterminate
+                                )
+                            {
+                                self.send_to_channel(text).await;
+                            }
                         }
                     }
                 }
@@ -301,10 +303,7 @@ impl ReplyEmitter {
             inline_keyboard: None,
             metadata: Default::default(),
         };
-        let report = self
-            .channel_registry
-            .send_reported(&self.route.channel_id, message)
-            .await;
+        let report = self.send_reply_reported(message).await;
         match report.result {
             Ok(_) => {
                 info!(run_id = %self.run_id, count = count, "Media standalone message sent successfully");
@@ -510,10 +509,7 @@ impl ReplyEmitter {
                 metadata: metadata.clone(),
             };
 
-            let report = self
-                .channel_registry
-                .send_reported(&self.route.channel_id, message)
-                .await;
+            let report = self.send_reply_reported(message).await;
             match report.result {
                 Ok(result) => {
                     debug!(
@@ -573,6 +569,9 @@ impl ReplyEmitter {
     /// Spawn a background task that sends typing indicators every 4 seconds
     /// until the cancellation token is triggered.
     pub(crate) fn start_typing_indicator(&self) {
+        if self.bound_reply.is_some() {
+            return;
+        }
         let registry = self.channel_registry.clone();
         let channel_id = self.route.channel_id.clone();
         let conversation_id = self.route.conversation_id.clone();
@@ -596,6 +595,9 @@ impl ReplyEmitter {
 
     /// React on the original inbound message (best-effort, non-blocking)
     pub(crate) async fn react_on_inbound(&self, emoji: &str) {
+        if self.bound_reply.is_some() {
+            return;
+        }
         if let Some(ref msg_id) = self.route.inbound_message_id {
             tracing::info!(
                 target: "multimodal",
