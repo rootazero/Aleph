@@ -25,6 +25,8 @@ The macOS arm64 NSH 0.7.2 native shell was built from an isolated checkout of `2
 
 The follow-up opened the connection picker from loopback, submitted a LAN HTTPS address, paired at the new TokenWall and verified the target through Chat. Restarting with the same isolated profile selected that endpoint from `.desktop-shell-target` and reused the device credential. The independent Gateway kept running after window close, and Window → Show Aleph reopened the window in the Connected state. The run then rechecked the shared token, reconnect, credential-free loopback and SQLite hashes. It exited `0`.
 
+后续复跑使用只带隔离 CA 补丁的原生壳，沿用同一窗口操作，五个阶段全部通过并退出 `0`。报告 SHA-256 为 `f9606e430413df7655d84a5620897f3b5117636ba10227c16a64ddf4b4def085`。 / A follow-up with only the isolated CA patch repeated the same window interactions. All five phases passed with exit `0`. The report SHA-256 is `f9606e430413df7655d84a5620897f3b5117636ba10227c16a64ddf4b4def085`.
+
 这次壳使用同一个隔离 CA，并添加连接表单事件的诊断记录。`SubmitEditing` 在夹具中把该次事件的值写入表单状态后提交。 / In addition to the isolated CA, this fixture shell logged connection form events and committed the `SubmitEditing` event value to the form state before submission.
 
 | 材料 / Artifact | SHA-256 |
