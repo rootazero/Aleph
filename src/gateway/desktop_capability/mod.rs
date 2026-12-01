@@ -1,5 +1,7 @@
 //! Authenticated Desktop Capability dispatch through the canonical tool registry.
 
+pub mod provider;
+
 mod dispatch;
 mod session;
 #[cfg(test)]
