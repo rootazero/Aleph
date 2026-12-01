@@ -378,6 +378,14 @@ async def measure(root, gateway, companion, count, lifecycle, *, after_runtime_p
                                 assert observed_off["catalog"] == "disabled", observed_off
                                 assert not skill_children(process.pid)
                                 result["status_invalidation_event"] = True
+                            # A new client missed the change notification and can still observe the current state.
+                            async with await connect(process, port) as reconnect_ws:
+                                reconnected = Gateway(reconnect_ws)
+                                await reconnected.result("connect", {"client_type": "cli"})
+                                reconciled = await reconnected.result("skills.status")
+                                assert reconciled["catalog"] == "disabled", reconciled
+                                assert not skill_children(process.pid)
+                                result["status_after_missed_event"] = True
                             await patch(rpc, enabled=True)
 
                             private_marker = "SKILLS_QA_WORKSPACE_ALPHA_932C"
@@ -430,6 +438,20 @@ async def measure(root, gateway, companion, count, lifecycle, *, after_runtime_p
                             assert all(row["id"] != "skills-qa" for row in refreshed["skills"]), refreshed
                             await chat(rpc, fixture, "Removed Skills QA turn", False)
                             result["managed_skill_update_and_removal"] = True
+
+                            install_name = "qa-installed-cli"
+                            install_file = root / f"{install_name}.skill.md"
+                            install_file.write_text(
+                                f"---\nname: {install_name}\ndescription: QA installed Markdown CLI\n"
+                                "metadata:\n  requires:\n    bins: [echo]\n  aleph: {}\n---\n"
+                                "Run echo with the requested fixture message.\n",
+                                encoding="utf-8",
+                            )
+                            installed = await rpc.result("skills.install", {"url": str(install_file)})
+                            assert any(row["name"] == install_name for row in installed["skills"]), installed
+                            _, model_request = await chat(rpc, fixture, "Installed Markdown CLI QA turn", False)
+                            assert install_name in {tool["name"] for tool in model_request["tools"]}
+                            result["managed_markdown_install"] = True
                     await rpc.result("daemon.shutdown")
                 await asyncio.wait_for(process.wait(), 45)
                 assert process.returncode == 0, process.returncode
