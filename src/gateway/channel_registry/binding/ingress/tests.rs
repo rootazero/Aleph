@@ -1002,10 +1002,9 @@ async fn feishu_outbox_legacy_row_retained_without_redrive() {
     let store = Arc::new(DeliveryStore::open(&path, outbox_config()).unwrap());
     let registry = outbox_registry(&store);
     let (_, _, mut peer, _) = outbox_publish(&registry, OutboxTestOutcome::Success).await;
-    assert_eq!(
-        store.redrive_dead_letters(now_secs(), None).unwrap().moved,
-        0
-    );
+    let redrive = store.redrive_dead_letters(now_secs(), None).unwrap();
+    assert_eq!(redrive.moved, 0);
+    assert_eq!(redrive.skipped_unsafe, 0);
     drain_once(&registry, &store).await;
     assert!(peer.sends.try_recv().is_err());
     let letters = store.recent_dead_letters(10).unwrap();
@@ -1017,6 +1016,7 @@ async fn feishu_outbox_legacy_row_retained_without_redrive() {
             letter.message.attachments[0].path.as_deref(),
             Some("/legacy/media.png")
         );
+        assert!(letter.reason.replay_safe());
         assert!(!letter.redrivable());
     }
 }
