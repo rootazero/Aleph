@@ -401,7 +401,8 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [build-dependencies]
-# No build dependencies - using Gateway WebSocket architecture
+aleph-skills-parser = { path = "crates/aleph-skills-parser" }
+aleph-skills-provider-ipc = { path = "crates/aleph-skills-provider-ipc" }
 
 [[bin]]
 name = "aleph-server"
