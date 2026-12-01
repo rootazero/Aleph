@@ -110,6 +110,24 @@ pub(crate) fn resolve_webhook_provider(
     )
 }
 
+pub(crate) fn resolve_graph_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-graph-provider.exe"
+    } else {
+        "aleph-graph-provider"
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "graph",
+        executable,
+        aleph_graph_provider_ipc::PROTOCOL_VERSION,
+    )
+}
+
 fn resolve_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,

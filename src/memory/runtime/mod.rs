@@ -668,7 +668,11 @@ impl MemoryRuntime {
                     .flatten()
             };
             if let Some(bundle) = draining {
-                bundle.graph_recompute.stop().await;
+                if let Err(error) = bundle.graph_recompute.stop().await {
+                    let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+                    Self::record_error(&mut inner, error.to_string());
+                    inner.rotation_failed = true;
+                }
                 if let Err(error) = bundle.drain_watcher().await {
                     let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
                     Self::record_error(&mut inner, error.to_string());

@@ -28,6 +28,8 @@ async fn graph_recompute_config_patch_reconciles_mounted_owner() {
     let mut config = crate::Config::default();
     config.memory.embedding.providers.clear();
     config.memory.dreaming.enabled = false;
+    config.memory.dreaming.graph_recompute.enabled = false;
+    config.memory.dreaming.graph_recompute.provider_revision = "missing-graph-provider-test".into();
     let config_path = root.path().join("config.toml");
     config.save_to_file(&config_path).unwrap();
     let app_config = Arc::new(tokio::sync::RwLock::new(config));
@@ -62,7 +64,7 @@ async fn graph_recompute_config_patch_reconciles_mounted_owner() {
     patcher.record_mtime().await;
     let target = "memory.dreaming.graph_recompute";
     let before = owner.status();
-    for enabled in [true, false] {
+    for enabled in [false, true, false] {
         let result = patcher
             .apply(PatchRequest {
                 path: target.into(),
@@ -73,8 +75,11 @@ async fn graph_recompute_config_patch_reconciles_mounted_owner() {
             .await
             .unwrap();
         assert!(result.success);
-        assert!(result.live_applied.contains(&target));
         if enabled {
+            assert!(!result.live_applied.contains(&target));
+            assert_eq!(owner.status().state, ProviderLifecycleState::Unavailable);
+        } else {
+            assert!(result.live_applied.contains(&target));
             assert_eq!(owner.status(), before);
         }
     }

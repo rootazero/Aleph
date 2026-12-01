@@ -3352,6 +3352,7 @@ mod tests {
             1_000,
             0,
             false,
+            false,
             false
         ));
         // Notes, none touched since the last cycle started.
@@ -3359,6 +3360,7 @@ mod tests {
             &[note(500), note(999)],
             1_000,
             0,
+            false,
             false,
             false
         ));
@@ -3369,6 +3371,7 @@ mod tests {
             1_000,
             0,
             false,
+            false,
             false
         ));
         // Never dreamed.
@@ -3376,6 +3379,7 @@ mod tests {
             &[note(500)],
             0,
             0,
+            false,
             false,
             false
         ));
@@ -3385,6 +3389,7 @@ mod tests {
             &[],
             1_000,
             1,
+            false,
             false,
             false
         ));
@@ -3398,6 +3403,7 @@ mod tests {
             0,
             true,
             false,
+            false,
         ));
         // Same for tool failures: `tool_failure_distill` is their only consumer
         // and they move no `updated_at` either. Without this leg a sub-agent
@@ -3409,6 +3415,7 @@ mod tests {
             0,
             false,
             true,
+            false,
         ));
     }
 

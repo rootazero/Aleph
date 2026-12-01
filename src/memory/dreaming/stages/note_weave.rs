@@ -530,6 +530,7 @@ mod tests {
 
     use crate::memory::dreaming::{DreamContext, NoteEntry};
     use crate::memory::embedding_provider::EmbeddingProvider;
+    use crate::memory::notes::store::GraphDerivedRows;
     use crate::memory::notes::{KnowledgeNote, NoteIndexer};
     use crate::memory::store::SqliteMemoryBackend;
     use crate::providers::mock::MockProvider;
@@ -785,12 +786,16 @@ mod tests {
         // Materialize the isolated insight (what GraphRecomputeStage writes this
         // cycle). Payload is a JSON array of path strings, per Phase 4.
         store
-            .replace_graph_insights(
+            .replace_graph_derived(
                 "default",
-                &[(
-                    "isolated".to_string(),
-                    serde_json::to_string(&vec!["learning/a", "learning/b"]).unwrap(),
-                )],
+                &GraphDerivedRows {
+                    communities: vec![],
+                    insights: vec![(
+                        "isolated".to_string(),
+                        serde_json::to_string(&vec!["learning/a", "learning/b"]).unwrap(),
+                    )],
+                    related: vec![],
+                },
             )
             .await
             .unwrap();
@@ -1074,20 +1079,24 @@ mod tests {
         // Materialize the 5-signal relatedness GraphRecomputeStage would emit
         // (both directions, as the real stage flattens top-K per node).
         store
-            .replace_graph_related(
+            .replace_graph_derived(
                 "default",
-                &[
-                    (
-                        "learning/alpha".to_string(),
-                        "learning/beta".to_string(),
-                        4.0,
-                    ),
-                    (
-                        "learning/beta".to_string(),
-                        "learning/alpha".to_string(),
-                        4.0,
-                    ),
-                ],
+                &GraphDerivedRows {
+                    communities: vec![],
+                    insights: vec![],
+                    related: vec![
+                        (
+                            "learning/alpha".to_string(),
+                            "learning/beta".to_string(),
+                            4.0,
+                        ),
+                        (
+                            "learning/beta".to_string(),
+                            "learning/alpha".to_string(),
+                            4.0,
+                        ),
+                    ],
+                },
             )
             .await
             .unwrap();
@@ -1137,13 +1146,17 @@ mod tests {
                 .unwrap();
         }
         store
-            .replace_graph_related(
+            .replace_graph_derived(
                 "default",
-                &[(
-                    "learning/alpha".to_string(),
-                    "learning/beta".to_string(),
-                    1.0,
-                )],
+                &GraphDerivedRows {
+                    communities: vec![],
+                    insights: vec![],
+                    related: vec![(
+                        "learning/alpha".to_string(),
+                        "learning/beta".to_string(),
+                        1.0,
+                    )],
+                },
             )
             .await
             .unwrap();

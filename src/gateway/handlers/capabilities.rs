@@ -142,7 +142,12 @@ mod discovery_tests {
         let rows = response.result.unwrap();
         let descriptor = &rows["capabilities"][0]["descriptor"];
         assert_eq!(descriptor["id"], "aleph/resources/memory.graph.recompute");
-        assert_eq!(descriptor["provider_status"]["state"], "idle");
+        assert_eq!(descriptor["provider_status"]["configured_enabled"], true);
+        assert_eq!(descriptor["provider_status"]["desired_revision"], "bundled");
+        assert!(matches!(
+            descriptor["provider_status"]["state"].as_str(),
+            Some("idle" | "unavailable")
+        ));
         assert_eq!(descriptor["facets"]["callable"], false);
         assert_eq!(rows["capabilities"][0]["schema"]["type"], "object");
 
