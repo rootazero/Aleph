@@ -926,11 +926,13 @@ mod tests {
         let pipes = process.take_stdio();
         let chunks = [(OutputStream::Stdout, b'a'), (OutputStream::Stderr, b'b')];
         for (stream, byte) in chunks {
-            connection.receive_test_event(SandboxEvent::Output {
-                id,
-                stream,
-                chunk: StreamChunk::new(vec![byte; MAX_STREAM_BYTES]).unwrap(),
-            });
+            connection
+                .receive_test_event(SandboxEvent::Output {
+                    id,
+                    stream,
+                    chunk: StreamChunk::new(vec![byte; MAX_STREAM_BYTES]).unwrap(),
+                })
+                .unwrap();
         }
         let mut credited = [false; 2];
         for _ in chunks {
@@ -949,38 +951,48 @@ mod tests {
         }
         assert_eq!(credited, [true; 2]);
         for (stream, byte) in chunks {
-            connection.receive_test_event(SandboxEvent::Output {
-                id,
-                stream,
-                chunk: StreamChunk::new(vec![byte; 7]).unwrap(),
-            });
+            connection
+                .receive_test_event(SandboxEvent::Output {
+                    id,
+                    stream,
+                    chunk: StreamChunk::new(vec![byte; 7]).unwrap(),
+                })
+                .unwrap();
         }
-        connection.receive_test_event(SandboxEvent::ManagedReaped {
-            id,
-            exit_code: Some(17),
-        });
+        connection
+            .receive_test_event(SandboxEvent::ManagedReaped {
+                id,
+                exit_code: Some(17),
+            })
+            .unwrap();
         let exit = tokio::time::timeout(Duration::from_secs(2), process.wait())
             .await
             .unwrap()
             .unwrap();
         assert_eq!(exit.code, Some(17));
-        connection.receive_test_event(SandboxEvent::OutputEof {
-            id,
-            stream: OutputStream::Stderr,
-        });
-        connection.receive_test_event(SandboxEvent::OutputEof {
-            id,
-            stream: OutputStream::Stdout,
-        });
-        connection.receive_test_event(SandboxEvent::Finished {
-            id,
-            completion: Completion {
-                spawned: true,
-                reaped: true,
-                exit_code: Some(17),
-                ..Default::default()
-            },
-        });
+        connection
+            .receive_test_event(SandboxEvent::OutputEof {
+                id,
+                stream: OutputStream::Stderr,
+            })
+            .unwrap();
+        connection
+            .receive_test_event(SandboxEvent::OutputEof {
+                id,
+                stream: OutputStream::Stdout,
+            })
+            .unwrap();
+        connection
+            .receive_test_event(SandboxEvent::Finished {
+                id,
+                completion: Completion {
+                    spawned: true,
+                    reaped: true,
+                    exit_code: Some(17),
+                    ..Default::default()
+                },
+            })
+            .unwrap();
         drop(process);
         let read = |pipe: Option<super::super::managed::ManagedOutput>, expected| async move {
             let mut bytes = Vec::new();
@@ -1005,13 +1017,21 @@ mod tests {
             if disconnect {
                 connection.closed.cancel();
             } else {
-                connection.receive_test_event(SandboxEvent::Finished {
-                    id,
-                    completion: Completion {
-                        spawned: true,
-                        ..Default::default()
-                    },
-                });
+                for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+                    connection
+                        .receive_test_event(SandboxEvent::OutputEof { id, stream })
+                        .unwrap();
+                }
+                connection
+                    .receive_test_event(SandboxEvent::Finished {
+                        id,
+                        completion: Completion {
+                            spawned: true,
+                            reaped: true,
+                            ..Default::default()
+                        },
+                    })
+                    .unwrap_err();
             }
             let error = tokio::time::timeout(Duration::from_secs(2), process.wait())
                 .await

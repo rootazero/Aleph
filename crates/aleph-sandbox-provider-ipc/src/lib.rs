@@ -28,6 +28,9 @@ pub const PROVIDER_ID: &str = "aleph-sandbox-provider";
 pub const PROTOCOL_VERSION: u16 = 1;
 pub const MAX_STREAM_BYTES: usize = 64 * 1024;
 pub const QUEUE_FRAMES: usize = 16;
+/// Per-generation execution budget, including the existing 32 background jobs.
+/// Both peers enforce this independently of the frame queues.
+pub const MAX_IN_FLIGHT_JOBS: usize = 32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

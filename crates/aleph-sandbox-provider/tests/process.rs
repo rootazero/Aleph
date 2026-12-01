@@ -26,11 +26,16 @@ struct Provider {
 
 impl Provider {
     async fn start() -> Self {
+        Self::start_with_stderr(Stdio::inherit()).await
+    }
+
+    async fn start_with_stderr(stderr: Stdio) -> Self {
         let mut command = Command::new(env!("CARGO_BIN_EXE_aleph-sandbox-provider"));
         command
             .args(["serve", &GENERATION.to_string()])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
+            .stderr(stderr)
             .kill_on_drop(true);
         #[cfg(target_os = "linux")]
         let (descriptors, inherited) = {
@@ -286,7 +291,9 @@ async fn windows_native_output_remains_separate_until_both_eofs() {
 }
 
 #[cfg(windows)]
-async fn windows_live_child_with_output_credit_withheld() -> (
+async fn windows_live_child_with_output_credit_withheld(
+    mut provider: Provider,
+) -> (
     Provider,
     ExecutionId,
     tempfile::TempDir,
@@ -296,22 +303,11 @@ async fn windows_live_child_with_output_credit_withheld() -> (
     use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
 
     let root = tempfile::tempdir().unwrap();
-    let mut provider = Provider::start().await;
     let id = ExecutionId {
         generation: GENERATION,
         sequence: 1,
     };
-    let mut plan = plan(ExecutionMode::ControlledShell, root.path());
-    plan.program = std::env::var("COMSPEC").expect("Windows command interpreter");
-    plan.capabilities.spawn_subprocess = true;
-    plan.capabilities.network = NetworkPolicy::AllowAll;
-    plan.args = [
-        "/D",
-        "/C",
-        "for /L %i in (1,1,1000000) do @echo blocked-output",
-    ]
-    .map(str::to_owned)
-    .into();
+    let plan = windows_blocked_output_plan(root.path());
     provider
         .send(SandboxRequest::Execute {
             id,
@@ -412,7 +408,8 @@ fn assert_windows_process_exited(process: &std::os::windows::io::OwnedHandle) {
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() {
-    let (mut provider, id, _root, process) = windows_live_child_with_output_credit_withheld().await;
+    let (mut provider, id, _root, process) =
+        windows_live_child_with_output_credit_withheld(Provider::start().await).await;
     provider.send(SandboxRequest::Cancel { id }).await;
     for process in &process {
         assert_windows_process_exited(process);
@@ -446,7 +443,8 @@ async fn windows_native_cancel_reaps_a_live_child_with_output_credit_withheld() 
 #[cfg(windows)]
 #[tokio::test]
 async fn windows_parent_disconnect_reaps_a_live_child() {
-    let (provider, _, _root, process) = windows_live_child_with_output_credit_withheld().await;
+    let (provider, _, _root, process) =
+        windows_live_child_with_output_credit_withheld(Provider::start().await).await;
     let Provider {
         mut child, input, ..
     } = provider;
@@ -494,85 +492,196 @@ async fn broken_output_exits_while_the_parent_keeps_stdin_open() {
 }
 
 #[cfg(windows)]
+fn windows_blocked_output_plan(root: &Path) -> ExecutionPlan {
+    let mut command = plan(ExecutionMode::ControlledShell, root);
+    command.program = std::env::var("COMSPEC").expect("Windows command interpreter");
+    command.capabilities.spawn_subprocess = true;
+    command.capabilities.network = NetworkPolicy::AllowAll;
+    command.args = [
+        "/D",
+        "/C",
+        "for /L %i in (1,1,1000000) do @echo blocked-output",
+    ]
+    .map(str::to_owned)
+    .into();
+    command.timeout = Duration::from_secs(30);
+    command.expires_at = std::time::SystemTime::now() + command.timeout;
+    command
+}
+
+#[cfg(windows)]
 #[tokio::test]
-async fn concurrent_controlled_jobs_allow_cancel_and_stop_under_backpressure() {
+async fn exact_job_budget_allows_cancel_immediate_reuse_and_stop() {
+    use aleph_sandbox_provider_ipc::MAX_IN_FLIGHT_JOBS;
+
     let root = tempfile::tempdir().unwrap();
     let mut provider = Provider::start().await;
-    const JOBS: u64 = 24;
-    for sequence in 1..=JOBS {
+    let budget = MAX_IN_FLIGHT_JOBS as u64;
+    for sequence in 1..=budget {
         let id = ExecutionId {
             generation: GENERATION,
             sequence,
         };
-        let mut command = plan(ExecutionMode::ControlledShell, root.path());
-        command.program = std::env::var("COMSPEC").unwrap();
-        command.capabilities.spawn_subprocess = true;
-        command.capabilities.network = NetworkPolicy::AllowAll;
-        command.args = [
-            "/D",
-            "/C",
-            "for /L %i in (1,1,1000000) do @echo blocked-output",
-        ]
-        .map(str::to_owned)
-        .into();
         provider
             .send(SandboxRequest::Execute {
                 id,
-                plan: Box::new(command),
+                plan: Box::new(windows_blocked_output_plan(root.path())),
             })
             .await;
     }
-    // Delay reading both lanes while concurrent jobs publish readiness and PID.
+    // Allow real readiness/PID reports to accumulate while the output is unread.
     tokio::time::sleep(Duration::from_millis(450)).await;
+    let mut active = std::collections::HashSet::new();
+    let mut output = std::collections::HashSet::new();
+    while active.len() < MAX_IN_FLIGHT_JOBS || output.len() < MAX_IN_FLIGHT_JOBS {
+        match provider.event().await {
+            SandboxEvent::LivePid { id, .. } => {
+                active.insert(id);
+            }
+            SandboxEvent::LiveOutput {
+                id,
+                stream: OutputStream::Stdout,
+                ..
+            } => {
+                output.insert(id);
+            }
+            SandboxEvent::Finished { id, completion } => {
+                panic!("job {id:?} did not stay live: {completion:?}")
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(active, output);
     let id = ExecutionId {
         generation: GENERATION,
-        sequence: JOBS,
+        sequence: budget,
     };
     provider.send(SandboxRequest::Cancel { id }).await;
-    let mut seen_ready = std::collections::HashSet::new();
     loop {
         match provider.event().await {
-            SandboxEvent::Ready { id, .. } => {
-                seen_ready.insert(id);
+            SandboxEvent::LiveOutput {
+                id: reported,
+                stream,
+                ..
             }
-            SandboxEvent::LiveOutput { id, stream, .. }
-            | SandboxEvent::Output { id, stream, .. } => {
-                if id.sequence == JOBS {
-                    provider
-                        .send(SandboxRequest::OutputCredit { id, stream })
-                        .await;
-                }
+            | SandboxEvent::Output {
+                id: reported,
+                stream,
+                ..
+            } if reported == id => {
+                provider
+                    .send(SandboxRequest::OutputCredit { id, stream })
+                    .await;
             }
             SandboxEvent::Finished {
                 id: reported,
                 completion,
             } if reported == id => {
-                assert!(completion.stopped, "{completion:?}");
-                assert!(!completion.spawned || completion.reaped, "{completion:?}");
+                assert!(
+                    completion.spawned && completion.reaped && completion.stopped,
+                    "{completion:?}"
+                );
                 break;
             }
             _ => {}
         }
     }
-    assert!(!seen_ready.is_empty());
+    let replacement = ExecutionId {
+        generation: GENERATION,
+        sequence: budget + 1,
+    };
+    let mut command = windows_blocked_output_plan(root.path());
+    command.args = ["/D", "/C", "echo replacement-job"]
+        .map(str::to_owned)
+        .into();
+    command.live_output = false;
+    provider
+        .send(SandboxRequest::Execute {
+            id: replacement,
+            plan: Box::new(command),
+        })
+        .await;
+    let mut bytes = Vec::new();
+    let mut eof = [false; 2];
+    loop {
+        match provider.event().await {
+            SandboxEvent::Output { id, stream, chunk } if id == replacement => {
+                if stream == OutputStream::Stdout {
+                    bytes.extend(chunk.into_bytes());
+                }
+                provider
+                    .send(SandboxRequest::OutputCredit { id, stream })
+                    .await;
+            }
+            SandboxEvent::OutputEof { id, stream } if id == replacement => {
+                eof[usize::from(stream == OutputStream::Stderr)] = true;
+            }
+            SandboxEvent::Finished { id, completion } if id == replacement => {
+                assert!(completion.spawned && completion.reaped, "{completion:?}");
+                assert_eq!(completion.exit_code, Some(0));
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(eof, [true; 2]);
+    assert!(String::from_utf8_lossy(&bytes).contains("replacement-job"));
     provider
         .send(SandboxRequest::Stop {
             generation: GENERATION,
         })
         .await;
-    loop {
-        if matches!(
-            provider.event().await,
-            SandboxEvent::Stopped {
-                generation: GENERATION
-            }
-        ) {
-            break;
+    while !matches!(
+        provider.event().await,
+        SandboxEvent::Stopped {
+            generation: GENERATION
         }
-    }
+    ) {}
     assert!(timeout(LIMIT, provider.child.wait())
         .await
         .unwrap()
         .unwrap()
         .success());
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn raw_peer_above_job_budget_fails_closed_and_reaps_live_child() {
+    use aleph_sandbox_provider_ipc::MAX_IN_FLIGHT_JOBS;
+    use tokio::io::AsyncReadExt;
+
+    let provider = Provider::start_with_stderr(Stdio::piped()).await;
+    let (mut provider, _, root, processes) =
+        windows_live_child_with_output_credit_withheld(provider).await;
+    let mut stderr = provider.child.stderr.take().unwrap();
+    let mut diagnostic = String::new();
+    for sequence in 2..=MAX_IN_FLIGHT_JOBS as u64 + 1 {
+        let id = ExecutionId {
+            generation: GENERATION,
+            sequence,
+        };
+        provider
+            .send(SandboxRequest::Execute {
+                id,
+                plan: Box::new(windows_blocked_output_plan(root.path())),
+            })
+            .await;
+    }
+    let (status, read) = timeout(LIMIT, async {
+        tokio::join!(
+            provider.child.wait(),
+            stderr.read_to_string(&mut diagnostic)
+        )
+    })
+    .await
+    .unwrap();
+    read.unwrap();
+    assert!(!status.unwrap().success());
+    assert!(
+        diagnostic.contains("sandbox peer exceeded the per-generation job budget"),
+        "{diagnostic}"
+    );
+    for process in &processes {
+        assert_windows_process_exited(process);
+    }
 }

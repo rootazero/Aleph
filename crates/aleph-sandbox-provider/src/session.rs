@@ -84,15 +84,22 @@ where
     let reports_descriptors = Arc::new(tokio::sync::Mutex::new(descriptors.clone()));
     let mut sequence = Sequence::new(generation);
     let mut jobs: HashMap<ExecutionId, Job> = HashMap::new();
-    let mut running = JoinSet::new();
+    let mut running: JoinSet<(ExecutionId, io::Result<Option<PendingTerminal>>)> = JoinSet::new();
     let outcome = loop {
         let frame = tokio::select! {
             biased;
             _ = disconnected.cancelled() => break Err(io::Error::other("sandbox writer disconnected")),
             Some(done) = running.join_next(), if !running.is_empty() => {
                 match done {
-                    Ok((id, true)) => { jobs.remove(&id); continue; }
-                    Ok((_, false)) => break Err(io::Error::other("sandbox job cleanup is unconfirmed")),
+                    Ok((id, Ok(terminal))) => {
+                        jobs.remove(&id);
+                        if let Some((send, event)) = terminal {
+                            // A peer can immediately use this receipt to admit the next job.
+                            send.send(event);
+                        }
+                        continue;
+                    }
+                    Ok((_, Err(error))) => break Err(error),
                     Err(error) => break Err(io::Error::other(error)),
                 }
             }
@@ -106,6 +113,11 @@ where
         match request {
             SandboxRequest::Stop { generation: target } if target == generation => break Ok(true),
             SandboxRequest::Execute { id, plan } if sequence.admit(id) => {
+                if jobs.len() >= aleph_sandbox_provider_ipc::MAX_IN_FLIGHT_JOBS {
+                    break Err(invalid(
+                        "sandbox peer exceeded the per-generation job budget",
+                    ));
+                }
                 let fixed = plan.mode == ExecutionMode::FixedJsonl;
                 let workspace = if fixed {
                     #[cfg(target_os = "linux")]
@@ -156,8 +168,8 @@ where
                 );
                 let driver = driver.clone();
                 running.spawn(async move {
-                    let reaped = run_job(driver, *plan, workspace, stdin, output, control).await;
-                    (id, reaped)
+                    let terminal = run_job(driver, *plan, workspace, stdin, output, control).await;
+                    (id, terminal)
                 });
             }
             SandboxRequest::Cancel { id } if sequence.owns(id) => {
@@ -211,7 +223,7 @@ where
     let cleanup = tokio::time::timeout(CLEANUP_LIMIT, async {
         let mut confirmed = true;
         while let Some(done) = running.join_next().await {
-            confirmed &= matches!(done, Ok((_, true)));
+            confirmed &= matches!(done, Ok((_, Ok(_))));
         }
         confirmed
     })
@@ -308,6 +320,8 @@ impl Output {
     }
 }
 
+type PendingTerminal = (mpsc::OwnedPermit<SandboxEvent>, SandboxEvent);
+
 async fn run_job(
     driver: Arc<dyn OsSandboxDriverTrait>,
     plan: ExecutionPlan,
@@ -315,7 +329,7 @@ async fn run_job(
     mut stdin: mpsc::Receiver<Option<StreamChunk>>,
     output: Output,
     control: Arc<ShellLifecycle>,
-) -> bool {
+) -> io::Result<Option<PendingTerminal>> {
     let result = async {
         let workspace = workspace.map_err(|error| SandboxError::CapabilityDenied { reason: error.to_string() })?;
         validate(&plan, driver.as_ref())?;
@@ -371,10 +385,16 @@ async fn run_job(
             tokio::join!(execution, pump(OutputStream::Stdout, stdout_events), pump(OutputStream::Stderr, stderr_events)).0
         } else { execute.await }
     }.await;
-    let cleanup = control.settled();
-    let managed = plan.mode == ExecutionMode::Managed;
-    send_result(result, &output, &control, managed).await;
-    cleanup
+    if !control.settled() {
+        return Err(io::Error::other("sandbox job cleanup is unconfirmed"));
+    }
+    prepare_terminal(
+        result,
+        &output,
+        &control,
+        plan.mode == ExecutionMode::Managed,
+    )
+    .await
 }
 
 fn validate(plan: &ExecutionPlan, driver: &dyn OsSandboxDriverTrait) -> Result<(), SandboxError> {
@@ -587,14 +607,14 @@ async fn pump_pipe<R: AsyncRead + Unpin>(
     result.and(eof)
 }
 
-async fn send_result(
+async fn prepare_terminal(
     result: Result<SandboxOutput, SandboxError>,
     output: &Output,
     control: &ShellLifecycle,
     managed: bool,
-) {
+) -> io::Result<Option<PendingTerminal>> {
     if output.disconnected.is_cancelled() {
-        return;
+        return Ok(None);
     }
     let (stdout, stderr, completion) = completion(result, control);
     let send = async {
@@ -612,20 +632,26 @@ async fn send_result(
                 stream_bytes(OutputStream::Stderr, stderr)
             )?;
         }
-        output
+        let send = output
             .out
             .data
-            .send(SandboxEvent::Finished {
+            .clone()
+            .reserve_owned()
+            .await
+            .map_err(io::Error::other)?;
+        Ok(Some((
+            send,
+            SandboxEvent::Finished {
                 id: output.id,
                 completion,
-            })
-            .await
-            .map_err(io::Error::other)
+            },
+        )))
     };
-    let _ = tokio::select! {
-        _ = output.disconnected.cancelled() => Ok(()),
+    tokio::select! {
+        biased;
+        _ = output.disconnected.cancelled() => Ok(None),
         result = send => result,
-    };
+    }
 }
 
 fn completion(
