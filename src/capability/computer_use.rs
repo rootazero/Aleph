@@ -1,8 +1,10 @@
 use std::{future::Future, sync::Arc};
 
 use async_trait::async_trait;
-use tokio::time::Instant;
+use tokio::{sync::OnceCell, time::Instant};
 use tokio_util::sync::CancellationToken;
+
+use crate::tools::ToolError;
 
 pub(crate) const TOOL_NAMES: &[&str] = &[
     "desktop",
@@ -23,6 +25,11 @@ pub trait ComputerUseAdmission: Send + Sync {
         cancel: CancellationToken,
         deadline: Instant,
     ) -> Result<ComputerUseCall, ComputerUseError>;
+
+    /// Pin a ready generation for preflight without triggering a cold start.
+    fn try_acquire_ready(&self) -> Option<ComputerUseCall> {
+        None
+    }
 }
 
 #[async_trait]
@@ -68,12 +75,81 @@ pub struct ComputerUseResidual {
     pub reason: String,
 }
 
+pub(crate) struct ComputerUseInvocation {
+    name: String,
+    admission: Arc<dyn ComputerUseAdmission>,
+    cancel: CancellationToken,
+    deadline: Instant,
+    validate: Box<dyn Fn() -> Result<(), ToolError> + Send + Sync>,
+    call: OnceCell<ComputerUseCall>,
+}
+
+impl ComputerUseInvocation {
+    pub(crate) fn new(
+        name: String,
+        admission: Arc<dyn ComputerUseAdmission>,
+        cancel: CancellationToken,
+        deadline: Instant,
+        validate: impl Fn() -> Result<(), ToolError> + Send + Sync + 'static,
+    ) -> Self {
+        Self { name, admission, cancel, deadline, validate: Box::new(validate), call: OnceCell::new() }
+    }
+
+    async fn ensure(&self, ready_only: bool) -> Result<(), ToolError> {
+        self.call.get_or_try_init(|| async {
+            (self.validate)()?;
+            let call = if ready_only {
+                self.admission.try_acquire_ready().ok_or_else(|| ToolError::Execution {
+                    name: self.name.clone(),
+                    cause: "Observe the desktop before requesting an action that requires a native target.".into(),
+                })?
+            } else {
+                self.admission.clone().acquire(self.cancel.clone(), self.deadline).await.map_err(|error| match error {
+                    ComputerUseError::Cancelled => ToolError::Cancelled { name: self.name.clone() },
+                    error => ToolError::Execution { name: self.name.clone(), cause: error.to_string() },
+                })?
+            };
+            (self.validate)()?;
+            Ok::<_, ToolError>(call)
+        }).await?;
+        Ok(())
+    }
+}
+
 tokio::task_local! {
     static COMPUTER_USE_CALL: ComputerUseCall;
+    static COMPUTER_USE_INVOCATION: Option<Arc<ComputerUseInvocation>>;
 }
 
 pub fn current_call() -> Option<ComputerUseCall> {
-    COMPUTER_USE_CALL.try_with(Clone::clone).ok()
+    COMPUTER_USE_CALL.try_with(Clone::clone).ok().or_else(|| {
+        COMPUTER_USE_INVOCATION.try_with(|active| active.as_ref()?.call.get().cloned()).ok().flatten()
+    })
+}
+
+pub(crate) async fn ensure_current_call(ready_only: bool) -> Result<(), ToolError> {
+    if let Ok(Some(invocation)) = COMPUTER_USE_INVOCATION.try_with(Clone::clone) {
+        invocation.ensure(ready_only).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn scope_invocation<F: Future>(
+    invocation: Option<Arc<ComputerUseInvocation>>,
+    work: F,
+) -> F::Output {
+    COMPUTER_USE_INVOCATION.scope(invocation, work).await
+}
+
+/// Tokio tasks do not inherit the invocation context from their parent.
+pub(crate) async fn scope_optional_call<F: Future>(
+    call: Option<ComputerUseCall>,
+    work: F,
+) -> F::Output {
+    match call {
+        Some(call) => scope_call(call, work).await,
+        None => work.await,
+    }
 }
 
 pub(crate) async fn scope_call<F: Future>(call: ComputerUseCall, work: F) -> F::Output {

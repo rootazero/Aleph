@@ -611,9 +611,14 @@ mod tests {
 
         async fn invoke(&self, input: Value) -> Result<ToolOutput, ToolError> {
             assert_eq!(input["action"], "window_list");
+            crate::capability::computer_use::ensure_current_call(false).await?;
             assert_eq!(current_call().map(|call| call.generation()), Some(7));
             Ok(ToolOutput {
-                value: json!({ "windows": [] }),
+                value: json!(DesktopOutput {
+                    success: true,
+                    data: Some(json!({ "windows": [] })),
+                    message: None,
+                }),
                 metadata: Default::default(),
             })
         }
@@ -623,18 +628,8 @@ mod tests {
     async fn paired_builtin_availability_tracks_late_canonical_publication_and_withdrawal() {
         let canonical = Arc::new(ToolHandlerRegistry::new());
         let facade = ZahirFacade::new(canonical.as_ref().clone(), Arc::new(OwnershipTree::new()));
-        let mut tools = LoopToolRegistry::new();
-        tools.bind_canonical_registry(canonical.clone(), Arc::new(|_| false));
-        assert!(tools.bind_canonical_facade(facade));
-        let capability = DesktopCapability {
-            sessions: DesktopSessions::default(),
-            tools: Arc::new(tools),
-            approvals: None,
-        };
-
-        // Registration happens after the paired capability has been wired, as
-        // it does when a provider publishes a builtin later in server startup.
-        assert!(!capability.available(TOOLS[0]));
+        let mut handlers = HandlerRegistry::new();
+        register_handlers(&mut handlers, canonical.clone(), facade, None);
         let definition = BuiltinHandler::new(
             TOOLS[0].to_owned(),
             Arc::new(crate::builtin_tools::desktop::DesktopTool::new()),
@@ -648,8 +643,6 @@ mod tests {
                 Arc::new(FakeProvider),
             )
             .unwrap();
-        assert!(capability.available(TOOLS[0]));
-
         let store = Arc::new(SecurityStore::in_memory().unwrap());
         store
             .create_user("operator", "Operator", UserRole::Admin)
@@ -672,19 +665,33 @@ mod tests {
             user_id: "operator".into(),
             connection_id: "paired-test".into(),
         };
-        let input = json!({ "action": "window_list" });
-        assert_eq!(
-            capability
-                .observe(principal.clone(), None, TOOLS[0], input.clone())
-                .await
-                .unwrap(),
-            json!({ "windows": [] })
-        );
+        crate::gateway::caller_identity::with_verified_caller_identity(
+            Some("operator".into()),
+            Some("operator".into()),
+            false,
+            Some("paired-test".into()),
+            Some("operator".into()),
+            super::super::PAIRED_DESKTOP_PRINCIPAL.scope(Some(principal), async {
+                let request = JsonRpcRequest::new(wire::SESSION_OPEN, Some(json!({})), Some(json!(1)));
+                let opened: DesktopResponse =
+                    serde_json::from_value(handlers.handle(&request).await.result.unwrap()).unwrap();
+                let session_id = &opened.data.unwrap()["session_id"];
+                let request = JsonRpcRequest::new(
+                    wire::WINDOWS,
+                    Some(json!({ "session_id": session_id })),
+                    Some(json!(2)),
+                );
+                let result: DesktopResponse =
+                    serde_json::from_value(handlers.handle(&request).await.result.unwrap()).unwrap();
+                assert!(result.error.is_none(), "{:?}", result.error);
+                assert_eq!(result.data, Some(json!({ "windows": [] })));
 
-        assert!(canonical.unregister(TOOLS[0]).is_some());
-        assert_eq!(
-            capability.observe(principal, None, TOOLS[0], input).await,
-            Err(DesktopErrorCode::CapabilityUnavailable)
-        );
+                assert!(canonical.unregister(TOOLS[0]).is_some());
+                let result: DesktopResponse =
+                    serde_json::from_value(handlers.handle(&request).await.result.unwrap()).unwrap();
+                assert_eq!(result.error.unwrap().code, DesktopErrorCode::CapabilityUnavailable);
+            }),
+        )
+        .await;
     }
 }

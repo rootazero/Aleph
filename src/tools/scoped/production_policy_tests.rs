@@ -999,6 +999,19 @@ async fn computer_use_live_canonical_admission() {
     assert!(matches!(denied, Err(ToolError::NotFound { .. })));
     assert_eq!(admission.attempts.load(Ordering::SeqCst), 0);
 
+    let cold_action = with_call_identity(
+        Some(CallIdentity {
+            turn_id: crate::session::events::TurnId::nil(),
+            call_id: "desktop-production-cold-mutation".into(),
+        }),
+        service.execute("desktop", json!({"action":"click", "x":10, "y":20})),
+    )
+    .await
+    .unwrap();
+    assert_eq!(cold_action.value["success"], false);
+    assert_eq!(admission.attempts.load(Ordering::SeqCst), 0);
+    assert_eq!(captures.load(Ordering::SeqCst), 0);
+
     tokio::time::timeout(std::time::Duration::from_secs(3), async {
         with_call_identity(
             Some(CallIdentity {
