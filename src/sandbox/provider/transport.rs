@@ -7,12 +7,12 @@ use std::time::Duration;
 use aleph_sandbox_provider_ipc::{
     execution_modes,
     queue::{outbound, Outbound},
-    read_frame, write_frame, ExecutionId, ExecutionMode, ExecutionPlan, SandboxEvent,
-    SandboxRequest, PROTOCOL_VERSION, PROVIDER_ID,
+    read_frame, write_frame, ExecutionId, ExecutionMode, ExecutionPlan, OutputStream, SandboxEvent,
+    SandboxRequest, MAX_IN_FLIGHT_JOBS, PROTOCOL_VERSION, PROVIDER_ID,
 };
 use tokio::io::AsyncReadExt;
 use tokio::process::{Child, Command};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, OwnedSemaphorePermit, Semaphore};
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
 
@@ -29,6 +29,7 @@ pub(super) struct Connection {
     pub pid: u32,
     pub out: Outbound<SandboxRequest>,
     sequence: tokio::sync::Mutex<u64>,
+    capacity: Arc<Semaphore>,
     jobs: Mutex<HashMap<ExecutionId, JobRoute>>,
     pub closed: CancellationToken,
     #[cfg(target_os = "linux")]
@@ -37,7 +38,43 @@ pub(super) struct Connection {
 
 struct JobRoute {
     events: mpsc::Sender<JobEvent>,
-    fixed: bool,
+    mode: ExecutionMode,
+    eof: [bool; 2],
+    managed_reaped: bool,
+    _capacity: OwnedSemaphorePermit,
+}
+
+impl JobRoute {
+    fn record(&mut self, event: &SandboxEvent) -> io::Result<bool> {
+        match event {
+            SandboxEvent::OutputEof { stream, .. } => {
+                let eof = &mut self.eof[usize::from(*stream == OutputStream::Stderr)];
+                if std::mem::replace(eof, true) {
+                    return Err(io::Error::other("duplicate sandbox output EOF"));
+                }
+            }
+            SandboxEvent::ManagedReaped { .. } => {
+                if self.mode != ExecutionMode::Managed || self.managed_reaped {
+                    return Err(io::Error::other("unexpected managed exit receipt"));
+                }
+                self.managed_reaped = true;
+            }
+            SandboxEvent::Finished { completion, .. } => {
+                let cleanup_confirmed = completion.spawned == completion.reaped;
+                let managed = self.mode == ExecutionMode::Managed;
+                let managed_exit_confirmed = !managed || self.managed_reaped == completion.spawned;
+                let streams_finished = self.eof == [true; 2] || (managed && !completion.spawned);
+                if !(cleanup_confirmed && managed_exit_confirmed && streams_finished) {
+                    return Err(io::Error::other(
+                        "sandbox execution terminal evidence is incomplete",
+                    ));
+                }
+                return Ok(true);
+            }
+            _ => {}
+        }
+        Ok(false)
+    }
 }
 
 pub(super) struct JobEvent {
@@ -112,6 +149,15 @@ impl Drop for Job {
 }
 
 impl Connection {
+    fn retire(&self) {
+        self.closed.cancel();
+        self.capacity.close();
+        self.jobs
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .clear();
+    }
+
     pub async fn execute<A>(
         self: &Arc<Self>,
         mut plan: ExecutionPlan,
@@ -119,13 +165,24 @@ impl Connection {
         #[cfg(target_os = "linux")] workspace: Option<&std::fs::File>,
         admit: impl FnOnce() -> io::Result<A>,
     ) -> io::Result<Job> {
-        let mut sequence = time::timeout_at(deadline, self.sequence.lock())
-            .await
-            .map_err(io::Error::other)?;
-        let send = time::timeout_at(deadline, self.out.control.reserve())
-            .await
-            .map_err(io::Error::other)?
-            .map_err(|_| closed())?;
+        // Admission can wait for capacity without holding the sequence lock or
+        // reserving transport queue space needed by Cancel and Stop.
+        let reserve = async {
+            let capacity = self
+                .capacity
+                .clone()
+                .acquire_owned()
+                .await
+                .map_err(|_| closed())?;
+            let sequence = self.sequence.lock().await;
+            let send = self.out.control.reserve().await.map_err(|_| closed())?;
+            Ok::<_, io::Error>((capacity, sequence, send))
+        };
+        let (capacity, mut sequence, send) = tokio::select! {
+            biased;
+            _ = self.closed.cancelled() => return Err(closed()),
+            result = time::timeout_at(deadline, reserve) => result.map_err(|_| deadline_elapsed())??,
+        };
         let _admission = admit()?;
         let next = sequence
             .checked_add(1)
@@ -141,10 +198,7 @@ impl Connection {
         }
         plan.timeout = deadline.saturating_duration_since(Instant::now());
         if plan.timeout.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "sandbox execution deadline elapsed",
-            ));
+            return Err(deadline_elapsed());
         }
         plan.expires_at = std::time::SystemTime::now()
             .checked_add(plan.timeout)
@@ -159,7 +213,10 @@ impl Connection {
             id,
             JobRoute {
                 events,
-                fixed: plan.mode == ExecutionMode::FixedJsonl,
+                mode: plan.mode,
+                eof: [false; 2],
+                managed_reaped: false,
+                _capacity: capacity,
             },
         );
         *sequence = next;
@@ -194,17 +251,19 @@ impl Connection {
             ));
         }
         let mut jobs = self.jobs.lock().unwrap_or_else(|error| error.into_inner());
-        let Some(job) = jobs.get(&id) else {
+        let Some(job) = jobs.get_mut(&id) else {
             return Ok(());
         };
+        let terminal = job.record(&event)?;
         #[cfg(target_os = "linux")]
-        let fixed_input = if job.fixed && matches!(&event, SandboxEvent::Ready { .. }) {
+        let fixed_input = if job.mode == ExecutionMode::FixedJsonl
+            && matches!(&event, SandboxEvent::Ready { .. })
+        {
             use aleph_sandbox_provider_ipc::workspace_fd::RecordKind;
             Some(self.descriptors.receive(RecordKind::FixedStdin, id)?)
         } else {
             None
         };
-        let terminal = matches!(&event, SandboxEvent::Finished { .. });
         let delivery = job.events.try_send(JobEvent {
             event,
             #[cfg(target_os = "linux")]
@@ -335,6 +394,7 @@ pub(super) async fn serve(
         pid: child.process.id().expect("spawned provider PID"),
         out,
         sequence: Default::default(),
+        capacity: Arc::new(Semaphore::new(MAX_IN_FLIGHT_JOBS)),
         jobs: Default::default(),
         closed: CancellationToken::new(),
         #[cfg(target_os = "linux")]
@@ -375,12 +435,7 @@ pub(super) async fn serve(
         result = &mut reader_task => Err(format!("sandbox provider reader disconnected: {result:?}")),
         result = &mut writer_task => Err(format!("sandbox provider writer disconnected: {result:?}")),
     };
-    connection.closed.cancel();
-    connection
-        .jobs
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .clear();
+    connection.retire();
     reader_task.abort();
     writer_task.abort();
     let reaped = reap(&mut child.process, false).await;
@@ -514,17 +569,27 @@ fn closed() -> io::Error {
     )
 }
 
+fn deadline_elapsed() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::TimedOut,
+        "sandbox execution deadline elapsed",
+    )
+}
+
 #[cfg(test)]
-pub(super) async fn connected_test_job() -> (
-    Job,
+fn test_connection(
+    generation: u64,
+) -> (
+    Arc<Connection>,
     aleph_sandbox_provider_ipc::queue::Frames<SandboxRequest>,
 ) {
     let (out, frames) = outbound();
     let connection = Arc::new(Connection {
-        generation: 1,
+        generation,
         pid: 0,
         out,
         sequence: Default::default(),
+        capacity: Arc::new(Semaphore::new(MAX_IN_FLIGHT_JOBS)),
         jobs: Default::default(),
         closed: CancellationToken::new(),
         #[cfg(target_os = "linux")]
@@ -532,6 +597,15 @@ pub(super) async fn connected_test_job() -> (
             .unwrap()
             .0,
     });
+    (connection, frames)
+}
+
+#[cfg(test)]
+pub(super) async fn connected_test_job() -> (
+    Job,
+    aleph_sandbox_provider_ipc::queue::Frames<SandboxRequest>,
+) {
+    let (connection, frames) = test_connection(1);
     let id = ExecutionId {
         generation: 1,
         sequence: 1,
@@ -541,7 +615,10 @@ pub(super) async fn connected_test_job() -> (
         id,
         JobRoute {
             events,
-            fixed: false,
+            mode: ExecutionMode::Managed,
+            eof: [false; 2],
+            managed_reaped: false,
+            _capacity: connection.capacity.clone().try_acquire_owned().unwrap(),
         },
     );
     (
@@ -557,7 +634,224 @@ pub(super) async fn connected_test_job() -> (
 
 #[cfg(test)]
 impl Connection {
-    pub(super) fn receive_test_event(&self, event: SandboxEvent) {
-        self.route(event).unwrap();
+    pub(super) fn receive_test_event(&self, event: SandboxEvent) -> io::Result<()> {
+        let result = self.route(event);
+        if result.is_err() {
+            self.retire();
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aleph_sandbox_provider_ipc::{
+        read_frame, ApprovedRoot, Completion, StdinMode, QUEUE_FRAMES,
+    };
+    use std::{
+        future::{poll_fn, Future},
+        task::Poll,
+    };
+
+    fn fixed_plan(mode: ExecutionMode) -> ExecutionPlan {
+        ExecutionPlan {
+            mode,
+            capabilities: crate::sandbox::SandboxCapabilities::strict(),
+            root: ApprovedRoot {
+                policy_root: ".".into(),
+                cwd: ".".into(),
+                #[cfg(target_os = "linux")]
+                fixed_identity: None,
+            },
+            program: "fixture".into(),
+            args: Vec::new(),
+            env: Default::default(),
+            stdin: StdinMode::None,
+            stdin_bytes: 0,
+            timeout: Duration::from_secs(5),
+            expires_at: std::time::SystemTime::now(),
+            max_output_bytes: 0,
+            live_output: false,
+        }
+    }
+
+    async fn submit(
+        connection: &Arc<Connection>,
+        deadline: Instant,
+        admit: impl FnOnce() -> io::Result<()>,
+    ) -> io::Result<Job> {
+        connection
+            .execute(
+                fixed_plan(ExecutionMode::ControlledShell),
+                deadline,
+                #[cfg(target_os = "linux")]
+                None,
+                admit,
+            )
+            .await
+    }
+
+    async fn full_generation(
+        generation: u64,
+    ) -> (Arc<Connection>, Vec<Job>, tokio::io::DuplexStream) {
+        let (connection, frames) = test_connection(generation);
+        let (writer, mut peer) = tokio::io::duplex(4096);
+        tokio::spawn(frames.write_to(writer));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let requests = async {
+            for expected in 1..=MAX_IN_FLIGHT_JOBS {
+                let Some(SandboxRequest::Execute { id, .. }) = read_frame(&mut peer).await.unwrap()
+                else {
+                    panic!("expected execution request {expected}");
+                };
+                assert_eq!(id.generation, generation);
+                assert_eq!(id.sequence, expected as u64);
+            }
+        };
+        let batch = futures::future::join_all(
+            (0..MAX_IN_FLIGHT_JOBS).map(|_| submit(&connection, deadline, || Ok(()))),
+        );
+        let (jobs, ()) = time::timeout_at(deadline, async { tokio::join!(batch, requests) })
+            .await
+            .unwrap();
+        assert!(jobs.len() > QUEUE_FRAMES);
+        assert_eq!(connection.jobs.lock().unwrap().len(), MAX_IN_FLIGHT_JOBS);
+        assert_eq!(connection.capacity.available_permits(), 0);
+        (
+            connection,
+            jobs.into_iter().map(Result::unwrap).collect(),
+            peer,
+        )
+    }
+
+    async fn assert_pending<F: Future>(mut future: std::pin::Pin<&mut F>) {
+        poll_fn(|cx| {
+            assert!(future.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn full_generation_waits_cancels_and_reuses_only_after_transport_terminal() {
+        let (connection, mut jobs, mut peer) = full_generation(7).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut queued = Box::pin(submit(&connection, deadline, || Ok(())));
+        assert_pending(queued.as_mut()).await;
+        let mut cancelled = Box::pin(submit(&connection, deadline, || {
+            panic!("cancelled admission dispatched")
+        }));
+        assert_pending(cancelled.as_mut()).await;
+        drop(cancelled);
+        let elapsed = submit(
+            &connection,
+            Instant::now() + Duration::from_millis(20),
+            || panic!("expired admission dispatched"),
+        )
+        .await
+        .err()
+        .unwrap();
+        assert_eq!(elapsed.kind(), io::ErrorKind::TimedOut);
+        assert!(connection.sequence.try_lock().is_ok());
+
+        let abandoned = jobs.remove(0);
+        let id = abandoned.id;
+        drop(abandoned);
+        let request: Option<SandboxRequest> = time::timeout_at(deadline, read_frame(&mut peer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(request, Some(SandboxRequest::Cancel { id: actual }) if actual == id));
+        assert_eq!(connection.capacity.available_permits(), 0);
+        assert_pending(queued.as_mut()).await;
+        for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+            connection
+                .route(SandboxEvent::OutputEof { id, stream })
+                .unwrap();
+            assert_pending(queued.as_mut()).await;
+        }
+        connection
+            .route(SandboxEvent::Finished {
+                id,
+                completion: Completion {
+                    spawned: true,
+                    reaped: true,
+                    ..Default::default()
+                },
+            })
+            .unwrap();
+        let replacement = time::timeout_at(deadline, queued).await.unwrap().unwrap();
+        assert_eq!(replacement.id.sequence, MAX_IN_FLIGHT_JOBS as u64 + 1);
+        let request = time::timeout_at(deadline, read_frame(&mut peer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(request, Some(SandboxRequest::Execute { id, plan }) if id == replacement.id && plan.timeout < Duration::from_secs(5))
+        );
+        assert_eq!(connection.capacity.available_permits(), 0);
+        connection.retire();
+    }
+
+    #[tokio::test]
+    async fn full_generation_rechecks_admission_and_retires_on_incomplete_terminal() {
+        let (connection, jobs, mut peer) = full_generation(11).await;
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut stale = Box::pin(submit(&connection, deadline, || {
+            Err(io::Error::other("stale admission"))
+        }));
+        assert_pending(stale.as_mut()).await;
+        let id = jobs[0].id;
+        for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+            connection
+                .route(SandboxEvent::OutputEof { id, stream })
+                .unwrap();
+        }
+        connection
+            .route(SandboxEvent::Finished {
+                id,
+                completion: Completion::default(),
+            })
+            .unwrap();
+        let error = time::timeout_at(deadline, stale)
+            .await
+            .unwrap()
+            .err()
+            .unwrap();
+        assert_eq!(error.to_string(), "stale admission");
+        let replacement = submit(&connection, deadline, || Ok(())).await.unwrap();
+        assert_eq!(replacement.id.sequence, MAX_IN_FLIGHT_JOBS as u64 + 1);
+        let request = time::timeout_at(deadline, read_frame(&mut peer))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(
+            matches!(request, Some(SandboxRequest::Execute { id, .. }) if id == replacement.id)
+        );
+
+        let mut old = Box::pin(submit(&connection, deadline, || {
+            panic!("retired generation dispatched")
+        }));
+        assert_pending(old.as_mut()).await;
+        let error = connection
+            .route(SandboxEvent::Finished {
+                id: replacement.id,
+                completion: Completion::default(),
+            })
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("terminal evidence is incomplete"));
+        assert_eq!(connection.capacity.available_permits(), 0);
+        connection.retire();
+        assert_eq!(connection.capacity.available_permits(), MAX_IN_FLIGHT_JOBS);
+        assert!(connection.jobs.lock().unwrap().is_empty());
+        let error = time::timeout_at(deadline, old)
+            .await
+            .unwrap()
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::BrokenPipe);
     }
 }

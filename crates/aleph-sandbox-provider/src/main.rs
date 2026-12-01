@@ -69,13 +69,76 @@ fn serve(args: Vec<String>) -> std::io::Result<()> {
 #[cfg(windows)]
 fn seal_protocol_handles() -> std::io::Result<()> {
     use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE_FLAG_INHERIT};
-    use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
-    for stream in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE] {
-        // SAFETY: the provider owns both standard handles in serve mode.
+    use windows_sys::Win32::System::Console::{
+        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    };
+    for stream in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        // SAFETY: the provider owns the private standard handles in serve mode.
         // Native children receive their own pipes explicitly.
         if unsafe { SetHandleInformation(GetStdHandle(stream), HANDLE_FLAG_INHERIT, 0) } == 0 {
             return Err(std::io::Error::last_os_error());
         }
     }
     Ok(())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use std::process::{Command, Stdio};
+
+    #[test]
+    fn provider_stderr_is_private_with_redirected_child_stderr() {
+        const FIXTURE: &str = "ALEPH_TEST_PROVIDER_PRIVATE_STDERR";
+        if std::env::var_os(FIXTURE).is_some() {
+            use windows_sys::Win32::Foundation::{GetHandleInformation, HANDLE_FLAG_INHERIT};
+            use windows_sys::Win32::System::Console::{
+                GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+            };
+
+            let flags = |stream| {
+                let mut flags = 0;
+                // SAFETY: the fixture owns redirected standard handles and flags is writable.
+                assert_ne!(
+                    unsafe { GetHandleInformation(GetStdHandle(stream), &mut flags) },
+                    0
+                );
+                flags
+            };
+            assert_ne!(flags(STD_ERROR_HANDLE) & HANDLE_FLAG_INHERIT, 0);
+            super::seal_protocol_handles().unwrap();
+            for stream in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+                assert_eq!(flags(stream) & HANDLE_FLAG_INHERIT, 0);
+            }
+            let child = Command::new(std::env::var_os("COMSPEC").unwrap())
+                .args(["/D", "/C", "echo explicit-child-stderr 1>&2"])
+                .output()
+                .unwrap();
+            assert!(child.status.success());
+            assert!(String::from_utf8_lossy(&child.stderr).contains("explicit-child-stderr"));
+            eprintln!("provider-private-stderr");
+            return;
+        }
+
+        let fixture = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "tests::provider_stderr_is_private_with_redirected_child_stderr",
+                "--nocapture",
+            ])
+            .env(FIXTURE, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .output()
+            .unwrap();
+        assert!(
+            fixture.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&fixture.stdout),
+            String::from_utf8_lossy(&fixture.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&fixture.stderr);
+        assert!(stderr.contains("provider-private-stderr"), "{stderr}");
+        assert!(!stderr.contains("explicit-child-stderr"), "{stderr}");
+    }
 }
