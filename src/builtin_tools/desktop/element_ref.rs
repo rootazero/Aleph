@@ -337,7 +337,7 @@ impl Drop for PendingAction {
 pub(super) async fn verify_unsettled_process(
     platform: &dyn aleph_desktop::DesktopPlatform,
     pid: i32,
-) {
+) -> bool {
     let target = STORE
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -345,19 +345,21 @@ pub(super) async fn verify_unsettled_process(
         .get(&pid)
         .cloned();
     let (Some(target), Some(system)) = (target, platform.system()) else {
-        return;
+        return false;
     };
-    if system
+    if !system
         .desktop_process_identity(pid)
         .await
         .is_ok_and(|identity| identity.as_ref() != Some(&target))
     {
-        let mut store = STORE.lock().unwrap_or_else(|e| e.into_inner());
-        if store.unsettled.get(&pid) == Some(&target) {
-            store.unsettled.remove(&pid);
-            store.pending.remove(&pid);
-        }
+        return false;
     }
+    let mut store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+    if store.unsettled.get(&pid) == Some(&target) {
+        store.unsettled.remove(&pid);
+        store.pending.remove(&pid);
+    }
+    !store.pending.contains(&pid)
 }
 
 /// Invalidate a closed session's tokens while retaining outstanding PID fences.
