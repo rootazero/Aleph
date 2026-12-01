@@ -24,6 +24,8 @@ pub(in crate::commands::start) struct StartupResources {
     policy: Option<Arc<alephcore::capability::policy::PolicyEngine>>,
     events: Option<Arc<alephcore::capability::events::InMemoryEventStream>>,
     bridge: Option<alephcore::gateway::capability_events::CapabilityEventBridge>,
+    computer_use:
+        Option<Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>>,
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
     a2a_workers: Vec<tokio::task::JoinHandle<()>>,
@@ -48,6 +50,7 @@ impl StartupResources {
             policy: None,
             events: None,
             bridge: None,
+            computer_use: None,
             terminal_source: None,
             a2a_registry: None,
             a2a_workers: Vec::new(),
@@ -58,6 +61,13 @@ impl StartupResources {
             inbound_worker: None,
             cleanup_called: AtomicBool::new(false),
         }
+    }
+
+    pub(in crate::commands::start) fn install_computer_use(
+        &mut self,
+        provider: Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>,
+    ) {
+        self.computer_use = Some(provider);
     }
 
     pub(in crate::commands::start) fn install_acp(
@@ -303,6 +313,14 @@ impl StartupResources {
         if let Some(host) = &self.projection_host {
             if host.specials().close_ui_surfaces().await.is_err() {
                 observation_failure = Some(AlephError::other("UI source cleanup failed"));
+            }
+        }
+        if let Some(provider) = &self.computer_use {
+            match provider.shutdown().await {
+                Ok(()) => self.computer_use = None,
+                Err(error) => {
+                    observation_failure.get_or_insert_with(|| AlephError::other(error.to_string()));
+                }
             }
         }
         let terminal_failure = self.shutdown_terminal().await.err();

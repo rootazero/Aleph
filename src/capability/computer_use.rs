@@ -44,6 +44,7 @@ pub trait ComputerUseRuntime: Send + Sync {
 pub struct ComputerUseCall {
     generation: u64,
     _runtime: Arc<dyn ComputerUseRuntime>,
+    _pin: Option<Arc<dyn Send + Sync>>,
 }
 
 impl ComputerUseCall {
@@ -51,6 +52,19 @@ impl ComputerUseCall {
         Self {
             generation,
             _runtime: runtime,
+            _pin: None,
+        }
+    }
+
+    pub(crate) fn with_pin(
+        generation: u64,
+        runtime: Arc<dyn ComputerUseRuntime>,
+        pin: Arc<dyn Send + Sync>,
+    ) -> Self {
+        Self {
+            generation,
+            _runtime: runtime,
+            _pin: Some(pin),
         }
     }
 
