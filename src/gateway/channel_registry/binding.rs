@@ -51,6 +51,92 @@ impl ChannelLifecycleDeclarationV1 {
     }
 }
 
+/// Non-secret Feishu account identity resolved by the host at publication.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct BoundDeliveryAccount {
+    pub(crate) selected_account: String,
+    pub(crate) region: String,
+    pub(crate) app_id: String,
+}
+
+impl BoundDeliveryAccount {
+    fn normalize_region(&mut self) -> Option<()> {
+        let input = match self.region.as_str() {
+            "feishu" => "https://open.feishu.cn",
+            "lark" => "https://open.larksuite.com",
+            base_url => base_url,
+        };
+        let url = url::Url::parse(input).ok()?;
+        if url.host_str().is_none()
+            || !matches!(url.scheme(), "http" | "https")
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return None;
+        }
+        self.region = url.as_str().trim_end_matches('/').to_owned();
+        Some(())
+    }
+}
+
+/// The logical conversation, concrete thread and tenant authorized by the host.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct BoundDeliveryRoute {
+    pub(crate) conversation: String,
+    pub(crate) reply_to: Option<String>,
+    pub(crate) tenant: Option<String>,
+}
+
+#[derive(Clone)]
+pub(crate) struct BoundDeliveryAuthority {
+    pub(super) account: BoundDeliveryAccount,
+    routes: std::collections::HashMap<(String, Option<String>), BoundDeliveryRoute>,
+}
+
+impl BoundDeliveryAuthority {
+    #[allow(dead_code)] // Populated by the configured Feishu publication.
+    pub(crate) fn from_resolved(
+        mut account: BoundDeliveryAccount,
+        routes: impl IntoIterator<Item = BoundDeliveryRoute>,
+    ) -> Option<Self> {
+        account.normalize_region()?;
+        let mut authorized_routes = std::collections::HashMap::new();
+        for route in routes {
+            let key = (route.conversation.clone(), route.reply_to.clone());
+            if authorized_routes.insert(key, route).is_some() {
+                return None;
+            }
+        }
+        Some(Self {
+            account,
+            routes: authorized_routes,
+        })
+    }
+
+    fn route(&self, message: &super::OutboundMessage) -> Option<&BoundDeliveryRoute> {
+        let thread = message.reply_to.as_ref().map(|id| id.as_str().to_owned());
+        self.routes
+            .get(&(message.conversation_id.as_str().to_owned(), thread))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct BoundRunOrigin {
+    pub(super) lineage: uuid::Uuid,
+    pub(super) entry_revision: u64,
+    pub(super) provider_generation: u64,
+    pub(super) owner_generation: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct BoundDeliveryIdentity {
+    pub(crate) account: BoundDeliveryAccount,
+    pub(crate) route: BoundDeliveryRoute,
+    pub(crate) run_origin: Option<BoundRunOrigin>,
+}
+
 #[derive(Clone)]
 pub(crate) struct ChannelLifecycleContract {
     pub(super) owner: OwnerRef,
@@ -62,6 +148,7 @@ pub(crate) struct ChannelLifecycleContract {
     pub(super) metadata: ProjectionMetadata,
     pub(super) transport: crate::capability::provider::ProviderTransport,
     pub(super) ingress: Option<ingress::BoundIngressAuthority>,
+    pub(super) delivery: Option<BoundDeliveryAuthority>,
     pub(super) reply_stream: Option<Arc<dyn reply_stream::ReplyStreamTransport>>,
 }
 
@@ -103,6 +190,7 @@ impl ChannelLifecycleContract {
             metadata,
             transport,
             ingress: None,
+            delivery: None,
             reply_stream: None,
         })
     }
@@ -112,6 +200,12 @@ impl ChannelLifecycleContract {
         authority: ingress::BoundIngressAuthority,
     ) -> Self {
         self.ingress = Some(authority);
+        self
+    }
+
+    #[allow(dead_code)] // Populated by the configured Feishu publication.
+    pub(crate) fn with_delivery_authority(mut self, authority: BoundDeliveryAuthority) -> Self {
+        self.delivery = Some(authority);
         self
     }
 
@@ -190,6 +284,12 @@ pub(crate) enum ChannelBindingError {
     #[allow(dead_code)] // Emitted by later lifecycle retirement admission.
     #[error("channel is retiring")]
     Retiring,
+    #[error("outbound destination has no current proof")]
+    UnprovedDestination,
+    #[error("delivery policy or destination retirement could not be persisted")]
+    DeliveryStore,
+    #[error("delivery row is unavailable for replay")]
+    ReplayRefused,
     #[error("channel publication is busy")]
     Busy,
     #[error("channel source publication revision exhausted")]
@@ -697,6 +797,25 @@ impl super::ChannelRegistry {
         observation: BoundObservation,
         message: super::OutboundMessage,
     ) -> Result<tokio::sync::oneshot::Receiver<BoundCompletion>, ChannelBindingError> {
+        self.admit_bound_send(observation, message, None, None, None)
+            .await
+            .map(|(receiver, _)| receiver)
+    }
+
+    pub(super) async fn admit_bound_send(
+        &self,
+        observation: BoundObservation,
+        message: super::OutboundMessage,
+        origin: Option<BoundRunOrigin>,
+        expected: Option<&BoundDeliveryIdentity>,
+        replay: Option<(&crate::gateway::delivery_queue::DeliveryStore, i64)>,
+    ) -> Result<
+        (
+            tokio::sync::oneshot::Receiver<BoundCompletion>,
+            Option<BoundDeliveryIdentity>,
+        ),
+        ChannelBindingError,
+    > {
         use futures::FutureExt;
         let _source = self.lifecycle_sync.lock().await;
         self.ensure_channel_admission_open()?;
@@ -744,6 +863,44 @@ impl super::ChannelRegistry {
                         if runtime.executions.len() >= 32 {
                             return Err(ChannelBindingError::Busy);
                         }
+                        let id = &bound.descriptor.id.name;
+                        let identity = if let Some(authority) = &bound.contract.delivery {
+                            let route = authority
+                                .route(&message)
+                                .ok_or(ChannelBindingError::UnprovedDestination)?;
+                            let run_origin = expected
+                                .and_then(|proof| proof.run_origin.clone())
+                                .or(origin);
+                            if let Some(run) = &run_origin {
+                                if run.entry_revision != observation.capture.entry_revision
+                                    || run.provider_generation
+                                        != observation.capture.provider_generation
+                                    || run.owner_generation != observation.owner_generation.0
+                                    || !self
+                                        .bound_ingress
+                                        .lock()
+                                        .unwrap()
+                                        .is_current(&super::ChannelId::new(id), run.lineage)
+                                {
+                                    return Err(ChannelBindingError::UnprovedDestination);
+                                }
+                            }
+                            Some(BoundDeliveryIdentity {
+                                account: authority.account.clone(),
+                                route: route.clone(),
+                                run_origin,
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some((store, row)) = replay {
+                            if expected.is_none() || identity.as_ref() != expected {
+                                return Err(ChannelBindingError::UnprovedDestination);
+                            }
+                            if !matches!(store.begin_replay(row, id), Ok(true)) {
+                                return Err(ChannelBindingError::ReplayRefused);
+                            }
+                        }
                         let (sender, receiver) = tokio::sync::oneshot::channel();
                         let ticket = AdmittedWork {
                             observation: observation.clone(),
@@ -765,7 +922,7 @@ impl super::ChannelRegistry {
                             let current = channels.read().await.get(&id).cloned();
                             Self::complete_bound_work(ticket, current, result, sender, &release);
                         }));
-                        Ok(receiver)
+                        Ok((receiver, identity))
                     },
                 )?
             },

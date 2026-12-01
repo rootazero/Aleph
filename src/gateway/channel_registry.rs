@@ -152,6 +152,12 @@ pub struct SendReport {
     pub queue: QueueDisposition,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoundSendMode {
+    Ordinary,
+    Settlement,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum AttemptKind<'a> {
     Fresh,
@@ -166,6 +172,7 @@ pub(crate) struct Attempt {
     pub result: ChannelResult<SendResult>,
     pub policy: Option<OutboundDeliveryPolicy>,
     pub replay_refused: bool,
+    pub unproved_destination: bool,
 }
 
 /// Whether the registry *intends* a channel to be carrying traffic right now.
@@ -522,7 +529,7 @@ impl ChannelRegistry {
         // retains the incumbent's live state while preserving that durable
         // safety fence.
         if let Err(error) =
-            self.observe_delivery_policy(&channel_id, channel.outbound_delivery_policy())
+            self.observe_delivery_policy(&channel_id, &*channel, false)
         {
             warn!(
                 channel = %channel_id,
@@ -647,7 +654,7 @@ impl ChannelRegistry {
         // retains the incumbent's live state while preserving that durable
         // safety fence.
         if let Err(error) =
-            self.observe_delivery_policy(&channel_id, channel.outbound_delivery_policy())
+            self.observe_delivery_policy(&channel_id, &*channel, false)
         {
             warn!(
                 channel = %channel_id,
@@ -728,7 +735,7 @@ impl ChannelRegistry {
             }
             self.next_bound_revision()
                 .map_err(|error| ChannelError::Internal(error.to_string()))?;
-            self.observe_delivery_policy(&id, channel.outbound_delivery_policy())?;
+            self.observe_delivery_policy(&id, &*channel, false)?;
             let mut desired = self.desired_state.write().await;
             let publication_revision = self
                 .try_advance_source_revision()
@@ -946,6 +953,18 @@ impl ChannelRegistry {
         if channel_id.as_str().is_empty() {
             return Err(ChannelBindingError::InvalidContract);
         }
+        if let Some(delivery) = &contract.delivery {
+            if delivery.account.selected_account.trim().is_empty()
+                || delivery.account.region.trim().is_empty()
+                || delivery.account.app_id.trim().is_empty()
+                || contract
+                    .ingress
+                    .as_ref()
+                    .is_some_and(|ingress| ingress.account.0 != delivery.account.selected_account)
+            {
+                return Err(ChannelBindingError::InvalidContract);
+            }
+        }
         let provider = ProviderHandle::new(ProviderLifecycle::new(
             ProviderId::new(format!("aleph/gateway/channels/{channel_id}"))
                 .map_err(|_| ChannelBindingError::InvalidContract)?,
@@ -976,6 +995,10 @@ impl ChannelRegistry {
             facets: CapabilityFacets::new().with(CapabilityFacet::ProviderLifecycle),
         };
         let capabilities = channel.capabilities().clone();
+        if contract.delivery.is_some() || channel.info().channel_type.eq_ignore_ascii_case("feishu") {
+            self.observe_delivery_policy(&channel_id, &*channel, contract.delivery.is_some())
+                .map_err(|_| ChannelBindingError::DeliveryStore)?;
+        }
         Ok(Arc::new(ChannelRegistrationEntry {
             channel: Arc::new(RwLock::new(channel)),
             runtime: Mutex::new(binding::EntryRuntime::default()),
@@ -1824,22 +1847,9 @@ impl ChannelRegistry {
         receipt: Option<binding::ingress::IngressReceipt>,
     ) -> SendReport {
         if let Some(receipt) = receipt {
-            let result = super::inbound_router::send_with_ingress_receipt(
-                self,
-                channel_id,
-                message,
-                Some(receipt),
-            )
-            .await;
-            return SendReport {
-                queue: if result.is_ok() {
-                    QueueDisposition::Delivered
-                } else {
-                    QueueDisposition::NotQueueable
-                },
-                result,
-                policy: None,
-            };
+            return self
+                .send_receipt_reported(channel_id, message, receipt, BoundSendMode::Ordinary)
+                .await;
         }
         self.send_reported_inner(channel_id, message, true).await
     }
@@ -1883,7 +1893,9 @@ impl ChannelRegistry {
         }
 
         if let Some(capture) = bound {
-            return self.send_bound_reported(channel_id, capture, message).await;
+            return self
+                .send_bound_reported(channel_id, capture, message, BoundSendMode::Ordinary)
+                .await;
         }
 
         // `send_attempt` borrows the message (it clones once per transport
@@ -1953,69 +1965,185 @@ impl ChannelRegistry {
                 "bound reply channel does not match capture".into(),
             ));
         }
-        Self::observe_message_delivery(channel_id, &message, None).await;
-        let completion = self
-            .send_bound_once(observation.clone(), message.clone())
-            .await
-            .map_err(|error| ChannelError::NotConnected(error.to_string()))?;
-        let result = match completion.await {
-            Ok(binding::BoundCompletion::Accepted(result)) => result,
-            Ok(binding::BoundCompletion::DiscardedStale(_)) | Err(_) => {
-                Err(ChannelError::DeliveryIndeterminate)
-            }
-        };
-        if let Ok(sent) = &result {
-            Self::observe_message_delivery(channel_id, &message, Some(sent)).await;
-        }
-        result
+        self.send_bound_observed_reported(
+            channel_id,
+            observation.clone(),
+            message,
+            BoundSendMode::Settlement,
+            None,
+        )
+        .await
+        .result
     }
 
-    /// Send using the admitted Bound generation through completion and any rate-limit retry.
-    async fn send_bound_reported(
+    pub(crate) async fn send_bound_reported(
         &self,
         channel_id: &ChannelId,
         capture: BoundChannelCapture,
         message: OutboundMessage,
+        mode: BoundSendMode,
     ) -> SendReport {
+        if channel_id.as_str() != capture.descriptor.id.name {
+            return SendReport {
+                result: Err(ChannelError::ConfigError(
+                    "bound send channel does not match capture".into(),
+                )),
+                queue: QueueDisposition::NotQueueable,
+                policy: None,
+            };
+        }
         let visibility = capture.descriptor.visibility.clone();
-        let policy = capture.channel.read().await.outbound_delivery_policy();
-        let result = match self.resolve_bound_channel(capture, &visibility).await {
+        match self.resolve_bound_channel(capture, &visibility).await {
             Ok(observation) => {
-                Self::observe_message_delivery(channel_id, &message, None).await;
-                let mut retries = 0;
-                loop {
-                    let completion = match self
-                        .send_bound_once(observation.clone(), message.clone())
-                        .await
-                    {
-                        Ok(receiver) => receiver.await,
-                        Err(error) => break Err(ChannelError::NotConnected(error.to_string())),
+                self.send_bound_observed_reported(channel_id, observation, message, mode, None)
+                    .await
+            }
+            Err(error) => SendReport {
+                result: Err(ChannelError::NotConnected(error.to_string())),
+                queue: QueueDisposition::NotQueueable,
+                policy: None,
+            },
+        }
+    }
+
+    pub(crate) async fn send_receipt_reported(
+        &self,
+        channel_id: &ChannelId,
+        message: OutboundMessage,
+        receipt: binding::ingress::IngressReceipt,
+        mode: BoundSendMode,
+    ) -> SendReport {
+        use super::inbound_router::BoundRoute;
+        let (BoundRoute::Authorized(context) | BoundRoute::Pairing(context)) =
+            receipt.route.as_ref();
+        if !receipt.is_live()
+            || channel_id != &context.reply_route.channel_id
+            || message.conversation_id != context.reply_route.conversation_id
+            || message
+                .reply_to
+                .as_ref()
+                .is_some_and(|reply| Some(reply) != context.reply_route.reply_to.as_ref())
+        {
+            return SendReport {
+                result: Err(ChannelError::ConfigError(
+                    "inbound reply authority is stale".into(),
+                )),
+                queue: QueueDisposition::NotQueueable,
+                policy: None,
+            };
+        }
+        if mode == BoundSendMode::Ordinary {
+            if let Some(store) = &self.delivery_store {
+                super::delivery_queue::flush_conversation(
+                    self,
+                    store,
+                    channel_id.as_str(),
+                    message.conversation_id.as_str(),
+                )
+                .await;
+            }
+        }
+        let origin = receipt.run_origin();
+        self.send_bound_observed_reported(
+            channel_id,
+            receipt.observation,
+            message,
+            mode,
+            Some(origin),
+        )
+        .await
+    }
+
+    async fn send_bound_observed_reported(
+        &self,
+        channel_id: &ChannelId,
+        observation: binding::BoundObservation,
+        message: OutboundMessage,
+        mode: BoundSendMode,
+        origin: Option<binding::BoundRunOrigin>,
+    ) -> SendReport {
+        let policy = observation
+            .capture
+            .channel
+            .read()
+            .await
+            .outbound_delivery_policy();
+        Self::observe_message_delivery(channel_id, &message, None).await;
+        let mut retries = 0;
+        let mut identity = None;
+        let result = loop {
+            let completion = match self
+                .admit_bound_send(
+                    observation.clone(),
+                    message.clone(),
+                    origin.clone(),
+                    None,
+                    None,
+                )
+                .await
+            {
+                Ok((receiver, admitted)) => {
+                    identity = admitted;
+                    receiver.await
+                }
+                Err(ChannelBindingError::UnprovedDestination) => {
+                    break Err(ChannelError::ConfigError(
+                        "outbound destination has no current proof".into(),
+                    ));
+                }
+                Err(error) => break Err(ChannelError::NotConnected(error.to_string())),
+            };
+            match completion {
+                Ok(binding::BoundCompletion::Accepted(Err(ChannelError::RateLimited {
+                    retry_after_secs,
+                }))) if mode == BoundSendMode::Ordinary
+                    && policy == OutboundDeliveryPolicy::Automatic
+                    && retries < self.send_retry.max_rate_limit_retries =>
+                {
+                    retries += 1;
+                    tokio::time::sleep(
+                        Duration::from_secs(retry_after_secs).min(self.send_retry.max_retry_after),
+                    )
+                    .await;
+                }
+                Ok(binding::BoundCompletion::Accepted(result)) => {
+                    break if identity.is_some() {
+                        result.map_err(Self::bound_effect_error)
+                    } else {
+                        result
                     };
-                    match completion {
-                        Ok(binding::BoundCompletion::Accepted(Err(
-                            ChannelError::RateLimited { retry_after_secs },
-                        ))) if policy == OutboundDeliveryPolicy::Automatic
-                            && retries < self.send_retry.max_rate_limit_retries =>
-                        {
-                            retries += 1;
-                            tokio::time::sleep(
-                                Duration::from_secs(retry_after_secs)
-                                    .min(self.send_retry.max_retry_after),
-                            )
-                            .await;
-                        }
-                        Ok(binding::BoundCompletion::Accepted(result)) => break result,
-                        Ok(binding::BoundCompletion::DiscardedStale(_)) | Err(_) => {
-                            break Err(ChannelError::DeliveryIndeterminate);
-                        }
-                    }
+                }
+                Ok(binding::BoundCompletion::DiscardedStale(_)) | Err(_) => {
+                    break Err(ChannelError::DeliveryIndeterminate);
                 }
             }
-            Err(error) => Err(ChannelError::NotConnected(error.to_string())),
         };
         let queue = if let Ok(sent) = &result {
             Self::observe_message_delivery(channel_id, &message, Some(sent)).await;
             QueueDisposition::Delivered
+        } else if let (BoundSendMode::Ordinary, Some(identity), Err(error)) =
+            (mode, identity.as_ref(), &result)
+        {
+            if policy == OutboundDeliveryPolicy::Automatic
+                && matches!(error, ChannelError::DeliveryIndeterminate)
+            {
+                if let Some(store) = &self.delivery_store {
+                    if let Err(err) = store.record_unknown_bound_send(
+                        channel_id.as_str(),
+                        message.conversation_id.as_str(),
+                    ) {
+                        warn!(channel = %channel_id, error = %err, "could not record indeterminate outbound send");
+                    }
+                }
+            }
+            self.maybe_enqueue_with_identity(
+                channel_id,
+                &message,
+                error,
+                Some(policy),
+                Some(identity),
+            )
+            .await
         } else {
             QueueDisposition::NotQueueable
         };
@@ -2034,6 +2162,18 @@ impl ChannelRegistry {
         message: &OutboundMessage,
         err: &ChannelError,
         policy: Option<OutboundDeliveryPolicy>,
+    ) -> QueueDisposition {
+        self.maybe_enqueue_with_identity(channel_id, message, err, policy, None)
+            .await
+    }
+
+    async fn maybe_enqueue_with_identity(
+        &self,
+        channel_id: &ChannelId,
+        message: &OutboundMessage,
+        err: &ChannelError,
+        policy: Option<OutboundDeliveryPolicy>,
+        identity: Option<&binding::BoundDeliveryIdentity>,
     ) -> QueueDisposition {
         let Some(store) = &self.delivery_store else {
             return QueueDisposition::NoStore;
@@ -2062,9 +2202,21 @@ impl ChannelRegistry {
             super::delivery_queue::take_media_custody(message, store.config().max_payload_bytes)
                 .await;
         let message = custody.as_ref().unwrap_or(message);
-        let next =
-            super::delivery_queue::now_secs() + store.config().initial_backoff.as_secs() as i64;
-        match store.enqueue_fresh(channel_id.as_str(), message, &format!("{err:?}"), next) {
+        let delay = match (identity, err) {
+            (Some(_), ChannelError::RateLimited { retry_after_secs }) => store
+                .config()
+                .initial_backoff
+                .max(Duration::from_secs(*retry_after_secs).min(store.config().max_backoff)),
+            _ => store.config().initial_backoff,
+        };
+        let next = super::delivery_queue::now_secs() + delay.as_secs() as i64;
+        let error = format!("{err:?}");
+        let admission = if identity.is_some() {
+            store.enqueue_with_identity(channel_id.as_str(), message, &error, next, identity)
+        } else {
+            store.enqueue_fresh(channel_id.as_str(), message, &error, next)
+        };
+        match admission {
             Ok(super::delivery_queue::EnqueueOutcome::Queued(_)) => {
                 info!(
                     channel = %channel_id,
@@ -2096,6 +2248,76 @@ impl ChannelRegistry {
         }
     }
 
+    fn bound_effect_error(error: ChannelError) -> ChannelError {
+        match error {
+            ChannelError::SendFailed(_)
+            | ChannelError::Internal(_)
+            | ChannelError::ReceiveFailed(_) => ChannelError::DeliveryIndeterminate,
+            error => error,
+        }
+    }
+
+    pub(super) async fn replay_outbox_record(
+        &self,
+        store: &super::delivery_queue::DeliveryStore,
+        channel_id: &ChannelId,
+        record: &super::delivery_queue::DeliveryRecord,
+    ) -> Result<Attempt, super::delivery_queue::DeadLetterReason> {
+        use super::delivery_queue::DeadLetterReason;
+        let capture = self.capture_bound_channel(channel_id).await.ok();
+        if record.has_stored_identity || capture.as_ref().is_some_and(|capture| {
+            matches!(&capture.entry.registration, ChannelRegistration::Bound(entry) if entry.contract.delivery.is_some())
+        }) {
+            let capture = capture.ok_or(DeadLetterReason::UnprovedDestination)?;
+            let visibility = capture.descriptor.visibility.clone();
+            let observation = self.resolve_bound_channel(capture, &visibility).await
+                .map_err(|_| DeadLetterReason::UnprovedDestination)?;
+            let policy = observation.capture.channel.read().await.outbound_delivery_policy();
+            if policy == OutboundDeliveryPolicy::ExplicitOnly {
+                return Ok(Attempt {
+                    result: Err(ChannelError::ConfigError("explicit-only channel: replay refused".into())),
+                    policy: Some(policy),
+                    replay_refused: true,
+                    unproved_destination: false,
+                });
+            }
+            Self::observe_message_delivery(channel_id, &record.message, None).await;
+            let receiver = match self.admit_bound_send(
+                observation, record.message.clone(), None, record.identity.as_ref(), Some((store, record.id)),
+            ).await {
+                Ok((receiver, _)) => receiver,
+                Err(ChannelBindingError::ReplayRefused) => return Ok(Attempt {
+                    result: Err(ChannelError::ConfigError("delivery row/policy unavailable: replay refused".into())),
+                    policy: Some(policy),
+                    replay_refused: true,
+                    unproved_destination: false,
+                }),
+                Err(_) => return Err(DeadLetterReason::UnprovedDestination),
+            };
+            let result = match receiver.await {
+                Ok(binding::BoundCompletion::Accepted(result)) => result.map_err(Self::bound_effect_error),
+                Ok(binding::BoundCompletion::DiscardedStale(_)) | Err(_) => Err(ChannelError::DeliveryIndeterminate),
+            };
+            if let Ok(sent) = &result {
+                Self::observe_message_delivery(channel_id, &record.message, Some(sent)).await;
+            }
+            return Ok(Attempt { result, policy: Some(policy), replay_refused: false, unproved_destination: false });
+        }
+        if channel_id.as_str() == "feishu" {
+            return Err(DeadLetterReason::UnprovedDestination);
+        }
+        Ok(self
+            .send_attempt(
+                channel_id,
+                &record.message,
+                AttemptKind::Replay {
+                    store,
+                    record_id: record.id,
+                },
+            )
+            .await)
+    }
+
     /// Attempt to deliver a message through a specific channel, with the
     /// bounded in-memory rate-limit retry. This is the enqueue-free send path;
     /// the durable drain task calls it directly so a retry never re-enqueues
@@ -2113,6 +2335,7 @@ impl ChannelRegistry {
                     result: Err(error),
                     policy: None,
                     replay_refused: false,
+                    unproved_destination: false,
                 };
             }
         };
@@ -2157,6 +2380,7 @@ impl ChannelRegistry {
                     )),
                     policy: Some(policy),
                     replay_refused: true,
+                    unproved_destination: false,
                 };
             }
             if (matches!(kind, AttemptKind::Replay { .. }) || is_retry)
@@ -2171,6 +2395,19 @@ impl ChannelRegistry {
                     )),
                     policy: Some(policy),
                     replay_refused: true,
+                    unproved_destination: false,
+                };
+            }
+            if matches!(kind, AttemptKind::Replay { .. })
+                && channel.info().channel_type.eq_ignore_ascii_case("feishu")
+            {
+                return Attempt {
+                    result: Err(ChannelError::ConfigError(
+                        "outbound destination has no current proof".into(),
+                    )),
+                    policy: Some(policy),
+                    replay_refused: false,
+                    unproved_destination: true,
                 };
             }
             if let AttemptKind::Replay { store, record_id } = kind {
@@ -2184,6 +2421,7 @@ impl ChannelRegistry {
                         )),
                         policy: Some(policy),
                         replay_refused: true,
+                        unproved_destination: false,
                     };
                 }
             }
@@ -2204,6 +2442,7 @@ impl ChannelRegistry {
                         result: Ok(sent),
                         policy: Some(policy),
                         replay_refused: false,
+                        unproved_destination: false,
                     };
                 }
                 Err(ChannelError::RateLimited { retry_after_secs })
@@ -2220,6 +2459,7 @@ impl ChannelRegistry {
                                 )),
                                 policy: Some(policy),
                                 replay_refused: true,
+                                unproved_destination: false,
                             };
                         }
                     }
@@ -2241,6 +2481,7 @@ impl ChannelRegistry {
                         result: Err(e),
                         policy: Some(policy),
                         replay_refused: false,
+                        unproved_destination: false,
                     };
                 }
             }
@@ -2695,12 +2936,18 @@ impl ChannelRegistry {
     fn observe_delivery_policy(
         &self,
         channel_id: &ChannelId,
-        policy: OutboundDeliveryPolicy,
+        channel: &dyn Channel,
+        has_delivery_authority: bool,
     ) -> ChannelResult<()> {
         if let Some(store) = &self.delivery_store {
             store
-                .observe_channel_policy(channel_id.as_str(), policy)
+                .observe_channel_policy(channel_id.as_str(), channel.outbound_delivery_policy())
                 .map_err(|_| ChannelError::Internal("delivery policy persistence failed".into()))?;
+            if has_delivery_authority || channel.info().channel_type.eq_ignore_ascii_case("feishu") {
+                store.retire_unproved_feishu(channel_id.as_str()).map_err(|_| {
+                    ChannelError::Internal("delivery destination retirement failed".into())
+                })?;
+            }
         }
         Ok(())
     }
@@ -2725,10 +2972,8 @@ impl ChannelRegistry {
             .iter()
             .map(|(id, handle)| (id.clone(), handle.clone()))
             .collect();
+        let mut feishu = Vec::new();
         for (id, entry) in handles {
-            if matches!(entry.registration, ChannelRegistration::Bound(_)) {
-                continue;
-            }
             let channel = entry.channel.read().await;
             // Recheck map identity after acquiring the channel guard. No map
             // guard crosses a channel await; it spans only synchronous store
@@ -2745,8 +2990,15 @@ impl ChannelRegistry {
             if channels
                 .get(&id)
                 .is_some_and(|current| Arc::ptr_eq(current, &entry))
-                && channel.outbound_delivery_policy() == OutboundDeliveryPolicy::ExplicitOnly
             {
+                if channel.info().channel_type.eq_ignore_ascii_case("feishu")
+                    || matches!(&entry.registration, ChannelRegistration::Bound(bound) if bound.contract.delivery.is_some())
+                {
+                    feishu.push(id.clone());
+                }
+                if channel.outbound_delivery_policy() != OutboundDeliveryPolicy::ExplicitOnly {
+                    continue;
+                }
                 store
                     .observe_channel_policy(id.as_str(), OutboundDeliveryPolicy::ExplicitOnly)
                     .map_err(|_| {
@@ -2757,6 +3009,11 @@ impl ChannelRegistry {
         store
             .scrub_marked_channels()
             .map_err(|_| ChannelError::Internal("delivery payload retirement failed".into()))?;
+        for id in feishu {
+            store.retire_unproved_feishu(id.as_str()).map_err(|_| {
+                ChannelError::Internal("delivery destination retirement failed".into())
+            })?;
+        }
         Ok(())
     }
 

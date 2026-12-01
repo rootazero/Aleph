@@ -242,7 +242,7 @@ impl InboundMessageRouter {
                         reply_config,
                         pending_media.clone(),
                     )
-                    .with_bound_observation(receipt.observation.clone()),
+                    .with_ingress_receipt(receipt.clone()),
                 )
             } else if is_feishu {
                 // Try to create FeishuEventEmitter with streaming + typing
