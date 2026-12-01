@@ -23,14 +23,17 @@ RUST_MIN_STACK=33554432 cargo test --locked -p alephcore --lib gateway::panel_pr
 
 ## 已安装窗口 / Installed windows
 
-源快照 `799d6208d048ee9b3a8f2d8defb4afd1dddaca25` 的 Git tree 为 `e461c78999ca84884729822b88189de72a645fb5`。两个 gitlink 匹配退役基线。/ Both installed packages below use the same source snapshot, tree and baseline gitlinks.
+源快照 `799d6208d048ee9b3a8f2d8defb4afd1dddaca25` 的 Git tree 为 `e461c78999ca84884729822b88189de72a645fb5`。三个整包的两个 gitlink 均匹配退役基线。/ All three installed packages use the same source snapshot, tree and baseline gitlinks.
 
 | 平台 / Platform | 整包 SHA-256 / Archive SHA-256 | 真实效果 / Observed result |
 | --- | --- | --- |
 | macOS arm64 | `40db4c7824dad58ac7a2c0ff932dcfa58a082809c666ab919ed951a72fb69117` | 原生窗口显示连通；使用真实退出菜单停止子进程并释放端口。 / The connected native window stopped its child and released the listener through the quit menu. |
 | Windows x64 MSVC | `d10533574fac3f1ca876f104c6497538ac87918989bc78dd7c4888a826d81f29` | `zou` Console Session 1 的 Limited 任务读取可见 NSH Chat、发送文字并确认消息出现。关闭窗口隐藏宿主且 Core 保持健康。任务退出 0，随后清理。 / The unelevated interactive task observed visible NSH Chat and a sent message. Closing hid the shell while Core remained healthy. The task exited 0 and was removed. |
+| Debian 13 x86_64 | `8972917f70f84ff4b345d89d7873993387407b33b8b0def247e230465ac05216` | GTK 原生窗口经 AT-SPI 和 IBus libpinyin 实际选字，随后从 SQLite 读到仅提交一次的中文消息。隐藏窗口后 Core 保持健康，停止后检查进程与端口均已回收。构建与实装夹具均退出 0。 / The native GTK fixture selected Chinese text with IBus libpinyin and read exactly one committed message from SQLite. The hidden-window Core stayed healthy, then shutdown reclaimed its process and listener. Build and installed fixture both exited 0. |
 
-Windows 出现可见编辑框、聚焦窗口与 `0804` 键盘语言后，实体按键测试仍缺少组合和提交事件。该结果退出 1。Linux GTK/IBus、Windows Save As、桌面 Remote、SQLite 原始值和签名整包回退仍有各自的实装验收。原 S6 的两个显式 `false` 配置继续抑制各自的入口重定向，最终删除旧 fallback 时仍需记录各自的兼容行为。/ The physical Windows Pinyin run exited 1 when preedit and commit events were absent with the focused composer and the `0804` keyboard language. GTK/IBus, Windows Save As, Remote desktop, raw SQLite values and signed rollback retain independent installed gates. The two explicit S6 opt-outs continue suppressing their redirects during coexistence. Their final behavior belongs to removal validation.
+Debian 整包在固定 Ubuntu 24.04 amd64 镜像 `sha256:bd3b1d444edb73ca9cd64dffff71a2c41337e9bda92826a4d0f3e0b02733b1f9` 内构建。首次 rustc 被内核 OOM 终止，重试使用本夹具专属的 12 GiB ext4 swap，构建完成后复核已移除。实际运行在仅隔离网络的 namespace 内启用 loopback，再用 `runuser -u zou` 保持 UID。GTK 感知和 IBus 验收复用 `qa/nsh_s3_chat/run_linux.py` 的 `exercise_ime`。真实 HTTP `/` 返回 307 并加载 NSH。Core SHA-256 `4649b872b0a5b7bf2b9f7d740b731350bf5b7e54fc2766962672e5b63406fe58`，实装日志 SHA-256 `4e8e0a68d0b57cfb458edc79ff9def613463cff5cf6d65f317b29f4ef4d45d39`。/ The pinned Ubuntu build retried after a kernel-confirmed OOM with fixture-owned swap, which was removed at exit. The installed probe kept `zou`'s UID in a private network namespace with loopback up and used the tracked GTK `exercise_ime` helper. The real HTTP root redirected to NSH.
+
+Windows 出现可见编辑框、聚焦窗口与 `0804` 键盘语言后，实体按键测试仍缺少组合和提交事件。该结果退出 1。Windows 中文消息的 SQLite 原始值、Save As、桌面 Remote 和签名整包回退仍有各自的实装验收。原 S6 的两个显式 `false` 配置继续抑制各自的入口重定向，最终删除旧 fallback 时仍需记录各自的兼容行为。/ The physical Windows Pinyin run exited 1 when preedit and commit events were absent with the focused composer and the `0804` keyboard language. Windows SQLite readback, Save As, Remote desktop and signed rollback retain independent installed gates. The two explicit S6 opt-outs continue suppressing their redirects during coexistence. Their final behavior belongs to removal validation.
 
 ## Dashboard 书签 / Dashboard bookmarks
 
