@@ -15,9 +15,11 @@ fn default_path() -> String {
 #[derive(Clone, Serialize, Deserialize)]
 pub struct WebhookChannelConfig {
     /// HMAC-SHA256 secret for signature verification (inbound + outbound)
+    #[serde(default)]
     pub secret: String,
 
     /// URL to POST outbound messages to
+    #[serde(default)]
     pub callback_url: String,
 
     /// URL path to receive inbound webhooks on. Must be under `/webhook/`

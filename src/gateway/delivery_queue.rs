@@ -61,7 +61,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use tracing::{debug, info, warn};
 
@@ -2427,7 +2427,11 @@ fn retire(
 }
 
 /// Background drain loop: wakes every `tick` and replays all due records.
-pub async fn drain_loop(registry: Arc<ChannelRegistry>, store: Arc<DeliveryStore>) {
+async fn drain_loop(
+    registry: Arc<ChannelRegistry>,
+    store: Arc<DeliveryStore>,
+    shutdown: tokio_util::sync::CancellationToken,
+) {
     let tick = store.config().tick;
     let mut ticker = tokio::time::interval(tick);
     info!(
@@ -2435,9 +2439,17 @@ pub async fn drain_loop(registry: Arc<ChannelRegistry>, store: Arc<DeliveryStore
         "delivery queue drain task started"
     );
     loop {
-        ticker.tick().await;
-        drain_once(&registry, &store).await;
+        tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => break,
+            _ = ticker.tick() => drain_once(&registry, &store).await,
+        }
     }
+}
+
+/// Spawn the drainer for the lifetime of the current Tokio runtime.
+pub fn spawn_drain(registry: Arc<ChannelRegistry>, store: Arc<DeliveryStore>) {
+    let _ = spawn_owned_drain(registry, store, tokio_util::sync::CancellationToken::new());
 }
 
 /// Spawn [`drain_loop`] on the current Tokio runtime.
@@ -2452,13 +2464,17 @@ pub async fn drain_loop(registry: Arc<ChannelRegistry>, store: Arc<DeliveryStore
 /// inspection instead of being replayed into a duplicate. Winning the drainer
 /// slot is the right place for it: it is exactly the "this process now owns
 /// this store" moment, and it can never race the loop it precedes.
-pub fn spawn_drain(registry: Arc<ChannelRegistry>, store: Arc<DeliveryStore>) {
+pub fn spawn_owned_drain(
+    registry: Arc<ChannelRegistry>,
+    store: Arc<DeliveryStore>,
+    shutdown: tokio_util::sync::CancellationToken,
+) -> Option<tokio::task::JoinHandle<()>> {
     if !store.try_claim_drainer() {
         warn!(
             "delivery queue: a drain task is already running for this store; \
              refusing to spawn a second drainer (claim_due is not lease-atomic)"
         );
-        return;
+        return None;
     }
     match store.reconcile_inflight(now_secs()) {
         Ok(0) => {}
@@ -2470,7 +2486,7 @@ pub fn spawn_drain(registry: Arc<ChannelRegistry>, store: Arc<DeliveryStore>) {
         ),
         Err(e) => warn!(error = %e, "delivery queue: in-flight reconciliation failed"),
     }
-    tokio::spawn(drain_loop(registry, store));
+    Some(tokio::spawn(drain_loop(registry, store, shutdown)))
 }
 
 #[cfg(test)]

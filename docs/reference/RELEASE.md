@@ -24,15 +24,15 @@
 2. `just verify-build` 可在 `origin/main` 运行三平台构建，上传产物供验收。 / The build-only run uploads artifacts without publishing.
 3. 从 `main` 运行 `just release YY.M.D`。命令核对版本与新标签，更新 `VERSION`、`Cargo.toml`、`Cargo.lock` 和 `desktop/nsh-shell/nsh.json`，提交后推送并触发同一个 workflow。 / Publishing requires a fresh tag and successful builds on all three platforms.
 
-| 平台 / Platform | 桌面整包 / Desktop archive | 独立服务 / Standalone server | Terminal Provider |
-| --- | --- | --- | --- |
-| macOS 14+ arm64 | `Aleph-<version>-macos-aarch64.tar.gz` | `aleph-server-aarch64-apple-darwin` | `aleph-terminal-provider-aarch64-apple-darwin` |
-| Windows x64 | `Aleph-<version>-windows-x86_64.zip` | `aleph-server-x86_64-pc-windows-msvc.exe` | `aleph-terminal-provider-x86_64-pc-windows-msvc.exe` |
-| Linux x64 | `Aleph-<version>-linux-x86_64.tar.gz` | `aleph-server-x86_64-unknown-linux-gnu` | `aleph-terminal-provider-x86_64-unknown-linux-gnu` |
+| 平台 / Platform | 桌面整包 / Desktop archive | 独立服务 / Standalone server | Terminal Provider | Webhook Provider |
+| --- | --- | --- | --- | --- |
+| macOS 14+ arm64 | `Aleph-<version>-macos-aarch64.tar.gz` | `aleph-server-aarch64-apple-darwin` | `aleph-terminal-provider-aarch64-apple-darwin` | `aleph-webhook-provider-aarch64-apple-darwin` |
+| Windows x64 | `Aleph-<version>-windows-x86_64.zip` | `aleph-server-x86_64-pc-windows-msvc.exe` | `aleph-terminal-provider-x86_64-pc-windows-msvc.exe` | `aleph-webhook-provider-x86_64-pc-windows-msvc.exe` |
+| Linux x64 | `Aleph-<version>-linux-x86_64.tar.gz` | `aleph-server-x86_64-unknown-linux-gnu` | `aleph-terminal-provider-x86_64-unknown-linux-gnu` | `aleph-webhook-provider-x86_64-unknown-linux-gnu` |
 
-每个平台的 `aleph-checksums-<triple>.txt` 记录发行版本、私有协议版本以及同次构建的服务与 Provider SHA-256。安装器固定同一个 tag，校验两项下载，把 Provider 装入服务旁的 `aleph-providers/terminal/<revision>/`，保留已有版本，最后原子替换 `default-revision`。如果在替换 selector 前中断，先前默认版本仍有效。升级前会校验原默认版本的协议和摘要。 / Each platform checksum file pairs the release revision, protocol and two SHA-256 digests. The standalone installers download from the same tag, verify both artifacts, preserve installed revisions, and atomically select the new default after publishing the verified server. An interrupted installation before selector publication retains the previously verified, protocol-compatible default.
+`aleph-checksums-<triple>.txt` 首行记录发行版本与两个私有协议版本，随后依次记录服务、Terminal 和 Webhook 的 SHA-256 与制品名。独立安装器校验三项制品后发布服务和两个分别原子替换的 `default-revision`。每个 Provider 的历史制品按版本保留在 `aleph-providers/{terminal,webhook}/<revision>/`，便于回退。旧版 Terminal-only release 使用该版本的安装器。 / The checksum header declares the release revision and both private protocol versions. The next three lines pair each digest with its server, Terminal or Webhook asset. Standalone installers verify all three artifacts, retain prior provider revisions and atomically replace each provider selector after publishing the server. Use the matching installer for rollback to a Terminal-only release.
 
-桌面 job 校验已解包的服务与 Provider。若生成 Windows `Aleph-setup.exe`，job 还会在临时目录安装并核对两项摘要。macOS 按签名后的二进制生成摘要，并在最终 bundle 上验证签名。桌面应用维持 macOS 14 最低要求。Terminal 还要求系统提供可用的身份绑定进程清理 API。 / The desktop job verifies both binaries in the archive and in the Windows Setup installation when available. macOS uses the signed nested binaries for release digests and verifies the completed bundle. The desktop minimum stays at macOS 14. Terminal also requires the native identity-bound cleanup API. [Desktop build and updates](DESKTOP_SHELL.md#构建与更新--build-and-update)
+桌面包将 Provider 目录放在 macOS 的 `Contents/Resources/aleph-providers/`，Linux 与 Windows 则放在服务旁。macOS 先签 Provider 再计算摘要，组装后校验最终 bundle。CI 校验已解包的服务和两个 Provider，并在有安装包时安装和验证 Windows Setup。运行时 QA 检查 Webhook 替换和进程回收。Terminal 依赖系统的进程身份校验和清理 API。 / The macOS bundle stores the provider tree under `Contents/Resources`. Linux and Windows store it alongside the server. macOS hashes the signed provider executables and verifies the finished bundle. CI checks the unpacked binaries and the Windows Setup payload when available. The Webhook runtime probe exercises replacement and process reclamation. Terminal requires the native identity-bound cleanup API. [Desktop build and updates](DESKTOP_SHELL.md#构建与更新--build-and-update)
 
 `aleph-app-release.yml` 使用固定 NSH 0.7.2。配置 `NSH_UPDATE_SECRET_KEY` 后，发布任务为最终归档生成 `aleph-update.json` 和 `latest.json.sig`。未配置密钥时发布手动下载包。 / The release also includes the standalone install scripts. Monitor platform jobs with `python3 scripts/poll_release_run.py`. [Build workflow](../../.github/workflows/aleph-app-release.yml)
 
