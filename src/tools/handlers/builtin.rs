@@ -293,6 +293,16 @@ pub async fn register_builtin_routers(
     tool_registry: Arc<dyn ToolRegistry>,
     names: impl IntoIterator<Item = String>,
 ) -> Result<ToolRegistrationScope, ToolError> {
+    register_builtin_routers_with_computer_use(registry, tool_registry, names, None).await
+}
+
+/// Publish the provider binding alongside the existing Builtin descriptors.
+pub async fn register_builtin_routers_with_computer_use(
+    registry: &ToolHandlerRegistry,
+    tool_registry: Arc<dyn ToolRegistry>,
+    names: impl IntoIterator<Item = String>,
+    computer_use: Option<Arc<dyn crate::capability::computer_use::ComputerUseAdmission>>,
+) -> Result<ToolRegistrationScope, ToolError> {
     let mut scope = ToolRegistrationScope::new("capability:builtins");
     for name in names {
         // Skip the six MCP-bridge capability builtins. They are registered by
@@ -320,7 +330,19 @@ pub async fn register_builtin_routers(
         let max_result_tokens = tool_registry
             .get_tool(&name)
             .and_then(|tool| tool.max_result_tokens);
-        match registry.register_with_result_budget(descriptor, handler, max_result_tokens) {
+        let result = match computer_use
+            .as_ref()
+            .filter(|_| crate::capability::computer_use::TOOL_NAMES.contains(&name.as_str()))
+        {
+            Some(admission) => registry.register_computer_use(
+                descriptor,
+                handler,
+                max_result_tokens,
+                admission.clone(),
+            ),
+            None => registry.register_with_result_budget(descriptor, handler, max_result_tokens),
+        };
+        match result {
             Ok(handle) => scope.track(handle),
             Err(e) => {
                 // Partial registration: roll back everything this call has
