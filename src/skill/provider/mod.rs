@@ -8,7 +8,7 @@ mod turn;
 
 pub(crate) use turn::{
     SkillPregrant, SkillTurn, admitted_entry, current_turn, is_enabled, scope_explicit_invocation,
-    with_turn,
+    with_prepared_turn, with_turn,
 };
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
