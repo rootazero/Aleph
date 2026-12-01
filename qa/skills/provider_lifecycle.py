@@ -296,6 +296,18 @@ async def measure(root, gateway, companion, count, lifecycle):
                             await chat(rpc, fixture, "Workspace beta Skills QA", False,
                                        project=projects[1], marker=private_marker)
                             result["workspace_isolation"] = True
+
+                            await rpc.result("skills.update", {"skill_id": "skills-qa", "enabled": False})
+                            await chat(rpc, fixture, "Individually disabled Skills QA turn", False)
+                            await rpc.result("skills.update", {"skill_id": "skills-qa", "enabled": True})
+                            await chat(rpc, fixture, "Individually enabled Skills QA turn", True)
+                            await rpc.result("skills.remove", {"skill_id": "skills-qa"})
+                            manifest = root / "home/.aleph/skills/skills-qa/SKILL.md"
+                            assert not manifest.exists(), manifest
+                            refreshed = await rpc.result("skills.refresh")
+                            assert all(row["id"] != "skills-qa" for row in refreshed["skills"]), refreshed
+                            await chat(rpc, fixture, "Removed Skills QA turn", False)
+                            result["managed_skill_update_and_removal"] = True
                     await rpc.result("daemon.shutdown")
                 await asyncio.wait_for(process.wait(), 45)
                 assert process.returncode == 0, process.returncode
