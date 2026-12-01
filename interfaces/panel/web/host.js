@@ -49,6 +49,7 @@ const MODULE_ROUTES = new Map([
   ["#/memory", { module: "aleph:memory-nebula" }],
   ["#/memory?view=table", { module: "aleph:memory-nebula", view: "table" }],
   ["#/projects", { module: "aleph:projects" }],
+  ["#/terminal", { module: "aleph:terminal" }],
 ]);
 const HEADER_BYTES = 4;
 // The Web v1 endpoint's cap; `system.hello` limits replace it once connected.

@@ -727,6 +727,7 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
     assert!(!default.headers().contains_key(header::LOCATION));
     let bookmarks = [
         ("/chat/history", "/v1/panel/#/chat/history"),
+        ("/terminal", "/v1/panel/#/terminal"),
         ("/dashboard/overview", "/v1/panel/#/dashboard/overview"),
         ("/dashboard/subagents", "/v1/panel/#/dashboard/subagents"),
         ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),

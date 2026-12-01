@@ -30,9 +30,11 @@ use shared_ui_logic::prefs::{self, Binding, PanelPrefs, PrefsRepair};
 use shared_ui_logic::transcript::chat_panel::ChatState;
 
 mod canvas;
+mod terminal;
 mod viewer;
 use canvas::CanvasModel;
 use viewer::ViewerModel;
+use terminal::TerminalModel;
 
 #[native_module("aleph/panel")]
 fn native(registry: &mut Registry) {
@@ -42,6 +44,7 @@ fn native(registry: &mut Registry) {
     registry.class::<BrowserCaptureVad>();
     registry.class::<CanvasModel>();
     registry.class::<ViewerModel>();
+    registry.class::<TerminalModel>();
 }
 
 /// The transcript state for one mounted Chat tab.
@@ -256,7 +259,10 @@ const SHELL_PUBLIC_BASE: &str = "shell/";
 fn is_shell_module(key: &PanelTabKey) -> bool {
     key.plugin_id == BUILTIN_NAMESPACE
         && (key.tab_id == aleph_protocol::memory_graph::NEBULA_TAB_ID
-            || matches!(key.tab_id.as_str(), "voice" | "teams" | "agents" | "projects")
+            || matches!(
+                key.tab_id.as_str(),
+                "voice" | "teams" | "agents" | "projects" | "terminal"
+            )
             || SHELL_MODULES
                 .iter()
                 .any(|module| module.tab_id == key.tab_id))

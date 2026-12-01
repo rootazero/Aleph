@@ -48,7 +48,7 @@ export type DashboardSection = "overview" | "runtimes" | "jobs" | "usage" | "log
 export type PanelRoute =
   | { section: DashboardSection }
   | { module: "aleph:memory-nebula" | "aleph:projects"; view?: "table" }
-  | { module: "aleph:chat" | "aleph:sessions" };
+  | { module: "aleph:chat" | "aleph:sessions" | "aleph:terminal" };
 
 /**
  * A command in the palette, with an optional default key. Module commands

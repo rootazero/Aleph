@@ -9,6 +9,7 @@ pub mod prefs;
 pub mod safety;
 pub mod state;
 pub mod subagent_tree;
+pub mod terminal;
 pub mod terminal_mutation;
 pub mod transcript;
 

@@ -510,7 +510,8 @@ def start_reverse_proxy(root, upstream, log):
     cert, key, binary = root / 'proxy-cert.pem', root / 'proxy-key.pem', root / 'reverse-proxy'
     subprocess.run(
         ['openssl', 'req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
-         '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-out', str(cert), '-keyout', str(key)],
+         '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+         '-out', str(cert), '-keyout', str(key)],
         check=True, stdout=log, stderr=log, timeout=15,
     )
     subprocess.run(['go', 'build', '-o', str(binary), str(HERE / 'reverse_proxy.go')],

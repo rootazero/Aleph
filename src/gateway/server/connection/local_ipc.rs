@@ -204,6 +204,7 @@ async fn serve_peer(
         row.first_message = false;
         row.caller_user = Some(OWNER_USER_ID.to_owned());
         row.caller_role = role.to_owned();
+        row.permissions = crate::gateway::event_scope::scope_for_role(role);
         connections.insert(id.clone(), row);
     }
     let ctx =

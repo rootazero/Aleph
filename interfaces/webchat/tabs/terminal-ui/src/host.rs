@@ -2,14 +2,9 @@ use crate::tabs::TabModel;
 use futures::future::LocalBoxFuture;
 use leptos::prelude::{GetValue, LocalStorage, RwSignal, Signal, StoredValue};
 use serde_json::Value;
+pub use shared_ui_logic::terminal::recovery::TerminalConnection;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TerminalConnection {
-    pub connected: bool,
-    pub epoch: u64,
-}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TerminalEvent {

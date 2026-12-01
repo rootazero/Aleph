@@ -133,6 +133,13 @@ pub(super) const V1_METHODS: &[&str] = &[
     "gateway.metrics.lanes",
     "gateway.metrics.run_concurrency",
     "subagent.tree",
+    "pty.list",
+    "pty.history",
+    "pty.spawn",
+    "pty.attach",
+    "pty.input",
+    "pty.resize",
+    "pty.close",
     "sessions.list",
     "sessions.set_topic",
     "sessions.delete",
@@ -280,6 +287,8 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
     "connection.warning",
+    aleph_protocol::pty::PTY_SCREEN_TOPIC,
+    aleph_protocol::pty::PTY_EXIT_TOPIC,
 ];
 
 fn visibility_payload<'a>(
