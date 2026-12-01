@@ -20,6 +20,19 @@ The unchanged candidate measured 156,450 KiB cold in the earlier run and 131,728
 
 在相同候选上交替测试默认、4 个、2 个 Tokio 工作线程，各两次。Gateway 冷态 PSS 中位数依次为 128,917、129,231、127,823 KiB，整进程线程数依次为 24、16、14。4 线程的中位数更高，2 线程仅节省约 1.1 MiB。 / Two alternating runs each at the default, four, and two Tokio worker threads reduced the total Gateway thread count from 24 to 16 and 14. Median cold PSS was 128,917, 129,231, and 127,823 KiB, respectively. The two-thread setting saved about 1.1 MiB and would change Gateway concurrency for every workload.
 
+## Linux allocator trade-off / Linux 分配器取舍
+
+相同候选二进制在默认 glibc、`glibc.malloc.arena_max=2`、以及仅对 Gateway 定时调用 `malloc_trim` 三种条件下各交错执行三次。每次都完成真实浏览器的启停和崩溃恢复检查。另用 16 个并发 WebSocket 客户端，每客户端执行 30 次 `capabilities.describe`、`tools.catalog` 和 `browser_config.get` 的轮替请求，交错比较默认设置和两个分配区各四次。合并三个 RPC 的每轮 p95 中位数从 17.88 ms 上升到 37.28 ms，480 个请求的总耗时中位数从 317.68 ms 上升到 451.85 ms。保留 glibc 的默认并发策略。
+
+Three interleaved runs each compared the same candidate under stock glibc, a two-arena cap, and periodic `malloc_trim` scoped to the Gateway. Each completed real browser lifecycle and crash recovery checks. A separate 16-client WebSocket workload ran 30 mixed passive RPCs per client, with four interleaved runs each for stock glibc and two arenas. The median run p95 rose from 17.88 ms to 37.28 ms, and elapsed time for 480 requests rose from 317.68 ms to 451.85 ms. The release keeps glibc's default arena policy.
+
+| PSS Phase / 阶段 | Stock / 默认 KiB | Two arenas / 两个分配区 KiB | Periodic trim / 定时回收 KiB |
+|---|---:|---:|---:|
+| Cold Gateway / Gateway 冷态 | 133,650 | 130,433 | 131,115 |
+| Active Gateway / Gateway 活跃 | 145,758 | 141,986 | 143,803 |
+| Active Gateway plus Browser tree / 活跃合计 | 581,034 | 579,215 | 584,531 |
+| Stopped Gateway / Gateway 停止后 | 147,498 | 143,817 | 146,196 |
+
 ## Linux desktop package / Linux 桌面包
 
 NSH 0.7.2 构建了 `Aleph-26.9.1-linux-x86_64.tar.gz`，SHA-256 为 `ad7f942ea2f2a75579c939f9d5a3996d3627988351f1f940f6134687c166e200`。在 Hyprland 真机上从解包目录启动 NSH Local 模式。验收核对了包内 Gateway 子进程和 Browser Provider 可执行文件，观察到 `Cold`，用真实 Chromium 打开页面并读取快照后观察到 `Ready`，通过磁盘配置重载得到 `Disabled`，随后观察到零浏览器进程。 / The archive built with NSH 0.7.2 launched on a real Hyprland desktop. The harness identified the Gateway child and the Browser Provider inside the unpacked release, observed `Cold`, opened a page in Chromium and read its snapshot, then observed `Ready`, `Disabled` after config reload, and zero Browser processes. [Linux desktop harness](../../../qa/browser_provider/verify_nsh_linux.py)
