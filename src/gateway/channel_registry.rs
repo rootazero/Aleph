@@ -97,6 +97,7 @@ struct BoundChannelRegistration {
     contract: ChannelLifecycleContract,
     descriptor: CapabilityDescriptor,
     descriptor_fingerprint: [u8; 32],
+    capabilities: ChannelCapabilities,
     provider: ProviderHandle,
     ownership: Arc<OwnershipTree>,
     owner_registration: Option<crate::capability::ownership::RegistrationToken>,
@@ -973,6 +974,7 @@ impl ChannelRegistry {
             services: Vec::new(),
             facets: CapabilityFacets::new().with(CapabilityFacet::ProviderLifecycle),
         };
+        let capabilities = channel.capabilities().clone();
         Ok(Arc::new(ChannelRegistrationEntry {
             channel: Arc::new(RwLock::new(channel)),
             runtime: Mutex::new(binding::EntryRuntime::default()),
@@ -984,6 +986,7 @@ impl ChannelRegistry {
                 descriptor_revision,
                 descriptor_fingerprint: canonical_descriptor_fingerprint(&descriptor),
                 descriptor,
+                capabilities,
                 contract,
                 provider,
                 ownership,
@@ -1379,12 +1382,13 @@ impl ChannelRegistry {
     /// holding a `ChannelHandle` from [`ChannelRegistry::get`] read
     /// `capabilities()` through the guard instead.
     pub async fn get_capabilities(&self, channel_id: &ChannelId) -> Option<ChannelCapabilities> {
-        let channels = self.channels.read().await;
-        if let Some(handle) = channels.get(channel_id) {
-            let channel = handle.channel.read().await;
-            Some(channel.capabilities().clone())
-        } else {
-            None
+        let entry = self.channels.read().await.get(channel_id).cloned()?;
+        match &entry.registration {
+            ChannelRegistration::Bound(bound) => Some(bound.capabilities.clone()),
+            ChannelRegistration::Legacy { .. } => {
+                let channel = entry.channel.read().await;
+                Some(channel.capabilities().clone())
+            }
         }
     }
 
@@ -1869,6 +1873,35 @@ impl ChannelRegistry {
             HookEvent::MessageSending
         };
         crate::extension::hooks::fire_global_observer(event, conversation_id, fields).await;
+    }
+
+    /// Send one explicit attempt through an already authorized registration.
+    pub(crate) async fn send_bound_reply_once(
+        &self,
+        channel_id: &ChannelId,
+        observation: &binding::BoundObservation,
+        message: OutboundMessage,
+    ) -> ChannelResult<SendResult> {
+        if channel_id.as_str() != observation.capture.descriptor.id.name {
+            return Err(ChannelError::ConfigError(
+                "bound reply channel does not match capture".into(),
+            ));
+        }
+        Self::observe_message_delivery(channel_id, &message, None).await;
+        let completion = self
+            .send_bound_once(observation.clone(), message.clone())
+            .await
+            .map_err(|error| ChannelError::NotConnected(error.to_string()))?;
+        let result = match completion.await {
+            Ok(binding::BoundCompletion::Accepted(result)) => result,
+            Ok(binding::BoundCompletion::DiscardedStale(_)) | Err(_) => {
+                Err(ChannelError::DeliveryIndeterminate)
+            }
+        };
+        if let Ok(sent) = &result {
+            Self::observe_message_delivery(channel_id, &message, Some(sent)).await;
+        }
+        result
     }
 
     /// Send using the admitted Bound generation through completion and any rate-limit retry.
@@ -5598,6 +5631,31 @@ mod tests {
             .validate_channel_capture(&first.capture_channel(&legacy_id).await.unwrap())
             .await
             .is_none());
+    }
+
+    #[tokio::test]
+    async fn bound_reply_uses_registered_capabilities() {
+        use crate::capability::ownership::OwnershipTree;
+        let registry = ChannelRegistry::new();
+        let channel = WebhookyChannel::new(
+            "bound-reply-capabilities",
+            "/webhook/bound-reply-capabilities",
+        );
+        let expected = channel.capabilities().clone();
+        let id = registry
+            .register_bound_channel(
+                Box::new(channel),
+                lifecycle_contract(),
+                Arc::new(OwnershipTree::new()),
+                binding::ChannelInitialState::Cold,
+            )
+            .await
+            .unwrap();
+        let actual = registry.get_capabilities(&id).await.unwrap();
+        assert_eq!(actual.editing, expected.editing);
+        assert_eq!(actual.replies, expected.replies);
+        assert_eq!(actual.stream_protocol, expected.stream_protocol);
+        assert_eq!(actual.max_message_length, expected.max_message_length);
     }
 
     #[tokio::test]

@@ -1,5 +1,7 @@
 //! Source-private cold channel declarations; no executable provider admission.
 
+pub(crate) mod reply_stream;
+
 use super::{ChannelHandle, ChannelRegistrationEntry, ChannelRegistry};
 use crate::acp::manager::SessionKey;
 use crate::capability::descriptor::{
@@ -58,6 +60,7 @@ pub(crate) struct ChannelLifecycleContract {
     pub(super) schema: SchemaRef,
     pub(super) metadata: ProjectionMetadata,
     pub(super) transport: crate::capability::provider::ProviderTransport,
+    pub(super) reply_stream: Option<Arc<dyn reply_stream::ReplyStreamTransport>>,
 }
 
 impl ChannelLifecycleContract {
@@ -77,7 +80,10 @@ impl ChannelLifecycleContract {
             crate::capability::provider::ProviderTransport::InProcess
         } else {
             expected.clear();
-            canonicalize_json(&ChannelLifecycleDeclarationV1::bridge_schema(), &mut expected);
+            canonicalize_json(
+                &ChannelLifecycleDeclarationV1::bridge_schema(),
+                &mut expected,
+            );
             if canonical != expected {
                 return Err(ChannelBindingError::InvalidContract);
             }
@@ -94,7 +100,16 @@ impl ChannelLifecycleContract {
             lifecycle_schema,
             metadata,
             transport,
+            reply_stream: None,
         })
+    }
+
+    pub(crate) fn with_reply_stream(
+        mut self,
+        transport: Arc<dyn reply_stream::ReplyStreamTransport>,
+    ) -> Self {
+        self.reply_stream = Some(transport);
+        self
     }
 }
 

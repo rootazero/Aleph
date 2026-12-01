@@ -1,0 +1,214 @@
+use async_trait::async_trait;
+
+use super::super::ChannelRegistration;
+use super::{
+    lock_runtime, ActiveWorkRelease, BoundObservation, ChannelBindingError, ChannelRegistry,
+};
+use crate::gateway::channel::{ChannelError, ChannelId};
+use crate::sync_primitives::Arc;
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct BoundReplyTarget {
+    pub channel_id: ChannelId,
+    pub conversation_id: String,
+    pub reply_to: Option<String>,
+    pub inbound_message_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StreamTextOutcome {
+    CardAbsent,
+    CardConfirmed,
+    CardIncomplete,
+    UnknownOutcome,
+    Stale,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StreamCleanupOutcome {
+    Complete,
+    Failed,
+    NotRequired,
+    Stale,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct StreamSettlement {
+    pub text: StreamTextOutcome,
+    pub cleanup: StreamCleanupOutcome,
+}
+
+/// Provider-facing transport port; IDs remain opaque to Gateway Core.
+#[async_trait]
+pub(crate) trait ReplyStreamTransport: Send + Sync {
+    /// Reserve a stream. Platform writes begin with snapshots or settlement.
+    async fn open(&self, id: &str, target: BoundReplyTarget) -> Result<(), ChannelError>;
+    async fn snapshot(&self, id: &str, text: String) -> Result<(), ChannelError>;
+    async fn settle(&self, id: &str, text: String) -> StreamSettlement;
+}
+
+pub(crate) struct BoundReplyStream {
+    id: String,
+    source: std::sync::Weak<ChannelRegistry>,
+    observation: BoundObservation,
+    target: BoundReplyTarget,
+}
+
+impl BoundObservation {
+    pub(crate) fn supports_reply_stream(&self) -> bool {
+        matches!(
+            &self.capture.entry.registration,
+            ChannelRegistration::Bound(bound) if bound.contract.reply_stream.is_some()
+        )
+    }
+}
+
+impl BoundReplyStream {
+    async fn admit(
+        &self,
+    ) -> Result<Option<(Arc<dyn ReplyStreamTransport>, ActiveWorkRelease)>, ChannelError> {
+        let source = self
+            .source
+            .upgrade()
+            .ok_or_else(|| ChannelError::NotConnected("channel registry was dropped".into()))?;
+        source
+            .admit_reply_stream(&self.observation, &self.target)
+            .await
+    }
+
+    pub(crate) async fn snapshot(&self, text: String) -> Result<(), ChannelError> {
+        let (transport, _work) = self
+            .admit()
+            .await?
+            .ok_or_else(|| ChannelError::UnsupportedFeature("bound reply stream".into()))?;
+        transport.snapshot(&self.id, text).await
+    }
+
+    pub(crate) async fn settle(self, final_text: String) -> StreamSettlement {
+        let (transport, _work) = match self.admit().await {
+            Ok(Some(admission)) => admission,
+            Err(ChannelError::Busy(_)) => {
+                return StreamSettlement {
+                    text: StreamTextOutcome::UnknownOutcome,
+                    cleanup: StreamCleanupOutcome::Failed,
+                };
+            }
+            _ => {
+                return StreamSettlement {
+                    text: StreamTextOutcome::Stale,
+                    cleanup: StreamCleanupOutcome::Stale,
+                };
+            }
+        };
+        transport.settle(&self.id, final_text).await
+    }
+}
+
+fn admission_error(error: ChannelBindingError) -> ChannelError {
+    match error {
+        ChannelBindingError::Busy => ChannelError::Busy(error.to_string()),
+        _ => ChannelError::NotConnected(error.to_string()),
+    }
+}
+
+impl ChannelRegistry {
+    async fn admit_reply_stream(
+        &self,
+        observation: &BoundObservation,
+        target: &BoundReplyTarget,
+    ) -> Result<Option<(Arc<dyn ReplyStreamTransport>, ActiveWorkRelease)>, ChannelError> {
+        let _lifecycle = self.lifecycle_sync.lock().await;
+        self.ensure_channel_admission_open()
+            .map_err(admission_error)?;
+        if target.channel_id.as_str() != observation.capture.descriptor.id.name {
+            return Err(ChannelError::ConfigError(
+                "bound reply channel does not match capture".into(),
+            ));
+        }
+        let entry = self
+            .channels
+            .read()
+            .await
+            .get(&target.channel_id)
+            .cloned()
+            .ok_or_else(|| admission_error(ChannelBindingError::NotFound))?;
+        self.validate_bound_capture(&observation.capture, &entry)
+            .map_err(admission_error)?;
+        let ChannelRegistration::Bound(bound) = &entry.registration else {
+            unreachable!();
+        };
+        if observation.visibility != bound.descriptor.visibility {
+            return Err(admission_error(ChannelBindingError::WrongVisibility));
+        }
+        let Some(transport) = &bound.contract.reply_stream else {
+            return Ok(None);
+        };
+        if target.conversation_id.trim().is_empty()
+            || target
+                .reply_to
+                .as_deref()
+                .is_some_and(|id| id.trim().is_empty())
+            || target
+                .inbound_message_id
+                .as_deref()
+                .is_some_and(|id| id.trim().is_empty())
+        {
+            return Err(ChannelError::ConfigError(
+                "invalid bound reply route".into(),
+            ));
+        }
+        if target.reply_to.is_some() && !bound.capabilities.replies {
+            return Err(ChannelError::UnsupportedFeature("threaded replies".into()));
+        }
+        let work = bound
+            .ownership
+            .with_current_binding(
+                &bound.descriptor.id,
+                &observation.visibility,
+                observation.owner_generation,
+                &bound.contract.owner,
+                &bound.contract.lifetime,
+                || {
+                    bound.provider.with_call_admission(
+                        observation.capture.provider_generation,
+                        || {
+                            let (mut runtime, poisoned) = lock_runtime(&entry);
+                            if poisoned || runtime.active_work >= 32 {
+                                return Err(ChannelBindingError::Busy);
+                            }
+                            if runtime.retiring {
+                                return Err(ChannelBindingError::Retiring);
+                            }
+                            runtime.active_work += 1;
+                            Ok(ActiveWorkRelease::new(entry.clone()))
+                        },
+                    )
+                },
+            )
+            .map_err(|error| admission_error(error.into()))?
+            .map_err(|error| admission_error(error.into()))?
+            .map_err(admission_error)?;
+        Ok(Some((transport.clone(), work)))
+    }
+
+    pub(crate) async fn open_bound_reply_stream(
+        self: &Arc<Self>,
+        observation: BoundObservation,
+        target: BoundReplyTarget,
+    ) -> Result<Option<BoundReplyStream>, ChannelError> {
+        let Some((transport, _work)) = self.admit_reply_stream(&observation, &target).await? else {
+            return Ok(None);
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        transport.open(&id, target.clone()).await?;
+        Ok(Some(BoundReplyStream {
+            id,
+            source: Arc::downgrade(self),
+            observation,
+            target,
+        }))
+    }
+}

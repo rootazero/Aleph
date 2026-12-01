@@ -164,19 +164,25 @@ impl InboundMessageRouter {
         // Reconcile the global `output_mode` preference with what this channel
         // can physically do: EditBased widens, `editing` floors. The floor is
         // the half that was missing — see `apply_channel_capabilities`.
-        if let Some(handle) = self.channel_registry.get(&ctx.reply_route.channel_id).await {
-            let ch = handle.read().await;
-            reply_config.apply_channel_capabilities(ch.capabilities());
-            if let Some(telegram) = ch.as_any().and_then(|channel| {
-                channel.downcast_ref::<crate::gateway::interfaces::telegram::TelegramChannel>()
-            }) {
-                let config = telegram
-                    .inbound_config(&ctx.message)
-                    .map_err(|error| RoutingError::PermissionDenied(error.to_string()))?;
-                // This floor also applies to the generic ReplyEmitter fallback.
-                reply_config.stream_enabled &= config.streaming.enabled
-                    && config.streaming.mode
-                        != crate::gateway::interfaces::telegram::config_v2::StreamingMode::Disabled;
+        if let Some(capabilities) = self
+            .channel_registry
+            .get_capabilities(&ctx.reply_route.channel_id)
+            .await
+        {
+            reply_config.apply_channel_capabilities(&capabilities);
+            if let Some(handle) = self.channel_registry.get(&ctx.reply_route.channel_id).await {
+                let ch = handle.read().await;
+                if let Some(telegram) = ch.as_any().and_then(|channel| {
+                    channel.downcast_ref::<crate::gateway::interfaces::telegram::TelegramChannel>()
+                }) {
+                    let config = telegram
+                        .inbound_config(&ctx.message)
+                        .map_err(|error| RoutingError::PermissionDenied(error.to_string()))?;
+                    // This floor also applies to the generic ReplyEmitter fallback.
+                    reply_config.stream_enabled &= config.streaming.enabled
+                        && config.streaming.mode
+                            != crate::gateway::interfaces::telegram::config_v2::StreamingMode::Disabled;
+                }
             }
         }
 
