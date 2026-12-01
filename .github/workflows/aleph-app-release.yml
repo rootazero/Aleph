@@ -118,14 +118,16 @@ jobs:
           protocol=$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' shared/protocol/src/terminal_provider.rs)
           webhook_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-webhook-provider-ipc/src/lib.rs")"
           graph_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-graph-provider-ipc/src/lib.rs")"
+          browser_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-browser-provider-ipc/src/lib.rs")"
           export ALEPH_TERMINAL_PROVIDER_REVISION="$version"
-          cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider \
-            --bin aleph-server --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider
+          cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-browser-provider \
+            --bin aleph-server --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-browser-provider
           server="target/release/aleph-server$SUFFIX"
           provider="target/release/aleph-terminal-provider$SUFFIX"
           webhook_provider="target/release/aleph-webhook-provider$SUFFIX"
           graph_provider="target/release/aleph-graph-provider$SUFFIX"
-          scripts/nsh_package.sh --target "$PLATFORM" --out target/nsh-out --server "$server" --provider "$provider" --webhook-provider "$webhook_provider" --graph-provider "$graph_provider"
+          browser_provider="target/release/aleph-browser-provider$SUFFIX"
+          scripts/nsh_package.sh --target "$PLATFORM" --out target/nsh-out --server "$server" --provider "$provider" --webhook-provider "$webhook_provider" --graph-provider "$graph_provider" --browser-provider "$browser_provider"
           mkdir -p target/release-assets
           cp target/nsh-out/Aleph-*-"$PLATFORM"-* target/release-assets/
           if [ -f target/nsh-out/Aleph-setup.exe ]; then
@@ -137,21 +139,25 @@ jobs:
             provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/terminal/$version/aleph-terminal-provider"
             webhook_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/webhook/$version/aleph-webhook-provider"
             graph_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/graph/$version/aleph-graph-provider"
+            browser_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/browser/$version/aleph-browser-provider"
           fi
           server_asset="aleph-server-$TRIPLE$SUFFIX"
           provider_asset="aleph-terminal-provider-$TRIPLE$SUFFIX"
           webhook_asset="aleph-webhook-provider-$TRIPLE$SUFFIX"
           graph_asset="aleph-graph-provider-$TRIPLE$SUFFIX"
+          browser_asset="aleph-browser-provider-$TRIPLE$SUFFIX"
           cp "$server" "target/release-assets/$server_asset"
           cp "$provider" "target/release-assets/$provider_asset"
           cp "$webhook_provider" "target/release-assets/$webhook_asset"
           cp "$graph_provider" "target/release-assets/$graph_asset"
+          cp "$browser_provider" "target/release-assets/$browser_asset"
           {
-            printf '%s %s %s %s\n' "$version" "$protocol" "$webhook_protocol" "$graph_protocol"
+            printf '%s %s %s %s %s\n' "$version" "$protocol" "$webhook_protocol" "$graph_protocol" "$browser_protocol"
             printf '%s %s\n' "$(sha256_file "$server")" "$server_asset" \
               "$(sha256_file "$provider")" "$provider_asset" \
               "$(sha256_file "$webhook_provider")" "$webhook_asset" \
-              "$(sha256_file "$graph_provider")" "$graph_asset"
+              "$(sha256_file "$graph_provider")" "$graph_asset" \
+              "$(sha256_file "$browser_provider")" "$browser_asset"
           } > "target/release-assets/aleph-checksums-$TRIPLE.txt"
           archive=(target/release-assets/Aleph-*-$PLATFORM-*)
           smoke="$RUNNER_TEMP/aleph-archive-smoke"
@@ -293,6 +299,7 @@ jobs:
             test -s "artifacts/aleph-terminal-provider-$triple$suffix"
             test -s "artifacts/aleph-webhook-provider-$triple$suffix"
             test -s "artifacts/aleph-graph-provider-$triple$suffix"
+            test -s "artifacts/aleph-browser-provider-$triple$suffix"
             test -s "artifacts/aleph-checksums-$triple.txt"
           done
           if [ -n "$NSH_UPDATE_SECRET_KEY" ]; then
