@@ -1,9 +1,66 @@
 const { readFileSync } = require('node:fs');
 const assert = require('node:assert/strict');
 const { chromium, expect } = require('@playwright/test');
+const WebSocket = require('ws');
+
+async function seedImage(origin, data, title) {
+  const socket = new WebSocket(`${origin.replace(/^http/, 'ws')}/ws`, { origin });
+  let id = 0;
+  async function call(method, params) {
+    const request = ++id;
+    const response = new Promise((resolve, reject) => {
+      const receive = body => {
+        const reply = JSON.parse(body);
+        if (reply.id !== request) return;
+        clearTimeout(timer);
+        socket.off('message', receive);
+        if (reply.error) reject(new Error(`${method}: ${reply.error.message}`));
+        else resolve(reply.result);
+      };
+      const timer = setTimeout(() => {
+        socket.off('message', receive);
+        reject(new Error(`${method} timed out`));
+      }, 5000);
+      socket.on('message', receive);
+    });
+    socket.send(JSON.stringify({ jsonrpc: '2.0', id: request, method, params }));
+    return response;
+  }
+  try {
+    await new Promise((resolve, reject) => { socket.once('open', resolve); socket.once('error', reject); });
+    const auth = await call('connect', { client_info: { name: 'canvas-image-qa' } });
+    assert.equal(auth.authorized, true);
+    const { canvas } = await call('canvas.create', { title });
+    const { asset_id } = await call('canvas.asset.put', {
+      canvas_id: canvas.id, mime_type: 'image/png', data,
+    });
+    await call('canvas.apply', { canvas_id: canvas.id, base_revision: canvas.revision, ops: [{
+      op: 'upsert_shape', shape: { type: 'image', id: 'sample-image', asset_id, z: 'V',
+        x: 16, y: 16, w: 64, h: 64, natural_w: 4, natural_h: 4 },
+    }] });
+    return asset_id;
+  } finally {
+    socket.close();
+  }
+}
+
+async function readCenterPixel(drawing) {
+  const png = await drawing.screenshot({ scale: 'css' });
+  return drawing.page().evaluate(async base64 => {
+    const image = new Image();
+    image.src = `data:image/png;base64,${base64}`;
+    await image.decode();
+    const surface = document.createElement('canvas');
+    surface.width = image.width;
+    surface.height = image.height;
+    const context = surface.getContext('2d');
+    context.drawImage(image, 0, 0);
+    return [...context.getImageData(48, 48, 1, 1).data];
+  }, png.toString('base64'));
+}
 
 async function main() {
-  const { origin } = JSON.parse(readFileSync(0, 'utf8'));
+  const { origin, image } = JSON.parse(readFileSync(0, 'utf8'));
   const browser = await chromium.launch({ channel: 'chrome' });
   const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
   const page = await context.newPage();
@@ -42,6 +99,24 @@ async function main() {
     await expect(view.getByLabel('Canvas drawing')).toBeVisible();
   };
   try {
+    if (image) {
+      const assetId = await seedImage(origin, image, title);
+      await page.goto(`${origin}/v1/panel/#/chat`);
+      await mountedCanvas();
+      const chunks = () => calls.filter(call => call.method === 'canvas.asset.read_chunk' && call.reply?.result);
+      await expect.poll(() => chunks().length).toBe(2);
+      assert.deepEqual(chunks().map(call => call.params.offset), [0, 48 * 1024]);
+      assert(chunks().every(call => call.params.asset_id === assetId));
+      assert.equal(chunks().map(call => call.reply.result.data).join(''), image);
+      const drawing = page.getByLabel('Canvas drawing');
+      await expect.poll(() => readCenterPixel(drawing)).toEqual([7, 185, 74, 255]);
+      assert(assets.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+      assert(!assets.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
+      assert.deepEqual(errors, []);
+      console.log(JSON.stringify({ imageChunks: 2, bytes: Buffer.from(image, 'base64').length,
+        imageDecoded: true, legacyAssets: 0 }));
+      return;
+    }
     await page.goto(`${origin}/v1/panel/#/chat`);
     await button('Open Canvas library').click();
     await button('New canvas').click();

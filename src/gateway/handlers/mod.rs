@@ -944,6 +944,7 @@ impl HandlerRegistry {
             "canvas.delete",
             "canvas.asset.put",
             "canvas.asset.get",
+            "canvas.asset.read_chunk",
             "canvas.selection.set",
         ] {
             registry.register(method, |req| async move {

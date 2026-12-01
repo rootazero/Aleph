@@ -223,6 +223,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "chat.history",
     "canvas.list",
     "canvas.get",
+    "canvas.asset.read_chunk",
     "canvas.create",
     "canvas.apply",
     "chat.models.list",

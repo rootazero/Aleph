@@ -19,4 +19,19 @@ cargo test --locked -p aleph-panel-ui --lib canvas::tests::
 python3 qa/nsh_s2_shell/canvas_loopback.py "$CORE" "$NSH_WEB_ROOT" "$FRESH_EVIDENCE_DIR"
 ```
 
-本回执覆盖明文回环上的图形编辑与版本冲突。后续 Canvas 门禁还包括资产、旧 `/canvas` 入口、两个 TLS 路径和最终整包。 / This receipt covers shape editing and revision conflicts on plaintext loopback. The remaining Canvas gates include assets, the old `/canvas` entry, both TLS paths and the final packages.
+## 图像读回 / Image readback
+
+在独立回环夹具中，Core 持久化一个 51,293 字节的 PNG。Chromium 通过两次已授权的 `canvas.asset.read_chunk` 调用读取全部字节，并在 NSH 画布上验证实际像素。探针确认没有请求旧 Panel 资源，Core 和浏览器均以 0 退出。
+
+In a separate loopback fixture, Core persisted a 51,293-byte PNG. Chromium read the full image through two authorized `canvas.asset.read_chunk` calls and checked the rendered NSH Canvas pixel. The probe observed zero legacy Panel asset requests. Core and Chromium both exited with status 0.
+
+| 输入 / Input | SHA-256 |
+| --- | --- |
+| Core | `a542202783953479f4fdc5dcb3e442a13731f83cac107c4b6ba1e222e87353ef` |
+| NSH Web engine | `e1b91193397789db2c2bee7333e95e5084457e8d361c2eb26c2961d2905d85c0` |
+
+```sh
+python3 qa/nsh_s2_shell/canvas_loopback.py "$CORE" "$NSH_WEB_ROOT" "$FRESH_EVIDENCE_DIR" --image
+```
+
+剩余 Canvas 门禁包含 NSH 上传、隔离 HTML 呈现、旧 `/canvas` 入口、两个 TLS 路径和最终整包。 / The remaining Canvas gates cover NSH uploads, isolated HTML rendering, the old `/canvas` entry, both TLS paths and the final packages.

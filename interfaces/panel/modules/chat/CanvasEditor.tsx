@@ -6,20 +6,23 @@ import { newIdempotencyKey } from "../chatIdempotency";
 
 type Shape = {
   id: string; type: string; x: number; y: number; w: number; h: number; z: string;
-  text?: string; title?: string; form?: string; d?: string; closed?: boolean;
+  text?: string; title?: string; form?: string; d?: string; closed?: boolean; asset_id?: string;
   points?: [number, number, number][];
 };
 type Document = { canvas: { id: string; title: string; revision: number; shapes: Shape[] } };
+type AssetChunk = { mime_type: string; data: string; offset: number; next_offset: number; size: number };
 type Batch = { canvas_id: string; base_revision: number; ops: unknown[] };
 
 type Drag = { shape: Shape; x: number; y: number };
 
-function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean) {
+function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean, image?: string) {
   const { x, y, w, h } = shape;
   cx.lineWidth = 1.5;
   cx.strokeStyle = "#465164";
   cx.fillStyle = shape.type === "note" ? "#fff0ae" : "#e4ebf6";
-  if (shape.type === "path" && shape.d) {
+  if (image) {
+    cx.drawImage(image, x, y, w, h);
+  } else if (shape.type === "path" && shape.d) {
     cx.save();
     cx.translate(x, y);
     const path = new Path2D(shape.d);
@@ -60,6 +63,9 @@ function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean
 export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): void }) {
   const model = new CanvasModel();
   const document = signal<Document | null>(null);
+  const images = signal(new Map<string, string>());
+  const failedImages = signal(new Set<string>());
+  const assetLimits = model.assetLimits() as { chunk: number; max: number };
   const selection = signal<string | null>(null);
   const preview = signal<Shape | null>(null);
   const notice = signal<string | null>(null);
@@ -72,13 +78,74 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
   let frame = { width: 400, height: 300 };
   const active = () => mounted && props.sdk.active();
   const params = () => ({ canvas_id: props.canvasId });
-  const publish = () => document.set(model.document() as Document | null);
+  const publish = () => {
+    document.set(model.document() as Document | null);
+    void loadImages();
+  };
   const selected = () => document()?.canvas.shapes.find((shape) => shape.id === selection()) ?? null;
   const ordered = () => [...(document()?.canvas.shapes ?? [])].sort((left, right) => {
     if (left.z !== right.z) return left.z < right.z ? -1 : 1;
     return left.id < right.id ? -1 : Number(left.id !== right.id);
   });
   cleanup(() => { mounted = false; });
+
+  let loadingImages = false;
+  const imageIds = () => new Set((document()?.canvas.shapes ?? []).flatMap((shape) =>
+    shape.type === "image" && shape.asset_id ? [shape.asset_id] : []));
+
+  async function readImage(id: string) {
+    const parts: string[] = [];
+    let mime = "";
+    let size = 0;
+    let offset = 0;
+    do {
+      if (!active() || !imageIds().has(id)) return;
+      const part = await props.sdk.invoke("canvas.asset.read_chunk", {
+        ...params(), asset_id: id, offset,
+      }) as AssetChunk;
+      if (offset === 0) {
+        mime = part.mime_type;
+        size = part.size;
+        if (!/^image\/[a-z0-9.+-]+$/.test(mime) ||
+            !Number.isSafeInteger(size) || size <= 0 || size > assetLimits.max) {
+          throw new Error("Invalid Canvas image metadata");
+        }
+      }
+      const length = Math.min(assetLimits.chunk, size - offset);
+      if (part.mime_type !== mime || part.size !== size || part.offset !== offset ||
+          part.next_offset !== offset + length || typeof part.data !== "string" ||
+          part.data.length !== 4 * Math.ceil(length / 3)) {
+        throw new Error("Invalid Canvas image chunk");
+      }
+      parts.push(part.data);
+      offset = part.next_offset;
+    } while (offset < size);
+    return `data:${mime};base64,${parts.join("")}`;
+  }
+
+  async function loadImages() {
+    const wanted = imageIds();
+    const current = images();
+    if ([...current.keys()].some((id) => !wanted.has(id))) {
+      images.set(new Map([...current].filter(([id]) => wanted.has(id))));
+    }
+    if (loadingImages || !active()) return;
+    loadingImages = true;
+    try {
+      while (active()) {
+        const id = [...imageIds()].find((id) => !images().has(id) && !failedImages().has(id));
+        if (!id) break;
+        try {
+          const source = await readImage(id);
+          if (source && active() && imageIds().has(id)) images.set(new Map(images()).set(id, source));
+        } catch {
+          if (active() && imageIds().has(id)) failedImages.set(new Set(failedImages()).add(id));
+        }
+      }
+    } finally {
+      loadingImages = false;
+    }
+  }
 
   async function refresh() {
     if (!active() || saving()) return;
@@ -88,6 +155,7 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
       const reply = await props.sdk.invoke("canvas.get", params());
       if (!active()) return;
       if (!model.open(reply)) throw new Error("Invalid canvas");
+      failedImages.set(new Set());
       publish();
       ready.set(true);
     } catch {
@@ -230,7 +298,11 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
           const { x, y } = offset();
           cx.translate(x, y);
           const moving = preview();
-          for (const shape of ordered()) drawShape(cx, moving?.id === shape.id ? moving : shape, selection() === shape.id);
+          const sources = images();
+          for (const shape of ordered()) {
+            drawShape(cx, moving?.id === shape.id ? moving : shape, selection() === shape.id,
+              shape.asset_id ? sources.get(shape.asset_id) : undefined);
+          }
         }}
       />
     </View>

@@ -1069,6 +1069,25 @@ pub struct AssetGetResult {
     pub data: String,
 }
 
+/// Web v1 carries at most 65,536 bytes in an ordinary JSON string.
+pub const ASSET_READ_CHUNK_BYTES: usize = 48 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AssetReadChunkParams {
+    pub canvas_id: String,
+    pub asset_id: String,
+    pub offset: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AssetReadChunkResult {
+    pub mime_type: String,
+    pub data: String,
+    pub offset: u64,
+    pub next_offset: u64,
+    pub size: u64,
+}
+
 /// Parameters for `canvas.selection.set` — the Panel pushes its selection so
 /// the model can read it back through `canvas.get`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]

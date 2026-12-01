@@ -45,9 +45,9 @@ use base64::Engine as _;
 use serde_json::{json, Value};
 
 use aleph_protocol::canvas::{
-    AssetGetParams, AssetGetResult, AssetPutParams, AssetPutResult, CanvasApplyParams,
-    CanvasApplyResult, CanvasCreateParams, CanvasDoc, CanvasEnvelope, CanvasList, CanvasRef,
-    SelectionSetParams,
+    AssetGetParams, AssetGetResult, AssetPutParams, AssetPutResult, AssetReadChunkParams,
+    AssetReadChunkResult, CanvasApplyParams, CanvasApplyResult, CanvasCreateParams, CanvasDoc,
+    CanvasEnvelope, CanvasList, CanvasRef, SelectionSetParams,
 };
 
 use super::{canvas_error, parse_params};
@@ -322,6 +322,38 @@ pub async fn handle_asset_get(request: JsonRpcRequest, store: Arc<CanvasStore>) 
             },
         ),
         Err(e) => canvas_error::respond(request.id, CONTEXT, &e),
+    }
+}
+
+pub async fn handle_asset_read_chunk(
+    request: JsonRpcRequest,
+    store: Arc<CanvasStore>,
+) -> JsonRpcResponse {
+    const CONTEXT: &str = "Failed to read canvas asset";
+    let params: AssetReadChunkParams = match parse_params(&request) {
+        Ok(params) => params,
+        Err(response) => return response,
+    };
+    if let Err(response) = gate_canvas(&store, request.id.clone(), CONTEXT, &params.canvas_id).await
+    {
+        return response;
+    }
+    match store
+        .read_asset_chunk(&params.canvas_id, &params.asset_id, params.offset)
+        .await
+    {
+        Ok((mime_type, size, bytes)) => success_of(
+            request.id,
+            CONTEXT,
+            &AssetReadChunkResult {
+                mime_type,
+                size,
+                offset: params.offset,
+                next_offset: params.offset + bytes.len() as u64,
+                data: base64::engine::general_purpose::STANDARD.encode(bytes),
+            },
+        ),
+        Err(error) => canvas_error::respond(request.id, CONTEXT, &error),
     }
 }
 

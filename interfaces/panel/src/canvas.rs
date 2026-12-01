@@ -39,6 +39,13 @@ impl CanvasModel {
         json!(self.envelope)
     }
 
+    pub fn asset_limits(&self) -> JsonValue {
+        json!({
+            "chunk": aleph_protocol::canvas::ASSET_READ_CHUNK_BYTES,
+            "max": aleph_protocol::canvas::MAX_ASSET_BYTES,
+        })
+    }
+
     pub fn next_z(&self) -> JsonValue {
         let Some(envelope) = &self.envelope else {
             return JsonValue::Null;

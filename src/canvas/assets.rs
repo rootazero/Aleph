@@ -22,11 +22,13 @@
 //! do NOT drive the in-apply sweep, nor the grace window's expiry.
 
 use std::collections::HashSet;
+use std::io::SeekFrom;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
-use aleph_protocol::canvas::{MAX_ASSET_BYTES, MAX_HTML_ASSET_BYTES};
+use aleph_protocol::canvas::{ASSET_READ_CHUNK_BYTES, MAX_ASSET_BYTES, MAX_HTML_ASSET_BYTES};
 use sha2::{Digest, Sha256};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
 use tracing::warn;
 
 use super::store::{CanvasError, CanvasStore};
@@ -256,6 +258,44 @@ impl CanvasStore {
         }
     }
 
+    pub async fn read_asset_chunk(
+        &self,
+        id: &str,
+        asset_id: &str,
+        offset: u64,
+    ) -> Result<(String, u64, Vec<u8>), CanvasError> {
+        Self::checked_id(id)?;
+        let mime = parse_asset_id(asset_id)
+            .ok_or_else(|| CanvasError::Invalid("invalid asset id".into()))?;
+        let mut file = tokio::fs::File::open(self.assets_dir(id).join(asset_id))
+            .await
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => {
+                    CanvasError::NotFound("canvas asset not found".into())
+                }
+                _ => CanvasError::Internal(format!("failed to open canvas asset: {error}")),
+            })?;
+        let size = file
+            .metadata()
+            .await
+            .map_err(|error| {
+                CanvasError::Internal(format!("failed to inspect canvas asset: {error}"))
+            })?
+            .len();
+        let chunk = ASSET_READ_CHUNK_BYTES as u64;
+        if size > MAX_ASSET_BYTES as u64 || offset > size || !offset.is_multiple_of(chunk) {
+            return Err(CanvasError::Invalid("invalid canvas asset range".into()));
+        }
+        let mut bytes = vec![0; (size - offset).min(chunk) as usize];
+        file.seek(SeekFrom::Start(offset)).await.map_err(|error| {
+            CanvasError::Internal(format!("failed to seek canvas asset: {error}"))
+        })?;
+        file.read_exact(&mut bytes).await.map_err(|error| {
+            CanvasError::Internal(format!("failed to read canvas asset: {error}"))
+        })?;
+        Ok((mime.to_string(), size, bytes))
+    }
+
     /// The sweep body, given an already-computed referenced set. Callers hold
     /// the canvas's write lock (`apply`'s in-passing sweep, which reuses the
     /// set from the batch it just committed while still inside the
@@ -425,6 +465,28 @@ mod tests {
         assert_eq!(mime, PNG);
         assert_eq!(bytes, payload);
         drop(dir);
+    }
+
+    #[tokio::test]
+    async fn asset_chunks_preserve_bytes_and_reject_unaligned_offsets() {
+        let (_dir, store, id) = store_with_canvas().await;
+        let mut payload = vec![42; ASSET_READ_CHUNK_BYTES];
+        payload.extend_from_slice(&[0, 255]);
+        let asset_id = store.put_asset(&id, PNG, &payload).await.unwrap();
+        let (mime, size, first) = store.read_asset_chunk(&id, &asset_id, 0).await.unwrap();
+        assert_eq!(mime, PNG);
+        assert_eq!(size, payload.len() as u64);
+        assert_eq!(first, &payload[..ASSET_READ_CHUNK_BYTES]);
+        let (_, same_size, last) = store
+            .read_asset_chunk(&id, &asset_id, ASSET_READ_CHUNK_BYTES as u64)
+            .await
+            .unwrap();
+        assert_eq!(size, same_size);
+        assert_eq!(last, [0, 255]);
+        assert!(matches!(
+            store.read_asset_chunk(&id, &asset_id, 1).await,
+            Err(CanvasError::Invalid(_))
+        ));
     }
 
     #[tokio::test]
