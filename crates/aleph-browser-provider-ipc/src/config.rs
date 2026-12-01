@@ -1,5 +1,6 @@
 // Browser profile configuration and system-level config.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use schemars::JsonSchema;
@@ -617,6 +618,34 @@ impl Default for BrowserSystemConfig {
 }
 
 impl BrowserSystemConfig {
+    /// Look up an explicitly configured or built-in profile without constructing any runtime.
+    pub fn configured_profile(&self, name: &str) -> Option<Cow<'_, ProfileConfig>> {
+        if let Some(profile) = self.profiles.get(name) {
+            return Some(Cow::Borrowed(profile));
+        }
+        match name {
+            "default" => Some(Cow::Owned(ProfileConfig::default())),
+            "user" => Some(Cow::Owned(ProfileConfig {
+                browser: BrowserType::Chrome,
+                driver: BrowserDriver::ExistingSession,
+                ..ProfileConfig::default()
+            })),
+            _ => None,
+        }
+    }
+
+    /// Visit all configured names, including the built-in fallbacks exactly once.
+    pub fn configured_profiles(&self) -> impl Iterator<Item = (&str, Cow<'_, ProfileConfig>)> {
+        self.profiles
+            .iter()
+            .map(|(name, profile)| (name.as_str(), Cow::Borrowed(profile)))
+            .chain(["default", "user"].into_iter().filter_map(|name| {
+                if self.profiles.contains_key(name) {
+                    return None;
+                }
+                self.configured_profile(name).map(|profile| (name, profile))
+            }))
+    }
     /// The per-command CDP budget as a `Duration`.
     #[must_use]
     pub fn cdp_command_timeout(&self) -> std::time::Duration {

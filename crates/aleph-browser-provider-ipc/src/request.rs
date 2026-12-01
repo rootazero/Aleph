@@ -1,15 +1,16 @@
+use std::borrow::Cow;
 use std::net::SocketAddr;
 
 use aleph_protocol::browser_live::{BrowserTargetBinding, InterventionEnd};
 use aleph_slot_api::browser::{
-    validate_browser_operation, ActionTarget, BrowserOperation, BrowserReply, Engine,
+    validate_browser_operation, ActionTarget, BrowserError, BrowserOperation, BrowserReply, Engine,
     RecordStartOptions, ScreenshotOpts,
 };
 use aleph_slot_api::scope_id::{is_composed_id, GLOBAL_NS, NS_SEP, OWNER_USER_ID};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::config::{BrowserSystemConfig, SsrfConfig};
+use crate::config::{BrowserDriver, BrowserSystemConfig, ProfileConfig, SsrfConfig};
 use crate::{
     AttachViewer, ControlEvent, TransferChunk, TransferId, TransferManifest, ViewerAttachment,
     ViewerFrame, ViewerInput, ViewerInputReply, MAX_TRANSFER_BYTES, PROTOCOL_VERSION,
@@ -147,6 +148,7 @@ pub enum Request {
     SwitchEngine {
         profile: AuthorizedProfile,
         engine: Engine,
+        migrate: bool,
     },
     Cancel {
         request_id: u64,
@@ -396,6 +398,26 @@ impl ProfileScope {
 }
 
 impl AuthorizedProfile {
+    /// Apply the profile admission check using persisted configuration only.
+    pub fn configured_profile<'a>(
+        &self,
+        settings: &'a BrowserSystemConfig,
+    ) -> Result<Cow<'a, ProfileConfig>, BrowserError> {
+        let not_found = || BrowserError::ProfileNotFound(self.name.clone());
+        self.validate().map_err(|_| not_found())?;
+        let profile = settings
+            .configured_profile(&self.name)
+            .ok_or_else(not_found)?;
+        if self.scope.principal().is_some() && profile.driver == BrowserDriver::ExistingSession {
+            return Err(BrowserError::ActionFailed(format!(
+                "profile '{}' attaches to the machine owner's own Chrome, which is not \
+                 available to other users; use a managed profile such as 'default'",
+                self.name
+            )));
+        }
+        Ok(profile)
+    }
+
     pub fn validate(&self) -> Result<(), ValidationError> {
         if !safe_segment(&self.name) || is_composed_id(&self.name) {
             return Err(ValidationError::Profile);
