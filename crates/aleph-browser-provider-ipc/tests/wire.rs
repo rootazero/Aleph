@@ -212,6 +212,7 @@ fn reply_correlates_with_one_pending_request() {
         id: 1,
         reply: Reply::Executed {
             value: BrowserReply::ListTabs { value: vec![] },
+            artifact: None,
             receipt: None,
         },
     };
