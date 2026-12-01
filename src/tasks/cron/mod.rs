@@ -521,13 +521,7 @@ impl CronService {
         store.get_runs(job_id, limit).map_err(TaskError::internal)
     }
 
-    /// Request a graceful shutdown of the timer loop.
-    ///
-    /// `ServiceState::request_shutdown` and the loop's `is_shutdown()` check
-    /// both existed, but nothing on `CronService` exposed the setter and the
-    /// daemon's shutdown path only called heartbeat's — so the cron loop's exit
-    /// arm was unreachable and it kept ticking (and dispatching jobs) while the
-    /// rest of the process tore its dependencies down.
+    /// Wake the timer loop and request graceful shutdown.
     pub fn request_shutdown(&self) {
         self.state.request_shutdown();
     }
