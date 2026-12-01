@@ -194,14 +194,14 @@ async def measure(root, gateway, companion, count, lifecycle):
                     await rpc.result("connect", {"client_type": "cli"})
                     result = {"ready_ms": round((time.monotonic() - started) * 1000, 2)}
                     assert not skill_children(process.pid)
-                    if companion:
+                    result["cold"] = await sample(process.pid)
+                    if companion and lifecycle:
                         status = await rpc.result("skills.status")
                         assert status["catalog"] == "dormant", status
                         assert status["provider"]["state"] == "Cold", status
                         commands = await rpc.result("commands.list")
                         assert all(command["name"] != "skills-qa" for command in commands["commands"])
                         assert not skill_children(process.pid)
-                    result["cold"] = await sample(process.pid)
                     result["first_turn_ms"] = await chat(rpc, fixture, "First Skills QA turn", True)
                     result["first_use"] = await sample(process.pid)
                     result["warm_turn_ms"] = await chat(rpc, fixture, "Warm Skills QA turn", True)
@@ -305,8 +305,12 @@ async def run(args, root):
         for label, gateway, companion in pairs:
             if gateway:
                 result = await measure(root / f"{index}-{label}", gateway, companion, args.skills,
-                                       index == 0)
+                                       index == 0 and args.base is None)
                 print(json.dumps({"trial": index, "build": label, **result}), flush=True)
+    if args.base is not None:
+        result = await measure(root / "branch-lifecycle", args.branch, args.companion,
+                               args.skills, True)
+        print(json.dumps({"build": "branch-lifecycle", **result}), flush=True)
 
 
 def main():
