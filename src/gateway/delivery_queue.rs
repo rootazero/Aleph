@@ -441,6 +441,7 @@ impl DeadLetterReason {
             Self::Exhausted
                 | Self::Permanent
                 | Self::PayloadTooLarge
+                | Self::UnprovedDestination
                 | Self::ExplicitOnlyRetired
                 | Self::QueueOverflow
         )
@@ -453,7 +454,8 @@ impl DeadLetterReason {
     /// re-inserts the row without re-running `enqueue`'s cap check, so an
     /// over-cap payload would land in the live queue as a record that can never
     /// be serialized within the limit that rejected it. Refusing it is a
-    /// property of the *payload*, not of the delivery outcome.
+    /// property of the payload. A destination without proof also prevents
+    /// redrive, even when the last attempt ended before transport.
     /// ⚠️ Spelled as its own exhaustive-by-listing `matches!` rather than as
     /// `replay_safe() && !PayloadTooLarge`. That derived form made the guard
     /// `every_dead_letter_reason_answers_both_questions_consistently` — whose
@@ -4121,6 +4123,10 @@ mod tests {
         // implicit retry of a body that no longer exists.
         assert!(DeadLetterReason::ExplicitOnlyRetired.replay_safe());
         assert!(!DeadLetterReason::ExplicitOnlyRetired.redrivable());
+        assert!(DeadLetterReason::UnprovedDestination.replay_safe());
+        assert!(!DeadLetterReason::UnprovedDestination.redrivable());
+        assert!(!DeadLetterReason::UnknownOutcome.replay_safe());
+        assert!(!DeadLetterReason::UnknownOutcome.redrivable());
         assert!(
             !DeadLetterReason::redrivable_tokens()
                 .contains(&DeadLetterReason::PayloadTooLarge.as_str()),
