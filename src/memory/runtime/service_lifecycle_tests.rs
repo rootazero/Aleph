@@ -73,7 +73,7 @@ async fn graph_recompute_config_patch_reconciles_mounted_owner() {
             .await
             .unwrap();
         assert!(result.success);
-        assert!(result.live_applied.iter().any(|section| section == target));
+        assert!(result.live_applied.contains(&target));
         if enabled {
             assert_eq!(owner.status(), before);
         }
