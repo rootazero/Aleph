@@ -3,7 +3,7 @@
 //! Spawns `chrome-devtools-mcp` as a stdio MCP server per profile.
 //! Sessions are lazily created on first tool call and cached by profile name.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -30,30 +30,29 @@ struct ChromeMcpSession {
     /// click; with it, the driver says which tools the server actually offers.
     /// `None` when the server advertised nothing — an empty list must not be
     /// read as "the server offers no tools".
-    advertised_tools: Option<Arc<HashSet<String>>>,
+    advertised_tools: Option<HashMap<String, bool>>,
 }
 
 /// The unqualified tool names the server advertises.
 ///
 /// `McpClient::list_tools` returns server-qualified names ("chrome-mcp-x:click");
 /// the driver calls tools by their bare name, so the prefix is stripped here.
-async fn advertised_tool_names(
-    client: &McpClient,
-    server_name: &str,
-) -> Option<Arc<HashSet<String>>> {
-    let names: HashSet<String> = client
+async fn advertised_tools(client: &McpClient, server_name: &str) -> Option<HashMap<String, bool>> {
+    let prefix = format!("{server_name}:");
+    let tools: HashMap<_, _> = client
         .list_tools()
         .await
         .into_iter()
-        .map(|tool| match tool.name.strip_prefix(server_name) {
-            Some(rest) => rest.strip_prefix(':').unwrap_or(&tool.name).to_string(),
-            None => tool.name.clone(),
+        .map(|tool| {
+            let name = tool
+                .name
+                .strip_prefix(&prefix)
+                .unwrap_or(&tool.name)
+                .to_owned();
+            (name, tool.accepts_page_id)
         })
         .collect();
-    if names.is_empty() {
-        return None;
-    }
-    Some(Arc::new(names))
+    (!tools.is_empty()).then_some(tools)
 }
 
 /// Build the argument vector for `chrome --remote-debugging-port=0`.
@@ -446,6 +445,17 @@ impl ChromeMcpDriver {
         tool_name: &str,
         args: serde_json::Value,
     ) -> Result<serde_json::Value, BrowserError> {
+        self.call_tool_on_page(profile_name, tool_name, args, None)
+            .await
+    }
+
+    pub(super) async fn call_tool_on_page(
+        &self,
+        profile_name: &str,
+        tool_name: &str,
+        mut args: serde_json::Value,
+        page_id: Option<u32>,
+    ) -> Result<serde_json::Value, BrowserError> {
         self.ensure_session(profile_name).await?;
 
         let sessions = self.sessions.read().await;
@@ -462,14 +472,22 @@ impl ChromeMcpDriver {
         // here first, with the server's own tool list attached — not as an
         // opaque "unknown tool" error at the moment the user clicks.
         if let Some(advertised) = session.advertised_tools.as_ref() {
-            if !advertised.contains(tool_name) {
-                let mut offered: Vec<&str> = advertised.iter().map(String::as_str).collect();
+            let Some(&accepts_page_id) = advertised.get(tool_name) else {
+                let mut offered: Vec<&str> = advertised.keys().map(String::as_str).collect();
                 offered.sort_unstable();
                 return Err(BrowserError::ChromeMcpError(format!(
                     "the chrome-devtools-mcp server does not offer the tool '{tool_name}'; \
                      it offers: {}",
                     offered.join(", ")
                 )));
+            };
+            if let Some(page_id) = page_id.filter(|_| accepts_page_id) {
+                let params = args.as_object_mut().ok_or_else(|| {
+                    BrowserError::ChromeMcpError(
+                        "page-scoped tool arguments must be an object".into(),
+                    )
+                })?;
+                params.insert("pageId".into(), serde_json::json!(page_id));
             }
         }
         // Two error shapes, kept apart deliberately. A failure of the *call*
@@ -585,7 +603,7 @@ impl ChromeMcpDriver {
                      This is Chrome's standard debugging interface (same as DevTools)."
                 );
                 Ok(ChromeMcpSession {
-                    advertised_tools: advertised_tool_names(&client, &server_name).await,
+                    advertised_tools: advertised_tools(&client, &server_name).await,
                     client,
                 })
             }
@@ -620,7 +638,7 @@ impl ChromeMcpDriver {
                     })?;
 
                 Ok(ChromeMcpSession {
-                    advertised_tools: advertised_tool_names(&retry_client, &server_name).await,
+                    advertised_tools: advertised_tools(&retry_client, &server_name).await,
                     client: retry_client,
                 })
             }

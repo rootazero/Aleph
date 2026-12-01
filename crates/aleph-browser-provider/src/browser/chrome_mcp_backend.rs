@@ -78,21 +78,30 @@ impl ChromeMcpBackend {
         args: serde_json::Value,
     ) -> Result<serde_json::Value, BrowserError> {
         let _guard = self.profile_guard().await;
-        self.select_page(tab_id).await?;
-        self.call(tool, args).await
+        let page_id = self.select_page(tab_id).await?;
+        self.call_on_page(page_id, tool, args).await
     }
 
-    /// Select a page by its index before performing operations on it.
-    /// Chrome `DevTools` MCP uses `pageId` (number) for page selection.
-    async fn select_page(&self, tab_id: &str) -> Result<(), BrowserError> {
-        let page_id: u32 = tab_id.parse().map_err(|_| {
+    async fn call_on_page(
+        &self,
+        page_id: u32,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, BrowserError> {
+        self.driver
+            .call_tool_on_page(&self.profile_name, tool, args, Some(page_id))
+            .await
+    }
+
+    async fn select_page(&self, tab_id: &str) -> Result<u32, BrowserError> {
+        let page_id = tab_id.parse().map_err(|_| {
             BrowserError::ActionFailed(format!(
                 "Invalid tab ID '{tab_id}': expected numeric page ID"
             ))
         })?;
         self.call("select_page", json!({ "pageId": page_id }))
             .await?;
-        Ok(())
+        Ok(page_id)
     }
 
     /// Extract text content from Chrome `DevTools` MCP response.
@@ -457,15 +466,6 @@ impl BrowserBackend for ChromeMcpBackend {
     /// polling round-trips). The MCP tool has no selector/URL arms, so those
     /// conditions fall back to the shared evaluate-polling loop.
     ///
-    /// Lock scope is deliberately narrower than every other action here: the
-    /// per-profile guard is held across `select_page` and then released before
-    /// the wait is issued. The wait binds to the page the server has selected
-    /// when the request arrives, and it can legitimately run for the full
-    /// clamped budget (up to 120s) — holding the guard for that long freezes
-    /// every other operation on the profile, including the `close_tab` or
-    /// navigation that would end the wait. A concurrent op that re-selects
-    /// inside the one round-trip window is the residual cost, and it is a
-    /// cheaper one than a two-minute profile-wide stall.
     async fn wait_for(
         &self,
         tab_id: &str,
@@ -475,11 +475,9 @@ impl BrowserBackend for ChromeMcpBackend {
         let WaitCondition::Text(text) = condition else {
             return super::wait_probe::poll_wait_for(self, tab_id, condition, timeout_ms).await;
         };
-        {
-            let _guard = self.profile_guard().await;
-            self.select_page(tab_id).await?;
-        }
-        let outcome = self.call("wait_for", wait_for_args(text, timeout_ms)).await;
+        let outcome = self
+            .select_and_call(tab_id, "wait_for", wait_for_args(text, timeout_ms))
+            .await;
         match outcome {
             Ok(_) => Ok(true),
             Err(e) => classify_wait_error(e, tab_id),
@@ -494,7 +492,8 @@ impl BrowserBackend for ChromeMcpBackend {
     }
 
     async fn switch_tab(&self, tab_id: &str) -> Result<(), BrowserError> {
-        self.select_page(tab_id).await
+        let _guard = self.profile_guard().await;
+        self.select_page(tab_id).await.map(|_| ())
     }
 
     async fn handle_dialog(
@@ -578,12 +577,16 @@ impl BrowserBackend for ChromeMcpBackend {
         // Hold the lock across select_page + the per-file loop so the whole
         // multi-file upload runs against the selected page atomically.
         let _guard = self.profile_guard().await;
-        self.select_page(tab_id).await?;
+        let page_id = self.select_page(tab_id).await?;
         // chrome-devtools-mcp's `upload_file` is single-file; apply each path in order.
         for path in paths {
-            self.call("upload_file", json!({ "uid": uid, "filePath": path }))
-                .await
-                .map_err(explain_path_denial)?;
+            self.call_on_page(
+                page_id,
+                "upload_file",
+                json!({ "uid": uid, "filePath": path }),
+            )
+            .await
+            .map_err(explain_path_denial)?;
         }
         Ok(())
     }
