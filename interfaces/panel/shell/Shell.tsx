@@ -234,7 +234,7 @@ export function Shell() {
       const route = webRoute();
       const openedFromHistory = route && "module" in route && route.module === "aleph:sessions"
         && current.layout.active === "aleph:sessions" && key === "aleph:chat"
-        && typeof intent?.session_key === "string";
+        && (typeof intent?.session_key === "string" || typeof intent?.team_id === "string");
       if (intent) intents.set(key, intent);
       view.set(next);
       void Storage.setItem(storageKey, stored);

@@ -172,6 +172,9 @@ pub(super) const V1_METHODS: &[&str] = &[
     "teams.get",
     "teams.rename",
     "teams.list_tasks",
+    "teams.chat.history",
+    "teams.chat.send",
+    "teams.chat.cancel",
     "teams.create_task",
     "teams.task.pause",
     "teams.task.resume",
@@ -337,22 +340,17 @@ pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
                     );
             }
             V1_EVENT_TOPICS.contains(&topic)
-                || aleph_protocol::team_topic::team_topic_id(topic).is_some_and(|team_id| {
-                    topic["team.".len() + team_id.len()..]
-                        .strip_prefix(".task.")
-                        .is_some_and(|verb| {
-                            matches!(
-                                verb,
-                                "created"
-                                    | "updated"
-                                    | "completed"
-                                    | "failed"
-                                    | "cancelled"
-                                    | "waiting_review"
-                                    | "skipped"
-                                    | "paused"
-                            )
-                        })
+                || aleph_protocol::team_topic::parse_team_topic(topic).is_some_and(|(team_id, kind)| {
+                    use aleph_protocol::team_topic::TeamTopicKind;
+                    match kind {
+                        TeamTopicKind::Message | TeamTopicKind::System | TeamTopicKind::Fanout => true,
+                        TeamTopicKind::Task => matches!(
+                            &topic["team.".len() + team_id.len() + ".task.".len()..],
+                            "created" | "updated" | "completed" | "failed" | "cancelled"
+                                | "waiting_review" | "skipped" | "paused"
+                        ),
+                        TeamTopicKind::Activity => false,
+                    }
                 })
         })
 }
