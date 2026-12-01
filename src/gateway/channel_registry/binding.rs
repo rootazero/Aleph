@@ -66,17 +66,7 @@ impl BoundDeliveryAccount {
             "lark" => "https://open.larksuite.com",
             base_url => base_url,
         };
-        let url = url::Url::parse(input).ok()?;
-        if url.host_str().is_none()
-            || !matches!(url.scheme(), "http" | "https")
-            || !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return None;
-        }
-        self.region = url.as_str().trim_end_matches('/').to_owned();
+        self.region = aleph_feishu_provider_ipc::config::FeishuConfigShape::canonical_endpoint(input)?;
         Some(())
     }
 }
@@ -128,6 +118,8 @@ pub(crate) struct BoundRunOrigin {
     pub(super) entry_revision: u64,
     pub(super) provider_generation: u64,
     pub(super) owner_generation: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) observed_route: Option<BoundDeliveryRoute>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -286,6 +278,8 @@ pub(crate) enum ChannelBindingError {
     Retiring,
     #[error("outbound destination has no current proof")]
     UnprovedDestination,
+    #[error("outbound destination awaits a current authorized observation")]
+    AwaitingDestinationEvidence,
     #[error("delivery policy or destination retirement could not be persisted")]
     DeliveryStore,
     #[error("delivery row is unavailable for replay")]
@@ -817,6 +811,26 @@ impl super::ChannelRegistry {
         ChannelBindingError,
     > {
         use futures::FutureExt;
+        let super::ChannelRegistration::Bound(captured) = &observation.capture.entry.registration else {
+            return Err(ChannelBindingError::UnboundLegacy);
+        };
+        let independent = origin.is_none() && expected.is_none_or(|proof| proof.run_origin.is_none());
+        let destination = if let Some(authority) = &captured.contract.delivery {
+            if expected.is_some_and(|proof| {
+                proof.account != authority.account
+                    || proof.route.conversation != message.conversation_id.as_str()
+                    || proof.route.reply_to.as_deref() != message.reply_to.as_ref().map(|id| id.as_str())
+            }) {
+                return Err(ChannelBindingError::UnprovedDestination);
+            }
+            if independent && authority.route(&message).is_none() {
+                Some(self.reauthorize_bound_destination(&observation, &message).await)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
         let _source = self.lifecycle_sync.lock().await;
         self.ensure_channel_admission_open()?;
         let entry = self
@@ -845,6 +859,7 @@ impl super::ChannelRegistry {
                 bound.provider.with_call_admission(
                     observation.capture.provider_generation,
                     || {
+                        let destination = destination.transpose()?;
                         let (mut runtime, poisoned) = lock_runtime(&entry);
                         if poisoned {
                             // The lifecycle state may be half-updated: refuse
@@ -865,12 +880,26 @@ impl super::ChannelRegistry {
                         }
                         let id = &bound.descriptor.id.name;
                         let identity = if let Some(authority) = &bound.contract.delivery {
-                            let route = authority
-                                .route(&message)
-                                .ok_or(ChannelBindingError::UnprovedDestination)?;
                             let run_origin = expected
                                 .and_then(|proof| proof.run_origin.clone())
                                 .or(origin);
+                            let route = match &destination {
+                                Some(proof) => {
+                                    let (token, route) = proof;
+                                    if !self.bound_ingress.lock().unwrap().destination_is_current(
+                                        &super::ChannelId::new(id), *token,
+                                    ) {
+                                        return Err(ChannelBindingError::UnprovedDestination);
+                                    }
+                                    route
+                                }
+                                None => authority.route(&message).or_else(|| {
+                                    run_origin.as_ref()?.observed_route.as_ref().filter(|route| {
+                                        route.conversation == message.conversation_id.as_str()
+                                            && route.reply_to.as_deref() == message.reply_to.as_ref().map(|id| id.as_str())
+                                    })
+                                }).ok_or(ChannelBindingError::UnprovedDestination)?,
+                            };
                             if let Some(run) = &run_origin {
                                 if run.entry_revision != observation.capture.entry_revision
                                     || run.provider_generation
@@ -1407,10 +1436,58 @@ impl super::ChannelRegistry {
         generation: u64,
     ) -> Result<(), ChannelBindingError> {
         use crate::capability::provider::ProviderState;
+        use crate::gateway::interfaces::feishu::bound::FeishuBoundChannel;
+        use aleph_feishu_provider_ipc::Admission;
+        let super::ChannelRegistration::Bound(bound) = &entry.registration else {
+            unreachable!()
+        };
         let setup = {
             let mut channel = entry.channel.write().await;
             let inbound = channel.inbound_subscribe();
-            match channel.start().await {
+            let started = if let Some(feishu) = channel
+                .as_any_mut()
+                .and_then(|adapter| adapter.downcast_mut::<FeishuBoundChannel>())
+            {
+                if self.feishu_source.is_some()
+                    && !self.saved_feishu_config(id).await.is_some_and(|(_, resolved)| feishu.matches_saved_activation(resolved))
+                {
+                    Err(super::ChannelError::Busy("Feishu saved authorization changed before activation".into()))
+                } else {
+                    let owner_generation = bound
+                        .ownership
+                        .generation(&bound.descriptor.id, &bound.descriptor.visibility);
+                    let source = Arc::downgrade(self);
+                    let entry = Arc::downgrade(entry);
+                    feishu
+                        .start_bound(generation, move |message| {
+                            let source = source.clone();
+                            let entry = entry.clone();
+                            async move {
+                                let (Some(source), Some(entry), Some(owner_generation)) =
+                                    (source.upgrade(), entry.upgrade(), owner_generation)
+                                else {
+                                    return Admission::Retry;
+                                };
+                                let Some(observation) =
+                                    BoundObservation::from_activation(&entry, generation, owner_generation)
+                                else {
+                                    return Admission::Retry;
+                                };
+                                match source.admit_bound_ingress(&observation, message).await {
+                                    ingress::IngressAdmission::Accepted
+                                    | ingress::IngressAdmission::Ignored => Admission::Accepted,
+                                    ingress::IngressAdmission::AlreadyAccepted => Admission::Duplicate,
+                                    ingress::IngressAdmission::Retryable
+                                    | ingress::IngressAdmission::Stale => Admission::Retry,
+                                }
+                            }
+                        })
+                        .await
+                }
+            } else {
+                channel.start().await
+            };
+            match started {
                 Ok(()) => Ok((
                     inbound,
                     channel
@@ -1426,9 +1503,6 @@ impl super::ChannelRegistry {
                 )),
                 Err(error) => Err(error.to_string()),
             }
-        };
-        let super::ChannelRegistration::Bound(bound) = &entry.registration else {
-            unreachable!()
         };
         let (mut inbound, exit, webhook) = match setup {
             Ok(setup) => setup,

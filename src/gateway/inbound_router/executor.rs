@@ -207,17 +207,10 @@ impl InboundMessageRouter {
         let pending_media: crate::gateway::media::PendingMedia =
             Arc::new(tokio::sync::Mutex::new(Vec::new()));
 
-        // Detect feishu/telegram channels and optionally construct custom emitters
-        let (is_feishu, is_telegram) = {
-            if let Some(handle) = self.channel_registry.get(&ctx.reply_route.channel_id).await {
-                let ch = handle.read().await;
-                (
-                    ch.channel_type() == "feishu",
-                    ch.channel_type() == "telegram",
-                )
-            } else {
-                (false, false)
-            }
+        let is_telegram = if let Some(handle) = self.channel_registry.get(&ctx.reply_route.channel_id).await {
+            handle.read().await.channel_type() == "telegram"
+        } else {
+            false
         };
 
         // Always attach voice deps so that mid-request voice_mode_set
@@ -244,29 +237,6 @@ impl InboundMessageRouter {
                     )
                     .with_ingress_receipt(receipt.clone()),
                 )
-            } else if is_feishu {
-                // Try to create FeishuEventEmitter with streaming + typing
-                match self
-                    .try_create_feishu_emitter(
-                        ctx,
-                        &run_id,
-                        reply_config.clone(),
-                        pending_media.clone(),
-                    )
-                    .await
-                {
-                    Some(fe) => Arc::new(fe),
-                    None => {
-                        let re = ReplyEmitter::with_config(
-                            self.channel_registry.clone(),
-                            ctx.reply_route.clone(),
-                            run_id.clone(),
-                            reply_config,
-                            pending_media.clone(),
-                        );
-                        Arc::new(attach_voice(re))
-                    }
-                }
             } else if is_telegram {
                 // Capture the global output_mode switch before reply_config is
                 // moved into the fallback ReplyEmitter below.
@@ -707,48 +677,7 @@ impl InboundMessageRouter {
         Ok(())
     }
 
-    /// Try to create a `FeishuEventEmitter` for feishu channels.
-    async fn try_create_feishu_emitter(
-        &self,
-        ctx: &InboundContext,
-        run_id: &str,
-        reply_config: ReplyEmitterConfig,
-        pending_media: crate::gateway::media::PendingMedia,
-    ) -> Option<crate::gateway::interfaces::feishu::feishu_outbound::streaming::FeishuEventEmitter>
-    {
-        use crate::gateway::interfaces::feishu::api_handle;
-        use crate::gateway::interfaces::feishu::feishu_outbound::streaming::FeishuEventEmitter;
 
-        let channel_id = ctx.reply_route.channel_id.as_str();
-
-        // Read-only projection: absence must never authenticate or start a provider.
-        let (client, feishu_cfg) = api_handle::get(channel_id)?;
-
-        let inner = ReplyEmitter::with_config(
-            self.channel_registry.clone(),
-            ctx.reply_route.clone(),
-            run_id.to_string(),
-            reply_config,
-            pending_media,
-        );
-
-        let chat_id = ctx.message.conversation_id.as_str().to_string();
-        let reply_to = ctx
-            .reply_route
-            .reply_to
-            .as_ref()
-            .map(|id| id.as_str().to_string());
-
-        Some(FeishuEventEmitter::new(
-            inner,
-            client,
-            ctx.reply_route.clone(),
-            chat_id,
-            reply_to,
-            feishu_cfg.streaming,
-            feishu_cfg.typing_indicator,
-        ))
-    }
 
     /// Try to create a `TelegramEventEmitter` for telegram channels.
     async fn try_create_telegram_emitter(

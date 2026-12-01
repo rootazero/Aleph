@@ -100,7 +100,23 @@ async fn run(
     let prepared = tokio::select! {
         biased;
         _ = read_frame(&mut reader, HANDSHAKE_LIMIT) => return Err(protocol_error()),
-        prepared = timeout(CONTROL_TIMEOUT, runtime::FeishuRuntime::prepare(shape, config)) => prepared??,
+        prepared = timeout(CONTROL_TIMEOUT, runtime::FeishuRuntime::prepare(shape, config)) => prepared,
+    };
+    let prepared = match prepared {
+        Ok(Ok(prepared)) => prepared,
+        _ => {
+            // Preparation owns only unspawned resources, which have been dropped.
+            timeout(
+                CONTROL_TIMEOUT,
+                write_frame(
+                    &mut writer,
+                    &reply(RequestId(2), Some(generation), ProviderReply::Rejected),
+                    HANDSHAKE_LIMIT,
+                ),
+            )
+            .await??;
+            return Ok(());
+        }
     };
     timeout(
         CONTROL_TIMEOUT,

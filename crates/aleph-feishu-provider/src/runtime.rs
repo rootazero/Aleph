@@ -90,7 +90,7 @@ impl FeishuRuntime {
         shape: FeishuConfigShape,
         config: FeishuActivation,
     ) -> std::io::Result<Prepared> {
-        let rest = Rest::new(shape.region).ok_or_else(start_error)?;
+        let rest = Rest::new(&shape.endpoint).ok_or_else(start_error)?;
         let lookup = async {
             tokio::time::timeout(Duration::from_secs(2), rest.bot_open_id(&config))
                 .await

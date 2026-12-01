@@ -1020,3 +1020,98 @@ async fn feishu_outbox_legacy_row_retained_without_redrive() {
         assert!(!letter.redrivable());
     }
 }
+
+fn observed_outbox_contract(app: &str, region: &str) -> super::super::ChannelLifecycleContract {
+    contract().with_delivery_authority(
+        BoundDeliveryAuthority::from_resolved(
+            BoundDeliveryAccount {
+                selected_account: "account".into(),
+                region: region.into(),
+                app_id: app.into(),
+            },
+            [],
+        )
+        .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn feishu_independent_reproof_and_revocation_at_send_entry() {
+    use crate::gateway::channel_registry::BoundSendMode;
+    use crate::gateway::pairing_store::PairingStore;
+
+    let store = Arc::new(DeliveryStore::open_in_memory(outbox_config()).unwrap());
+    let registry = outbox_registry(&store);
+    let tree = Arc::new(OwnershipTree::new());
+    let (mut transport, mut first) = TestTransport::pair("feishu");
+    transport.outcome = OutboxTestOutcome::RateLimited;
+    let id = registry.register_bound_channel(
+        transport, observed_outbox_contract("app", "feishu"), tree.clone(), ChannelInitialState::Cold,
+    ).await.unwrap();
+    let descriptor = registry.capture_bound_channel(&id).await.unwrap().descriptor;
+    tree.register(descriptor.id, descriptor.owner, descriptor.lifetime, descriptor.visibility).unwrap();
+    let old = start(&registry, &id).await;
+    let pairing = Arc::new(SqlitePairingStore::in_memory().unwrap());
+    let users = Arc::new(crate::gateway::security::store::SecurityStore::in_memory().unwrap());
+    users.ensure_bootstrap_owner().unwrap();
+    let mut router = InboundMessageRouter::new(registry.clone(), pairing.clone(), RoutingConfig::default())
+        .with_security_store(users);
+    router.register_channel_config(id.as_str(), ChannelConfig { dm_policy: DmPolicy::Pairing, ..Default::default() });
+    let router = Arc::new(router);
+    let mut inbox = registry.open_bound_inbox(&router).await;
+    assert_eq!(registry.admit_bound_ingress(&old, event(&id, "pairing", "hello")).await, IngressAdmission::Accepted);
+    assert!(matches!(inbox.recv().await.unwrap().receipt.route.as_ref(), BoundRoute::Pairing(_)));
+    assert!(registry.send_reported(&id, OutboundMessage::text("chat", "unproved")).await.result.is_err());
+    assert!(first.sends.try_recv().is_err());
+
+    let (code, _) = pairing.upsert(id.as_str(), "user", Default::default()).await.unwrap();
+    pairing.approve(id.as_str(), &code, None).await.unwrap();
+    assert_eq!(registry.admit_bound_ingress(&old, event(&id, "authorized", "secret payload")).await, IngressAdmission::Accepted);
+    let old_receipt = inbox.recv().await.unwrap().receipt;
+    assert_eq!(registry.send_reported(&id, OutboundMessage::text("chat", "queued")).await.queue, QueueDisposition::Queued);
+    assert_eq!(first.sends.try_recv().unwrap().text, "queued");
+    assert!(first.sends.try_recv().is_err());
+    let queued = store.claim_due(now_secs(), 1).unwrap().remove(0);
+    store.clear_inflight(queued.id).unwrap();
+
+    let (replacement, mut next) = TestTransport::pair(id.as_str());
+    registry.replace_bound_channel(&id, replacement, observed_outbox_contract("app", "feishu"), tree.clone(), ChannelInitialState::Cold).await.unwrap();
+    let current = start(&registry, &id).await;
+    flush_conversation(&registry, &store, id.as_str(), "chat").await;
+    assert_eq!(store.len().unwrap(), 1);
+    assert!(next.sends.try_recv().is_err());
+    assert_eq!(registry.admit_bound_ingress(&current, event(&id, "reproof", "hello again")).await, IngressAdmission::Accepted);
+    assert!(matches!(inbox.recv().await.unwrap().receipt.route.as_ref(), BoundRoute::Authorized(_)));
+    flush_conversation(&registry, &store, id.as_str(), "chat").await;
+    assert_eq!(store.len().unwrap(), 0);
+    assert_eq!(next.sends.try_recv().unwrap().text, "queued");
+    assert!(registry.send_receipt_reported(&id, OutboundMessage::text("chat", "old run"), old_receipt, BoundSendMode::Ordinary).await.result.is_err());
+    assert!(registry.send_reported(&id, OutboundMessage::text("adjacent", "arbitrary")).await.result.is_err());
+    assert!(next.sends.try_recv().is_err());
+    assert!(registry.send_reported(&id, OutboundMessage::text("chat", "new send")).await.result.is_ok());
+    assert_eq!(next.sends.try_recv().unwrap().text, "new send");
+
+    pairing.revoke(id.as_str(), "user").await.unwrap();
+    assert!(registry.send_reported(&id, OutboundMessage::text("chat", "revoked")).await.result.is_err());
+    assert!(next.sends.try_recv().is_err());
+
+    let (code, _) = pairing.upsert(id.as_str(), "user", Default::default()).await.unwrap();
+    pairing.approve(id.as_str(), &code, None).await.unwrap();
+    for (app, endpoint) in [("app", "lark"), ("different-app", "feishu")] {
+        store.enqueue_with_identity(id.as_str(), &queued.message, "confirmed unsent", 0, queued.identity.as_ref()).unwrap();
+        let (replacement, mut incompatible) = TestTransport::pair(id.as_str());
+        registry.replace_bound_channel(&id, replacement, observed_outbox_contract(app, endpoint), tree.clone(), ChannelInitialState::Cold).await.unwrap();
+        let current = start(&registry, &id).await;
+        assert_eq!(registry.admit_bound_ingress(&current, event(&id, endpoint, "current account")).await, IngressAdmission::Accepted);
+        assert!(matches!(inbox.recv().await.unwrap().receipt.route.as_ref(), BoundRoute::Authorized(_)));
+        flush_conversation(&registry, &store, id.as_str(), "chat").await;
+        assert_eq!(store.len().unwrap(), 0);
+        assert!(incompatible.sends.try_recv().is_err());
+    }
+    assert_eq!(store.recent_dead_letters(10).unwrap().iter().filter(|row| row.reason == DeadLetterReason::UnprovedDestination).count(), 2);
+
+    let (replacement, mut disabled) = TestTransport::pair(id.as_str());
+    registry.replace_bound_channel(&id, replacement, observed_outbox_contract("app", "feishu"), tree, ChannelInitialState::Disabled).await.unwrap();
+    assert!(registry.send_reported(&id, OutboundMessage::text("chat", "disabled")).await.result.is_err());
+    assert!(disabled.sends.try_recv().is_err());
+}

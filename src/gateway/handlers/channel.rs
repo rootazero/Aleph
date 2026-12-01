@@ -515,7 +515,7 @@ pub async fn handle_start(
     let mut runtime_config = declared_config.clone();
     inject_channel_secrets(channel_id.as_str(), &mut runtime_config, &vault);
 
-    if channel_type == "webhook" {
+    if matches!(channel_type.as_str(), "webhook" | "feishu") {
         let (config, pair_loop) =
             match parse_channel_activation_policy(&channel_type, &runtime_config, &declared_config)
             {
@@ -525,12 +525,13 @@ pub async fn handle_start(
                 }
             };
         let activation_id = channel_id.clone();
-        return match registry
-            .start_configured_webhook(&channel_id, runtime_config, move || {
-                policy.set_activation(activation_id.as_str(), config, pair_loop);
-            })
-            .await
-        {
+        let install = move || policy.set_activation(activation_id.as_str(), config, pair_loop);
+        let result = if channel_type == "feishu" {
+            registry.start_configured_feishu(&channel_id, runtime_config, install).await
+        } else {
+            registry.start_configured_webhook(&channel_id, runtime_config, install).await
+        };
+        return match result {
             Ok(()) => JsonRpcResponse::success(
                 request.id,
                 json!({"channel_id": channel_id.as_str(), "status": "started"}),
@@ -903,10 +904,24 @@ pub async fn handle_create(
         }
     }
 
-    if channel_type == "webhook" {
+    if matches!(channel_type.as_str(), "webhook" | "feishu") {
         let mut runtime_config = config.clone();
         inject_channel_secrets(&id, &mut runtime_config, &vault);
-        let result = if disabled {
+        let result = if channel_type == "feishu" {
+            if disabled {
+                registry.register_feishu(&channel_id, runtime_config, false).await.map(|_| "disabled")
+            } else {
+                match parse_channel_activation_policy(&channel_type, &runtime_config, &config) {
+                    Ok((config, pair_loop)) => {
+                        let id = channel_id.clone();
+                        registry.start_configured_feishu(&channel_id, runtime_config, move || {
+                            policy.set_activation(id.as_str(), config, pair_loop);
+                        }).await.map(|()| "started")
+                    }
+                    Err(error) => Err(ChannelError::ConfigError(error.to_string())),
+                }
+            }
+        } else if disabled {
             registry
                 .register_webhook(&channel_id, runtime_config, false)
                 .await
