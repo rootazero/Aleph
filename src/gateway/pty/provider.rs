@@ -27,8 +27,11 @@ use crate::capability::provider::{ProviderHandle, ProviderLifecycleError, Provid
 use super::provider_install::resolve_terminal_provider;
 use crate::config::TerminalConfig;
 
+mod idle;
 mod reconcile;
 use super::TerminalResidual;
+pub(crate) use idle::GenerationWork;
+use idle::{GenerationActivity, IDLE_STOP_WAIT};
 pub(crate) use reconcile::TerminalConfigReceipt;
 
 #[cfg(windows)]
@@ -134,6 +137,8 @@ struct Inner {
 
 struct State {
     enabled: bool,
+    idle_timeout_seconds: u32,
+    idle_stopping: bool,
     selected_revision: Option<String>,
     desired_revision: Option<String>,
     revision_pending: bool,
@@ -152,6 +157,7 @@ struct Candidate {
 
 struct Active {
     identity: Arc<()>,
+    activity: Arc<GenerationActivity>,
     generation: u64,
     ready: watch::Receiver<Option<Startup>>,
     finished: watch::Receiver<Option<CleanupEvidence>>,
@@ -160,6 +166,12 @@ struct Active {
     requests: mpsc::Sender<Queued>,
     capacity: Arc<Semaphore>,
     worker: JoinHandle<()>,
+}
+
+enum SpawnAdmission {
+    Ready(GenerationWork),
+    Starting(GenerationWork, watch::Receiver<Option<Startup>>),
+    IdleStop(u64, watch::Receiver<Option<CleanupEvidence>>),
 }
 
 impl TerminalProviderRuntime {
@@ -188,6 +200,8 @@ impl TerminalProviderRuntime {
                 notify: Box::new(notify),
                 state: Mutex::new(State {
                     enabled,
+                    idle_timeout_seconds: terminal.idle_timeout_seconds,
+                    idle_stopping: false,
                     selected_revision: terminal.provider_revision.clone(),
                     desired_revision: terminal.provider_revision.clone(),
                     revision_pending: false,
@@ -233,30 +247,27 @@ impl TerminalProviderRuntime {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) async fn ensure_ready(&self) -> Result<u64, TerminalProviderError> {
-        let mut ready = {
-            let mut state = self.inner.state();
-            let (provider, generation) = self.inner.provider.snapshot();
-            if !state.enabled {
-                return Err(TerminalProviderError::Disabled);
-            }
-            match provider {
-                ProviderState::Ready => return Ok(generation),
-                ProviderState::Starting => state
-                    .active
-                    .as_ref()
-                    .ok_or(TerminalProviderError::Unavailable(generation))?
-                    .ready
-                    .clone(),
-                ProviderState::Stopping | ProviderState::Disabled => {
-                    return Err(TerminalProviderError::Unavailable(generation))
+        self.ensure_spawn_ready()
+            .await
+            .map(|work| work.generation())
+    }
+
+    pub(crate) async fn ensure_spawn_ready(&self) -> Result<GenerationWork, TerminalProviderError> {
+        let mut idle_wait_until = None;
+        let (work, mut ready) = loop {
+            match self.spawn_admission()? {
+                SpawnAdmission::Ready(work) => return Ok(work),
+                SpawnAdmission::Starting(work, ready) => break (work, ready),
+                SpawnAdmission::IdleStop(generation, mut finished) => {
+                    let until =
+                        *idle_wait_until.get_or_insert_with(|| Instant::now() + IDLE_STOP_WAIT);
+                    time::timeout_at(until, finished.wait_for(Option::is_some))
+                        .await
+                        .map_err(|_| TerminalProviderError::Unavailable(generation))?
+                        .map_err(|_| TerminalProviderError::Unavailable(generation))?;
                 }
-                _ if state.candidate.is_some()
-                    || matches!(state.cleanup, Some(CleanupEvidence::Unconfirmed(_))) =>
-                {
-                    return Err(TerminalProviderError::Unavailable(generation));
-                }
-                _ => self.inner.start(&mut state, None)?.1,
             }
         };
         let outcome = time::timeout(CONFIG_WAIT, ready.wait_for(Option::is_some))
@@ -270,7 +281,70 @@ impl TerminalProviderRuntime {
             .provider
             .acquire_call(generation)
             .map_err(|_| TerminalProviderError::Unavailable(generation))?;
-        Ok(generation)
+        Ok(work)
+    }
+
+    fn spawn_admission(&self) -> Result<SpawnAdmission, TerminalProviderError> {
+        let mut state = self.inner.state();
+        let (provider, generation) = self.inner.provider.snapshot();
+        let unavailable = || TerminalProviderError::Unavailable(generation);
+        if !state.enabled {
+            return Err(TerminalProviderError::Disabled);
+        }
+        if state.idle_stopping {
+            let active = state
+                .active
+                .as_ref()
+                .filter(|active| active.generation == generation)
+                .ok_or_else(unavailable)?;
+            match active.finished.borrow().as_ref() {
+                Some(CleanupEvidence::Unconfirmed(_)) => return Err(unavailable()),
+                Some(_) => {}
+                None => {
+                    return Ok(SpawnAdmission::IdleStop(
+                        generation,
+                        active.finished.clone(),
+                    ))
+                }
+            }
+            state.idle_stopping = false;
+        }
+        match provider {
+            ProviderState::Ready => {
+                let active = self.admitted_active(&state, generation)?;
+                Ok(SpawnAdmission::Ready(active.activity.reserve(generation)))
+            }
+            ProviderState::Starting => {
+                let active = state.active.as_ref().ok_or_else(unavailable)?;
+                Ok(SpawnAdmission::Starting(
+                    active.activity.reserve(generation),
+                    active.ready.clone(),
+                ))
+            }
+            ProviderState::Stopping | ProviderState::Disabled => Err(unavailable()),
+            _ if state.candidate.is_some()
+                || matches!(state.cleanup, Some(CleanupEvidence::Unconfirmed(_))) =>
+            {
+                Err(unavailable())
+            }
+            _ => {
+                let (generation, ready) = self.inner.start(&mut state, None)?;
+                let active = state.active.as_ref().expect("started provider is owned");
+                Ok(SpawnAdmission::Starting(
+                    active.activity.reserve(generation),
+                    ready,
+                ))
+            }
+        }
+    }
+
+    pub(crate) fn reserve_work(
+        &self,
+        generation: u64,
+    ) -> Result<GenerationWork, TerminalProviderError> {
+        let state = self.inner.state();
+        let active = self.admitted_active(&state, generation)?;
+        Ok(active.activity.reserve(generation))
     }
 
     /// A caller may transfer this ticket to its own settlement task before
@@ -291,7 +365,8 @@ impl TerminalProviderRuntime {
             .clone()
             .try_acquire_owned()
             .map_err(|_| TerminalProviderError::Busy)?;
-        Self::enqueue(active, request, cancel, permit)
+        let work = active.activity.reserve(generation);
+        Self::enqueue(active, request, cancel, permit, work)
     }
 
     /// Await capacity for an accepted Core obligation before submitting its only request.
@@ -300,15 +375,19 @@ impl TerminalProviderRuntime {
         generation: u64,
         request: ProviderRequest,
     ) -> Result<TerminalRequestTicket, TerminalProviderError> {
-        let (capacity, stop) = {
+        let (capacity, stop, work) = {
             let state = self.inner.state();
             let active = self.admitted_active(&state, generation)?;
-            (active.capacity.clone(), active.stop.clone())
+            (
+                active.capacity.clone(),
+                active.stop.clone(),
+                active.activity.reserve(generation),
+            )
         };
         let permit = wait_for_cleanup_capacity(capacity, stop, generation).await?;
         let state = self.inner.state();
         let active = self.admitted_active(&state, generation)?;
-        Self::enqueue(active, request, CancellationToken::new(), permit)
+        Self::enqueue(active, request, CancellationToken::new(), permit, work)
     }
 
     fn admitted_active<'a>(
@@ -332,6 +411,7 @@ impl TerminalProviderRuntime {
         request: ProviderRequest,
         cancel: CancellationToken,
         permit: OwnedSemaphorePermit,
+        work: GenerationWork,
     ) -> Result<TerminalRequestTicket, TerminalProviderError> {
         let generation = active.generation;
         let (complete, result) = oneshot::channel();
@@ -344,6 +424,7 @@ impl TerminalProviderRuntime {
                 abandoned: abandoned.clone(),
                 complete,
                 permit,
+                work,
                 deadline: Instant::now() + REQUEST_WAIT,
             })
             .map_err(|_| TerminalProviderError::Unavailable(generation))?;
@@ -360,6 +441,10 @@ impl TerminalProviderRuntime {
         request: ProviderRequest,
         cancel: CancellationToken,
     ) -> Outcome {
+        if cancel.is_cancelled() {
+            return Err(TerminalProviderError::Cancelled);
+        }
+        let _work = self.reserve_work(generation)?;
         let outcome = self.submit(generation, request, cancel)?.wait().await;
         if matches!(outcome, Ok(_) | Err(TerminalProviderError::Rejected(_))) {
             self.inner
@@ -443,6 +528,7 @@ impl Inner {
         let active = self.spawn_instance(generation, source, None);
         let ready = active.ready.clone();
         state.cleanup = None;
+        state.idle_stopping = false;
         state.active = Some(active);
         Ok((generation, ready))
     }
@@ -472,6 +558,7 @@ impl Inner {
         let worker = tokio::spawn(instance.run(source, preflight));
         Active {
             identity,
+            activity: GenerationActivity::new(),
             generation,
             ready,
             finished,
@@ -508,29 +595,49 @@ impl Inner {
         }
     }
 
-    fn publish_ready(&self, generation: u64, revision: String, digest: [u8; 32]) -> bool {
+    fn publish_ready(
+        self: &Arc<Self>,
+        generation: u64,
+        revision: String,
+        digest: [u8; 32],
+    ) -> bool {
         let mut state = self.state();
         if !state.enabled || self.provider.snapshot() != (ProviderState::Starting, generation) {
             return false;
         }
-        self.provider
+        if self
+            .provider
             .with_ready_commit(generation, |_| {
                 state.active_revision = Some(revision);
                 state.active_digest = Some(digest);
                 Ok::<_, crate::capability::provider::ProviderCallError>(())
             })
-            .is_ok()
+            .is_err()
+        {
+            return false;
+        }
+        let active = state.active.as_ref().expect("ready provider is owned");
+        idle::monitor(self, active);
+        true
     }
 
     fn revoke(&self, generation: u64, ready: bool) {
         {
-            let _state = self.state();
+            let owner = self.state();
             let (state, current) = self.provider.snapshot();
             if current != generation {
                 return;
             }
             if matches!(state, ProviderState::Starting | ProviderState::Ready) {
                 let _ = self.provider.transition(ProviderState::Stopping);
+            }
+            if let Some(active) = owner
+                .active
+                .as_ref()
+                .filter(|active| active.generation == generation)
+            {
+                // A fault revokes observation without requesting a graceful stop.
+                active.activity.revoke();
             }
         }
         if ready {
@@ -627,6 +734,7 @@ struct Queued {
     abandoned: CancellationToken,
     complete: oneshot::Sender<Outcome>,
     permit: OwnedSemaphorePermit,
+    work: GenerationWork,
     deadline: Instant,
 }
 
@@ -1099,6 +1207,7 @@ struct Submitted {
     spawn_session: Option<String>,
     complete: oneshot::Sender<Outcome>,
     _permit: OwnedSemaphorePermit,
+    _work: GenerationWork,
     deadline: Instant,
 }
 
@@ -1209,6 +1318,7 @@ async fn write_requests(
             abandoned,
             complete,
             permit,
+            work,
             deadline,
         }) = queued
         else {
@@ -1228,6 +1338,7 @@ async fn write_requests(
             },
             complete,
             _permit: permit,
+            _work: work,
             deadline,
         });
         // The insertion precedes any possible write. Revocation shares the

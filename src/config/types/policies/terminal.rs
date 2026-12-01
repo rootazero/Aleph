@@ -47,9 +47,8 @@ use serde::{Deserialize, Serialize};
 ///   it is why `self_config` writes reaching this path always ask, at every
 ///   tier including `full` (`GATE_DECIDING_CONFIG_PATHS`).
 ///
-/// All three fields are live — see `reload_impact::LIVE_SUBSECTIONS`'s doc
-/// for the per-field liveness story, since "declared live" and "every field
-/// actually applies without a restart" are not the same claim.
+/// Terminal settings support live updates through the config write paths. See
+/// `reload_impact::LIVE_SUBSECTIONS` for how each setting is applied.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct TerminalConfig {
@@ -74,6 +73,11 @@ pub struct TerminalConfig {
     /// An installed revision ID. Omission follows the trusted installation default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider_revision: Option<String>,
+    /// Seconds to keep the provider running without sessions or in-flight work.
+    /// Zero disables automatic unloading.
+    #[serde(deserialize_with = "deserialize_idle_timeout_seconds")]
+    #[schemars(range(min = 0, max = MAX_IDLE_TIMEOUT_SECONDS))]
+    pub idle_timeout_seconds: u32,
     /// Provider-held scrollback per session.
     /// Applies to sessions started after a live patch; a session already
     /// running keeps the ring it was built with.
@@ -147,6 +151,21 @@ pub struct TerminalConfig {
     pub font_size_px: u32,
 }
 
+const MAX_IDLE_TIMEOUT_SECONDS: u32 = 86_400;
+
+fn deserialize_idle_timeout_seconds<'de, D>(deserializer: D) -> Result<u32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let seconds = u32::deserialize(deserializer)?;
+    if seconds > MAX_IDLE_TIMEOUT_SECONDS {
+        return Err(serde::de::Error::custom(format_args!(
+            "terminal idle_timeout_seconds must be between 0 and {MAX_IDLE_TIMEOUT_SECONDS}"
+        )));
+    }
+    Ok(seconds)
+}
+
 /// The pre-existing size, unchanged: bumping this default would shift every
 /// existing user's row count on upgrade, which is a separate decision from
 /// fixing the missing-icon default.
@@ -164,6 +183,7 @@ impl Default for TerminalConfig {
         Self {
             enabled: true,
             provider_revision: None,
+            idle_timeout_seconds: 60,
             scrollback_lines: 1000,
             max_sessions: 64,
             font_family: DEFAULT_TERMINAL_FONT_FAMILY.to_string(),

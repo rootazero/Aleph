@@ -339,6 +339,7 @@ pub(in crate::commands::start) fn register_config_handlers(
     server: &mut GatewayServer,
     config: Arc<tokio::sync::RwLock<alephcore::Config>>,
     config_patcher: Arc<alephcore::ConfigPatcher>,
+    terminal_source: Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>,
     event_bus: Arc<alephcore::gateway::event_bus::GatewayEventBus>,
     multi_registry: Option<Arc<alephcore::MultiProviderRegistry>>,
     shared_token_mgr: Arc<alephcore::gateway::security::SharedTokenManager>,
@@ -364,13 +365,18 @@ pub(in crate::commands::start) fn register_config_handlers(
     use alephcore::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, SERVICE_UNAVAILABLE};
 
     // Config CRUD
-    register_handler!(
-        server,
-        "config.get",
-        handle_get_full_config,
-        config,
-        shared_token_mgr
-    );
+    {
+        let config = Arc::clone(&config);
+        let vault = Arc::clone(&shared_token_mgr);
+        server.handlers_mut().register("config.get", move |req| {
+            handle_get_full_config(
+                req,
+                config.clone(),
+                vault.clone(),
+                Some(terminal_source.clone()),
+            )
+        });
+    }
     server.register_config_patch_handler(config_patcher.clone(), shared_token_mgr.clone());
 
     // Unified self-diagnosis engine over RPC — the daemon-side battery the
