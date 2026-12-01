@@ -7,6 +7,7 @@ use crate::providers::adapter::{ProviderResponse, RequestPayload};
 use crate::providers::AiProvider;
 use crate::session::in_process::InProcessActorSessionService;
 use crate::session::store::{migrate_add_session_events, SessionEventStore, SqliteEventStore};
+use crate::sync_primitives::AtomicU64;
 use crate::tools::runtime::{LoopTool, ToolResult};
 use crate::tools::service::{ToolDefinition, ToolError, ToolService};
 use serde_json::json;
@@ -1546,6 +1547,7 @@ async fn a_sync_childs_turn_started_never_reaches_the_parents_flow_channel() {
         Arc::new(crate::harness::NoopTraceSink),
         None,
         &tx,
+        Arc::new(AtomicU64::new(1)),
         false,
     );
     let tool = tool_with_run_sinks(&sinks, make_tracker());
@@ -1595,6 +1597,7 @@ async fn a_background_childs_turn_started_never_reaches_the_parents_flow_channel
         Arc::new(crate::harness::NoopTraceSink),
         None,
         &tx,
+        Arc::new(AtomicU64::new(1)),
         false,
     );
     let tracker = make_tracker();
@@ -1648,8 +1651,13 @@ async fn persisted_parent() -> (
     .unwrap();
     let probe = crate::gateway::execution_engine::PersistenceProbe::new(db.clone(), "parent-run");
     let (tx, _rx) = crate::orchestrator::flow_event_channel();
-    let sinks =
-        crate::gateway::execution_engine::RunTraceSinks::build(probe.sink(), None, &tx, false);
+    let sinks = crate::gateway::execution_engine::RunTraceSinks::build(
+        probe.sink(),
+        None,
+        &tx,
+        Arc::new(AtomicU64::new(1)),
+        false,
+    );
     (db, probe, sinks, tx)
 }
 

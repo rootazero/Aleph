@@ -47,7 +47,9 @@ pub struct SessionMap {
     /// session list, addressed by `session_key`, never by position.
     pub order: RwSignal<Vec<ConvId>>,
     /// Currently focused conversation. `None` = no tabs (boot).
-    pub active: RwSignal<Option<ConvId>>,
+    pub active: ReadSignal<Option<ConvId>>,
+    set_active: WriteSignal<Option<ConvId>>,
+    selection_revision: StoredValue<u64>,
     /// `run_id -> ConvId` routing table (Task 2).
     route: RwSignal<HashMap<String, ConvId>>,
     voice_receipts: StoredValue<VoiceReceipts>,
@@ -69,20 +71,12 @@ pub struct SessionMap {
     /// NOT authoritative: it only ever counted what THIS client happened to
     /// observe, which is why it leaked whenever a terminal frame went missing.
     running: RwSignal<HashMap<ConvId, usize>>,
-    /// Server-authoritative running state: maintained by `RunningSetChanged` events (or cold-load seed),
-    /// the set of backend `session_key`s with in-flight runs. The sole input source for the red dot — purely server-authoritative,
-    /// client refcounts are not consulted (eliminates false positives / false negatives).
-    ///
-    /// Since 2026-08-07 the server narrows both feeds to THIS user before they leave the process
-    /// (`event_visibility::EventVisibilityIndex::project_for` for the event, the same predicate inside
-    /// `gateway.metrics.run_concurrency` for the seed), so this is "my running sessions", not the
-    /// server's — byte-identical on a single-user box. An empty set is a real answer, not a dropped
-    /// frame; do not "optimise" the server into suppressing it, because [`Self::set_server_running`]'s
-    /// seq guard would then latch whatever dot was last lit.
+    /// Running session keys projected by the Gateway for this caller. The
+    /// indicators read this set and recovery uses the accepted version of it
+    /// to decide which runs to settle or follow.
     server_running: RwSignal<HashSet<String>>,
-    /// The last successfully applied `RunningSetChanged.seq`. Monotonically increasing; used to drop out-of-order / duplicate frames.
-    /// `0` = no events received yet (window where cold-load seed may apply).
-    server_seq: RwSignal<u64>,
+    running_epoch: StoredValue<Option<u64>>,
+    server_seq: StoredValue<Option<u64>>,
     /// Captures the app-root Owner, used to create background `ChatState` in a stable arena.
     owner: StoredValue<Owner>,
     /// Child Owner per background conversation, used on close to reclaim its signals (prevents per-switch leak).
@@ -101,16 +95,20 @@ impl SessionMap {
     #[must_use]
     pub fn new() -> Self {
         let owner = Owner::current().unwrap_or_default();
+        let (active, set_active) = signal(None);
         Self {
             live: RwSignal::new(HashMap::new()),
             meta: RwSignal::new(HashMap::new()),
             order: RwSignal::new(Vec::new()),
-            active: RwSignal::new(None),
+            active,
+            set_active,
+            selection_revision: StoredValue::new(0),
             route: RwSignal::new(HashMap::new()),
             voice_receipts: StoredValue::new(VoiceReceipts::default()),
             running: RwSignal::new(HashMap::new()),
             server_running: RwSignal::new(HashSet::new()),
-            server_seq: RwSignal::new(0),
+            running_epoch: StoredValue::new(None),
+            server_seq: StoredValue::new(None),
             owner: StoredValue::new(owner),
             owners: RwSignal::new(HashMap::new()),
             next_id: RwSignal::new(0),
@@ -237,6 +235,18 @@ impl SessionMap {
         self.active.get_untracked()
     }
 
+    pub(crate) fn selection_revision(&self) -> Option<u64> {
+        self.selection_revision.try_get_value()
+    }
+
+    fn select(&self, conv: Option<ConvId>) {
+        if self.active_conv() != conv {
+            self.selection_revision
+                .update_value(|revision| *revision += 1);
+            self.set_active.set(conv);
+        }
+    }
+
     #[must_use]
     pub fn meta(&self, conv: ConvId) -> Option<ConvMeta> {
         self.meta.with_untracked(|m| m.get(&conv).cloned())
@@ -270,7 +280,7 @@ impl SessionMap {
     /// background state while the group is visible.
     pub fn enter_team(&self, singleton: ChatState, team_id: String) {
         self.stash_active(singleton);
-        self.active.set(None);
+        self.select(None);
         singleton.clear_session();
         singleton.team_id.set(Some(team_id));
     }
@@ -304,7 +314,7 @@ impl SessionMap {
                 o.push(conv);
             }
         });
-        self.active.set(Some(conv));
+        self.select(Some(conv));
     }
 
     /// Close a conversation (discard its background state, meta, running, reclaim its child Owner). If active, focus the left neighbour.
@@ -341,11 +351,11 @@ impl SessionMap {
                 Some(next) => {
                     let bg = self.ensure_background(next);
                     singleton.restore_from(bg.capture_snapshot());
-                    self.active.set(Some(next));
+                    self.select(Some(next));
                 }
                 None => {
                     singleton.restore_from(Default::default());
-                    self.active.set(None);
+                    self.select(None);
                 }
             }
         }
@@ -448,6 +458,16 @@ impl SessionMap {
         self.route.with_untracked(|m| m.get(run_id).copied())
     }
 
+    pub(crate) fn routed_runs_for(&self, conv: ConvId) -> Vec<String> {
+        self.route.with_untracked(|routes| {
+            routes
+                .iter()
+                .filter(|(_, bound)| **bound == conv)
+                .map(|(run, _)| run.clone())
+                .collect()
+        })
+    }
+
     /// Reactive read of the double-bind witness — see `Self::running`.
     ///
     /// **Not** the answer to "is this session running": that is
@@ -485,42 +505,67 @@ impl SessionMap {
         })
     }
 
-    /// Update `server_running` with a `RunningSetChanged` event (seq monotonic guard).
-    ///
-    /// - `seq <= server_seq` (out-of-order / duplicate frame) -> silently discarded, preventing state flips.
-    /// - `seq > server_seq` -> advance `server_seq`, only write the signal when the set actually changes
-    ///   (avoiding unnecessary reactive refreshes).
-    pub fn set_server_running(&self, seq: u64, keys: HashSet<String>) {
-        if seq <= self.server_seq.get_untracked() {
-            return;
+    /// Rebase the sequence before the first update in a new connection epoch.
+    /// Keep showing the previous set until the Gateway supplies a new one.
+    pub fn begin_running_epoch(&self, epoch: u64) {
+        if self
+            .running_epoch
+            .get_value()
+            .is_none_or(|current| epoch > current)
+        {
+            self.running_epoch.set_value(Some(epoch));
+            self.server_seq.set_value(None);
         }
-        self.server_seq.set(seq);
-        if self.server_running.with_untracked(|cur| *cur != keys) {
+    }
+
+    pub(crate) fn running_sequence(&self) -> Option<u64> {
+        self.server_seq.get_value()
+    }
+
+    fn accept_running_sequence(&self, seq: u64) -> bool {
+        if self
+            .running_sequence()
+            .is_some_and(|accepted| seq <= accepted)
+        {
+            return false;
+        }
+        self.server_seq.set_value(Some(seq));
+        true
+    }
+
+    fn replace_server_running(&self, keys: HashSet<String>) {
+        if self
+            .server_running
+            .with_untracked(|current| *current != keys)
+        {
             self.server_running.set(keys);
         }
     }
 
-    /// Void the `RunningSetChanged` sequence baseline so the next seed applies
-    /// and the next frame is accepted whatever its `seq`.
-    ///
-    /// Call this on every (re)connect. `seq` orders frames **within one
-    /// connection** and carries no meaning across one: a restarted core
-    /// restarts its own counter at 0, so a client that kept the old baseline
-    /// discarded every frame the new process ever sent — the running dots
-    /// froze at the moment the old process died and never moved again, with
-    /// nothing logged anywhere. Even without a restart, frames sent while the
-    /// socket was down are simply gone, so the surviving baseline describes a
-    /// set the client can no longer reconstruct.
-    ///
-    /// It deliberately does NOT clear `server_running`. Blanking the set would
-    /// extinguish every dot for the duration of the re-seed round trip, which
-    /// reads as "all runs finished" — the opposite of the truth in the case
-    /// that matters (a long autonomous run that outlived the disconnect). The
-    /// stale set is left standing and corrected by the seed that follows.
-    pub fn reset_running_baseline(&self) {
-        if self.server_seq.get_untracked() != 0 {
-            self.server_seq.set(0);
+    /// Apply a newer `RunningSetChanged` from the current authorized ingress.
+    pub fn set_server_running(&self, seq: u64, keys: HashSet<String>) {
+        if self.accept_running_sequence(seq) {
+            self.replace_server_running(keys);
         }
+    }
+
+    /// Return the accepted set for recovery. An unversioned response that
+    /// crossed an accepted event needs to be fetched again.
+    pub fn merge_running_snapshot(
+        &self,
+        seq: Option<u64>,
+        keys: HashSet<String>,
+        sequence_before_request: Option<u64>,
+    ) -> Option<HashSet<String>> {
+        let apply = match seq {
+            Some(seq) => self.accept_running_sequence(seq),
+            None if self.running_sequence() == sequence_before_request => true,
+            None => return None,
+        };
+        if apply {
+            self.replace_server_running(keys);
+        }
+        Some(self.server_running.get_untracked())
     }
 
     /// Client-side run routes whose session `live` does not report as running,
@@ -540,9 +585,7 @@ impl SessionMap {
     /// died" — that is the first turn of a brand-new chat, whose row the
     /// server may not have written yet.
     ///
-    /// Pass a set taken from the server in the SAME breath (the
-    /// `run_concurrency` response), not `Self::server_running`: that signal
-    /// may still hold the pre-disconnect snapshot at the moment this runs.
+    /// Recovery supplies the accepted set from [`Self::merge_running_snapshot`].
     pub fn settle_runs_absent_from(&self, live: &HashSet<String>) -> Vec<(String, ConvId)> {
         let doomed: Vec<(String, ConvId)> = self.route.with_untracked(|routes| {
             routes
@@ -563,60 +606,6 @@ impl SessionMap {
         doomed
     }
 
-    /// The active session to hydrate after reconnect. Idle sessions need a fresh
-    /// transcript; live sessions need it when this client holds no run route.
-    ///
-    /// The mirror of [`Self::settle_runs_absent_from`], and the half that was
-    /// missing. A reconnect repaired only the negative direction: routes the
-    /// server no longer confirms were settled, so a dead run stopped holding
-    /// the composer on Stop. The positive direction had no exit at all — a run
-    /// the server IS driving on the conversation in front of the user, whose
-    /// `run_accepted` this client missed (it was offline; or the core restarted
-    /// and `resume_coordinator` re-triggered the run with a NEW id before any
-    /// client was back), has no route, so `resolve_target` drops every one of
-    /// its frames. The row's dot lights, the server streams the whole turn, and
-    /// the transcript does not move until the run ends. Re-hydrating on
-    /// `run.session_updated` cannot save it either: that path is deliberately
-    /// suppressed while the session is running.
-    ///
-    /// Scoped to the ACTIVE conversation because the repair it feeds
-    /// (`hydrate_and_follow`) writes into the singleton `ChatState`, which is
-    /// the active conversation's projection. A background conversation
-    /// re-hydrates when the user selects it, through that same call.
-    ///
-    /// Identity comes from [`Self::meta`], not from `ChatState::session_key`:
-    /// the map is what `conv_for_session_key` and the routing table already
-    /// read, so asking it keeps this from becoming a second answer to "which
-    /// session is this tab showing".
-    #[must_use]
-    pub fn rejoin_target(&self, live: &HashSet<String>) -> Option<String> {
-        let conv = self.active_conv()?;
-        let key = self.meta(conv)?.session_key?;
-        // An idle conversation also needs a fresh transcript: it may have
-        // completed while this socket was disconnected.
-        if !live.contains(&key) {
-            return Some(key);
-        }
-        // Already following a run in this conversation: the route is the thing
-        // being re-established, so holding one IS the answer.
-        let followed = self
-            .route
-            .with_untracked(|routes| routes.values().any(|c| *c == conv));
-        (!followed).then_some(key)
-    }
-
-    /// Cold-load fallback seed (from `run_concurrency` RPC, no event seq).
-    ///
-    /// Only applies when `server_seq == 0` (no `RunningSetChanged` events received yet),
-    /// ensuring the seed never overwrites an already-arrived update event state. Does not advance seq.
-    pub fn seed_server_running(&self, keys: HashSet<String>) {
-        if self.server_seq.get_untracked() == 0
-            && self.server_running.with_untracked(|cur| *cur != keys)
-        {
-            self.server_running.set(keys);
-        }
-    }
-
     /// Reactive read: whether a backend `session_key` is running (sole entry point for the sidebar row red dot).
     ///
     /// Purely server-authoritative: only reads `server_running`; client refcounts are not consulted.
@@ -627,6 +616,10 @@ impl SessionMap {
     #[must_use]
     pub fn is_running_session_key(&self, sk: &str) -> bool {
         self.server_running.with(|s| s.contains(sk))
+    }
+
+    pub(crate) fn is_running_session_key_untracked(&self, sk: &str) -> bool {
+        self.server_running.with_untracked(|s| s.contains(sk))
     }
 
     /// Reactive read: current count of server-authoritative running sessions VISIBLE TO THIS USER
@@ -884,19 +877,29 @@ mod tests {
     }
 
     #[test]
-    fn seed_applies_only_before_first_event() {
-        use std::collections::HashSet;
+    fn unversioned_snapshot_applies_when_the_sequence_stays_current() {
         with_owner(|| {
             let map = SessionMap::new();
-            map.seed_server_running(HashSet::from(["sess-cold".to_string()]));
-            assert!(map.is_running_session_key("sess-cold"), "cold seed applies");
-            // Once an event bumps seq, later seeds are ignored.
-            map.set_server_running(5, HashSet::new());
-            map.seed_server_running(HashSet::from(["sess-cold".to_string()]));
-            assert!(
-                !map.is_running_session_key("sess-cold"),
-                "seed ignored after event"
+            let cold = HashSet::from(["sess-cold".to_string()]);
+            assert_eq!(
+                map.merge_running_snapshot(None, cold.clone(), None),
+                Some(cold)
             );
+            assert!(map.is_running_session_key("sess-cold"));
+
+            map.set_server_running(5, HashSet::new());
+            let updated = HashSet::from(["sess-updated".to_string()]);
+            assert_eq!(
+                map.merge_running_snapshot(None, updated.clone(), None),
+                None
+            );
+            assert!(!map.is_running_session_key("sess-updated"));
+            assert_eq!(
+                map.merge_running_snapshot(None, updated.clone(), Some(5)),
+                Some(updated)
+            );
+            assert!(map.is_running_session_key("sess-updated"));
+            assert_eq!(map.running_sequence(), Some(5));
         });
     }
 
@@ -997,47 +1000,26 @@ mod tests {
         });
     }
 
-    /// The permanent freeze this baseline reset exists to prevent.
-    ///
-    /// `set_server_running` drops any frame whose `seq` is `<=` the highest it
-    /// has applied — right for reordering inside one connection, fatal across
-    /// one. A restarted core numbers its `RunningSetChanged` frames from 0
-    /// again, so **every** frame the new process ever sends is `<=` the old
-    /// process's last seq. The running dots froze at the moment the old
-    /// process died and never moved again, with nothing logged anywhere; the
-    /// cold-load seed could not repair it either, because that only applies
-    /// while `server_seq == 0`.
     #[test]
-    fn a_restarted_cores_first_frame_is_dropped_until_the_baseline_is_reset() {
+    fn running_epoch_preserves_dots_and_resets_sequence_only_once() {
         with_owner(|| {
             let map = SessionMap::new();
-
-            // Old connection got as far as seq 42.
+            map.begin_running_epoch(1);
             map.set_server_running(42, HashSet::from(["sess-old".to_string()]));
+            map.set_server_running(1, HashSet::from(["sess-new".to_string()]));
             assert!(map.is_running_session_key("sess-old"));
 
-            // Core restarts; its registry seq begins again at 1.
-            map.set_server_running(1, HashSet::from(["sess-new".to_string()]));
-            assert!(
-                !map.is_running_session_key("sess-new"),
-                "premise: without a reset the new process's frames are all discarded"
-            );
-
-            map.reset_running_baseline();
-            // The stale set is deliberately left standing until real data
-            // replaces it — blanking it would read as "all runs finished".
-            assert!(
-                map.is_running_session_key("sess-old"),
-                "resetting the baseline must not extinguish dots on its own"
-            );
-
-            // Both repair routes now work: the cold-load seed…
-            map.seed_server_running(HashSet::from(["sess-new".to_string()]));
+            map.begin_running_epoch(2);
+            assert!(map.is_running_session_key("sess-old"));
+            map.set_server_running(0, HashSet::from(["sess-new".to_string()]));
             assert!(map.is_running_session_key("sess-new"));
             assert!(!map.is_running_session_key("sess-old"));
-            // …and the next event, at the restarted core's low seq.
-            map.set_server_running(2, HashSet::from(["sess-newer".to_string()]));
-            assert!(map.is_running_session_key("sess-newer"));
+
+            map.begin_running_epoch(2);
+            map.begin_running_epoch(1);
+            map.set_server_running(0, HashSet::new());
+            assert_eq!(map.running_sequence(), Some(0));
+            assert!(map.is_running_session_key("sess-new"));
         });
     }
 
@@ -1120,59 +1102,6 @@ mod tests {
         });
     }
 
-    /// Reconnect hydrates idle sessions and reattaches unfollowed live runs.
-    #[test]
-    fn rejoin_target_restores_idle_or_unfollowed_live_sessions() {
-        with_owner(|| {
-            let map = SessionMap::new();
-            let singleton = ChatState::new();
-            let conv = map.adopt_session(singleton, "agent-a", "sess-a", || "A".into());
-
-            // Idle sessions still need the history snapshot after reconnect.
-            assert_eq!(
-                map.rejoin_target(&HashSet::new()).as_deref(),
-                Some("sess-a")
-            );
-
-            let live = HashSet::from(["sess-a".to_string()]);
-            assert_eq!(map.rejoin_target(&live).as_deref(), Some("sess-a"));
-
-            // Already following it: holding the route IS the answer, and
-            // re-hydrating would replace live tool rows with fallback bubbles.
-            map.bind_run("run-a", conv, Some("sess-a"));
-            assert_eq!(map.rejoin_target(&live), None);
-
-            // The route settling (a terminal frame, or the negative half of the
-            // repair) re-arms it — this is the crash-recovery shape: the core
-            // restarted and re-triggered the turn under a NEW run id.
-            map.settle_run("run-a");
-            assert_eq!(map.rejoin_target(&live).as_deref(), Some("sess-a"));
-        });
-    }
-
-    /// A conversation with no key is skipped, never joined: "I cannot tell"
-    /// must not read as "the server is running something here".
-    #[test]
-    fn rejoin_target_is_silent_for_a_conversation_with_no_session_key() {
-        with_owner(|| {
-            let map = SessionMap::new();
-            let singleton = ChatState::new();
-            map.start_new(singleton, "agent-a", "New chat");
-            let live = HashSet::from(["sess-a".to_string()]);
-            assert_eq!(map.rejoin_target(&live), None);
-        });
-    }
-
-    /// `bind_run` is idempotent on `run_id` (T2.8).
-    ///
-    /// Three call sites bind a run — the send response, the `run_accepted`
-    /// event arm, and the re-attach path — and each guards against the
-    /// others via `route_lookup` before calling. The guards are
-    /// defence-in-depth, not load-bearing: the method itself must not
-    /// double-count if a guard is ever removed. A duplicate `bind_run` for
-    /// the same `run_id` must leave `running_count_for(c) == 1`, not 2,
-    /// and a subsequent `settle_run` must clear the route and reduce the
-    /// count to 0 (not 1, which would leave a phantom dot).
     #[test]
     fn bind_run_called_twice_does_not_double_count_running() {
         with_owner(|| {

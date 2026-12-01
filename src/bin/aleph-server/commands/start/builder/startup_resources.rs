@@ -1,8 +1,15 @@
 use alephcore::capability::projection_host::ProjectionHost;
 use alephcore::error::AlephError;
+use alephcore::gateway::server::{GatewayError, GatewayRunControl, GatewayServer, GatewayShutdown};
 use alephcore::memory::runtime::MemoryRuntime;
 use alephcore::sync_primitives::Arc;
+use std::future::Future;
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
+use tokio::sync::Notify;
+
+use super::super::helpers::{wait_for_graceful_shutdown, ShutdownRequest};
+use crate::cli::Args;
 
 /// Keeps acquired startup resources reachable until common cleanup completes.
 pub(in crate::commands::start) struct StartupResources {
@@ -120,27 +127,38 @@ impl StartupResources {
 
     pub(in crate::commands::start) async fn run_gateway(
         &mut self,
-        server: &alephcore::gateway::GatewayServer,
-        shutdown: tokio::sync::oneshot::Receiver<()>,
-        desktop_ipc: Option<&std::path::Path>,
-    ) -> Result<(), alephcore::gateway::server::GatewayError> {
-        let (stop, gateway_shutdown) = tokio::sync::oneshot::channel();
-        let gateway = server.run_with_desktop_ipc(gateway_shutdown, desktop_ipc);
-        tokio::pin!(gateway);
-        tokio::select! {
-            result = &mut gateway => result,
-            _ = shutdown => {
-                if let Some(policy) = self.policy() {
-                    policy.stop_admission();
-                }
-                let _ = stop.send(());
-                let (result, terminal) = tokio::join!(gateway, self.shutdown_terminal());
-                if let Err(error) = terminal {
-                    tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
-                }
-                result
+        server: &GatewayServer,
+        desktop_ipc: Option<&Path>,
+        (shutdown, control): (GatewayShutdown, GatewayRunControl),
+        args: &Args,
+        daemon_shutdown: Arc<Notify>,
+    ) -> Result<(), GatewayError> {
+        let gateway = server.run_with_desktop_ipc_ready(control, desktop_ipc);
+        let request = Arc::new(ShutdownRequest::new(shutdown, self.policy()));
+        let desktop_rx = args
+            .desktop_shutdown_stdin
+            .then(|| request.spawn_desktop_reader());
+        let shutdown = wait_for_graceful_shutdown(args, daemon_shutdown, &request, desktop_rx);
+        tokio::pin!(gateway, shutdown);
+        let (result, terminal) = tokio::select! {
+            biased;
+            () = &mut shutdown => tokio::join!(gateway, self.shutdown_terminal()),
+            result = &mut gateway => {
+                // The desktop reader can cancel while this select is polling the Gateway.
+                // Finish the shutdown side effects even if serving returned in that poll.
+                let terminal = if request.finish_serving() {
+                    shutdown.await;
+                    self.shutdown_terminal().await
+                } else {
+                    Ok(())
+                };
+                (result, terminal)
             }
+        };
+        if let Err(error) = terminal {
+            tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
         }
+        result
     }
 
     pub(in crate::commands::start) fn install_a2a_registry(
@@ -198,6 +216,15 @@ impl StartupResources {
     }
 
     pub(in crate::commands::start) async fn cleanup(&mut self) -> Result<(), AlephError> {
+        self.cleanup_with_gateway_stop(std::future::ready(()), std::future::ready(()))
+            .await
+    }
+
+    pub(in crate::commands::start) async fn cleanup_with_gateway_stop(
+        &mut self,
+        quiesce_producers: impl Future<Output = ()>,
+        gateway_stop: impl Future<Output = ()>,
+    ) -> Result<(), AlephError> {
         if self.cleanup_called.load(Ordering::SeqCst) {
             return Ok(()); // Already cleaned up
         }
@@ -280,6 +307,8 @@ impl StartupResources {
         }
         let terminal_failure = self.shutdown_terminal().await.err();
         observation_failure = observation_failure.or(terminal_failure);
+        // Join the timers while Memory is available to their dispatch paths.
+        quiesce_producers.await;
         let failure = match &self.memory {
             Some(memory) => memory.stop().await.err(),
             None => None,
@@ -287,6 +316,9 @@ impl StartupResources {
         if let Some(policy) = &policy {
             policy.wait_for_idle().await;
         }
+        // A ready Gateway can now announce its stop while the hook's Runtime
+        // binding is still live. Startup-failure cleanup has no announcement.
+        gateway_stop.await;
         if !self.runtime_withdrawn {
             if let Some(host) = &self.projection_host {
                 if let Some(tree) = &self.ownership_tree {
@@ -435,6 +467,45 @@ mod tests {
                 .await,
             Err(A2AError::AgentUnreachable(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn gateway_stop_follows_worker_shutdown_and_precedes_runtime_withdrawal() {
+        use alephcore::capability::ownership::LifetimeScope;
+        use alephcore::capability::projection_host::ProjectionHost;
+        use alephcore::tools::registry::ToolHandlerRegistry;
+        use tokio::sync::oneshot;
+
+        let tree = Arc::new(OwnershipTree::new());
+        let host = ProjectionHost::mount(ToolHandlerRegistry::new(), tree.clone());
+        assert!(host.wait_until_ready().await);
+        let (alive, mut stopped) = oneshot::channel::<()>();
+        let mut resources = StartupResources::new();
+        resources.install_ownership_tree(tree.clone());
+        resources.install_projection_host(host);
+        resources.install_a2a_worker(tokio::spawn(async move {
+            let _alive = alive;
+            std::future::pending::<()>().await;
+        }));
+        let mut observed_stop = false;
+
+        let quiesced = std::cell::Cell::new(false);
+        resources
+            .cleanup_with_gateway_stop(async { quiesced.set(true) }, async {
+                assert!(quiesced.get());
+                assert_eq!(
+                    stopped.try_recv(),
+                    Err(oneshot::error::TryRecvError::Closed)
+                );
+                assert!(!tree.is_disposed(LifetimeScope::Runtime));
+                observed_stop = true;
+            })
+            .await
+            .unwrap();
+
+        assert!(observed_stop);
+        assert!(tree.is_disposed(LifetimeScope::Runtime));
+        resources.cleanup().await.unwrap();
     }
 
     struct ShutdownTool(alephcore::tools::service::ToolDefinition);

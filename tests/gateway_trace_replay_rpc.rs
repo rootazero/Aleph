@@ -80,6 +80,7 @@ async fn seed_db(n: usize) -> (TempDir, Arc<StateDatabase>) {
                 iteration: 0,
                 stream: AgentTraceTextKind::Final,
                 text: format!("payload-{i}"),
+                assistant_source_seq: None,
             },
         )
         .with_timestamp(base_ts + i);

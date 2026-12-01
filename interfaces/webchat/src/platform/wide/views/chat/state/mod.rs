@@ -889,6 +889,10 @@ pub struct ChatState {
     /// allocator shared with `archive_active_plan`: a plan capsule retiring
     /// into the transcript is not a send.
     pub sends: RwSignal<u64>,
+    /// Changes only when the live stream settles a run, including runs that
+    /// start and finish while the same history RPC is pending.
+    live_terminal: RwSignal<LiveTerminal>,
+    pub(crate) history_apply_revision: RwSignal<u64>,
     /// Team chat mode marker. `Some(team_id)` → render 3-pane team view; composer
     /// routes to teams.chat.send. `None` = single-agent chat (zero regression).
     /// NOTE (MVP): not persisted in SessionSnapshot — team mode is ephemeral and
@@ -936,7 +940,36 @@ impl Default for ChatState {
     }
 }
 
+#[derive(Default)]
+struct LiveTerminal {
+    revision: u64,
+    // Only the in-flight recovery owns the observed run IDs.
+    recovery: std::sync::Weak<TerminalRuns>,
+}
+
+pub(crate) type TerminalRuns = std::sync::Mutex<std::collections::HashSet<String>>;
+
 impl ChatState {
+    pub(crate) fn live_terminal_revision(&self) -> Option<u64> {
+        self.live_terminal
+            .try_with_untracked(|state| state.revision)
+    }
+
+    pub(crate) fn observe_recovery_terminals(&self) -> std::sync::Arc<TerminalRuns> {
+        let runs = std::sync::Arc::new(TerminalRuns::default());
+        self.live_terminal
+            .update(|state| state.recovery = std::sync::Arc::downgrade(&runs));
+        runs
+    }
+
+    pub(super) fn record_live_terminal(&self, run_id: &str) {
+        self.live_terminal.update(|state| {
+            state.revision = state.revision.wrapping_add(1);
+            if let Some(runs) = state.recovery.upgrade() {
+                runs.lock().unwrap().insert(run_id.to_owned());
+            }
+        });
+    }
     #[must_use]
     pub fn new() -> Self {
         Self {
@@ -981,6 +1014,8 @@ impl ChatState {
             pending_reattach: RwSignal::new(false),
             next_msg_id: RwSignal::new(0),
             sends: RwSignal::new(0),
+            live_terminal: RwSignal::new(LiveTerminal::default()),
+            history_apply_revision: RwSignal::new(0),
             team_id: RwSignal::new(None),
             team_members: RwSignal::new(Vec::new()),
             team_tasks: RwSignal::new(Vec::new()),
@@ -1042,6 +1077,17 @@ impl ChatState {
 
     /// Which sink trigger is calling — decides the archive gate.
     pub fn archive_active_plan(&self, gate: ArchiveGate) {
+        self.archive_plan(gate, None);
+    }
+
+    pub(crate) fn archive_scratchpad_plan(&self, run_id: &str, completion_seq: Option<u64>) {
+        let id = completion_seq
+            .filter(|_| !run_id.is_empty())
+            .map(|seq| format!("plan-archive-scratchpad-{}:{run_id}:{seq}", run_id.len()));
+        self.archive_plan(ArchiveGate::Activity, id);
+    }
+
+    fn archive_plan(&self, gate: ArchiveGate, archive_id: Option<String>) {
         let Some(p) = self.plan.get_untracked() else {
             return;
         };
@@ -1052,11 +1098,17 @@ impl ChatState {
         if !should {
             return; // leave the slot for the caller to overwrite/hide
         }
-        let seq = self.next_msg_id.get_untracked();
-        self.next_msg_id.set(seq + 1);
+        let id = archive_id.unwrap_or_else(|| {
+            let seq = self.next_msg_id.get_untracked();
+            self.next_msg_id.set(seq + 1);
+            format!("plan-archive-{seq}")
+        });
         self.messages.update(|msgs| {
+            if msgs.iter().any(|message| message.id == id) {
+                return;
+            }
             msgs.push(ChatMessage {
-                id: format!("plan-archive-{seq}"),
+                id,
                 role: "assistant".into(),
                 content: String::new(),
                 attachments: Vec::new(),
@@ -1272,7 +1324,7 @@ impl ChatState {
         &self,
         text: &str,
         attachments: &[PendingAttachment],
-    ) {
+    ) -> String {
         let seq = self.next_msg_id.get_untracked();
         self.next_msg_id.set(seq + 1);
         self.sends.update(|n| *n += 1);
@@ -1286,7 +1338,7 @@ impl ChatState {
             .collect();
         self.messages.update(|msgs| {
             msgs.push(ChatMessage {
-                id,
+                id: id.clone(),
                 role: "user".into(),
                 content: text.to_string(),
                 attachments: meta,
@@ -1310,6 +1362,26 @@ impl ChatState {
         // flagged phrasing) left the old red banner pinned above the transcript
         // until the session was cleared, reading as if the fix had failed.
         self.send_error.set(None);
+        id
+    }
+
+    pub(crate) fn bind_attachment_row(&self, row_id: &str, run_id: &str) {
+        self.messages.update(|messages| {
+            if let Some(row) = messages
+                .iter_mut()
+                .find(|row| row.id == row_id && !row.attachments.is_empty())
+            {
+                row.id = Self::attachment_row_id(run_id);
+            }
+        });
+    }
+
+    pub(crate) fn attachment_row_id(run_id: &str) -> String {
+        format!("user-run-{run_id}")
+    }
+
+    pub(crate) fn peer_message_row_id(seq: u64) -> String {
+        format!("peer-{seq}")
     }
 
     /// Append another human's message, live, from
@@ -1359,7 +1431,7 @@ impl ChatState {
                 && m.tool_calls.is_empty()
         }
 
-        let id = format!("peer-{seq}");
+        let id = Self::peer_message_row_id(seq);
         self.messages.update(|msgs| {
             if msgs.iter().any(|m| m.id == id) {
                 return;
@@ -1585,22 +1657,26 @@ impl ChatState {
     /// carrying the matching iteration tag — the live `assistant-{run_id}`
     /// bubble or an already-finalized `intermediate-{run_id}-{n}` bubble for
     /// this run — so late `text_emitted` events still land correctly.
-    pub fn set_step_text(&self, run_id: &str, iteration: usize, text: &str) {
+    /// Returns the updated row's position for the current replay.
+    pub fn set_step_text(&self, run_id: &str, iteration: usize, text: &str) -> Option<usize> {
         let assistant_id = format!("assistant-{run_id}");
         let intermediate_prefix = format!("intermediate-{run_id}-");
-        self.messages.update(|msgs| {
-            if let Some(m) = msgs.iter_mut().rev().find(|m| {
-                m.iteration == Some(iteration)
-                    && (m.id == assistant_id || m.id.starts_with(&intermediate_prefix))
-            }) {
-                m.content = text.to_string();
+        self.messages
+            .try_update(|msgs| {
+                let index = msgs.iter().rposition(|m| {
+                    m.iteration == Some(iteration)
+                        && (m.id == assistant_id || m.id.starts_with(&intermediate_prefix))
+                })?;
+                let row = &mut msgs[index];
+                row.content = text.to_string();
                 // Authoritative per-turn text has landed: lock this bubble so a
                 // late streamed `response_chunk` preview can't `push_str` a
                 // duplicate copy on top of it (the two arrive on independent
                 // async pipelines and can race).
-                m.text_finalized = true;
-            }
-        });
+                row.text_finalized = true;
+                Some(index)
+            })
+            .flatten()
     }
 
     /// Set model info on the current assistant message for the given run.

@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use futures_util::{SinkExt, StreamExt};
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::{client::IntoClientRequest, Message};
+use tokio_util::sync::CancellationToken;
 
 /// Default model requested in the handshake when `[voice.streaming] model` is
 /// unset. WhisperLive loads a model per client request (unless the server is
@@ -216,41 +217,55 @@ impl StreamingTranscriber for WhisperLiveStream {
 
         let (audio_tx, mut audio_rx) = mpsc::channel::<Vec<u8>>(64);
         let (delta_tx, delta_rx) = mpsc::channel::<TranscriptDelta>(64);
+        let cancellation = CancellationToken::new();
+        let stop = cancellation.clone();
         tokio::spawn(async move {
-            let mut dec = WhisperLiveDecoder::default();
-            loop {
-                tokio::select! {
-                    frame = audio_rx.recv() => match frame {
-                        Some(bytes) => {
-                            if sink.send(Message::Binary(bytes.into())).await.is_err() {
+            let run = async {
+                let mut dec = WhisperLiveDecoder::default();
+                loop {
+                    tokio::select! {
+                        frame = audio_rx.recv() => match frame {
+                            Some(bytes) => {
+                                if sink.send(Message::Binary(bytes.into())).await.is_err() {
+                                    break;
+                                }
+                            }
+                            None => {
+                                let _ = sink.send(Message::Binary(b"END_OF_AUDIO".to_vec().into())).await;
                                 break;
                             }
-                        }
-                        None => {
-                            let _ = sink.send(Message::Binary(b"END_OF_AUDIO".to_vec().into())).await;
-                            break;
-                        }
-                    },
-                    msg = stream.next() => match msg {
-                        Some(Ok(Message::Text(t))) => {
-                            if let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) {
-                                if let Some(d) = dec.push(&v) {
-                                    let fatal = d.error.is_some();
-                                    if delta_tx.send(d).await.is_err() || fatal {
-                                        // Fatal server status: stop bridging so the
-                                        // relay publishes its terminal closed event.
-                                        break;
+                        },
+                        msg = stream.next() => match msg {
+                            Some(Ok(Message::Text(t))) => {
+                                if let Ok(v) = serde_json::from_str::<serde_json::Value>(t.as_str()) {
+                                    if let Some(d) = dec.push(&v) {
+                                        let fatal = d.error.is_some();
+                                        if delta_tx.send(d).await.is_err() || fatal {
+                                            // Fatal server status: stop bridging so the
+                                            // relay publishes its terminal closed event.
+                                            break;
+                                        }
                                     }
                                 }
                             }
+                            Some(Ok(_)) => {}
+                            Some(Err(_)) | None => break,
                         }
-                        Some(Ok(_)) => {}
-                        Some(Err(_)) | None => break,
                     }
                 }
+            };
+            tokio::select! {
+                biased;
+                () = stop.cancelled() => {}
+                () = run => {}
             }
         });
-        Ok(StreamHandles { audio_tx, delta_rx })
+        Ok(StreamHandles {
+            audio_tx,
+            delta_rx,
+            finish: None,
+            cancellation,
+        })
     }
 }
 

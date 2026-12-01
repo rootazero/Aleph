@@ -3949,6 +3949,7 @@ mod tests {
         };
         let carrier = |turn_id, m| SessionEvent::SeedProvenance {
             turn_id,
+            source_run_id: None,
             telecom_provenance: m,
             at: 1,
         };

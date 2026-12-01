@@ -34,6 +34,7 @@ pub(super) async fn seed_session(
     session_id: &SessionId,
     input: FlowInput,
     origin: PersistedTelecomMarker,
+    source_run_id: Option<&str>,
 ) -> Result<(), FlowError> {
     match input {
         FlowInput::Prompt(text) => seed_prompt(service, session_id, text, origin).await,
@@ -41,7 +42,9 @@ pub(super) async fn seed_session(
         FlowInput::History { turns, prompt } => {
             seed_history(service, session_id, turns, prompt, origin).await
         }
-        FlowInput::Multimodal(msgs) => seed_multimodal(service, session_id, msgs, origin).await,
+        FlowInput::Multimodal(msgs) => {
+            seed_multimodal(service, session_id, msgs, origin, source_run_id).await
+        }
         FlowInput::PendingAttachments { .. } => Err(FlowError::Internal(
             "attachments must be resolved before session seeding".into(),
         )),
@@ -58,12 +61,14 @@ async fn emit_seed_provenance(
     session_id: &SessionId,
     turn_id: uuid::Uuid,
     origin: PersistedTelecomMarker,
+    source_run_id: Option<&str>,
 ) -> Result<(), FlowError> {
     service
         .emit_event(
             session_id,
             SessionEvent::SeedProvenance {
                 turn_id,
+                source_run_id: source_run_id.map(str::to_owned),
                 telecom_provenance: origin,
                 at: now_ms(),
             },
@@ -80,7 +85,7 @@ async fn seed_prompt(
     origin: PersistedTelecomMarker,
 ) -> Result<(), FlowError> {
     let turn_id = uuid::Uuid::new_v4();
-    emit_seed_provenance(service, session_id, turn_id, origin).await?;
+    emit_seed_provenance(service, session_id, turn_id, origin, None).await?;
     emit_user_message(
         service,
         session_id,
@@ -107,7 +112,7 @@ async fn seed_messages(
     for (i, content) in msgs.into_iter().enumerate() {
         if i == last {
             let turn_id = uuid::Uuid::new_v4();
-            emit_seed_provenance(service, session_id, turn_id, origin.clone()).await?;
+            emit_seed_provenance(service, session_id, turn_id, origin.clone(), None).await?;
             emit_user_message(service, session_id, turn_id, content).await?;
         } else {
             emit_message(service, session_id, content, true).await?;
@@ -172,7 +177,7 @@ async fn seed_history(
     // constructor (`SessionEvent::user_turn`, shared with the L0 fast path);
     // the seed's write shape — two `emit_event`s — is unchanged.
     let turn_id = uuid::Uuid::new_v4();
-    emit_seed_provenance(service, session_id, turn_id, origin).await?;
+    emit_seed_provenance(service, session_id, turn_id, origin, None).await?;
     for event in SessionEvent::user_turn(
         turn_id,
         MessageContent {
@@ -197,6 +202,7 @@ async fn seed_multimodal(
     session_id: &SessionId,
     msgs: Vec<MessageContent>,
     origin: PersistedTelecomMarker,
+    source_run_id: Option<&str>,
 ) -> Result<(), FlowError> {
     // Same turn framing as `History`'s trailing prompt: a multimodal
     // turn continues an existing conversation, so it must open its own
@@ -207,7 +213,11 @@ async fn seed_multimodal(
     // that precedes them all) binds the whole turn. Nothing to vouch for when
     // there is no message.
     if !msgs.is_empty() {
-        emit_seed_provenance(service, session_id, turn_id, origin).await?;
+        let source_run_id = match msgs.as_slice() {
+            [message] if !message.blocks.is_empty() => source_run_id,
+            _ => None,
+        };
+        emit_seed_provenance(service, session_id, turn_id, origin, source_run_id).await?;
     }
     service
         .emit_event(
@@ -376,6 +386,7 @@ mod tests {
                 prompt: "new turn".into(),
             },
             PersistedTelecomMarker::Ordinary,
+            None,
         )
         .await;
 

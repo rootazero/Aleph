@@ -25,6 +25,9 @@ pub struct RunConcurrencyMetrics {
     /// live — the two move together or a member's sidebar leaks or lies.
     #[serde(default)]
     pub running_sessions: Vec<String>,
+    /// Registry revision captured with `running_sessions` before visibility filtering.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub running_seq: Option<u64>,
     /// Messages parked in the per-session busy wait lanes — the backlog
     /// *behind* the run slots.
     #[serde(default)]
@@ -109,6 +112,7 @@ mod tests {
         }))
         .expect("parse");
         assert_eq!(m.run_concurrency.global_in_use, 2);
+        assert_eq!(m.running_seq, None);
         assert_eq!(m.busy_queue.total_waiting, 0);
         assert!(m.busy_queue.per_session.is_empty());
     }
@@ -164,6 +168,7 @@ mod tests {
                 }]),
             },
             running_sessions: vec!["agent:ops:main".into()],
+            running_seq: Some(7),
             busy_queue: BusyQueueMetrics {
                 total_waiting: 4,
                 per_session: vec![SessionQueueDepth {

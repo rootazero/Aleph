@@ -66,8 +66,11 @@ Pass `--mount classic --locale en-US --case <case>`. Use `--chrome` to select a 
 
 | Case | Required observation / 判据 |
 |------|-----------------------------|
-| `stream-healthy` | Loopback Deepgram relay, admitted PCM and visible transcript event, one Chat send, first Web Audio start before Chat terminal, two synthesis calls and zero batch requests. / 真实 Gateway 流式 relay 接纳 PCM、有字幕事件、单次提交、终态前开始播报、两段合成、零 WAV 请求。 |
+| `stream-healthy` | The loopback Deepgram-compatible relay admits PCM and delivers preview captions. The client receives `unsupported`, uploads one retained WAV, sends one Chat message, and starts the first of two spoken sentences before Chat completes. / 本地 Deepgram 兼容 relay 接纳 PCM 并送达预览。客户端收到 `unsupported` 后提交一次保留 WAV 和一条 Chat 消息，首句在 Chat 终态前开始播放。 |
 | `stream-empty`, `stream-late-ack` | Empty STT preview or delayed relay admissions with a usable preview. Exactly one retained WAV upload and one Chat send. / 空预览或有预览但接纳回执超时，两者各一次保留 WAV 识别与会话提交。 |
+| `stream-limit` | Feed 33 seconds of speech. Check the visible limit, 30 seconds of admitted PCM and retained WAV, and one Chat submission. / 输入 33 秒语音，检查上限提示、两路各 30 秒的 PCM 与 WAV，以及一次 Chat 提交。 |
+| `device-ended` | End the active track, verify graph and tracks are released, then reopen input. No partial audio reaches Chat. / 使活动轨道失效，验证释放采集图与轨道并能重新收音，部分录音不进入 Chat。 |
+| `playback-failed` | Force Web Audio start and media element playback to fail. Verify the caption remains and the overlay returns to Listening without entering Speaking. / 注入两种播放入口失败，验证字幕仍显示，界面回到聆听态且没有进入播放态。 |
 | `batch-empty` | One batch request with an empty provider reply and zero Chat/TTS requests. / 一次批量空结果，零会话和合成。 |
 | `permission`, `close-capture`, `cancel-stt` | Permission denial, late delivery of a real track, or late STT result. Verify released tracks and no Chat or synthesis. / 拒绝权限、关闭后才交付 track、关闭后才收到识别这三种情况，均检查轨道释放、无提交及合成。 |
 | `close-send`, `cancel-chat` | Close with the Chat receipt held or delivered. Require an abort for the exact received run and its cancelled terminal, zero TTS, and released tracks. / 回执被夹具暂扣或已交付时退出，只按收到的 run 中止并观察取消终态，无合成，轨道已释放。 |

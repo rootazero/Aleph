@@ -2,8 +2,7 @@
 //!
 //! Extracted verbatim from `agent_init/mod.rs`. These handlers are wired
 //! identically for both the real-execution and simulated branches, after the
-//! branch-specific setup completes. Registration order and the readiness
-//! signal are preserved exactly.
+//! branch-specific setup completes.
 
 use alephcore::sync_primitives::Arc;
 
@@ -145,7 +144,7 @@ pub(super) fn register_trace_handlers(
 }
 
 /// Register status/cancel/chat/agent.list/gateway.*/`trace.tool_output`
-/// handlers shared by both execution modes, then signal gateway readiness.
+/// handlers shared by both execution modes.
 /// `session_store` is cloned into each handler that needs it; the last consumer
 /// is `gateway.metrics.run_concurrency`, which narrows its session-key arrays to
 /// the caller (see that handler's doc).
@@ -388,15 +387,5 @@ pub(super) fn register_common_handlers(
         if !daemon {
             println!("  gateway.metrics.subagent_concurrency: wired");
         }
-    }
-
-    // G2: signal readiness. /ready returns 200 from this point onward;
-    // before this, it returns 503 so proxies don't route to a gateway
-    // whose handler tree is still being wired.
-    server
-        .ready
-        .store(true, std::sync::atomic::Ordering::Release);
-    if !daemon {
-        println!("  Gateway readiness: signaled (ready=true)");
     }
 }

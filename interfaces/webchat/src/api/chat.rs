@@ -98,6 +98,9 @@ pub struct ChatMessage {
     /// `gateway::handlers::chat::ChatMessage::author_user_id` on the wire.
     #[serde(default)]
     pub author_user_id: Option<String>,
+    /// Projected event sequence used to join room-member messages and assistant traces.
+    #[serde(default)]
+    pub source_seq: Option<u64>,
 }
 
 /// Response from chat.send

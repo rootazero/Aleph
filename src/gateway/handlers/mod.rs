@@ -963,13 +963,10 @@ impl HandlerRegistry {
         });
 
         // Team management handlers (placeholders — actual handlers wired with TeamStore in Gateway startup)
-        registry.register("teams.list", |req| async move {
-            JsonRpcResponse::error(
-                req.id,
-                INTERNAL_ERROR,
-                "teams.list requires TeamStore — wire in Gateway startup".to_string(),
-            )
-        });
+        registry.handlers.insert(
+            "teams.list".into(),
+            RegisteredHandler::Fallback("teams.list requires TeamStore — wire in Gateway startup"),
+        );
         registry.register("teams.get", |req| async move {
             JsonRpcResponse::error(
                 req.id,
@@ -998,13 +995,12 @@ impl HandlerRegistry {
                 "agents.teams requires TeamStore — wire in Gateway startup".to_string(),
             )
         });
-        registry.register("teams.list_tasks", |req| async move {
-            JsonRpcResponse::error(
-                req.id,
-                INTERNAL_ERROR,
-                "teams.list_tasks requires CoordTaskStore — wire in Gateway startup".to_string(),
-            )
-        });
+        registry.handlers.insert(
+            "teams.list_tasks".into(),
+            RegisteredHandler::Fallback(
+                "teams.list_tasks requires CoordTaskStore — wire in Gateway startup",
+            ),
+        );
         registry.register("teams.update_task", |req| async move {
             JsonRpcResponse::error(
                 req.id,
@@ -1359,7 +1355,12 @@ impl HandlerRegistry {
                     self.has_method(aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD),
                 );
             }
-            if self.has_method("teams.list") && self.has_method("teams.list_tasks") {
+            if ["teams.list", "teams.list_tasks"].iter().all(|method| {
+                matches!(
+                    self.handlers.get(*method),
+                    Some(RegisteredHandler::Plain(_))
+                )
+            }) {
                 panel_capabilities::project_teams(result);
             }
             if ["projects.list", "projects.get"].iter().all(|method| {
@@ -1434,6 +1435,74 @@ mod tests {
         assert!(registry.has_method("echo"));
         assert!(registry.has_method("version"));
         assert!(registry.has_method("panel.capabilities.snapshot"));
+    }
+
+    #[tokio::test]
+    async fn panel_snapshot_advertises_teams_only_when_both_handlers_are_mounted() {
+        use aleph_protocol::panel::{
+            PanelUiCapabilitySnapshot, PANEL_BUILTIN_NAMESPACE, PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
+        };
+
+        fn has_teams_tab(result: &serde_json::Value) -> bool {
+            let snapshot: PanelUiCapabilitySnapshot =
+                serde_json::from_value(result.clone()).unwrap();
+            snapshot.declarations.iter().any(|tab| {
+                tab.descriptor.key.plugin_id == PANEL_BUILTIN_NAMESPACE
+                    && tab.descriptor.key.tab_id == "teams"
+            })
+        }
+
+        for (has_list, has_list_tasks) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let mut registry = HandlerRegistry::new();
+            registry.register(PANEL_UI_CAPABILITY_SNAPSHOT_METHOD, |req| async move {
+                panel_capabilities::snapshot_response(
+                    req,
+                    PanelUiCapabilitySnapshot::new(1, Vec::new()),
+                )
+            });
+
+            for (method, mounted, fallback_message) in [
+                (
+                    "teams.list",
+                    has_list,
+                    "teams.list requires TeamStore — wire in Gateway startup",
+                ),
+                (
+                    "teams.list_tasks",
+                    has_list_tasks,
+                    "teams.list_tasks requires CoordTaskStore — wire in Gateway startup",
+                ),
+            ] {
+                if mounted {
+                    registry.register(method, move |req| async move {
+                        JsonRpcResponse::success(req.id, json!({"method": method}))
+                    });
+                }
+
+                assert!(registry.has_method(method));
+                let request = JsonRpcRequest::with_id(method, None, json!(method));
+                let response = registry.handle(&request).await;
+                assert_eq!(response.id, request.id);
+                if mounted {
+                    assert!(response.is_success());
+                    assert_eq!(response.result, Some(json!({"method": method})));
+                } else {
+                    assert!(response.result.is_none());
+                    let error = response.error.unwrap();
+                    assert_eq!(error.code, INTERNAL_ERROR);
+                    assert_eq!(error.message, fallback_message);
+                }
+            }
+
+            let request =
+                JsonRpcRequest::with_id(PANEL_UI_CAPABILITY_SNAPSHOT_METHOD, None, json!(1));
+            let response = registry.handle(&request).await;
+            assert!(response.is_success());
+            let result = response.result.unwrap();
+            assert_eq!(has_teams_tab(&result), has_list && has_list_tasks);
+        }
     }
 
     #[test]

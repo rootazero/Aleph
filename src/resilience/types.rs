@@ -552,6 +552,7 @@ mod tests {
                 iteration: 0,
                 stream: aleph_protocol::AgentTraceTextKind::Final,
                 text: "hello".to_string(),
+                assistant_source_seq: None,
             },
         );
 
@@ -569,6 +570,7 @@ mod tests {
             iteration: 0,
             stream: aleph_protocol::AgentTraceTextKind::Final,
             text: "payload".into(),
+            assistant_source_seq: None,
         };
         // rust-doctor-disable-next-line excessive-clone
         let now_stamped = TaskTrace::new("task-1", 0, event.clone());

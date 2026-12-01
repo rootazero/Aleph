@@ -480,6 +480,9 @@ pub enum SessionEvent {
     SeedProvenance {
         /// `turn_id` of the seed `UserMessage` this marker vouches for.
         turn_id: TurnId,
+        /// Gateway run receipt for a single attachment seed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_run_id: Option<String>,
         #[serde(
             default,
             skip_serializing_if = "crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::is_legacy"
@@ -1013,6 +1016,7 @@ pub(crate) mod fixtures {
                 "SeedProvenance",
                 SessionEvent::SeedProvenance {
                     turn_id: t,
+                    source_run_id: None,
                     telecom_provenance:
                         crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
                     at: 0,
@@ -1361,6 +1365,7 @@ mod tests {
         let t = uuid::Uuid::new_v4();
         let ev = SessionEvent::SeedProvenance {
             turn_id: t,
+            source_run_id: Some("attachment-run".into()),
             telecom_provenance: M::Ordinary,
             at: 7,
         };
@@ -1370,9 +1375,11 @@ mod tests {
             SessionEvent::SeedProvenance {
                 turn_id,
                 telecom_provenance,
+                source_run_id,
                 at,
             } => {
                 assert_eq!((turn_id, at), (t, 7));
+                assert_eq!(source_run_id.as_deref(), Some("attachment-run"));
                 assert!(matches!(telecom_provenance, M::Ordinary));
             }
             other => panic!("expected SeedProvenance, got {other:?}"),
@@ -1380,12 +1387,18 @@ mod tests {
         let bare = format!("{{\"type\":\"seed_provenance\",\"turn_id\":\"{t}\",\"at\":7}}");
         match serde_json::from_str::<SessionEvent>(&bare).unwrap() {
             SessionEvent::SeedProvenance {
-                telecom_provenance, ..
-            } => assert!(matches!(telecom_provenance, M::Legacy)),
+                telecom_provenance,
+                source_run_id,
+                ..
+            } => {
+                assert!(matches!(telecom_provenance, M::Legacy));
+                assert_eq!(source_run_id, None);
+            }
             other => panic!("expected SeedProvenance, got {other:?}"),
         }
         let legacy = SessionEvent::SeedProvenance {
             turn_id: t,
+            source_run_id: None,
             telecom_provenance: M::Legacy,
             at: 7,
         };

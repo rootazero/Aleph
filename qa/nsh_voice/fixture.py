@@ -13,9 +13,9 @@ import wave
 from nsh_panel_provider import response as chat_response
 
 RATE = 16_000
-VOICED_SECONDS = {"short": 0.8, "long": 8, "limit": 22}
+VOICED_SECONDS = {"short": 0.8, "long": 8, "limit": 22, "classic-limit": 33}
 TRANSCRIPT = "Fixture voice input."
-MAX_BODY = 2 * 1024 * 1024
+MAX_BODY = 12 * 1024 * 1024
 MAX_ATTEMPTS = 64
 ROUTES = {"/v1/messages": "chat", "/v1/audio/transcriptions": "stt", "/v1/audio/speech": "tts"}
 
@@ -61,7 +61,7 @@ class Provider(ThreadingHTTPServer):
         if queue_control is not None:
             (queue_control / "status.json").write_text('{"markers": []}\n', encoding="utf-8")
 
-    def admit_queue_request(self, body):
+    def admit_queue_request(self, body, attempt):
         """Attribute only the latest user turn, never a marker retained in Chat history."""
         if self.queue_control is None:
             return True
@@ -75,6 +75,7 @@ class Provider(ThreadingHTTPServer):
         if marker is None:
             return True
         with self.lock:
+            attempt["queue_marker"] = marker
             self.queue_markers.append(marker)
             temporary = self.queue_control / f"status-{threading.get_ident()}.tmp"
             temporary.write_text(json.dumps({"markers": self.queue_markers}) + "\n", encoding="utf-8")
@@ -144,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
                 mime, payload = "audio/mpeg", self.server.audio
             else:
                 body = json.loads(raw)
-                if not self.server.admit_queue_request(body):
+                if not self.server.admit_queue_request(body, row):
                     self.send_error(503)
                     return
                 # Reuse the S9 provider's deterministic reply without its artifact-tool branch.

@@ -92,13 +92,17 @@ class TestVoiceFixture(unittest.TestCase):
                 {'role': 'assistant', 'content': 'VOICE_QA_RUNNING'},
                 {'role': 'user', 'content': 'VOICE_QA_QUEUED_SUCCESSOR'},
             ]}
-            self.assertTrue(provider.admit_queue_request(body))
+            successor_attempt = {}
+            self.assertTrue(provider.admit_queue_request(body, successor_attempt))
+            self.assertEqual(successor_attempt, {'queue_marker': 'QUEUED_SUCCESSOR'})
             self.assertEqual(provider.queue_markers, ['QUEUED_SUCCESSOR'])
             self.assertEqual(json.loads((Path(tmp) / 'status.json').read_text()),
                              {'markers': ['QUEUED_SUCCESSOR']})
             (Path(tmp) / 'release-RUNNING').touch()
             body['messages'][-1]['content'] = 'VOICE_QA_SIBLING then VOICE_QA_RUNNING'
-            self.assertTrue(provider.admit_queue_request(body))
+            running_attempt = {}
+            self.assertTrue(provider.admit_queue_request(body, running_attempt))
+            self.assertEqual(running_attempt, {'queue_marker': 'RUNNING'})
             self.assertEqual(provider.queue_markers, ['QUEUED_SUCCESSOR', 'RUNNING'])
 
     def test_delayed_provider_marks_actual_inflight_request_before_reply(self):

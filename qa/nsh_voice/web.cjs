@@ -21,7 +21,7 @@ async function until(read, name, ms = 30000) {
   throw new Check(name);
 }
 
-function instrument({ socketPath, bypassSyntheticSignalProcessing, delayFrameAcks, holdCapture, holdChatReceipt }) {
+function instrument({ socketPath, bypassSyntheticSignalProcessing, delayFrameAcks, holdCapture, holdChatReceipt, failPlayback }) {
   const tracks = [], sockets = [], stopStates = [];
   const trackIds = new WeakMap();
   let release;
@@ -35,6 +35,13 @@ function instrument({ socketPath, bypassSyntheticSignalProcessing, delayFrameAck
     snapshot: () => ({ ...state, live: tracks.filter((track) => track.readyState === 'live').length,
       trackStates: tracks.map((track, index) => ({ index, state: track.readyState })), stopStates: [...stopStates] }),
     release,
+    endInput: () => {
+      const track = tracks.findLast((candidate) => candidate.readyState === 'live');
+      if (!track) return false;
+      track.stop();
+      track.dispatchEvent(new Event('ended'));
+      return true;
+    },
     close: () => {
       const socket = sockets.findLast((s) => s.readyState === WebSocket.OPEN && new URL(s.url).pathname === socketPath);
       if (!socket) return false;
@@ -107,7 +114,11 @@ function instrument({ socketPath, bypassSyntheticSignalProcessing, delayFrameAck
   // Chromium implements start() on the buffer source itself, not just on its parent.
   const start = bufferSource.start;
   const stop = scheduledSource.stop;
+  if (failPlayback) {
+    HTMLMediaElement.prototype.play = () => Promise.reject(new DOMException('Fixture output failure', 'NotSupportedError'));
+  }
   bufferSource.start = function (...args) {
+    if (failPlayback) throw new DOMException('Fixture output failure', 'InvalidStateError');
     start.apply(this, args);
     state.playback++;
     state.decodedFrames += this.buffer?.length ?? 0;
@@ -298,7 +309,11 @@ async function classicSuccessfulTurn(page, rows, before, playbackTimes, badge, f
 
 async function classicStreaming(page, rows, fixture, operator, playbackTimes) {
   const voice = await startClassic(page);
-  const turn = await until(() => streamingTurn(rows(), operator, fixture.reply_fingerprint, fixture.case), 'classic_stream_recognition_and_playback');
+  const turn = await until(() => streamingTurn(rows(), operator, fixture.reply_fingerprint, fixture.case),
+    'classic_stream_recognition_and_playback', fixture.case === 'stream-limit' ? 45000 : 30000);
+  if (fixture.case === 'stream-limit') {
+    await voice.getByText('Voice capture reached the 30-second limit', { exact: true }).waitFor();
+  }
   await until(async () => (await snapshot(page)).ended === turn.synthesis.length, 'classic_stream_playback_ended');
   await closeClassic(voice, page);
   check(playbackTimes.length === turn.synthesis.length, 'classic_stream_playback_count');
@@ -321,6 +336,14 @@ async function classicStreaming(page, rows, fixture, operator, playbackTimes) {
     check(sentFrames.at(-1).at <= turn.stt.at,
       `classic_fallback_after_last_stream_frame ${JSON.stringify(order)}`);
   }
+  if (fixture.case === 'stream-limit') {
+    const admittedBytes = sentFrames.reduce((total, frame) => {
+      check(replies(rows(), frame)[0]?.audioAdmission === true, 'classic_limit_all_frames_admitted');
+      return total + frame.streamPcmBytes;
+    }, 0);
+    check(admittedBytes === 30 * 16000 * 2 && turn.stt.inputPcmBytes === 30 * turn.stt.inputSampleRate * 2,
+      'classic_limit_same_30_second_interval_in_stream_and_wav');
+  }
   return { batch_uploads: Number(Boolean(turn.stt)), preview: Boolean(turn.preview), chat_sends: 1,
     admitted_frames: sentFrames.filter((frame) => replies(rows(), frame)[0]?.audioAdmission === true).length,
     synthesis_calls: turn.synthesis.length, first_playback_relative_to_terminal_ms: playbackTimes[0] - turn.terminal.at,
@@ -330,6 +353,39 @@ async function classicStreaming(page, rows, fixture, operator, playbackTimes) {
 async function classicNegative(page, rows, fixture, operator) {
   const voice = await startClassic(page);
   let send, accepted;
+  if (fixture.case === 'device-ended') {
+    await until(async () => (await snapshot(page)).captureGraph === 1, 'classic_live_capture_graph');
+    check(await page.evaluate(() => window.__voiceQa.endInput()), 'classic_simulate_external_input_end');
+    await voice.getByText('The microphone disconnected.', { exact: false }).waitFor();
+    await until(async () => {
+      const state = await snapshot(page);
+      return state.live === 0 && state.contextCloses > 0;
+    }, 'classic_input_end_releases_capture_graph');
+    await closeClassic(voice, page);
+    const successor = await startClassic(page);
+    await until(async () => (await snapshot(page)).captureGraph === 2, 'classic_device_end_retry_reopens_mic');
+    await closeClassic(successor, page);
+    check(!requests(rows(), 'voice.transcribe').length && !requests(rows(), 'chat.send').length,
+      'classic_device_end_does_not_send_partial_audio');
+    return { tracks_released: true, successor_capture: true };
+  }
+  if (fixture.case === 'playback-failed') {
+    const spokenPhase = voice.getByText('Speaking · start talking to interrupt', { exact: true });
+    await page.evaluate(() => {
+      const voice = document.querySelector('.voice-stage');
+      window.__voiceQaSawSpeaking = false;
+      new MutationObserver(() => {
+        if (voice.textContent.includes('Speaking · start talking to interrupt')) window.__voiceQaSawSpeaking = true;
+      }).observe(voice, { subtree: true, characterData: true, childList: true });
+    });
+    await until(() => classicTurn(rows(), operator, fixture.reply_fingerprint), 'classic_audio_reply_before_output_error');
+    await voice.getByText('Listening', { exact: true }).waitFor();
+    check(!await spokenPhase.isVisible() && !await page.evaluate(() => window.__voiceQaSawSpeaking) &&
+      (await snapshot(page)).playback === 0, 'classic_failed_output_does_not_enter_speaking');
+    await voice.getByText('PHASE9_RUNTIME_PROOF', { exact: true }).waitFor();
+    await closeClassic(voice, page);
+    return { tracks_released: true, caption_visible: true, scheduled_starts: 0 };
+  }
   if (['close-playback', 'barge-in'].includes(fixture.case)) {
     await until(async () => (await snapshot(page)).playback === 1, 'classic_playback_active');
     await closeClassic(voice, page);
@@ -519,6 +575,7 @@ async function run(fixturePath) {
       socketPath: classic ? '/ws' : '/v1/ws', bypassSyntheticSignalProcessing: classic || fixture.case === 'limit',
       delayFrameAcks: fixture.case === 'stream-late-ack', holdCapture: fixture.case === 'close-capture',
       holdChatReceipt: ['close-send', 'disconnect-send'].includes(fixture.case),
+      failPlayback: fixture.case === 'playback-failed',
     });
     wire = observe(page, fixture.origin, classic);
     if (classic) {

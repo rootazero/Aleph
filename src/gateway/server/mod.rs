@@ -25,12 +25,17 @@ mod probe;
 use super::control_plane::create_control_plane_router;
 use super::openai_api::{openai_routes, OpenAiApiState};
 use crate::capability::tool_adapters::TerminalCapabilitySource;
-use crate::sync_primitives::Arc;
+use crate::sync_primitives::{Arc, AtomicBool, Mutex, Ordering, PoisonError};
 use axum::{routing::get, Router};
 use std::collections::HashMap;
 use std::net::SocketAddr;
+use std::path::Path;
 use std::time::{Duration, Instant};
-use tokio::sync::RwLock;
+use tokio::{
+    sync::{oneshot, RwLock},
+    task::{JoinHandle, JoinSet},
+};
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use super::event_bus::{GatewayEventBus, TopicEvent};
@@ -110,6 +115,14 @@ pub struct ConnectionState {
     pub verified_user: Option<String>,
     /// Non-secret row ID from the exact credential revalidated at handshake.
     pub(crate) verified_device_token_id: Option<String>,
+    /// Cancels connection-owned STT, including an open still in progress.
+    pub(crate) voice_stream_lifetime: tokio_util::sync::CancellationToken,
+}
+
+impl Drop for ConnectionState {
+    fn drop(&mut self) {
+        self.voice_stream_lifetime.cancel();
+    }
 }
 
 impl ConnectionState {
@@ -151,6 +164,7 @@ impl ConnectionState {
             caller_user: None,
             verified_user: None,
             verified_device_token_id: None,
+            voice_stream_lifetime: tokio_util::sync::CancellationToken::new(),
         }
     }
 }
@@ -231,8 +245,7 @@ pub struct GatewaySharedState {
     /// True when the gateway terminates TLS in-process (native tiers). Every
     /// connection is then secure regardless of forwarding headers.
     pub tls_enabled: bool,
-    /// Readiness flag — flipped to true after `agent_init.rs` completes
-    /// phase-2 wiring. Read by `/ready` HTTP probe.
+    /// True while all required listeners are serving. Read by the `/ready` HTTP probe.
     pub ready: Arc<crate::sync_primitives::AtomicBool>,
     /// Per-process instance identifier (UUID v4). Stable for the lifetime
     /// of the server; regenerated on every restart. Clients use it to
@@ -438,9 +451,10 @@ pub struct GatewayServer {
     /// Unix epoch seconds captured at construction. Sibling of `start_time`
     /// in JSON-serializable form.
     pub started_at_unix: i64,
-    /// Readiness flag — flipped to true after boot phase-2 completes.
+    /// Readiness flag published after all configured listeners bind.
     /// Read by `/ready` HTTP probe.
-    pub ready: Arc<crate::sync_primitives::AtomicBool>,
+    pub ready: Arc<AtomicBool>,
+    run_slot: Arc<tokio::sync::Mutex<()>>,
     /// Optional A2A server state (set during startup if A2A is enabled)
     a2a_state: Option<Arc<crate::a2a::adapter::server::A2AServerState>>,
     /// Execution adapter for OpenAI-compatible agent completions
@@ -575,7 +589,8 @@ impl GatewayServer {
             start_time: Instant::now(),
             instance_id: uuid::Uuid::new_v4().to_string(),
             started_at_unix: chrono::Utc::now().timestamp(),
-            ready: Arc::new(crate::sync_primitives::AtomicBool::new(false)),
+            ready: Arc::new(AtomicBool::new(false)),
+            run_slot: Arc::default(),
             a2a_state: None,
             execution_adapter: None,
             openai_agent_registry: None,
@@ -642,7 +657,8 @@ impl GatewayServer {
             start_time: Instant::now(),
             instance_id: uuid::Uuid::new_v4().to_string(),
             started_at_unix: chrono::Utc::now().timestamp(),
-            ready: Arc::new(crate::sync_primitives::AtomicBool::new(false)),
+            ready: Arc::new(AtomicBool::new(false)),
+            run_slot: Arc::default(),
             a2a_state: None,
             execution_adapter: None,
             openai_agent_registry: None,
@@ -1318,80 +1334,49 @@ impl GatewayServer {
         router.layer(SecurityHeadersLayer::new())
     }
 
-    /// Spawn background tasks for rate limiter pruning and tick heartbeat.
-    ///
-    /// Call this once before the server starts accepting connections.
-    /// The spawned tasks run until the tokio runtime shuts down.
-    fn spawn_background_tasks(&self) {
-        // Background: prune stale rate-limiter entries every 60s
+    fn spawn_background_tasks(
+        &self,
+        stop: CancellationToken,
+        run_slot: ServingSlot,
+    ) -> JoinSet<()> {
+        let mut tasks = JoinSet::new();
+        let prune_interval = Duration::from_secs(60);
+
         let rl = self.rate_limiter.clone();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(60));
-            loop {
-                interval.tick().await;
-                rl.prune_stale(Duration::from_secs(300));
-            }
+        spawn_maintenance_worker(&mut tasks, &stop, &run_slot, prune_interval, move || {
+            rl.prune_stale(Duration::from_secs(300));
         });
 
-        // Background: prune stale idempotency entries every 60s
         let ig = self.idempotency_guard.clone();
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(60));
-            loop {
-                interval.tick().await;
-                let pruned = ig.prune();
-                if pruned > 0 {
-                    debug!("Pruned {} expired idempotency entries", pruned);
-                }
+        spawn_maintenance_worker(&mut tasks, &stop, &run_slot, prune_interval, move || {
+            let pruned = ig.prune();
+            if pruned > 0 {
+                debug!("Pruned {} expired idempotency entries", pruned);
             }
         });
 
-        // Background: prune settled request-lifecycle entries every 60s.
-        //
-        // `MetricsService::call` inserts one `RequestStateData` per JSON-RPC
-        // request and only ever transitions it to a terminal state — nothing
-        // removes it. `cleanup` was written, tested and then never called from
-        // production, so the map grew one entry per RPC for the whole process
-        // lifetime while both of its siblings above were pruned. A single
-        // `voice.stream.audio` mic session is ~5 req/s, so this was tens of MB
-        // a day of monotonic heap growth in a daemon designed to run for weeks,
-        // with no error and no gauge that would show it.
-        //
-        // The handle is resolved on every tick, not captured here: the
-        // registry is installed by `MiddlewareChain::new` inside
-        // `build_router`, and this function is not ordered against it. A
-        // captured `Option` would freeze whatever was true at spawn time and
-        // could silently prune nothing forever.
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(60));
-            loop {
-                interval.tick().await;
-                let Some(reg) = crate::gateway::middleware::request_state::get_global_registry()
-                else {
-                    continue; // chain not built yet — nothing has been inserted either
-                };
-                // Retention comparable to the idempotency window above. This
-                // only removes entries that already reached a terminal state,
-                // and `remove` deliberately does not decrement terminal
-                // counters — so `snapshot().completed` / `.failed` stay
-                // cumulative-since-boot, which is what the `/metrics` counters
-                // promise. Pruning must not, and does not, walk them back.
-                let pruned = reg.cleanup(300_000);
-                if pruned > 0 {
-                    debug!("Pruned {} settled request-state entries", pruned);
-                }
+        spawn_maintenance_worker(&mut tasks, &stop, &run_slot, prune_interval, || {
+            // Resolve the registry on each tick so this worker sees the installed chain.
+            let Some(reg) = crate::gateway::middleware::request_state::get_global_registry() else {
+                return;
+            };
+            // Age settled entries without changing cumulative request metrics.
+            let pruned = reg.cleanup(300_000);
+            if pruned > 0 {
+                debug!("Pruned {} settled request-state entries", pruned);
             }
         });
 
-        // Background: tick heartbeat every 10s
         let eb = self.event_bus.clone();
         let sv = self.state_versions.clone();
         let pr = self.presence.clone();
         let st = self.start_time;
-        tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_secs(10));
-            loop {
-                interval.tick().await;
+        spawn_maintenance_worker(
+            &mut tasks,
+            &stop,
+            &run_slot,
+            Duration::from_secs(10),
+            move || {
                 let _ = eb.publish_json(&TopicEvent::new(
                     "system.tick",
                     serde_json::json!({
@@ -1401,8 +1386,9 @@ impl GatewayServer {
                         "uptime_ms": st.elapsed().as_millis() as u64,
                     }),
                 ));
-            }
-        });
+            },
+        );
+        tasks
     }
 
     /// Refuse to boot if the gateway would serve plaintext to the network, and
@@ -1453,218 +1439,431 @@ impl GatewayServer {
         }
     }
 
-    /// Run the Gateway server
-    ///
-    /// This method runs indefinitely, accepting new connections and
-    /// processing messages. Each connection is handled in its own task.
+    /// Run the Gateway server until serving ends or the future is dropped.
     pub async fn run(&self) -> Result<(), GatewayError> {
-        self.spawn_background_tasks();
-        self.check_network_exposure()?;
-
-        // Native TLS tiers terminate in-process via axum-server's own listener;
-        // plaintext binds its own listener below and stays on axum::serve. The
-        // bind is deliberately *not* hoisted above this branch — axum-server
-        // binds `self.addr` itself inside `.serve()`, so pre-binding here too
-        // would double-bind the port and fail with "address already in use".
-        if self.config.tls_enabled {
-            install_ring_provider();
-            let tls_cfg = crate::gateway::config::GatewayTlsConfig {
-                enabled: self.config.tls_enabled,
-                cert_path: self.config.tls_cert_path.clone(),
-                key_path: self.config.tls_key_path.clone(),
-                san: self.config.tls_san.clone(),
-            };
-            let tls_dir = crate::utils::paths::get_data_dir()
-                .map_err(|e| GatewayError::ConnectionError(format!("data dir: {e}")))?
-                .join("tls");
-            let (cert_pem, key_pem, fp) = crate::gateway::tls::load_or_generate(&tls_cfg, &tls_dir)
-                .await
-                .map_err(|e| GatewayError::ConnectionError(format!("TLS material: {e}")))?;
-            info!(
-                "Aleph listening on https://{} (wss:// on /ws), cert fp {fp}",
-                self.addr
-            );
-            let tls = axum_server::tls_rustls::RustlsConfig::from_pem(cert_pem, key_pem)
-                .await
-                .map_err(|e| GatewayError::ConnectionError(format!("rustls config: {e}")))?;
-            let stop = tokio_util::sync::CancellationToken::new();
-            let _stop_on_drop = stop.clone().drop_guard();
-            let router = self.network_router(self.build_shared_state(), stop, true);
-            axum_server::bind_rustls(self.addr, tls)
-                .serve(router.into_make_service_with_connect_info::<SocketAddr>())
-                .await
-                .map_err(|e| GatewayError::ConnectionError(e.to_string()))?;
-            return Ok(());
-        }
-
-        let listener = tokio::net::TcpListener::bind(&self.addr)
-            .await
-            .map_err(|e| GatewayError::BindFailed {
-                addr: self.addr,
-                source: e,
-            })?;
-        info!("Aleph listening on http://{}", self.addr);
-        let stop = tokio_util::sync::CancellationToken::new();
-        let _stop_on_drop = stop.clone().drop_guard();
-        let router = self.network_router(self.build_shared_state(), stop, false);
-        axum::serve(
-            listener,
-            router.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .await
-        .map_err(|e| GatewayError::ConnectionError(e.to_string()))?;
-        Ok(())
+        let (_stop, shutdown) = oneshot::channel();
+        self.run_until_shutdown(shutdown).await
     }
 
-    /// Serve the existing network routes and an explicitly enabled, read-only local endpoint.
-    pub async fn run_with_desktop_ipc(
-        &self,
-        shutdown: tokio::sync::oneshot::Receiver<()>,
-        endpoint: Option<&std::path::Path>,
-    ) -> Result<(), GatewayError> {
-        let Some(endpoint) = endpoint else {
-            return self.run_until_shutdown(shutdown).await;
-        };
-        #[cfg(not(any(unix, windows)))]
-        let _ = endpoint;
-        #[cfg(any(unix, windows))]
-        if aleph_client::local_ipc::AVAILABLE {
-            return self.run_local_endpoint(shutdown, endpoint).await;
-        }
-        Err(GatewayError::ConnectionError(
-            "Desktop IPC is unavailable on this platform".into(),
-        ))
-    }
-
-    #[cfg(any(unix, windows))]
-    async fn run_local_endpoint(
-        &self,
-        mut shutdown: tokio::sync::oneshot::Receiver<()>,
-        endpoint: &std::path::Path,
-    ) -> Result<(), GatewayError> {
-        use connection::local_ipc;
-        self.check_network_exposure()?;
-        let endpoint = local_ipc::bind(endpoint).map_err(|error| {
-            GatewayError::ConnectionError(format!("Desktop IPC bind failed: {error}"))
-        })?;
-        let state = self.build_shared_state();
-        self.spawn_background_tasks();
-
-        let stop = tokio_util::sync::CancellationToken::new();
-        let (stop_network, network_shutdown) = tokio::sync::oneshot::channel();
-        let network = self.run_network(state.clone(), network_shutdown);
-        // The local task owns admitted peers through cleanup. Dropping this
-        // future signals shutdown rather than aborting their cleanup futures.
-        let _stop_on_drop = stop.clone().drop_guard();
-        let mut local = tokio::spawn(local_ipc::serve(endpoint, state, stop.clone()));
-        tokio::pin!(network);
-        let (network_result, local_result) = tokio::select! {
-            _ = &mut shutdown => {
-                stop.cancel();
-                let _ = stop_network.send(());
-                tokio::join!(network, local)
-            }
-            result = &mut network => {
-                stop.cancel();
-                (result, local.await)
-            }
-            result = &mut local => {
-                let _ = stop_network.send(());
-                (network.await, result)
-            }
-        };
-        network_result.and(
-            local_result
-                .map_err(std::io::Error::other)
-                .and_then(|result| result)
-                .map_err(|error| {
-                    GatewayError::ConnectionError(format!("Desktop IPC listener failed: {error}"))
-                }),
-        )
-    }
-
-    /// Run the server with graceful shutdown support
+    /// Run the server with graceful shutdown support.
     pub async fn run_until_shutdown(
         &self,
-        shutdown: tokio::sync::oneshot::Receiver<()>,
+        shutdown: oneshot::Receiver<()>,
     ) -> Result<(), GatewayError> {
-        self.spawn_background_tasks();
-        self.check_network_exposure()?;
-        self.run_network(self.build_shared_state(), shutdown).await
+        self.run_with_desktop_ipc(shutdown, None).await
     }
 
-    async fn run_network(
+    /// Serve the network routes and an explicitly enabled, read-only local endpoint.
+    pub async fn run_with_desktop_ipc(
         &self,
-        state: Arc<GatewaySharedState>,
-        shutdown: tokio::sync::oneshot::Receiver<()>,
+        shutdown: oneshot::Receiver<()>,
+        endpoint: Option<&Path>,
     ) -> Result<(), GatewayError> {
-        // Native TLS binds its own listener. Plaintext binds below to preserve
-        // the address and OS error when the port is already in use.
-        if self.config.tls_enabled {
-            install_ring_provider();
-            let tls_cfg = crate::gateway::config::GatewayTlsConfig {
-                enabled: self.config.tls_enabled,
-                cert_path: self.config.tls_cert_path.clone(),
-                key_path: self.config.tls_key_path.clone(),
-                san: self.config.tls_san.clone(),
-            };
-            let tls_dir = crate::utils::paths::get_data_dir()
-                .map_err(|e| GatewayError::ConnectionError(format!("data dir: {e}")))?
-                .join("tls");
-            let (cert_pem, key_pem, fp) = crate::gateway::tls::load_or_generate(&tls_cfg, &tls_dir)
-                .await
-                .map_err(|e| GatewayError::ConnectionError(format!("TLS material: {e}")))?;
-            info!("Aleph listening on https://{}", self.addr);
-            info!("  WebSocket: wss://{}/ws", self.addr);
-            info!("  TLS cert SHA-256 fingerprint: {fp}");
-            let tls = axum_server::tls_rustls::RustlsConfig::from_pem(cert_pem, key_pem)
-                .await
-                .map_err(|e| GatewayError::ConnectionError(format!("rustls config: {e}")))?;
-            let stop = tokio_util::sync::CancellationToken::new();
-            let _stop_on_drop = stop.clone().drop_guard();
-            let router = self.network_router(state, stop.clone(), true);
-            let handle = axum_server::Handle::new();
-            let shutdown_handle = handle.clone();
-            tokio::spawn(async move {
-                let _ = shutdown.await;
-                stop.cancel();
-                shutdown_handle.graceful_shutdown(Some(NETWORK_DRAIN_TIMEOUT));
-            });
-            axum_server::bind_rustls(self.addr, tls)
-                .handle(handle)
-                .serve(router.into_make_service_with_connect_info::<SocketAddr>())
-                .await
-                .map_err(|e| GatewayError::ConnectionError(e.to_string()))?;
+        self.run_with_desktop_ipc_ready(GatewayRunControl::legacy(shutdown), endpoint)
+            .await
+    }
+
+    /// Notify the caller of the actual network address once every required listener is ready.
+    pub async fn run_with_desktop_ipc_ready(
+        &self,
+        control: GatewayRunControl,
+        endpoint: Option<&Path>,
+    ) -> Result<(), GatewayError> {
+        if endpoint.is_some() && !aleph_client::local_ipc::AVAILABLE {
+            return Err(GatewayError::ConnectionError(
+                "Desktop IPC is unavailable on this platform".into(),
+            ));
+        }
+        self.serve_listeners(control, endpoint).await
+    }
+
+    async fn serve_listeners(
+        &self,
+        mut control: GatewayRunControl,
+        endpoint: Option<&Path>,
+    ) -> Result<(), GatewayError> {
+        let run_slot = Arc::new(
+            self.run_slot
+                .clone()
+                .try_lock_owned()
+                .map_err(|_| GatewayError::ConnectionError("Gateway is already running".into()))?,
+        );
+        self.check_network_exposure()?;
+        let tls = tokio::select! {
+            biased;
+            _ = &mut control.shutdown => return Ok(()),
+            tls = self.prepare_network_tls() => tls?,
+        };
+        let listener = tokio::net::TcpListener::bind(self.addr)
+            .await
+            .map_err(|source| GatewayError::BindFailed {
+                addr: self.addr,
+                source,
+            })?;
+        #[cfg(any(unix, windows))]
+        let local = endpoint
+            .map(connection::local_ipc::bind)
+            .transpose()
+            .map_err(|error| {
+                GatewayError::ConnectionError(format!("Desktop IPC bind failed: {error}"))
+            })?;
+        #[cfg(not(any(unix, windows)))]
+        let _ = endpoint;
+
+        let stop = CancellationToken::new();
+        let handle = axum_server::Handle::new();
+        let state = self.build_shared_state();
+        let router = self.network_router(state.clone(), stop.clone(), tls.is_some());
+        let network = async {
+            let server =
+                axum_server::Server::<SocketAddr>::from_listener(listener).handle(handle.clone());
+            let router = router.into_make_service_with_connect_info::<SocketAddr>();
+            match &tls {
+                Some((config, _)) => {
+                    server
+                        .acceptor(axum_server::tls_rustls::RustlsAcceptor::new(config.clone()))
+                        .serve(router)
+                        .await
+                }
+                None => server.serve(router).await,
+            }
+            .map_err(|error| GatewayError::ConnectionError(error.to_string()))
+        };
+        tokio::pin!(network);
+        let mut run = ServingRun {
+            readiness: ServingReadiness {
+                ready: self.ready.clone(),
+                startup_withdrawn: control
+                    .readiness
+                    .as_ref()
+                    .map(|readiness| readiness.withdrawn.clone()),
+            },
+            stop: stop.clone(),
+            handle: handle.clone(),
+            maintenance: JoinSet::new(),
+        };
+        // Watch listening before polling serve so a newly bound socket returns to the shutdown check.
+        let addr = tokio::select! {
+            biased;
+            _ = &mut control.shutdown => return Ok(()),
+            addr = handle.listening() => addr,
+            result = &mut network => return result,
+        };
+        let Some(addr) = addr else {
+            return network.await;
+        };
+        #[cfg(test)]
+        if let Some(before_commit) = control.before_ready_commit.take() {
+            let (resume, resumed) = oneshot::channel();
+            let _ = before_commit.send((addr, resume));
+            let _ = resumed.await;
+        }
+        if !control.commit_readiness(&run.readiness.ready, addr) {
             return Ok(());
         }
 
-        let listener = tokio::net::TcpListener::bind(&self.addr)
-            .await
-            .map_err(|e| GatewayError::BindFailed {
-                addr: self.addr,
-                source: e,
-            })?;
-        info!("Aleph listening on http://{}", self.addr);
-        info!("  WebSocket: ws://{}/ws", self.addr);
-        info!("  Panel UI:  http://{}/", self.addr);
-        let stop = tokio_util::sync::CancellationToken::new();
-        let _stop_on_drop = stop.clone().drop_guard();
-        let router = self.network_router(state, stop.clone(), false);
-        let handle = axum_server::Handle::new();
-        let serve = axum_server::Server::<SocketAddr>::from_listener(listener)
-            .handle(handle.clone())
-            .serve(router.into_make_service_with_connect_info::<SocketAddr>());
-        tokio::pin!(serve);
-        let result = tokio::select! {
-            result = &mut serve => result,
-            _ = shutdown => {
-                stop.cancel();
-                handle.graceful_shutdown(Some(NETWORK_DRAIN_TIMEOUT));
-                serve.await
+        run.maintenance = self.spawn_background_tasks(stop.clone(), run_slot.clone());
+        let (ipc_exited, ipc_exit) = oneshot::channel::<()>();
+        #[cfg(any(unix, windows))]
+        let ipc_task = local.map(|listener| {
+            let stop = stop.child_token();
+            #[cfg(test)]
+            if let Some(ipc_stop) = control.ipc_stop.take() {
+                let _ = ipc_stop.send(stop.clone());
             }
+            let exit = connection::local_ipc::ListenerExit::new(run.readiness.clone(), ipc_exited);
+            let run_slot = run_slot.clone();
+            tokio::spawn(async move {
+                // Keep exclusive ownership until admitted peers finish cleanup after outer drop.
+                let _run_slot = run_slot;
+                connection::local_ipc::serve(listener, state, stop, exit).await
+            })
+        });
+        #[cfg(not(any(unix, windows)))]
+        let ipc_task: Option<JoinHandle<std::io::Result<()>>> = {
+            drop(ipc_exited);
+            None
         };
-        result.map_err(|e| GatewayError::ConnectionError(e.to_string()))
+
+        if let Some((_, fingerprint)) = &tls {
+            info!("Aleph listening on https://{addr}");
+            info!("  WebSocket: wss://{addr}/ws");
+            info!("  TLS cert SHA-256 fingerprint: {fingerprint}");
+        } else {
+            info!("Aleph listening on http://{addr}");
+            info!("  WebSocket: ws://{addr}/ws");
+            info!("  Panel UI:  http://{addr}/");
+        }
+
+        let (network_result, ipc_exited_first) = tokio::select! {
+            biased;
+            _ = &mut control.shutdown => (None, false),
+            result = &mut network => (Some(result), false),
+            _ = ipc_exit, if ipc_task.is_some() => (None, true),
+        };
+        run.cancel();
+        handle.graceful_shutdown(Some(NETWORK_DRAIN_TIMEOUT));
+        let (network_result, ipc_result, ()) = tokio::join!(
+            async {
+                match network_result {
+                    Some(result) => result,
+                    None => network.await,
+                }
+            },
+            join_ipc(ipc_task),
+            run.join_maintenance(),
+        );
+        if ipc_exited_first {
+            ipc_result.and(network_result)
+        } else {
+            network_result.and(ipc_result)
+        }
     }
+
+    async fn prepare_network_tls(
+        &self,
+    ) -> Result<Option<(axum_server::tls_rustls::RustlsConfig, String)>, GatewayError> {
+        if !self.config.tls_enabled {
+            return Ok(None);
+        }
+        install_ring_provider();
+        let tls_cfg = crate::gateway::config::GatewayTlsConfig {
+            enabled: true,
+            cert_path: self.config.tls_cert_path.clone(),
+            key_path: self.config.tls_key_path.clone(),
+            san: self.config.tls_san.clone(),
+        };
+        let tls_dir = crate::utils::paths::get_data_dir()
+            .map_err(|e| GatewayError::ConnectionError(format!("data dir: {e}")))?
+            .join("tls");
+        let (cert_pem, key_pem, fingerprint) =
+            crate::gateway::tls::load_or_generate(&tls_cfg, &tls_dir)
+                .await
+                .map_err(|e| GatewayError::ConnectionError(format!("TLS material: {e}")))?;
+        let config = axum_server::tls_rustls::RustlsConfig::from_pem(cert_pem, key_pem)
+            .await
+            .map_err(|e| GatewayError::ConnectionError(format!("rustls config: {e}")))?;
+        Ok(Some((config, fingerprint)))
+    }
+}
+
+/// Control consumed by the Gateway's readiness-reporting serving entry point.
+pub struct GatewayRunControl {
+    shutdown: oneshot::Receiver<()>,
+    readiness: Option<ReadinessCommit>,
+    #[cfg(test)]
+    before_ready_commit: Option<BeforeReadyCommit>,
+    #[cfg(test)]
+    before_ready_notification: Option<Box<dyn FnOnce() + Send>>,
+    #[cfg(all(test, any(unix, windows)))]
+    ipc_stop: Option<oneshot::Sender<CancellationToken>>,
+}
+
+struct ReadinessCommit {
+    withdrawn: Arc<Mutex<bool>>,
+    notify: oneshot::Sender<GatewayReady>,
+}
+
+/// A run's bound address and its single opportunity to publish startup.
+pub struct GatewayReady {
+    addr: SocketAddr,
+    withdrawn: Arc<Mutex<bool>>,
+}
+
+impl GatewayReady {
+    /// The bound address reported by the listener, including the assigned port.
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// Publish startup synchronously while this run still holds the publication right.
+    /// A returned value accepts dispatch of the asynchronous startup hook, which
+    /// runs outside this critical section and may observe shutdown.
+    pub fn publish<T>(self, publish: impl FnOnce() -> T) -> Option<T> {
+        let withdrawn = self
+            .withdrawn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if *withdrawn {
+            return None;
+        }
+        Some(publish())
+    }
+}
+
+#[cfg(test)]
+type BeforeReadyCommit = oneshot::Sender<(SocketAddr, oneshot::Sender<()>)>;
+
+impl GatewayRunControl {
+    fn legacy(shutdown: oneshot::Receiver<()>) -> Self {
+        Self {
+            shutdown,
+            readiness: None,
+            #[cfg(test)]
+            before_ready_commit: None,
+            #[cfg(test)]
+            before_ready_notification: None,
+            #[cfg(all(test, any(unix, windows)))]
+            ipc_stop: None,
+        }
+    }
+
+    /// Create the shutdown handle, serving control, and startup receipt receiver for one run.
+    /// The receiver closes without a receipt if the run ends before readiness commits.
+    pub fn channel() -> (GatewayShutdown, Self, oneshot::Receiver<GatewayReady>) {
+        let (stop, shutdown) = oneshot::channel();
+        let (notify, ready) = oneshot::channel();
+        let withdrawn = Arc::new(Mutex::new(false));
+        (
+            GatewayShutdown {
+                stop: Some(stop),
+                withdrawn: withdrawn.clone(),
+            },
+            Self {
+                shutdown,
+                readiness: Some(ReadinessCommit { withdrawn, notify }),
+                #[cfg(test)]
+                before_ready_commit: None,
+                #[cfg(test)]
+                before_ready_notification: None,
+                #[cfg(all(test, any(unix, windows)))]
+                ipc_stop: None,
+            },
+            ready,
+        )
+    }
+
+    fn commit_readiness(&mut self, ready: &AtomicBool, addr: SocketAddr) -> bool {
+        let readiness = self.readiness.take();
+        let withdrawn = readiness
+            .as_ref()
+            .map(|readiness| readiness.withdrawn.clone());
+        let _guard = withdrawn
+            .as_ref()
+            .map(|withdrawn| withdrawn.lock().unwrap_or_else(PoisonError::into_inner));
+        if !matches!(
+            self.shutdown.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ) {
+            return false;
+        }
+        ready.store(true, Ordering::Release);
+        #[cfg(test)]
+        if let Some(before_notify) = self.before_ready_notification.take() {
+            before_notify();
+        }
+        if let Some(ReadinessCommit { withdrawn, notify }) = readiness {
+            let _ = notify.send(GatewayReady { addr, withdrawn });
+        }
+        true
+    }
+}
+
+/// Requests shutdown explicitly or when dropped and invalidates startup publication.
+pub struct GatewayShutdown {
+    stop: Option<oneshot::Sender<()>>,
+    withdrawn: Arc<Mutex<bool>>,
+}
+
+impl GatewayShutdown {
+    /// Request shutdown of the paired Gateway run.
+    pub fn cancel(self) {
+        drop(self);
+    }
+}
+
+impl Drop for GatewayShutdown {
+    fn drop(&mut self) {
+        let mut withdrawn = self
+            .withdrawn
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        *withdrawn = true;
+        drop(self.stop.take());
+    }
+}
+
+#[derive(Clone)]
+struct ServingReadiness {
+    ready: Arc<AtomicBool>,
+    startup_withdrawn: Option<Arc<Mutex<bool>>>,
+}
+
+impl ServingReadiness {
+    fn withdraw(&self) {
+        let mut withdrawn = self
+            .startup_withdrawn
+            .as_ref()
+            .map(|withdrawn| withdrawn.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(withdrawn) = &mut withdrawn {
+            **withdrawn = true;
+        }
+        self.ready.store(false, Ordering::Release);
+    }
+}
+
+struct ServingRun {
+    readiness: ServingReadiness,
+    stop: CancellationToken,
+    handle: axum_server::Handle<SocketAddr>,
+    maintenance: JoinSet<()>,
+}
+
+impl ServingRun {
+    fn cancel(&self) {
+        self.readiness.withdraw();
+        self.stop.cancel();
+    }
+
+    async fn join_maintenance(&mut self) {
+        while let Some(result) = self.maintenance.join_next().await {
+            if let Err(error) = result {
+                warn!(%error, "Gateway maintenance task failed");
+            }
+        }
+    }
+}
+
+impl Drop for ServingRun {
+    fn drop(&mut self) {
+        self.cancel();
+        self.handle.shutdown();
+    }
+}
+
+async fn join_ipc(task: Option<JoinHandle<std::io::Result<()>>>) -> Result<(), GatewayError> {
+    let Some(task) = task else { return Ok(()) };
+    task.await
+        .map_err(std::io::Error::other)
+        .and_then(|result| result)
+        .map_err(|error| {
+            GatewayError::ConnectionError(format!("Desktop IPC listener failed: {error}"))
+        })
+}
+
+type ServingSlot = Arc<tokio::sync::OwnedMutexGuard<()>>;
+
+fn spawn_maintenance_worker(
+    tasks: &mut JoinSet<()>,
+    stop: &CancellationToken,
+    run_slot: &ServingSlot,
+    period: Duration,
+    mut tick: impl FnMut() + Send + 'static,
+) {
+    let stop = stop.clone();
+    let run_slot = run_slot.clone();
+    tasks.spawn(async move {
+        // An abort cannot interrupt a synchronous tick already in progress.
+        let _run_slot = run_slot;
+        let mut interval = tokio::time::interval(period);
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop.cancelled() => break,
+                _ = interval.tick() => tick(),
+            }
+        }
+    });
 }
 
 const NETWORK_DRAIN_TIMEOUT: Duration = Duration::from_secs(3);
@@ -1829,6 +2028,456 @@ mod tests {
     use super::*;
     use axum::http::StatusCode;
 
+    use aleph_protocol::gateway_probe::{
+        Health, HealthStatus, Readiness, PANEL_SHELL_HEADER, PANEL_SHELL_NSH_V1,
+    };
+
+    fn write_serving_tls_material(dir: &Path, certificate: &str, key: &str) -> GatewayConfig {
+        let cert_path = dir.join("cert.pem");
+        let key_path = dir.join("key.pem");
+        std::fs::write(&cert_path, certificate).unwrap();
+        std::fs::write(&key_path, key).unwrap();
+        GatewayConfig {
+            tls_enabled: true,
+            tls_cert_path: cert_path.to_str().unwrap().to_owned(),
+            tls_key_path: key_path.to_str().unwrap().to_owned(),
+            ..Default::default()
+        }
+    }
+
+    fn loopback_port() -> (std::net::TcpListener, SocketAddr) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        (listener, addr)
+    }
+
+    async fn assert_serving_readiness(response: reqwest::Response, ready: bool) {
+        let status = if ready {
+            StatusCode::OK
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        };
+        assert_eq!(response.status(), status);
+        assert_eq!(response.headers()[PANEL_SHELL_HEADER], PANEL_SHELL_NSH_V1);
+        assert_eq!(
+            response.json::<Readiness>().await.unwrap(),
+            Readiness::new(ready, env!("ALEPH_VERSION")),
+        );
+    }
+
+    #[tokio::test]
+    async fn serving_reports_bound_address_and_clears_ready_before_drain() {
+        let tls_dir = tempfile::tempdir().unwrap();
+        let mut ca_params = rcgen::CertificateParams::default();
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        ca_params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "Aleph listener test root");
+        ca_params.key_usages = vec![
+            rcgen::KeyUsagePurpose::KeyCertSign,
+            rcgen::KeyUsagePurpose::CrlSign,
+        ];
+        let ca =
+            rcgen::CertifiedIssuer::self_signed(ca_params, rcgen::KeyPair::generate().unwrap())
+                .unwrap();
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut leaf = rcgen::CertificateParams::new(vec!["127.0.0.1".into()]).unwrap();
+        leaf.distinguished_name
+            .push(rcgen::DnType::CommonName, "Aleph listener test server");
+        leaf.use_authority_key_identifier_extension = true;
+        let certificate = leaf.signed_by(&key, &ca).unwrap();
+        let tls_config =
+            write_serving_tls_material(tls_dir.path(), &certificate.pem(), &key.serialize_pem());
+        let root = reqwest::Certificate::from_pem(ca.pem().as_bytes()).unwrap();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .http1_only()
+            .tls_certs_only([root])
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        for (scheme, config) in [("http", GatewayConfig::default()), ("https", tls_config)] {
+            let mut gateway = GatewayServer::with_config("127.0.0.1:0".parse().unwrap(), config);
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let state = gateway.build_shared_state();
+            gateway.set_admin_router(Router::new().route(
+                "/held",
+                get({
+                    let (entered, release) = (entered.clone(), release.clone());
+                    move || async move {
+                        entered.notify_one();
+                        release.notified().await;
+                        probe::handle_ready(axum::extract::State(state)).await
+                    }
+                }),
+            ));
+            let gateway = Arc::new(gateway);
+            let mut events = gateway.event_bus.subscribe();
+            let (stop, control, addr) = GatewayRunControl::channel();
+            let server = tokio::spawn({
+                let gateway = gateway.clone();
+                async move { gateway.run_with_desktop_ipc_ready(control, None).await }
+            });
+            let addr = tokio::time::timeout(Duration::from_secs(5), addr)
+                .await
+                .unwrap()
+                .unwrap()
+                .addr();
+            assert!(addr.ip().is_loopback());
+            assert_ne!(addr.port(), 0);
+            let url = format!("{scheme}://{addr}");
+            let health = client.get(format!("{url}/health")).send().await.unwrap();
+            assert_eq!(health.status(), StatusCode::OK);
+            let health = health.json::<Health>().await.unwrap();
+            assert_eq!(health.status, HealthStatus::Ok);
+            assert_eq!(health.instance_id, gateway.instance_id);
+            assert_eq!(health.version, env!("ALEPH_VERSION"));
+            assert_serving_readiness(
+                client.get(format!("{url}/ready")).send().await.unwrap(),
+                true,
+            )
+            .await;
+            let tick = tokio::time::timeout(Duration::from_secs(2), events.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&tick).unwrap()["topic"],
+                "system.tick"
+            );
+
+            let request = tokio::spawn(client.get(format!("{url}/v1/admin/held")).send());
+            tokio::time::timeout(Duration::from_secs(2), entered.notified())
+                .await
+                .unwrap();
+            stop.cancel();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while gateway.ready.load(Ordering::Acquire) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("readiness must clear while the request is still held");
+            assert!(!server.is_finished());
+            release.notify_one();
+            assert_serving_readiness(request.await.unwrap().unwrap(), false).await;
+            tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert!(std::net::TcpListener::bind(addr).is_ok());
+            tokio::time::pause();
+            tokio::time::advance(Duration::from_secs(61)).await;
+            tokio::task::yield_now().await;
+            assert!(matches!(
+                events.try_recv(),
+                Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+            ));
+            tokio::time::resume();
+        }
+    }
+
+    async fn assert_no_serving_readiness(
+        gateway: &GatewayServer,
+        ready: oneshot::Receiver<GatewayReady>,
+        mut events: tokio::sync::broadcast::Receiver<String>,
+    ) {
+        assert!(ready.await.is_err());
+        assert!(!gateway.ready.load(Ordering::Acquire));
+        tokio::time::pause();
+        tokio::time::advance(Duration::from_secs(61)).await;
+        tokio::task::yield_now().await;
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+        tokio::time::resume();
+    }
+
+    #[tokio::test]
+    async fn serving_failures_and_early_shutdown_never_report_ready() {
+        let (occupied, addr) = loopback_port();
+        let gateway = GatewayServer::new(addr);
+        let events = gateway.event_bus.subscribe();
+        let (_stop, control, ready) = GatewayRunControl::channel();
+        let error = gateway
+            .run_with_desktop_ipc_ready(control, None)
+            .await
+            .unwrap_err();
+        match error {
+            GatewayError::BindFailed {
+                addr: failed,
+                source,
+            } => {
+                assert_eq!(failed, addr);
+                assert_eq!(source.kind(), std::io::ErrorKind::AddrInUse);
+                assert!(source.raw_os_error().is_some());
+            }
+            error => panic!("expected TCP bind error: {error}"),
+        }
+        assert_no_serving_readiness(&gateway, ready, events).await;
+        drop(occupied);
+
+        let tls_dir = tempfile::tempdir().unwrap();
+        let gateway = GatewayServer::with_config(
+            addr,
+            write_serving_tls_material(tls_dir.path(), "invalid PEM", "invalid key"),
+        );
+        let events = gateway.event_bus.subscribe();
+        let (_stop, control, ready) = GatewayRunControl::channel();
+        let error = gateway
+            .run_with_desktop_ipc_ready(control, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, GatewayError::ConnectionError(message) if message.starts_with("rustls config:"))
+        );
+        assert_no_serving_readiness(&gateway, ready, events).await;
+        assert!(std::net::TcpListener::bind(addr).is_ok());
+
+        #[cfg(any(unix, windows))]
+        {
+            let gateway = GatewayServer::new(addr);
+            let events = gateway.event_bus.subscribe();
+            let (_stop, control, ready) = GatewayRunControl::channel();
+            let endpoint = Path::new("not-an-absolute-ipc-endpoint");
+            let error = gateway
+                .serve_listeners(control, Some(endpoint))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, GatewayError::ConnectionError(message) if message.starts_with("Desktop IPC bind failed:"))
+            );
+            assert_no_serving_readiness(&gateway, ready, events).await;
+            assert!(std::net::TcpListener::bind(addr).is_ok());
+        }
+
+        let gateway = GatewayServer::new(addr);
+        let events = gateway.event_bus.subscribe();
+        let (stop, control, ready) = GatewayRunControl::channel();
+        drop(stop);
+        gateway
+            .run_with_desktop_ipc_ready(control, None)
+            .await
+            .unwrap();
+        assert_no_serving_readiness(&gateway, ready, events).await;
+        assert!(std::net::TcpListener::bind(addr).is_ok());
+
+        let events = gateway.event_bus.subscribe();
+        let (stop, control, mut ready) = GatewayRunControl::channel();
+        let mut serving = Box::pin(gateway.run_with_desktop_ipc_ready(control, None));
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        assert!(matches!(
+            ready.try_recv(),
+            Err(oneshot::error::TryRecvError::Empty)
+        ));
+        assert!(
+            std::net::TcpListener::bind(addr).is_err(),
+            "TCP must already be bound"
+        );
+        stop.cancel();
+        serving.await.unwrap();
+        assert_no_serving_readiness(&gateway, ready, events).await;
+        assert!(std::net::TcpListener::bind(addr).is_ok());
+
+        let events = gateway.event_bus.subscribe();
+        let (_stop, control, ready) = GatewayRunControl::channel();
+        let mut serving = Box::pin(gateway.run_with_desktop_ipc_ready(control, None));
+        assert!(futures_util::poll!(&mut serving).is_pending());
+        assert!(std::net::TcpListener::bind(addr).is_err());
+        drop(serving);
+        assert_no_serving_readiness(&gateway, ready, events).await;
+        assert!(std::net::TcpListener::bind(addr).is_ok());
+    }
+
+    #[tokio::test]
+    async fn serving_orders_shutdown_and_readiness_commit() {
+        let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        for cancel_first in [true, false] {
+            let events = gateway.event_bus.subscribe();
+            let (stop, mut control, mut ready) = GatewayRunControl::channel();
+            let shutdown_lock = stop.withdrawn.clone();
+            control.before_ready_notification = Some(Box::new(move || {
+                std::thread::spawn(move || {
+                    assert!(
+                        matches!(
+                            shutdown_lock.try_lock(),
+                            Err(std::sync::TryLockError::WouldBlock)
+                        ),
+                        "shutdown can overtake the final check before the readiness send"
+                    );
+                })
+                .join()
+                .unwrap();
+            }));
+            let (before_commit, paused) = oneshot::channel();
+            control.before_ready_commit = Some(before_commit);
+            let mut serving = Box::pin(gateway.run_with_desktop_ipc_ready(control, None));
+            let (addr, resume) = tokio::select! {
+                result = &mut serving => panic!("serving ended before readiness: {result:?}"),
+                pause = paused => pause.unwrap(),
+            };
+            assert!(!gateway.ready.load(Ordering::Acquire));
+            assert!(matches!(
+                ready.try_recv(),
+                Err(oneshot::error::TryRecvError::Empty)
+            ));
+            assert!(std::net::TcpListener::bind(addr).is_err());
+
+            if cancel_first {
+                stop.cancel();
+                resume.send(()).unwrap();
+                serving.await.unwrap();
+                assert_no_serving_readiness(&gateway, ready, events).await;
+            } else {
+                resume.send(()).unwrap();
+                let published = tokio::select! {
+                    result = &mut serving => panic!("serving ended before readiness: {result:?}"),
+                    addr = ready => addr.unwrap().addr(),
+                };
+                assert_eq!(published, addr);
+                assert!(gateway.ready.load(Ordering::Acquire));
+                stop.cancel();
+                serving.await.unwrap();
+                assert!(!gateway.ready.load(Ordering::Acquire));
+            }
+            assert!(std::net::TcpListener::bind(addr).is_ok());
+        }
+    }
+
+    #[tokio::test]
+    async fn serving_rejects_duplicate_port_zero_runs_and_can_restart() {
+        let gateway = Arc::new(GatewayServer::new("127.0.0.1:0".parse().unwrap()));
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+        for attempt in 0..3 {
+            let (stop, control, ready) = GatewayRunControl::channel();
+            let server = tokio::spawn({
+                let gateway = gateway.clone();
+                async move { gateway.run_with_desktop_ipc_ready(control, None).await }
+            });
+            let addr = tokio::time::timeout(Duration::from_secs(5), ready)
+                .await
+                .unwrap()
+                .unwrap()
+                .addr();
+            let url = format!("http://{addr}/ready");
+            assert_serving_readiness(client.get(&url).send().await.unwrap(), true).await;
+
+            let (_duplicate_stop, duplicate, rejected_addr) = GatewayRunControl::channel();
+            let error = tokio::time::timeout(
+                Duration::from_secs(5),
+                gateway.run_with_desktop_ipc_ready(duplicate, None),
+            )
+            .await
+            .expect("a duplicate run must be rejected without waiting for the incumbent")
+            .unwrap_err();
+            assert!(
+                matches!(error, GatewayError::ConnectionError(message) if message == "Gateway is already running")
+            );
+            assert!(rejected_addr.await.is_err());
+            assert_serving_readiness(client.get(&url).send().await.unwrap(), true).await;
+
+            if attempt == 1 {
+                server.abort();
+                assert!(server.await.unwrap_err().is_cancelled());
+                drop(
+                    tokio::time::timeout(Duration::from_secs(5), gateway.run_slot.lock())
+                        .await
+                        .expect("aborted maintenance must release the run slot"),
+                );
+            } else {
+                stop.cancel();
+                server.await.unwrap().unwrap();
+            }
+            assert!(!gateway.ready.load(Ordering::Acquire));
+            assert!(std::net::TcpListener::bind(addr).is_ok());
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn serving_aborted_maintenance_holds_run_slot_until_tick_exits() {
+        let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        let run_slot = Arc::new(gateway.run_slot.clone().try_lock_owned().unwrap());
+        let mut workers = JoinSet::new();
+        let (entered, tick_entered) = oneshot::channel();
+        let (release, tick_release) = std::sync::mpsc::channel();
+        let mut entered = Some(entered);
+        spawn_maintenance_worker(
+            &mut workers,
+            &CancellationToken::new(),
+            &run_slot,
+            Duration::from_secs(60),
+            move || {
+                entered.take().unwrap().send(()).unwrap();
+                tick_release.recv_timeout(Duration::from_secs(5)).unwrap();
+            },
+        );
+        tokio::time::timeout(Duration::from_secs(5), tick_entered)
+            .await
+            .unwrap()
+            .unwrap();
+        // Reproduce outer future drop while a worker is executing synchronous code.
+        drop(workers);
+        drop(run_slot);
+
+        let (_stop, control, rejected_addr) = GatewayRunControl::channel();
+        let error = tokio::time::timeout(
+            Duration::from_secs(2),
+            gateway.run_with_desktop_ipc_ready(control, None),
+        )
+        .await
+        .expect("a running tick must make a concurrent start fail immediately")
+        .unwrap_err();
+        assert!(
+            matches!(error, GatewayError::ConnectionError(message) if message == "Gateway is already running")
+        );
+        assert!(rejected_addr.await.is_err());
+
+        release.send(()).unwrap();
+        drop(
+            tokio::time::timeout(Duration::from_secs(5), gateway.run_slot.lock())
+                .await
+                .expect("run slot must become available when the aborted tick exits"),
+        );
+        let (stop, control, ready) = GatewayRunControl::channel();
+        let (result, ()) = tokio::join!(gateway.run_with_desktop_ipc_ready(control, None), async {
+            assert_ne!(ready.await.unwrap().addr().port(), 0);
+            stop.cancel();
+        });
+        result.unwrap();
+    }
+
+    #[tokio::test]
+    async fn serving_maintenance_cancellation_joins_each_worker() {
+        let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        let stop = CancellationToken::new();
+        let mut events = gateway.event_bus.subscribe();
+        let run_slot = Arc::new(gateway.run_slot.clone().try_lock_owned().unwrap());
+        let mut workers = gateway.spawn_background_tasks(stop.clone(), run_slot);
+        assert_eq!(workers.len(), 4);
+        tokio::time::timeout(Duration::from_secs(2), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(workers.try_join_next().is_none());
+        stop.cancel();
+        for _ in 0..4 {
+            tokio::time::timeout(Duration::from_secs(2), workers.join_next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        }
+        assert!(workers.is_empty());
+    }
+
     #[tokio::test]
     async fn test_legacy_ws_first_frame_and_rpc_dispatch() {
         use futures_util::{SinkExt, StreamExt};
@@ -1991,12 +2640,12 @@ mod tests {
         // like the bug it was written to fix.
         let cleanup_at = body.find(".cleanup(").expect("checked above");
         let arm_start = body[..cleanup_at]
-            .rfind("tokio::spawn(")
+            .rfind("spawn_maintenance_worker(")
             .expect("the pruner lives in a spawned task");
         assert!(
             body[arm_start..cleanup_at].contains("get_global_registry()"),
             "the request-state pruner must resolve its registry handle inside \
-             its own spawned task, on each tick — not capture it before the \
+             its maintenance callback, on each tick — not capture it before the \
              middleware chain that installs it has been built"
         );
     }

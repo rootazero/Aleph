@@ -3,28 +3,34 @@
 //! This module contains the main server initialization and startup logic.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::cli::Args;
 
-use alephcore::ProviderRegistry as _;
+use aleph_protocol::gateway_probe::DesktopIpcEndpoint;
 use alephcore::capability::diagnostic_control::{DiagnosticControl, DiagnosticError};
 use alephcore::capability::ownership::OwnershipTree;
 use alephcore::capability::projection_host::ProjectionHost;
+use alephcore::cli::endpoint::{
+    build_endpoint_url, remove_endpoint_if_matches, write_endpoint, IpcEndpoint,
+};
 use alephcore::executor::BuiltinToolRegistry;
-use alephcore::gateway::GatewayServer;
+use alephcore::extension::{hooks::fire_global_observer, HookEvent};
 use alephcore::gateway::pairing_store::SqlitePairingStore;
 use alephcore::gateway::router::AgentRouter;
+use alephcore::gateway::server::{GatewayReady, GatewayRunControl};
 use alephcore::gateway::session_store::SessionStore;
 use alephcore::gateway::{can_create_provider_from_env, create_provider_registry_from_env};
+use alephcore::gateway::{GatewayConfig as FullGatewayConfig, GatewayServer};
 use alephcore::group_chat::{GroupChatExecutor, GroupChatOrchestrator};
 use alephcore::tasks::cron::executor::build_cron_executor_fn;
 use alephcore::tasks::cron::service::catchup::run_startup_catchup;
 use alephcore::tasks::cron::service::timer::run_timer_loop;
 use alephcore::tasks::cron::{CronService, SharedCronService};
 use alephcore::tasks::heartbeat::store::HeartbeatStore;
-use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService}; // trait needed for .default_provider()
+use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService};
+use alephcore::ProviderRegistry as _; // trait needed for .default_provider()
 
 mod builder;
 mod capability_init;
@@ -47,10 +53,9 @@ use orchestrator_init::{decline_orchestrator_slots, initialize_orchestrator};
 
 mod helpers;
 use helpers::{
-    ORDERLY_BROWSER_STOP_BUDGET, build_http_provider, build_sqlite_session_service,
-    format_socket_addr, initialize_extension_manager, initialize_session_store, initialize_tracing,
-    install_mask_patterns, load_gateway_config, print_boot_marker, print_startup_banner,
-    setup_graceful_shutdown, validate_bind_address,
+    build_http_provider, build_sqlite_session_service, initialize_extension_manager,
+    initialize_session_store, initialize_tracing, install_mask_patterns, load_gateway_config,
+    print_boot_marker, print_startup_banner, validate_bind_address, ORDERLY_BROWSER_STOP_BUDGET,
 };
 
 mod runtime_warmup;
@@ -87,6 +92,87 @@ fn resolve_offline_speech_root() -> Result<PathBuf, String> {
         .map_err(|error| format!("cannot canonicalize data directory: {error}"))
 }
 
+fn announce_gateway_startup(addr: SocketAddr, endpoint_url: &str, config: &FullGatewayConfig) {
+    print_startup_banner(addr, config);
+    let ws_scheme = if config.gateway.tls.enabled {
+        "wss"
+    } else {
+        "ws"
+    };
+    println!();
+    println!("Aleph Server:");
+    println!("  - URL:       {endpoint_url}");
+    println!("  - WebSocket: {ws_scheme}://{addr}/ws");
+    println!("  - Panel UI:  {endpoint_url}/");
+    println!();
+}
+
+struct StartedGateway<'a> {
+    publication: Option<(&'a Path, IpcEndpoint)>,
+}
+
+impl<'a> StartedGateway<'a> {
+    async fn observe_readiness(
+        ready: tokio::sync::oneshot::Receiver<GatewayReady>,
+        data_dir: Option<&'a Path>,
+        private_ipc: Option<DesktopIpcEndpoint>,
+        config: &FullGatewayConfig,
+        announce: impl FnOnce(SocketAddr, &str),
+        observe: impl AsyncFnOnce(HookEvent, Vec<(&'static str, String)>),
+    ) -> Option<Self> {
+        let ready = ready.await.ok()?;
+        let addr = ready.addr();
+        let endpoint_url = build_endpoint_url(addr, config.gateway.tls.enabled);
+        let endpoint = data_dir.map(|dir| {
+            let mut endpoint = IpcEndpoint::current(&endpoint_url);
+            endpoint.desktop_ipc = private_ipc;
+            (dir, endpoint)
+        });
+        let publication = ready.publish(|| {
+            announce(addr, &endpoint_url);
+            endpoint
+                .map(|(dir, endpoint)| write_endpoint(dir, &endpoint).map(|()| (dir, endpoint)))
+                .transpose()
+        })?;
+        let publication = publication.unwrap_or_else(|error| {
+            tracing::warn!(%error, "failed to write IPC endpoint discovery file");
+            None
+        });
+        observe(
+            HookEvent::GatewayStart,
+            vec![
+                ("GATEWAY_VERSION", env!("ALEPH_VERSION").to_string()),
+                ("GATEWAY_BIND", addr.ip().to_string()),
+                ("GATEWAY_PORT", addr.port().to_string()),
+                ("GATEWAY_PID", std::process::id().to_string()),
+            ],
+        )
+        .await;
+        Some(Self { publication })
+    }
+
+    async fn observe_stop(self, observe: impl AsyncFnOnce(HookEvent, Vec<(&'static str, String)>)) {
+        if let Some((dir, published)) = self.publication {
+            // The CLI holds the singleton lock through publication and teardown.
+            if let Err(error) = remove_endpoint_if_matches(dir, &published) {
+                tracing::warn!(
+                    %error,
+                    path = %dir.display(),
+                    "failed to clean up IPC endpoint discovery file"
+                );
+            }
+        }
+        observe(
+            HookEvent::GatewayStop,
+            vec![
+                ("GATEWAY_VERSION", env!("ALEPH_VERSION").to_string()),
+                ("GATEWAY_PID", std::process::id().to_string()),
+            ],
+        )
+        .await;
+    }
+}
+
 // NOTE: `start_server` below is a single ~2270-line monolithic bootstrap
 // sequence. Its hundreds of locals (shared mutable handles, config, server,
 // monitors) are threaded through sequential phases and consumed at the tail,
@@ -97,14 +183,33 @@ fn resolve_offline_speech_root() -> Result<PathBuf, String> {
 
 /// Start the gateway server
 pub async fn start_server(args: &Args) -> Result<(), Box<dyn std::error::Error>> {
+    start_server_with(
+        args,
+        #[cfg(all(test, windows))]
+        None,
+    )
+    .await
+}
+
+async fn start_server_with(
+    args: &Args,
+    #[cfg(all(test, windows))] overflow_control: Option<PathBuf>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let mut startup_resources = builder::StartupResources::new();
-    let result = start_server_body(args, &mut startup_resources).await;
+    let result = start_server_body(
+        args,
+        &mut startup_resources,
+        #[cfg(all(test, windows))]
+        overflow_control,
+    )
+    .await;
     startup_resources.finish(result).await
 }
 
 async fn start_server_body(
     args: &Args,
     startup_resources: &mut builder::StartupResources,
+    #[cfg(all(test, windows))] overflow_control: Option<PathBuf>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     use alephcore::gateway::server::GatewayConfig as ServerConfig;
 
@@ -210,10 +315,6 @@ async fn start_server_body(
     };
 
     alephcore::pii::PiiEngine::init(full_config.privacy.clone());
-    if !args.daemon {
-        print_startup_banner(addr, &full_config);
-    }
-
     let start_time = std::time::Instant::now();
 
     let server_config = ServerConfig {
@@ -508,6 +609,10 @@ async fn start_server_body(
         markdown_session_store.clone();
 
     let event_bus = server.event_bus().clone();
+    #[cfg(all(test, windows))]
+    if let Some(control) = overflow_control {
+        panel_overflow_fixture::watch(&event_bus, control);
+    }
 
     // Shared sink that bumps the `config` state-version + broadcasts a
     // `tools.changed` topic event whenever the tool catalog mutates. Boot
@@ -750,7 +855,7 @@ async fn start_server_body(
     // Now spawn the deferred MCP manager, injecting a vault-backed secret
     // resolver so `{{secret:NAME}}` env references resolve per-server into the
     // child process only (never the daemon's own env).
-    if let Some(actor) = mcp_actor_pending {
+    let mcp_task = mcp_actor_pending.map(|actor| {
         let resolver = std::sync::Arc::new(alephcore::secrets::VaultSecretResolver::new(
             auth_bundle.auth_ctx.shared_token_mgr.clone(),
         ));
@@ -760,7 +865,7 @@ async fn start_server_body(
         // auto-started server that this host cannot service
         // `sampling/createMessage`. The provider behind it is resolved lazily
         // (registered later, in agent_init).
-        tokio::spawn(
+        let task = tokio::spawn(
             actor
                 .with_secret_resolver(resolver)
                 .with_sampling_bridge()
@@ -769,7 +874,8 @@ async fn start_server_body(
         if !args.daemon {
             println!("MCP Manager spawned");
         }
-    }
+        task
+    });
 
     // Gateway-token RPCs: read the shared token (display / QR) and rotate it
     // (revoke all authorized remotes). Authorized-only — the WS login wall
@@ -4095,40 +4201,6 @@ async fn start_server_body(
 
     let webchat_handle = start_webchat_server(args, &final_bind, final_port).await?;
 
-    let endpoint_url =
-        alephcore::cli::endpoint::build_endpoint_url(addr, full_config.gateway.tls.enabled);
-
-    if !args.daemon {
-        let addr_display = format_socket_addr(&final_bind, final_port);
-        let ws_scheme = if full_config.gateway.tls.enabled {
-            "wss"
-        } else {
-            "ws"
-        };
-        println!();
-        println!("Aleph Server:");
-        println!("  - URL:       {endpoint_url}");
-        println!("  - WebSocket: {ws_scheme}://{addr_display}/ws");
-        println!("  - Panel UI:  {endpoint_url}/");
-        println!();
-    }
-
-    // Notify extension hooks that the gateway is up and fully configured.
-    alephcore::extension::hooks::fire_global_observer(
-        alephcore::extension::HookEvent::GatewayStart,
-        "gateway",
-        vec![
-            ("GATEWAY_VERSION", env!("ALEPH_VERSION").to_string()),
-            ("GATEWAY_BIND", final_bind.clone()),
-            ("GATEWAY_PORT", final_port.to_string()),
-            ("GATEWAY_PID", std::process::id().to_string()),
-        ],
-    )
-    .await;
-
-    // Spec C: write IPC endpoint discovery file. Best-effort — failure does
-    // not block startup. Removed after run_until_shutdown returns (success
-    // or error) below.
     let ipc_data_dir = match alephcore::utils::paths::get_data_dir() {
         Ok(d) => Some(d),
         Err(e) => {
@@ -4137,32 +4209,20 @@ async fn start_server_body(
         }
     };
     #[cfg(unix)]
-    let private_ipc =
-        private_ipc_dir
-            .as_ref()
-            .map(|dir| aleph_protocol::gateway_probe::DesktopIpcEndpoint {
-                instance_id: server.instance_id.clone(),
-                path: dir.path().join("gw.sock"),
-            });
+    let private_ipc = private_ipc_dir.as_ref().map(|dir| DesktopIpcEndpoint {
+        instance_id: server.instance_id.clone(),
+        path: dir.path().join("gw.sock"),
+    });
     #[cfg(not(unix))]
-    let private_ipc: Option<aleph_protocol::gateway_probe::DesktopIpcEndpoint> = None;
+    let private_ipc: Option<DesktopIpcEndpoint> = None;
     let desktop_ipc = args
         .desktop_ipc
         .as_deref()
         .or_else(|| private_ipc.as_ref().map(|endpoint| endpoint.path.as_path()));
-    if let Some(dir) = ipc_data_dir.as_deref() {
-        let mut endpoint = alephcore::cli::endpoint::IpcEndpoint::current(endpoint_url);
-        endpoint.desktop_ipc = private_ipc.clone();
-        if let Err(e) = alephcore::cli::endpoint::write_endpoint(dir, &endpoint) {
-            tracing::warn!(error = %e, "failed to write IPC endpoint discovery file");
-        }
-    }
 
     // Long-running RSS observability — single grep-friendly `[MEMORY]` line
-    // every `gateway.memory_monitor_secs` seconds. `0` disables. Bound to
-    // graceful shutdown so the final "[MEMORY] reason=shutdown" line lands
-    // on both the Ctrl-C and SIGTERM paths (unified in
-    // `setup_graceful_shutdown` signals the same owned cleanup path for both.
+    // every `gateway.memory_monitor_secs` seconds. `0` disables. The common
+    // shutdown path emits the final "[MEMORY] reason=shutdown" line.
     let mut memory_monitor = alephcore::gateway::memory_monitor::MemoryMonitor::start(
         full_config.gateway.memory_monitor_secs,
     );
@@ -4174,10 +4234,28 @@ async fn start_server_body(
         full_config.gateway.runtime_footer.clone(),
     );
 
-    let shutdown_rx = setup_graceful_shutdown(args, daemon_shutdown);
-    let run_result = startup_resources
-        .run_gateway(&server, shutdown_rx, desktop_ipc)
-        .await;
+    let (shutdown, control, ready) = GatewayRunControl::channel();
+    let (run_result, started_gateway) = tokio::join!(
+        startup_resources.run_gateway(
+            &server,
+            desktop_ipc,
+            (shutdown, control),
+            args,
+            daemon_shutdown
+        ),
+        StartedGateway::observe_readiness(
+            ready,
+            ipc_data_dir.as_deref(),
+            private_ipc.clone(),
+            &full_config,
+            |addr, endpoint_url| {
+                if !args.daemon {
+                    announce_gateway_startup(addr, endpoint_url, &full_config);
+                }
+            },
+            async |event, env| fire_global_observer(event, "gateway", env).await,
+        ),
+    );
     if let Some(handle) = webchat_handle {
         handle.abort();
         if let Err(e) = handle.await {
@@ -4186,18 +4264,89 @@ async fn start_server_body(
             }
         }
     }
-    let startup_cleanup = startup_resources.cleanup().await;
-    if let Err(error) = &startup_cleanup {
-        tracing::warn!(%error, "Startup resource cleanup failed; continuing sibling teardown");
-    }
-    // Cancel config watcher background task if it was spawned
-    if let Some(handle) = config_watcher_handle {
-        handle.abort();
-        if let Err(e) = handle.await {
-            if !e.is_cancelled() {
-                tracing::warn!("Config watcher task ended with error: {}", e);
+    let quiesce_producers = async {
+        // Cancel config watcher background task if it was spawned
+        if let Some(handle) = config_watcher_handle {
+            handle.abort();
+            if let Err(e) = handle.await {
+                if !e.is_cancelled() {
+                    tracing::warn!("Config watcher task ended with error: {}", e);
+                }
             }
         }
+        let extension_manager = alephcore::extension::try_extension_manager();
+        if let Some(em) = &extension_manager {
+            if let Err(error) = em.stop_watcher() {
+                tracing::warn!(%error, "Extension watcher orderly shutdown failed");
+            }
+        }
+
+        // Signal both timers before awaiting their loops. Plugin services and
+        // timer ticks may still need the MCP manager until that point.
+        if let Some(ref hb_svc) = heartbeat_service {
+            let svc = hb_svc.lock().await;
+            svc.request_shutdown();
+        }
+
+        if let Some(ref cron_svc) = cron_service {
+            let svc = cron_svc.lock().await;
+            svc.request_shutdown();
+        }
+
+        // Join the loops before publishing GatewayStop. Already spawned job
+        // futures have their own budgets and are outside these join handles.
+        if let Some(handle) = cron_timer_handle {
+            match handle.await {
+                Ok(()) => tracing::info!("cron timer loop: drained cleanly"),
+                Err(error) => {
+                    tracing::warn!(%error, "cron timer loop: join error after shutdown");
+                }
+            }
+        }
+        if let Some(handle) = heartbeat_timer_handle {
+            match handle.await {
+                Ok(()) => tracing::info!("heartbeat timer loop: drained cleanly"),
+                Err(error) => {
+                    tracing::warn!(%error, "heartbeat timer loop: join error after shutdown");
+                }
+            }
+        }
+
+        if let Some(em) = extension_manager {
+            let stopped = em.stop_all_services().await;
+            if stopped > 0 {
+                tracing::info!(count = stopped, "plugin services stopped at shutdown");
+            }
+        }
+        if let Some(ref h) = mcp_handle {
+            if let Err(error) = h.shutdown().await {
+                tracing::warn!(%error, "MCP manager orderly shutdown failed");
+            }
+        }
+        // The shutdown reply precedes the actor's final event and exit.
+        if let Some(task) = mcp_task {
+            if let Err(error) = task.await {
+                tracing::warn!(%error, "MCP manager join failed after shutdown");
+            }
+        }
+        if let Some(broadcaster) = auth_bundle.mdns_broadcaster {
+            broadcaster.shutdown();
+        }
+    };
+    let gateway_stop = async {
+        #[cfg(unix)]
+        drop(private_ipc_dir);
+        if let Some(started_gateway) = started_gateway {
+            started_gateway
+                .observe_stop(async |event, env| fire_global_observer(event, "gateway", env).await)
+                .await;
+        }
+    };
+    let startup_cleanup = startup_resources
+        .cleanup_with_gateway_stop(quiesce_producers, gateway_stop)
+        .await;
+    if let Err(error) = &startup_cleanup {
+        tracing::warn!(%error, "Startup resource cleanup failed; continuing sibling teardown");
     }
     // Dispose the builtin router scope first so it runs before the bash reaper
     // and any other registry-touching teardown. Taking rather than borrowing
@@ -4235,7 +4384,7 @@ async fn start_server_body(
             "failed to dispose markdown skill registry scope"
         );
     }
-    // Both signal exits and run_until_shutdown errors reach this funnel.
+    // Both signal exits and listener errors reach this funnel.
     // Seal new shell jobs before awaiting their native cleanup, not merely
     // the drop of their task, and report any remaining unconfirmed jobs.
     let unconfirmed = alephcore::builtin_tools::bash_exec::shutdown_background_jobs().await;
@@ -4262,7 +4411,7 @@ async fn start_server_body(
     // Same shape and the same reason as the background-bash reap above: the
     // browsers are OUR child processes, `Child` does not kill on drop, and
     // under `attach --cdp` playwright-cli was never their parent. Reached by
-    // both signal paths and by a fatal `run_until_shutdown` error. Without it
+    // both signal paths and by a fatal listener error. Without it
     // every restart leaves a Chromium behind for the next boot's sweep to
     // find — and on a host where argv is unreadable that sweep declines to
     // act, by design, so the leak would be permanent.
@@ -4293,89 +4442,6 @@ async fn start_server_body(
         ),
     }
     memory_monitor.shutdown().await;
-    // MCP Manager graceful shutdown — sends `McpCommand::Shutdown` so the
-    // actor's `McpManagerEvent::ManagerShutdown` reaches subscribers (the tool
-    // bridge holds one at `mcp/tool_bridge.rs:106`) and running servers get a
-    // stop signal before the process exits.
-    if let Some(ref h) = mcp_handle {
-        if let Err(e) = h.shutdown().await {
-            tracing::warn!(error = %e, "MCP manager orderly shutdown failed");
-        }
-    }
-    // Spec C: cleanup endpoint discovery regardless of the original run result.
-    // Both Ctrl-C and SIGTERM reach this common cleanup path.
-    if let Some(dir) = ipc_data_dir.as_deref() {
-        if let Err(e) = alephcore::cli::endpoint::remove_endpoint(dir) {
-            tracing::warn!(
-                error = %e,
-                path = %dir.display(),
-                "failed to remove endpoint file during shutdown"
-            );
-        }
-    }
-
-    // Notify extension hooks of shutdown on both Ctrl-C and SIGTERM.
-    alephcore::extension::hooks::fire_global_observer(
-        alephcore::extension::HookEvent::GatewayStop,
-        "gateway",
-        vec![
-            ("GATEWAY_VERSION", env!("ALEPH_VERSION").to_string()),
-            ("GATEWAY_PID", std::process::id().to_string()),
-        ],
-    )
-    .await;
-
-    // Stop plugin background services (best-effort) — mirrors the
-    // heartbeat/ACP/mDNS teardown below so plugin work is never orphaned.
-    if let Some(em) = alephcore::extension::try_extension_manager() {
-        let stopped = em.stop_all_services().await;
-        if stopped > 0 {
-            tracing::info!(count = stopped, "plugin services stopped at shutdown");
-        }
-    }
-
-    // Graceful shutdown: stop heartbeat, ACP harnesses, and mDNS. Run these
-    // BEFORE propagating `run_result` so a fatal run error still tears down
-    // external resources (ACP subprocesses, mDNS advertisement) instead of
-    // orphaning them — mirroring the memory/channel monitor shutdowns above.
-    if let Some(ref hb_svc) = heartbeat_service {
-        let svc = hb_svc.lock().await;
-        svc.request_shutdown();
-    }
-
-    // Cron's timer loop has always had an `is_shutdown()` exit arm, but nothing
-    // ever set the flag: `ServiceState::request_shutdown` had no caller on the
-    // cron side and `CronService` did not expose it. The loop therefore kept
-    // waking and dispatching jobs while the delivery engine, providers and
-    // stores around it were being torn down.
-    if let Some(ref cron_svc) = cron_service {
-        let svc = cron_svc.lock().await;
-        svc.request_shutdown();
-    }
-
-    // Retain each real loop until it has observed shutdown and completed its
-    // current dispatch. Dropping a timed-out JoinHandle would detach that work
-    // and let it race the resource disposal below.
-    if let Some(handle) = cron_timer_handle.as_mut() {
-        match handle.await {
-            Ok(()) => tracing::info!("cron timer loop: drained cleanly"),
-            Err(error) => {
-                tracing::warn!(%error, "cron timer loop: join error after shutdown");
-            }
-        }
-    }
-    if let Some(handle) = heartbeat_timer_handle.as_mut() {
-        match handle.await {
-            Ok(()) => tracing::info!("heartbeat timer loop: drained cleanly"),
-            Err(error) => {
-                tracing::warn!(%error, "heartbeat timer loop: join error after shutdown");
-            }
-        }
-    }
-
-    if let Some(broadcaster) = auth_bundle.mdns_broadcaster {
-        broadcaster.shutdown();
-    }
 
     // Drain the signed operation ledger LAST — after everything that can still
     // dispatch a tool has been told to stop. Appends are enqueued on a bounded
@@ -4404,12 +4470,313 @@ async fn start_server_body(
     Ok(())
 }
 
+#[cfg(all(test, windows))]
+mod panel_overflow_fixture;
+
 #[cfg(test)]
 mod tests {
     use super::{
         OwnershipTree, ProjectionHost, diagnostics_enabled_from_env, startup_diagnostics_control,
     };
+    use alephcore::cli::endpoint::{read_endpoint, remove_endpoint};
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn desktop_shutdown_ingress_wins_between_shutdown_poll_and_readiness() {
+        use super::*;
+        use crate::cli::Args;
+        use clap::Parser;
+        use helpers::{wait_for_graceful_shutdown, ShutdownRequest};
+        use std::time::Duration;
+        use tokio::sync::{oneshot, Notify};
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = Args::parse_from(["aleph-server", "--desktop-shutdown-stdin"]);
+        args.pid_file = dir
+            .path()
+            .join("gateway.pid")
+            .to_string_lossy()
+            .into_owned();
+        std::fs::write(&args.pid_file, std::process::id().to_string()).unwrap();
+        let config = FullGatewayConfig::default();
+        let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        let (stop, control, ready) = GatewayRunControl::channel();
+        let request = Arc::new(ShutdownRequest::new(stop, None));
+        let (notify, received) = oneshot::channel();
+        let shutdown =
+            wait_for_graceful_shutdown(&args, Arc::new(Notify::new()), &request, Some(received));
+        tokio::pin!(shutdown);
+        assert!(futures_util::poll!(&mut shutdown).is_pending());
+
+        // Deliver the byte after the shutdown branch was polled. Do not poll it
+        // again before serving attempts readiness, as in the select's next arm.
+        ShutdownRequest::read_desktop_request(
+            &[aleph_protocol::panel_shell::DESKTOP_SHUTDOWN_BYTE][..],
+            &Arc::downgrade(&request),
+            notify,
+        );
+        let (served, started) = tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(
+                gateway.run_with_desktop_ipc_ready(control, None),
+                StartedGateway::observe_readiness(
+                    ready,
+                    Some(dir.path()),
+                    None,
+                    &config,
+                    |_, _| panic!("cancelled startup printed a banner"),
+                    async |event, _| panic!("cancelled startup emitted {event:?}"),
+                ),
+            )
+        })
+        .await
+        .expect("desktop ingress must stop serving without polling the shutdown notification");
+        served.unwrap();
+        assert!(started.is_none());
+        assert_eq!(read_endpoint(dir.path()).unwrap(), None);
+        assert!(std::path::Path::new(&args.pid_file).exists());
+        assert!(request.finish_serving());
+        shutdown.await;
+        assert!(!std::path::Path::new(&args.pid_file).exists());
+    }
+
+    #[tokio::test]
+    async fn gateway_start_publication_rejects_withdrawn_receipt() {
+        use super::*;
+        use std::time::Duration;
+
+        let dir = tempfile::tempdir().unwrap();
+        let config = FullGatewayConfig::default();
+        for cancel in [true, false] {
+            let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+            let (stop, control, ready) = GatewayRunControl::channel();
+            let mut serving = Box::pin(gateway.run_with_desktop_ipc_ready(control, None));
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while ready.is_empty() {
+                    assert!(futures_util::poll!(&mut serving).is_pending());
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .expect("the listener must deliver its address before startup consumes it");
+
+            let serving = if cancel {
+                // Desktop stdin must invalidate a delivered receipt synchronously,
+                // before the serving future can poll shutdown and clear readiness.
+                let request = Arc::new(helpers::ShutdownRequest::new(stop, None));
+                let (notify, received) = tokio::sync::oneshot::channel();
+                helpers::ShutdownRequest::read_desktop_request(
+                    &[aleph_protocol::panel_shell::DESKTOP_SHUTDOWN_BYTE][..],
+                    &Arc::downgrade(&request),
+                    notify,
+                );
+                received.await.unwrap();
+                Some(serving)
+            } else {
+                // Listener teardown also withdraws readiness while ingress is live.
+                drop(serving);
+                None
+            };
+            let mut announced = false;
+            let mut dispatched = false;
+            let started = StartedGateway::observe_readiness(
+                ready,
+                Some(dir.path()),
+                None,
+                &config,
+                |_, _| announced = true,
+                async |_, _| dispatched = true,
+            )
+            .await;
+            assert_eq!(read_endpoint(dir.path()).unwrap(), None);
+            assert!(!announced, "withdrawn startup printed a banner");
+            assert!(!dispatched, "withdrawn startup dispatched GatewayStart");
+            assert!(started.is_none());
+            if let Some(serving) = serving {
+                tokio::time::timeout(Duration::from_secs(5), serving)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_start_publication_follows_serving() {
+        use super::*;
+        use crate::cli::Args;
+        use alephcore::gateway::server::GatewayError;
+        use clap::Parser;
+        use std::time::Duration;
+        use tokio::sync::Notify;
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut args = Args::parse_from(["aleph-server", "--daemon"]);
+        args.pid_file = dir
+            .path()
+            .join("gateway.pid")
+            .to_string_lossy()
+            .into_owned();
+        let config = FullGatewayConfig::default();
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        for replace_publication in [false, true] {
+            let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+            let (stop, control, ready) = GatewayRunControl::channel();
+            let daemon_shutdown = Arc::new(Notify::new());
+            let mut resources = builder::StartupResources::new();
+            let start = StartedGateway::observe_readiness(
+                ready,
+                Some(dir.path()),
+                None,
+                &config,
+                |_, _| {},
+                async |event, env| {
+                    assert_eq!(event, HookEvent::GatewayStart);
+                    let port = env
+                        .iter()
+                        .find(|(key, _)| *key == "GATEWAY_PORT")
+                        .unwrap()
+                        .1
+                        .parse::<u16>()
+                        .unwrap();
+                    assert_ne!(port, 0);
+                    let expected_live_url = format!("http://127.0.0.1:{port}");
+                    let published = read_endpoint(dir.path()).unwrap().unwrap();
+                    assert_eq!(published.url, expected_live_url);
+                    assert_eq!(published.pid, std::process::id());
+                    assert!(published.writer_is_live());
+                    let response = client
+                        .get(format!("{expected_live_url}/ready"))
+                        .send()
+                        .await
+                        .unwrap();
+                    assert_eq!(response.status(), reqwest::StatusCode::OK);
+                    daemon_shutdown.notify_one();
+                },
+            );
+            tokio::pin!(start);
+            assert!(futures_util::poll!(&mut start).is_pending());
+            assert_eq!(read_endpoint(dir.path()).unwrap(), None);
+            let (result, started) = tokio::time::timeout(Duration::from_secs(10), async {
+                tokio::join!(
+                    resources.run_gateway(
+                        &gateway,
+                        None,
+                        (stop, control),
+                        &args,
+                        daemon_shutdown.clone()
+                    ),
+                    start,
+                )
+            })
+            .await
+            .expect("start observer must be able to call the serving Gateway and request stop");
+            result.unwrap();
+            resources.cleanup().await.unwrap();
+            let previous = read_endpoint(dir.path()).unwrap().unwrap();
+            let stopped_addr = previous.url.strip_prefix("http://").unwrap();
+            let rebound = std::net::TcpListener::bind(stopped_addr).unwrap();
+            let replacement = replace_publication.then(|| {
+                let mut replacement = previous.clone();
+                replacement.started_at.push_str("-replacement");
+                write_endpoint(dir.path(), &replacement).unwrap();
+                replacement
+            });
+            let mut stops = 0;
+            started
+                .unwrap()
+                .observe_stop(async |event, _| {
+                    assert_eq!(event, HookEvent::GatewayStop);
+                    assert_eq!(read_endpoint(dir.path()).unwrap(), replacement);
+                    stops += 1;
+                })
+                .await;
+            assert_eq!(stops, 1);
+            remove_endpoint(dir.path()).unwrap();
+            drop(rebound);
+        }
+
+        let incumbent = IpcEndpoint::current("http://127.0.0.1:12345");
+        write_endpoint(dir.path(), &incumbent).unwrap();
+        let occupied = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        for cancel_before_bind in [false, true] {
+            let gateway = GatewayServer::new(occupied.local_addr().unwrap());
+            let (stop, control, ready) = GatewayRunControl::channel();
+            let daemon_shutdown = Arc::new(Notify::new());
+            if cancel_before_bind {
+                daemon_shutdown.notify_one();
+            }
+            let mut resources = builder::StartupResources::new();
+            let (result, started) = tokio::join!(
+                resources.run_gateway(&gateway, None, (stop, control), &args, daemon_shutdown),
+                StartedGateway::observe_readiness(
+                    ready,
+                    Some(dir.path()),
+                    None,
+                    &config,
+                    |_, _| panic!("unready startup printed a banner"),
+                    async |event, _| panic!("unexpected observer {event:?} before readiness"),
+                ),
+            );
+            if cancel_before_bind {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(GatewayError::BindFailed { .. })));
+            }
+            resources.cleanup().await.unwrap();
+            assert!(started.is_none());
+            assert_eq!(
+                read_endpoint(dir.path()).unwrap().as_ref(),
+                Some(&incumbent)
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn gateway_start_publication_failure_preserves_another_endpoint() {
+        use super::*;
+
+        let root = tempfile::tempdir().unwrap();
+        let missing_data_dir = root.path().join("missing");
+        let incumbent = IpcEndpoint::current("http://127.0.0.1:12345");
+        let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
+        let (stop, control, ready) = GatewayRunControl::channel();
+        let config = FullGatewayConfig::default();
+        let (result, started) =
+            tokio::join!(gateway.run_with_desktop_ipc_ready(control, None), async {
+                let started = StartedGateway::observe_readiness(
+                    ready,
+                    Some(&missing_data_dir),
+                    None,
+                    &config,
+                    |_, _| {},
+                    async |event, _| {
+                        assert_eq!(event, HookEvent::GatewayStart);
+                        assert!(!missing_data_dir.exists());
+                        std::fs::create_dir(&missing_data_dir).unwrap();
+                        write_endpoint(&missing_data_dir, &incumbent).unwrap();
+                    },
+                )
+                .await;
+                stop.cancel();
+                started
+            });
+        result.unwrap();
+        started
+            .unwrap()
+            .observe_stop(async |event, _| {
+                assert_eq!(event, HookEvent::GatewayStop);
+                assert_eq!(
+                    read_endpoint(&missing_data_dir).unwrap(),
+                    Some(incumbent.clone())
+                );
+            })
+            .await;
+    }
 
     /// `spend::install_policy`/`spend::install_ledger` had **zero production
     /// callers** until this round wired them in here — every mention of
@@ -4810,7 +5177,7 @@ mod tests {
         let production = alephcore::utils::source_scan::code_text(&production);
 
         let close_at = production
-            .find("startup_resources.cleanup()")
+            .find(".cleanup_with_gateway_stop(quiesce_producers, gateway_stop)\n        .await")
             .expect("the common shutdown funnel must await its source-owned cleanup");
         let owner = include_str!("builder/startup_resources.rs");
         let owner = alephcore::utils::source_scan::code_text(
