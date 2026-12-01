@@ -134,21 +134,27 @@ def memory(pid):
 
 async def sample(pid):
     snapshots = []
+    observed_children = set()
     for _ in range(5):
         gateway = memory(pid)
         total = gateway.copy()
         for child in descendants(pid):
             try:
-                for key, value in memory(child).items():
-                    total[key] += value
+                executable = Path(os.readlink(f"/proc/{child}/exe")).name
+                child_memory = memory(child)
             except (FileNotFoundError, ProcessLookupError):
                 continue
+            observed_children.add(executable)
+            for key, value in child_memory.items():
+                total[key] += value
         snapshots.append({"gateway": gateway, "tree": total})
         await asyncio.sleep(0.1)
-    return {kind: {key: {"median": statistics.median(row[kind][key] for row in snapshots),
-                         "min": min(row[kind][key] for row in snapshots),
-                         "max": max(row[kind][key] for row in snapshots)}
-                   for key in snapshots[0][kind]} for kind in snapshots[0]}
+    rollup = {kind: {key: {"median": statistics.median(row[kind][key] for row in snapshots),
+                           "min": min(row[kind][key] for row in snapshots),
+                           "max": max(row[kind][key] for row in snapshots)}
+                     for key in snapshots[0][kind]} for kind in snapshots[0]}
+    rollup["children"] = sorted(observed_children)
+    return rollup
 
 
 async def wait_until(predicate, timeout=20):
