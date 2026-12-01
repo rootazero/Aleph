@@ -1,6 +1,6 @@
 use crate::capability::computer_use::{
     ComputerUseAdmission, ComputerUseCall, ComputerUseError, ComputerUseResidual,
-    ComputerUseRuntime,
+    ComputerUseRuntime, GenerationPin,
 };
 use async_trait::async_trait;
 use std::sync::{
@@ -12,6 +12,11 @@ use tokio::{
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
+
+mod platform;
+mod transport;
+
+pub use platform::ComputerUsePlatform;
 
 const IDLE: Duration = Duration::from_secs(300);
 const DRAIN: Duration = Duration::from_secs(10);
@@ -87,6 +92,21 @@ struct Pin {
     generation: u64,
     pins: Arc<AtomicUsize>,
 }
+impl GenerationPin for Pin {
+    fn claim_submission(&self) -> bool {
+        let Some(provider) = self.provider.upgrade() else {
+            return false;
+        };
+        let state = provider.state.lock().unwrap();
+        state.intent.enabled
+            && !state.startup_residual
+            && state
+                .active
+                .as_ref()
+                .is_some_and(|active| active.generation == self.generation)
+    }
+}
+
 impl Drop for Pin {
     fn drop(&mut self) {
         self.pins.fetch_sub(1, Ordering::SeqCst);
@@ -106,6 +126,9 @@ impl Drop for Pin {
     }
 }
 impl ComputerUseProvider {
+    pub fn bundled(server: std::path::PathBuf, intent: ComputerUseIntent) -> Self {
+        Self::new(Arc::new(transport::CompanionDriver::new(server)), intent)
+    }
     pub fn new(driver: Arc<dyn ComputerUseDriver>, intent: ComputerUseIntent) -> Self {
         Self {
             driver,

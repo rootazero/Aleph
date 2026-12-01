@@ -181,7 +181,10 @@ pub enum ProviderOperation {
         limits: ax::QueryTreeParams,
     },
     SnapshotReferences(ax::AxSnapshotRequest),
-    ActOnReference(ax::AxReferenceAction),
+    ActOnReference {
+        request: ax::AxReferenceAction,
+        target: Option<DesktopProcessIdentity>,
+    },
     SetValue(ax::SetValueParams),
     PerformAction(ax::PerformActionParams),
 }
@@ -225,7 +228,7 @@ impl ProviderOperation {
             | KeyButton { .. }
             | MouseButton { .. }
             | ScreenClipboardWrite(_)
-            | ActOnReference(_)
+            | ActOnReference { .. }
             | SetValue(_)
             | PerformAction(_) => true,
         }

@@ -1,5 +1,15 @@
-use std::{future::Future, sync::Arc};
+use std::{
+    future::Future,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc,
+    },
+};
 
+use aleph_desktop::{
+    computer_use_ipc::{ProviderCapabilities, ProviderRequest, ProviderResponse},
+    traits::ax::AxSubmissionGuard,
+};
 use async_trait::async_trait;
 use tokio::{sync::OnceCell, time::Instant};
 use tokio_util::sync::CancellationToken;
@@ -37,39 +47,84 @@ pub trait ComputerUseRuntime: Send + Sync {
     fn revision(&self) -> &str;
 
     async fn retire(&self, deadline: Instant) -> Result<(), ComputerUseResidual>;
+
+    async fn invoke(
+        &self,
+        _request: ProviderRequest,
+        _authorize: Option<AxSubmissionGuard>,
+    ) -> Result<ProviderResponse, ComputerUseError> {
+        Err(ComputerUseError::Unavailable(
+            "no companion transport".into(),
+        ))
+    }
+
+    fn capabilities(&self) -> ProviderCapabilities {
+        ProviderCapabilities::default()
+    }
+
+    fn escape_sequence(&self) -> Option<u64> {
+        None
+    }
+}
+
+pub(crate) trait GenerationPin: Send + Sync {
+    fn claim_submission(&self) -> bool;
 }
 
 /// An invocation keeps the pin alive until its owned work settles.
 #[derive(Clone)]
 pub struct ComputerUseCall {
     generation: u64,
-    _runtime: Arc<dyn ComputerUseRuntime>,
-    _pin: Option<Arc<dyn Send + Sync>>,
+    runtime: Arc<dyn ComputerUseRuntime>,
+    pin: Option<Arc<dyn GenerationPin>>,
+    escape_baseline: Arc<AtomicU64>,
 }
 
 impl ComputerUseCall {
     pub fn new(generation: u64, runtime: Arc<dyn ComputerUseRuntime>) -> Self {
+        let escape_baseline = Arc::new(AtomicU64::new(
+            runtime.escape_sequence().unwrap_or_default(),
+        ));
         Self {
             generation,
-            _runtime: runtime,
-            _pin: None,
+            runtime,
+            pin: None,
+            escape_baseline,
         }
     }
 
     pub(crate) fn with_pin(
         generation: u64,
         runtime: Arc<dyn ComputerUseRuntime>,
-        pin: Arc<dyn Send + Sync>,
+        pin: Arc<dyn GenerationPin>,
     ) -> Self {
-        Self {
-            generation,
-            _runtime: runtime,
-            _pin: Some(pin),
+        let mut call = Self::new(generation, runtime);
+        call.pin = Some(pin);
+        call
+    }
+
+    pub(crate) fn escape_changed(&self) -> bool {
+        self.runtime
+            .escape_sequence()
+            .is_some_and(|sequence| sequence != self.escape_baseline.load(Ordering::SeqCst))
+    }
+
+    pub(crate) fn reset_escape(&self) {
+        if let Some(sequence) = self.runtime.escape_sequence() {
+            self.escape_baseline.store(sequence, Ordering::SeqCst);
         }
     }
 
     pub fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub(crate) fn runtime(&self) -> &dyn ComputerUseRuntime {
+        self.runtime.as_ref()
+    }
+
+    pub(crate) fn claim_submission(&self) -> bool {
+        self.pin.as_ref().is_some_and(|pin| pin.claim_submission())
     }
 }
 
@@ -153,6 +208,30 @@ pub fn current_call() -> Option<ComputerUseCall> {
     })
 }
 
+pub(crate) fn submission_guard(guard: Option<AxSubmissionGuard>) -> Option<AxSubmissionGuard> {
+    let call = current_call()?;
+    let invocation = COMPUTER_USE_INVOCATION
+        .try_with(Clone::clone)
+        .ok()
+        .flatten();
+    Some(AxSubmissionGuard::new(move || async move {
+        if let Some(guard) = guard {
+            if guard.authorize().await.is_err() {
+                return false;
+            }
+        }
+        if let Some(invocation) = invocation {
+            if invocation.cancel.is_cancelled()
+                || (invocation.validate)().is_err()
+                || Instant::now() >= invocation.deadline
+            {
+                return false;
+            }
+        }
+        call.claim_submission()
+    }))
+}
+
 pub(crate) async fn ensure_current_call(ready_only: bool) -> Result<(), ToolError> {
     if let Ok(Some(invocation)) = COMPUTER_USE_INVOCATION.try_with(Clone::clone) {
         invocation.ensure(ready_only).await?;
@@ -168,14 +247,20 @@ pub(crate) async fn scope_invocation<F: Future>(
 }
 
 /// Tokio tasks do not inherit the invocation context from their parent.
-pub(crate) async fn scope_optional_call<F: Future>(
+pub(crate) fn scope_optional_call<F: Future>(
     call: Option<ComputerUseCall>,
     work: F,
-) -> F::Output {
-    match call {
-        Some(call) => scope_call(call, work).await,
-        None => work.await,
-    }
+) -> impl Future<Output = F::Output> {
+    let invocation = COMPUTER_USE_INVOCATION
+        .try_with(Clone::clone)
+        .ok()
+        .flatten();
+    COMPUTER_USE_INVOCATION.scope(invocation, async move {
+        match call {
+            Some(call) => scope_call(call, work).await,
+            None => work.await,
+        }
+    })
 }
 
 pub(crate) async fn scope_call<F: Future>(call: ComputerUseCall, work: F) -> F::Output {

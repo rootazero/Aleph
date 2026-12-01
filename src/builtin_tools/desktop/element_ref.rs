@@ -9,6 +9,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::{Arc, LazyLock, Weak};
 use std::time::{Duration, Instant};
 
+use aleph_desktop::system_types::DesktopProcessIdentity;
 use aleph_protocol::desktop_bridge::methods::ax::{
     AxReferenceError, NativeAxReference, AX_REFERENCE_TTL_SECS, MAX_AX_REFERENCE_SNAPSHOTS,
 };
@@ -46,6 +47,7 @@ pub struct ElementRecord {
     pub pid: i32,
     pub window_id: Option<u64>,
     pub reference: NativeAxReference,
+    pub provider_generation: Option<u64>,
 }
 
 /// One issued snapshot: the id tokens name, and the elements they index into.
@@ -66,6 +68,7 @@ struct Store {
     /// Lane keys in issue order (most recent last), for the global LRU cap.
     lru: VecDeque<LaneKey>,
     pending: HashSet<i32>,
+    unsettled: HashMap<i32, DesktopProcessIdentity>,
     observations: Vec<Weak<SnapshotRead>>,
 }
 
@@ -75,6 +78,7 @@ static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
         lanes: HashMap::new(),
         lru: VecDeque::new(),
         pending: HashSet::new(),
+        unsettled: HashMap::new(),
         observations: Vec::new(),
     })
 });
@@ -266,7 +270,10 @@ impl SnapshotRead {
 
 /// Owned by the dispatched task, so dropping its caller cannot reopen the
 /// observation boundary while driver I/O may still affect the app.
-pub(super) struct PendingAction(i32);
+pub(super) struct PendingAction {
+    pid: i32,
+    retained: bool,
+}
 
 impl PendingAction {
     pub(super) fn admit(
@@ -294,17 +301,58 @@ impl PendingAction {
             }
             true
         });
-        Ok(Self(pid))
+        Ok(Self {
+            pid,
+            retained: false,
+        })
+    }
+
+    pub(super) fn retain_until_process_exits(mut self, target: DesktopProcessIdentity) {
+        debug_assert_eq!(self.pid, target.pid);
+        STORE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .unsettled
+            .insert(self.pid, target);
+        self.retained = true;
     }
 }
 
 impl Drop for PendingAction {
     fn drop(&mut self) {
-        STORE
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .pending
-            .remove(&self.0);
+        if !self.retained {
+            STORE
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .pending
+                .remove(&self.pid);
+        }
+    }
+}
+
+pub(super) async fn verify_unsettled_process(
+    platform: &dyn aleph_desktop::DesktopPlatform,
+    pid: i32,
+) {
+    let target = STORE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .unsettled
+        .get(&pid)
+        .cloned();
+    let (Some(target), Some(system)) = (target, platform.system()) else {
+        return;
+    };
+    if system
+        .desktop_process_identity(pid)
+        .await
+        .is_ok_and(|identity| identity.as_ref() != Some(&target))
+    {
+        let mut store = STORE.lock().unwrap_or_else(|e| e.into_inner());
+        if store.unsettled.get(&pid) == Some(&target) {
+            store.unsettled.remove(&pid);
+            store.pending.remove(&pid);
+        }
     }
 }
 
@@ -339,6 +387,7 @@ mod tests {
             .map(|i| ElementRecord {
                 pid: 42,
                 window_id: None,
+                provider_generation: None,
                 reference: NativeAxReference {
                     lease: "driver-lease".into(),
                     index: i as u32,
