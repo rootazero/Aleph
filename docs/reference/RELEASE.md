@@ -20,6 +20,10 @@
 
 ## 构建与发布 / Build and publish
 
+发行流程先用固定工具链构建一次 NSH Web 资产，三个 Core 构建通过 `bundled-web-panel` 内嵌同一份产物。桌面打包统一使用 `--native-panel`。Leptos 构建仍随发行 Core 提供 Terminal、Viewer、社区 DOM 和其他兼容入口。 / The release workflow builds the NSH Web assets once with pinned tools, then embeds that artifact in each Core through `bundled-web-panel`. Desktop packaging selects `--native-panel`. The release Core also includes the Leptos build for Terminal, Viewer, community DOM and other compatibility routes.
+
+S6 在本地使用隔离开发签名清单，实装替换和回退 macOS、Linux 归档及 Windows ZIP，核对已配对设备和 SQLite 停机快照。后续公开发布遵循下方 workflow 的签名及版本规则。 / S6 used an isolated development manifest to exercise real replacement and restoration with the macOS and Linux archives and Windows ZIP. It verified paired-device and stopped SQLite snapshot continuity. Public releases follow the workflow signing and version rules below. [最终整包 / Final packages](../superpowers/runs/2026-12-01-nsh-s6-final-package-receipt.md)
+
 1. 从上一个 release 到本次提交整理 `CHANGELOG.md`，并加入新 CalVer 小节 `## [YY.M.D]`。 / Add the release notes before bumping the version.
 2. `just verify-build` 可在 `origin/main` 运行三平台构建，上传产物供验收。 / The build-only run uploads artifacts without publishing.
 3. 从 `main` 运行 `just release YY.M.D`。命令核对版本与新标签，更新 `VERSION`、`Cargo.toml`、`Cargo.lock` 和 `desktop/nsh-shell/nsh.json`，提交后推送并触发同一个 workflow。 / Publishing requires a fresh tag and successful builds on all three platforms.
@@ -38,6 +42,8 @@ macOS Computer Use 的版本目录内含 `AlephBridge`，`manifest.json` 同时�
 
 本机 `just build` 和 `just build-debug` 按制品摘要登记 Graph，安装位置在 Cargo 实际 target 目录的服务旁，供 `bundled` 选择。开发制品沿用相同的运行时信任校验。 / Local `just build` and `just build-debug` stage Graph by artifact digest beside the server in Cargo's resolved target directory. The `bundled` selector follows that artifact, and the same runtime trust checks apply. [Local staging](../../scripts/stage_graph_provider.sh)
 
-`aleph-app-release.yml` 使用固定 NSH 0.7.2。配置 `NSH_UPDATE_SECRET_KEY` 后，发布任务为最终归档生成 `aleph-update.json` 和 `latest.json.sig`。未配置密钥时发布手动下载包。 / The release also includes the standalone install scripts. Monitor platform jobs with `python3 scripts/poll_release_run.py`. [Build workflow](../../.github/workflows/aleph-app-release.yml)
+每个平台的打包步骤要求输出恰好一个该平台的发行归档，将同一个文件上传为资产并解包检验。Windows 安装器单独检验。 / Each packaging job requires exactly one release archive for its platform. It uploads that file and uses the same bytes for extraction checks. The Windows installer has a separate check.
+
+`aleph-app-release.yml` 固定 NSH 0.7.2。`sign_candidate=true` 使用 `NSH_UPDATE_SECRET_KEY` 对列出三平台归档摘要的清单签名，并按应用公钥验签。`publish=false` 时，清单、签名、归档及安装脚本保存在 `desktop-archives-<commit>` Actions artifact。缺密钥会使签名候选任务失败。单独选择 `publish=true` 时仍支持手动下载包。 / Request `sign_candidate` to require a manifest signed with the configured updater key. With publishing disabled, the read-only preparation job stores the archives, signed manifest and install scripts in a commit-named artifact. Publishing manual downloads still works when signing was not requested. Monitor platform jobs with `python3 scripts/poll_release_run.py`. [Build workflow](../../.github/workflows/aleph-app-release.yml)
 
 旧版 Windows NSH 0.6.0 签名更新器逐项替换整包根目录。正常完成后使用新包自带的默认 Provider，旧包目录中的并行版本会随整包替换。强制中断可能留下混合文件。恢复时先用 **Quit Aleph and Stop Server** 停止应用持有的服务，确认本地端口已关闭，再以已校验的完整包恢复应用目录。独立管理的 Gateway 按其服务管理流程停止和恢复。保留已有数据。 / The legacy Windows NSH 0.6.0 signed updater swaps root entries individually. A completed full-app update replaces the previous provider tree with the packaged default. Forced interruption can leave a mixture of old and new files. To recover, choose **Quit Aleph and Stop Server**, verify that the local port has closed and restore the app directory from a verified full package. Use the existing service manager for separately managed Gateways and preserve user data. [Rollback procedure](#桌面切换与回退--desktop-cutover-and-rollback)

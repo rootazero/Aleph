@@ -179,7 +179,10 @@ impl Lane {
             // a pure read lands in Mutate and an operator running with
             // `require_idempotency_key = true` gets `IDEMPOTENCY_KEY_REQUIRED`
             // for opening a text file.
-            "fs.read_file" | "artifacts.read_text" | "artifacts.read_image" => Some(Self::Query),
+            "fs.read_file"
+            | "artifacts.read_text"
+            | "artifacts.read_image"
+            | aleph_protocol::artifact::READ_CHUNK_METHOD => Some(Self::Query),
             // The note provenance drawer reads recorded evidence.
             "memory.trace" => Some(Self::Query),
             // tools.in_flight is the read-only twin of tools.cancel_call: it

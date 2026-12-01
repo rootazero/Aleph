@@ -164,6 +164,8 @@ bench = false
 
 [features]
 default = []
+# Release Core binaries embed the staged NSH Web package under /v1/panel/.
+bundled-web-panel = []
 # Loom concurrency testing (replaces std sync primitives)
 loom = ["dep:loom"]
 # Test helpers for integration tests.
@@ -750,6 +752,7 @@ codegen-units = 1
 whatsapp-rust-sqlite-storage = { path = "vendor/whatsapp-rust-sqlite-storage" }
 proc-macro-error2 = { path = "vendor/proc-macro-error2" }
 # Keep NSH 0.7.2 while backporting the embedded AppView inline root fixes.
+# Keep the generated runner's patches in desktop/nsh-shell/.cargo/config.toml in sync.
 nsh-platform-macos = { path = "vendor/nsh-platform-macos" }
 nsh-platform-linux = { path = "vendor/nsh-platform-linux" }
 nsh-platform-windows = { path = "vendor/nsh-platform-windows" }

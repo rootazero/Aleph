@@ -24,6 +24,32 @@
 //! taking that away; the core proves its `serde` output still matches them with
 //! a drift-guard test next to the enum.
 
+use serde::{Deserialize, Serialize};
+
+/// The scoped byte read used by desktop Save As.
+pub const READ_CHUNK_METHOD: &str = "artifacts.read_chunk";
+
+/// Keep the base64 response below a one-megabyte transport frame.
+pub const DOWNLOAD_CHUNK_BYTES: u64 = 700 * 1024;
+
+/// Maximum size of a stored artifact or media attachment.
+pub const MAX_ARTIFACT_BYTES: u64 = 50 * 1024 * 1024;
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ReadChunkParams {
+    pub session_key: String,
+    pub id: String,
+    pub offset: u64,
+}
+
+#[derive(Debug, Deserialize, Serialize)]
+pub struct ReadChunkResult {
+    pub filename: String,
+    pub size: u64,
+    pub offset: u64,
+    pub data: String,
+}
+
 /// Topic every artifact invalidation ping is published on.
 ///
 /// The frame is deliberately content-free beyond the session key — see the

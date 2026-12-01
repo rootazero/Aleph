@@ -429,18 +429,21 @@ pub async fn handle_send(
     request: JsonRpcRequest,
     run_manager: Arc<AgentRunManager>,
 ) -> JsonRpcResponse {
-    let parsed = if request
-        .params
-        .as_ref()
-        .is_some_and(serde_json::Value::is_array)
-    {
-        // Positional parameters predate the exact opt-in and retain the original path.
-        parse_params(&request).map(|agent| ChatSendParams {
-            agent,
-            run_only: false,
-        })
-    } else {
-        parse_params(&request)
+    let parsed = match request.params.as_ref() {
+        // Positional requests use the shared field order and cannot opt in to exact runs.
+        Some(params) if params.is_array() => AgentRunParams::deserialize(params.clone())
+            .map(|agent| ChatSendParams {
+                agent,
+                run_only: false,
+            })
+            .map_err(|error| {
+                JsonRpcResponse::error(
+                    request.id.clone(),
+                    INVALID_PARAMS,
+                    format!("Invalid params: {error}"),
+                )
+            }),
+        _ => parse_params(&request),
     };
     let ChatSendParams {
         agent: params,

@@ -26,6 +26,9 @@ from memory_lifecycle.windows_console import (
 
 UNAVAILABLE = 'Desktop IPC is unavailable on this platform'
 FILE_NOT_FOUND = 2
+PIPE_BUSY = 231
+PIPE_CAPACITY = 8
+INVALID_HANDLE = ctypes.c_void_p(-1).value
 
 
 def require(condition, message):
@@ -150,21 +153,59 @@ if ($controlCode -ne 0 -or $targetCode -ne 5) { exit 1 }
     print('PASS same-account SMB control opened; candidate denied access (Win32 5)', flush=True)
 
 
-@contextmanager
-def established_peer(pipe):
-    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+def pipe_opener(kernel):
     create = kernel.CreateFileW
     create.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
                        wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
     create.restype = wintypes.HANDLE
+
+    def open_pipe(pipe):
+        # GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING, identification-level SQOS.
+        handle = create(pipe, 0xC0000000, 0, None, 3, 0x110000, None)
+        if handle == INVALID_HANDLE:
+            raise ctypes.WinError(ctypes.get_last_error())
+        return handle
+
+    return open_pipe
+
+
+def require_capacity(pipe):
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    open_pipe = pipe_opener(kernel)
+    close = kernel.CloseHandle
+    close.argtypes = [wintypes.HANDLE]
+    close.restype = wintypes.BOOL
+    handles = []
+    deadline = time.monotonic() + 3
+    try:
+        while len(handles) < PIPE_CAPACITY and time.monotonic() < deadline:
+            try:
+                handles.append(open_pipe(pipe))
+            except OSError as error:
+                if error.winerror not in (FILE_NOT_FOUND, PIPE_BUSY):
+                    raise
+                time.sleep(0.01)
+        require(len(handles) == PIPE_CAPACITY, f'only {len(handles)} pipe slots became available')
+        try:
+            handles.append(open_pipe(pipe))
+        except OSError as error:
+            require(error.winerror == PIPE_BUSY, f'ninth pipe open returned {error.winerror}')
+        else:
+            raise RuntimeError('ninth pipe handle unexpectedly opened')
+    finally:
+        for handle in handles:
+            close(handle)
+    print('PASS eight native handles occupied the pipe; the ninth returned ERROR_PIPE_BUSY', flush=True)
+
+
+@contextmanager
+def established_peer(pipe):
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     peek = kernel.PeekNamedPipe
     peek.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
                      ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
     peek.restype = wintypes.BOOL
-    # GENERIC_READ | GENERIC_WRITE, OPEN_EXISTING, and identification-level SQOS.
-    handle = create(pipe, 0xC0000000, 0, None, 3, 0x110000, None)
-    if handle == ctypes.c_void_p(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
+    handle = pipe_opener(kernel)(pipe)
     with os.fdopen(msvcrt.open_osfhandle(handle, os.O_BINARY), 'r+b', buffering=0) as stream:
         def read_exact(size):
             deadline = time.monotonic() + 5
@@ -203,7 +244,7 @@ def established_peer(pipe):
         yield require_eof
 
 
-def smoke(server, host, root, pipe, env, log):
+def smoke(server, host, root, pipe, env, log, *, local_only):
     argv = [host, '--desktop-ipc-status', pipe]
     for command, environment, diagnostic in [
         (argv + ['--connect', 'http://127.0.0.1:1'], env, 'expected only'),
@@ -228,11 +269,11 @@ def smoke(server, host, root, pipe, env, log):
     write_config(Path(env['ALEPH_HOME']), port)
     require(prepare_console_parent(), 'cannot enable the isolated console Ctrl-C path')
     for attempt in range(2):
-        gateway_round(server, argv, root, pipe, env, log, port, attempt)
+        gateway_round(server, argv, root, pipe, env, log, port, attempt, local_only=local_only)
     print('PASS fresh Gateway rebound the same retired pipe', flush=True)
 
 
-def gateway_round(server, argv, root, pipe, env, log, port, attempt):
+def gateway_round(server, argv, root, pipe, env, log, port, attempt, *, local_only):
     child = subprocess.Popen(
         [server, '--bind', '127.0.0.1', '--port', str(port), '--bundled-content-only',
          '--desktop-ipc', pipe, 'start'],
@@ -249,6 +290,8 @@ def gateway_round(server, argv, root, pipe, env, log, port, attempt):
             time.sleep(0.1)
         else:
             raise RuntimeError(f'Gateway did not start: exit={child.poll()}; inspect --gateway-log')
+        if attempt == 0:
+            require_capacity(pipe)
         result = run(argv, root, env)
         require(result.returncode == 0 and not result.stderr,
                 f'NSH status failed: exit={result.returncode}, stderr={result.stderr.strip()}')
@@ -259,7 +302,8 @@ def gateway_round(server, argv, root, pipe, env, log, port, attempt):
         require(child.poll() is None, 'NSH must not stop the Gateway')
         print(json.dumps({'gate': 'real NSH/Gateway health', 'exit': 0, 'health': health}), flush=True)
         if attempt == 0:
-            require_remote_rejected(pipe, root, env)
+            if not local_only:
+                require_remote_rejected(pipe, root, env)
             missing = rf'\\.\pipe\aleph-s1b-{uuid.uuid4()}'
             require_missing_pipe(missing)
             result = run([argv[0], '--desktop-ipc-status', missing], root, env)
@@ -291,15 +335,19 @@ def main():
     parser.add_argument('server', type=Path)
     parser.add_argument('host', type=Path)
     parser.add_argument('--gateway-log', type=Path, help='exclusive new file for the smoke process log')
+    parser.add_argument('--local-only', action='store_true', help='run smoke without the SMB control pair')
     args = parser.parse_args()
     if sys.platform != 'win32':
         parser.error('this fixture requires native Windows')
     if args.mode == 'smoke' and args.gateway_log is None:
         parser.error('smoke requires --gateway-log')
+    if args.local_only and args.mode != 'smoke':
+        parser.error('--local-only requires smoke')
     server = args.server.resolve(strict=True)
     host = args.host.resolve(strict=True)
     print(json.dumps({'server_sha256': sha256(server), 'host_sha256': sha256(host),
-                      'platform': sys.platform, 'mode': args.mode}), flush=True)
+                      'platform': sys.platform, 'mode': args.mode,
+                      'local_only': args.local_only}), flush=True)
     with tempfile.TemporaryDirectory(prefix='aleph-s1b-') as directory:
         root = Path(directory)
         pipe = rf'\\.\pipe\aleph-s1b-{uuid.uuid4()}'
@@ -316,7 +364,7 @@ def main():
             refuse_baseline(server, host, root, pipe, env)
         else:
             with args.gateway_log.open('xb') as log:
-                smoke(server, host, root, pipe, env, log)
+                smoke(server, host, root, pipe, env, log, local_only=args.local_only)
 
 
 if __name__ == '__main__':

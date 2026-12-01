@@ -31,7 +31,16 @@ pub(super) fn register() {
     nsh_platform_windows::set_components(register_components);
 }
 
-fn register_components(components: &Components) {
+#[cfg(feature = "packaged-tsx-panel")]
+pub(super) fn register_packaged_ui_sets() {
+    nsh_platform_windows::set_ui_sets(vec![
+        nsh_base::registry(),
+        crate::__nsh_native_module(),
+        aleph_panel_ui::__nsh_native_module(),
+    ]);
+}
+
+pub(crate) fn register_components(components: &Components) {
     components.register(SURFACE, Rc::new(make_surface));
 }
 

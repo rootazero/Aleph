@@ -32,7 +32,7 @@ import type { PanelTab, PanelView, Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
 const OVERVIEW = "aleph:overview";
-const DASHBOARD_SECTIONS = new Set<DashboardSection>(["overview", "runtimes", "jobs", "usage", "logs", "subagents"]);
+const DASHBOARD_SECTIONS = new Set<DashboardSection>(["overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace", "tasks", "extensions"]);
 
 type PhoneOverlay = "more" | "alerts";
 type WebRoute = PanelRoute | { overlay: PhoneOverlay } | { settings: SettingsSection };
@@ -47,7 +47,9 @@ function readWebRoute(route: unknown): WebRoute | null {
     return { section: section as DashboardSection };
   }
   const value = route as { module?: unknown; view?: unknown } | null;
-  if (value?.module === "aleph:projects" && value.view === undefined) return { module: value.module };
+  if ((value?.module === "aleph:projects" || value?.module === "aleph:chat" || value?.module === "aleph:sessions") && value.view === undefined) {
+    return { module: value.module };
+  }
   if (value?.module === "aleph:memory-nebula" && (value.view === undefined || value.view === "table")) {
     return { module: value.module, ...(value.view ? { view: value.view } : {}) };
   }
@@ -124,7 +126,9 @@ export function Shell() {
       webRoute.set(null);
       return false;
     }
-    const target = "section" in route ? OVERVIEW : route.module;
+    const target = "section" in route ? OVERVIEW
+      : route.module === "aleph:sessions" && horizontalSizeClass() !== "compact" ? "aleph:chat"
+      : route.module;
     const navigated = access.navigate(target, "section" in route ? route : undefined);
     if (navigated) webRoute.set(route);
     return navigated;
@@ -216,9 +220,14 @@ export function Shell() {
       const next = PanelModel.view(snapshot, stored) as PanelView;
       if (next.layout.active !== key) return false;
       if (intent && !next.slots.some((slot) => slot.key === key && slot.state === "live")) return false;
+      const route = webRoute();
+      const openedFromHistory = route && "module" in route && route.module === "aleph:sessions"
+        && current.layout.active === "aleph:sessions" && key === "aleph:chat"
+        && typeof intent?.session_key === "string";
       if (intent) intents.set(key, intent);
       view.set(next);
       void Storage.setItem(storageKey, stored);
+      if (openedFromHistory) navigateWeb({ module: "aleph:chat" });
       return true;
     },
     navigateSection(section) {
@@ -426,8 +435,12 @@ export function Shell() {
     return slot ? [{ slot, generation: generation() }] : [];
   });
 
-  const phoneApprovals = signal<ReturnType<typeof createExecutionApprovals> | null>(null);
-  const phoneApprovalCount = () => phoneApprovals()?.entries().length ?? 0;
+  const phoneApprovals = signal<{
+    generation: number;
+    approvals: ReturnType<typeof createExecutionApprovals>;
+    sdk: PanelSdk;
+  } | null>(null);
+  const phoneApprovalCount = () => phoneApprovals()?.approvals.entries().length ?? 0;
   const phoneApprovalsEnabled = computed(() => horizontalSizeClass() === "compact" &&
     view()?.slots.some((slot) => slot.state === "live") === true && connection().state === "connected");
   effect(() => {
@@ -435,8 +448,9 @@ export function Shell() {
       phoneApprovals.set(null);
       return;
     }
-    const sdk = createSdk("shell:alerts", generation(), access);
-    phoneApprovals.set(createExecutionApprovals(sdk));
+    const activeGeneration = generation();
+    const sdk = createSdk("shell:alerts", activeGeneration, access);
+    phoneApprovals.set({ generation: activeGeneration, approvals: createExecutionApprovals(sdk), sdk });
     return () => sdk.dispose();
   });
 
@@ -527,8 +541,12 @@ export function Shell() {
               pendingApprovals={phoneApprovalCount} close={() => showPhoneOverlay(null)} />
           </If>
           <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>
-            {(approvals) => <PhoneAlerts approvals={approvals()}
-              back={() => showPhoneOverlay("more", true)} close={() => showPhoneOverlay(null)} />}
+            {(state) => (
+              <Each of={[state()]} key={(item) => item.generation}>
+                {(item) => <PhoneAlerts approvals={item().approvals} sdk={item().sdk}
+                  back={() => showPhoneOverlay("more", true)} close={() => showPhoneOverlay(null)} />}
+              </Each>
+            )}
           </If>
           <If when={paletteOpen()}>
             <CommandPalette commands={commands} keyOf={keyOf} onClose={() => paletteOpen.set(false)} />

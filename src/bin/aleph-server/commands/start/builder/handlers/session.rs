@@ -244,6 +244,13 @@ pub(in crate::commands::start) fn register_artifact_handlers(
     );
     register_handler!(
         server,
+        aleph_protocol::artifact::READ_CHUNK_METHOD,
+        artifact_handlers::handle_read_chunk,
+        store,
+        session_store
+    );
+    register_handler!(
+        server,
         "session.export_html",
         artifact_handlers::handle_export_html,
         store,
