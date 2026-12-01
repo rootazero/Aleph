@@ -171,7 +171,7 @@ impl A2ASubAgent {
 
         let (result, delivery) = match response {
             Ok(DelegationResponse::Unary(task)) => (
-                unary_result(&request.id, task),
+                unary_result(&request.id, *task),
                 DeliveryStatus::ResponseReceived,
             ),
             Ok(DelegationResponse::Streaming(stream)) => {
