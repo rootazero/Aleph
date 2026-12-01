@@ -1496,6 +1496,7 @@ Discovery, staged installation, settings validation and reload consume the same 
 - **口语关键词**：browser、浏览器、screenshot、Chrome MCP、Playwright、网络策略、batch、批量操作、一次性填完表单、等待文字消失、固定延时等待、browser_exec、一次调用跑完一个流程、截图看不见、浏览器工具全被拒
 - **当前代码入口 / Current implementation**：[Browser Provider](BROWSER_PROVIDER.md) · `src/capability/browser_source.rs`（Capability）· `src/gateway/browser_provider/`（代际、安装校验、空闲与停用）· `src/builtin_tools/browser_tools/`（工具与审批）· `crates/aleph-browser-provider/src/browser/`（CDP、标签页和引擎）· `crates/aleph-browser-provider-ipc/`（契约）。
 - **职责 / Responsibilities**：Gateway 处理授权、资源、工作区与工具结果，独立 Provider 执行浏览器操作。Driver 与 engine 仍分别选定。工作区实时查看器见 §3.12a。 / Gateway owns admission, resources, workspace integration, and tool results. The standalone provider executes browser operations. Driver and engine remain independently configurable.
+- **真机与发布 / Native verification and releases**：紧凑版 Linux Gateway 的 PSS、三平台 NSH 桌面包和 Obscura 在线安装使用实际发布入口验证。macOS 托管伴侣通过 Seatbelt 约束到已批准的单个回环端口。 / The follow-up records release-path measurements and real desktop browser tests. macOS confines a managed companion to its approved loopback port. [真机记录 / Native evidence](../superpowers/runs/2026-12-01-browser-provider-followup.md) · [Sandbox 网络策略 / Sandbox network policy](SANDBOX.md#network-filtering)
 
 #### Historical / 历史记录：浏览器加固轮与真机 QA（2026-06 至 2026-11）
 
