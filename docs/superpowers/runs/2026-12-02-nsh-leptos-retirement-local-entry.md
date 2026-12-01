@@ -49,7 +49,19 @@ Debian 整包在固定 Ubuntu 24.04 amd64 镜像 `sha256:bd3b1d444edb73ca9cd64df
 
 在固定 Windows-test 主机密钥下，从退役工作树的本地夹具目录运行 `python3 "$FIXTURE/run_windows_pinyin.py" "$FIXTURE/windows-phase2-local-save-diagnosis.ps1" "$FRESH_EVIDENCE_DIR"`。该脚本使用上表 ZIP，在 `zou` Console 1 的 Interactive Limited 任务中运行。ZIP 路径在远端 `aleph-nsh-retirement-local-c163045554f5-save3`，报告在 `retirement-local-save-8e754e6bb`，两者均位于 `zou` 用户目录。驱动用隔离 Core 归档附件，鼠标操作仅进入本次 WebView2，系统文件选择通过同一宿主 PID 的可见对话框验证。 / Run the command from the retirement worktree with its local fixture directory, a fresh evidence directory, and the pinned Windows-test host key. The harness uses the ZIP above and an Interactive Limited task in `zou` Console 1. Under `zou`'s home, the package stage is `aleph-nsh-retirement-local-c163045554f5-save3` and the report is in `retirement-local-save-8e754e6bb`. The driver archives an attachment on an isolated Core, uses the owned WebView2 for pointer actions, and verifies visible system dialogs belonging to the same host PID.
 
-Windows Local 实体按键测试在可见编辑框、聚焦窗口及 `0804` 键盘语言下仍缺少组合和提交事件，实际退出 1。后续坐标检查发现物理点命中系统 PickerHost，夹具中止了输入。Windows Local 中文消息的 SQLite 原始值、Remote TLS 和最终回退仍需实装验收。原 S6 的两个显式 `false` 配置在共存阶段继续抑制各自的入口重定向。 / The physical Windows Local Pinyin run exited 1 when preedit and commit events were absent. A subsequent coordinate check identified the system PickerHost beneath the physical pointer, and the fixture halted input. Windows Local SQLite readback, Remote over TLS and final rollback still have installed gates. The two explicit S6 opt-outs suppress their redirects during coexistence.
+### Windows Local Microsoft Pinyin
+
+在表中的原始同源 ZIP 上，夹具将聚焦消息直接投递到经过 PID、前台和坐标核验的 Aleph HWND，再核对每次 Windows scan-code 输入前的窗口和焦点。Microsoft Pinyin `0804` 像用户输入一样产生 `n`、`ni` 预编辑，空格提交 U+4F60，随后发送到真实 Chat。窗口隐藏时 Core 保持健康，夹具清理后监听关闭，交互任务退出 0 并移除。隔离 Core 停止后，`sessions.db` 及 WAL 在 Windows 读出前后 SHA-256 相同，与本地拷贝也逐个匹配。SQLite 3.50.4 以只读方式从 `session_events` 的 `user_message` 读到恰好一条 UTF-8 `E4BDA0`，无 `ni` 消息。 / The fixture routed focus activation to the verified Aleph HWND on the original same-source ZIP. Before sending each Windows scan code it checked the owning foreground window and native focus. Microsoft Pinyin `0804` produced `n` and `ni` preedit and committed U+4F60 on Space. Chat sent the committed text. Core stayed healthy while the window was hidden, and fixture cleanup closed the listener. The interactive task exited 0 and was removed. The stopped fixture database and WAL matched their Windows digests before and after transfer. A read-only SQLite 3.50.4 query found exactly one `user_message` with UTF-8 `E4BDA0` and no `ni` message.
+
+| 验证输入 / Verification input | SHA-256 |
+| --- | --- |
+| Interactive report | `de06f131612f04ff9969dab8947ecbbfb02f7c66e37131fbc6bc7cc80c2a3c64` |
+| SQLite query report | `4dd319f9af03a0da43c34ba2c3bab3e31305dc636277e832dc14aa0d855b501c` |
+| SQLite database | `da63a52bdf62b3fc863995d79f497584be3ba97c1de4c55d1d301afbafab6cfc` |
+| SQLite WAL | `3fde5febacaec999becccb427ee2eaa69a3cc185b00beb0b5a0db8c0178eb18f` |
+| Local fixture script | `2a439d3cbe5963177e02c75aa59b812dc580b8f7061c9b543690bee8e15a4dda` |
+
+在固定 Windows-test 主机密钥下，使用同一上传器运行 `python3 "$FIXTURE/run_windows_pinyin.py" "$FIXTURE/windows-phase2-pinyin-owned-pointer.ps1" "$FRESH_EVIDENCE_DIR"`。本次远端报告与 SQLite 位于私有目录 `retirement-gui-b09f8b36f`。原包 Microsoft Pinyin、Local Save As 和 Remote Save As 已在分别标明的快照上验证。Remote TLS、隐藏后重开及最终同源回退仍待实装。原 S6 的两个显式 `false` 配置在共存阶段继续抑制各自的入口重定向。 / Run the same uploader with the pinned Windows-test key and the Pinyin driver. The report and SQLite fixture are under the private `retirement-gui-b09f8b36f` directory. Microsoft Pinyin, Local Save As and Remote Save As have installed evidence on the respective snapshots. Remote over TLS, reopening a hidden window and final same-source rollback still have installed gates. The two explicit S6 opt-outs suppress their redirects during coexistence.
 
 ## Dashboard 书签 / Dashboard bookmarks
 
