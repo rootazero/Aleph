@@ -242,6 +242,35 @@ test("Runtimes consumes install progress and reloads the resolved inventory", as
   expect(rpcCalls(app, "runtimes.install")).toBe(2);
 });
 
+test("Heartbeat shows the selected task's recorded runs and clears the detail when removed", async () => {
+  const task = { id: "heartbeat-qa", name: "Probe availability", agent_id: "main", enabled: true,
+    interval_ms: 60000, probe: { tool_name: "fixture_probe" }, state: { consecutive_errors: 0 } };
+  let tasks = [task];
+  const app = await openPanel({ host: { handlers: gateway({
+    "heartbeat.list": () => ({ tasks }),
+    "heartbeat.get": (params) => {
+      expect(params).toEqual({ task_id: task.id });
+      return { task };
+    },
+    "heartbeat.runs": (params) => {
+      expect(params).toEqual({ task_id: task.id, limit: 20 });
+      return { runs: [{ id: "current-run", created_at: 1700000000000,
+        trigger_source: "Interval", l1_status: "Error", error: "Probe unavailable" }] };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open Heartbeat");
+  await app.waitFor("Probe availability · Enabled");
+  await app.press("label:Open Heartbeat task Probe availability");
+  await app.waitFor("Probe unavailable");
+  expect(app.shows("Probe fixture_probe · Every 60 seconds")).toBe(true);
+  tasks = [];
+  await app.press("Refresh");
+  await app.waitFor("No Heartbeat tasks.");
+  expect(app.shows("Probe unavailable")).toBe(false);
+  expect(rpcCalls(app, "heartbeat.runs")).toBe(1);
+});
+
 test("Scheduled jobs shows scoped history and confirms status changes through Core", async () => {
   const job = { id: "job-qa", name: "Release notes", enabled: false, parked: false,
     schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main",
