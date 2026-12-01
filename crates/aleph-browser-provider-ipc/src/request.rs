@@ -145,6 +145,10 @@ pub enum Request {
     ListProfiles {
         scope: ProfileScope,
     },
+    PrepareEngine {
+        profile: AuthorizedProfile,
+        requested: Option<Engine>,
+    },
     SwitchEngine {
         profile: AuthorizedProfile,
         engine: Engine,
@@ -261,6 +265,9 @@ pub enum Reply {
     },
     Profiles {
         profiles: Vec<(String, bool)>,
+    },
+    EnginePrepared {
+        engine: Option<Engine>,
     },
     EngineSwitched {
         report: SwitchReport,
@@ -481,7 +488,9 @@ impl RequestEnvelope {
                 Ok(())
             }
             Request::ListProfiles { scope } => scope.validate(),
-            Request::SwitchEngine { profile, .. } => profile.validate(),
+            Request::PrepareEngine { profile, .. } | Request::SwitchEngine { profile, .. } => {
+                profile.validate()
+            }
             Request::Cancel { request_id } if *request_id == 0 || *request_id == self.id => {
                 Err(ValidationError::Id)
             }
