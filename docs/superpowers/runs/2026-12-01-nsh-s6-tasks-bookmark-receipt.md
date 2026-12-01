@@ -17,6 +17,12 @@ The isolated Core was built from `0aac7fe61` with this slice. The SHA-256 values
 | Trusted proxy | 390 px | `930eb483d9259de7da4f257d29e80851ddb64e8b7ad25366ee2f6eddc3feba92` | 0 |
 | Trusted proxy | 1100 px | `2585cfe42339135c58217115262ba75364b6119e178ddb28ff23216ee955d291` | 0 |
 
-原生 TLS 宽屏用例写完浏览器报告后，隔离 Core 的 SIGTERM 清理超时。独立 SIGINT 对照到达 `Shutting down gateway...`，随后也需要夹具回收。页面证据覆盖实际导航和 RPC。目标包整包验收仍需单独验证 Core 的退出。
+首轮 55 秒截止时间先于 Cron 的 60 秒默认唤醒。保留同一二进制、宽屏页面与原生 TLS，延长等待后，SIGINT 立即停止监听，Heartbeat 约 6.6 秒后退出，Cron 在信号后 56.6 秒完成其当前等待并退出，Core 最终退出 `0`。独立对照把 Cron 间隔设为 1 秒，Cron 约 0.63 秒后退出，Core 同样退出 `0`。这两轮使用相同的页面操作与信号。整包测试继续独立记录退出过程。
 
-In the native TLS wide case, the isolated Core exceeded the SIGTERM deadline after the browser wrote its report. A separate SIGINT control reached `Shutting down gateway...` and also needed fixture reaping. The browser reports cover navigation and the actual RPCs. Final package acceptance still includes its own Core shutdown checks.
+The first fixture's 55-second deadline preceded Cron's default 60-second wake. With the same binary, wide page and native TLS, the extended SIGINT run closed the listener immediately, drained Heartbeat after about 6.6 seconds, drained Cron after 56.6 seconds, and exited `0`. A control with a one-second Cron interval drained Cron in about 0.63 seconds and also exited `0`. Both runs used the same browser procedure and signal. Whole-package runs record their shutdown separately.
+
+| 退出证据 / Shutdown evidence | SHA-256 |
+| --- | --- |
+| Default interval log | `25bb2519385de6de0a73fdac4d4521149324248f87afa1a0ae7a0c4b4086b5b3` |
+| One-second interval log | `7865008db71676671effb20a061fff7d3afd03a81c6ba403bbde4e1433bfebd9` |
+| Listener and process timeline | `177eb00e594524ed8967d2783b6fea6f20b31a93b71d0ee5e5cb63bbe4d09ea9` |
