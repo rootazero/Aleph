@@ -131,12 +131,12 @@ fn load_skills(
                     });
                     skills.set(parsed.unwrap_or_default());
                     match result.get("catalog").and_then(serde_json::Value::as_str) {
-                        Some("disabled") => {
-                            error.set(Some(t!(i18n, skills_page.provider_disabled).to_string()))
-                        }
-                        Some("unavailable") => {
-                            error.set(Some(t!(i18n, skills_page.provider_unavailable).to_string()))
-                        }
+                        Some("disabled") => error.set(Some(
+                            t_string!(i18n, skills_page.provider_disabled).to_string(),
+                        )),
+                        Some("unavailable") => error.set(Some(
+                            t_string!(i18n, skills_page.provider_unavailable).to_string(),
+                        )),
                         _ => {}
                     }
                     loading.set(false);

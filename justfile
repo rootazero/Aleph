@@ -59,12 +59,14 @@ swift-bridge:
 build: wasm swift-bridge
     ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-skills-provider --bin {{server_bin}} --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-skills-provider
     bash scripts/stage_graph_provider.sh release
+    bash scripts/stage_graph_provider.sh release skills
     @echo "✓ Server: {{release_dir}}/{{server_bin}}"
 
-# Build the server and graph companion (debug)
+# Build the server and its Graph and Skills companions (debug)
 build-debug: wasm
-    cargo build --locked -p alephcore -p aleph-graph-provider --bin {{server_bin}} --bin aleph-graph-provider
+    cargo build --locked -p alephcore -p aleph-graph-provider -p aleph-skills-provider --bin {{server_bin}} --bin aleph-graph-provider --bin aleph-skills-provider
     bash scripts/stage_graph_provider.sh debug
+    bash scripts/stage_graph_provider.sh debug skills
     @echo "✓ Server (debug): {{debug_dir}}/{{server_bin}}"
 
 # ─── Desktop App (NSH host, packaged by the nsh toolchain) ───

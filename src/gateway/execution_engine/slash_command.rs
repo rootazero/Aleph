@@ -288,19 +288,17 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         "Skill '{skill_name}' changed or is unavailable"
                     )));
                 }
-                // A `/<skill>` invocation IS a use, and this is the one place
-                // both faces reach it: the channel router and the Panel/CLI
-                // resolver both land here with the same serialized mode. The
-                // `skill_read` tool records its own uses, but a skill invoked
-                // only by slash command need never touch that tool, so without
-                // this it aged into `stale` while being used daily, and the
-                // dream pipeline's co-occurrence miner never saw it at all.
-                if let Some(id) = mode["skill_id"].as_str().filter(|s| !s.is_empty()) {
-                    if let Some(mgr) = crate::extension::try_extension_manager() {
-                        mgr.skill_system()
-                            .record_use(&crate::domain::skill::SkillId::from(id))
-                            .await;
-                    }
+                // Provider selections recorded use from the admitted manifest.
+                // Retain the legacy usage path for registered commands.
+                let legacy_id = mode["skill_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && mode.get("provider_selection").is_none());
+                if let (Some(id), Some(mgr)) =
+                    (legacy_id, crate::extension::try_extension_manager())
+                {
+                    mgr.skill_system()
+                        .record_use(&crate::domain::skill::SkillId::from(id))
+                        .await;
                 }
                 // Fall through to the full agent loop: there is no
                 // deterministic "run the skill" step to take here. A SKILL's
