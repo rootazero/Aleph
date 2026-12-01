@@ -13,4 +13,8 @@ Chromium connected over literal plaintext loopback to Core with a local fixture 
 python3 qa/nsh_s2_shell/team_conversation.py "$CORE" "$NSH_WEB_ROOT" "$FRESH_EVIDENCE_DIR"
 ```
 
-团队回复取消、窄屏入口和两个 TLS 路径待单独验证。 / The stop action, compact navigation and both TLS paths require separate verification.
+原生 TLS 与受信代理 TLS 各在 390 和 1100 px 跑过同一探针。四次均通过旧票据建立浏览器会话，Core 与 Chromium 退出码均为 0。390 px 两次从会话历史选择团队后进入 Chat，四次均读回持久化消息并验证团队间隔离。团队回复取消仍待独立验证。 / The same probe passed at 390 and 1100 px over native TLS and trusted proxy TLS. All four runs paired using a legacy ticket and both Core and Chromium exited with status 0. At 390 px, selecting a team from conversation history opened Chat. Each run verified the persisted transcript and isolation between teams. The team reply stop action still needs separate verification.
+
+```sh
+python3 qa/nsh_s2_shell/team_conversation.py "$CORE" "$NSH_WEB_ROOT" "$FRESH_EVIDENCE_DIR" --transport proxy --width 390
+```
