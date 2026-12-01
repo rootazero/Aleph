@@ -3,6 +3,7 @@
 import { cleanup, List, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import type { PanelSdk } from "../shell/sdk";
+import type { TeamConversation } from "./chat/TeamConversation";
 import { newIdempotencyKey } from "./chatIdempotency";
 
 type SessionRow = {
@@ -19,15 +20,18 @@ function title(row: SessionRow) {
 
 export function Sessions(props: {
   sdk: PanelSdk;
-  workspace?: { selected(): string | null; disabled(): boolean; select(key: string | null): void };
+  workspace?: { selected(): string | null; disabled(): boolean; select(key: string | null): void; openTeam(team: TeamConversation): void };
 }) {
   const sessions = signal<SessionRow[] | null>(null);
+  const teams = signal<TeamConversation[] | null>(null);
+  const showTeams = signal(false);
   const query = signal("");
+  const needle = () => query().trim().toLowerCase();
   const displayedSessions = () => {
     const rows = sessions();
-    const needle = query().trim().toLowerCase();
-    return needle ? rows?.filter((row) => title(row).toLowerCase().includes(needle)) : rows;
+    return needle() ? rows?.filter((row) => title(row).toLowerCase().includes(needle())) : rows;
   };
+  const displayedTeams = () => teams()?.filter((team) => team.name.toLowerCase().includes(needle()));
   const action = signal<{ key: string; kind: "rename" | "delete" } | null>(null);
   const topic = signal("");
   const updating = signal(false);
@@ -38,13 +42,18 @@ export function Sessions(props: {
   cleanup(() => { mounted = false; });
   const active = () => mounted && props.sdk.active();
 
-  async function load() {
+  async function load(teamDirectory = showTeams()) {
     if (loading() || !active()) return;
     loading.set(true);
     error.set(null);
     try {
-      const result = await props.sdk.invoke("sessions.list") as { sessions?: SessionRow[] } | null;
-      if (active()) sessions.set(result?.sessions ?? []);
+      if (teamDirectory) {
+        const result = await props.sdk.invoke("teams.list") as { teams?: TeamConversation[] } | null;
+        if (active()) teams.set(result?.teams ?? []);
+      } else {
+        const result = await props.sdk.invoke("sessions.list") as { sessions?: SessionRow[] } | null;
+        if (active()) sessions.set(result?.sessions ?? []);
+      }
     } catch (failure) {
       if (active()) error.set((failure as Error).message);
     } finally {
@@ -88,6 +97,17 @@ export function Sessions(props: {
           <Button disabled={loading()} onPress={() => void load()} accessibilityLabel="Refresh sessions"><Text>Refresh</Text></Button>
         </View>
       </If>
+      <View class="flex-row flex-wrap gap-2">
+        <Button disabled={loading() || updating() || !showTeams()} onPress={() => {
+          showTeams.set(false);
+          error.set(null);
+        }}><Text>Conversations</Text></Button>
+        <Button disabled={loading() || updating() || showTeams()} onPress={() => {
+          showTeams.set(true);
+          action.set(null);
+          void load(true);
+        }}><Text>Team conversations</Text></Button>
+      </View>
       <Input value={query()} onChange={({ value }) => query.set(value)}
         placeholder="Search conversations" accessibilityLabel="Search conversations" />
       <If when={error()}>{(message) => <Text class="text-destructive">{message()}</Text>}</If>
@@ -107,7 +127,19 @@ export function Sessions(props: {
           </View>
         </View>
       )}</If>
-      <If when={displayedSessions()} else={<If when={loading()}><Text class="text-muted-foreground">Loading sessions…</Text></If>}>
+      <If when={showTeams()}>
+        <If when={displayedTeams()} else={<If when={loading()}><Text>Loading teams…</Text></If>}>
+          {(rows) => <List each={rows()} class="flex-1" keyExtractor={(team) => team.id}
+            empty={<Text class="text-muted-foreground">{needle() ? "No matching teams" : "No teams available"}</Text>}>
+            {(team) => <Button disabled={actionDisabled()} class="justify-start rounded p-2"
+              onPress={() => {
+                if (props.workspace) props.workspace.openTeam(team());
+                else navigationFailed.set(!props.sdk.navigate("aleph:chat", { team_id: team().id, team_name: team().name }));
+              }}><Text>{team().name}</Text></Button>}
+          </List>}
+        </If>
+      </If>
+      <If when={!showTeams() ? displayedSessions() : null} else={<If when={!showTeams() && loading()}><Text class="text-muted-foreground">Loading sessions…</Text></If>}>
         {(rows) => (
           <List
             each={rows()}

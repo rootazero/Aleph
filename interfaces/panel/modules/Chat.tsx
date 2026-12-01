@@ -6,6 +6,7 @@ import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
 import { Sessions } from "./Sessions";
+import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
 import { ContextSheet } from "./chat/ContextSheet";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
 import { ConversationFiles } from "./chat/ConversationFiles";
@@ -86,6 +87,8 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   cleanup(() => props.setReaderMode(false));
   const model = new ChatModel();
   const intent = sdk.intent();
+  const team = signal<TeamConversation | null>(typeof intent?.team_id === "string" && typeof intent.team_name === "string"
+    ? { id: intent.team_id, name: intent.team_name } : null);
   const sessionKey = signal<string | null>((intent?.session_key as string | undefined) ?? null);
   const roomProjectId = signal(typeof intent?.room_project_id === "string" ? intent.room_project_id : null);
   const clarification = useClarification(sdk, sessionKey);
@@ -478,19 +481,21 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
 
   return (
     <View class="flex-1 flex-row">
-      <If when={horizontalSizeClass() !== "compact" && !fullscreen()}>
+      <If when={horizontalSizeClass() !== "compact" && !fullscreen() && !team()}>
         <View class="w-60 border-r border-border">
           <Sessions sdk={sdk} workspace={{
             selected: sessionKey,
             disabled: () => !canChangeConversation(),
             select: switchConversation,
+            openTeam: (selected) => { showCanvas.set(false); team.set(selected); },
           }} />
         </View>
       </If>
-      <If when={canvasOpen()}>
+      <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} close={() => team.set(null)} />}</If>
+      <If when={canvasOpen() && !team()}>
         <CanvasLibrary sdk={sdk} close={() => showCanvas.set(false)} />
       </If>
-      <View class={canvasOpen() ? "hidden" : "flex-1 min-w-0 gap-2 p-4"}>
+      <View class={canvasOpen() || team() ? "hidden" : "flex-1 min-w-0 gap-2 p-4"}>
         <If when={!fullscreen()}>
           <View class="gap-1">
             <View class="flex-row flex-wrap items-center gap-2">
