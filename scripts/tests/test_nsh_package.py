@@ -36,7 +36,7 @@ class StandaloneStaging(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="aleph-install-") as work:
             dest = Path(work) / "installed"
             dest.mkdir()
-            for kind in ("webhook", "graph"):
+            for kind in ("webhook", "graph", "browser"):
                 downloaded = Path(work) / kind
                 downloaded.write_text(kind)
                 subprocess.run(
@@ -66,7 +66,7 @@ class WindowsInstaller(unittest.TestCase):
             out = root / "release output"
             server = root / "aleph-server.exe"
             server.write_text("server")
-            for kind in ("terminal", "webhook", "graph"):
+            for kind in ("terminal", "webhook", "graph", "browser"):
                 (root / f"aleph-{kind}-provider.exe").write_text(kind)
             stubs = {
                 tools / "nsh": 'out=${@: -1}\nmkdir -p "$out/Aleph"\ntouch "$out/Aleph.iss"\necho stale > "$out/Aleph-setup.exe"',
@@ -88,13 +88,17 @@ class WindowsInstaller(unittest.TestCase):
                  "--server", str(server),
                  "--provider", str(root / "aleph-terminal-provider.exe"),
                  "--webhook-provider", str(root / "aleph-webhook-provider.exe"),
-                 "--graph-provider", str(root / "aleph-graph-provider.exe")],
+                 "--graph-provider", str(root / "aleph-graph-provider.exe"),
+                 "--browser-provider", str(root / "aleph-browser-provider.exe")],
                 env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
                      "SYSTEMROOT": str(root)},
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((out / "Aleph-setup.exe").read_bytes(), server.read_bytes())
+            browser = out / "Aleph" / "aleph-providers" / "browser"
+            self.assertEqual((browser / "default-revision").read_text().strip(), VERSION)
+            self.assertEqual((browser / VERSION / "aleph-browser-provider.exe").read_text(), "browser")
 
 
 @unittest.skipUnless(sys.platform == "darwin", "the macOS package is checked on macOS")
@@ -108,7 +112,7 @@ class MacosPackage(unittest.TestCase):
         bridge = work / "AlephBridge"
         tiny_executable(server)
         tiny_executable(bridge)
-        for kind in ("terminal", "webhook", "graph"):
+        for kind in ("terminal", "webhook", "graph", "browser"):
             tiny_executable(work / f"aleph-{kind}-provider")
         cls.result = subprocess.run(
             [
@@ -117,6 +121,7 @@ class MacosPackage(unittest.TestCase):
                 "--provider", str(work / "aleph-terminal-provider"),
                 "--webhook-provider", str(work / "aleph-webhook-provider"),
                 "--graph-provider", str(work / "aleph-graph-provider"),
+                "--browser-provider", str(work / "aleph-browser-provider"),
             ],
             cwd=ROOT,
             capture_output=True,
@@ -138,13 +143,14 @@ class MacosPackage(unittest.TestCase):
             self.assertTrue(path.is_file(), helper)
             self.assertTrue(os.access(path, os.X_OK), helper)
 
-    def test_bundle_carries_the_signed_graph_companion(self):
-        root = self.app / "Contents/Resources/aleph-providers/graph"
-        self.assertEqual((root / "default-revision").read_text().strip(), VERSION)
-        executable = root / VERSION / "aleph-graph-provider"
-        subprocess.run(["codesign", "--verify", "--strict", str(executable)], check=True)
+    def test_bundle_carries_the_signed_companions(self):
         with tarfile.open(self.archive()) as archive:
-            self.assertIn(executable.relative_to(self.app.parent).as_posix(), archive.getnames())
+            for kind in ("graph", "browser"):
+                root = self.app / "Contents" / "Resources" / "aleph-providers" / kind
+                self.assertEqual((root / "default-revision").read_text().strip(), VERSION)
+                executable = root / VERSION / f"aleph-{kind}-provider"
+                subprocess.run(["codesign", "--verify", "--strict", str(executable)], check=True)
+                self.assertIn(executable.relative_to(self.app.parent).as_posix(), archive.getnames())
 
     def test_bundle_carries_the_app_and_tray_icons(self):
         contents = self.app / "Contents"
