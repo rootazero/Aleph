@@ -114,6 +114,7 @@ pub(crate) mod tests {
         ("bundled.sync", Class::Admin),
         ("canvas.apply", Class::Open),
         ("canvas.asset.get", Class::Open),
+        ("canvas.asset.read_chunk", Class::Open),
         ("canvas.asset.put", Class::Open),
         ("canvas.create", Class::Open),
         ("canvas.delete", Class::Open),

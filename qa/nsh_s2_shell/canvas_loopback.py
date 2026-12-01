@@ -1,18 +1,39 @@
 #!/usr/bin/env python3
 """Exercise persistent NSH Canvas edits against an isolated Core."""
+import argparse
+import base64
 import json
 import os
 from pathlib import Path
+import struct
 import subprocess
-import sys
 import tempfile
+import zlib
 
 scratch = Path(__file__).resolve().parent
 from run import Gateway, fixture_port, write_config
 
 
+def sample_png():
+    def chunk(kind, data):
+        body = kind + data
+        return struct.pack('!I', len(data)) + body + struct.pack('!I', zlib.crc32(body))
+
+    return b'\x89PNG\r\n\x1a\n' + b''.join([
+        chunk(b'IHDR', struct.pack('!IIBBBBB', 4, 4, 8, 2, 0, 0, 0)),
+        chunk(b'tEXt', b'Comment\0' + b'P' * (50 * 1024)),
+        chunk(b'IDAT', zlib.compress((b'\0' + bytes([7, 185, 74]) * 4) * 4)),
+        chunk(b'IEND', b''),
+    ])
+
+
 def main():
-    server, assets, evidence = (Path(arg).resolve() for arg in sys.argv[1:])
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ('server', 'assets', 'evidence'):
+        parser.add_argument(name, type=Path)
+    parser.add_argument('--image', action='store_true')
+    args = parser.parse_args()
+    server, assets, evidence = (path.resolve() for path in (args.server, args.assets, args.evidence))
     evidence.mkdir(mode=0o700, parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix='aleph-nsh-canvas-') as temp:
         root = Path(temp)
@@ -28,8 +49,11 @@ def main():
             gateway = Gateway(server, root, env, port, log)
             try:
                 gateway.start()
+                fixture = {'origin': f'http://127.0.0.1:{port}'}
+                if args.image:
+                    fixture['image'] = base64.b64encode(sample_png()).decode('ascii')
                 subprocess.run(['node', str(scratch / 'canvas_loopback.cjs')], check=True, text=True,
-                               input=json.dumps({'origin': f'http://127.0.0.1:{port}'}), timeout=90)
+                               input=json.dumps(fixture), timeout=90)
             finally:
                 code = gateway.stop() if gateway.child is not None else None
                 (evidence / 'core.exit').write_text(f'{code}\n')

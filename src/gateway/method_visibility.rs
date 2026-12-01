@@ -762,6 +762,7 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("canvas.delete", Treatment::KeyChecked),
     ("canvas.asset.put", Treatment::KeyChecked),
     ("canvas.asset.get", Treatment::KeyChecked),
+    ("canvas.asset.read_chunk", Treatment::KeyChecked),
     ("canvas.selection.set", Treatment::KeyChecked),
     // --- on-demand resume ---
     ("agent.resume", Treatment::KeyChecked),
