@@ -1,28 +1,32 @@
 //! `A2ASubAgent` — A2A remote delegation engine
 //!
-//! Integrates `SmartRouter` (explicit agent resolution) + `A2AClientPool` (communication) to delegate
-//! tasks to remote agents via the A2A protocol.
+//! Resolves agents through `SmartRouter` and delegates through the outbound provider.
 
-use crate::a2a::adapter::client::sse_stream::artifact_text;
-use crate::a2a::adapter::client::{fold_stream, A2AClientPool, DelegationResponse, DeliveryStatus};
+use aleph_a2a_wire::{DeliveryStatus, artifact_text, fold_stream};
+use aleph_protocol::a2a_provider::OutboundRequest;
+use tokio_util::sync::CancellationToken;
+
+#[cfg(test)]
+use crate::a2a::adapter::client::{A2AClientPool, DelegationResponse};
 use crate::a2a::domain::{A2AMessage, A2ARole, A2ATask, TaskState};
 use crate::a2a::port::RegisteredAgent;
+use crate::a2a::provider::transport;
 use crate::a2a::service::{CardRegistry, SmartRouter};
 use crate::agents::sub_agents::{SubAgentRequest, SubAgentResult};
+use crate::memory::extensions::MemoryExtensionRegistry;
 use crate::memory::extensions::insert_helper::insert_with_runtime_capture_filter;
 use crate::memory::extensions::types::CaptureCtx;
-use crate::memory::extensions::MemoryExtensionRegistry;
 use crate::memory::namespace::NamespaceScope;
 use crate::memory::store::raw_memory::{RawMemory, RawMemorySource, RawMemoryStore};
 use crate::sync_primitives::Arc;
 
 /// `SubAgent` implementation that delegates tasks to remote A2A agents.
 ///
-/// Uses `SmartRouter` for explicit quoted name/alias resolution and `A2AClientPool`
-/// for managing HTTP connections to remote agents.
+/// `SmartRouter` resolves the peer. The outbound provider owns the network request.
 pub struct A2ASubAgent {
     card_registry: Arc<CardRegistry>,
     smart_router: SmartRouter,
+    #[cfg(test)]
     client_pool: Arc<A2AClientPool>,
     /// Optional writer for raw memory delegation hooks (Spec 1 G2).
     /// When set, `execute` will write a `RawMemory(Delegation{child_agent_id})`
@@ -52,12 +56,13 @@ pub struct DelegationOutcome {
 }
 
 impl A2ASubAgent {
-    pub fn new(card_registry: Arc<CardRegistry>, client_pool: Arc<A2AClientPool>) -> Self {
+    pub fn new(card_registry: Arc<CardRegistry>) -> Self {
         let smart_router = SmartRouter::new(card_registry.clone());
         Self {
             card_registry,
             smart_router,
-            client_pool,
+            #[cfg(test)]
+            client_pool: Arc::new(A2AClientPool::new()),
             raw_memory_writer: None,
             capture_registry: None,
             memory_runtime: None,
@@ -73,14 +78,10 @@ impl A2ASubAgent {
         self
     }
 
-    /// Drop the cached HTTP client of an agent that is no longer registered.
-    ///
-    /// The pool is keyed by agent card id and the client bakes in the agent's
-    /// auth token. Without this, an agent removed through `a2a_agents remove`
-    /// keeps its client (and its token) in the pool for the lifetime of the
-    /// process.
-    pub async fn forget_client(&self, agent_id: &str) {
-        self.client_pool.remove(agent_id).await;
+    #[cfg(test)]
+    pub(crate) fn with_test_pool(mut self, pool: Arc<A2AClientPool>) -> Self {
+        self.client_pool = pool;
+        self
     }
 
     /// Attach an optional raw-memory writer for delegation hooks (Spec 1 G2).
@@ -130,6 +131,165 @@ impl A2ASubAgent {
     }
 
     async fn dispatch(
+        &self,
+        target: &RegisteredAgent,
+        request: &SubAgentRequest,
+        cancel: &CancellationToken,
+    ) -> (SubAgentResult, DeliveryStatus) {
+        let failure = |message| SubAgentResult::failure(request.id.clone(), message);
+        let Some(runtime) = self.card_registry.outbound_runtime() else {
+            #[cfg(test)]
+            return self.dispatch_direct(target, request).await;
+            #[cfg(not(test))]
+            return (
+                failure("A2A outbound is unavailable".into()),
+                DeliveryStatus::NotSent,
+            );
+        };
+        let agent = match self
+            .card_registry
+            .dispatch_target(&target.card.id, target.invocation_generation())
+        {
+            Ok(agent) => agent,
+            Err(error) => return (failure(error.to_string()), DeliveryStatus::NotSent),
+        };
+        let lease = match runtime.ready_for(cancel).await {
+            Ok(lease) => lease,
+            Err(error) => return (failure(error.message), DeliveryStatus::NotSent),
+        };
+        let policy = self.card_registry.network_policy();
+        let discovered = match agent.endpoint() {
+            Some(_) => None,
+            None => match transport::discover(&lease, &agent, policy, cancel).await {
+                Ok(discovery) => Some(discovery),
+                Err(error) => return (failure(error.message), DeliveryStatus::NotSent),
+            },
+        };
+        let endpoint = match (agent.endpoint(), &discovered) {
+            (Some(endpoint), _) | (_, Some((_, endpoint))) => endpoint,
+            _ => unreachable!("delegation resolved an endpoint"),
+        };
+        let message = A2AMessage::text(A2ARole::User, &request.prompt);
+        let message = match serde_json::to_value(message) {
+            Ok(message) => message,
+            Err(error) => return (failure(error.to_string()), DeliveryStatus::NotSent),
+        };
+        let mut call = match self.card_registry.admit_dispatch(
+            &agent.card.id,
+            agent.invocation_generation(),
+            || {
+                if cancel.is_cancelled() {
+                    return Err(transport::cancelled());
+                }
+                lease.try_submit(OutboundRequest::Delegate {
+                    context: transport::transport_context(&agent, policy),
+                    base_url: agent.base_url.clone(),
+                    profile: transport::endpoint_profile(endpoint),
+                    task_id: request.id.clone(),
+                    message,
+                    pinned_rpc_url: agent.pinned_rpc_url().map(str::to_owned),
+                })
+            },
+        ) {
+            Ok(Ok(call)) => call,
+            Ok(Err(error)) => return (failure(error.message), DeliveryStatus::NotSent),
+            Err(error) => return (failure(error.to_string()), DeliveryStatus::NotSent),
+        };
+        let mut admitted = (agent.card.id.clone(), agent.invocation_generation());
+        if let Some((card, endpoint)) = discovered {
+            let resolved = agent.clone().with_resolution(card, endpoint);
+            let identity = (resolved.card.id.clone(), resolved.invocation_generation());
+            if self
+                .card_registry
+                .replace_if_current(&agent, resolved)
+                .await
+            {
+                admitted = identity;
+            }
+        }
+        let (peer_id, generation) = admitted;
+        let replaced = self.card_registry.wait_until_replaced(&peer_id, generation);
+        tokio::pin!(replaced);
+        let stale = || {
+            (
+                failure("A2A agent registration changed during delegation".into()),
+                DeliveryStatus::Unknown,
+            )
+        };
+        let events =
+            futures::stream::unfold((&mut call, false), |(call, mut cancelled)| async move {
+                let value = if cancelled {
+                    call.next_item().await
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => {
+                            call.cancel();
+                            cancelled = true;
+                            call.next_item().await
+                        }
+                        value = call.next_item() => value,
+                    }
+                }?;
+                let item = serde_json::from_value(value).map_err(|_| {
+                    crate::a2a::domain::A2AError::ParseError("Invalid A2A provider update".into())
+                });
+                Some((item, (call, cancelled)))
+            });
+        let stream = tokio::select! {
+            biased;
+            () = &mut replaced => return stale(),
+            stream = fold_stream(events, |chunk| {
+                let _ = self.card_registry.admit_dispatch(&peer_id, generation, || {
+                    crate::builtin_tools::notify_tool_streaming_chunk("a2a_delegate", chunk);
+                });
+            }) => stream,
+        };
+        let outcome = tokio::select! {
+            biased;
+            () = &mut replaced => return stale(),
+            outcome = call.outcome() => outcome,
+        };
+        let (result, delivery) = match outcome {
+            Ok(value) if !value.is_null() => match serde_json::from_value(value) {
+                Ok(task) => (
+                    unary_result(&request.id, task),
+                    DeliveryStatus::ResponseReceived,
+                ),
+                Err(error) => (failure(error.to_string()), DeliveryStatus::Unknown),
+            },
+            Ok(_) if stream.success => (
+                SubAgentResult::success(request.id.clone(), stream.summary),
+                DeliveryStatus::ResponseReceived,
+            ),
+            Ok(_) => {
+                let delivery = if stream.final_state.is_some() {
+                    DeliveryStatus::ResponseReceived
+                } else {
+                    DeliveryStatus::Unknown
+                };
+                (
+                    failure(stream.error.unwrap_or_else(|| "A2A stream failed".into())),
+                    delivery,
+                )
+            }
+            Err(error) => (failure(error.message.clone()), transport::delivery(&error)),
+        };
+        if delivery != DeliveryStatus::NotSent {
+            tokio::select! {
+                biased;
+                () = &mut replaced => return stale(),
+                () = self.record_delegation_memory(request, &result, &peer_id) => {}
+            }
+        }
+        if !self.card_registry.is_current(&peer_id, generation) {
+            return stale();
+        }
+        (result, delivery)
+    }
+
+    #[cfg(test)]
+    async fn dispatch_direct(
         &self,
         agent: &RegisteredAgent,
         request: &SubAgentRequest,
@@ -222,6 +382,24 @@ impl A2ASubAgent {
         parent_agent_id: Option<String>,
         parent_session_id: Option<String>,
     ) -> crate::error::Result<DelegationOutcome> {
+        self.execute_delegation_with_cancel(
+            prompt,
+            agent,
+            parent_agent_id,
+            parent_session_id,
+            CancellationToken::new(),
+        )
+        .await
+    }
+
+    pub(crate) async fn execute_delegation_with_cancel(
+        &self,
+        prompt: &str,
+        agent: Option<&str>,
+        parent_agent_id: Option<String>,
+        parent_session_id: Option<String>,
+        cancel: CancellationToken,
+    ) -> crate::error::Result<DelegationOutcome> {
         let target = match agent {
             Some(name) => {
                 let needle = name.trim().to_lowercase();
@@ -274,11 +452,14 @@ impl A2ASubAgent {
                 &self.card_registry,
                 &target,
                 &request,
+                cancel,
             )
             .await;
         }
         #[cfg(test)]
-        return Ok(self.execute_registered_delegation(&target, &request).await);
+        return Ok(self
+            .execute_registered_delegation(&target, &request, &cancel)
+            .await);
         #[cfg(not(test))]
         Err(crate::error::AlephError::tool(
             "A2A capability source is unavailable",
@@ -290,8 +471,9 @@ impl A2ASubAgent {
         &self,
         target: &RegisteredAgent,
         request: &SubAgentRequest,
+        cancel: &CancellationToken,
     ) -> DelegationOutcome {
-        let (result, delivery) = self.dispatch(target, request).await;
+        let (result, delivery) = self.dispatch(target, request, cancel).await;
         DelegationOutcome {
             agent: Some(target.card.name.clone()),
             result,
@@ -411,7 +593,7 @@ pub(crate) async fn emit_delegation_primitives(
 mod tests {
     use super::*;
     use crate::a2a::domain::*;
-    use crate::a2a::port::{legacy_endpoint, AgentHealth, AgentResolver};
+    use crate::a2a::port::{AgentHealth, AgentResolver, legacy_endpoint};
     use crate::security::ssrf::SsrfPolicy;
 
     pub(super) fn local_policy() -> SsrfPolicy {
@@ -426,10 +608,8 @@ mod tests {
         for agent in agents {
             registry.upsert(agent).await;
         }
-        A2ASubAgent::new(
-            registry,
-            Arc::new(A2AClientPool::with_ssrf_policy(local_policy())),
-        )
+        A2ASubAgent::new(registry)
+            .with_test_pool(Arc::new(A2AClientPool::with_ssrf_policy(local_policy())))
     }
 
     #[tokio::test]
@@ -441,12 +621,14 @@ mod tests {
             .unwrap();
         assert!(outcome.agent.is_none());
         assert!(!outcome.result.success);
-        assert!(outcome
-            .result
-            .error
-            .as_ref()
-            .unwrap()
-            .contains("No matching A2A agent"));
+        assert!(
+            outcome
+                .result
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("No matching A2A agent")
+        );
     }
 
     #[tokio::test]
@@ -458,12 +640,14 @@ mod tests {
             .unwrap();
         assert!(outcome.agent.is_none());
         assert!(!outcome.result.success);
-        assert!(outcome
-            .result
-            .error
-            .as_ref()
-            .unwrap()
-            .contains("ghost-agent"));
+        assert!(
+            outcome
+                .result
+                .error
+                .as_ref()
+                .unwrap()
+                .contains("ghost-agent")
+        );
     }
 
     use wiremock::matchers::{method, path};
@@ -632,7 +816,11 @@ mod tests {
         let selected = sub.card_registry.snapshot().await.remove(0);
         sub.card_registry.unregister("peer").await.unwrap();
         let outcome = sub
-            .execute_registered_delegation(&selected, &SubAgentRequest::new("do it"))
+            .execute_registered_delegation(
+                &selected,
+                &SubAgentRequest::new("do it"),
+                &CancellationToken::new(),
+            )
             .await;
         assert_eq!(outcome.delivery, DeliveryStatus::NotSent);
         assert!(server.received_requests().await.unwrap().is_empty());
@@ -795,7 +983,9 @@ mod spec1_tests {
         let fake = Arc::new(FakeWriter::default());
         let writer: Arc<dyn RawMemoryStore> = fake.clone();
         let pool = Arc::new(A2AClientPool::with_ssrf_policy(tests::local_policy()));
-        let sub = A2ASubAgent::new(registry, pool).with_raw_memory_writer(writer);
+        let sub = A2ASubAgent::new(registry)
+            .with_test_pool(pool)
+            .with_raw_memory_writer(writer);
 
         let outcome = sub
             .execute_delegation(

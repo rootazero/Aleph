@@ -1,16 +1,21 @@
 use std::sync::RwLockReadGuard;
 
+#[cfg(test)]
 use crate::a2a::adapter::client::http_client::{
     DelegationResponse, DispatchError, PreparedDelegation,
 };
+#[cfg(test)]
 use crate::a2a::adapter::client::{A2AClient, A2AClientPool};
 use crate::a2a::config::A2AConfig;
 use crate::a2a::domain::{A2AError, AgentCard, TrustLevel};
 use crate::a2a::port::{A2AResult, AgentHealth, AgentResolver, RegisteredAgent};
+use crate::a2a::provider::{A2AProviderRuntime, transport};
 use crate::security::ssrf::SsrfPolicy;
 use crate::sync_primitives::{RwLock, RwLockWriteGuard};
 use chrono::Utc;
+use std::sync::Arc;
 use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 /// In-memory registry of known A2A agents.
@@ -23,6 +28,7 @@ pub struct CardRegistry {
     state: RwLock<RegistryState>,
     changes: watch::Sender<u64>,
     ssrf_policy: SsrfPolicy,
+    outbound: Option<Arc<A2AProviderRuntime>>,
 }
 
 #[derive(Default)]
@@ -49,7 +55,25 @@ impl CardRegistry {
             state: RwLock::new(RegistryState::default()),
             changes: watch::channel(0).0,
             ssrf_policy,
+            outbound: None,
         }
+    }
+
+    pub fn with_outbound(mut self, outbound: Arc<A2AProviderRuntime>) -> Self {
+        self.outbound = Some(outbound);
+        self
+    }
+
+    pub(super) fn outbound(&self) -> Option<&A2AProviderRuntime> {
+        self.outbound.as_deref()
+    }
+
+    pub(crate) fn outbound_runtime(&self) -> Option<&Arc<A2AProviderRuntime>> {
+        self.outbound.as_ref()
+    }
+
+    pub(crate) fn network_policy(&self) -> &SsrfPolicy {
+        &self.ssrf_policy
     }
 
     /// Subscribe before reading the snapshot to observe subsequent changes.
@@ -74,6 +98,15 @@ impl CardRegistry {
             .any(|agent| agent.card.id == agent_id && agent.invocation_generation() == generation)
     }
 
+    pub(crate) async fn wait_until_replaced(&self, agent_id: &str, generation: Uuid) {
+        let mut changes = self.subscribe();
+        while self.is_current(agent_id, generation) {
+            if changes.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
     pub(crate) fn projected_health(&self, agent_id: &str, generation: Uuid) -> Option<AgentHealth> {
         self.read_state()
             .agents
@@ -95,14 +128,13 @@ impl CardRegistry {
             .ok_or_else(stale_dispatch)
     }
 
-    /// Hand the prepared request to its dispatch owner while the registration
-    /// is still current. The HTTP task owns the request after admission.
-    pub(crate) fn start_dispatch(
+    /// Admit transport dispatch while the selected registration remains current.
+    pub(crate) fn admit_dispatch<T>(
         &self,
         agent_id: &str,
         generation: Uuid,
-        prepared: PreparedDelegation,
-    ) -> A2AResult<tokio::task::JoinHandle<Result<DelegationResponse, DispatchError>>> {
+        submit: impl FnOnce() -> T,
+    ) -> A2AResult<T> {
         let state = self.read_state();
         if !state
             .agents
@@ -111,9 +143,17 @@ impl CardRegistry {
         {
             return Err(stale_dispatch());
         }
-        let dispatch = tokio::spawn(prepared.send());
-        drop(state);
-        Ok(dispatch)
+        Ok(submit())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn start_dispatch(
+        &self,
+        agent_id: &str,
+        generation: Uuid,
+        prepared: PreparedDelegation,
+    ) -> A2AResult<tokio::task::JoinHandle<Result<DelegationResponse, DispatchError>>> {
+        self.admit_dispatch(agent_id, generation, || tokio::spawn(prepared.send()))
     }
 
     fn read_state(&self) -> RwLockReadGuard<'_, RegistryState> {
@@ -151,6 +191,7 @@ impl CardRegistry {
         });
     }
 
+    #[cfg(test)]
     pub(crate) fn discovery_client(&self, agent: &RegisteredAgent) -> A2AClient {
         A2AClientPool::client_for(agent, self.ssrf_policy.clone())
     }
@@ -165,8 +206,20 @@ impl CardRegistry {
             token,
         )
         .with_discovery(None);
-        let client = self.discovery_client(&agent);
-        let (mut card, endpoint) = client.discover(None).await?;
+        let (mut card, endpoint) = match self.outbound() {
+            Some(outbound) => outbound
+                .discover(&agent, &self.ssrf_policy, &CancellationToken::new())
+                .await
+                .map_err(transport::discovery_error)?,
+            #[cfg(test)]
+            None => self.discovery_client(&agent).discover(None).await?,
+            #[cfg(not(test))]
+            None => {
+                return Err(A2AError::AgentUnreachable(
+                    "A2A outbound is unavailable".into(),
+                ));
+            }
+        };
         if card.id.is_empty() {
             card.id = slug_from_name(&card.name);
         }
@@ -185,7 +238,7 @@ impl CardRegistry {
     /// Load agents from config (called at startup).
     ///
     /// Each `A2AAgentEntry` is converted to a `RegisteredAgent` with a
-    /// placeholder `AgentCard`. The card refresh worker resolves its endpoint.
+    /// placeholder `AgentCard`. Foreground discovery or a live health pass can resolve it.
     pub async fn load_from_config(&self, config: &A2AConfig) {
         let mut configured = Vec::new();
         let mut seen_slugs: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -440,6 +493,9 @@ mod tests {
         let peer = &agents[0];
         let generation = peer.invocation_generation();
         assert_eq!(*changes.borrow_and_update(), register_revision);
+        let replaced = registry.wait_until_replaced("peer", generation);
+        tokio::pin!(replaced);
+        assert!(futures::poll!(&mut replaced).is_pending());
 
         registry
             .record_health_if_current(peer, AgentHealth::Unreachable)
@@ -450,8 +506,10 @@ mod tests {
         assert!(registry.is_current("peer", generation));
         assert!(health_revision > register_revision);
         assert_eq!(*changes.borrow_and_update(), health_revision);
+        assert!(futures::poll!(&mut replaced).is_pending());
 
         registry.close().await;
+        assert!(futures::poll!(&mut replaced).is_ready());
         assert!(!registry.is_current("peer", generation));
         assert!(registry.snapshot().await.is_empty());
         assert!(*changes.borrow_and_update() > health_revision);

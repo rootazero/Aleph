@@ -4,7 +4,7 @@
 //! frames. Every request and event is scoped to one provider generation and
 //! request ID; neither type carries registry or lifecycle authority.
 
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
 /// Wire version extracted by the release packaging checks.
@@ -75,19 +75,30 @@ pub enum OutboundRequest {
     FetchCard {
         endpoint: String,
         context: TransportContext,
+        fallback: Option<Value>,
+        pinned_rpc_url: Option<String>,
     },
     HealthCheck {
         endpoint: String,
         context: TransportContext,
+        profile: Option<EndpointProfile>,
+        pinned_rpc_url: Option<String>,
     },
     Delegate {
         context: TransportContext,
-        endpoint: String,
-        protocol: ProviderProtocol,
-        streaming: bool,
+        base_url: String,
+        profile: EndpointProfile,
+        task_id: String,
         message: Value,
         pinned_rpc_url: Option<String>,
     },
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EndpointProfile {
+    pub url: String,
+    pub protocol: ProviderProtocol,
+    pub streaming: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -101,17 +112,12 @@ pub enum ProviderProtocol {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum OutboundEvent {
-    Ready {
-        protocol: u16,
-    },
     Response {
         result: Result<Value, ProviderError>,
     },
     StreamItem {
         result: Result<Value, ProviderError>,
     },
-    StreamEnd,
-    Cancelled,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -217,7 +223,7 @@ pub fn decode_frame<T: DeserializeOwned>(payload: &str) -> Result<T, serde_json:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::framing::{split_frame, DEFAULT_MAX_PAYLOAD_BYTES};
+    use crate::framing::{DEFAULT_MAX_PAYLOAD_BYTES, split_frame};
 
     #[test]
     fn request_round_trips_through_shared_framing() {
@@ -227,6 +233,8 @@ mod tests {
             request: Box::new(OutboundRequest::HealthCheck {
                 endpoint: "https://peer.example".into(),
                 context: TransportContext::default(),
+                profile: None,
+                pinned_rpc_url: None,
             }),
         };
         let encoded = encode_frame(&frame).unwrap();
@@ -262,6 +270,8 @@ mod tests {
             request: Box::new(OutboundRequest::FetchCard {
                 endpoint: "https://peer.example".into(),
                 context,
+                fallback: None,
+                pinned_rpc_url: None,
             }),
         };
         let debug = format!("{frame:?}");

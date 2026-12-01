@@ -101,7 +101,7 @@ stage_provider() {
   fi
   [[ $protocol =~ ^[1-9][0-9]{0,4}$ ]] && (( protocol <= 65535 )) || install_fail "invalid provider protocol"
   [[ $checksum =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid provider SHA-256"
-  [ "$platform" != "windows-x86_64" ] || executable+=.exe
+  [[ $platform != windows-* ]] || executable+=.exe
   check_install_entry "$dest" directory
   for dir in "$dest/aleph-providers" "$provider_dir"; do
     if [ ! -e "$dir" ] && [ ! -L "$dir" ]; then
@@ -162,7 +162,7 @@ install_main() {
   local repo="${ALEPH_REPO:-rootazero/Aleph}" tag="${ALEPH_VERSION:-latest}"
   local platform triple base resolved dest work server companion revision protocol webhook_protocol
   local manifest_revision server_hash provider_hash webhook_hash webhook file extra os arch ancestor
-  local graph graph_protocol graph_hash computer_use computer_use_protocol computer_use_hash helper helper_hash
+  local a2a a2a_protocol a2a_hash graph graph_protocol graph_hash computer_use computer_use_protocol computer_use_hash helper helper_hash
   os="$(uname -s)"
   arch="$(uname -m)"
   case "$os-$arch" in
@@ -187,6 +187,7 @@ install_main() {
   helper="aleph-bridge-$triple"
   webhook="aleph-webhook-provider-$triple"
   graph="aleph-graph-provider-$triple"
+  a2a="aleph-a2a-provider-$triple"
 
   dest="${ALEPH_INSTALL_DIR:-/usr/local/bin}"
   if [ -z "${ALEPH_INSTALL_DIR:-}" ] && [ ! -w "$dest" ]; then
@@ -209,7 +210,7 @@ install_main() {
   trap 'exit 143' TERM
   curl -fsSL "$base/aleph-checksums-$triple.txt" -o "$work/checksums"
   {
-    read -r manifest_revision protocol computer_use_protocol webhook_protocol graph_protocol extra && [ "$manifest_revision" = "$revision" ] && [ -z "$extra" ] ||
+    read -r manifest_revision protocol computer_use_protocol webhook_protocol graph_protocol a2a_protocol extra && [ "$manifest_revision" = "$revision" ] && [ -z "$extra" ] ||
       install_fail "release metadata does not match $tag"
     read -r server_hash file extra && [ "$file" = "$server" ] && [ -z "$extra" ] || install_fail "invalid server checksum entry"
     read -r provider_hash file extra && [ "$file" = "$companion" ] && [ -z "$extra" ] || install_fail "invalid provider checksum entry"
@@ -218,6 +219,10 @@ install_main() {
     if [ -n "$graph_protocol" ]; then
       read -r graph_hash file extra && [ "$file" = "$graph" ] && [ -z "$extra" ] || install_fail "invalid graph checksum entry"
       [[ $graph_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid graph SHA-256"
+    fi
+    if [ -n "$a2a_protocol" ]; then
+      read -r a2a_hash file extra && [ "$file" = "$a2a" ] && [ -z "$extra" ] || install_fail "invalid A2A checksum entry"
+      [[ $a2a_hash =~ ^[0-9a-f]{64}$ ]] || install_fail "invalid A2A SHA-256"
     fi
     if [ "$platform" = macos-aarch64 ]; then
       read -r helper_hash file extra && [ "$file" = "$helper" ] && [ -z "$extra" ] || install_fail "invalid bridge checksum entry"
@@ -243,6 +248,10 @@ install_main() {
     curl -fsSL "$base/$graph" -o "$work/graph"
     [ "$(sha256_file "$work/graph")" = "$graph_hash" ] || install_fail "graph SHA-256 mismatch"
   fi
+  if [ -n "$a2a_protocol" ]; then
+    curl -fsSL "$base/$a2a" -o "$work/a2a"
+    [ "$(sha256_file "$work/a2a")" = "$a2a_hash" ] || install_fail "A2A SHA-256 mismatch"
+  fi
   chmod 755 "$work/aleph-server"
   lock_install "$dest"
   check_incumbent_provider "$dest" "$platform" "$computer_use_protocol" computer-use
@@ -257,6 +266,9 @@ install_main() {
   if [ -n "$graph_protocol" ]; then
     check_incumbent_provider "$dest" "$platform" "$graph_protocol" graph
     stage_provider "$dest" "$work" "$work/graph" "$platform" "$revision" "$graph_protocol" "$graph_hash" graph
+  fi
+  if [ -n "$a2a_protocol" ]; then
+    stage_provider "$dest" "$work" "$work/a2a" "$platform" "$revision" "$a2a_protocol" "$a2a_hash" a2a
   fi
   if [ -e "$dest/aleph-server" ] || [ -L "$dest/aleph-server" ]; then
     check_install_entry "$dest/aleph-server" file
