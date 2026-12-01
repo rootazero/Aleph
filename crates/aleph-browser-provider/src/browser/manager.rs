@@ -2,12 +2,12 @@
 // Manages profile instances: registration, state tracking, idle reclamation.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use arc_swap::ArcSwap;
 
-use crate::sync_primitives::{AtomicBool, Mutex, Ordering, RwLock};
+use crate::sync_primitives::RwLock;
 
 use super::backend::BrowserBackend;
 use super::cdp_backend::migration;
@@ -27,71 +27,6 @@ use super::profile::{
 };
 use super::tab_registry::{tab_ids, TabRegistry};
 
-/// The manager the running daemon actually serves browser tools from, so a
-/// config write can reach it (see [`apply_policy_live`]).
-///
-/// A `Weak` on purpose: the handle must not keep a manager alive past its
-/// owner, and a stale entry must fail to upgrade rather than silently apply a
-/// policy to a manager nobody uses. Published by [`ProfileManager::spawn_idle_reaper`].
-static LIVE_MANAGER: Mutex<Option<Weak<ProfileManager>>> = Mutex::new(None);
-
-/// Hot-apply a new SSRF policy onto the running browser manager.
-///
-/// Returns `true` when it landed. `false` means no manager is published (a CLI
-/// process, a test, or before boot wired one up) and the caller must NOT report
-/// the change as live — the same honest-downgrade contract as
-/// `crate::config::live_apply::apply_live_sections`, whose `route` arm this
-/// mirrors: a process-global handle, poked from wherever the config write lands,
-/// and a no-op that says so when it is absent.
-///
-/// Scope is the SSRF policy only. Everything else in `BrowserSystemConfig`
-/// (per-profile drivers, the Playwright CLI timeouts, the Chrome launch
-/// snapshot the MCP driver holds) is still captured at construction and needs a
-/// restart; claiming otherwise here would just move the lie.
-pub fn apply_policy_live(policy: SsrfConfig) -> bool {
-    let handle = LIVE_MANAGER
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    apply_policy_to(handle.as_ref(), policy)
-}
-
-/// Body of [`apply_policy_live`] against an explicit handle, so both arms —
-/// including "the published manager is gone" — are testable without racing
-/// whatever else this process published into the global.
-fn apply_policy_to(handle: Option<&Weak<ProfileManager>>, policy: SsrfConfig) -> bool {
-    match handle.and_then(Weak::upgrade) {
-        Some(mgr) => {
-            mgr.apply_policy(policy);
-            true
-        }
-        None => {
-            tracing::debug!(
-                "browser SSRF policy saved but not hot-applied: no live ProfileManager is published"
-            );
-            false
-        }
-    }
-}
-
-/// Stop the browsers of the manager the running daemon serves.
-///
-/// The daemon calls this explicitly because automatic teardown is best-effort
-/// once the runtime shuts down. Returns 0 when no manager is published.
-pub async fn shutdown_browsers_global(budget: Duration) -> usize {
-    // The `.clone()` drops the `MutexGuard` before the await below: holding a
-    // `std::sync::MutexGuard` across a yield point is what this shape avoids,
-    // and it became load-bearing the moment `shutdown_browsers` went async.
-    let handle = LIVE_MANAGER
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .clone();
-    match handle.as_ref().and_then(Weak::upgrade) {
-        Some(mgr) => mgr.shutdown_browsers(budget).await,
-        None => 0,
-    }
-}
-
 pub use aleph_browser_provider_ipc::SwitchReport;
 
 /// Manages the lifecycle of browser profiles.
@@ -104,7 +39,6 @@ pub struct ProfileManager {
     config: BrowserSystemConfig,
     chrome_mcp_driver: Arc<ChromeMcpDriver>,
     playwright_cli_driver: Arc<PlaywrightCliDriver>,
-    idle_reaper_started: AtomicBool,
     /// Per-tab lifecycle tracking for Managed/Cdp profiles (idle reclamation
     /// + cap) AND the tab-identity registry (targetId / last-url per tab).
     ///
@@ -230,7 +164,6 @@ impl ProfileManager {
             config,
             chrome_mcp_driver,
             playwright_cli_driver,
-            idle_reaper_started: AtomicBool::new(false),
             tab_registry: Arc::new(TabRegistry::new()),
             route_registry: Arc::new(super::cdp_backend::routes::RouteRegistry::new()),
             recording_registry: Arc::new(super::cdp_backend::recording::RecordingRegistry::new(
@@ -247,153 +180,6 @@ impl ProfileManager {
         self.ssrf_guard
             .store(Arc::new(BrowserSsrfGuard::new(policy)));
         tracing::info!("browser SSRF policy hot-applied");
-    }
-
-    /// Spawn the idle-profile reaper on a background tokio task, at most once
-    /// per `ProfileManager` instance. The reaper sweeps every `interval_secs`
-    /// and tears down Chrome MCP sessions whose profile is past its idle
-    /// timeout. Idempotent — subsequent calls are no-ops.
-    ///
-    /// It is also where the previous run's orphaned Chromium processes are
-    /// reaped — same argument as the live-config handle below: "the manager
-    /// whose reaper runs" is precisely "the manager the daemon serves from".
-    ///
-    /// Also publishes this manager as the process-global live-config target
-    /// (see [`apply_policy_live`]). This is the daemon's one boot hook that
-    /// already owns the `Arc` and runs exactly once per served manager — "the
-    /// manager whose reaper runs" is precisely "the manager the daemon serves
-    /// from", and a `ProfileManager` built ad hoc (tests, CLI) never calls this
-    /// and so never claims the handle.
-    pub fn spawn_idle_reaper(self: &Arc<Self>, interval_secs: u64) {
-        if self.idle_reaper_started.swap(true, Ordering::AcqRel) {
-            return;
-        }
-        // BROWSER-R4-08: claim-or-skip rather than last-write-wins.
-        // The previous shape overwrote LIVE_MANAGER unconditionally,
-        // so a second ProfileManager invocation (a test that builds
-        // its own manager, a re-initialised daemon) would silently
-        // steal the handle and the live apply_policy_live arm would
-        // hot-apply to whichever manager most recently published.
-        // Only install the handle when the slot is empty or the
-        // existing weak has been dropped (try_unwrap succeeds).
-        let mut slot = LIVE_MANAGER.lock().unwrap_or_else(|e| e.into_inner());
-        match slot.as_ref() {
-            // The previous manager is still alive: refuse to steal the
-            // handle. The caller (typically a test) can run its own
-            // reaper locally; it does not need the global one.
-            Some(existing) if existing.strong_count() > 0 => {
-                tracing::warn!(
-                    "ProfileManager::spawn_idle_reaper: live manager already installed; \
-                     refusing to claim the global reaper slot"
-                );
-                return;
-            }
-            // Slot empty OR previous weak handle is already dead — the
-            // latter means the prior daemon (or test) has fully torn down.
-            // Surface the steal so a future refactor that changes the
-            // install order shows up in logs instead of silently shadowing
-            // the live-config target.
-            Some(_) | None => {
-                tracing::info!(
-                    "ProfileManager::spawn_idle_reaper: claiming the global reaper slot"
-                );
-            }
-        }
-        // Boot hook, and the only one that runs exactly once per SERVED
-        // manager (a `ProfileManager` built by a test or a CLI never claims the
-        // slot above). Anything Aleph launched before a crash is still running:
-        // Chrome does not exit when its parent does, and under `attach` the CLI
-        // was never its parent anyway.
-        //
-        // Detached because boot must not wait for it — nothing downstream
-        // reads the count.
-        tokio::spawn(async {
-            match Self::sweep_orphaned_engines().await {
-                Ok(outcome) => {
-                    if outcome.reaped > 0 {
-                        tracing::info!(
-                            "reaped {} orphaned chromium process(es) from a previous run",
-                            outcome.reaped
-                        );
-                    }
-                    // Not one-shot: this fires on EVERY boot sweep for as
-                    // long as the count stays nonzero, not only the sweep
-                    // that first quarantined it (Final Review M6) — the
-                    // defect was that nothing ever said this again after
-                    // the initial rename.
-                    if outcome.corrupt_pending > 0 {
-                        tracing::warn!(
-                            "{} unparseable chromium sidecar(s) remain quarantined as \
-                             .corrupt — a live orphaned browser may be behind one and \
-                             unreapable until its own session key is relaunched",
-                            outcome.corrupt_pending
-                        );
-                    }
-                    if outcome.corrupt_superseded > 0 {
-                        tracing::info!(
-                            "cleared {} stale .corrupt sidecar(s), superseded by a fresher \
-                             record under the same session key",
-                            outcome.corrupt_superseded
-                        );
-                    }
-                }
-                Err(e) => {
-                    tracing::warn!(error = %e, "the orphaned-chromium sweep did not complete")
-                }
-            }
-        });
-        *slot = Some(Arc::downgrade(self));
-        let weak = Arc::downgrade(self);
-        let interval = std::time::Duration::from_secs(interval_secs.max(5));
-        tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(interval).await;
-                let Some(mgr) = weak.upgrade() else {
-                    tracing::debug!("ProfileManager idle reaper exiting (manager dropped)");
-                    break;
-                };
-                let reaped = mgr.reap_idle().await;
-                if reaped > 0 {
-                    tracing::info!("Browser idle reaper swept {reaped} profile(s)");
-                }
-                let tabs = mgr.reap_idle_tabs().await;
-                if tabs > 0 {
-                    tracing::info!("Browser idle reaper closed {tabs} idle/over-cap tab(s)");
-                }
-            }
-        });
-    }
-
-    /// The boot sweep's outward-reaching leaf: read the real sidecar registry
-    /// and kill whatever a previous process left running.
-    ///
-    /// Sealed under `cfg(test)` for the same reason
-    /// `PlaywrightCliDriver::provision_binary` is, and the seal is not
-    /// theoretical here: [`Self::spawn_idle_reaper`] **has a unit-test caller**
-    /// (`gateway::handlers::browser_config`), and this task is detached, so it
-    /// outlives the test body — including that test's `AlephHomeEnvGuard`. It
-    /// would therefore resolve the *developer's real* `$ALEPH_HOME` after the
-    /// guard restored it, and kill the Chromium of an Aleph they have running.
-    ///
-    /// What the seal costs is only the wire, not the decision: the decision is
-    /// covered against injected effects in `engine::process::reap_orphans`, and
-    /// the wire is pinned by `the_boot_hook_still_calls_the_orphan_sweep`.
-    ///
-    /// Off the async worker: the sweep does a `read_dir`, a `sysinfo` refresh
-    /// per record and possibly a kill, and `with_process_specifics` is
-    /// documented as syscall-heavy.
-    #[cfg(not(test))]
-    async fn sweep_orphaned_engines(
-    ) -> Result<super::engine::process::ReapOutcome, tokio::task::JoinError> {
-        tokio::task::spawn_blocking(super::engine::process::reap_orphans_now).await
-    }
-
-    /// The sealed twin. See the production one above for why it is sealed.
-    #[cfg(test)]
-    #[allow(clippy::unused_async)]
-    async fn sweep_orphaned_engines(
-    ) -> Result<super::engine::process::ReapOutcome, tokio::task::JoinError> {
-        Ok(super::engine::process::ReapOutcome::default())
     }
 
     /// The managed driver's configuration, for the one consumer that runs a
@@ -1838,12 +1624,8 @@ mod tests {
         server.shutdown().await;
     }
 
-    /// The single-derivation pin for the shutdown story: both daemon exit
-    /// paths already reach `shutdown_browsers_global` (pinned in
-    /// `start/helpers.rs`), so covering the engines is a property of THIS
-    /// function, not of the two call sites. A source pin because the
-    /// playwright half needs a real Chromium to observe and the two halves
-    /// must be asserted together.
+    /// The worker's shutdown routine must reach both browser families. The
+    /// Playwright process effects also have independent real-browser QA.
     #[test]
     fn shutdown_browsers_reaches_both_browser_families() {
         let src = include_str!("manager.rs").replace('\r', "");
@@ -2391,66 +2173,6 @@ mod tests {
                 .await
                 .is_ok(),
             "the running manager must serve the new policy"
-        );
-    }
-
-    #[tokio::test]
-    async fn live_apply_reaches_a_published_manager_and_downgrades_otherwise() {
-        let open = SsrfConfig {
-            block_private: false,
-            blocked_domains: vec![],
-            allowed_domains: vec![],
-            block_secrets_in_url: false,
-            block_secrets_in_input: false,
-            redact_secrets_in_content: false,
-        };
-        // No handle at all → the caller must be told the change did NOT land
-        // (honest downgrade, mirroring config::live_apply).
-        assert!(!apply_policy_to(None, open.clone()));
-
-        let manager = Arc::new(ProfileManager::new(BrowserSystemConfig::default()));
-        let handle = Arc::downgrade(&manager);
-        assert!(apply_policy_to(Some(&handle), open.clone()));
-        assert!(manager.check_url("http://127.0.0.1/x").await.is_ok());
-
-        // A handle to a manager that has since been dropped is not a live
-        // target either — it must downgrade, not resurrect anything.
-        drop(manager);
-        assert!(!apply_policy_to(Some(&handle), open));
-    }
-
-    /// The boot hook must actually call the orphan sweep.
-    ///
-    /// A SOURCE pin, and deliberately so: `sweep_orphaned_engines`'s
-    /// production half is `cfg(not(test))` — it reads the real `$ALEPH_HOME`
-    /// and kills pids, so no unit test may run it — which leaves the wire
-    /// itself unobservable at runtime. Same shape and the same reason as
-    /// `both_daemon_exit_paths_run_every_reaper`. Deleting the
-    /// call then fails a test by name, instead of silently letting every
-    /// crashed daemon's Chromium survive forever.
-    #[test]
-    fn the_boot_hook_still_calls_the_orphan_sweep() {
-        let src = include_str!("manager.rs").replace('\r', "");
-        // The non-vacuity floor on the PREFIX, the containment checks on
-        // `code_text` of it — the same two measurements, in the same order, as
-        // `shutdown_browsers_reaches_both_browser_families`, which this test's
-        // doc already names as its template. It was still using the bare
-        // prefix, so a comment spelling either identifier below satisfied it.
-        let prefix = crate::utils::source_scan::production_prefix(&src);
-        assert!(
-            prefix.len() < src.len(),
-            "the #[cfg(test)] bound matched nothing — this test would then be \
-             reading its own source"
-        );
-        let production = crate::utils::source_scan::code_text(&prefix);
-        assert!(
-            production.contains("Self::sweep_orphaned_engines()"),
-            "spawn_idle_reaper must still call the boot sweep"
-        );
-        assert!(
-            production.contains("engine::process::reap_orphans_now"),
-            "the sweep must reach engine::process::reap_orphans_now — it is the \
-             only thing that ever finds a browser a crashed daemon left running"
         );
     }
 
