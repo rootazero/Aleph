@@ -1286,7 +1286,6 @@ impl AgentHarness {
                     reason: reason.clone(),
                 },
             );
-            self.hit_limit.store(true, Ordering::Relaxed);
             self.emit(|| crate::harness::trace::LoopTraceEvent::TurnCompleted {
                 iteration: iterations,
                 outcome: crate::harness::trace::LoopTraceTurnOutcome::Stop,

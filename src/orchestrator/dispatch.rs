@@ -289,6 +289,34 @@ impl TerminateReason {
         !matches!(self, Self::Completed | Self::Cancelled | Self::Failed)
     }
 
+    /// `true` when the loop itself stopped the run, so a late user message
+    /// must not resume it.
+    ///
+    /// Narrower than [`Self::is_hit_limit`]: after an exhausted output or
+    /// empty-response recovery the turn still ended by itself, and a follow-up
+    /// message deserves an answer. Exhaustive so that a new variant has to
+    /// choose a side.
+    #[must_use]
+    pub const fn is_forced_stop(&self) -> bool {
+        match self {
+            Self::HitMaxIterations { .. }
+            | Self::StallTimeout { .. }
+            | Self::TurnTimeout { .. }
+            | Self::ConsecutiveFailureCap { .. }
+            | Self::VerifierVeto { .. }
+            | Self::StopHookHalt { .. } => true,
+            Self::Completed
+            | Self::ContextBudgetExhausted
+            | Self::EmptyResponseExhausted
+            | Self::MaxOutputTokensExhausted
+            | Self::DiminishingReturns
+            | Self::ReactiveCompactExhausted
+            | Self::Cancelled
+            | Self::Failed
+            | Self::BudgetExhaustedPartialResult { .. } => false,
+        }
+    }
+
     /// Short stable string for logging / metrics — never localized.
     #[must_use]
     pub const fn as_static_str(&self) -> &'static str {

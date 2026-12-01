@@ -28,6 +28,7 @@ use crate::harness::chain_context::ChainContext;
 use crate::harness::deps::HarnessDeps;
 use crate::memory::extensions::MemoryExtensionRegistry;
 use crate::memory::store::raw_memory::RawMemoryStore;
+use crate::orchestrator::dispatch::TerminateReason;
 use crate::providers::AiProvider;
 use crate::routing::session_key::SessionKey;
 use crate::session::events::{now_ms, MessageContent, SessionEvent, TurnTrigger};
@@ -996,17 +997,22 @@ pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunR
                 // to say", while the truth is "the sub-agent ended without
                 // producing an answer" — the recovery face that replays this
                 // event would otherwise present a missing answer as a
-                // finished one. The marker is self-describing, and names the
-                // iteration limit when that is what ended the child.
+                // finished one. The marker is self-describing, and names what
+                // stopped the child.
                 let summary = match result.final_text.clone() {
                     Some(text) if !text.trim().is_empty() => text,
-                    _ if hit_limit => {
-                        "[no final response: the sub-agent stopped at its iteration limit]"
-                            .to_string()
-                    }
-                    _ => {
-                        "[no final response: the sub-agent ended without producing one]".to_string()
-                    }
+                    _ => match harness.terminate_reason() {
+                        TerminateReason::HitMaxIterations { .. } => {
+                            "[no final response: the sub-agent stopped at its iteration limit]"
+                                .to_string()
+                        }
+                        reason if reason.is_forced_stop() => format!(
+                            "[no final response: the sub-agent was stopped ({})]",
+                            reason.as_static_str()
+                        ),
+                        _ => "[no final response: the sub-agent ended without producing one]"
+                            .to_string(),
+                    },
                 };
                 if let Some(ref parent_str) = base.parent_session_id {
                     if let Some(parent_id) = parent_session_id_of(parent_str) {
