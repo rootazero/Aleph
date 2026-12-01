@@ -95,7 +95,7 @@ fn the_harness_names_no_concrete_backend() {
 
 - [ ] **Step 2: 运行确认失败**
 
-Run: `cargo test --lib harness::tests::stability harness::tests::task10_wiring agents::subagent_spawner`（cargo 只收一个过滤词，分三次跑）
+Run: 依次运行 `cargo test --lib harness::tests::stability`、`cargo test --lib harness::tests::task10_wiring`、`cargo test --lib agents::subagent_spawner`
 Expected: 第 1、2、3、5 项 FAIL；第 4 项 PASS（钉住现状）。
 
 - [ ] **Step 3: 实现**
