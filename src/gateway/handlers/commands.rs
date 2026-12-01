@@ -272,7 +272,7 @@ pub async fn handle_list_from_registry(
 
     use crate::extension::{
         plugin_target::PluginAccess,
-        visibility::{PluginInstanceKey, VisibilityCtx, catalog_owner},
+        visibility::{catalog_owner, PluginInstanceKey, VisibilityCtx},
     };
     let access = super::plugins::current_plugin_access();
     let visibility = match &access {
@@ -302,6 +302,46 @@ pub async fn handle_list_from_registry(
                 {
                     tool.name = format!("{logical_id}:{name}");
                 }
+            }
+        }
+    }
+    if !matches!(access, PluginAccess::Denied) {
+        if let Some(provider) = crate::skill::provider::current() {
+            let operator = crate::tools::turn_context::role_is_operator(
+                crate::gateway::caller_identity::current_caller_role().as_deref(),
+            );
+            let requested_agent = request
+                .params
+                .as_ref()
+                .and_then(|params| params.get("agent_id"))
+                .and_then(|agent| agent.as_str())
+                .filter(|_| operator);
+            let agent = crate::agents::current_agent_id();
+            let context = crate::skill::provider::SkillContext::authorized(
+                visibility.project_root.as_deref(),
+                agent.as_deref().or(requested_agent).or(Some("main")),
+                None,
+            );
+            for entry in provider.observed_commands(&context) {
+                let metadata = &entry.summary.metadata;
+                let name = metadata.id.as_str();
+                if tools
+                    .iter()
+                    .any(|tool| tool.name == name || tool.aliases.iter().any(|alias| alias == name))
+                    || !crate::command::provider_skill_is_invocable(&entry).await
+                {
+                    continue;
+                }
+                let id = &entry.lease.descriptor.id;
+                tools.push(UnifiedTool::new(
+                    format!("{}:{}", id.namespace, id.name),
+                    name,
+                    metadata.description.clone(),
+                    crate::tool_metadata::ToolSource::Skill {
+                        id: name.to_owned(),
+                        plugin_id: None,
+                    },
+                ));
             }
         }
     }

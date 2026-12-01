@@ -6,7 +6,9 @@ mod markdown;
 mod process;
 mod turn;
 
-pub(crate) use turn::{current_turn, is_enabled, with_turn, SkillTurn};
+pub(crate) use turn::{
+    admitted_entry, current_turn, is_enabled, scope_explicit_invocation, with_turn, SkillTurn,
+};
 #[cfg(all(test, target_os = "linux"))]
 mod tests;
 
@@ -131,12 +133,19 @@ impl From<ProviderInstallError> for SkillProviderError {
 struct Bookkeeping {
     status: SkillsProviderStatus,
     input_revision: u64,
+    plugin_revision: u64,
     applied_interrupt: u64,
     cache: CatalogCache,
     markdown: markdown::MarkdownBindings,
 }
 
 impl Bookkeeping {
+    fn admits_context(&self, context: &SkillContext) -> bool {
+        context
+            .plugin_revision
+            .is_none_or(|revision| revision == self.plugin_revision)
+    }
+
     fn advance(&mut self) {
         // Counter exhaustion would make old catalog authority ambiguous.
         self.input_revision = self
@@ -376,6 +385,7 @@ impl SkillsProvider {
             data: Mutex::new(Bookkeeping {
                 status,
                 input_revision: 0,
+                plugin_revision: 0,
                 applied_interrupt: 0,
                 cache: CatalogCache::default(),
                 markdown: markdown::MarkdownBindings::default(),
@@ -394,6 +404,7 @@ impl SkillsProvider {
                 retry_at: None,
                 bootstrap,
                 online_sync: None,
+                sync_task: None,
             }
             .run(work, controls, done),
         );
@@ -407,6 +418,20 @@ impl SkillsProvider {
 
     pub fn status(&self) -> SkillsProviderStatus {
         self.shared.changes.borrow().clone()
+    }
+
+    pub(crate) fn observed_commands(&self, context: &SkillContext) -> Vec<SkillEntry> {
+        self.shared.with_data(|data| {
+            if !data.admits_context(context)
+                || data.status.state != ProviderState::Ready
+                || data.applied_interrupt != *self.shared.interrupt.borrow()
+            {
+                return Vec::new();
+            }
+            data.cache
+                .latest_for_roots(context)
+                .map_or_else(Vec::new, |catalog| catalog.entries.clone())
+        })
     }
 
     pub fn subscribe(&self) -> watch::Receiver<SkillsProviderStatus> {
@@ -499,6 +524,24 @@ impl SkillsProvider {
         .map_err(|_| SkillProviderError::Timeout)?
     }
 
+    pub(crate) fn plugin_revision(&self) -> u64 {
+        self.shared.with_data(|data| data.plugin_revision)
+    }
+
+    pub(crate) fn replace_plugin_roots(&self, publish: impl FnOnce()) {
+        self.shared.with_data(|data| {
+            publish();
+            data.plugin_revision = data
+                .plugin_revision
+                .checked_add(1)
+                .expect("Skills plugin revision exhausted");
+            data.advance();
+            data.cache.clear();
+            data.markdown.withdraw(None);
+            self.shared.withdraw(data.status.generation, None);
+        });
+    }
+
     pub fn invalidate(&self, change: SkillCatalogChange) {
         self.shared.invalidate(change);
     }
@@ -547,7 +590,8 @@ fn cached_catalog(
 ) -> Option<Arc<SkillCatalog>> {
     shared.with_data(|data| {
         let catalog = data.cache.get(context)?;
-        if data.applied_interrupt == *shared.interrupt.borrow()
+        if data.admits_context(context)
+            && data.applied_interrupt == *shared.interrupt.borrow()
             && data.status.state == ProviderState::Ready
             && data.status.generation == catalog.generation
             && (!fresh || catalog.is_fresh())
@@ -588,6 +632,7 @@ struct Actor {
     retry_at: Option<Instant>,
     bootstrap: Option<Bootstrap>,
     online_sync: Option<PathBuf>,
+    sync_task: Option<tokio::task::JoinHandle<()>>,
 }
 
 impl Actor {
@@ -646,6 +691,7 @@ impl Actor {
                     shutting_down = true;
                     work.close();
                     let result = self.retire().await;
+                    self.finish_online_sync().await;
                     let stopped = result.is_ok();
                     let _ = reply.send(result);
                     if stopped {
@@ -655,8 +701,20 @@ impl Actor {
                 }
                 None => {
                     let stopped = self.retire().await.is_ok();
+                    self.finish_online_sync().await;
                     done.send_replace(stopped);
                     return;
+                }
+            }
+        }
+    }
+
+    async fn finish_online_sync(&mut self) {
+        if let Some(task) = self.sync_task.take() {
+            task.abort();
+            if let Err(error) = task.await {
+                if !error.is_cancelled() {
+                    tracing::warn!(%error, "Official Skills refresh task failed");
                 }
             }
         }
@@ -947,6 +1005,9 @@ impl Actor {
         if let Some(catalog) = cached_catalog(&self.shared, &context, true) {
             return Ok(catalog);
         }
+        if !self.shared.with_data(|data| data.admits_context(&context)) {
+            return Err(SkillProviderError::Stale);
+        }
         self.ensure_ready(deadline, epoch).await?;
         if let Some(bootstrap) = &self.bootstrap {
             let home = bootstrap.home.clone();
@@ -964,9 +1025,13 @@ impl Actor {
         }
         let scope = serde_json::to_vec(&(&context.visibility, &context.roots))
             .expect("Skills scope and roots serialize");
+        let input_revision = self
+            .shared
+            .with_data(|data| data.admits_context(&context).then_some(data.input_revision))
+            .ok_or(SkillProviderError::Stale)?;
         let key = ObservationKey {
             scope: hex::encode(aleph_skills_provider_ipc::manifest_digest(&scope)),
-            input_revision: self.shared.with_data(|data| data.input_revision),
+            input_revision,
         };
         let request = ProviderRequest::Catalog {
             key: key.clone(),
@@ -984,7 +1049,7 @@ impl Actor {
             if *self.shared.interrupt.borrow() != epoch {
                 return Err(SkillProviderError::Interrupted);
             }
-            if data.input_revision != key.input_revision {
+            if data.input_revision != key.input_revision || !data.admits_context(&context) {
                 return Err(SkillProviderError::Stale);
             }
             if !observation.complete {
@@ -1023,13 +1088,13 @@ impl Actor {
             Ok(catalog)
         });
         if let Some(home) = result.is_ok().then(|| self.online_sync.take()).flatten() {
-            tokio::task::spawn_blocking(move || {
+            self.sync_task = Some(tokio::task::spawn_blocking(move || {
                 if let Err(error) =
                     crate::bundled::sync_official_now(&home, crate::bundled::SyncKind::Skills)
                 {
                     tracing::warn!(%error, "Official Skills refresh failed");
                 }
-            });
+            }));
         }
         result
     }

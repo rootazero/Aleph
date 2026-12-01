@@ -7,7 +7,7 @@ use crate::domain::skill::{SkillContent, SkillManifest};
 use crate::routing::session_key::SessionKey;
 use crate::skill::eligibility::EligibilityService;
 use crate::skill::snapshot::SkillSnapshot;
-use crate::skill::usage::{SkillState, UsageStore, sidecar_dir_for_manifest};
+use crate::skill::usage::{sidecar_dir_for_manifest, SkillState, UsageStore};
 
 use super::{
     SkillAccess, SkillCatalog, SkillContext, SkillEntry, SkillProviderError, SkillsProvider,
@@ -31,6 +31,8 @@ struct SelectedSkill {
     root: String,
     digest: String,
     generation: u64,
+    owner_generation: u64,
+    input_revision: u64,
 }
 
 impl SelectedSkill {
@@ -48,6 +50,8 @@ impl SelectedSkill {
             root: selection.get("root")?.as_str()?.to_owned(),
             digest: selection.get("digest")?.as_str()?.to_owned(),
             generation: selection.get("generation")?.as_u64()?,
+            owner_generation: mode.get("provider_owner_generation")?.as_u64()?,
+            input_revision: mode.get("provider_input_revision")?.as_u64()?,
         })
     }
 
@@ -57,6 +61,8 @@ impl SelectedSkill {
             && summary.ticket.root_id == self.root
             && hex::encode(summary.ticket.digest) == self.digest
             && entry.provider_generation() == self.generation
+            && entry.lease.owner_generation.0 == self.owner_generation
+            && summary.ticket.key.input_revision == self.input_revision
     }
 }
 
@@ -84,8 +90,37 @@ pub(crate) async fn with_turn<T>(
     TURN.scope(turn, run).await
 }
 
+pub(crate) fn scope_explicit_invocation<T>(
+    agent: Option<&str>,
+    run: impl Future<Output = T>,
+) -> impl Future<Output = T> {
+    let turn = agent
+        .zip(super::current())
+        .map(|(agent, provider)| SkillTurn {
+            provider,
+            context: SkillContext::authorized(None, Some(agent), None),
+            interactive: false,
+            selected: None,
+        });
+    TURN.scope(turn, run)
+}
+
 pub(crate) fn current_turn() -> Option<SkillTurn> {
     TURN.try_with(Clone::clone).ok().flatten()
+}
+
+pub(crate) async fn admitted_entry(
+    metadata: &HashMap<String, String>,
+    provider: &SkillsProvider,
+    context: &SkillContext,
+) -> Option<SkillEntry> {
+    let selected = SelectedSkill::admitted(metadata)?;
+    let catalog = provider.catalog(context, SkillAccess::Passive).await.ok()?;
+    catalog
+        .entries
+        .iter()
+        .find(|entry| selected.matches(entry))
+        .cloned()
 }
 
 pub(crate) async fn is_enabled(metadata: &crate::domain::skill::SkillMetadata) -> bool {
@@ -119,12 +154,9 @@ impl SkillTurn {
     }
 
     pub async fn explicit_catalog(&self) -> Result<Arc<SkillCatalog>, SkillProviderError> {
-        let access = if self.interactive {
-            SkillAccess::Explicit
-        } else {
-            SkillAccess::Passive
-        };
-        self.provider.catalog(&self.context, access).await
+        self.provider
+            .catalog(&self.context, SkillAccess::Explicit)
+            .await
     }
 
     pub async fn find_entry(

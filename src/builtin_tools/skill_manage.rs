@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use crate::domain::skill::{PromptScope, SkillId, SkillSource};
 use crate::error::{AlephError, Result};
 use crate::skill::{
-    SkillConfigUpdate, SkillState, SkillSystem, ThreatLevel, TrustLevel, install_allowed,
-    parse_skill_content, scan_content,
+    install_allowed, parse_skill_content, scan_content, SkillConfigUpdate, SkillState, SkillSystem,
+    ThreatLevel, TrustLevel,
 };
 use crate::tools::AlephTool;
 
@@ -730,7 +730,7 @@ impl SkillManageTool {
         Ok(SkillManageOutput::ok(
             skill_id.as_str(),
             format!(
-                "Deleted skill '{}' and removed its usage records.",,
+                "Deleted skill '{}' and removed its usage records.",
                 skill_id.as_str()
             ),
         ))
@@ -1045,10 +1045,9 @@ mod tests {
             ..args_default()
         };
         let err = tool.call(args).await.expect_err("rename via edit");
-        assert!(
-            err.to_string()
-                .contains("Renaming via edit is not supported")
-        );
+        assert!(err
+            .to_string()
+            .contains("Renaming via edit is not supported"));
     }
 
     #[tokio::test]
@@ -1080,11 +1079,10 @@ mod tests {
         };
         tool.call(restore).await.expect("restore");
         let snap = tool.system.current_snapshot().await;
-        assert!(
-            snap.eligible_manifests
-                .iter()
-                .any(|m| m.name() == "seasonal")
-        );
+        assert!(snap
+            .eligible_manifests
+            .iter()
+            .any(|m| m.name() == "seasonal"));
     }
 
     /// The composer must leave the closing `---` alone on its own line —

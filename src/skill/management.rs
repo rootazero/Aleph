@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use aleph_skills_provider_ipc::{MAX_MANIFEST_BYTES, RootLayout, manifest_digest};
+use aleph_skills_provider_ipc::{manifest_digest, RootLayout, MAX_MANIFEST_BYTES};
 
 use crate::domain::skill::{SkillContent, SkillManifest, SkillSource};
 use crate::gateway::security::SharedTokenManager;
@@ -12,8 +12,8 @@ use super::provider::{
     SkillAccess, SkillCatalogChange, SkillContext, SkillEntry, SkillProviderError, SkillsProvider,
 };
 use super::{
-    CoOccurrenceLog, InstallResult, SkillConfigUpdate, SkillStatusEntry, UsageStore,
-    shared_skill_system,
+    shared_skill_system, CoOccurrenceLog, InstallResult, SkillConfigUpdate, SkillStatusEntry,
+    UsageStore,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -28,6 +28,8 @@ pub(crate) enum ManagementError {
     EmptyCredential,
     #[error("the local Vault is unavailable")]
     Vault,
+    #[error("skill settings failed to save and the Vault credential could not be restored")]
+    CredentialRollback,
     #[error("this skill is managed by its source and cannot be removed here")]
     SourceManaged,
     #[error("could not update skill files: {0}")]
@@ -90,13 +92,16 @@ impl<'a> Management<'a> {
         .await
         .unwrap_or_default();
         let config = system.inner.config.read().await;
-        SkillStatusEntry::build(
+        let runtime_key = super::SkillSystem::api_key_present(&manifest);
+        let mut status = SkillStatusEntry::build(
             &manifest,
             &eligibility,
             config.get_entry(manifest.id()),
-            stored_secret || super::SkillSystem::api_key_present(&manifest),
+            runtime_key,
             usage,
-        )
+        );
+        status.api_key_set = stored_secret || runtime_key;
+        status
     }
 
     async fn find(&self, id: &str) -> Result<SkillEntry, ManagementError> {
@@ -126,18 +131,42 @@ impl<'a> Management<'a> {
             )),
             None => None,
         };
-        if !updates.is_empty() {
-            shared_skill_system()
-                .persist_settings(&entry.summary.metadata.id, updates)
-                .await?;
-        }
-        self.provider.invalidate(SkillCatalogChange::All);
+        let system = shared_skill_system();
         if let Some((key, vault, value)) = credential {
             let audit_key = key.clone();
-            tokio::task::spawn_blocking(move || vault.store_secret(&key, &value))
-                .await
-                .map_err(|_| ManagementError::Vault)?
-                .map_err(|_| ManagementError::Vault)?;
+            let mut config = system.inner.config.write().await;
+            let config_changed = !updates.is_empty();
+            let mut next = config.clone();
+            for update in updates {
+                next.apply_update(&entry.summary.metadata.id, update);
+            }
+            let path = system.inner.config_path.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let previous = vault.get_secret(&key).map_err(|_| ManagementError::Vault)?;
+                vault
+                    .store_secret(&key, &value)
+                    .map_err(|_| ManagementError::Vault)?;
+                if config_changed {
+                    if let Err(error) = next.save(&path) {
+                        let restored = if let Some(previous) = previous {
+                            vault.store_secret(&key, previous.expose())
+                        } else {
+                            vault.delete_secret(&key).map(|_| ())
+                        };
+                        restored.map_err(|_| ManagementError::CredentialRollback)?;
+                        return Err(error.into());
+                    }
+                }
+                Ok(next)
+            })
+            .await
+            .map_err(io::Error::other)?;
+            if matches!(result, Err(ManagementError::CredentialRollback)) {
+                self.provider.invalidate(SkillCatalogChange::All);
+            }
+            *config = result?;
+            drop(config);
+            self.provider.invalidate(SkillCatalogChange::All);
             if let Some(log) = crate::security::audit::global() {
                 log.log(crate::security::audit::AuditEntry::authority_change(
                     crate::gateway::caller_identity::current_caller_user(),
@@ -145,6 +174,11 @@ impl<'a> Management<'a> {
                 ))
                 .await;
             }
+        } else if !updates.is_empty() {
+            system
+                .persist_settings(&entry.summary.metadata.id, updates)
+                .await?;
+            self.provider.invalidate(SkillCatalogChange::All);
         }
         Ok(self.status_entry(&entry).await)
     }

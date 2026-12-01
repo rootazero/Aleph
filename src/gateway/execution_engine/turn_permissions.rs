@@ -494,7 +494,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // restrict it.
         let pregrant = super::slash_skill_scope::pregrant_from_metadata(&request.metadata);
         let mut pregranted = std::collections::BTreeSet::new();
-        if !pregrant.is_empty() {
+        if !pregrant.is_empty()
+            && super::slash_skill_pregrant::validate_provider_pregrant(request, agent.id()).await
+        {
             let folded = apply_pregrant(&mut merged, &pregrant);
             info!(
                 run_id = %request.run_id,

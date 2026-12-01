@@ -106,7 +106,7 @@ async fn admit_provider_skill(
     mode: &Value,
     provider: &crate::skill::provider::SkillsProvider,
 ) {
-    use crate::skill::provider::{SkillAccess, SkillContext};
+    use crate::skill::provider::SkillAccess;
 
     let admitted = async {
         if !slash_skill_scope::is_typed(&request.metadata)
@@ -117,11 +117,7 @@ async fn admit_provider_skill(
         }
         let id = mode.get("skill_id")?.as_str()?;
         let selection = mode.get("provider_selection")?;
-        let context = SkillContext::authorized(
-            request.workspace_path(),
-            Some(agent_id),
-            Some(&request.session_key.to_key_string()),
-        );
+        let context = request_skill_context(request, agent_id).await;
         let catalog = provider
             .catalog(&context, SkillAccess::Explicit)
             .await
@@ -159,7 +155,7 @@ async fn admit_provider_skill(
                     .filter(|name| crate::executor::is_builtin_tool_name(name)),
             );
         }
-        if let Some(path) = context.manifest_path(&entry.summary.ticket) {
+        if let Some(path) = context.manifest_path(entry) {
             let id = id.to_owned();
             if let Err(error) = tokio::task::spawn_blocking(move || {
                 if let Some(dir) = crate::skill::usage::sidecar_dir_for_manifest(&path) {
@@ -171,17 +167,60 @@ async fn admit_provider_skill(
                 tracing::warn!(%error, "Could not record slash Skill use");
             }
         }
-        Some((declared, registered))
+        Some((
+            declared,
+            registered,
+            entry.lease.owner_generation.0,
+            entry.summary.ticket.key.input_revision,
+        ))
     }
     .await;
     let mut mode = mode.clone();
     mode["provider_admitted"] = Value::Bool(admitted.is_some());
-    if let Some((declared, registered)) = admitted {
+    if let Some((declared, registered, owner_generation, input_revision)) = admitted {
+        mode["provider_owner_generation"] = Value::from(owner_generation);
+        mode["provider_input_revision"] = Value::from(input_revision);
         slash_skill_scope::stamp_pregrant_from_names(&mut request.metadata, &declared, &registered);
     }
     request
         .metadata
         .insert(SLASH_COMMAND_MODE_KEY.to_owned(), mode.to_string());
+}
+
+pub(super) async fn validate_provider_pregrant(request: &RunRequest, agent_id: &str) -> bool {
+    use crate::skill::provider::admitted_entry;
+
+    let Some(mode) = skill_mode(&request.metadata) else {
+        return false;
+    };
+    if mode.get("provider_selection").is_none() {
+        return crate::skill::provider::current().is_none();
+    }
+    let Some(provider) = crate::skill::provider::current() else {
+        return false;
+    };
+    let context = request_skill_context(request, agent_id).await;
+    let Some(entry) = admitted_entry(&request.metadata, &provider, &context).await else {
+        return false;
+    };
+    entry.summary.unique_source
+        && crate::skill::provider::is_enabled(&entry.summary.metadata).await
+        && provider_skill_dir_is_operator_owned(&context, &entry.summary.ticket).await
+        && provider.read(&context, &entry).await.is_ok()
+}
+
+async fn request_skill_context(
+    request: &RunRequest,
+    agent: &str,
+) -> crate::skill::provider::SkillContext {
+    super::run_loop::with_request_scope(request, async {
+        crate::skill::provider::SkillContext::authorized(
+            request.workspace_path(),
+            Some(agent),
+            Some(&request.session_key.to_key_string()),
+        )
+    })
+    .await
 }
 
 async fn provider_skill_dir_is_operator_owned(

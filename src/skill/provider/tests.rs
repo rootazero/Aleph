@@ -160,6 +160,26 @@ async fn cold_probes_remain_dormant() {
 }
 
 #[tokio::test]
+async fn replacing_plugin_roots_rejects_an_existing_turn_context() {
+    let fixture = Fixture::new();
+    fixture.install("healthy");
+    let skills = fixture.boot("healthy").await;
+    let mut scope = context();
+    scope.plugin_revision = Some(skills.plugin_revision());
+    skills.catalog(&scope, SkillAccess::Explicit).await.unwrap();
+    skills.replace_plugin_roots(|| {});
+    assert!(matches!(
+        skills.catalog(&scope, SkillAccess::Explicit).await,
+        Err(SkillProviderError::Stale)
+    ));
+    assert_eq!(fixture.catalog_count("healthy"), 1);
+    scope.plugin_revision = Some(skills.plugin_revision());
+    skills.catalog(&scope, SkillAccess::Explicit).await.unwrap();
+    assert_eq!(fixture.catalog_count("healthy"), 2);
+    skills.stop().await.unwrap();
+}
+
+#[tokio::test]
 async fn one_child_for_concurrent_demand() {
     let fixture = Fixture::new();
     fixture.install("healthy");
