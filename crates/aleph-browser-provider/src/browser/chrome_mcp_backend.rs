@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use async_trait::async_trait;
+use serde::Deserialize;
 use serde_json::json;
 
 use base64::Engine as _;
@@ -116,6 +117,39 @@ impl ChromeMcpBackend {
         }
         String::new()
     }
+
+    fn parse_pages(result: &serde_json::Value) -> Result<Vec<TabLine>, BrowserError> {
+        #[derive(serde::Deserialize)]
+        struct Page {
+            id: u32,
+            url: String,
+            selected: bool,
+        }
+
+        let Some(pages) = result.pointer("/structuredContent/pages") else {
+            return Ok(super::tab_registry::parse_tab_lines(&Self::extract_text(
+                result,
+            )));
+        };
+        let invalid = || BrowserError::ChromeMcpError("Invalid structured page listing".into());
+        let pages = Vec::<Page>::deserialize(pages).map_err(|_| invalid())?;
+        let mut ids = std::collections::HashSet::new();
+        if pages
+            .iter()
+            .any(|page| page.url.is_empty() || !ids.insert(page.id))
+            || pages.iter().filter(|page| page.selected).take(2).count() > 1
+        {
+            return Err(invalid());
+        }
+        Ok(pages
+            .into_iter()
+            .map(|page| TabLine {
+                id: page.id.to_string(),
+                url: page.url,
+                selected: page.selected,
+            })
+            .collect())
+    }
 }
 
 #[async_trait]
@@ -129,28 +163,27 @@ impl BrowserBackend for ChromeMcpBackend {
             .check_navigation(url)
             .await
             .map_err(|e| BrowserError::NavigationFailed(e.to_string()))?;
-        // Hold the per-profile lock across new_page + re-list so a concurrent
-        // open on the same profile can't append a tab between the two calls and
-        // steal the id of the tab we just opened. List inline (not via the
-        // public `list_tabs`, which would re-acquire the same lock and
-        // deadlock).
+        // Hold the profile lock until selection and its navigation audit agree.
+        // Older servers omit structured pages from the open reply, so keep
+        // the follow-up listing in the same scope.
         let _guard = self.profile_guard().await;
-        self.call("new_page", json!({ "url": url })).await?;
-        let tabs = super::tab_registry::parse_tab_lines(&Self::extract_text(
-            &self.call("list_pages", json!({})).await?,
-        ));
-        // `new_page` also *selects* the page it opened, so the driver's own
-        // `[selected]` marker names our tab; last-listed is the fallback for a
-        // listing that carries no marker. Shared parser, so the
-        // chrome-devtools-mcp "N: URL" and playwright-cli "Tab N: URL" formats
-        // both yield the same id.
-        let new_id = super::tab_registry::active_tab_id(&tabs);
+        let opened = self.call("new_page", json!({ "url": url })).await?;
+        let new_listing = opened.pointer("/structuredContent/pages").is_some();
+        let tabs = if new_listing {
+            Self::parse_pages(&opened)?
+        } else {
+            self.list_tabs().await?
+        };
+        let new_id = if new_listing {
+            tabs.iter()
+                .find(|page| page.selected)
+                .map(|page| page.id.clone())
+        } else {
+            super::tab_registry::active_tab_id(&tabs)
+        };
 
-        // Post-navigation audit on the listing already fetched above (no extra
-        // round trip): a redirect may have landed the new tab on a blocked
-        // origin the navigation-time guard never saw. The quarantine (closing
-        // the tab) lives in `post_nav`, not here — `close_tab` takes no profile
-        // lock, so running it under `_guard` cannot deadlock.
+        // Audit the returned page before exposing its id. A redirect can land
+        // on an origin the navigation-time guard could not see.
         super::post_nav::audit_listing(self, &self.ssrf_guard, &tabs, new_id.as_deref()).await?;
 
         new_id.ok_or_else(|| {
@@ -170,10 +203,7 @@ impl BrowserBackend for ChromeMcpBackend {
     }
 
     async fn list_tabs(&self) -> Result<Vec<TabLine>, BrowserError> {
-        let result = self.call("list_pages", json!({})).await?;
-        Ok(super::tab_registry::parse_tab_lines(&Self::extract_text(
-            &result,
-        )))
+        Self::parse_pages(&self.call("list_pages", json!({})).await?)
     }
 
     async fn navigate(&self, tab_id: &str, url: &str) -> Result<(), BrowserError> {
@@ -947,6 +977,39 @@ mod tests {
     fn test_extract_text_plain_string() {
         let result = serde_json::json!("plain");
         assert_eq!(ChromeMcpBackend::extract_text(&result), "plain");
+    }
+
+    #[test]
+    fn structured_pages_use_the_url_and_selected_fields() {
+        let result = json!({
+            "content": [{ "type": "text", "text": "1: page title (https://wrong.example/) [selected]" }],
+            "structuredContent": { "pages": [
+                { "id": 1, "url": "about:blank", "selected": false },
+                { "id": 2, "url": "https://landed.example/a(b)", "title": "a title", "selected": true }
+            ] }
+        });
+        let pages = ChromeMcpBackend::parse_pages(&result).unwrap();
+        assert_eq!(pages.len(), 2);
+        assert_eq!(pages[1].id, "2");
+        assert_eq!(pages[1].url, "https://landed.example/a(b)");
+        assert!(pages[1].selected);
+    }
+
+    #[test]
+    fn invalid_structured_listing_does_not_fall_back_to_text() {
+        let result = json!({
+            "content": [{ "type": "text", "text": "1: https://example.com/ [selected]" }],
+            "structuredContent": { "pages": [{ "id": 1, "selected": true }] }
+        });
+        assert!(ChromeMcpBackend::parse_pages(&result).is_err());
+    }
+
+    #[test]
+    fn legacy_tab_list_still_uses_text_content() {
+        let result = json!({ "content": [{ "type": "text", "text": "1: https://example.com/ [selected]" }] });
+        let pages = ChromeMcpBackend::parse_pages(&result).unwrap();
+        assert_eq!(pages[0].url, "https://example.com/");
+        assert!(pages[0].selected);
     }
 
     #[test]
