@@ -20,3 +20,20 @@
 | 受信反代 / Trusted proxy | 1100 | `77891c5c9fea198645b67c67ecd2150e80cc3f09ebc2c3d6fcf2d84296c3d1b5` |
 
 `heartbeat-candidate-dir` 指向隔离 QA 输出，完成运行的报告为 `verified-*/report.json`。 / The local workspace pointer `heartbeat-candidate-dir` identifies the isolated QA outputs. Completed runs are `verified-*/report.json`.
+
+## 管理操作 / Management operations
+
+候选页沿用五个 operator 方法 `heartbeat.create`、`update`、`toggle`、`wake` 和 `delete`。编辑既有任务时保留未改动的探测设置；连接失效显示结果未知。 / The candidate uses the five existing operator methods. Edits preserve probe settings that the editor leaves unchanged, and connection loss reports an unknown outcome.
+
+四个真实 Chromium 场景分别用独立 operator 和 member 配对。operator 创建任务、改为十分钟与 `Contains` 触发、停用及重新启用，手动运行后在持久历史读回 `Wake`，删除后刷新确认任务已消失。member 可读取任务详情与运行历史，创建和删除均收到 Core `-32000`。四例和隔离 Core 均退出 `0`。 / Four Chromium runs paired independent operator and member identities. The operator created a task, changed it to a ten-minute interval and a `Contains` trigger, disabled and re-enabled it, and read the persisted `Wake` run. After deletion, reload confirmed the task was absent. The member could read task details and history, and Core returned `-32000` for both create and delete. All four runs and the isolated Core exited `0`.
+
+`just panel-tsx-test` 通过 180 个 Panel 测试和 48 个 Web host 测试。Release Core SHA-256 `956879df970b79723dc55e4dc3c5903845f3e93ee4d5ee988a97079166ca4c2a`，候选 Web `index.html` SHA-256 `83254c41ab4b56eb4ae38bbe61968e186760ec7c7331d16ca61223142bbc5c09`。 / The Panel and Web host suites passed 180 and 48 tests respectively. Both the release Core and candidate Web bundle built successfully.
+
+| TLS | 宽度 / Width | Report SHA-256 |
+| --- | ---: | --- |
+| 原生 / Native | 390 | `c15787585efca077b787b952923097f4c12a18d314252878bd3bd0a82d6199c8` |
+| 原生 / Native | 1100 | `1d6722f2c4ebedbd69ba6d7f835b6bf66ac304427c1b42230f0e5733cec143bc` |
+| 受信反代 / Trusted proxy | 390 | `e00d7e391ca4487bb3a146301c98b862be3c17680c2719cc89720be6bd357217` |
+| 受信反代 / Trusted proxy | 1100 | `2a8b9d64d6f039d68c8fcc4bfbf8fb744c4d793e405d87ef0d7fd428ee7e1886` |
+
+`heartbeat-management-dir` 指向隔离输出，完成报告为 `live-*/report.json`。 / The workspace pointer `heartbeat-management-dir` identifies the isolated outputs. Completed reports are `live-*/report.json`.
