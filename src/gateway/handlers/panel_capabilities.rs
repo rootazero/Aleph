@@ -98,9 +98,6 @@ pub(crate) fn project_voice(result: &mut serde_json::Value) {
     });
 }
 
-/// Preserve the outer RPC result, including any flattened project selection.
-fn project_declaration(
-    result: &mut serde_json::Value,
 pub(crate) const TERMINAL_PANEL_METHODS: &[&str] = &[
     aleph_protocol::pty::PTY_LIST_METHOD,
     "pty.history",
@@ -117,6 +114,9 @@ pub(crate) fn project_terminal(result: &mut serde_json::Value) {
     });
 }
 
+/// Preserve the outer RPC result, including any flattened project selection.
+fn project_declaration(
+    result: &mut serde_json::Value,
     project: impl FnOnce(PanelUiCapabilitySnapshot) -> PanelUiCapabilitySnapshot,
 ) {
     let Ok(snapshot) = serde_json::from_value::<PanelUiCapabilitySnapshot>(result.clone()) else {
@@ -345,6 +345,9 @@ mod tests {
         assert_eq!(
             contextual["declarations"],
             serde_json::to_value([declaration]).unwrap()
+        );
+    }
+
     #[tokio::test]
     async fn terminal_is_published_only_for_operator_with_all_handlers_mounted() {
         use crate::gateway::caller_identity::with_caller_identity;
@@ -388,8 +391,6 @@ mod tests {
         assert!(terminal_tab(&registry, &request, "operator").await.is_none());
     }
 
-        );
-    }
     use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse};
 
     #[test]

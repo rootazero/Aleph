@@ -911,6 +911,7 @@ async fn serve(
         row.verified_user = expected.verified_user.clone();
         row.device_id = expected.device_id.clone();
         row.caller_role = role.to_owned();
+        row.permissions = crate::gateway::event_scope::scope_for_role(role);
         expected
     };
     let ctx = ConnectionContext::from_shared(gateway, ChannelClass::Bot, ip, false);
@@ -946,7 +947,6 @@ async fn serve(
         let (mut sink, mut incoming) = (&mut *socket).split();
         // Leave room for the media reply behind unwritten control replies.
         let (writes, mut replies) = Writes::<Message>::queue(MAX_PENDING_VOICE_CONTROLS + 1);
-        row.permissions = crate::gateway::event_scope::scope_for_role(role);
         let writer = async {
             use futures_util::SinkExt;
             while let Some(item) = replies.recv().await {
