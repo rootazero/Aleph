@@ -422,6 +422,12 @@ impl ConfigPatcher {
                     }
                 }
             }
+            self.reconcile_computer_use(
+                &request.path,
+                &mut result.live_applied,
+                &mut result.warnings,
+            )
+            .await;
             self.reconcile_graph_recompute(&request.path, &mut result)
                 .await;
             return Ok(result);
@@ -466,6 +472,9 @@ impl ConfigPatcher {
                 live_applied.push(TERMINAL_TARGET);
             }
         }
+
+        self.reconcile_computer_use(&request.path, &mut live_applied, &mut warnings)
+            .await;
 
         // 14. Optional post-patch verification — probe the affected provider(s)
         // so a credential/endpoint change can be confirmed reachable in the same
@@ -559,6 +568,30 @@ impl ConfigPatcher {
             (pending || terminal_intent_changed(&previous.policies.terminal, current))
                 .then(|| self.submit_terminal_intent(current)),
         )
+    }
+
+    async fn reconcile_computer_use(
+        &self,
+        path: &str,
+        applied: &mut Vec<&'static str>,
+        warnings: &mut Vec<String>,
+    ) {
+        use crate::config::live_apply::{reconcile_computer_use, COMPUTER_USE_TARGET};
+        if !dotted_prefix_matches(path, COMPUTER_USE_TARGET)
+            && !dotted_prefix_matches(COMPUTER_USE_TARGET, path)
+        {
+            return;
+        }
+        let desired = self.config.read().await.policies.computer_use.clone();
+        match reconcile_computer_use(&desired).await {
+            Ok(true) => applied.push(COMPUTER_USE_TARGET),
+            Ok(false) => warnings.push(
+                "Computer Use intent persisted but was not applied to the running provider".into(),
+            ),
+            Err(error) => warnings.push(format!(
+                "Computer Use intent persisted but live reconciliation failed: {error}"
+            )),
+        }
     }
 
     fn submit_terminal_intent(&self, terminal: &TerminalConfig) -> TerminalLiveApply {
@@ -825,6 +858,8 @@ impl ConfigPatcher {
                     live_applied.push(TERMINAL_TARGET);
                 }
             }
+            self.reconcile_computer_use("policies.computer_use", &mut live_applied, &mut warnings)
+                .await;
             let complete = live_targets
                 .iter()
                 .all(|target| live_applied.contains(target));
@@ -1496,6 +1531,42 @@ mod tests {
         // But the file on disk must NOT have changed
         let after = tokio::fs::read_to_string(&config_path).await.unwrap();
         assert_eq!(before, after, "File should be unchanged after dry_run");
+    }
+
+    #[tokio::test]
+    async fn computer_use_live_apply_patch_preserves_unavailable_desired_intent() {
+        let tmp = TempDir::new().unwrap();
+        let (patcher, path, _) = setup_patcher(&tmp);
+        patcher.record_mtime().await;
+        let request = || PatchRequest {
+            path: "policies.computer_use".into(),
+            patch: json!({"enabled": true, "provider_revision": "missing"}),
+            health_check: false,
+            dry_run: false,
+        };
+        let result = patcher.apply(request()).await.unwrap();
+        assert!(result.success);
+        assert!(!result.live_applied.contains(&"policies.computer_use"));
+        assert!(result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Computer Use")));
+        assert_eq!(
+            Config::load_from_file(&path)
+                .unwrap()
+                .policies
+                .computer_use
+                .provider_revision
+                .as_deref(),
+            Some("missing")
+        );
+        let retry = patcher.apply(request()).await.unwrap();
+        assert!(retry.diff.is_empty());
+        assert!(!retry.live_applied.contains(&"policies.computer_use"));
+        assert!(retry
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Computer Use")));
     }
 
     #[tokio::test]
