@@ -21,7 +21,8 @@ pub struct ViewerAttachment {
 pub struct AttachViewer {
     pub resource_id: String,
     pub binding: ViewerBinding,
-    pub permission: ViewerPermission,
+    pub permissions: Vec<ViewerPermission>,
+    pub expires_at_ms: i64,
     pub document_epoch: u64,
 }
 
