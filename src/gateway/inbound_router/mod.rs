@@ -39,6 +39,31 @@ pub(crate) enum BoundRoute {
     Pairing(InboundContext),
 }
 
+#[derive(Clone)]
+pub(crate) struct BoundRouteAuthority {
+    pairing: PairingAuthority,
+    linked_user: Option<(Arc<crate::gateway::security::store::SecurityStore>, String)>,
+}
+
+pub(crate) struct BoundRoutePermit<'a> {
+    _pairing: std::sync::MutexGuard<'a, bool>,
+    _linked_user: Option<std::sync::MutexGuard<'a, rusqlite::Connection>>,
+}
+
+impl BoundRouteAuthority {
+    pub(crate) fn permit(&self) -> Option<BoundRoutePermit<'_>> {
+        let pairing = self.pairing.permit()?;
+        let linked_user = match &self.linked_user {
+            Some((store, id)) => Some(store.active_user_permit(id)?),
+            None => None,
+        };
+        Some(BoundRoutePermit {
+            _pairing: pairing,
+            _linked_user: linked_user,
+        })
+    }
+}
+
 tokio::task_local! {
     static BOUND_REPLY: IngressReceipt;
 }
@@ -51,7 +76,7 @@ use super::inbound_context::InboundContext;
 use super::pair_loop_guard::{
     PairLoopFacts, PairLoopGuard, PairLoopGuardConfig, resolve_pair_loop_settings,
 };
-use super::pairing_store::PairingStore;
+use super::pairing_store::{PairingAuthority, PairingStore};
 use super::routing_config::RoutingConfig;
 use crate::command::CommandParser;
 use crate::gateway::telecom::SmsInboundMeta;
@@ -440,7 +465,7 @@ impl InboundMessageRouter {
     pub(crate) async fn capture_bound_route(
         &self,
         message: &InboundMessage,
-    ) -> Option<(BoundRoute, ChannelConfig)> {
+    ) -> Option<(BoundRoute, ChannelConfig, BoundRouteAuthority)> {
         if executor::telecom_public_from_message_meta(&message.metadata).is_some() {
             return None;
         }
@@ -460,6 +485,9 @@ impl InboundMessageRouter {
             .channel_policy
             .get(message.channel_id.as_str())
             .unwrap_or_default();
+        let authority = self
+            .pairing_store
+            .capture_authority(message.channel_id.as_str(), &context.sender_normalized);
         let route = match self
             .evaluate_permission(context, policy.clone())
             .await
@@ -470,7 +498,21 @@ impl InboundMessageRouter {
                 BoundRoute::Pairing(context)
             }
         };
-        Some((route, policy))
+        let linked_user = match &route {
+            BoundRoute::Authorized(context) => match &context.sender_user_id {
+                Some(id) => Some((self.security_store.as_ref()?.clone(), id.clone())),
+                None => None,
+            },
+            BoundRoute::Pairing(_) => None,
+        };
+        Some((
+            route,
+            policy,
+            BoundRouteAuthority {
+                pairing: authority,
+                linked_user,
+            },
+        ))
     }
 
     async fn run_bound_inbox(

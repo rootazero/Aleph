@@ -694,6 +694,11 @@ fn retain_lifecycle_driver(
     driver
 }
 
+#[cfg(test)]
+tokio::task_local! {
+    static BOUND_ROUTE_ADMISSION_BARRIER: (Arc<tokio::sync::Notify>, Arc<tokio::sync::Notify>);
+}
+
 #[allow(dead_code)] // Source-private vertical slice; no production opt-in yet.
 impl super::ChannelRegistry {
     pub(super) fn validate_bound_capture(
@@ -811,26 +816,39 @@ impl super::ChannelRegistry {
         ChannelBindingError,
     > {
         use futures::FutureExt;
-        let super::ChannelRegistration::Bound(captured) = &observation.capture.entry.registration else {
+        let super::ChannelRegistration::Bound(captured) = &observation.capture.entry.registration
+        else {
             return Err(ChannelBindingError::UnboundLegacy);
         };
-        let independent = origin.is_none() && expected.is_none_or(|proof| proof.run_origin.is_none());
+        let independent =
+            origin.is_none() && expected.is_none_or(|proof| proof.run_origin.is_none());
         let destination = if let Some(authority) = &captured.contract.delivery {
             if expected.is_some_and(|proof| {
                 proof.account != authority.account
                     || proof.route.conversation != message.conversation_id.as_str()
-                    || proof.route.reply_to.as_deref() != message.reply_to.as_ref().map(|id| id.as_str())
+                    || proof.route.reply_to.as_deref()
+                        != message.reply_to.as_ref().map(|id| id.as_str())
             }) {
                 return Err(ChannelBindingError::UnprovedDestination);
             }
             if independent && authority.route(&message).is_none() {
-                Some(self.reauthorize_bound_destination(&observation, &message).await)
+                Some(
+                    self.reauthorize_bound_destination(&observation, &message)
+                        .await,
+                )
             } else {
                 None
             }
         } else {
             None
         };
+        #[cfg(test)]
+        if destination.as_ref().is_some_and(Result::is_ok) {
+            if let Ok((captured, resume)) = BOUND_ROUTE_ADMISSION_BARRIER.try_with(Clone::clone) {
+                captured.notify_one();
+                resume.notified().await;
+            }
+        }
         let _source = self.lifecycle_sync.lock().await;
         self.ensure_channel_admission_open()?;
         let entry = self
@@ -885,20 +903,33 @@ impl super::ChannelRegistry {
                                 .or(origin);
                             let route = match &destination {
                                 Some(proof) => {
-                                    let (token, route) = proof;
-                                    if !self.bound_ingress.lock().unwrap().destination_is_current(
-                                        &super::ChannelId::new(id), *token,
-                                    ) {
+                                    let (token, route, _) = proof;
+                                    if !self
+                                        .bound_ingress
+                                        .lock()
+                                        .unwrap()
+                                        .destination_is_current(&super::ChannelId::new(id), *token)
+                                    {
                                         return Err(ChannelBindingError::UnprovedDestination);
                                     }
                                     route
                                 }
-                                None => authority.route(&message).or_else(|| {
-                                    run_origin.as_ref()?.observed_route.as_ref().filter(|route| {
-                                        route.conversation == message.conversation_id.as_str()
-                                            && route.reply_to.as_deref() == message.reply_to.as_ref().map(|id| id.as_str())
+                                None => authority
+                                    .route(&message)
+                                    .or_else(|| {
+                                        run_origin.as_ref()?.observed_route.as_ref().filter(
+                                            |route| {
+                                                route.conversation
+                                                    == message.conversation_id.as_str()
+                                                    && route.reply_to.as_deref()
+                                                        == message
+                                                            .reply_to
+                                                            .as_ref()
+                                                            .map(|id| id.as_str())
+                                            },
+                                        )
                                     })
-                                }).ok_or(ChannelBindingError::UnprovedDestination)?,
+                                    .ok_or(ChannelBindingError::UnprovedDestination)?,
                             };
                             if let Some(run) = &run_origin {
                                 if run.entry_revision != observation.capture.entry_revision
@@ -921,6 +952,16 @@ impl super::ChannelRegistry {
                             })
                         } else {
                             None
+                        };
+                        // Keep the permit through the replay claim and task admission.
+                        // The spawned transport task owns no authority guards.
+                        let _approval = match &destination {
+                            Some((_, _, authority)) => Some(
+                                authority
+                                    .permit()
+                                    .ok_or(ChannelBindingError::UnprovedDestination)?,
+                            ),
+                            None => None,
                         };
                         if let Some((store, row)) = replay {
                             if expected.is_none() || identity.as_ref() != expected {

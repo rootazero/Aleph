@@ -1,5 +1,6 @@
 //! Acknowledged ingress custody. The registry source gate serializes each
 //! admission with publication, lifecycle and ingress intent changes.
+use crate::gateway::inbound_router::BoundRouteAuthority;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Weak;
 use std::time::Duration;
@@ -49,6 +50,7 @@ pub(crate) struct IngressReceipt {
     pub(crate) route: Arc<BoundRoute>,
     pub(crate) policy: Arc<crate::gateway::inbound_router::ChannelConfig>,
     pub(crate) authority: BoundIngressAuthority,
+    pub(crate) route_authority: BoundRouteAuthority,
 }
 
 impl IngressReceipt {
@@ -70,6 +72,8 @@ impl IngressReceipt {
         }
     }
 
+    // The permit check is the dispatch admission point. User/pairing guards
+    // leave this synchronous scope before any router or transport I/O.
     pub(crate) fn is_live(&self) -> bool {
         if self.cancellation.is_cancelled() {
             return false;
@@ -86,6 +90,9 @@ impl IngressReceipt {
         {
             self.cancellation.cancel();
         }
+        let Some(_approval) = self.route_authority.permit() else {
+            return false;
+        };
         !self.cancellation.is_cancelled()
     }
 }
@@ -230,30 +237,46 @@ impl ChannelRegistry {
         &self,
         observation: &BoundObservation,
         message: &OutboundMessage,
-    ) -> Result<(uuid::Uuid, super::BoundDeliveryRoute), super::ChannelBindingError> {
+    ) -> Result<
+        (uuid::Uuid, super::BoundDeliveryRoute, BoundRouteAuthority),
+        super::ChannelBindingError,
+    > {
         use super::ChannelBindingError;
         let id = ChannelId::new(&observation.capture.descriptor.id.name);
         let (evidence, router) = {
             let ingress = self.bound_ingress.lock().unwrap();
-            let evidence = ingress.lineages.get(&id)
+            let evidence = ingress
+                .lineages
+                .get(&id)
                 .filter(|lineage| !lineage.cancellation.is_cancelled())
-                .and_then(|lineage| lineage.destinations.iter().find(|entry| entry.matches(observation, message)))
+                .and_then(|lineage| {
+                    lineage
+                        .destinations
+                        .iter()
+                        .find(|entry| entry.matches(observation, message))
+                })
                 .cloned()
                 .ok_or(ChannelBindingError::AwaitingDestinationEvidence)?;
-            let router = ingress.inbox.as_ref().and_then(|(router, _)| router.upgrade())
+            let router = ingress
+                .inbox
+                .as_ref()
+                .and_then(|(router, _)| router.upgrade())
                 .ok_or(ChannelBindingError::UnprovedDestination)?;
             (evidence, router)
         };
-        let Some((BoundRoute::Authorized(context), _)) = router.capture_bound_route(&evidence.subject).await else {
+        let Some((BoundRoute::Authorized(context), _, authority)) =
+            router.capture_bound_route(&evidence.subject).await
+        else {
             return Err(ChannelBindingError::UnprovedDestination);
         };
         let route = context.reply_route;
-        if route.channel_id != id || route.conversation_id.as_str() != evidence.route.conversation
+        if route.channel_id != id
+            || route.conversation_id.as_str() != evidence.route.conversation
             || route.reply_to.as_ref().map(|id| id.as_str()) != evidence.route.reply_to.as_deref()
         {
             return Err(ChannelBindingError::UnprovedDestination);
         }
-        Ok((evidence.token, evidence.route))
+        Ok((evidence.token, evidence.route, authority))
     }
 
     pub(crate) async fn open_bound_inbox(
@@ -307,6 +330,13 @@ impl ChannelRegistry {
         if key.trim().is_empty() {
             return IngressAdmission::Ignored;
         }
+        let Some((router, sender)) = self.bound_ingress.lock().unwrap().inbox.clone() else {
+            return IngressAdmission::Retryable;
+        };
+        let Some(router) = router.upgrade() else {
+            return IngressAdmission::Retryable;
+        };
+        let route = router.capture_bound_route(&message).await;
         let _publication = self.lifecycle_sync.lock().await;
         if self.ensure_channel_admission_open().is_err() {
             return IngressAdmission::Stale;
@@ -329,13 +359,6 @@ impl ChannelRegistry {
         if observation.visibility != bound.descriptor.visibility {
             return IngressAdmission::Stale;
         }
-        let Some((router, sender)) = self.bound_ingress.lock().unwrap().inbox.clone() else {
-            return IngressAdmission::Retryable;
-        };
-        let Some(router) = router.upgrade() else {
-            return IngressAdmission::Retryable;
-        };
-        let route = router.capture_bound_route(&message).await;
         let mut changes = bound.ownership.subscribe_changes();
         bound.ownership.with_current_binding(
             &bound.descriptor.id,
@@ -345,6 +368,9 @@ impl ChannelRegistry {
             &bound.contract.lifetime,
             || bound.provider.with_call_admission(observation.capture.provider_generation, || {
                 let mut ingress = self.bound_ingress.lock().unwrap();
+                if !ingress.inbox.as_ref().is_some_and(|(_, current)| current.same_channel(&sender)) {
+                    return IngressAdmission::Retryable;
+                }
                 if ingress.blocked.contains(&id) {
                     return IngressAdmission::Stale;
                 }
@@ -380,8 +406,11 @@ impl ChannelRegistry {
                 if lineage.dedup.iter().any(|(accepted, _)| *accepted == key) {
                     return IngressAdmission::AlreadyAccepted;
                 }
-                let Some((route, policy)) = route else {
+                let Some((route, policy, route_authority)) = route else {
                     return IngressAdmission::Ignored;
+                };
+                let Some(_approval) = route_authority.permit() else {
+                    return IngressAdmission::Retryable;
                 };
                 let mut observation = observation.clone();
                 observation.capture.ingress_cancellation = Some(lineage.cancellation.clone());
@@ -392,6 +421,7 @@ impl ChannelRegistry {
                     route: Arc::new(route),
                     policy: Arc::new(policy),
                     authority: authority.clone(),
+                    route_authority: route_authority.clone(),
                 };
                 let destination = bound.contract.delivery.as_ref()
                     .and_then(|_| DestinationEvidence::from_authorized(&message, &receipt));
