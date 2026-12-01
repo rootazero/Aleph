@@ -4,45 +4,29 @@
 import argparse
 import asyncio
 import base64
-import hashlib
 import json
+from contextlib import asynccontextmanager
 from pathlib import Path
 import re
-import secrets
 import socket
 import sqlite3
-import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 import webhook_provider_lifecycle as gateway
+from feishu_fixture import ENCRYPT_KEY, signed_callback
 
 HOST = "127.0.0.1"
-ENCRYPT_KEY = b"qa-feishu-encrypt-key-0123456789"
 TOKEN = "qa-feishu-verification-token"
 CALLBACK_PATH = "/feishu/events"
 
 
 def signed_request(port, event):
-    event = json.dumps(event)
-    iv = secrets.token_bytes(16)
-    encrypted = subprocess.run(
-        ["openssl", "enc", "-aes-256-cbc", "-K", hashlib.sha256(ENCRYPT_KEY).hexdigest(), "-iv", iv.hex()],
-        input=event.encode(), capture_output=True, check=True,
-    ).stdout
-    body = json.dumps({"encrypt": base64.b64encode(iv + encrypted).decode()}).encode()
-    timestamp = str(int(time.time()))
-    nonce = secrets.token_hex(12)
-    signature = hashlib.sha256(timestamp.encode() + nonce.encode() + ENCRYPT_KEY + body).hexdigest()
-    request = Request(f"http://{HOST}:{port}{CALLBACK_PATH}", body, {
-        "Content-Type": "application/json",
-        "X-Lark-Request-Timestamp": timestamp,
-        "X-Lark-Request-Nonce": nonce,
-        "X-Lark-Signature": signature,
-    })
+    request = signed_callback(f"http://{HOST}:{port}{CALLBACK_PATH}", event)
     with urlopen(request, timeout=5) as response:
         return json.load(response)
 
@@ -188,6 +172,10 @@ async def preflight_failure(owner, server, config, process, hook, observation_pa
         failure = await owner.result("config.reload")
         assert any(item["subsystem"] == "feishu_provider:feishu" for item in failure["failed"]), failure
         assert feishu_children(process.pid) == before
+        retained = (await owner.result("channels.status", {"channel_id": "feishu"}))["provider_activation"]
+        assert retained["state"] == "incumbent_retained" and retained["failure_phase"] == "preflight", retained
+        assert retained["active_artifact"]["sha256"] == json.loads(original_manifest)["sha256"], retained
+        assert retained["failed_candidate"] is None and retained["failure_reason"], retained
         assert await asyncio.to_thread(signed_challenge, hook) == "qa-ready"
         assert len(observations(observation_path)) == start
         await independent(owner, observation_path, "compatible-failure-incumbent-send", allowed=True)
@@ -202,6 +190,9 @@ async def preflight_failure(owner, server, config, process, hook, observation_pa
         config.write_text(prefix + "[channels.feishu]" + section + separator + suffix)
         failure = await owner.result("config.reload")
         assert any(item["subsystem"] == "feishu_provider:feishu" for item in failure["failed"]), failure
+        failed = (await owner.result("channels.status", {"channel_id": "feishu"}))["provider_activation"]
+        assert failed["state"] == "failed" and failed["failure_phase"] == "preflight", failed
+        assert failed["active_artifact"] is None and failed["failure_reason"], failed
         assert_port_closed(hook)
         assert not feishu_children(process.pid)
         remaining = gateway.process_table()
@@ -213,6 +204,58 @@ async def preflight_failure(owner, server, config, process, hook, observation_pa
     finally:
         manifest.write_bytes(original_manifest)
         config.write_text(original_config)
+
+
+def write_feishu_app_secret(path, value):
+    original = path.read_text()
+    prefix, feishu = original.split("[channels.feishu]", 1)
+    section, separator, suffix = feishu.partition("\n[")
+    section, substitutions = re.subn(r'(?m)^[ \t]*"?app_secret"?[ \t]*=.*\n?', "", section)
+    assert substitutions <= 1, substitutions
+    if value is not None:
+        section = "\napp_secret = " + json.dumps(value) + "\n" + section
+    changed = prefix + "[channels.feishu]" + section + separator + suffix
+    assert tomllib.loads(changed)["channels"]["feishu"].get("app_secret") == value
+    path.write_text(changed)
+    return original
+
+
+async def reload_feishu(owner):
+    response = await owner.result("config.reload")
+    assert not any(item["subsystem"] in {"app_config", "feishu_provider:feishu"}
+                   for item in response.get("failed", [])), response
+    return response
+
+
+async def rotate_vault_secret(owner, config, process, hook):
+    key = "channel:feishu:app_secret"
+    await owner.result("secrets.set", {"key": key, "value": "qa-vault-secret-first"})
+    original = write_feishu_app_secret(config, None)
+    restored = False
+    try:
+        await reload_feishu(owner)
+        assert await asyncio.to_thread(signed_challenge, hook) == "qa-ready"
+        before = feishu_children(process.pid)
+        assert len(before) == 1, before
+        await owner.result("secrets.set", {"key": key, "value": "qa-vault-secret-second"})
+        after = feishu_children(process.pid)
+        assert len(after) == 1 and not (before.keys() & after.keys()), (before, after)
+        assert await asyncio.to_thread(signed_challenge, hook) == "qa-ready"
+        await owner.result("secrets.delete", {"key": key})
+        assert_port_closed(hook)
+        assert not feishu_children(process.pid)
+        restored = True
+        print(json.dumps({"scenario": "same-reference-vault-rotation", "retired": list(before),
+                          "replacement": list(after), "deletion_reaped_child": True}))
+    finally:
+        if not restored:
+            try:
+                await owner.result("secrets.delete", {"key": key})
+            except RuntimeError:
+                pass
+        config.write_text(original)
+    await owner.result("config.reload")
+    assert await asyncio.to_thread(signed_challenge, hook) == "qa-ready"
 
 
 class CutoverFixtures(gateway.Fixtures):
@@ -305,9 +348,8 @@ async def rotate_open_card(owner, config, process, hook, fixture, observation_pa
         writes = await expect_writes(observation_path, start, 1)
         assert writes[0]["body"]["msg_type"] == "interactive", writes
         assert not any(row["path"].endswith("/settings") for row in observations(observation_path)[start:])
-        original = config.read_text()
-        config.write_text(original.replace('app_secret = "qa-app-secret"', 'app_secret = "qa-app-secret-rotated"'))
-        assert (await owner.result("config.reload"))["ok"]
+        write_feishu_app_secret(config, "qa-app-secret-rotated")
+        await reload_feishu(owner)
         successor = feishu_children(process.pid)
         assert len(before) == len(successor) == 1 and not (before.keys() & successor.keys()), (before, successor)
         assert await asyncio.to_thread(signed_challenge, hook) == "qa-ready"
@@ -333,8 +375,7 @@ async def rotate_open_card(owner, config, process, hook, fixture, observation_pa
         fixture.release_card.set()
 
 
-async def exercise(server, stage, root, mock_port, model_port, fixture, observation_path, enabled, round_trip, mode="webhook", streaming=False, cutover=False, card_rotation=False, media=None):
-    port, hook = gateway.socket_port(), gateway.socket_port()
+def configure_feishu(root, port, hook, mock_port, model_port, enabled, mode, streaming):
     env = gateway.configure(root, port, model_port, False)
     config = Path(env["ALEPH_HOME"]) / "config.toml"
     beginning, fixture_channels = config.read_text().split("[channels.webhook]", 1)
@@ -355,8 +396,14 @@ webhook_host = "{HOST}"
 webhook_port = {hook}
 webhook_path = "{CALLBACK_PATH}"
 verification_token = "{TOKEN}"
-encrypt_key = "{ENCRYPT_KEY.decode()}"
+encrypt_key = "{ENCRYPT_KEY}"
 [cron]''' + remainder, encoding="utf-8")
+    return env, config
+
+
+async def exercise(server, stage, root, mock_port, model_port, fixture, observation_path, enabled, round_trip, mode="webhook", streaming=False, cutover=False, card_rotation=False, media=None):
+    port, hook = gateway.socket_port(), gateway.socket_port()
+    env, config = configure_feishu(root, port, hook, mock_port, model_port, enabled, mode, streaming)
     if media:
         staging = root / "staging"
         staging.mkdir(mode=0o700)
@@ -406,6 +453,10 @@ encrypt_key = "{ENCRYPT_KEY.decode()}"
                     if enabled and stage == "refused":
                         reply = await owner.call("channel.start", {"channel_id": "feishu"})
                         assert "error" in reply, reply
+                        status = await owner.result("channels.status", {"channel_id": "feishu"})
+                        activation = status["provider_activation"]
+                        assert activation["state"] == "failed" and activation["failure_phase"] == "preflight", status
+                        assert activation["active_artifact"] is None and activation["failure_reason"], status
                         assert_port_closed(hook)
                     elif enabled and mode == "webhook":
                         async with asyncio.timeout(20):
@@ -555,15 +606,13 @@ encrypt_key = "{ENCRYPT_KEY.decode()}"
                                           "visible_writes": len(writes), "ws_acknowledgements": len(acknowledgements),
                                           "card_creates": len(card_creates), "card_settlements": len(settlements)}))
                     if stage == "provider" and enabled and mode == "webhook":
-                        if round_trip and not streaming:
+                        if round_trip and not streaming and not media:
                             if cutover:
                                 await independent(owner, observation_path, "authorized-independent-send", allowed=True)
                                 custody_id = await exhaust_inline(owner, mock_port, observation_path, delivery)
                             before = feishu_children(process.pid)
-                            original = config.read_text()
-                            config.write_text(original.replace('app_secret = "qa-app-secret"',
-                                                               'app_secret = "qa-app-secret-rotated"'))
-                            await owner.result("config.reload")
+                            write_feishu_app_secret(config, "qa-app-secret-rotated")
+                            await reload_feishu(owner)
                             async with asyncio.timeout(20):
                                 while feishu_children(process.pid) == before:
                                     await asyncio.sleep(0.1)
@@ -593,6 +642,7 @@ encrypt_key = "{ENCRYPT_KEY.decode()}"
                                 await delivery_faults(owner, mock_port, observation_path, delivery)
                                 await preflight_failure(owner, server, config, process, hook, observation_path)
                                 await owner.result("config.reload")
+                                await rotate_vault_secret(owner, config, process, hook)
 
                         await owner.result("channel.stop", {"channel_id": "feishu"})
                         assert_port_closed(hook)
@@ -600,7 +650,7 @@ encrypt_key = "{ENCRYPT_KEY.decode()}"
                             assert not list(staging.glob("aleph-feishu-*"))
                         await owner.result("channel.start", {"channel_id": "feishu"})
                         assert await asyncio.to_thread(signed_challenge, hook) == "qa-ready"
-                        if round_trip and not streaming:
+                        if round_trip and not streaming and not media:
                             active_config = config.read_text()
                             prefix, feishu_config = active_config.split("[channels.feishu]", 1)
                             section, separator, suffix = feishu_config.partition("\n[")
@@ -642,18 +692,88 @@ encrypt_key = "{ENCRYPT_KEY.decode()}"
                 await process.wait()
 
 
-async def run(server, stage, root, round_trip, cutover, media_only=False):
+@asynccontextmanager
+async def running_gateway(server, root, env, port, hook, label):
+    log_path = root / f"gateway-{label}.log"
+    with log_path.open("wb") as log:
+        process = await asyncio.create_subprocess_exec(
+            str(server), "--port", str(port), "--log-level", "debug", "start",
+            cwd=root, env=env, stdout=log, stderr=log,
+        )
+        try:
+            async with await gateway.connect(process, port) as ws:
+                owner = gateway.Rpc(ws)
+                await owner.result("connect", {"client_type": "cli"})
+                async with asyncio.timeout(20):
+                    while True:
+                        try:
+                            assert await asyncio.to_thread(signed_challenge, hook) == "qa-ready"
+                            break
+                        except URLError:
+                            await asyncio.sleep(0.1)
+                children = feishu_children(process.pid)
+                assert len(children) == 1, children
+                yield owner
+                assert (await owner.result("daemon.shutdown"))["status"] == "shutting_down"
+            assert await asyncio.wait_for(process.wait(), 35) == 0
+            remaining = gateway.process_table()
+            assert all(pid not in remaining or remaining[pid][3] != started for pid, started in children.items())
+            assert_port_closed(hook)
+        except Exception:
+            print(log_path.read_text(errors="replace")[-6000:], file=sys.stderr)
+            raise
+        finally:
+            if process.returncode is None:
+                process.terminate()
+                try:
+                    await asyncio.wait_for(process.wait(), 10)
+                except TimeoutError:
+                    process.kill()
+                    await process.wait()
+
+
+async def restart_outbox(server, root, mock_port, model_port, observation_path):
+    port, hook = gateway.socket_port(), gateway.socket_port()
+    env, _ = configure_feishu(root, port, hook, mock_port, model_port, True, "webhook", False)
+    delivery = Path(env["ALEPH_HOME"]) / "data" / "delivery.db"
+    async with running_gateway(server, root, env, port, hook, "before-restart") as owner:
+        start = len(observations(observation_path))
+        await asyncio.to_thread(signed_request, hook, event("om_restart_first_proof"))
+        await expect_writes(observation_path, start, 1)
+        queue_id = await exhaust_inline(owner, mock_port, observation_path, delivery)
+
+    assert any(row[0] == queue_id for row in custody_row(delivery))
+    start = len(observations(observation_path))
+    await asyncio.to_thread(release_throttle, mock_port)
+    async with running_gateway(server, root, env, port, hook, "after-restart"):
+        async with asyncio.timeout(30):
+            while not any(row[0] == queue_id and "awaiting an authorized observation" in row[2]
+                          for row in custody_row(delivery)):
+                await asyncio.sleep(0.1)
+        assert not visible_writes(observations(observation_path)[start:])
+        await asyncio.to_thread(signed_request, hook, event("om_restart_second_proof"))
+        writes = await expect_writes(observation_path, start, 2)
+        assert sum("Durable custody QA" in row["body"]["content"] for row in writes) == 1, writes
+        assert not custody_row(delivery), custody_row(delivery)
+        print(json.dumps({"scenario": "durable-replay-after-gateway-restart", "queue_id": queue_id,
+                          "writes_before_proof": 0, "replays_after_proof": 1, "pending": 0}))
+
+
+async def run(server, stage, root, round_trip, cutover, media_only=False, restart_only=False):
     mock_port = gateway.socket_port()
     observations = root / "platform-observations.jsonl"
     mock = await asyncio.create_subprocess_exec(
         sys.executable, str(Path(__file__).with_name("mock_lark.py")), str(mock_port),
         str(observations), stdout=asyncio.subprocess.PIPE,
     )
-    fixture = CutoverFixtures() if cutover or media_only else gateway.Fixtures()
+    fixture = CutoverFixtures() if cutover or media_only or restart_only else gateway.Fixtures()
     model = await asyncio.start_server(fixture.handle, HOST, 0)
     model_port = model.sockets[0].getsockname()[1]
     try:
         assert b"mock lark" in await asyncio.wait_for(mock.stdout.readline(), 10)
+        if restart_only:
+            await restart_outbox(server, root / "restart-outbox", mock_port, model_port, observations)
+            return
         cases = [("disabled", False, "webhook", False), ("enabled", True, "webhook", False)]
         if round_trip and stage == "provider":
             cases.extend([("stream", True, "webhook", True), ("ws", True, "websocket", False)])
@@ -701,7 +821,10 @@ def main():
     parser.add_argument("--round-trip", action="store_true")
     parser.add_argument("--cutover", action="store_true", help="exercise current independent authority and live preflight failure on a disposable bundle")
     parser.add_argument("--media", action="store_true")
+    parser.add_argument("--restart-outbox", action="store_true", help="verify durable delivery across a Gateway restart")
     args = parser.parse_args()
+    if args.restart_outbox and (args.stage != "provider" or args.media or args.cutover or args.round_trip):
+        parser.error("--restart-outbox requires --stage provider and runs independently")
     if args.media and (args.stage != "provider" or args.cutover or args.round_trip):
         parser.error("--media requires an intact provider artifact")
     if args.cutover and (args.stage != "provider" or args.round_trip):
@@ -709,7 +832,8 @@ def main():
     if args.stage == "refused" and args.round_trip:
         parser.error("--round-trip requires an intact artifact")
     with tempfile.TemporaryDirectory(prefix="aleph-feishu-lifecycle-") as work:
-        asyncio.run(run(args.server, args.stage, Path(work), args.round_trip or args.cutover or args.media, args.cutover, args.media))
+        asyncio.run(run(args.server, args.stage, Path(work), args.round_trip or args.cutover or args.media,
+                        args.cutover, args.media, args.restart_outbox))
 
 
 if __name__ == "__main__":

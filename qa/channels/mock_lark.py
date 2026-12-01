@@ -379,10 +379,7 @@ class Handler(BaseHTTPRequestHandler):
             })
             return
         if path == "/open-apis/cardkit/v1/cards":
-            # `create_streaming_card` reads data.card_id. Answering it is what
-            # lets the streaming emitter get past its first call — and a
-            # request landing here at all is the only observable that
-            # `try_create_feishu_emitter` returned `Some`.
+            # Return the card ID used by the stream's later writes.
             self._reply({
                 "code": 0,
                 "msg": "ok",
