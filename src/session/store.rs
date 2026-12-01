@@ -149,6 +149,8 @@ pub trait SessionEventStore: Send + Sync + 'static {
     }
 
     /// Append one recovery answer for a still-unanswered tracked request.
+    /// Returns the seq of the new row, or `None` when the call already has an
+    /// answer.
     async fn append_tool_execution_repair(
         &self,
         _session_id: &SessionId,
@@ -156,7 +158,7 @@ pub trait SessionEventStore: Send + Sync + 'static {
         _expected: ToolExecutionState,
         _event: &SessionEvent,
         _at: Timestamp,
-    ) -> Result<bool, SessionError> {
+    ) -> Result<Option<EventSeq>, SessionError> {
         Err(tool_execution::refused(
             "store lacks a conditional execution repair writer",
         ))
@@ -1965,7 +1967,7 @@ impl SessionEventStore for SqliteEventStore {
         expected: ToolExecutionState,
         event: &SessionEvent,
         at: Timestamp,
-    ) -> Result<bool, SessionError> {
+    ) -> Result<Option<EventSeq>, SessionError> {
         if expected == ToolExecutionState::Legacy {
             return Err(tool_execution::refused(
                 "expected tracked recovery evidence",
@@ -1999,17 +2001,16 @@ impl SessionEventStore for SqliteEventStore {
                     "recovery evidence changed before repair",
                 ));
             }
-            let row = encode_event_row(next_event_seq(&tx, &session_key)?, event, at)?;
+            let seq = next_event_seq(&tx, &session_key)?;
+            let row = encode_event_row(seq, event, at)?;
             insert_event_rows(&tx, &session_key, std::slice::from_ref(&row))?;
             commit_event_write(tx)?;
-            Ok(Some(row))
+            Ok(Some((seq, row)))
         })??;
-        if let Some(row) = commit {
+        Ok(commit.map(|(seq, row)| {
             index_event_rows(&conn, &session_key, std::slice::from_ref(&row));
-            Ok(true)
-        } else {
-            Ok(false)
-        }
+            seq
+        }))
     }
 
     async fn load_all_events(
