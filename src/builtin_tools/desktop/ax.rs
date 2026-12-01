@@ -419,7 +419,20 @@ fn render_reference_snapshot(
         elements.push((projected, token_index));
     }
     let generation = if snapshot.app_pid > 0 {
-        match read.publish(session, snapshot.app_pid, records) {
+        let publish = || read.publish(session, snapshot.app_pid, records);
+        let result = match crate::gateway::desktop_capability::current_desktop_invocation() {
+            Some(invocation) => match invocation.publish(publish) {
+                Ok(result) => result,
+                Err(_) => {
+                    return element_ref::reference_error_output(
+                        "session_unavailable",
+                        "The desktop session ended before the snapshot was published.",
+                    );
+                }
+            },
+            None => publish(),
+        };
+        match result {
             Ok(id) => Some(id),
             Err(error) => return element_ref::token_error_output(&error),
         }

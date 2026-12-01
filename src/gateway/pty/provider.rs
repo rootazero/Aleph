@@ -32,7 +32,7 @@ use super::TerminalResidual;
 pub(crate) use reconcile::TerminalConfigReceipt;
 
 #[cfg(windows)]
-mod windows_job;
+pub(crate) mod windows_job;
 #[cfg(windows)]
 use windows_job::ManagedJob;
 

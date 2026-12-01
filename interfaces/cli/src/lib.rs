@@ -26,11 +26,11 @@
 mod commands;
 pub(crate) mod output;
 
-use std::process::ExitCode;
+use std::{ffi::OsString, process::ExitCode};
 
 use clap::Parser;
 use tracing::info;
-use tracing_subscriber::{fmt, prelude::*, EnvFilter};
+use tracing_subscriber::{fmt, fmt::writer::BoxMakeWriter, prelude::*, EnvFilter};
 
 use aleph_client::{CliConfig, CliResult};
 
@@ -95,8 +95,15 @@ pub(crate) struct Cli {
 /// is unchanged: `Termination` for `Result` also exits 1.
 #[tokio::main]
 pub async fn main() -> ExitCode {
-    match run().await {
-        Ok(()) => ExitCode::SUCCESS,
+    let args: Vec<OsString> = std::env::args_os().collect();
+    let cli = match Cli::try_parse_from(&args) {
+        Ok(cli) => cli,
+        Err(error) => {
+            return commands::desktop::parse_error(&args, &error).unwrap_or_else(|| error.exit());
+        }
+    };
+    match run(cli).await {
+        Ok(code) => code,
         Err(e) => {
             eprintln!("Error: {e}");
             ExitCode::FAILURE
@@ -104,14 +111,18 @@ pub async fn main() -> ExitCode {
     }
 }
 
-async fn run() -> CliResult<()> {
-    let cli = Cli::parse();
-
+async fn run(cli: Cli) -> CliResult<ExitCode> {
+    let desktop_json = cli.json && matches!(&cli.command, Some(Commands::Desktop { .. }));
     let default_filter = if cli.verbose { "debug" } else { "info" };
     if let Err(e) = aleph_logging::init_component_logging("cli", 7, default_filter) {
         eprintln!("Failed to init file logging: {e}");
+        let writer = if desktop_json {
+            BoxMakeWriter::new(std::io::stderr)
+        } else {
+            BoxMakeWriter::new(std::io::stdout)
+        };
         tracing_subscriber::registry()
-            .with(fmt::layer())
+            .with(fmt::layer().with_writer(writer))
             .with(if cli.verbose {
                 EnvFilter::new("debug")
             } else {
@@ -120,7 +131,16 @@ async fn run() -> CliResult<()> {
             .init();
     }
 
-    let mut config = CliConfig::load(cli.config.as_deref())?;
+    let mut config = match (CliConfig::load(cli.config.as_deref()), &cli.command) {
+        (Err(err), Some(Commands::Desktop { action })) => {
+            return Ok(commands::desktop::render_error(
+                action.name(),
+                commands::desktop::preflight_failure(err),
+                cli.json,
+            ));
+        }
+        (config, _) => config?,
+    };
     // Flag beats file: `--ca-cert` is how you reach a server whose certificate
     // your config does not yet name, which is precisely the situation where
     // editing the config first is not an option.
@@ -134,17 +154,16 @@ async fn run() -> CliResult<()> {
     info!("Aleph CLI v{}", env!("ALEPH_VERSION"));
 
     match cli.command {
-        Some(cmd) => dispatch(cmd, &server_url, &config, json, cli.verbose).await?,
+        Some(cmd) => dispatch(cmd, &server_url, &config, json, cli.verbose).await,
         // A bare `aleph` opens a NEW conversation, never yesterday's. Continuing
         // is opt-in (`aleph chat --continue`), matching codex `resume` and pi
         // `--continue`: silently appending to whatever was last active is the
         // one default that cannot be undone by the user noticing.
         None => {
             commands::chat::run(&server_url, None, None, false, &config, cli.verbose).await?;
+            Ok(ExitCode::SUCCESS)
         }
     }
-
-    Ok(())
 }
 
 /// Dispatch the parsed top-level subcommand to its handler module.
@@ -158,7 +177,7 @@ fn dispatch<'a>(
     config: &'a CliConfig,
     json: bool,
     verbose: bool,
-) -> impl std::future::Future<Output = CliResult<()>> + 'a {
+) -> impl std::future::Future<Output = CliResult<ExitCode>> + 'a {
     // Clap's debug command builders and the async dispatcher's poll frame can
     // together exceed the default Windows main-thread stack. Generate completion
     // before entering that poll frame, without changing config/logging setup.
@@ -174,8 +193,11 @@ async fn dispatch_async(
     config: &CliConfig,
     json: bool,
     verbose: bool,
-) -> CliResult<()> {
+) -> CliResult<ExitCode> {
     match cmd {
+        Commands::Desktop { action } => {
+            return Ok(commands::desktop::run(action, server_url, config, json).await);
+        }
         Commands::Health => commands::health::run(server_url, config, json).await,
         Commands::Info => commands::info::run(server_url, config, json).await,
         Commands::Tools { category, action } => {
@@ -288,6 +310,7 @@ async fn dispatch_async(
             commands::watch::run(server_url, session.as_deref(), config, json).await
         }
     }
+    .map(|()| ExitCode::SUCCESS)
 }
 
 async fn dispatch_webhook(action: WebhookAction, json: bool) -> CliResult<()> {

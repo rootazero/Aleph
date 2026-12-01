@@ -198,6 +198,7 @@ async function main() {
     // absent, a client would render an unknown as a claim of "offline".
     const expected = [
       "connected",
+      "connected_since",
       "device_id",
       "device_name",
       "display_name",
@@ -209,6 +210,11 @@ async function main() {
       return fail(
         `FAIL device row keys ${JSON.stringify(got)}, expected ${JSON.stringify(expected)}`,
       );
+    }
+    const { connected, connected_since: connectedSince } = mine[0];
+    if (typeof connected !== "boolean" ||
+        (connected ? !Number.isSafeInteger(connectedSince) : connectedSince !== null)) {
+      return fail(`FAIL device presence is inconsistent: ${JSON.stringify({ connected, connectedSince })}`);
     }
     console.log(`OK device ${deviceId} paired and bound to ${userId}`);
     return 0;

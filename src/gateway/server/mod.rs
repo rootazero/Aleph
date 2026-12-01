@@ -115,6 +115,14 @@ pub struct ConnectionState {
     pub verified_user: Option<String>,
     /// Non-secret row ID from the exact credential revalidated at handshake.
     pub(crate) verified_device_token_id: Option<String>,
+    /// Cancels connection-owned STT, including an open still in progress.
+    pub(crate) voice_stream_lifetime: tokio_util::sync::CancellationToken,
+}
+
+impl Drop for ConnectionState {
+    fn drop(&mut self) {
+        self.voice_stream_lifetime.cancel();
+    }
 }
 
 impl ConnectionState {
@@ -156,6 +164,7 @@ impl ConnectionState {
             caller_user: None,
             verified_user: None,
             verified_device_token_id: None,
+            voice_stream_lifetime: tokio_util::sync::CancellationToken::new(),
         }
     }
 }
@@ -744,16 +753,26 @@ impl GatewayServer {
         watcher: Arc<super::hot_reload::ConfigWatcher>,
         config: Arc<RwLock<crate::Config>>,
     ) {
+        self.register_config_reload_handler_with_channels(watcher, config, None);
+    }
+
+    pub fn register_config_reload_handler_with_channels(
+        &mut self,
+        watcher: Arc<super::hot_reload::ConfigWatcher>,
+        config: Arc<RwLock<crate::Config>>,
+        channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
+    ) {
         let bus = self.event_bus.clone();
         let source = self.terminal_source.clone();
         self.handlers_mut()
             .register("config.reload", move |request| {
-                super::handlers::config::reload_with_terminal_source(
+                super::handlers::config::reload_with_sources(
                     request,
                     watcher.clone(),
                     config.clone(),
                     bus.clone(),
                     source.clone(),
+                    channels.clone(),
                 )
             });
     }

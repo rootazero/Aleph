@@ -80,10 +80,16 @@ static HELD_INPUTS: LazyLock<Mutex<HashMap<String, SessionHeld>>> =
 /// the cleanup driven from `check_escape` land on the same key.
 #[must_use]
 pub fn current_session_id() -> String {
-    crate::tools::turn_context::current_turn_context().map_or_else(
-        || NO_TURN_SESSION.to_string(),
-        |turn| turn.session_key.to_key_string(),
-    )
+    scoped_session_id().unwrap_or_else(|| NO_TURN_SESSION.to_owned())
+}
+
+pub(super) fn scoped_session_id() -> Option<String> {
+    crate::gateway::desktop_capability::current_desktop_invocation()
+        .and_then(|invocation| invocation.session_key())
+        .or_else(|| {
+            crate::tools::turn_context::current_turn_context()
+                .map(|turn| turn.session_key.to_key_string())
+        })
 }
 
 /// Record that `keys` are now held down (a `PressAction::Press` on

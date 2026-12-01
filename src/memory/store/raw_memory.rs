@@ -244,6 +244,12 @@ impl RawMemory {
 /// The raw path prefix written by the user-correction tool.
 pub const CORRECTION_PATH_PREFIX: &str = "aleph://correction/";
 
+/// Match the ASCII case-insensitive path prefix used by the correction feed's SQLite index.
+pub fn is_correction_path(path: &str) -> bool {
+    path.get(..CORRECTION_PATH_PREFIX.len())
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(CORRECTION_PATH_PREFIX))
+}
+
 /// A committed correction and its stable append position in the raw index.
 #[derive(Debug)]
 pub struct SequencedCorrection {

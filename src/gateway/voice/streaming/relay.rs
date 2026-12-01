@@ -1,327 +1,327 @@
-//! Per-stream relay: bridges Panel audio frames → backend → delta TopicEvents.
+//! Owns bounded provider streams and serializes frame admission with completion.
 
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use tokio::sync::{mpsc, Mutex};
+use aleph_protocol::panel_voice::{VoiceStreamCompletion, VoiceStreamFinishResult};
+use tokio::sync::{mpsc, oneshot, watch, Mutex};
+use tokio::time::Instant;
+use tokio_util::sync::{CancellationToken, DropGuard};
 
-use super::{build_transcriber, StreamConfig, StreamHandles, StreamingTarget};
+use super::{build_transcriber, StreamConfig, StreamFinish, StreamHandles, StreamingTarget};
+use crate::gateway::caller_identity::current_caller_conn_id;
 use crate::gateway::event_bus::{GatewayEventBus, TopicEvent};
+use crate::gateway::visibility::ambient_principal;
 
-/// A black-holed / unreachable backend must fail `voice.stream.start` fast so
-/// the Panel falls back to batch instead of hanging the RPC for the OS TCP
-/// timeout (often 60s+).
 const OPEN_TIMEOUT: Duration = Duration::from_secs(5);
-
-/// Bound on waiting for the FIRST delta after the backend stream opens. See
-/// the first-delta watchdog note in `start_stream`'s pump: this covers the
-/// "backend accepted the WS upgrade but never sends a frame" wedge that
-/// `OPEN_TIMEOUT` cannot see. Generous enough for a cold ASR server's first
-/// transcription chunk.
 const FIRST_DELTA_TIMEOUT: Duration = Duration::from_secs(15);
-
-/// Upper bound on concurrently open backend streams. The Panel holds exactly
-/// one per listening period; anything approaching this is leaked entries, so
-/// the least recently active one is evicted (dropping its sole sender closes
-/// the backend).
+const FINISH_TIMEOUT: Duration = Duration::from_millis(750);
 const MAX_ACTIVE_STREAMS: usize = 8;
-
-/// Per-caller share of [`MAX_ACTIVE_STREAMS`]: one live dictation plus headroom
-/// for a second tab or device. Enforced before the global ceiling so a caller
-/// that opens many streams evicts its OWN oldest one instead of cutting off
-/// another caller's in-flight dictation — the cap is leak hygiene, not a way
-/// for one member to kill everyone else's voice session.
 const MAX_STREAMS_PER_OWNER: usize = 2;
-
-/// Belt-and-suspenders IDLE reap age. Pump-exit removal is the primary
-/// cleanup; this sweeps entries whose backend never closed. Measured from the
-/// last audio frame rather than from `insert`'s mint, so a healthy long
-/// dictation is not reaped merely for being old.
 const STREAM_TTL: Duration = Duration::from_secs(10 * 60);
 
-struct StreamEntry {
-    tx: mpsc::Sender<Vec<u8>>,
-    /// Last sign of life: mint time, refreshed by every audio frame handed out
-    /// through [`StreamRegistry::audio_sender`].
-    last_activity: Instant,
-    /// Who opened this stream, resolved at the ONE mint point.
-    ///
-    /// Recorded because a stream id is not a capability, whatever it looks
-    /// like: `voice.transcribe.delta` broadcasts that id to every connection on
-    /// every incremental transcription, and `stream.audio` / `stream.stop`
-    /// trusted whoever handed it back. The argument "ids are unguessable" was
-    /// being made about a value the same subsystem publishes — the same shape
-    /// as `teams.chat.cancel` (§5.22 ③): **a gate that rests on another
-    /// subsystem's invariant is not a gate**, and here the leaking producer and
-    /// the trusting consumer are in the same directory.
-    ///
-    /// `None` = opened outside any identity (cron / internal / single-user
-    /// loopback before any user resolution), which stays unrestricted, matching
-    /// every other predicate in the perimeter.
-    owner: Option<String>,
+#[derive(PartialEq, Eq)]
+struct StreamOwner {
+    principal: Option<String>,
+    connection_id: Option<String>,
 }
 
-/// Active streams: stream_id → audio sender into the backend bridge task.
+impl StreamOwner {
+    fn current() -> Self {
+        Self {
+            principal: ambient_principal(),
+            connection_id: current_caller_conn_id(),
+        }
+    }
+}
+
+struct StreamEntry {
+    owner: StreamOwner,
+    connection: CancellationToken,
+    last_activity: Instant,
+    // The registry owns the sole sender. Dropping it after signaling finish
+    // lets the provider drain every accepted frame, even when the queue is full.
+    audio: Option<mpsc::Sender<Vec<u8>>>,
+    finish: Option<oneshot::Sender<()>>,
+    deadline: watch::Sender<Option<Instant>>,
+    _cancel_adapter: DropGuard,
+}
+
+impl StreamEntry {
+    fn is_owned_by(&self, owner: &StreamOwner) -> bool {
+        self.owner == *owner && !self.connection.is_cancelled()
+    }
+}
+
+/// Active streams keyed by stream ID. All RPC mutations share one admission gate.
 #[derive(Default, Clone)]
 pub struct StreamRegistry {
     inner: Arc<Mutex<HashMap<String, StreamEntry>>>,
 }
 
 impl StreamRegistry {
-    pub async fn insert(&self, tx: mpsc::Sender<Vec<u8>>) -> String {
-        let id = uuid::Uuid::new_v4().to_string();
-        // Resolved HERE, at the single mint point, the same shape
-        // `teams::broadcast::register_fanout` uses for tree run ids.
-        //
-        // `ambient_owner` is `CALLER_USER` → `scope.owner_user_id`, which in a
-        // project room is the room CREATOR identically for every member. A
-        // voice stream opened from inside a tool call within a project room
-        // would therefore be attributed to whoever created the room, not the
-        // actual speaker — and `voice.transcribe.delta` classifies ByUserId
-        // from this stamp, so a member's STT deltas would reach only the
-        // creator. `visibility::ambient_principal` — THE "who is the person"
-        // derivation (seeded speaker first, under any scope; then
-        // `ambient_owner`) — puts a member's stream on their own connection.
-        // Not `ambient_room_author`: that is the transcript byline, which
-        // answers only in a `Project` scope, and routing a stream is not a
-        // byline (final review M11).
-        let owner = crate::gateway::visibility::ambient_principal();
-        let mut guard = self.inner.lock().await;
-        // Opportunistic hygiene at the only growth point: reap idle entries,
-        // then evict the oldest if still at capacity. Dropping an entry's
-        // sender closes its backend; the pump then publishes the terminal
-        // closed event and re-removes (a no-op).
-        guard.retain(|_, e| e.last_activity.elapsed() < STREAM_TTL);
-        // Per-caller cap runs FIRST: an owner over its share loses its own
-        // oldest stream, never another caller's. Unattributed entries
-        // (`owner == None`: cron, internal, pre-identity loopback) keep the
-        // pre-existing global-only ceiling.
-        if let Some(owner_id) = owner.as_deref() {
-            while guard
-                .values()
-                .filter(|e| e.owner.as_deref() == Some(owner_id))
-                .count()
-                >= MAX_STREAMS_PER_OWNER
+    async fn register(&self, entry: StreamEntry) -> Option<String> {
+        let mut streams = self.inner.lock().await;
+        if entry.connection.is_cancelled() {
+            return None;
+        }
+        streams.retain(|_, stream| {
+            !stream.connection.is_cancelled() && stream.last_activity.elapsed() < STREAM_TTL
+        });
+        if let Some(owner) = entry.owner.principal.as_deref() {
+            let same_owner =
+                |stream: &StreamEntry| stream.owner.principal.as_deref() == Some(owner);
+            if streams.values().filter(|stream| same_owner(stream)).count() >= MAX_STREAMS_PER_OWNER
             {
-                let oldest = guard
-                    .iter()
-                    .filter(|(_, e)| e.owner.as_deref() == Some(owner_id))
-                    .min_by_key(|(_, e)| e.last_activity)
-                    .map(|(k, _)| k.clone());
-                match oldest {
-                    Some(k) => {
-                        tracing::warn!(
-                            stream_id = %k,
-                            owner = %owner_id,
-                            "voice stream per-caller cap reached — evicting that caller's oldest"
-                        );
-                        guard.remove(&k);
-                    }
-                    None => break,
+                if let Some(oldest) = oldest_stream(&streams, same_owner) {
+                    streams.remove(&oldest);
                 }
             }
         }
-        while guard.len() >= MAX_ACTIVE_STREAMS {
-            let oldest = guard
-                .iter()
-                .min_by_key(|(_, e)| e.last_activity)
-                .map(|(k, _)| k.clone());
-            match oldest {
-                Some(k) => {
-                    tracing::warn!(stream_id = %k, "voice stream cap reached — evicting oldest");
-                    guard.remove(&k);
-                }
-                None => break,
+        if streams.len() >= MAX_ACTIVE_STREAMS {
+            if let Some(oldest) = oldest_stream(&streams, |_| true) {
+                streams.remove(&oldest);
             }
         }
-        guard.insert(
-            id.clone(),
-            StreamEntry {
-                tx,
-                last_activity: Instant::now(),
-                owner,
-            },
-        );
-        id
+        let id = uuid::Uuid::new_v4().to_string();
+        streams.insert(id.clone(), entry);
+        Some(id)
     }
 
-    pub async fn contains(&self, id: &str) -> bool {
-        self.inner.lock().await.contains_key(id)
-    }
-
-    /// May the current caller act on `id`?
-    ///
-    /// An unknown id answers `true` so the caller keeps its existing "no such
-    /// stream" response — this predicate must not become a second way to learn
-    /// which ids exist.
-    ///
-    /// An entry minted with no owner is unrestricted; an entry minted BY a user
-    /// is that user's alone.
-    pub async fn caller_may_use(&self, id: &str) -> bool {
-        let guard = self.inner.lock().await;
-        match guard.get(id) {
-            None => true,
-            Some(e) => match (&e.owner, crate::scope::ambient_owner()) {
-                (None, _) => true,
-                (Some(_), None) => true,
-                (Some(owner), Some(caller)) => *owner == caller,
-            },
-        }
-    }
-
-    /// May the current caller act on `id`, where `id` must also EXIST?
-    ///
-    /// [`Self::caller_may_use`] answers `true` for an unknown id (so the
-    /// refusal path is indistinguishable from a just-stopped stream and the
-    /// predicate never leaks which ids exist). That is the right answer for
-    /// an action whose downstream step is already a no-op on a missing id —
-    /// but it reads as "unknown ids are usable", which is a footgun for any
-    /// new caller that forgets the downstream no-op. This variant answers the
-    /// stricter question: known-and-owned. Callers that want "act only on a
-    /// real, owned stream" use this; callers that specifically need the
-    /// existence-hiding behavior keep [`Self::caller_may_use`]. Both return
-    /// through the same silent-no-op response shape, so the external
-    /// observable (id enumeration resistance) is unchanged.
-    pub async fn caller_may_act_on_known_id(&self, id: &str) -> bool {
-        let guard = self.inner.lock().await;
-        match guard.get(id) {
-            None => false,
-            Some(e) => match (&e.owner, crate::scope::ambient_owner()) {
-                (None, _) => true,
-                (Some(_), None) => true,
-                (Some(owner), Some(caller)) => *owner == caller,
-            },
-        }
-    }
-
-    /// The owner stamped at mint time, for the delta payload.
-    pub async fn owner_of(&self, id: &str) -> Option<String> {
-        self.inner
-            .lock()
-            .await
-            .get(id)
-            .and_then(|e| e.owner.clone())
-    }
-
-    /// Clone the audio sender so the `audio` handler can push frames without
-    /// holding the registry lock across the (awaiting) send.
-    ///
-    /// Handing out the sender is a sign of life, so the idle stamp is refreshed
-    /// here — the only caller is `voice.stream.audio`. Without it the TTL would
-    /// measure how long a stream has been OPEN, and a healthy 10-minute
-    /// dictation would be reaped by the next unrelated `insert`.
-    pub async fn audio_sender(&self, id: &str) -> Option<mpsc::Sender<Vec<u8>>> {
-        let mut guard = self.inner.lock().await;
-        let entry = guard.get_mut(id)?;
+    /// `None` hides both unknown and foreign streams. Only `Some(true)` is an ACK.
+    pub async fn admit_audio(&self, id: &str, pcm: Vec<u8>) -> Option<bool> {
+        let owner = StreamOwner::current();
+        let mut streams = self.inner.lock().await;
+        let entry = streams
+            .get_mut(id)
+            .filter(|entry| entry.is_owned_by(&owner))?;
+        let Some(audio) = entry.audio.as_ref() else {
+            return Some(false);
+        };
         entry.last_activity = Instant::now();
-        Some(entry.tx.clone())
+        let result = audio.try_send(pcm);
+        if matches!(result, Err(mpsc::error::TrySendError::Full(_))) {
+            tracing::debug!(stream_id = %id, "voice stream audio queue is full");
+        }
+        Some(result.is_ok())
     }
 
-    pub async fn remove(&self, id: &str) {
-        self.inner.lock().await.remove(id);
+    pub async fn request_finish(&self, id: &str) -> VoiceStreamFinishResult {
+        use VoiceStreamFinishResult::{Accepted, Unavailable, Unsupported};
+
+        let owner = StreamOwner::current();
+        let mut streams = self.inner.lock().await;
+        let Some(entry) = streams
+            .get_mut(id)
+            .filter(|entry| entry.is_owned_by(&owner))
+        else {
+            return Unavailable;
+        };
+        if entry.audio.is_none() {
+            return Accepted;
+        }
+        let Some(finish) = entry.finish.take() else {
+            streams.remove(id);
+            return Unsupported;
+        };
+        if finish.send(()).is_err() {
+            streams.remove(id);
+            return Unavailable;
+        }
+        entry
+            .deadline
+            .send_replace(Some(Instant::now() + FINISH_TIMEOUT));
+        entry.audio.take();
+        Accepted
+    }
+
+    pub async fn stop(&self, id: &str) {
+        let owner = StreamOwner::current();
+        let mut streams = self.inner.lock().await;
+        if streams
+            .get(id)
+            .is_some_and(|entry| entry.is_owned_by(&owner))
+        {
+            streams.remove(id);
+        }
+    }
+
+    // Removing the entry commits the receipt. A stop, revocation or eviction
+    // that already removed it cannot be followed by a successful completion.
+    async fn complete(
+        &self,
+        id: &str,
+        outcome: VoiceStreamCompletion,
+    ) -> Option<VoiceStreamCompletion> {
+        let entry = self.inner.lock().await.remove(id)?;
+        let deadline = (*entry.deadline.borrow())?;
+        if entry.connection.is_cancelled() {
+            return None;
+        }
+        Some(if Instant::now() >= deadline {
+            VoiceStreamCompletion::Failed
+        } else {
+            outcome
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn insert(&self, audio: mpsc::Sender<Vec<u8>>) -> String {
+        let (deadline, _) = watch::channel(None);
+        self.register(StreamEntry {
+            owner: StreamOwner::current(),
+            connection: CancellationToken::new(),
+            last_activity: Instant::now(),
+            audio: Some(audio),
+            finish: None,
+            deadline,
+            _cancel_adapter: CancellationToken::new().drop_guard(),
+        })
+        .await
+        .unwrap()
     }
 }
 
-/// Open a backend stream and spawn the delta→TopicEvent pump. Returns stream_id.
-///
-/// Shutdown chain: `stop` removes the registry entry (dropping the SOLE
-/// `audio_tx`) → the backend's `audio_rx` closes → the adapter sends its close
-/// sentinel and breaks → `delta_tx` drops → `delta_rx` closes → this pump
-/// exits. To keep that chain intact the pump must NOT hold an `audio_tx`, so we
-/// destructure `StreamHandles`: the registry owns the only `audio_tx`, the pump
-/// owns only `delta_rx`.
-///
-/// The pump's exit is the single funnel for every stream death — client stop,
-/// backend WS drop, fatal server status — so it publishes the terminal
-/// `{closed: true}` marker on the delta topic and removes the registry entry
-/// itself (making a leaked entry impossible once the backend is gone).
+fn oldest_stream(
+    streams: &HashMap<String, StreamEntry>,
+    include: impl Fn(&StreamEntry) -> bool,
+) -> Option<String> {
+    streams
+        .iter()
+        .filter(|(_, stream)| include(stream))
+        .min_by_key(|(_, stream)| stream.last_activity)
+        .map(|(id, _)| id.clone())
+}
+
 pub async fn start_stream(
-    reg: &StreamRegistry,
+    registry: &StreamRegistry,
     bus: Arc<GatewayEventBus>,
+    connection: CancellationToken,
     target: StreamingTarget,
-    cfg: StreamConfig,
+    config: StreamConfig,
 ) -> anyhow::Result<String> {
-    let transcriber = build_transcriber(target);
+    let owner = StreamOwner::current();
+    let principal = owner.principal.clone();
+    let adapter = build_transcriber(target);
     let StreamHandles {
         audio_tx,
-        mut delta_rx,
-    } = tokio::time::timeout(OPEN_TIMEOUT, transcriber.open(cfg))
+        delta_rx,
+        finish,
+        cancellation,
+    } = tokio::select! {
+        biased;
+        () = connection.cancelled() => anyhow::bail!("voice connection closed"),
+        opened = tokio::time::timeout(OPEN_TIMEOUT, adapter.open(config)) => opened??,
+    };
+    let (finish_request, finish_result) = match finish {
+        Some(StreamFinish { request, result }) => (Some(request), Some(result)),
+        None => (None, None),
+    };
+    let (deadline, finish_deadline) = watch::channel(None);
+    let entry = StreamEntry {
+        owner,
+        connection: connection.clone(),
+        last_activity: Instant::now(),
+        audio: Some(audio_tx),
+        finish: finish_request,
+        deadline,
+        _cancel_adapter: cancellation.clone().drop_guard(),
+    };
+    let id = registry
+        .register(entry)
         .await
-        .map_err(|_| {
-            anyhow::anyhow!(
-                "streaming ASR backend did not answer within {}s",
-                OPEN_TIMEOUT.as_secs()
-            )
-        })??;
-    let id = reg.insert(audio_tx).await; // registry owns the ONLY audio_tx
-    let pump_id = id.clone();
-    let pump_reg = reg.clone();
-    // Captured before the spawn — task-locals do not cross the boundary, and
-    // the pump publishes long after this call returns. The payload carries it
-    // so `event_visibility` can route each delta to its speaker instead of
-    // broadcasting the TEXT OF WHAT THEY SAID to every connection.
-    let pump_owner = reg.owner_of(&id).await;
-    tokio::spawn(async move {
-        // pump owns ONLY delta_rx — no live audio_tx, so the backend can close.
-        //
-        // **First-delta watchdog**: `OPEN_TIMEOUT` covers only
-        // `transcriber.open` — the WS upgrade. A backend that accepts the
-        // upgrade but never sends a first frame (wedged WhisperLiveKit,
-        // half-open TCP) used to leave this pump parked on `recv()` forever:
-        // the stream looked alive in the registry, the client waited for
-        // transcription that would never come, and nothing timed out short
-        // of the OS TCP keepalive. The FIRST receive is therefore bounded;
-        // a timeout is treated exactly like a stream death (fall through to
-        // the shared cleanup path, which publishes the terminal
-        // `{closed: true}` marker and removes the registry entry). Steady-
-        // state receives stay unbounded — natural pauses between utterances
-        // are normal in streaming ASR.
-        let mut first_pending = true;
-        loop {
-            let delta = if first_pending {
-                match tokio::time::timeout(FIRST_DELTA_TIMEOUT, delta_rx.recv()).await {
-                    Ok(d) => {
-                        first_pending = false;
-                        d
-                    }
-                    Err(_) => {
-                        tracing::warn!(
-                            stream_id = %pump_id,
-                            timeout_secs = FIRST_DELTA_TIMEOUT.as_secs(),
-                            "no first delta from streaming ASR backend; treating as wedged"
-                        );
-                        break;
+        .ok_or_else(|| anyhow::anyhow!("voice connection closed"))?;
+    let pump = StreamPump {
+        id: id.clone(),
+        registry: registry.clone(),
+        bus,
+        principal,
+        connection,
+        cancellation,
+        delta_rx,
+        finish_result,
+        finish_deadline,
+    };
+    tokio::spawn(pump.run());
+    Ok(id)
+}
+
+struct StreamPump {
+    id: String,
+    registry: StreamRegistry,
+    bus: Arc<GatewayEventBus>,
+    principal: Option<String>,
+    connection: CancellationToken,
+    cancellation: CancellationToken,
+    delta_rx: mpsc::Receiver<super::TranscriptDelta>,
+    finish_result: Option<oneshot::Receiver<VoiceStreamCompletion>>,
+    finish_deadline: watch::Receiver<Option<Instant>>,
+}
+
+impl StreamPump {
+    async fn run(mut self) {
+        let mut deadline = self.finish_deadline.clone();
+        let finish_timeout = async move {
+            let at = deadline
+                .wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|at| *at);
+            if let Some(at) = at {
+                tokio::time::sleep_until(at).await;
+            }
+        };
+        let first_timeout = tokio::time::sleep(FIRST_DELTA_TIMEOUT);
+        tokio::pin!(finish_timeout, first_timeout);
+        let mut awaiting_first = true;
+        let outcome = loop {
+            tokio::select! {
+                biased;
+                () = self.connection.cancelled() => break VoiceStreamCompletion::Failed,
+                () = self.cancellation.cancelled() => break VoiceStreamCompletion::Failed,
+                () = &mut finish_timeout => break VoiceStreamCompletion::Failed,
+                () = &mut first_timeout, if awaiting_first => {
+                    awaiting_first = false;
+                    if self.finish_deadline.borrow().is_none() {
+                        break VoiceStreamCompletion::Failed;
                     }
                 }
-            } else {
-                delta_rx.recv().await
-            };
-            let Some(delta) = delta else { break };
-            let data = serde_json::json!({
-                "stream_id": pump_id,
-                "delta": delta,
-                "owner_user_id": pump_owner,
-            });
-            if let Err(e) = bus.publish_json(&TopicEvent::new("voice.transcribe.delta", data)) {
-                tracing::warn!(stream_id = %pump_id, err = %e, "voice delta publish failed");
+                delta = self.delta_rx.recv() => match delta {
+                    Some(delta) => {
+                        awaiting_first = false;
+                        self.publish(serde_json::json!({
+                            "stream_id": self.id,
+                            "delta": delta,
+                            "owner_user_id": self.principal,
+                        }));
+                    }
+                    None => break self.finish_result.as_mut()
+                        .and_then(|result| result.try_recv().ok())
+                        .unwrap_or(VoiceStreamCompletion::Failed),
+                },
             }
-        }
-        // Terminal marker: every death path funnels here. Clients treat it as
-        // "this stream is gone" (fall back to batch / reopen); the registry
-        // entry is removed so a stop-less client can't leak the slot.
-        pump_reg.remove(&pump_id).await;
-        let closed = serde_json::json!({
-            "stream_id": pump_id,
+        };
+        let completion = self.registry.complete(&self.id, outcome).await;
+        let mut terminal = serde_json::json!({
+            "stream_id": self.id,
             "closed": true,
-            "owner_user_id": pump_owner,
+            "owner_user_id": self.principal,
         });
-        if let Err(e) = bus.publish_json(&TopicEvent::new("voice.transcribe.delta", closed)) {
-            tracing::warn!(stream_id = %pump_id, err = %e, "voice closed publish failed");
+        if let Some(completion) = completion {
+            terminal["completion"] = serde_json::json!(completion);
         }
-        tracing::debug!(stream_id = %pump_id, "voice stream pump exited");
-    });
-    Ok(id)
+        self.publish(terminal);
+    }
+
+    fn publish(&self, data: serde_json::Value) {
+        if let Err(error) = self
+            .bus
+            .publish_json(&TopicEvent::new("voice.transcribe.delta", data))
+        {
+            tracing::warn!(stream_id = %self.id, %error, "voice delta publish failed");
+        }
+    }
 }
 
 #[cfg(test)]
@@ -329,31 +329,131 @@ mod tests {
     use super::*;
 
     #[tokio::test]
-    async fn registry_start_returns_id_and_stop_removes() {
-        let reg = StreamRegistry::default();
-        let (tx, _rx) = tokio::sync::mpsc::channel(4);
-        let id = reg.insert(tx).await;
-        assert!(reg.contains(&id).await);
-        reg.remove(&id).await;
-        assert!(!reg.contains(&id).await);
+    async fn registry_stop_removes_and_closes_the_input() {
+        let registry = StreamRegistry::default();
+        let (tx, mut rx) = mpsc::channel(1);
+        let id = registry.insert(tx).await;
+        registry.stop(&id).await;
+        assert_eq!(registry.admit_audio(&id, vec![1]).await, None);
+        assert_eq!(rx.recv().await, None);
     }
 
     #[tokio::test]
     async fn cap_evicts_oldest_entry() {
-        let reg = StreamRegistry::default();
+        let registry = StreamRegistry::default();
         let mut ids = Vec::new();
-        let mut rxs = Vec::new(); // keep receivers alive so senders stay open
-        for _ in 0..MAX_ACTIVE_STREAMS {
-            let (tx, rx) = tokio::sync::mpsc::channel(1);
-            ids.push(reg.insert(tx).await);
-            rxs.push(rx);
+        let mut receivers = Vec::new();
+        for _ in 0..=MAX_ACTIVE_STREAMS {
+            let (tx, rx) = mpsc::channel(1);
+            ids.push(registry.insert(tx).await);
+            receivers.push(rx);
         }
-        // One over the cap: the FIRST (oldest) entry must be evicted.
-        let (tx, rx) = tokio::sync::mpsc::channel(1);
-        let newest = reg.insert(tx).await;
-        rxs.push(rx);
-        assert!(!reg.contains(&ids[0]).await, "oldest must be evicted");
-        assert!(reg.contains(&newest).await);
-        assert!(reg.contains(&ids[1]).await, "younger survivors stay");
+        assert_eq!(registry.admit_audio(&ids[0], vec![0]).await, None);
+        assert_eq!(registry.admit_audio(&ids[1], vec![1]).await, Some(true));
+        assert_eq!(
+            registry
+                .admit_audio(&ids[MAX_ACTIVE_STREAMS], vec![2])
+                .await,
+            Some(true)
+        );
+    }
+
+    async fn finishable(
+        registry: &StreamRegistry,
+        connection: CancellationToken,
+    ) -> (String, mpsc::Receiver<Vec<u8>>, oneshot::Receiver<()>) {
+        let (audio, rx) = mpsc::channel(1);
+        let (finish, request) = oneshot::channel();
+        let (deadline, _) = watch::channel(None);
+        let id = registry
+            .register(StreamEntry {
+                owner: StreamOwner::current(),
+                connection,
+                last_activity: Instant::now(),
+                audio: Some(audio),
+                finish: Some(finish),
+                deadline,
+                _cancel_adapter: CancellationToken::new().drop_guard(),
+            })
+            .await
+            .unwrap();
+        (id, rx, request)
+    }
+
+    #[tokio::test]
+    async fn finish_drains_accepted_frames_and_rejects_later_frames() {
+        let registry = StreamRegistry::default();
+        let (id, mut audio, mut request) = finishable(&registry, CancellationToken::new()).await;
+        assert_eq!(registry.admit_audio(&id, vec![1]).await, Some(true));
+        assert_eq!(registry.admit_audio(&id, vec![2]).await, Some(false));
+        assert_eq!(
+            registry.request_finish(&id).await,
+            VoiceStreamFinishResult::Accepted
+        );
+        assert_eq!(
+            registry.request_finish(&id).await,
+            VoiceStreamFinishResult::Accepted
+        );
+        assert_eq!(registry.admit_audio(&id, vec![3]).await, Some(false));
+        assert_eq!(audio.recv().await, Some(vec![1]));
+        assert_eq!(audio.recv().await, None);
+        assert_eq!(request.try_recv(), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn expired_finish_cannot_commit_even_when_provider_confirms() {
+        let registry = StreamRegistry::default();
+        let (id, _audio, _request) = finishable(&registry, CancellationToken::new()).await;
+        assert_eq!(
+            registry.request_finish(&id).await,
+            VoiceStreamFinishResult::Accepted
+        );
+        registry.inner.lock().await[&id]
+            .deadline
+            .send_replace(Some(Instant::now()));
+        assert_eq!(
+            registry
+                .complete(
+                    &id,
+                    VoiceStreamCompletion::Confirmed {
+                        text: "tail".into()
+                    }
+                )
+                .await,
+            Some(VoiceStreamCompletion::Failed)
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_wins_before_commit_but_does_not_retract_a_committed_receipt() {
+        let registry = StreamRegistry::default();
+        let proof = VoiceStreamCompletion::Confirmed {
+            text: "tail".into(),
+        };
+        let (id, _audio, _request) = finishable(&registry, CancellationToken::new()).await;
+        assert_eq!(
+            registry.request_finish(&id).await,
+            VoiceStreamFinishResult::Accepted
+        );
+        registry.stop(&id).await;
+        assert_eq!(registry.complete(&id, proof.clone()).await, None);
+
+        let connection = CancellationToken::new();
+        let (id, _audio, _request) = finishable(&registry, connection.clone()).await;
+        assert_eq!(
+            registry.request_finish(&id).await,
+            VoiceStreamFinishResult::Accepted
+        );
+        connection.cancel();
+        assert_eq!(registry.complete(&id, proof.clone()).await, None);
+
+        let (id, _audio, _request) = finishable(&registry, CancellationToken::new()).await;
+        assert_eq!(
+            registry.request_finish(&id).await,
+            VoiceStreamFinishResult::Accepted
+        );
+        let outcome = registry.complete(&id, proof.clone()).await;
+        registry.stop(&id).await;
+        assert_eq!(outcome, Some(proof));
     }
 }

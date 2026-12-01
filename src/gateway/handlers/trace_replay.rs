@@ -81,6 +81,22 @@ struct TraceByRunsParams {
     session_key: Option<String>,
     #[serde(default)]
     run_ids: Vec<String>,
+    /// Chat history already carries the durable tool rows and their presentation.
+    #[serde(default)]
+    history_narration_only: bool,
+}
+
+fn is_history_narration(event: &aleph_protocol::AgentTraceEvent) -> bool {
+    use aleph_protocol::AgentTraceEvent::*;
+
+    matches!(
+        event,
+        TurnStarted { .. }
+            | TextEmitted { .. }
+            | ReasoningEmitted { .. }
+            | ReactiveCompactionAttempted { .. }
+            | VerifierVeto { .. }
+    )
 }
 
 /// Max distinct runs accepted per call (a chat session has a handful).
@@ -173,11 +189,12 @@ pub async fn handle_by_runs(
     // empty) answers `[]` regardless, and the read is the whole session event
     // log. Indexed once per REQUEST and reused across runs — call ids are
     // unique within a session, so this must not become a read per run.
-    let presentations = if params
-        .run_ids
-        .iter()
-        .take(MAX_RUNS)
-        .any(|r| owned_runs.contains(r))
+    let presentations = if !params.history_narration_only
+        && params
+            .run_ids
+            .iter()
+            .take(MAX_RUNS)
+            .any(|r| owned_runs.contains(r))
     {
         presentations_for_session(&session_key, key_str).await
     } else {
@@ -190,6 +207,7 @@ pub async fn handle_by_runs(
             match db.get_traces_by_task(&run_id).await {
                 Ok(traces) => traces
                     .into_iter()
+                    .filter(|t| !params.history_narration_only || is_history_narration(&t.event))
                     .map(|t| {
                         // `event` goes out UNMASKED on purpose: a trace row was
                         // masked at write. Only the value coming out of
@@ -907,6 +925,50 @@ mod tests {
         );
         let first = &runs.get("run-a").unwrap().as_array().unwrap()[0];
         assert_eq!(first.get("text").unwrap().as_str().unwrap(), "a0");
+    }
+
+    #[tokio::test]
+    async fn by_runs_history_narration_keeps_text_and_omits_private_tool_input() {
+        let db = Arc::new(StateDatabase::in_memory().unwrap());
+        let run = "run-history-privacy";
+        seed_run(&db, run, &["retained narration"]).await;
+        let mut trace = tool_call_trace(run, 1, "call-private");
+        let AgentTraceEvent::ToolCallCompleted { call, .. } = &mut trace.event else {
+            unreachable!("tool_call_trace always constructs a completed tool call");
+        };
+        let private_input = "private-input-only-in-trace";
+        call.input = json!({"path": private_input});
+        db.insert_trace(&trace).await.unwrap();
+
+        let temp = TempDir::new().unwrap();
+        let sessions = session_store(&temp);
+        let key = SessionKey::main("history-trace-privacy");
+        seed_session(&sessions, &key, "u-alice", &[run]).await;
+        let replay = |history_narration_only| {
+            CALLER_USER.scope(
+                Some("u-alice".into()),
+                handle_by_runs(
+                    req(json!({
+                        "session_key": key.to_key_string(),
+                        "run_ids": [run],
+                        "history_narration_only": history_narration_only,
+                    })),
+                    db.clone(),
+                    sessions.clone(),
+                ),
+            )
+        };
+        let history = replay(true).await.result.unwrap();
+        let events = history["runs"][run].as_array().unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["text"], "retained narration");
+        assert!(!history.to_string().contains(private_input));
+        assert!(replay(false)
+            .await
+            .result
+            .unwrap()
+            .to_string()
+            .contains(private_input));
     }
 
     /// The C2 deny: bob addressing alice's session gets the same NOT_FOUND a

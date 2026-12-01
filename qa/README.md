@@ -448,9 +448,15 @@ ESCAPE_ROUTE=system ./qa/browser_dual/run.sh escape   # route 2 — no pin, disc
                                        # PARKED call is answered by the fourth arm ("NOT
                                        # EXECUTED"), whose wording this stage does not assert, so
                                        # the marker (`qa-spawn`) dispatches a foreground `subagent`
-                                       # whose child turn the mock holds 120 s, and `in-flight`
-                                       # after each kill pins that the dangle is genuinely in
-                                       # flight (names `subagent`, no `tool_call_parked` row).
+                                       # whose child turn the mock holds 120 s. Each kill follows
+                                       # a committed admission, and `in-flight` verifies the call
+                                       # names `subagent` and has neither settlement nor park.
+./qa/resume_boundary/run.sh durable-receipt # an approved PostToolUse interceptor holds delivery
+                                       # after the execution owner commits a success receipt.
+                                       # The driver checks the request, track, admission and
+                                       # receipt in SQLite before SIGKILL. After restart, the
+                                       # model sees one repair for the unavailable output and
+                                       # `chat.history` exposes the same status without input.
 ./qa/resume_boundary/run.sh tombstone  # U5: a background `bash` job (`sleep 300`) is a real OS
                                        # process that outlives the server, and the model is told
                                        # what became of it — never handed a pretend kill. Boot 1
@@ -820,10 +826,12 @@ unshare --user --map-root-user --net sh -ec '
                                  # room. Three real identities, a webhook channel (the binding key is
                                  # (channel_id, peer_kind, peer_id) and the mechanism does not know
                                  # which transport it is — webhook is the only kind a fixture can
-                                 # drive with one signed POST). Its three oracles deliberately never
-                                 # ask the server: the memory partition is read out of memory.db, the
-                                 # session row out of sessions.db, and <room_context> plus the speaker
-                                 # prefix out of the mock model's own request log. Carries the three
+                                 # drive with one signed POST). It measures the note's partition in
+                                 # $ALEPH_HOME/metadata.db, the metadata.json under data/sessions/,
+                                 # and room context in the mock model's request log. Gateway RPC and live
+                                 # frames verify roster visibility and legacy thread compatibility.
+                                 # / 同时检查存储归属、模型房间上下文、名册变更后的会话与事件，
+                                 # 以及历史线程绑定的列出与解绑。 Carries the three
                                  # negative arms that make the positive ones mean something (a paired
                                  # non-member stays personal; an unpaired stranger runs on bare `main`
                                  # with no room block; a member's projects.channel.bind is refused),

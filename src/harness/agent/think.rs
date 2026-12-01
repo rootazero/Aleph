@@ -1660,6 +1660,7 @@ impl AgentHarness {
                 turn_id,
                 call_id: id.clone(),
                 error: format!("call not executed — {reason}"),
+                delivery_unavailable: false,
                 at: crate::session::events::now_ms(),
             };
             if let Err(e) = self.deps.session.emit_event(session_id, event).await {

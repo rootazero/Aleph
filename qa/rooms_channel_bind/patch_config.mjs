@@ -28,11 +28,9 @@
 //     every `note_manage` the mock issues parks for approval — roughly a dozen
 //     120-second approval races in a fixture whose subject is *attribution*,
 //     not approvals. The tier is orthogonal to everything scenarios 1–8b
-//     assert (scope comes from `pairing_store::sender_user`, never from the
-//     role), and the one claim that IS about the tier gate — addendum A —
-//     is driven over a member's *Panel* connection, which is the surface that
-//     gate is written for. Stated here rather than left to be discovered,
-//     because a reader who assumes a stock Telegram posture would read the
+//     assert. Channel attribution uses the approved sender's user binding.
+//     Addendum A checks the workspace directory-choice gate over a member's
+//     Panel connection. A reader who assumes a stock Telegram posture would read the
 //     absence of approval cards as evidence of something.
 //
 //  4. **Memory ON, dreaming OFF.** Every partition assertion in this fixture
@@ -112,6 +110,7 @@ for (const [section, key, value] of [
   ["gateway", "host", '"0.0.0.0"'],
   ["gateway", "allow_insecure_remote", "true"],
   ["gateway", "port", gatewayPort],
+  ["general", "session_store_backend", '"file"'],
   ["cron", "enabled", "false"],
   ["heartbeat", "enabled", "false"],
   ["mcp", "enabled", "false"],

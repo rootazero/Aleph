@@ -68,6 +68,8 @@ use futures::StreamExt;
 
 /// What one tool execute resolves to, before any event emission.
 type ExecOutcome = Result<ToolOutput, crate::tools::service::ToolError>;
+type JournaledOutcome =
+    Result<(ExecOutcome, Option<serde_json::Value>), crate::session::SessionError>;
 
 /// RAII guard that calls `end_turn` on drop so per-turn budget state is
 /// always released even when `act()` exits early via `?`.
@@ -90,7 +92,9 @@ use crate::harness::trait_def::HarnessError;
 use crate::providers::adapter::NativeToolCall;
 use crate::session::events::{now_ms, SessionEvent, ToolOutput, TurnId};
 use crate::session::service::SessionId;
+use crate::session::tool_execution::ToolExecutionKey;
 use crate::thinker::nudges::{CROSS_BATCH_REFUSED_CAUSE, DEFERRED_TOOL_RESULT_REASON};
+use crate::tools::execution_journal::ExecutionJournal;
 use tokio_util::sync::CancellationToken;
 
 impl AgentHarness {
@@ -502,7 +506,9 @@ impl AgentHarness {
                     })
                     .flatten(),
             );
-            self.deps.session.emit_event(session_id, requested).await?;
+            let journal = self
+                .record_tool_request(session_id, turn_id, &call.id, requested)
+                .await?;
 
             // Stage 5b (#9): Tool-call guardrail (Block skips THIS call).
             if let Some(registry) = self.deps.guardrails.as_ref() {
@@ -524,7 +530,7 @@ impl AgentHarness {
                         iteration,
                         callback,
                     )
-                    .await;
+                    .await?;
                     continue;
                 }
                 match self
@@ -572,7 +578,7 @@ impl AgentHarness {
                 self.emit_cross_batch_refusal(
                     session_id, turn_id, &call, started, iteration, callback,
                 )
-                .await;
+                .await?;
                 continue;
             }
 
@@ -589,6 +595,18 @@ impl AgentHarness {
                 // model observed a result). Keeps the broadcast stream's
                 // ToolStart↔ToolEnd symmetry intact for deduplicated calls.
                 // 0 ms — nothing was executed (mirrors the trace event below).
+                self.deps
+                    .session
+                    .emit_event(
+                        session_id,
+                        SessionEvent::ToolResult {
+                            turn_id,
+                            call_id: call.id.clone(),
+                            output: output.clone(),
+                            at: now_ms(),
+                        },
+                    )
+                    .await?;
                 callback.on_tool_call_done(&call.id, Some(&output), None, 0);
                 let memo_value = self.deps.trace_sink.as_ref().map(|_| output.value.clone());
                 self.emit(
@@ -606,16 +624,6 @@ impl AgentHarness {
                         },
                     },
                 );
-                let result_event = SessionEvent::ToolResult {
-                    turn_id,
-                    call_id: call.id.clone(),
-                    output,
-                    at: now_ms(),
-                };
-                self.deps
-                    .session
-                    .emit_event(session_id, result_event)
-                    .await?;
                 // Memo-hit invocations cost 0 ms; record them anyway so the
                 // tool count on the timeline matches what the agent actually
                 // observed (the model saw a result come back).
@@ -647,7 +655,7 @@ impl AgentHarness {
                 let name = call.name.clone();
                 let args = call.arguments.clone();
                 // BoxFuture erases the task-local future's spawned-runtime HRTB.
-                let fut: BoxFuture<'static, (ExecOutcome, Option<serde_json::Value>)> =
+                let fut: BoxFuture<'static, JournaledOutcome> =
                     Box::pin(crate::context::fabric::tool_admission::with_tool_admission(
                         self.deps.context_fabric.clone(),
                         session_id.to_key_string(),
@@ -657,7 +665,7 @@ impl AgentHarness {
                                 turn_id,
                                 call_id: call.id.clone(),
                             }),
-                            async move {
+                            ExecutionJournal::scope(journal, async move {
                                 match private_input {
                                     Some(input) => (
                                         tools.execute_shell_jsonl(&name, input, call_cancel).await,
@@ -669,16 +677,13 @@ impl AgentHarness {
                                             .await
                                     }
                                 }
-                            },
+                            }),
                         ),
                     ));
                 fut.await
             };
-            let (outcome, effective_input) = inner;
-            // Durable post-guardrail marker (§4.3): only when the call
-            // actually crossed the dispatch line. Guardrail-Block, within-
-            // batch dedup, and cross-batch dedup all `continue` above and
-            // never reach this, so they produce no marker.
+            let (outcome, effective_input) = inner?;
+            // Keep the older input marker for compatibility tool services.
             if let Some(eff) = effective_input {
                 self.deps
                     .session
@@ -700,14 +705,16 @@ impl AgentHarness {
                     // strategy.
                     self.clear_failures();
                     let dur_ms: u64 = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
-                    // Live "done" event — mirror of `on_tool_call_start`, fired
-                    // before the transcript persists (same order as the
-                    // parallel path's completion-time firing).
-                    callback.on_tool_call_done(&call.id, Some(&output), None, dur_ms);
                     self.persist_tool_success(
-                        session_id, turn_id, &call, output, dur_ms, iteration,
+                        session_id,
+                        turn_id,
+                        &call,
+                        output.clone(),
+                        dur_ms,
+                        iteration,
                     )
                     .await?;
+                    callback.on_tool_call_done(&call.id, Some(&output), None, dur_ms);
                 }
                 Err(e) => {
                     // Do NOT abort — continue processing remaining tool calls.
@@ -724,7 +731,7 @@ impl AgentHarness {
                     self.emit_tool_error(
                         session_id, turn_id, &call, e, started, iteration, callback,
                     )
-                    .await;
+                    .await?;
                 }
             }
 
@@ -836,6 +843,7 @@ impl AgentHarness {
         // only times synthetic-error paths, while dispatched calls are timed
         // by their own futures.
         let mut started_at: Vec<Instant> = Vec::with_capacity(tool_calls.len());
+        let mut journals = Vec::with_capacity(tool_calls.len());
         for (idx, call) in tool_calls.iter().enumerate() {
             // Structured tool-start event (parallel path parity with serial).
             callback.on_tool_call_start(&call.id, &call.name, &call.arguments);
@@ -858,7 +866,10 @@ impl AgentHarness {
                     .as_ref()
                     .and_then(|lookup| lookup.tool_call_identity(&call.name)),
             );
-            self.deps.session.emit_event(session_id, requested).await?;
+            journals.push(
+                self.record_tool_request(session_id, turn_id, &call.id, requested)
+                    .await?,
+            );
 
             // Stage 5b (#9): tool-call guardrail — applied here in the serial
             // PASS 0 (Pi-style prep phase) so the parallel execute pass below
@@ -886,9 +897,7 @@ impl AgentHarness {
                         sanitized[idx] = Some(args);
                     }
                     ToolCallGuardOutcome::Block => {
-                        // The guardrail already emitted ToolError + trace.
-                        // Treat exactly like a dedup-skipped call: no future,
-                        // no PASS 2 emission.
+                        // No future is needed for a settled guardrail refusal.
                         blocked[idx] = true;
                         if let Some(ref tracker) = self.stall_tracker {
                             tracker.record_activity().await;
@@ -921,7 +930,7 @@ impl AgentHarness {
                     iteration,
                     callback,
                 )
-                .await;
+                .await?;
                 continue;
             }
         }
@@ -933,15 +942,13 @@ impl AgentHarness {
         let parallelism = if rewritten { 1 } else { cap };
         // Build futures only for live indices — skipped indices (cross-batch
         // dedup / guardrail Block) already emitted their synthetic ToolError
-        // in PASS 0. Each future carries its ORIGINAL index, so the
-        // completion loop and PASS 2 address `tool_calls` directly with no
-        // positional re-assembly.
-        let mut live_futs: Vec<
-            BoxFuture<'static, (usize, ExecOutcome, Option<serde_json::Value>, u64)>,
-        > = Vec::with_capacity(tool_calls.len());
-        // Keep each in-flight guard alive through PASS 2.
+        // in PASS 0. Each future carries its original index to address its
+        // request and failure memo entry.
+        let mut live_futs: Vec<BoxFuture<'static, (usize, JournaledOutcome, u64)>> =
+            Vec::with_capacity(tool_calls.len());
+        // Keep cancellation registrations alive while dispatches are in flight.
         let mut in_flight_guards: Vec<crate::tools::in_flight::InFlightGuard> = Vec::new();
-        for (idx, call) in tool_calls.iter().enumerate() {
+        for (idx, (call, journal)) in tool_calls.iter().zip(journals).enumerate() {
             if skip[idx] || blocked[idx] {
                 continue;
             }
@@ -972,113 +979,89 @@ impl AgentHarness {
             live_futs.push(Box::pin(async move {
                 // Start the wall clock on first poll, not admission.
                 let started = Instant::now();
-                let (exec, effective_input) =
-                    crate::context::fabric::tool_admission::with_tool_admission(
-                        admission_fabric,
-                        admission_session,
-                        call_cancel.clone(),
-                        crate::approval::with_call_identity(Some(identity), async move {
+                let outcome = crate::context::fabric::tool_admission::with_tool_admission(
+                    admission_fabric,
+                    admission_session,
+                    call_cancel.clone(),
+                    crate::approval::with_call_identity(
+                        Some(identity),
+                        ExecutionJournal::scope(journal, async move {
                             tools
                                 .execute_with_cancel_effective(&name, args, call_cancel)
                                 .await
                         }),
-                    )
-                    .await;
+                    ),
+                )
+                .await;
                 let dur_ms = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
-                (idx, exec, effective_input, dur_ms)
+                (idx, outcome, dur_ms)
             }));
         }
-        // Completion-order drive loop (pi/openclaw/codex parity): each live
-        // "done" callback fires the moment ITS call resolves — a fast read is
-        // no longer head-of-line blocked behind a slow sibling, and its
-        // `duration_ms` is the tool's real wall clock instead of being
-        // inflated by the wait for earlier-indexed calls. The live event
-        // carries the raw output (the Layer-3 budget may later spill the
-        // PERSISTED copy to a marker in PASS 2 — the transcript, not the live
-        // stream, is the budgeted surface). Stall-tracker activity is also
-        // recorded per completion, so a long mixed batch no longer looks
-        // stalled until its slowest member returns.
-        let mut settled: Vec<
-            Option<(
-                u64,
-                Option<serde_json::Value>,
-                Result<ToolOutput, (String, bool)>,
-            )>,
-        > = vec![None; tool_calls.len()];
-        {
-            let mut completions = stream::iter(live_futs).buffer_unordered(parallelism);
-            while let Some((idx, exec, effective_input, dur_ms)) = completions.next().await {
-                let call = &tool_calls[idx];
-                let outcome = match exec {
-                    Ok(output) => {
-                        callback.on_tool_call_done(&call.id, Some(&output), None, dur_ms);
-                        Ok(output)
-                    }
-                    Err(e) => {
-                        let retryable = e.is_retryable();
-                        let msg = self.compose_tool_error_msg(call, &e);
-                        callback.on_tool_call_done(&call.id, None, Some(&msg), dur_ms);
-                        Err((msg, retryable))
-                    }
-                };
-                if let Some(ref tracker) = self.stall_tracker {
-                    tracker.record_activity().await;
-                }
-                settled[idx] = Some((dur_ms, effective_input, outcome));
-            }
-        }
-        // PASS 1 complete — every future has resolved, so the in-flight
-        // registry entries are no longer cancellable in any meaningful sense.
-        // Drop the guards now (vs end-of-function) so `tools.cancel_call`
-        // doesn't quietly target a token attached to a future that's already
-        // returned. PASS 2 below only emits events; it never touches the
-        // tokens or the registry.
-        drop(in_flight_guards);
-
-        // PASS 2 persists outcomes in input order, after live callbacks fired
-        // in completion order; skipped indices need no further action.
-        for (idx, slot) in settled.into_iter().enumerate() {
-            let Some((dur_ms, effective_input, outcome)) = slot else {
-                continue; // PASS-0 dedup-rejected; already emitted synthetic error.
-            };
+        // Commit each completed call before publishing its result. Keep memo
+        // transitions in request order, independent of the storage order.
+        let mut memo_updates = vec![None; tool_calls.len()];
+        let mut completions = stream::iter(live_futs).buffer_unordered(parallelism);
+        while let Some((idx, outcome, dur_ms)) = completions.next().await {
+            let (exec, effective_input) = outcome?;
             let call = &tool_calls[idx];
-            // Durable post-guardrail marker (§4.3): only for calls that
-            // actually crossed the dispatch line. Blocked / dedup-skipped
-            // indices never built a future, so `effective_input` is `None`
-            // and no marker is emitted.
-            if let Some(eff) = effective_input {
+            if let Some(input) = effective_input {
                 self.deps
                     .session
                     .emit_event(
                         session_id,
-                        SessionEvent::tool_call_effective_input(turn_id, call.id.clone(), eff),
+                        SessionEvent::tool_call_effective_input(turn_id, call.id.clone(), input),
                     )
                     .await?;
             }
-            match outcome {
-                Ok(mut output) => {
-                    executed_count = executed_count.saturating_add(1);
-                    self.apply_turn_budget(budget_turn_id, call, &mut output);
-                    // Cross-batch dedup: any success clears the failure set —
-                    // the LLM has demonstrably pivoted to a working strategy.
-                    self.clear_failures();
-                    self.persist_tool_success(session_id, turn_id, call, output, dur_ms, iteration)
-                        .await?;
-                }
-                Err((error_msg, retryable)) => {
-                    // Cross-batch dedup: record the (tool, args) signature so the
-                    // next turn refuses an identical repeat — but only for a
-                    // NON-retryable failure. A wall-clock `Timeout` says nothing
-                    // about the call, and banning it refused the retry the error
-                    // text itself invites (serial parity).
-                    if !retryable {
-                        self.record_failure(call.name.clone(), canonical_args[idx].clone());
-                    }
-                    self.persist_tool_error(
-                        session_id, turn_id, call, error_msg, retryable, dur_ms, iteration,
+            match exec {
+                Ok(output) => {
+                    let mut deliverable = output.clone();
+                    self.apply_turn_budget(budget_turn_id, call, &mut deliverable);
+                    self.persist_tool_success(
+                        session_id,
+                        turn_id,
+                        call,
+                        deliverable,
+                        dur_ms,
+                        iteration,
                     )
-                    .await;
+                    .await?;
+                    callback.on_tool_call_done(&call.id, Some(&output), None, dur_ms);
+                    executed_count = executed_count.saturating_add(1);
+                    memo_updates[idx] = Some(true);
                 }
+                Err(error) => {
+                    let retryable = error.is_retryable();
+                    let message = self.compose_tool_error_msg(call, &error);
+                    self.persist_tool_error(
+                        session_id,
+                        turn_id,
+                        call,
+                        &message,
+                        retryable,
+                        error.is_delivery_unavailable(),
+                        dur_ms,
+                        iteration,
+                    )
+                    .await?;
+                    callback.on_tool_call_done(&call.id, None, Some(&message), dur_ms);
+                    if !retryable {
+                        memo_updates[idx] = Some(false);
+                    }
+                }
+            }
+            if let Some(ref tracker) = self.stall_tracker {
+                tracker.record_activity().await;
+            }
+        }
+        drop(in_flight_guards);
+        for (idx, update) in memo_updates.into_iter().enumerate() {
+            match update {
+                Some(true) => self.clear_failures(),
+                Some(false) => {
+                    self.record_failure(tool_calls[idx].name.clone(), canonical_args[idx].clone())
+                }
+                None => {}
             }
         }
 
@@ -1132,12 +1115,30 @@ impl AgentHarness {
             ));
     }
 
-    /// Persist a successful tool call to the transcript: emit
-    /// `SessionEvent::ToolResult`, trace event, and timeline entry. The live
-    /// "done" event is NOT fired here — both paths fire it before persisting
-    /// (the serial loop right at the call site, the parallel path per
-    /// completion in its drive loop), so live streaming and the transcript
-    /// are cleanly split.
+    async fn record_tool_request(
+        &self,
+        session_id: &SessionId,
+        turn_id: TurnId,
+        call_id: &str,
+        request: SessionEvent,
+    ) -> Result<Option<ExecutionJournal>, HarnessError> {
+        if !self.deps.tools.journals_tool_execution() {
+            self.deps.session.emit_event(session_id, request).await?;
+            return Ok(None);
+        }
+        let journal = ExecutionJournal::new(
+            self.deps.session.clone(),
+            session_id.clone(),
+            ToolExecutionKey {
+                turn_id,
+                call_id: call_id.to_owned(),
+            },
+        );
+        journal.open(request).await?;
+        Ok(Some(journal))
+    }
+
+    /// Commit a tool result and derive its trace and timeline entry.
     async fn persist_tool_success(
         &self,
         session_id: &SessionId,
@@ -1194,7 +1195,7 @@ impl AgentHarness {
         started: Instant,
         iteration: usize,
         callback: &mut dyn HarnessCallback,
-    ) {
+    ) -> Result<(), HarnessError> {
         let synthetic = crate::tools::service::ToolError::Execution {
             name: call.name.clone(),
             cause: CROSS_BATCH_REFUSED_CAUSE.to_string(),
@@ -1202,10 +1203,11 @@ impl AgentHarness {
         self.emit_tool_error(
             session_id, turn_id, call, synthetic, started, iteration, callback,
         )
-        .await;
+        .await?;
         if let Some(ref tracker) = self.stall_tracker {
             tracker.record_activity().await;
         }
+        Ok(())
     }
 
     /// `to_string()` followed by a single-line persistence hint that names the
@@ -1220,6 +1222,9 @@ impl AgentHarness {
         call: &NativeToolCall,
         e: &crate::tools::service::ToolError,
     ) -> String {
+        if e.is_delivery_unavailable() {
+            return e.to_string();
+        }
         let hint = crate::tools::fallback_registry::render_persistence_hint(e, &call.name);
         // `NotFound` carries zero routing signal on its own (the fallback
         // registry deliberately stays silent for it — the call shape, not the
@@ -1247,10 +1252,7 @@ impl AgentHarness {
         format!("{e}{hint}{did_you_mean}")
     }
 
-    /// Fire the live "done" event for a failed tool call, then persist it:
-    /// the serial-path convenience over [`Self::compose_tool_error_msg`] +
-    /// [`Self::persist_tool_error`]. Live-before-transcript matches the
-    /// parallel path, where the live event fires per completion.
+    /// Commit the failed call's model-facing result before the live completion.
     async fn emit_tool_error(
         &self,
         session_id: &SessionId,
@@ -1260,52 +1262,50 @@ impl AgentHarness {
         started: Instant,
         iteration: usize,
         callback: &mut dyn HarnessCallback,
-    ) {
+    ) -> Result<(), HarnessError> {
         let retryable = e.is_retryable();
         let error_msg = self.compose_tool_error_msg(call, &e);
         let dur_ms: u64 = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
-        // Live "done" event (error case) — paired with `on_tool_call_start`
-        // so the broadcast stream emits `ToolCallDone` → `StreamEvent::ToolEnd`
-        // with the error body.
-        callback.on_tool_call_done(&call.id, None, Some(&error_msg), dur_ms);
         self.persist_tool_error(
-            session_id, turn_id, call, error_msg, retryable, dur_ms, iteration,
+            session_id,
+            turn_id,
+            call,
+            &error_msg,
+            retryable,
+            e.is_delivery_unavailable(),
+            dur_ms,
+            iteration,
         )
-        .await;
+        .await?;
+        callback.on_tool_call_done(&call.id, None, Some(&error_msg), dur_ms);
+        Ok(())
     }
 
-    /// Persist a failed tool call to the transcript: emit
-    /// `SessionEvent::ToolError` (best effort — failure to persist logs at
-    /// WARN, never aborts the batch), trace event, timeline entry.
-    /// `error_msg` is the pre-composed [`Self::compose_tool_error_msg`] body,
-    /// so the live event (fired by the caller before this) and the transcript
-    /// always carry the same text.
+    /// Commit a tool error and derive its trace and timeline entry.
     #[allow(clippy::too_many_arguments)]
     async fn persist_tool_error(
         &self,
         session_id: &SessionId,
         turn_id: TurnId,
         call: &NativeToolCall,
-        error_msg: String,
+        error_msg: &str,
         retryable: bool,
+        delivery_unavailable: bool,
         dur_ms: u64,
         iteration: usize,
-    ) {
+    ) -> Result<(), HarnessError> {
         let error_event = SessionEvent::ToolError {
             turn_id,
             call_id: call.id.clone(),
-            error: error_msg.clone(),
+            error: error_msg.to_owned(),
+            delivery_unavailable,
             at: now_ms(),
         };
-        if let Err(emit_err) = self.deps.session.emit_event(session_id, error_event).await {
-            tracing::warn!(
-                ?session_id,
-                call_id = %call.id,
-                ?emit_err,
-                "failed to persist ToolError event",
-            );
-        }
-        let error_for_trace = self.deps.trace_sink.as_ref().map(|_| error_msg.clone());
+        self.deps
+            .session
+            .emit_event(session_id, error_event)
+            .await?;
+        let error_for_trace = self.deps.trace_sink.as_ref().map(|_| error_msg.to_owned());
         self.emit(
             || crate::harness::trace::LoopTraceEvent::ToolCallCompleted {
                 iteration,
@@ -1327,7 +1327,8 @@ impl AgentHarness {
             call.name.clone(),
             dur_ms,
             false,
-            Some(error_msg),
+            Some(error_msg.to_owned()),
         );
+        Ok(())
     }
 }

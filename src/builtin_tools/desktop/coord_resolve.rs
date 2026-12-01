@@ -254,7 +254,7 @@ pub async fn maybe_normalize(
                     .to_string(),
             )));
         }
-        let Some(window_id) = args.window_id.map(u64::from) else {
+        let Some(window_id) = args.window_id else {
             return Ok(Some(refusal(
                 "coord_space:\"window\" needs `window_id` — the window whose capture these \
                  pixels came from. Get it from window_list, or drop coord_space to address \

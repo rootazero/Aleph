@@ -525,19 +525,17 @@ across the adapter call, so an unbounded sweep would block the write lock that
 
 ### A conversation can be bound to a project room
 
-There is a **fourth** thing worth keeping apart from the three above: the
-*binding key*. `projects.channel.bind` points a room at one channel
-conversation, and the table is keyed on
-`(channel_id, peer_kind, peer_id)` — the conversation's own identity — **not**
-on a session key. That is the whole reason it survives an `agent_switch`,
-which mints a new session key for the same group.
+`projects.channel.bind` points a room at a channel group. The table keys the
+binding by `(channel_id, peer_kind, peer_id)`, so the room survives an
+`agent_switch` that creates a new session key for the same group. Creation
+accepts `group`. Existing `thread` rows can still be listed and removed.
+/ 房间按频道群组的会话键绑定，切换 Agent 生成新会话键后仍沿用绑定。新建仅接受
+`group`，历史 `thread` 仍可列出和解绑。
 
-What binding buys: every turn spoken in that group now runs under the room's
-scope instead of under `personal:<speaker>`. Memory partition, the
-`<room_context>` roster, the speaker label and the room's bound workspace all
-follow, and the conversation's existing session rows are moved into the room so
-roster members see it in `sessions.list`. Before this, a group's turns
-fragmented into one partition per speaker.
+An attributed sender on the current room roster runs under the room scope.
+The memory partition, `<room_context>` roster, speaker label, and bound
+workspace follow. Binding also moves existing conversation sessions into the
+room so roster members can see them in `sessions.list`.
 
 Three things a reader would otherwise have to infer:
 
@@ -558,13 +556,13 @@ Three things a reader would otherwise have to infer:
   per-caller filter can express that, which is why the decision belongs to an
   operator rather than to a room owner who may be an ordinary member. `list`
   stays open and is narrowed to the roster by `gate_project`.
-- **A roster gate sits on the upgrade, not on the conversation.** Being in a
-  bound conversation is not itself a claim on the room: the *binding* is an
-  operator's declaration, being in the group is not. So `room_claiming`'s
-  `BoundConversation` arm leaves the producer's stamp alone for a speaker the
-  roster does not admit. An unpaired speaker gets no scope at all — the
-  fail-closed `stamped?` in `request_scope` reaches that before the room
-  question is asked.
+- **Current roster controls room scope and delivery.** `scope_for_session`
+  preserves personal scope for an attributed sender outside the roster and
+  leaves an unattributed sender without an explicit stamp. Session lists and
+  room-content events also check the current roster. `projects.changed` still
+  reaches the affected member on removal so their client can refresh.
+  / 当前名册决定入站消息能否采用房间作用域，以及房间会话和内容事件的可见性。
+  移除成员时，`projects.changed` 仍会提醒对方刷新。
 
 **The receipt is three-valued and the third value is load-bearing.** `bind`
 answers `Moved` / `NothingToMove` / `Unknown`. An `Err` from the session store
@@ -1397,7 +1395,13 @@ logging, a correlation feature.
 > global request-state registry on every connect, zeroing the `/metrics`
 > request-lifecycle counters and undercounting in-flight requests.
 
-### Channel webhook ingestion
+### Channel webhook ingestion / 通道 Webhook 入站
+
+Production Generic Webhook uses configured instance IDs in the Bound Channel path. Start mounts the admitted generation on the shared Core listener. Core checks the request HMAC and rechecks admission when the parsed message returns from the private provider. Stop or delete unmounts first, drains admitted work and confirms child exit. Admin sends, agent replies and proactive deliveries use the same generation fence. If a callback may have reached its destination, the Gateway reports `error.data.delivery_outcome = "indeterminate"`. Historical queue rows addressed only by channel ID are ineligible for Bound delivery.
+
+生产 Generic Webhook 使用配置中的实例 ID，走 Bound Channel 路径。启动成功后，共享 Core listener 挂载已准入的 generation。Core 验证请求 HMAC，收到 Provider 解析结果后再次校验准入。停止或删除先卸载路由，再排空已准入工作并确认子进程退出。管理员发送、Agent 回复和主动送达共用 generation 边界。回调可能已经到达时，Gateway 返回 `error.data.delivery_outcome = "indeterminate"`。仅以 channel ID 寻址的历史队列行无法向 Bound 实例派发。
+
+The shared mount table also serves existing adapters that provide their own in-process webhooks. / 共享挂载表也服务提供进程内 webhook 的既有 adapter。
 
 Channels that receive over HTTP POST (`generic webhook`, and future ones)
 return a handler from `Channel::webhook_handler()`. `build_router()` registers

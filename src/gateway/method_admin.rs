@@ -109,6 +109,7 @@ const ADMIN_PREFIXES: &[&str] = &[
     "telecom.approval.", // operator-only private-read/disclosure control plane.
     "gateway.",          // token.{current,rotate}, ticket.{create,list,revoke},
     "capabilities.terminal.", // PTY control is operator-only and effectful.
+    "capabilities.desktop.", // Desktop observation and control require a paired operator.
     // devices.{list,revoke},
     // identity.get, metrics.*, credentials, flow.reload. One carve-out since
     // 2026-08-07: `gateway.metrics.run_concurrency`, whose response is now

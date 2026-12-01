@@ -170,6 +170,12 @@ AT-SPI 每次调用的成本由**往返次数**决定，不由 CPU 决定。本�
 
 `desktop_ax_snapshot` 按 PID 读取可操作的 AT-SPI 元素。即使控件没有屏幕坐标，也可用行上的 `token` 调用 `ax_action` 或 `set_value`。动作名逐字取自快照的 `actions`。Driver 通过签发时的总线连接定位原对象，复核进程、对象和当前支持的动作。Linux 当前对显式 `window_id` 返回 `window_scope_unsupported`。动作后 Agent 用原 PID 重新快照。 / Observe by PID and pass a row's `token` to the native action. The driver revalidates the original AT-SPI object on its owning bus connection. Geometry is optional, and an explicit `window_id` returns `window_scope_unsupported`.
 
+### 配对桌面 CLI / Paired desktop CLI
+
+`aleph desktop` 连接运行桌面能力的 Gateway。Linux 的 `snapshot --pid` 和 `verify --pid` 使用应用级 AT-SPI。显式 `--window-id` 的 AX 快照与验证，以及要求所有者验证的 CLI 窗口截图，会返回 `window_scope_unsupported`。显示器截图以指定的显示器 ID 请求捕获，ID 不可用时返回错误。带 PID 的 `desktop_gui_locate` 仅在有可信窗口像素时做 OCR，窗口不明确时不会改用整屏。命令与回执见[桌面 Bridge](DESKTOP_BRIDGE.md)。
+
+The paired CLI runs against the Gateway's desktop. On Linux, PID-scoped snapshots and verification use application-level AT-SPI. Exact-window AX and owner-checked CLI window capture report `window_scope_unsupported`. Display capture uses the requested display ID. PID-scoped `desktop_gui_locate` requires verified window pixels for OCR. See the [desktop Bridge reference](DESKTOP_BRIDGE.md) for commands and receipts.
+
 ### 打开无障碍层（AT-SPI2）
 
 无障碍树是 SOM 语义定位、`ax_*` 四工具、`set_value`/`ax_action`，以及 **`type_text` 密码框硬拒** 的共同基础。应用只有加载了工具包的 a11y 桥才会出现在 AT-SPI 总线上：

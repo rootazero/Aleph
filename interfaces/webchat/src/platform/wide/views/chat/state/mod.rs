@@ -4,7 +4,7 @@ use super::plan::{PlanUpdate, PlanView};
 use crate::api::sessions::SessionKnobs;
 use crate::api::teams::CoordTaskDto;
 use crate::i18n::{td_string, Locale};
-use aleph_protocol::session_thread::HistoryWindow;
+use aleph_protocol::session_thread::{HistoryToolCall, HistoryToolStatus, HistoryWindow};
 use leptos::prelude::*;
 use serde::{Deserialize, Serialize};
 use shared_ui_logic::state::{merge_recalled_draft, remember_own_message_id};
@@ -437,27 +437,54 @@ pub struct ToolCallEntry {
     /// elapsed timer on long-running tool rows. Stamped panel-side.
     #[serde(default)]
     pub started_at_ms: Option<i64>,
+    #[serde(default)]
+    pub observed_through: Option<u64>,
+    #[serde(default)]
+    pub delivery_missing: bool,
 }
 
-/// A tool row's render-relevant status triple: `(status, duration_ms,
-/// started_at_ms)`.
-pub type ToolStatusEntry = (String, Option<u64>, Option<i64>);
+#[derive(Clone, PartialEq, Eq)]
+pub struct ToolStatusEntry {
+    pub status: String,
+    pub duration_ms: Option<u64>,
+    pub started_at_ms: Option<i64>,
+    pub durable: bool,
+    pub delivery_missing: bool,
+}
 
-/// `tool_id → status triple` for every tool row in the transcript.
-pub type ToolStatusMap = std::collections::HashMap<String, ToolStatusEntry>;
+impl ToolCallEntry {
+    fn status_entry(&self) -> ToolStatusEntry {
+        ToolStatusEntry {
+            status: self.status.clone(),
+            duration_ms: self.duration_ms,
+            started_at_ms: self.started_at_ms,
+            durable: self.observed_through.is_some(),
+            delivery_missing: self.delivery_missing,
+        }
+    }
+}
+
+/// Tool status indexed by the run and call ID.
+pub type ToolStatusMap =
+    std::collections::HashMap<String, std::collections::HashMap<String, ToolStatusEntry>>;
 
 /// Look one tool row's status up by scanning the transcript. The single
 /// implementation behind both [`ToolIndex`] and its no-context fallback.
 #[must_use]
-pub fn find_tool_status(messages: &[ChatMessage], tool_id: &str) -> Option<ToolStatusEntry> {
+pub fn find_tool_status(
+    messages: &[ChatMessage],
+    run_id: &str,
+    tool_id: &str,
+) -> Option<ToolStatusEntry> {
     messages
         .iter()
+        .filter(|m| super::messages::run_id_from_message_id(&m.id) == run_id)
         .flat_map(|m| m.tool_calls.iter())
         .find(|t| t.tool_id == tool_id)
-        .map(|t| (t.status.clone(), t.duration_ms, t.started_at_ms))
+        .map(ToolCallEntry::status_entry)
 }
 
-/// Shared, memoized `tool_id → status` index over the foreground transcript.
+/// Shared, memoized tool status index over the foreground transcript.
 ///
 /// Every mounted `ToolCard` (and the right-pane `ToolInspector`) needs one
 /// tool's live status. Doing that as a per-card `Memo` that scans
@@ -479,23 +506,25 @@ impl ToolIndex {
     pub fn new(chat: ChatState) -> Self {
         Self(Memo::new(move |_| {
             chat.messages.with(|msgs| {
-                msgs.iter()
-                    .flat_map(|m| m.tool_calls.iter())
-                    .map(|t| {
-                        (
-                            t.tool_id.clone(),
-                            (t.status.clone(), t.duration_ms, t.started_at_ms),
-                        )
-                    })
-                    .collect()
+                let mut by_run = ToolStatusMap::new();
+                for message in msgs.iter().filter(|m| !m.tool_calls.is_empty()) {
+                    let run = super::messages::run_id_from_message_id(&message.id);
+                    by_run.entry(run).or_default().extend(
+                        message
+                            .tool_calls
+                            .iter()
+                            .map(|call| (call.tool_id.clone(), call.status_entry())),
+                    );
+                }
+                by_run
             })
         }))
     }
 
     /// Reactive lookup of one tool row's status.
     #[must_use]
-    pub fn status_of(&self, tool_id: &str) -> Option<ToolStatusEntry> {
-        self.0.with(|m| m.get(tool_id).cloned())
+    pub fn status_of(&self, run_id: &str, tool_id: &str) -> Option<ToolStatusEntry> {
+        self.0.with(|m| m.get(run_id)?.get(tool_id).cloned())
     }
 }
 
@@ -1700,16 +1729,20 @@ impl ChatState {
         duration_ms: Option<u64>,
     ) {
         let target_id = format!("assistant-{run_id}");
-        let intermediate_prefix = format!("intermediate-{run_id}-");
         self.messages.update(|msgs| {
             let existing = msgs
                 .iter_mut()
                 .rev()
-                .filter(|m| m.id == target_id || m.id.starts_with(&intermediate_prefix))
+                .filter(|m| {
+                    !m.tool_calls.is_empty()
+                        && super::messages::run_id_from_message_id(&m.id) == run_id
+                })
                 .find_map(|m| m.tool_calls.iter_mut().find(|t| t.tool_id == tool_id));
             if let Some(tc) = existing {
-                tc.status = status.to_string();
-                tc.duration_ms = duration_ms;
+                if tc.observed_through.is_none() {
+                    tc.status = status.to_string();
+                    tc.duration_ms = duration_ms;
+                }
                 return;
             }
             if let Some(msg) = msgs.iter_mut().rev().find(|m| m.id == target_id) {
@@ -1719,9 +1752,81 @@ impl ChatState {
                     status: status.to_string(),
                     duration_ms,
                     started_at_ms: (status == "running").then(super::timeline::now_millis),
+                    observed_through: None,
+                    delivery_missing: false,
                 });
             }
         });
+    }
+
+    /// Apply a call at its transcript position or update its existing live row.
+    /// Return whether this snapshot can also replace the displayed payload.
+    pub(crate) fn apply_history_tool(
+        &self,
+        call: &HistoryToolCall,
+        position: usize,
+        timestamp: Option<i64>,
+    ) -> bool {
+        let run_id = &call.run_id;
+        let entry = ToolCallEntry {
+            tool_id: call.call_id.clone(),
+            tool_name: call.name.clone(),
+            status: match call.status {
+                HistoryToolStatus::Unknown => TOOL_STATUS_UNKNOWN,
+                HistoryToolStatus::NotDispatched => "not_dispatched",
+                HistoryToolStatus::Succeeded => "completed",
+                HistoryToolStatus::Failed => "failed",
+                HistoryToolStatus::AuthorizationRefused => "authorization_refused",
+                HistoryToolStatus::Cancelled => "cancelled",
+            }
+            .into(),
+            duration_ms: call.duration_ms,
+            started_at_ms: None,
+            observed_through: Some(call.observed_through),
+            delivery_missing: call.delivery_missing,
+        };
+        let mut applied = true;
+        self.messages.update(|messages| {
+            if let Some(existing) = messages
+                .iter_mut()
+                .filter(|m| {
+                    !m.tool_calls.is_empty()
+                        && super::messages::run_id_from_message_id(&m.id) == *run_id
+                })
+                .find_map(|m| {
+                    m.tool_calls
+                        .iter_mut()
+                        .find(|tool| tool.tool_id == call.call_id)
+                })
+            {
+                applied = existing
+                    .observed_through
+                    .is_none_or(|seq| seq < call.observed_through);
+                if applied {
+                    *existing = entry;
+                }
+            } else {
+                messages.push(ChatMessage {
+                    id: format!("intermediate-{run_id}-history:{position}"),
+                    role: "assistant".into(),
+                    content: String::new(),
+                    attachments: Vec::new(),
+                    tool_calls: vec![entry],
+                    is_streaming: false,
+                    is_intermediate: true,
+                    error: None,
+                    model_info: None,
+                    iteration: Some(0),
+                    timestamp,
+                    is_final: false,
+                    text_finalized: true,
+                    agent_id: None,
+                    plan_archive: None,
+                    author_user_id: None,
+                });
+            }
+        });
+        applied
     }
 
     /// Project the run's authoritative end-of-run tool outcomes
@@ -1743,20 +1848,24 @@ impl ChatState {
             return;
         }
         let target_id = format!("assistant-{run_id}");
-        let intermediate_prefix = format!("intermediate-{run_id}-");
         self.messages.update(|msgs| {
             for s in settlements {
                 let status = if s.success { "completed" } else { "failed" };
                 let existing = msgs
                     .iter_mut()
                     .rev()
-                    .filter(|m| m.id == target_id || m.id.starts_with(&intermediate_prefix))
+                    .filter(|m| {
+                        !m.tool_calls.is_empty()
+                            && super::messages::run_id_from_message_id(&m.id) == run_id
+                    })
                     .find_map(|m| m.tool_calls.iter_mut().find(|t| t.tool_id == s.tool_id));
                 if let Some(tc) = existing {
-                    tc.status = status.to_string();
-                    tc.duration_ms = Some(s.duration_ms);
-                    if tc.tool_name.is_empty() {
-                        tc.tool_name.clone_from(&s.tool_name);
+                    if tc.observed_through.is_none() {
+                        tc.status = status.to_string();
+                        tc.duration_ms = Some(s.duration_ms);
+                        if tc.tool_name.is_empty() {
+                            tc.tool_name.clone_from(&s.tool_name);
+                        }
                     }
                 } else if let Some(msg) = msgs.iter_mut().rev().find(|m| m.id == target_id) {
                     msg.tool_calls.push(ToolCallEntry {
@@ -1765,6 +1874,8 @@ impl ChatState {
                         status: status.to_string(),
                         duration_ms: Some(s.duration_ms),
                         started_at_ms: None,
+                        observed_through: None,
+                        delivery_missing: false,
                     });
                 }
             }
@@ -1781,13 +1892,10 @@ impl ChatState {
     /// `ExploreGroup` never reaches `completed`, so the block stays expanded
     /// under an "Exploring…" header for the rest of the session.
     pub fn settle_orphan_tools(&self, run_id: &str) {
-        let target_id = format!("assistant-{run_id}");
-        let intermediate_prefix = format!("intermediate-{run_id}-");
         self.messages.update(|msgs| {
-            for m in msgs
-                .iter_mut()
-                .filter(|m| m.id == target_id || m.id.starts_with(&intermediate_prefix))
-            {
+            for m in msgs.iter_mut().filter(|m| {
+                !m.tool_calls.is_empty() && super::messages::run_id_from_message_id(&m.id) == run_id
+            }) {
                 for tc in m.tool_calls.iter_mut().filter(|t| t.status == "running") {
                     tc.status = TOOL_STATUS_UNKNOWN.to_string();
                 }

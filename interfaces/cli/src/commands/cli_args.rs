@@ -79,6 +79,12 @@ pub enum Commands {
         action: SessionAction,
     },
 
+    /// Inspect and operate the paired Gateway's desktop
+    Desktop {
+        #[command(subcommand)]
+        action: DesktopAction,
+    },
+
     /// Show server information
     Info,
 
@@ -290,6 +296,103 @@ pub enum Commands {
         #[arg(short, long)]
         session: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum DesktopAction {
+    /// Check desktop availability or look up an action receipt
+    Status {
+        #[arg(long, value_name = "ID", requires = "request_id", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        session: Option<String>,
+        #[arg(long, value_name = "ID", requires = "session", value_parser = desktop_request_id)]
+        request_id: Option<String>,
+    },
+    /// Open or close a desktop session
+    Session {
+        #[command(subcommand)]
+        action: DesktopSessionAction,
+    },
+    /// List available windows
+    Windows {
+        #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        session: String,
+    },
+    /// Read accessibility elements for an application or exact window
+    Snapshot {
+        #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        session: String,
+        #[arg(long, value_parser = clap::value_parser!(i32).range(1..))]
+        pid: i32,
+        #[arg(long, value_name = "ID")]
+        window_id: Option<u64>,
+    },
+    /// Perform an accessibility action on an element reference
+    #[command(group(clap::ArgGroup::new("mutation").required(true).args(["action", "value", "stdin"])))]
+    Act {
+        #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        session: String,
+        #[arg(long, value_name = "REF", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        element: String,
+        /// Save this ID to look up the action receipt after a lost response
+        #[arg(long, value_name = "ID", value_parser = desktop_request_id)]
+        request_id: Option<String>,
+        /// Advertised native accessibility action
+        #[arg(long, value_name = "NAME", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        action: Option<String>,
+        /// Set the element value to this text
+        #[arg(long, value_name = "TEXT")]
+        value: Option<String>,
+        /// Read one UTF-8 value from stdin, preserving whitespace
+        #[arg(long)]
+        stdin: bool,
+    },
+    /// Check accessibility predicates in an application or exact window
+    Verify {
+        #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        session: String,
+        #[arg(long, value_parser = clap::value_parser!(i32).range(1..))]
+        pid: i32,
+        #[arg(long, value_name = "ID")]
+        window_id: Option<u64>,
+        /// JSON array of state predicates
+        #[arg(long, value_name = "JSON")]
+        expect: String,
+        #[arg(long, value_name = "MS")]
+        timeout_ms: Option<u64>,
+        #[arg(long, value_name = "COUNT")]
+        stable_samples: Option<u64>,
+    },
+    /// Capture a selected display or a window with an explicit owner PID
+    #[command(group(clap::ArgGroup::new("target").required(true).args(["display_id", "window_id"])))]
+    Screenshot {
+        #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        session: String,
+        #[arg(long, value_name = "ID")]
+        display_id: Option<u32>,
+        #[arg(long, value_name = "ID", requires = "pid")]
+        window_id: Option<u64>,
+        #[arg(long, requires = "window_id", value_parser = clap::value_parser!(i32).range(1..))]
+        pid: Option<i32>,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum DesktopSessionAction {
+    /// Open a session owned by the paired user
+    Open,
+    /// Close a desktop session
+    Close {
+        #[arg(long, value_name = "ID", value_parser = clap::builder::NonEmptyStringValueParser::new())]
+        session: String,
+    },
+}
+
+fn desktop_request_id(id: &str) -> Result<String, &'static str> {
+    if aleph_protocol::desktop_capability::valid_request_id(id) {
+        Ok(id.to_owned())
+    } else {
+        Err("expected 1–128 ASCII letters, digits, dots, underscores or hyphens")
+    }
 }
 
 #[derive(Subcommand)]
@@ -1085,8 +1188,8 @@ pub enum ChannelAction {
         channel_id: String,
         /// The conversation's id in that channel
         peer_id: String,
-        /// `group` (default) or `thread` — exactly as the wire spells them
-        #[arg(long, default_value = "group")]
+        /// Conversation kind. New bindings use `group`.
+        #[arg(long, default_value = "group", value_parser = ["group"])]
         peer_kind: String,
         /// What to call this conversation in listings. Also the right place
         /// for the operator's original spelling: the key components are

@@ -166,6 +166,12 @@ cargo test -p aleph-desktop-windows --test uia_live -- --ignored --nocapture
 
 传入 `window_list` 提供的 HWND 调用 `desktop_ax_snapshot {window_id}`，可选 `pid` 必须与窗口归属一致。仅提供 PID 时，快照返回实际选定窗口的 `window_id`，回读可沿用它。UIA 的 MTA 线程持有原生控件，动作前复核进程、窗口和控件身份。使用元素 `token` 执行 `ax_action` 或 `set_value` 后，重新快照以确认界面变化。 / Pass an exact HWND to `desktop_ax_snapshot`, optionally with its owning PID. A PID-only request returns the selected window ID for readback. The UIA worker retains the native element and validates the process, window, and element before dispatch.
 
+### 配对桌面 CLI / Paired desktop CLI
+
+`aleph desktop windows` 返回完整的 HWND 与 PID。将两者交给 `snapshot` 或 `verify` 可将 AX 读取限定到该窗口。验证会复核窗口所有者和 UIA 根身份，并把不完整证据保留为 `unknown`。按显示器 ID 截图可用，要求所有者验证的 CLI 窗口截图会返回 `window_scope_unsupported`。命令与回执见[桌面 Bridge](DESKTOP_BRIDGE.md)。
+
+Use the full HWND and PID from `aleph desktop windows` for exact-window AX snapshots and verification. Verification rechecks the owner and UIA root identity and reports incomplete evidence as `unknown`. Display capture accepts an explicit display ID. Owner-checked CLI window capture reports `window_scope_unsupported`. See the [desktop Bridge reference](DESKTOP_BRIDGE.md).
+
 ### 2. 子进程一律无控制台窗口
 
 daemon 模式（`--daemon` / 由桌面壳拉起）下 `aleph-server.exe` 自己没有控制台，因此任何

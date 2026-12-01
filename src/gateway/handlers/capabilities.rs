@@ -14,8 +14,7 @@ use aleph_protocol::capability::{
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
-/// Describe the mounted special capability records, including their complete
-/// canonical schemas. This is discovery only; it never invokes a handler.
+/// Describe mounted capability records and their canonical schemas.
 pub async fn handle(request: JsonRpcRequest) -> JsonRpcResponse {
     let params: CapabilityDescribeParams = match parse_params(&request) {
         Ok(params) => params,
@@ -33,47 +32,120 @@ pub async fn handle(request: JsonRpcRequest) -> JsonRpcResponse {
             "capability projection host is not mounted",
         );
     };
-    let (cursor, entries) = host.facade().describe_special(&scope);
-    describe_response(request.id, cursor, entries)
+    describe_mounted(request.id, scope, host).await
 }
 
-fn describe_response(
-    id: Option<Value>,
-    cursor: Cursor,
-    entries: Vec<(CapabilityDescriptor, CapturedSpecialEntry)>,
+async fn describe_mounted(
+    id: Option<serde_json::Value>,
+    scope: Scope,
+    host: &crate::capability::projection_host::ProjectionHost,
 ) -> JsonRpcResponse {
-    let descriptions = entries
+    let (cursor, entries) = host.facade().describe_special(&scope);
+    let mut descriptions = special_descriptions(entries);
+    let channel_cursor = if crate::gateway::caller_identity::caller_is_member() {
+        None
+    } else {
+        host.describe_channels(&scope).await.map(|(cursor, rows)| {
+            descriptions.extend(rows.into_iter().map(|row| {
+                let mut descriptor = wire_descriptor(&row.descriptor);
+                descriptor["state"] = json!(row.state);
+                CapabilityDescription {
+                    descriptor,
+                    schema: row.schema,
+                }
+            }));
+            cursor.0
+        })
+    };
+    encode_descriptions(id, cursor, descriptions, channel_cursor)
+}
+
+fn special_descriptions(
+    entries: Vec<(CapabilityDescriptor, CapturedSpecialEntry)>,
+) -> Vec<CapabilityDescription> {
+    entries
         .into_iter()
         .map(|(descriptor, capture)| CapabilityDescription {
-            // Keep authority-bearing values nested and omit owner/provider
-            // generation. Those values are validated internally, never a
-            // client claim or a discovery response field.
-            descriptor: json!({
-                "id": format!("{}/{}", descriptor.id.namespace, descriptor.id.name),
-                "kind": format!("{:?}", descriptor.kind),
-                "revision": descriptor.revision.0,
-                "schema": {
-                    "version": descriptor.schema.version,
-                    "fingerprint": hex::encode(descriptor.schema.fingerprint),
-                },
-                "lifetime": format!("{:?}", descriptor.lifetime),
-                "facets": {
-                    "callable": descriptor.facets.contains(CapabilityFacet::Callable),
-                    "external_effect": descriptor.facets.contains(CapabilityFacet::ExternalEffect),
-                },
-            }),
+            descriptor: wire_descriptor(&descriptor),
             schema: capture.schema().clone(),
         })
-        .collect::<Vec<_>>();
+        .collect()
+}
+
+fn encode_descriptions(
+    id: Option<Value>,
+    cursor: Cursor,
+    descriptions: Vec<CapabilityDescription>,
+    channel_cursor: Option<u64>,
+) -> JsonRpcResponse {
     match serde_json::to_value(descriptions) {
         Ok(data) => {
-            JsonRpcResponse::success(id, json!({ "capabilities": data, "cursor": cursor.0 }))
+            let mut response = json!({ "capabilities": data, "cursor": cursor.0 });
+            if let Some(cursor) = channel_cursor {
+                response["channel_cursor"] = json!(cursor);
+            }
+            JsonRpcResponse::success(id, response)
         }
         Err(error) => JsonRpcResponse::error(
             id,
             INVALID_PARAMS,
             format!("failed to encode capability descriptions: {error}"),
         ),
+    }
+}
+
+fn wire_descriptor(descriptor: &CapabilityDescriptor) -> serde_json::Value {
+    json!({
+        "id": format!("{}/{}", descriptor.id.namespace, descriptor.id.name),
+        "kind": format!("{:?}", descriptor.kind),
+        "revision": descriptor.revision.0,
+        "schema": {
+            "version": descriptor.schema.version,
+            "fingerprint": hex::encode(descriptor.schema.fingerprint),
+        },
+        "lifetime": format!("{:?}", descriptor.lifetime),
+        "facets": {
+            "callable": descriptor.facets.contains(CapabilityFacet::Callable),
+            "external_effect": descriptor.facets.contains(CapabilityFacet::ExternalEffect),
+        },
+    })
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+    use crate::capability::{ownership::OwnershipTree, projection_host::ProjectionHost};
+    use crate::gateway::{channel::ChannelId, channel_registry::ChannelRegistry};
+    use crate::sync_primitives::Arc;
+
+    #[tokio::test]
+    async fn mounted_webhook_discovery_uses_the_channel_source() {
+        let ownership = Arc::new(OwnershipTree::new());
+        let channels = Arc::new(ChannelRegistry::new().with_webhook_ownership(ownership.clone()));
+        let id = ChannelId::new("qa-webhook-cold");
+        channels
+            .register_webhook(&id, json!({}), false)
+            .await
+            .unwrap();
+        let host = ProjectionHost::mount(Default::default(), ownership);
+        host.mount_channels(channels.clone()).await.unwrap();
+        let scope = Scope {
+            namespace: Some("aleph/gateway/channels".into()),
+            ..Scope::default()
+        };
+        let response = describe_mounted(Some(json!(1)), scope, &host).await;
+        let data = response.result.unwrap();
+        host.close_and_await().await;
+        assert_eq!(
+            data["capabilities"][0]["descriptor"]["id"],
+            "aleph/gateway/channels/qa-webhook-cold"
+        );
+        assert_eq!(data["capabilities"][0]["schema"]["type"], "object");
+        assert!(channels
+            .webhook_mounts()
+            .lookup("/webhook/generic")
+            .await
+            .is_none());
     }
 }
 
@@ -283,7 +355,8 @@ mod tests {
             (old, &old_schema, old_revision, old_cursor),
             (new, &new_schema, new_revision, new_revision),
         ] {
-            let response = describe_response(Some(json!(1)), cursor, records);
+            let response =
+                encode_descriptions(Some(json!(1)), cursor, special_descriptions(records), None);
             let body = response.result.expect("discovery response");
             let entries = body["capabilities"].as_array().expect("capability list");
             assert_eq!(entries.len(), 1, "exclude the ownerless special");
@@ -308,16 +381,26 @@ mod tests {
             );
             assert_eq!(body["cursor"], expected_cursor);
         }
-        let body = describe_response(Some(json!(1)), other_cursor, other_entries)
-            .result
-            .expect("namespace response");
+        let body = encode_descriptions(
+            Some(json!(1)),
+            other_cursor,
+            special_descriptions(other_entries),
+            None,
+        )
+        .result
+        .expect("namespace response");
         assert_eq!(body, json!({"capabilities": [], "cursor": new_revision}));
 
         tools.close();
         let (closed_cursor, closed_entries) = facade.describe_special(&scope);
-        let body = describe_response(Some(json!(1)), closed_cursor, closed_entries)
-            .result
-            .expect("closed Tool source response");
+        let body = encode_descriptions(
+            Some(json!(1)),
+            closed_cursor,
+            special_descriptions(closed_entries),
+            None,
+        )
+        .result
+        .expect("closed Tool source response");
         assert_eq!(body, json!({"capabilities": [], "cursor": new_revision}));
 
         specials.close().expect("close populated Special registry");

@@ -21,7 +21,11 @@ pub async fn handle_doctor_command(
     json: bool,
     only: Vec<String>,
     skip: Vec<String>,
+    tool_operation: Option<String>,
 ) -> CmdResult {
+    if let Some(key) = tool_operation {
+        return read_tool_operation(&key, json).await;
+    }
     let engine = DiagnosticEngine::default_registry()?;
     let posture = if fix {
         Posture::Fix
@@ -47,6 +51,31 @@ pub async fn handle_doctor_command(
     // Exit non-zero when problems remain unresolved (CI / preflight gate).
     if !report.ok() {
         std::process::exit(1);
+    }
+    Ok(())
+}
+
+async fn read_tool_operation(key: &str, json: bool) -> CmdResult {
+    use alephcore::session::store::SqliteEventStore;
+    use alephcore::session::tool_execution::{read_operation_status, ToolOperationReader};
+    use alephcore::session::SessionId;
+
+    let session = SessionId::from_key_string(key).ok_or("invalid operation key")?;
+    let db = alephcore::utils::paths::get_sessions_db_path()?;
+    let conn =
+        rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let status = read_operation_status(
+        &SqliteEventStore::new(conn),
+        &session,
+        ToolOperationReader::Server,
+    )
+    .await?
+    .ok_or("tool operation not found")?;
+    if json {
+        println!("{}", serde_json::to_string(&status)?);
+    } else {
+        println!("Tool execution {:?}", status.execution);
+        println!("Delivery recorded {}", status.delivery_recorded);
     }
     Ok(())
 }

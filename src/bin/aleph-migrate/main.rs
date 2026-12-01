@@ -1,7 +1,7 @@
 #!/usr/bin/env rust
 //! # Aleph Memory Migration CLI
 //!
-//! Tool for migrating Aleph session data from SQLite to Markdown-based storage.
+//! Tool for importing legacy Aleph Raw records and preparing migration session indexes.
 //!
 //! ## Usage
 //!
@@ -12,11 +12,12 @@
 //! # Transform JSON to Markdown
 //! aleph-migrate transform --input export.json --output ~/.aleph/raw/sessions
 //!
-//! # Build metadata.db index
-//! aleph-migrate index --sessions-dir ~/.aleph/raw/sessions --output ~/.aleph/metadata.db
+//! # Build and verify the isolated migration session index
+//! aleph-migrate index
+//! aleph-migrate verify
 //!
-//! # Verify migration integrity
-//! aleph-migrate verify --sessions-dir ~/.aleph/raw/sessions --metadata-db ~/.aleph/metadata.db
+//! # Import individual Raw records into an offline Aleph home
+//! aleph-migrate import-raw --db ~/old.db --aleph-home ~/.aleph
 //! ```
 
 use anyhow::{Context, Result};
@@ -24,13 +25,14 @@ use clap::{Parser, Subcommand};
 use std::path::PathBuf;
 
 mod export;
+mod import_raw;
 mod index;
 mod transform;
 mod verify;
 
 #[derive(Parser)]
 #[command(name = "aleph-migrate")]
-#[command(about = "Migrate Aleph session data from SQLite to Markdown storage", long_about = None)]
+#[command(about = "Import legacy Aleph Raw records and prepare session migration artifacts", long_about = None)]
 #[command(version)]
 struct Cli {
     #[command(subcommand)]
@@ -39,6 +41,17 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
+    /// Import legacy Raw records into an offline Aleph home
+    ImportRaw {
+        /// Read-only legacy SQLite source, defaulting to the pre-ALEPH_HOME location
+        #[arg(long)]
+        db: Option<PathBuf>,
+
+        /// Destination Aleph home, defaulting to the configured ALEPH_HOME
+        #[arg(long)]
+        aleph_home: Option<PathBuf>,
+    },
+
     /// Export sessions from SQLite to JSON
     Export {
         /// Path to old SQLite database
@@ -109,17 +122,17 @@ enum Commands {
         overwrite: bool,
     },
 
-    /// Build metadata.db from Markdown sessions
+    /// Build an isolated migration session index from Markdown sessions
     Index {
         /// Sessions directory to index
         #[arg(long)]
         sessions_dir: Option<PathBuf>,
 
-        /// Output database path
+        /// Output database path (defaults to migration-session-index.db under ALEPH_HOME)
         #[arg(long, short = 'o')]
         output: Option<PathBuf>,
 
-        /// Rebuild FTS5 index even if exists
+        /// Accepted for compatibility. Each new artifact contains a fresh FTS index.
         #[arg(long)]
         rebuild_fts: bool,
     },
@@ -130,7 +143,7 @@ enum Commands {
         #[arg(long)]
         sessions_dir: Option<PathBuf>,
 
-        /// Metadata database path
+        /// Read-only migration session index (defaults to migration-session-index.db under ALEPH_HOME)
         #[arg(long)]
         metadata_db: Option<PathBuf>,
 
@@ -157,6 +170,14 @@ fn main() -> Result<()> {
     let cli = Cli::parse();
 
     match cli.command {
+        Commands::ImportRaw { db, aleph_home } => {
+            import_raw::run_import_raw(
+                expand_path(db.unwrap_or_else(default_legacy_memory_db))?,
+                expand_path(aleph_home.unwrap_or_else(default_aleph_home))?,
+            )
+            .context("Raw import failed")?;
+        }
+
         Commands::Export {
             db,
             output,
@@ -204,7 +225,7 @@ fn main() -> Result<()> {
         } => {
             index::run_index(
                 expand_path(sessions_dir.unwrap_or_else(default_sessions_dir))?,
-                expand_path(output.unwrap_or_else(default_metadata_db))?,
+                expand_path(output.unwrap_or_else(default_session_index_db))?,
                 rebuild_fts,
             )
             .context("Index failed")?;
@@ -219,7 +240,7 @@ fn main() -> Result<()> {
         } => {
             verify::run_verify(
                 expand_path(sessions_dir.unwrap_or_else(default_sessions_dir))?,
-                expand_path(metadata_db.unwrap_or_else(default_metadata_db))?,
+                expand_path(metadata_db.unwrap_or_else(default_session_index_db))?,
                 original_db.map(expand_path).transpose()?,
                 fix,
                 remove_orphans,
@@ -262,9 +283,9 @@ fn default_attachments_dir() -> PathBuf {
     default_aleph_home().join("raw").join("attachments")
 }
 
-/// The metadata index of the current layout.
-fn default_metadata_db() -> PathBuf {
-    default_aleph_home().join("metadata.db")
+/// The standalone session migration index.
+fn default_session_index_db() -> PathBuf {
+    default_aleph_home().join("migration-session-index.db")
 }
 
 /// Expand ~ and environment variables in paths
@@ -313,7 +334,23 @@ mod tests {
             default_attachments_dir(),
             root.join("raw").join("attachments")
         );
-        assert_eq!(default_metadata_db(), root.join("metadata.db"));
+        assert_eq!(
+            default_session_index_db(),
+            root.join("migration-session-index.db")
+        );
+        let index = Cli::try_parse_from(["aleph-migrate", "index"]).unwrap();
+        let verify = Cli::try_parse_from(["aleph-migrate", "verify"]).unwrap();
+        assert!(matches!(
+            index.command,
+            Commands::Index { output: None, .. }
+        ));
+        assert!(matches!(
+            verify.command,
+            Commands::Verify {
+                metadata_db: None,
+                ..
+            }
+        ));
 
         let cli = Cli::try_parse_from(["aleph-migrate", "export"]).unwrap();
         assert!(matches!(cli.command, Commands::Export { db: None, .. }));

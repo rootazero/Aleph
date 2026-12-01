@@ -1,5 +1,5 @@
 use super::{
-    channel_handlers, discord_panel_handlers, session_handlers, Arc, ChannelRegistry, GatewayServer,
+    Arc, ChannelRegistry, GatewayServer, channel_handlers, discord_panel_handlers, session_handlers,
 };
 
 // ─── register_session_handlers ───────────────────────────────────────────────
@@ -315,7 +315,8 @@ pub(in crate::commands::start) fn register_channel_handlers(
         channel_handlers::handle_create,
         channel_registry,
         app_config,
-        vault
+        vault,
+        policy
     );
     register_handler!(
         server,

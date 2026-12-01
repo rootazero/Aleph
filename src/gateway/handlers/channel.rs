@@ -4,16 +4,18 @@
 
 use crate::sync_primitives::Arc;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tracing::debug;
 
 use tokio::sync::RwLock;
 
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
-use crate::gateway::channel::{ChannelId, ChannelInfo, ChannelStatus, OutboundMessage};
-use crate::gateway::channel_policy::{parse_channel_activation_policy, ChannelPolicyProjection};
+use crate::gateway::channel::{
+    ChannelError, ChannelId, ChannelInfo, ChannelStatus, OutboundMessage,
+};
+use crate::gateway::channel_policy::{ChannelPolicyProjection, parse_channel_activation_policy};
 use crate::gateway::channel_registry::{ChannelRegistry, ChannelStatusSummary};
-use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
+use crate::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse};
 use crate::gateway::security::SharedTokenManager;
 use crate::{ChannelInstanceConfig, Config};
 
@@ -513,11 +515,39 @@ pub async fn handle_start(
     let mut runtime_config = declared_config.clone();
     inject_channel_secrets(channel_id.as_str(), &mut runtime_config, &vault);
 
+    if channel_type == "webhook" {
+        let (config, pair_loop) =
+            match parse_channel_activation_policy(&channel_type, &runtime_config, &declared_config)
+            {
+                Ok(policy) => policy,
+                Err(error) => {
+                    return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string());
+                }
+            };
+        let activation_id = channel_id.clone();
+        return match registry
+            .start_configured_webhook(&channel_id, runtime_config, move || {
+                policy.set_activation(activation_id.as_str(), config, pair_loop);
+            })
+            .await
+        {
+            Ok(()) => JsonRpcResponse::success(
+                request.id,
+                json!({"channel_id": channel_id.as_str(), "status": "started"}),
+            ),
+            Err(error) => JsonRpcResponse::error(
+                request.id,
+                INTERNAL_ERROR,
+                format!("Failed to start channel: {error}"),
+            ),
+        };
+    }
+
     let activation_policy = if config_only {
         match parse_channel_activation_policy(&channel_type, &runtime_config, &declared_config) {
             Ok(policy) => Some(policy),
             Err(error) => {
-                return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string())
+                return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string());
             }
         }
     } else {
@@ -531,7 +561,7 @@ pub async fn handle_start(
         // Re-attach ToolCatalog for telegram channels so slash commands are registered
         if channel_type == "telegram" {
             use crate::gateway::interfaces::telegram::{
-                parse_telegram_channel_config, TelegramChannel,
+                TelegramChannel, parse_telegram_channel_config,
             };
             if let Ok(tg_config) = parse_telegram_channel_config(runtime_config) {
                 let mut tg_channel = TelegramChannel::new(channel_id.as_str(), tg_config);
@@ -757,6 +787,14 @@ pub async fn handle_send(
                 "sent": true,
             }),
         ),
+        Err(crate::gateway::channel::ChannelError::DeliveryIndeterminate) => {
+            JsonRpcResponse::error_with_data(
+                request.id,
+                INTERNAL_ERROR,
+                "Failed to send message: Delivery outcome is indeterminate",
+                json!({"delivery_outcome": "indeterminate"}),
+            )
+        }
         Err(e) => JsonRpcResponse::error(
             request.id,
             INTERNAL_ERROR,
@@ -773,6 +811,7 @@ pub async fn handle_create(
     registry: Arc<ChannelRegistry>,
     app_config: Arc<RwLock<Config>>,
     vault: Arc<SharedTokenManager>,
+    policy: Arc<ChannelPolicyProjection>,
 ) -> JsonRpcResponse {
     let params = match &request.params {
         Some(Value::Object(map)) => map,
@@ -864,6 +903,48 @@ pub async fn handle_create(
         }
     }
 
+    if channel_type == "webhook" {
+        let mut runtime_config = config.clone();
+        inject_channel_secrets(&id, &mut runtime_config, &vault);
+        let result = if disabled {
+            registry
+                .register_webhook(&channel_id, runtime_config, false)
+                .await
+                .map(|_| "disabled")
+        } else {
+            match parse_channel_activation_policy(&channel_type, &runtime_config, &config) {
+                Ok((config, pair_loop)) => {
+                    match registry
+                        .register_webhook(&channel_id, runtime_config, true)
+                        .await
+                    {
+                        Ok(_) => {
+                            policy.set_activation(channel_id.as_str(), config, pair_loop);
+                            registry
+                                .start_channel(&channel_id)
+                                .await
+                                .map(|()| "started")
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                Err(error) => Err(ChannelError::ConfigError(error.to_string())),
+            }
+        };
+        return match result {
+            Ok(status) => JsonRpcResponse::success(
+                request.id,
+                json!({"id": id, "type": channel_type, "status": status}),
+            ),
+            Err(error) => JsonRpcResponse::success(
+                request.id,
+                json!({
+                    "id": id, "type": channel_type, "status": "created_but_start_failed", "error": error.to_string(),
+                }),
+            ),
+        };
+    }
+
     if disabled {
         return JsonRpcResponse::success(
             request.id,
@@ -947,7 +1028,7 @@ pub async fn handle_delete(
     debug!("Handling channel.delete: id={}", id);
 
     // Check if channel exists in registry or config
-    let in_registry = registry.get(&channel_id).await.is_some();
+    let in_registry = registry.contains(&channel_id).await;
     let in_config = {
         let cfg = app_config.read().await;
         cfg.channels.contains_key(&id)
@@ -963,8 +1044,13 @@ pub async fn handle_delete(
 
     // Stop and unregister from registry (if present)
     if in_registry {
-        let _ = registry.stop_channel(&channel_id).await;
-        let _ = registry.unregister(&channel_id).await;
+        if let Err(error) = registry.remove_managed_channel(&channel_id).await {
+            return JsonRpcResponse::error(
+                request.id,
+                INTERNAL_ERROR,
+                format!("Failed to remove channel: {error}"),
+            );
+        }
     }
 
     // Remove from app config and persist to disk
@@ -1048,6 +1134,7 @@ mod tests {
             registry.clone(),
             config.clone(),
             vault.clone(),
+            Arc::new(ChannelPolicyProjection::default()),
         )
         .await;
         assert_eq!(created.result.unwrap()["status"], "disabled");
@@ -1057,6 +1144,7 @@ mod tests {
             registry.clone(),
             config.clone(),
             vault.clone(),
+            Arc::new(ChannelPolicyProjection::default()),
         )
         .await;
         assert!(duplicate.error.is_some());
@@ -1195,6 +1283,7 @@ mod tests {
                 registry.clone(),
                 config.clone(),
                 vault.clone(),
+                Arc::new(ChannelPolicyProjection::default()),
             )
         };
         let flat = json!({"enabled": false, "bot_token": "12345:fixture"});

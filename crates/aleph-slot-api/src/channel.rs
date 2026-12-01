@@ -87,6 +87,9 @@ pub enum ChannelError {
     #[error("Send failed: {0}")]
     SendFailed(String),
 
+    #[error("Delivery outcome is indeterminate")]
+    DeliveryIndeterminate,
+
     #[error("Receive failed: {0}")]
     ReceiveFailed(String),
 
@@ -950,6 +953,10 @@ pub trait Channel: Send + Sync {
     ///    channel reports `Connected` while deaf, which is exactly the
     ///    advertised-but-disabled failure this design removed.
     fn webhook_handler(&self) -> Option<Arc<dyn WebhookHandler>> {
+        None
+    }
+
+    fn transport_exit(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
         None
     }
 

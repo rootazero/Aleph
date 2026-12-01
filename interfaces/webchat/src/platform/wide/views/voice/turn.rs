@@ -1,3 +1,6 @@
+use aleph_protocol::panel_voice::VoiceStreamCompletion;
+use futures::channel::oneshot;
+
 use crate::state::sessions::{VoiceReceipt, VoiceRunEnd};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -20,7 +23,9 @@ pub(super) struct VoiceTurn {
     pub frame_requests: usize,
     pub frame_loss: bool,
     pub capture_sealed: bool,
-    pub frame_drain: Option<futures::channel::oneshot::Sender<()>>,
+    pub frame_drain: Option<oneshot::Sender<()>>,
+    finish_started: bool,
+    completion: Option<oneshot::Sender<VoiceStreamCompletion>>,
     pub receipt: Option<VoiceReceipt>,
     pub run: Option<String>,
     pub terminal: Option<VoiceRunEnd>,
@@ -65,20 +70,56 @@ impl VoiceTurn {
         true
     }
 
+    pub fn await_stream_completion(
+        &mut self,
+        token: TurnToken,
+    ) -> Option<(String, oneshot::Receiver<VoiceStreamCompletion>)> {
+        if !self.owns(token)
+            || self.recognizing()
+            || self.finish_started
+            || !self.capture_sealed
+            || self.frame_loss
+            || self.frame_requests != 0
+        {
+            return None;
+        }
+        let id = self.stream_id.clone()?;
+        let (complete, result) = oneshot::channel();
+        self.finish_started = true;
+        self.completion = Some(complete);
+        Some((id, result))
+    }
+
+    pub fn observe_stream_terminal(&mut self, id: &str, outcome: VoiceStreamCompletion) {
+        if self.stream_id.as_deref() != Some(id) || self.recognizing() {
+            return;
+        }
+        if self.finish_started {
+            if let Some(complete) = self.completion.take() {
+                let _ = complete.send(outcome);
+            }
+        } else {
+            self.frame_loss = true;
+            if let Some(wake) = self.frame_drain.take() {
+                let _ = wake.send(());
+            }
+        }
+    }
+
     pub fn finish_recognition(
         &mut self,
         token: TurnToken,
-        usable_preview: bool,
-        stream_intact: bool,
+        confirmed: bool,
     ) -> Option<RecognitionPath> {
         if !self.owns(token) || self.recognizing() {
             return None;
         }
-        let path = if usable_preview && stream_intact {
+        let path = if confirmed {
             RecognitionPath::Streaming
         } else {
             RecognitionPath::Batch
         };
+        self.completion = None;
         self.recognition = Some(path);
         Some(path)
     }
@@ -133,10 +174,10 @@ mod tests {
         let token = turn.begin(1);
         assert!(!turn.begin_send(token));
         assert_eq!(
-            turn.finish_recognition(token, true, true),
+            turn.finish_recognition(token, true),
             Some(RecognitionPath::Streaming)
         );
-        assert_eq!(turn.finish_recognition(token, false, false), None);
+        assert_eq!(turn.finish_recognition(token, false), None);
         assert!(turn.begin_send(token));
         assert!(!turn.begin_send(token));
     }
@@ -145,7 +186,7 @@ mod tests {
     fn revocation_releases_once_and_late_receipt_cannot_replace_successor() {
         let mut turn = VoiceTurn::default();
         let token = turn.begin(1);
-        turn.finish_recognition(token, false, false).unwrap();
+        turn.finish_recognition(token, false).unwrap();
         assert!(turn.begin_send(token));
         assert!(turn.accept_run(token, "first".into(), None));
         let revoked = turn.invalidate();
@@ -167,23 +208,50 @@ mod tests {
     }
 
     #[test]
-    fn unhealthy_stream_falls_back_once() {
-        for (preview, intact) in [(false, true), (true, false), (false, false)] {
-            let mut turn = VoiceTurn::default();
-            let token = turn.begin(9);
-            assert_eq!(
-                turn.finish_recognition(token, preview, intact),
-                Some(RecognitionPath::Batch)
-            );
-            assert_eq!(turn.finish_recognition(token, true, true), None);
-        }
+    fn unhealthy_stream_falls_back_once_and_ignores_a_late_result() {
+        let mut turn = VoiceTurn::default();
+        let token = turn.begin(9);
+        turn.stream_id = Some("audio".into());
+        assert!(turn.seal_capture());
+        turn.frame_requests = 1;
+        assert!(turn.await_stream_completion(token).is_none());
+        assert_eq!(
+            turn.finish_recognition(token, false),
+            Some(RecognitionPath::Batch)
+        );
+        turn.observe_stream_terminal(
+            "audio",
+            VoiceStreamCompletion::Confirmed {
+                text: "late".into(),
+            },
+        );
+        assert_eq!(turn.finish_recognition(token, true), None);
+        assert!(turn.begin_send(token));
+        assert!(!turn.begin_send(token));
+    }
+
+    #[test]
+    fn completion_is_available_before_the_finish_rpc_reply() {
+        let mut turn = VoiceTurn::default();
+        let token = turn.begin(2);
+        turn.stream_id = Some("mine".into());
+        assert!(turn.seal_capture());
+        let (_, mut receipt) = turn.await_stream_completion(token).unwrap();
+        turn.observe_stream_terminal("old", VoiceStreamCompletion::Failed);
+        assert_eq!(receipt.try_recv().unwrap(), None);
+        let proof = VoiceStreamCompletion::Confirmed {
+            text: "final tail".into(),
+        };
+        turn.observe_stream_terminal("mine", proof.clone());
+        turn.observe_stream_terminal("mine", VoiceStreamCompletion::Failed);
+        assert_eq!(receipt.try_recv().unwrap(), Some(proof));
     }
 
     #[test]
     fn terminal_must_match_the_owned_run() {
         let mut turn = VoiceTurn::default();
         let token = turn.begin(1);
-        turn.finish_recognition(token, true, true).unwrap();
+        turn.finish_recognition(token, true).unwrap();
         assert!(turn.begin_send(token));
         assert!(turn.accept_run(token, "mine".into(), None));
         turn.observe_terminal("other", VoiceRunEnd::Failed);

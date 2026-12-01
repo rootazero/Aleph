@@ -142,6 +142,12 @@ pub(crate) struct MicSession {
     analyser: web_sys::AnalyserNode,
     tap: CaptureTap,
     _source: web_sys::MediaStreamAudioSourceNode,
+    track_end_handlers: RefCell<
+        Vec<(
+            web_sys::MediaStreamTrack,
+            Closure<dyn FnMut(web_sys::Event)>,
+        )>,
+    >,
     rms_buf: RefCell<Vec<u8>>,
     sample_rate: u32,
     cap: Rc<RefCell<Capture>>,
@@ -168,6 +174,8 @@ pub(crate) enum MicError {
     /// Any other DOMException, carrying its `name: message` verbatim so the
     /// real cause is never hidden.
     Other(String),
+    /// The exact input track ended while the immersive session was active.
+    DeviceEnded,
 }
 
 /// Is the Panel running inside the native desktop shell? The shell injects
@@ -226,6 +234,7 @@ impl MicError {
             Self::NotReadable => t_string!(i18n, voice.mic_not_readable).to_string(),
             Self::Unsupported => t_string!(i18n, voice.mic_unsupported).to_string(),
             Self::AudioContext => t_string!(i18n, voice.mic_audio_context).to_string(),
+            Self::DeviceEnded => t_string!(i18n, voice.mic_ended).to_string(),
             Self::Other(s) => t_string!(i18n, voice.mic_other, error = s.clone()).to_string(),
         }
     }
@@ -367,6 +376,7 @@ impl MicSession {
             analyser,
             tap,
             _source: source,
+            track_end_handlers: RefCell::new(Vec::new()),
             rms_buf: RefCell::new(vec![0u8; 1024]),
             sample_rate,
             cap,
@@ -393,6 +403,43 @@ impl MicSession {
         let mut c = self.cap.borrow_mut();
         let pre: Vec<f32> = c.preroll.iter().copied().collect();
         c.segment = Some(pre);
+    }
+
+    pub(crate) fn set_ended_handler(&self, callback: impl Fn() + 'static) -> bool {
+        let callback: Rc<dyn Fn()> = Rc::new(callback);
+        for track in &self.tracks {
+            let notify = Rc::clone(&callback);
+            let handler = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+                let notify = Rc::clone(&notify);
+                // Teardown owns this closure. Let the JS callback return first.
+                spawn_local(async move { notify() });
+            });
+            if track
+                .add_event_listener_with_callback("ended", handler.as_ref().unchecked_ref())
+                .is_err()
+            {
+                return false;
+            }
+            self.track_end_handlers
+                .borrow_mut()
+                .push((track.clone(), handler));
+            if track.ready_state() == web_sys::MediaStreamTrackState::Ended {
+                return false;
+            }
+        }
+        !self.tracks.is_empty()
+    }
+
+    pub(crate) fn segment_active(&self) -> bool {
+        self.cap.borrow().segment.is_some()
+    }
+
+    pub(crate) fn segment_limit_reached(&self) -> bool {
+        let capture = self.cap.borrow();
+        capture
+            .segment
+            .as_ref()
+            .is_some_and(|segment| segment.len() >= capture.max_segment)
     }
 
     /// Drop the in-flight segment (VAD decided it was a noise blip).
@@ -428,12 +475,7 @@ impl MicSession {
         }
     }
 
-    /// Begin emitting streaming frames from the live tap, seeded with the
-    /// pre-roll ring. The seed matters most after a barge-in: the user is
-    /// already mid-word when the fresh backend stream opens, and without the
-    /// ring the utterance onset is clipped — the same "hello -> lo" bug the
-    /// batch path solved by seeding segments. In the quiet re-entry case the
-    /// ring holds ~320 ms of silence, which the backend VAD ignores.
+    /// Use the retained segment's exact pre-roll, then accept audio alongside it.
     ///
     /// Called *before* `voice.stream.start` resolves, so frames produced during
     /// the open land in `pending` and are flushed by [`Self::set_frame_sink`].
@@ -443,7 +485,7 @@ impl MicSession {
         let mut c = self.cap.borrow_mut();
         c.streaming = true;
         c.pending_lost = false;
-        let pre: Vec<f32> = c.preroll.iter().copied().collect();
+        let pre = c.segment.clone().unwrap_or_default();
         c.frame_accum = pre;
     }
 
@@ -484,6 +526,10 @@ impl MicSession {
         let _ = self._source.disconnect();
         // Stop the exact handles returned by getUserMedia. Re-querying the
         // stream during teardown can yield different track objects in WKWebView.
+        for (track, handler) in self.track_end_handlers.borrow_mut().drain(..) {
+            let _ = track
+                .remove_event_listener_with_callback("ended", handler.as_ref().unchecked_ref());
+        }
         for track in &self.tracks {
             track.stop();
         }
@@ -517,18 +563,16 @@ fn ingest_pcm(cap: &Rc<RefCell<Capture>>, data: &[f32], sample_rate: u32, frame_
         }
         c.preroll.push_back(s);
     }
-    let mc = c.max_segment;
+    let accepted_len = c.segment.as_ref().map_or(0, |segment| {
+        shared_ui_logic::voice::bounded_capture_len(segment.len(), data.len(), c.max_segment)
+    });
     if let Some(seg) = c.segment.as_mut() {
-        let remaining = mc.saturating_sub(seg.len());
-        seg.extend_from_slice(&data[..remaining.min(data.len())]);
+        seg.extend_from_slice(&data[..accepted_len]);
     }
-    // Streaming tap: accumulate device-rate samples, then emit fixed ~200 ms
-    // frames resampled to 16 kHz s16le. Independent of the batch WAV segment
-    // above (which is the fallback path).
-    if !c.streaming {
+    if !c.streaming || accepted_len == 0 {
         return;
     }
-    c.frame_accum.extend_from_slice(data);
+    c.frame_accum.extend_from_slice(&data[..accepted_len]);
     // Drain whole chunks; draining in a loop is robust to batch sizes larger
     // than one chunk (the worklet delivers ~85 ms batches, but a stalled main
     // thread can queue several).
@@ -761,6 +805,8 @@ enum Playing {
         el: web_sys::HtmlAudioElement,
         url: Option<String>,
         _on_ended: Closure<dyn FnMut()>,
+        _on_playing: Closure<dyn FnMut(web_sys::Event)>,
+        _on_error: Closure<dyn FnMut(web_sys::Event)>,
     },
 }
 
@@ -779,6 +825,8 @@ impl Playing {
                 ref el, ref url, ..
             } => {
                 el.set_onended(None);
+                el.set_onplaying(None);
+                el.set_onerror(None);
                 let _ = el.pause();
                 el.set_src("");
                 if let Some(url) = url {
@@ -939,7 +987,7 @@ impl TtsPlayer {
     }
 
     fn finish_clip(self: &Rc<Self>, dash: DashboardState, epoch: u64) {
-        if !self.is_current(epoch) {
+        if !self.is_current(epoch) || !*self.playing.borrow() {
             return;
         }
         if let Some(clip) = self.current.borrow_mut().take() {
@@ -947,6 +995,13 @@ impl TtsPlayer {
         }
         *self.playing.borrow_mut() = false;
         self.pump(dash);
+    }
+
+    fn notify_first_audio(&self) {
+        if !*self.started_any.borrow() {
+            *self.started_any.borrow_mut() = true;
+            (self.on_first_audio)();
+        }
     }
 
     fn is_current(&self, playback_epoch: u64) -> bool {
@@ -968,7 +1023,11 @@ impl TtsPlayer {
             return;
         };
         *self.playing.borrow_mut() = true;
-        let my_epoch = *self.epoch.borrow();
+        let my_epoch = {
+            let mut epoch = self.epoch.borrow_mut();
+            *epoch += 1;
+            *epoch
+        };
         let this = Rc::clone(self);
         spawn_local(async move {
             // Single attempt — NO same-provider retry. A serial retry only
@@ -984,14 +1043,7 @@ impl TtsPlayer {
             if !this.is_current(my_epoch) {
                 return;
             }
-            // Leave "thinking" the instant the first chunk is ready to DELIVER,
-            // whether or not its audio synthesized. The caption shows the text
-            // either way, so a TTS failure must not pin the phase at Processing
-            // while the reply is already on screen (the "status stuck at thinking" bug).
-            if !*this.started_any.borrow() {
-                *this.started_any.borrow_mut() = true;
-                (this.on_first_audio)();
-            }
+            // Captions are independent of playback and remain available on failure.
             (this.on_sentence)(sentence);
             match audio {
                 Some(audio) => this.play_then_pump(dash, audio, my_epoch),
@@ -1075,6 +1127,9 @@ impl TtsPlayer {
         if !self.is_current(my_epoch) {
             return true;
         }
+        if g.ctx.state() != web_sys::AudioContextState::Running {
+            return false;
+        }
         let Ok(node) = g.ctx.create_buffer_source() else {
             return false;
         };
@@ -1100,6 +1155,7 @@ impl TtsPlayer {
             return false;
         }
         *self.current.borrow_mut() = Some(clip);
+        self.notify_first_audio();
         true
     }
 
@@ -1115,18 +1171,18 @@ impl TtsPlayer {
         revoke: bool,
         my_epoch: u64,
     ) {
+        if !self.is_current(my_epoch) {
+            if let Some(url) = src.filter(|_| revoke) {
+                let _ = web_sys::Url::revoke_object_url(&url);
+            }
+            return;
+        }
         let Some(src) = src else {
             *self.playing.borrow_mut() = false;
             self.pump(dash);
             return;
         };
         let url = revoke.then(|| src.clone());
-        if !self.is_current(my_epoch) {
-            if let Some(url) = url {
-                let _ = web_sys::Url::revoke_object_url(&url);
-            }
-            return;
-        }
         let Ok(audio_el) = web_sys::HtmlAudioElement::new_with_src(&src) else {
             if let Some(u) = url {
                 let _ = web_sys::Url::revoke_object_url(&u);
@@ -1136,12 +1192,33 @@ impl TtsPlayer {
             return;
         };
         let on_ended = self.on_clip_ended(dash, my_epoch);
+        let player = Rc::downgrade(self);
+        let on_playing = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            if let Some(player) = player.upgrade() {
+                if player.is_current(my_epoch) {
+                    player.notify_first_audio();
+                }
+            }
+        });
+        let player = Rc::downgrade(self);
+        let on_error = Closure::<dyn FnMut(web_sys::Event)>::new(move |_| {
+            let player = player.clone();
+            spawn_local(async move {
+                if let Some(player) = player.upgrade() {
+                    player.finish_clip(dash, my_epoch);
+                }
+            });
+        });
         audio_el.set_onended(Some(on_ended.as_ref().unchecked_ref()));
+        audio_el.set_onplaying(Some(on_playing.as_ref().unchecked_ref()));
+        audio_el.set_onerror(Some(on_error.as_ref().unchecked_ref()));
         let playback = audio_el.play();
         *self.current.borrow_mut() = Some(Playing::Element {
             el: audio_el,
             url,
             _on_ended: on_ended,
+            _on_playing: on_playing,
+            _on_error: on_error,
         });
         let this = Rc::clone(self);
         match playback {
@@ -1195,8 +1272,8 @@ mod frame_tests {
         Rc::new(RefCell::new(Capture {
             preroll: VecDeque::new(),
             preroll_cap: (16_000.0 * PREROLL_MS / 1000.0) as usize,
-            segment: None,
-            max_segment: 0,
+            segment: Some(Vec::new()),
+            max_segment: 480_000,
             streaming: true,
             frame_accum: Vec::new(),
             on_frame: None,
@@ -1268,7 +1345,7 @@ mod frame_tests {
         assert!(!seal_capture_stream(&capture, 16_000));
         assert_eq!(
             &*delivered.borrow(),
-            &[wav::base64_encode(&f32_to_s16le(&[0.25; 5]))]
+            &[wav::base64_encode(&f32_to_s16le(&[0.25; 2]))]
         );
     }
 

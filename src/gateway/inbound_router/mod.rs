@@ -23,6 +23,8 @@ use crate::sync_primitives::Arc;
 use std::collections::HashMap;
 use std::time::Duration;
 use tokio::sync::{Mutex, broadcast};
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
 use tracing::{error, info, warn};
 
 use super::agent_instance::AgentRegistry;
@@ -83,6 +85,7 @@ fn normalize_phone(phone: &str) -> String {
 pub struct InboundMessageRouter {
     pub(super) channel_registry: Arc<ChannelRegistry>,
     pub(super) pairing_store: Arc<dyn PairingStore>,
+    pub(super) security_store: Option<Arc<crate::gateway::security::SecurityStore>>,
     pub(super) config: RoutingConfig,
     pub(super) channel_policy: Arc<ChannelPolicyProjection>,
     /// Agent registry for looking up agent instances
@@ -168,6 +171,7 @@ impl InboundMessageRouter {
         Self {
             channel_registry,
             pairing_store,
+            security_store: None,
             config,
             channel_policy: Arc::new(ChannelPolicyProjection::default()),
             agent_registry: None,
@@ -212,6 +216,15 @@ impl InboundMessageRouter {
         router.agent_registry = Some(agent_registry);
         router.execution_adapter = Some(execution_adapter);
         router
+    }
+
+    /// Set the user authority used to validate linked channel senders.
+    pub fn with_security_store(
+        mut self,
+        store: Arc<crate::gateway::security::SecurityStore>,
+    ) -> Self {
+        self.security_store = Some(store);
+        self
     }
 
     /// Set the workspace manager for channel-level active agent lookup
@@ -389,13 +402,16 @@ impl InboundMessageRouter {
 
     /// Start consuming inbound messages
     pub async fn start(self: Arc<Self>) -> Option<tokio::task::JoinHandle<()>> {
+        self.start_with_shutdown(CancellationToken::new()).await
+    }
+
+    /// Start the loop with a shutdown signal owned by the caller.
+    pub async fn start_with_shutdown(
+        self: Arc<Self>,
+        shutdown: CancellationToken,
+    ) -> Option<tokio::task::JoinHandle<()>> {
         let rx = self.channel_registry.take_inbound_receiver()?;
-
-        let handle = tokio::spawn(async move {
-            self.run_loop(rx).await;
-        });
-
-        Some(handle)
+        Some(tokio::spawn(self.run_loop(rx, shutdown)))
     }
 
     /// Admit an inbound message to the coalescer, or bypass it.
@@ -419,8 +435,13 @@ impl InboundMessageRouter {
     }
 
     /// Main message processing loop
-    async fn run_loop(self: Arc<Self>, mut rx: broadcast::Receiver<InboundMessage>) {
+    async fn run_loop(
+        self: Arc<Self>,
+        mut rx: broadcast::Receiver<InboundMessage>,
+        shutdown: CancellationToken,
+    ) {
         info!("InboundMessageRouter started");
+        let mut workers = JoinSet::new();
 
         let has_coalescer = self.coalescer.is_some();
 
@@ -432,6 +453,9 @@ impl InboundMessageRouter {
 
             loop {
                 tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => break,
+                    joined = workers.join_next(), if !workers.is_empty() => log_worker_exit(joined),
                     msg = rx.recv() => {
                         match msg {
                             Ok(msg) => {
@@ -448,7 +472,7 @@ impl InboundMessageRouter {
                                     let immediate = self.admit_to_coalescer(msg);
                                     for flushed in immediate {
                                         let router = self.clone();
-                                        tokio::spawn(async move {
+                                        workers.spawn(async move {
                                             if let Err(e) = router.handle_message(flushed).await {
                                                 error!("Failed to handle coalesced message: {}", e);
                                             }
@@ -471,7 +495,7 @@ impl InboundMessageRouter {
                             let flushed = coalescer.tick();
                             for msg in flushed {
                                 let router = self.clone();
-                                tokio::spawn(async move {
+                                workers.spawn(async move {
                                     if let Err(e) = router.handle_message(msg).await {
                                         error!("Failed to handle coalesced message: {}", e);
                                     }
@@ -501,7 +525,16 @@ impl InboundMessageRouter {
         } else {
             // No coalescer — original direct-dispatch path (backward compatible)
             loop {
-                let msg = match rx.recv().await {
+                let received = tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => break,
+                    joined = workers.join_next(), if !workers.is_empty() => {
+                        log_worker_exit(joined);
+                        continue;
+                    }
+                    received = rx.recv() => received,
+                };
+                let msg = match received {
                     Ok(msg) => msg,
                     // Lagged = frames dropped but the stream is still live;
                     // only Closed terminates the router loop.
@@ -519,7 +552,7 @@ impl InboundMessageRouter {
                 }
 
                 let router = self.clone();
-                tokio::spawn(async move {
+                workers.spawn(async move {
                     let (reply_channel, reply_conversation) =
                         (msg.channel_id.clone(), msg.conversation_id.clone());
                     if let Err(e) = router.handle_message(msg).await {
@@ -556,6 +589,10 @@ impl InboundMessageRouter {
             }
         }
 
+        drop(rx);
+        while let Some(joined) = workers.join_next().await {
+            log_worker_exit(Some(joined));
+        }
         info!("InboundMessageRouter stopped");
     }
 
@@ -1602,6 +1639,12 @@ impl InboundMessageRouter {
     }
 }
 
+fn log_worker_exit(joined: Option<Result<(), tokio::task::JoinError>>) {
+    if let Some(Err(error)) = joined {
+        error!(%error, "Inbound message worker failed");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1845,6 +1888,105 @@ mod tests {
                 assert!(ctx.is_authorized);
             }
         }
+    }
+
+    #[tokio::test]
+    async fn channel_admission_distinguishes_unlinked_inactive_and_failed_lookup() {
+        use crate::gateway::inbound_context::{InboundContext, ReplyRoute};
+        use crate::gateway::interfaces::telegram::{TelegramChannel, TelegramConfigV2};
+        use crate::gateway::security::{
+            SecurityStore,
+            store::{UserRole, UserStatus},
+        };
+        use crate::routing::session_key::SessionKey;
+
+        let config: TelegramConfigV2 = serde_json::from_value(serde_json::json!({
+            "accounts": [
+                {"id": "bot", "bot_token": "1:fixture", "dm_policy": "open"},
+                {"id": "paired", "bot_token": "2:fixture", "dm_policy": "pairing"}
+            ]
+        }))
+        .unwrap();
+        let registry = Arc::new(ChannelRegistry::new());
+        registry
+            .register(Box::new(TelegramChannel::new("telegram", config)))
+            .await;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("pairing.db");
+        let pairing = Arc::new(SqlitePairingStore::new(&path).unwrap());
+        let users = Arc::new(SecurityStore::in_memory().unwrap());
+        let router = InboundMessageRouter::new(registry, pairing.clone(), RoutingConfig::default())
+            .with_security_store(users.clone());
+        let context = |account| {
+            let mut message = cb_message();
+            message.sender_id = UserId::new("42");
+            message.raw = Some(serde_json::json!({"_aleph_telegram_account": account}));
+            let route =
+                ReplyRoute::new(message.channel_id.clone(), message.conversation_id.clone());
+            InboundContext::new(message, route, SessionKey::ephemeral("channel-user"))
+        };
+        assert!(
+            router
+                .check_permission(context("bot"))
+                .await
+                .unwrap()
+                .sender_user_id
+                .is_none()
+        );
+
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+                "INSERT INTO approved_senders (channel, sender_id, approved_at)
+                 VALUES ('telegram', '42', '2026-01-01T00:00:00Z')",
+                [],
+            )
+            .unwrap();
+        assert!(
+            router
+                .check_permission(context("paired"))
+                .await
+                .unwrap()
+                .sender_user_id
+                .is_none()
+        );
+
+        users
+            .create_user("u-alice", "Alice", UserRole::Member)
+            .unwrap();
+        let (code, _) = pairing
+            .upsert("telegram", "42", Default::default())
+            .await
+            .unwrap();
+        pairing
+            .approve("telegram", &code, Some("u-alice"))
+            .await
+            .unwrap();
+        assert_eq!(
+            router
+                .check_permission(context("paired"))
+                .await
+                .unwrap()
+                .sender_user_id
+                .as_deref(),
+            Some("u-alice")
+        );
+        users
+            .update_user("u-alice", None, None, Some(UserStatus::Deactivated))
+            .unwrap();
+        assert!(matches!(
+            router.check_permission(context("bot")).await,
+            Err(RoutingError::PermissionDenied(_))
+        ));
+
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch("DROP TABLE approved_senders")
+            .unwrap();
+        assert!(matches!(
+            router.check_permission(context("bot")).await,
+            Err(RoutingError::Pairing(_))
+        ));
     }
 
     /// Sink stub — intercepts every callback.
@@ -3400,7 +3542,7 @@ mod tests {
         }
         tx.send(sms("negative-0", "/stop")).unwrap();
         drop(tx);
-        router.clone().run_loop(rx).await;
+        router.clone().run_loop(rx, CancellationToken::new()).await;
         assert!(
             tokio::time::timeout(Duration::from_millis(50), reply_rx.recv())
                 .await
@@ -3423,7 +3565,7 @@ mod tests {
             let (tx, rx) = broadcast::channel(8);
             tx.send(sms(&format!("cancel-{i}"), text)).unwrap();
             drop(tx);
-            router.clone().run_loop(rx).await;
+            router.clone().run_loop(rx, CancellationToken::new()).await;
             tokio::time::timeout(Duration::from_secs(1), cancel.cancelled())
                 .await
                 .expect("Stop alias must cancel the real public run during cooldown");

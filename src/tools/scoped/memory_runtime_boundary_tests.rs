@@ -12,12 +12,14 @@ use crate::routing::session_key::SessionKey;
 use crate::sandbox::exec_approval::{
     ApprovalAction, ApprovalOutcome, ApprovalRequester, ApprovalResponse,
 };
-use crate::session::events::TurnId;
+use crate::session::events::{now_ms, SessionEvent, TurnId};
 use crate::session::in_process::InProcessActorSessionService;
 use crate::session::service::{set_global_session_service, SessionService};
 use crate::session::store::{migrate_add_session_events, SessionEventStore, SqliteEventStore};
+use crate::session::tool_execution::{ToolExecutionKey, ToolExecutionSettlement};
 use crate::tools::adapters::McpRegistryTool;
 use crate::tools::descriptor::{ToolCapabilityDescriptor, ToolSource};
+use crate::tools::execution_journal::ExecutionJournal;
 use crate::tools::handlers::ToolHandler;
 use crate::tools::registry::ToolHandlerRegistry;
 use crate::tools::runtime::LoopToolRegistry;
@@ -98,7 +100,7 @@ async fn pending_approval_cannot_refresh_a_lease_and_admitted_work_survives_canc
     let sessions: Arc<dyn SessionService> = Arc::new(InProcessActorSessionService::new(store));
     let key = SessionKey::main("public-memory-gate");
     sessions.attach(key.clone()).await.unwrap();
-    set_global_session_service(sessions);
+    set_global_session_service(sessions.clone());
     let registry = Arc::new(ToolHandlerRegistry::new());
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
@@ -134,7 +136,7 @@ async fn pending_approval_cannot_refresh_a_lease_and_admitted_work_survives_canc
     let answer = Arc::new(Notify::new());
     let service = ScopedToolService::new(Arc::new(inner), BTreeSet::new())
         .with_turn_context(TurnContext {
-            session_key: key,
+            session_key: key.clone(),
             run_id: String::new(),
             channel_id: String::new(),
             conversation_id: String::new(),
@@ -174,8 +176,37 @@ async fn pending_approval_cannot_refresh_a_lease_and_admitted_work_survives_canc
         "the approved old capture must not reach the actual effect"
     );
     answer.notify_one();
-    let mut admitted = Box::pin(call("public-admitted-effect"));
+    let journal_key = ToolExecutionKey {
+        turn_id: TurnId::nil(),
+        call_id: "public-admitted-effect".into(),
+    };
+    let journal = ExecutionJournal::new(sessions.clone(), key.clone(), journal_key.clone());
+    journal
+        .open(SessionEvent::ToolCallRequested {
+            turn_id: journal_key.turn_id,
+            call_id: journal_key.call_id.clone(),
+            name: "memory_public_effect".into(),
+            input: json!({}),
+            identity: None,
+            at: now_ms(),
+        })
+        .await
+        .unwrap();
+    let mut admitted = Box::pin(ExecutionJournal::scope(
+        Some(journal),
+        service.execute("memory_public_effect", json!({})),
+    ));
     tokio::select! { _ = entered.notified() => {}, result = &mut admitted => panic!("handler not reached: {result:?}") }
+    let events = sessions.get_events(&key, None, None).await.unwrap();
+    let attempt_id = events
+        .iter()
+        .find_map(|row| match &row.event {
+            SessionEvent::ToolExecutionAdmitted { key, attempt, .. } if *key == journal_key => {
+                Some(attempt.attempt_id)
+            }
+            _ => None,
+        })
+        .expect("admission must be durable at handler entry");
     drop(admitted);
     let mut stop = Box::pin(runtime.stop());
     assert!(futures::poll!(&mut stop).is_pending());
@@ -192,5 +223,21 @@ async fn pending_approval_cannot_refresh_a_lease_and_admitted_work_survives_canc
     assert_eq!(
         tokio::fs::read_to_string(effect).await.unwrap(),
         "admitted effect"
+    );
+    let events = sessions.get_events(&key, None, None).await.unwrap();
+    assert_eq!(
+        events
+            .iter()
+            .filter(|row| matches!(&row.event,
+                SessionEvent::ToolExecutionSettled {
+                    key,
+                    attempt_id: actual,
+                    settlement: ToolExecutionSettlement::Succeeded,
+                    ..
+                } if *key == journal_key && *actual == attempt_id
+            ))
+            .count(),
+        1,
+        "the owner records its outcome after the waiter is dropped"
     );
 }

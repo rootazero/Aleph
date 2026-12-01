@@ -65,9 +65,77 @@ async fn await_current_history<T>(
 
 #[cfg(test)]
 mod hydration_progress_tests {
-    use super::{await_current_history, ChatState, DashboardState};
+    use super::{apply_history_tool, await_current_history, ChatState, DashboardState};
+    use aleph_protocol::session_thread::{HistoryToolCall, HistoryToolStatus};
     use futures::{channel::oneshot, FutureExt};
     use leptos::prelude::*;
+
+    #[test]
+    fn history_tools_render_without_trace_and_merge_with_live_rows_by_run_and_call() {
+        let owner = Owner::new();
+        owner.with(|| {
+            let chat = ChatState::new();
+            let first = HistoryToolCall {
+                run_id: "run-a".into(),
+                call_id: "call-1".into(),
+                name: "file_edit".into(),
+                status: HistoryToolStatus::Succeeded,
+                observed_through: 7,
+                delivery_missing: true,
+                duration_ms: None,
+                presentation: None,
+            };
+            let stale = HistoryToolCall {
+                status: HistoryToolStatus::Unknown,
+                observed_through: 4,
+                delivery_missing: false,
+                ..first.clone()
+            };
+            let later_run = HistoryToolCall {
+                run_id: "run-a-repair".into(),
+                name: "file_read".into(),
+                status: HistoryToolStatus::AuthorizationRefused,
+                ..stale.clone()
+            };
+            apply_history_tool(chat, None, &first, 0, None);
+            chat.start_assistant_message(&later_run.run_id);
+            chat.update_tool(
+                &later_run.run_id,
+                &later_run.call_id,
+                &later_run.name,
+                "running",
+                None,
+            );
+            apply_history_tool(chat, None, &later_run, 1, None);
+            apply_history_tool(chat, None, &stale, 2, None);
+            chat.update_tool(
+                &first.run_id,
+                &first.call_id,
+                &first.name,
+                "failed",
+                Some(5),
+            );
+            let index = crate::views::chat::state::ToolIndex::new(chat);
+            let first_status = index.status_of(&first.run_id, &first.call_id).unwrap();
+            assert_eq!(first_status.status, "completed");
+            assert!(first_status.delivery_missing);
+            let repaired = index.status_of(&later_run.run_id, &first.call_id).unwrap();
+            assert_eq!(repaired.status, "authorization_refused");
+            assert_eq!(
+                chat.messages
+                    .with(|rows| rows.iter().map(|row| row.tool_calls.len()).sum::<usize>()),
+                2
+            );
+            use crate::views::chat::timeline::{build_rows, TimelineRow};
+            let timeline = chat
+                .messages
+                .with(|messages| build_rows(messages, |_| 0, |_| String::new(), |_| String::new()));
+            assert!(timeline.iter().any(|row| {
+                matches!(row, TimelineRow::ToolLine { run_id, tool }
+                    if run_id == &later_run.run_id && tool.status == "authorization_refused")
+            }));
+        });
+    }
 
     #[test]
     fn delayed_reconnect_traces_cannot_replace_a_new_send_or_stream() {
@@ -302,6 +370,24 @@ pub(crate) fn occupancy_from_history(
         None
     };
     Some(ContextUsage::with_latest(latest, previous))
+}
+
+fn apply_history_tool(
+    chat: ChatState,
+    workspace: Option<WorkspaceState>,
+    call: &aleph_protocol::session_thread::HistoryToolCall,
+    position: usize,
+    timestamp: Option<i64>,
+) {
+    if chat.apply_history_tool(call, position, timestamp) {
+        if let Some(workspace) = workspace {
+            workspace.record_tool_presentation(
+                &call.run_id,
+                &call.call_id,
+                call.presentation.clone(),
+            );
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -638,7 +724,13 @@ async fn hydrate_session_history(
         let traces = if run_ids.is_empty() {
             std::collections::HashMap::new()
         } else {
-            let traces = crate::api::trace::TraceApi::by_runs(&dash, key, run_ids).await;
+            let traces = crate::api::trace::TraceApi::by_runs(
+                &dash,
+                key,
+                run_ids,
+                loaded.durable_tool_history,
+            )
+            .await;
             check_read(terminal_revision)?;
             match traces {
                 Ok(runs) => runs,
@@ -864,6 +956,14 @@ async fn hydrate_session_history(
             let mut durable_assistants = HashMap::new();
             let mut fallback_terminal_users = HashMap::new();
             let mut replay_placements = Vec::new();
+            let mut tools = shared_ui_logic::transcript::merge_history_tool_calls(
+                history
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(index, row)| row.tool_call.as_ref().map(|call| (index, call))),
+            )
+            .into_iter()
+            .peekable();
             for (i, m) in history.iter().enumerate() {
                 let terminal_run = m
                     .run_id
@@ -893,6 +993,15 @@ async fn hydrate_session_history(
                     .timestamp
                     .as_deref()
                     .and_then(crate::views::chat::timeline::parse_wire_timestamp);
+
+                if m.tool_call.is_some() {
+                    if tools.peek().is_some_and(|(position, _)| *position == i) {
+                        if let Some((_, call)) = tools.next() {
+                            apply_history_tool(chat, workspace, call, i, ts);
+                        }
+                    }
+                    continue;
+                }
 
                 let traced = m.role == "assistant"
                     && (terminal_run.is_none() || terminal_reply.is_some())
@@ -2951,6 +3060,7 @@ mod gauge_tests {
             run_id: None,
             timestamp: None,
             metadata: None,
+            tool_call: None,
             context_tokens: None,
             context_window: None,
             total_tokens: None,
@@ -2966,6 +3076,7 @@ mod gauge_tests {
             run_id: Some("r".into()),
             timestamp: None,
             metadata: None,
+            tool_call: None,
             context_tokens: used,
             context_window: window,
             total_tokens: total,

@@ -2535,7 +2535,7 @@ mod effect_grading {
     }
 }
 
-mod post_observation {
+pub(super) mod post_observation {
     use super::super::types::DesktopBatchAction;
     use super::*;
     use aleph_desktop::{
@@ -2545,14 +2545,16 @@ mod post_observation {
         WindowInfo, WindowShot,
     };
     use aleph_protocol::desktop_bridge::methods::ax::{
-        AxActionResult, AxElement, AxMutation, AxReferenceAction, AxReferenceSnapshot,
-        AxSnapshotRequest, AxSnapshotRow, AxVerification, NativeAxReference, QueryByRoleParams,
-        QueryFocusedParams, QueryListResult, QueryResult, QueryTreeParams, SetValueParams,
+        AxActionResult, AxElement, AxMutation, AxReferenceAction, AxReferenceError,
+        AxReferenceSnapshot, AxSnapshotRequest, AxSnapshotRow, AxVerification, NativeAxReference,
+        QueryByRoleParams, QueryFocusedParams, QueryListResult, QueryResult, QueryTreeParams,
+        SetValueParams,
     };
+    use serde_json::json;
     use std::sync::Mutex;
 
     const PID: i32 = 4242;
-    const WINDOW: u32 = 900;
+    const WINDOW: u64 = 900;
 
     #[derive(Debug, PartialEq, Eq)]
     enum Call {
@@ -2563,6 +2565,8 @@ mod post_observation {
         GlobalCapture,
         WindowCapture(u64),
         OwnedCapture(u64, i32),
+        DisplayCapture(u32),
+        Ocr(bool),
         SetValue(Option<i32>),
         NativeAction(AxReferenceAction),
         WindowList,
@@ -2575,8 +2579,19 @@ mod post_observation {
         focus: Option<AxElement>,
         matched: Option<AxElement>,
         window_owner: Option<u64>,
+        sibling_window: bool,
         owned_frame: DesktopResult<Screenshot>,
         interactive: Option<InteractiveState>,
+        preflight: Option<NativePreflight>,
+    }
+
+    #[derive(Default)]
+    struct NativePreflight {
+        hold: std::sync::atomic::AtomicBool,
+        expire_after_claim: std::sync::atomic::AtomicBool,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+        settled: tokio::sync::Notify,
     }
 
     impl FakeDesktop {
@@ -2587,8 +2602,10 @@ mod post_observation {
                 focus,
                 matched: None,
                 window_owner: None,
+                sibling_window: false,
                 owned_frame: Ok(frame()),
                 interactive: None,
+                preflight: None,
             }
         }
 
@@ -2660,6 +2677,19 @@ mod post_observation {
             Ok(frame())
         }
 
+        async fn screenshot_display(
+            &self,
+            id: u32,
+            _: Option<ScreenRegion>,
+        ) -> DesktopResult<Screenshot> {
+            self.record(Call::DisplayCapture(id));
+            if id == 42 {
+                Ok(frame())
+            } else {
+                unused()
+            }
+        }
+
         async fn screenshot_window(&self, id: u64, _: bool) -> DesktopResult<WindowShot> {
             self.record(Call::WindowCapture(id));
             unused()
@@ -2682,8 +2712,21 @@ mod post_observation {
             })
         }
 
-        async fn ocr(&self, _: Option<&[u8]>) -> DesktopResult<OcrResult> {
-            unused()
+        async fn ocr(&self, png: Option<&[u8]>) -> DesktopResult<OcrResult> {
+            self.record(Call::Ocr(png.is_some()));
+            Ok(OcrResult {
+                full_text: "Save".into(),
+                lines: vec![aleph_desktop::OcrLine {
+                    text: "Save".into(),
+                    bounding_box: Some(BoundingBox {
+                        x: 2.0,
+                        y: 4.0,
+                        w: 4.0,
+                        h: 4.0,
+                    }),
+                    confidence: Some(1.0),
+                }],
+            })
         }
         async fn type_text(&self, _: &str) -> DesktopResult<()> {
             unused()
@@ -2696,10 +2739,10 @@ mod post_observation {
         }
         async fn window_list(&self) -> DesktopResult<Vec<WindowInfo>> {
             self.record(Call::WindowList);
-            Ok(self
+            let mut windows: Vec<_> = self
                 .window_owner
                 .map(|pid| WindowInfo {
-                    id: u64::from(WINDOW),
+                    id: WINDOW,
                     pid,
                     bounds: self.interactive.as_ref().map(|state| BoundingBox {
                         x: state.frame_x.load(std::sync::atomic::Ordering::Acquire) as f64,
@@ -2710,7 +2753,13 @@ mod post_observation {
                     ..Default::default()
                 })
                 .into_iter()
-                .collect())
+                .collect();
+            if self.sibling_window {
+                let mut sibling = windows[0].clone();
+                sibling.id = WINDOW + 1;
+                windows.push(sibling);
+            }
+            Ok(windows)
         }
         async fn move_window(&self, id: u64, _: i32, _: i32) -> DesktopResult<()> {
             self.record(Call::MoveWindow(id));
@@ -2740,7 +2789,15 @@ mod post_observation {
             Ok(self.focus.clone())
         }
         async fn query_tree(&self, _: QueryTreeParams) -> DesktopResult<QueryResult> {
-            unused()
+            if let Some(element) = self.focus.clone() {
+                Ok(QueryResult {
+                    element: Some(element),
+                    node_count: 1,
+                    truncated: false,
+                })
+            } else {
+                unused()
+            }
         }
         async fn query_by_role(&self, _: QueryByRoleParams) -> DesktopResult<QueryListResult> {
             unused()
@@ -2810,6 +2867,35 @@ mod post_observation {
                     actual_preview: None,
                 }),
             })
+        }
+
+        async fn act_on_reference_guarded(
+            &self,
+            action: AxReferenceAction,
+            guard: aleph_desktop::traits::ax::AxSubmissionGuard,
+        ) -> DesktopResult<AxActionResult> {
+            if let Some(preflight) = &self.preflight {
+                if preflight.hold.load(std::sync::atomic::Ordering::Acquire) {
+                    preflight.entered.notify_one();
+                    preflight.release.notified().await;
+                    let authorized = guard.authorize().await;
+                    preflight.settled.notify_one();
+                    authorized?;
+                    return self.act_on_reference(action).await;
+                }
+            }
+            guard.authorize().await?;
+            if self.preflight.as_ref().is_some_and(|preflight| {
+                preflight
+                    .expire_after_claim
+                    .swap(false, std::sync::atomic::Ordering::AcqRel)
+            }) {
+                return Err(aleph_desktop::DesktopError::AxReference {
+                    code: AxReferenceError::PrewriteStaleReference,
+                    message: "The fixture lease expired before the write.".into(),
+                });
+            }
+            self.act_on_reference(action).await
         }
 
         async fn set_value(&self, params: SetValueParams) -> DesktopResult<AxActionResult> {
@@ -2933,6 +3019,187 @@ mod post_observation {
             _: &crate::approval::ActionRequest,
             _: &crate::approval::ApprovalDecision,
         ) {
+        }
+    }
+
+    async fn locate(platform: Arc<FakeDesktop>, window_id: Option<u64>) -> DesktopOutput {
+        super::super::DesktopGuiLocate::new()
+            .with_platform(platform)
+            .call(super::super::gui_locate::DesktopGuiLocateArgs {
+                target_text: "Save".into(),
+                pid: Some(PID),
+                window_id,
+                prefer_role: None,
+                force_ocr: true,
+            })
+            .await
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn locate_scoped_miss_never_reads_whole_screen() {
+        let platform = Arc::new(FakeDesktop::new(true, None));
+        let output = locate(platform.clone(), None).await;
+        assert!(!output.success);
+        assert_eq!(output.data.unwrap()["code"], "target_unavailable");
+        platform.assert_calls(&[Call::WindowList]);
+    }
+
+    #[tokio::test]
+    async fn locate_ambiguous_windows_returns_candidates() {
+        let mut platform = FakeDesktop::new(true, None);
+        platform.window_owner = Some(PID as u64);
+        platform.sibling_window = true;
+        let platform = Arc::new(platform);
+        let output = locate(platform.clone(), None).await;
+        assert_eq!(
+            output.data.unwrap()["candidate_window_ids"],
+            json!([WINDOW, WINDOW + 1])
+        );
+        platform.assert_calls(&[Call::WindowList]);
+    }
+
+    #[tokio::test]
+    async fn locate_projects_owned_hidpi_window() {
+        let mut platform = FakeDesktop::new(true, None);
+        platform.window_owner = Some(PID as u64);
+        platform.owned_frame.as_mut().unwrap().scale_factor = Some(2.0);
+        let platform = Arc::new(platform);
+        let output = locate(platform.clone(), Some(WINDOW)).await;
+        let data = output.data.unwrap();
+        assert_eq!(data["found"], true);
+        assert_eq!(data["center"], json!([12.0, 23.0]));
+        platform.assert_calls(&[Call::OwnedCapture(WINDOW, PID), Call::Ocr(true)]);
+    }
+
+    pub(crate) struct DesktopRpcFixture(Arc<FakeDesktop>);
+
+    impl DesktopRpcFixture {
+        pub(crate) fn lock_references() -> std::sync::MutexGuard<'static, ()> {
+            super::super::element_ref::TEST_STORE_GUARD
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+        }
+
+        pub(crate) fn mount(registry: &crate::tools::ToolHandlerRegistry) -> Self {
+            use crate::tools::descriptor::ToolCapabilityDescriptor;
+            use crate::tools::handlers::{builtin::BuiltinHandler, ToolHandler};
+            use std::sync::atomic::AtomicU64;
+
+            fn register<T: AlephTool + 'static>(
+                registry: &crate::tools::ToolHandlerRegistry,
+                tool: T,
+            ) {
+                let handler = Arc::new(BuiltinHandler::new(T::NAME.into(), Arc::new(tool)));
+                let descriptor =
+                    ToolCapabilityDescriptor::from_definition(&handler.definition(), 0);
+                registry.register(descriptor, handler).unwrap();
+            }
+
+            let mut platform = FakeDesktop::new(
+                true,
+                Some(AxElement {
+                    role: "AXButton".into(),
+                    title: Some("Saved".into()),
+                    pid: PID,
+                    ..Default::default()
+                }),
+            );
+            platform.window_owner = Some(PID as u64);
+            platform.preflight = Some(NativePreflight::default());
+            platform.interactive = Some(InteractiveState {
+                launch_stamp: AtomicU64::new(1),
+                escape_generation: AtomicU64::new(1),
+                frame_x: AtomicU64::new(10),
+                hold_native_action: false.into(),
+                native_action_unsettled: false.into(),
+                hold_identity: false.into(),
+                identity_started: tokio::sync::Notify::new(),
+                release_identity: tokio::sync::Notify::new(),
+                native_started: tokio::sync::Notify::new(),
+                release_native: tokio::sync::Notify::new(),
+            });
+            let platform = Arc::new(platform);
+            register(
+                registry,
+                DesktopTool::new()
+                    .with_platform(platform.clone())
+                    .with_approval_policy(Arc::new(InteractivePolicy::default())),
+            );
+            register(
+                registry,
+                super::super::DesktopAxSnapshot::new().with_platform(platform.clone()),
+            );
+            register(
+                registry,
+                super::super::DesktopCheckPermissions::new().with_platform(platform.clone()),
+            );
+            Self(platform)
+        }
+
+        pub(crate) fn target(&self) -> (i32, u64) {
+            (PID, WINDOW)
+        }
+
+        pub(crate) fn expire_next_native_lease_after_claim(&self) {
+            self.0
+                .preflight
+                .as_ref()
+                .unwrap()
+                .expire_after_claim
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+
+        pub(crate) fn hold_native_preflight(&self) {
+            self.0
+                .preflight
+                .as_ref()
+                .unwrap()
+                .hold
+                .store(true, std::sync::atomic::Ordering::Release);
+        }
+
+        pub(crate) async fn wait_for_native_preflight(&self) {
+            self.0.preflight.as_ref().unwrap().entered.notified().await;
+        }
+
+        pub(crate) async fn release_native_preflight(&self) {
+            let preflight = self.0.preflight.as_ref().unwrap();
+            preflight.release.notify_one();
+            preflight.settled.notified().await;
+        }
+
+        pub(crate) fn native_actions(&self) -> usize {
+            self.0
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| matches!(call, Call::NativeAction(_)))
+                .count()
+        }
+
+        pub(crate) fn captures(&self) -> (Vec<u32>, Vec<(u64, i32)>, usize) {
+            let calls = self.0.calls.lock().unwrap();
+            let displays = calls
+                .iter()
+                .filter_map(|call| match call {
+                    Call::DisplayCapture(id) => Some(*id),
+                    _ => None,
+                })
+                .collect();
+            let windows = calls
+                .iter()
+                .filter_map(|call| match call {
+                    Call::OwnedCapture(id, pid) => Some((*id, *pid)),
+                    _ => None,
+                })
+                .collect();
+            let whole_screen = calls
+                .iter()
+                .filter(|call| matches!(call, Call::GlobalCapture))
+                .count();
+            (displays, windows, whole_screen)
         }
     }
 
@@ -3541,7 +3808,7 @@ mod post_observation {
         }
     }
 
-    fn click(pid: Option<i32>, window_id: Option<u32>) -> DesktopArgs {
+    fn click(pid: Option<i32>, window_id: Option<u64>) -> DesktopArgs {
         let mut args = make_args("click");
         args.pid = pid;
         args.window_id = window_id;
@@ -3581,7 +3848,7 @@ mod post_observation {
         platform.assert_calls(&[
             Call::TargetedClick(PID),
             Call::Focus(Some(PID)),
-            Call::OwnedCapture(u64::from(WINDOW), PID),
+            Call::OwnedCapture(WINDOW, PID),
         ]);
     }
 
@@ -3641,7 +3908,7 @@ mod post_observation {
             platform.assert_calls(&[
                 Call::TargetedClick(PID),
                 Call::Focus(Some(PID)),
-                Call::OwnedCapture(u64::from(WINDOW), PID),
+                Call::OwnedCapture(WINDOW, PID),
             ]);
         }
     }
@@ -3692,7 +3959,7 @@ mod post_observation {
         platform.assert_calls(&[
             Call::SetValue(Some(PID)),
             Call::WindowList,
-            Call::MoveWindow(u64::from(WINDOW)),
+            Call::MoveWindow(WINDOW),
         ]);
     }
 
@@ -3712,9 +3979,9 @@ mod post_observation {
         assert_eq!(out.data.unwrap()["post_state"]["target_pid"], PID);
         platform.assert_calls(&[
             Call::WindowList,
-            Call::MoveWindow(u64::from(WINDOW)),
+            Call::MoveWindow(WINDOW),
             Call::Focus(Some(PID)),
-            Call::OwnedCapture(u64::from(WINDOW), PID),
+            Call::OwnedCapture(WINDOW, PID),
         ]);
     }
 
@@ -3745,7 +4012,7 @@ mod post_observation {
         platform.assert_calls(&[
             Call::TargetedClick(PID),
             Call::Focus(Some(PID)),
-            Call::OwnedCapture(u64::from(WINDOW), PID),
+            Call::OwnedCapture(WINDOW, PID),
             Call::TargetedClick(PID),
         ]);
     }

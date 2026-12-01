@@ -13,6 +13,8 @@
 
 use async_trait::async_trait;
 
+#[cfg(windows)]
+use aleph_desktop::traits::ax::AxSubmissionGuard;
 use aleph_desktop::traits::AccessibilityCapability;
 use aleph_desktop::{DesktopError, Result};
 use aleph_protocol::desktop_bridge::methods::ax::{
@@ -22,7 +24,7 @@ use aleph_protocol::desktop_bridge::methods::ax::{
 
 #[cfg(windows)]
 use aleph_protocol::desktop_bridge::methods::ax::{
-    clamp_max_nodes, AxReferenceAction, AxReferenceSnapshot, AxSnapshotRequest,
+    clamp_max_nodes, AxReferenceAction, AxReferenceSnapshot, AxSnapshotRequest, AxWindowObservation,
 };
 
 // ── UIA ControlType → macOS AX role mapping (pure, host-testable) ────────────
@@ -290,6 +292,17 @@ impl AccessibilityCapability for WindowsAccessibility {
     }
 
     #[cfg(windows)]
+    async fn query_window_observation(
+        &self,
+        pid: i32,
+        window_id: u64,
+        limits: QueryTreeParams,
+    ) -> Result<AxWindowObservation> {
+        self.run(move |state, _| imp::query_window_observation(&state.uia, pid, window_id, limits))
+            .await
+    }
+
+    #[cfg(windows)]
     async fn snapshot_references(&self, request: AxSnapshotRequest) -> Result<AxReferenceSnapshot> {
         self.run(move |state, owner| state.snapshot_references(owner, request))
             .await
@@ -297,8 +310,21 @@ impl AccessibilityCapability for WindowsAccessibility {
 
     #[cfg(windows)]
     async fn act_on_reference(&self, request: AxReferenceAction) -> Result<AxActionResult> {
-        self.run(move |state, owner| state.act_on_reference(owner, request))
+        self.run(move |state, owner| state.act_on_reference(owner, request, None))
             .await
+    }
+
+    #[cfg(windows)]
+    async fn act_on_reference_guarded(
+        &self,
+        request: AxReferenceAction,
+        submission: AxSubmissionGuard,
+    ) -> Result<AxActionResult> {
+        let runtime = tokio::runtime::Handle::current();
+        self.run(move |state, owner| {
+            state.act_on_reference(owner, request, Some((runtime, submission)))
+        })
+        .await
     }
 }
 
@@ -307,9 +333,10 @@ impl AccessibilityCapability for WindowsAccessibility {
 #[cfg(windows)]
 mod imp {
     use super::{
-        ax_action_to_patterns, control_type_to_ax_role, AxPattern, RESOLVE_DEPTH, ROLE_SCAN_DEPTH,
-        WALK_BUDGET,
+        ax_action_to_patterns, control_type_to_ax_role, AxPattern, AxSubmissionGuard,
+        RESOLVE_DEPTH, ROLE_SCAN_DEPTH, WALK_BUDGET,
     };
+    use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::hash::{BuildHasher, RandomState};
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -324,8 +351,9 @@ mod imp {
     use aleph_protocol::desktop_bridge::methods::ax::{
         clamp_max_nodes, AxActionResult, AxElement, AxLocator, AxMutation, AxReferenceAction,
         AxReferenceError, AxReferenceSnapshot, AxSnapshotRequest, AxSnapshotRow, AxVerification,
-        NativeAxReference, QueryListResult, QueryResult, AX_REFERENCE_TTL_SECS, DEFAULT_MAX_NODES,
-        MAX_AX_REFERENCE_ROWS, MAX_AX_REFERENCE_SNAPSHOTS,
+        AxWindowObservation, NativeAxReference, QueryListResult, QueryResult, QueryTreeParams,
+        AX_REFERENCE_TTL_SECS, DEFAULT_MAX_NODES, MAX_AX_REFERENCE_ROWS,
+        MAX_AX_REFERENCE_SNAPSHOTS,
     };
     use aleph_protocol::desktop_bridge::methods::screen::Region;
     use windows::core::{BOOL, BSTR};
@@ -688,25 +716,29 @@ mod imp {
         }
 
         fn contains(self, raw: &IUIAutomationTreeWalker, el: &IUIAutomationElement) -> bool {
+            self.membership(raw, el) == Some(true)
+        }
+
+        fn membership(
+            self,
+            raw: &IUIAutomationTreeWalker,
+            el: &IUIAutomationElement,
+        ) -> Option<bool> {
             // SAFETY: read-only access and ancestry traversal on the owning MTA.
             unsafe {
-                if el.CurrentProcessId().ok() != Some(self.pid) {
-                    return false;
+                if el.CurrentProcessId().ok()? != self.pid {
+                    return Some(false);
                 }
                 let mut current = el.clone();
                 for _ in 0..=SNAPSHOT_MAX_DEPTH {
-                    let Ok(hwnd) = current.CurrentNativeWindowHandle() else {
-                        return false;
-                    };
+                    let hwnd = current.CurrentNativeWindowHandle().ok()?;
                     if !hwnd.0.is_null() {
-                        return self.contains_hwnd(hwnd);
+                        let root = GetAncestor(hwnd, GA_ROOT);
+                        return (!root.0.is_null()).then(|| self.contains_hwnd(hwnd));
                     }
-                    let Ok(parent) = raw.GetParentElement(&current) else {
-                        return false;
-                    };
-                    current = parent;
+                    current = raw.GetParentElement(&current).ok()?;
                 }
-                false
+                None
             }
         }
     }
@@ -914,6 +946,7 @@ mod imp {
             &self,
             owner: u64,
             request: AxReferenceAction,
+            submission: Option<(tokio::runtime::Handle, AxSubmissionGuard)>,
         ) -> Result<AxActionResult> {
             let lease = self
                 .leases
@@ -951,7 +984,8 @@ mod imp {
             let mut summary = node_of(el);
             summary.enabled = Some(true);
             summary.secure = Some(summary.secure == Some(true) || current_password_or_unknown(el));
-            let target = Target::Reference(lease.expires);
+            let submission = RefCell::new(submission);
+            let target = Target::Reference(lease.expires, &submission);
             match request.mutation {
                 AxMutation::SetValue { value } if retained.settable => {
                     summary.settable = Some(true);
@@ -1447,39 +1481,57 @@ mod imp {
         Ok(Some((el.clone(), summary)))
     }
 
+    type Submission = RefCell<Option<(tokio::runtime::Handle, AxSubmissionGuard)>>;
+
     #[derive(Clone, Copy)]
-    enum Target {
+    enum Target<'a> {
         Locator,
-        Reference(Instant),
+        Reference(Instant, &'a Submission),
     }
 
-    impl Target {
+    impl Target<'_> {
         fn is_reference(self) -> bool {
-            matches!(self, Self::Reference(_))
+            matches!(self, Self::Reference(..))
         }
 
         fn unsupported(self, locator_message: &'static str) -> DesktopError {
             match self {
                 Self::Locator => DesktopError::NotAvailable(locator_message.into()),
-                Self::Reference(_) => unsupported_action(),
+                Self::Reference(..) => unsupported_action(),
             }
         }
 
         fn dispatch_error(self, method: &'static str, error: windows::core::Error) -> DesktopError {
             match self {
                 Self::Locator => DesktopError::PlatformError(format!("{method}: {error}")),
-                Self::Reference(_) => reference_error(
+                Self::Reference(..) => reference_error(
                     AxReferenceError::ActionOutcomeUnknown,
                     "UI Automation did not confirm the action outcome. Observe the target again.",
                 ),
             }
         }
 
-        fn check_dispatch(self, el: &IUIAutomationElement) -> Result<()> {
-            if let Self::Reference(expires) = self {
+        fn check_live(self, el: &IUIAutomationElement) -> Result<()> {
+            if let Self::Reference(expires, _) = self {
                 check_enabled(el)?;
                 if Instant::now() >= expires {
                     return Err(stale_reference());
+                }
+            }
+            Ok(())
+        }
+
+        fn check_dispatch(self, el: &IUIAutomationElement) -> Result<()> {
+            self.check_live(el)?;
+            if let Self::Reference(expires, submission) = self {
+                if let Some((runtime, guard)) = submission.take() {
+                    runtime.block_on(guard.authorize())?;
+                    if Instant::now() >= expires {
+                        return Err(reference_error(
+                            AxReferenceError::PrewriteStaleReference,
+                            "The retained UIA reference expired before the native write.",
+                        ));
+                    }
                 }
             }
             Ok(())
@@ -1628,7 +1680,7 @@ mod imp {
                             // "the menu you asked for is open" into a hard
                             // failure the model had to recover from.
                             Ok(state) if state == ExpandCollapseState_Expanded => {
-                                target.check_dispatch(el)?;
+                                target.check_live(el)?;
                                 return Ok(!target.is_reference());
                             }
                             // A leaf has nothing to show; say so by falling
@@ -1743,12 +1795,16 @@ mod imp {
         let el = unsafe { uia.GetFocusedElementBuildCache(cache) }
             .ok()
             .filter(in_scope)?;
-        let mut node = node_of(&el);
+        Some(focused_summary(&el, strict))
+    }
+
+    fn focused_summary(el: &IUIAutomationElement, strict: bool) -> AxElement {
+        let mut node = node_of(el);
         if strict {
-            node.secure = Some(node.secure == Some(true) || current_password_or_unknown(&el));
+            node.secure = Some(node.secure == Some(true) || current_password_or_unknown(el));
         }
-        enrich(&el, &mut node, strict, true);
-        Some(node)
+        enrich(el, &mut node, strict, true);
+        node
     }
 
     pub(super) fn query_focused(uia: &IUIAutomation) -> Result<Option<AxElement>> {
@@ -1781,6 +1837,92 @@ mod imp {
             // what came back is not all of it.
             truncated: budget.exhausted(),
         })
+    }
+
+    pub(super) fn query_window_observation(
+        uia: &IUIAutomation,
+        pid: i32,
+        window_id: u64,
+        limits: QueryTreeParams,
+    ) -> Result<AxWindowObservation> {
+        let hwnd = HWND(
+            usize::try_from(window_id).map_err(|_| unsupported_window())? as *mut core::ffi::c_void,
+        );
+        let scope = WindowScope::from_hwnd(hwnd)
+            .filter(|scope| scope.pid == pid)
+            .ok_or_else(unsupported_window)?;
+        let root = scope.root(uia).ok_or_else(unsupported_window)?;
+        let identity = ProviderIdentity::capture(uia, &root).ok_or_else(unsupported_window)?;
+        let cache = cache_request(uia)?;
+        // SAFETY: All walkers and cached elements are read on the owning MTA.
+        let cached_root = unsafe { root.BuildUpdatedCache(&cache) }
+            .map_err(|e| DesktopError::PlatformError(format!("BuildUpdatedCache failed: {e}")))?;
+        let walker = unsafe { uia.ControlViewWalker() }
+            .map_err(|e| DesktopError::PlatformError(format!("ControlViewWalker failed: {e}")))?;
+        let raw = unsafe { uia.RawViewWalker() }
+            .map_err(|e| DesktopError::PlatformError(format!("RawViewWalker failed: {e}")))?;
+        let budget = Budget::new(clamp_max_nodes(limits.max_nodes));
+        let mut observation = WindowObservationWalk {
+            scope,
+            walker: &walker,
+            raw: &raw,
+            cache: &cache,
+            budget: &budget,
+            incomplete: false,
+        };
+        let element = observation.visit(&cached_root, limits.max_depth.min(SNAPSHOT_MAX_DEPTH));
+        // SAFETY: read-only focus and ancestry evidence on the owning MTA.
+        let focus = unsafe { uia.GetFocusedElementBuildCache(&cache) }.ok();
+        let membership = focus.as_ref().and_then(|el| scope.membership(&raw, el));
+        let focused = focus
+            .filter(|_| membership == Some(true))
+            .map(|el| focused_summary(&el, true));
+        let current_root = scope.root(uia).ok_or_else(unsupported_window)?;
+        // SAFETY: Both read-only elements were obtained on this MTA.
+        if !identity.matches(uia, &current_root)
+            || !unsafe { uia.CompareElements(&root, &current_root) }.is_ok_and(BOOL::as_bool)
+        {
+            return Err(unsupported_window());
+        }
+        Ok(AxWindowObservation {
+            tree: QueryResult {
+                element,
+                node_count: budget.spent(),
+                truncated: observation.incomplete || budget.exhausted(),
+            },
+            focus_known: membership.is_some(),
+            focused,
+        })
+    }
+
+    struct WindowObservationWalk<'a> {
+        scope: WindowScope,
+        walker: &'a IUIAutomationTreeWalker,
+        raw: &'a IUIAutomationTreeWalker,
+        cache: &'a IUIAutomationCacheRequest,
+        budget: &'a Budget,
+        incomplete: bool,
+    }
+
+    impl WindowObservationWalk<'_> {
+        fn visit(&mut self, el: &IUIAutomationElement, depth: u32) -> Option<AxElement> {
+            if self.budget.spend() || !self.scope.contains(self.raw, el) {
+                self.incomplete = true;
+                return None;
+            }
+            let mut node = node_of(el);
+            node.secure = Some(node.secure == Some(true) || current_password_or_unknown(el));
+            enrich(el, &mut node, true, true);
+            let (walker, cache, budget) = (self.walker, self.cache, self.budget);
+            walk_children(walker, cache, el, budget, |child| {
+                if depth == 0 {
+                    self.incomplete = true;
+                } else if let Some(child) = self.visit(child, depth - 1) {
+                    node.children.push(child);
+                }
+            });
+            Some(node)
+        }
     }
 
     pub(super) fn query_by_role(

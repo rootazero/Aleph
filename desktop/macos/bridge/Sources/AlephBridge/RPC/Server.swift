@@ -21,12 +21,66 @@ final class Server {
     final class InputLifetime: @unchecked Sendable {
         private let lock = NSLock()
         private var closed = false
+        private var submissions: [UInt64: CheckedContinuation<Bool, Never>] = [:]
 
         var isClosed: Bool { lock.withLock { closed } }
-        func close() { lock.withLock { closed = true } }
+
+        func waitForSubmission(_ id: UInt64, ready: () -> Void) async -> Bool {
+            await withCheckedContinuation { continuation in
+                let registered = lock.withLock {
+                    guard !closed, submissions[id] == nil else { return false }
+                    submissions[id] = continuation
+                    return true
+                }
+                guard registered else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                ready()
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(5))
+                    self?.decideSubmission(id, allowed: false)
+                }
+            }
+        }
+
+        func decideSubmission(_ id: UInt64, allowed: Bool) {
+            let continuation = lock.withLock { submissions.removeValue(forKey: id) }
+            continuation?.resume(returning: allowed)
+        }
+
+        func close() {
+            let pending = lock.withLock {
+                closed = true
+                let pending = Array(submissions.values)
+                submissions.removeAll()
+                return pending
+            }
+            for continuation in pending { continuation.resume(returning: false) }
+        }
+    }
+
+    private struct SubmissionReady: Encodable {
+        let jsonrpc = "2.0"
+        let method = "ax.reference_submission_ready"
+        let params: Params
+
+        struct Params: Encodable { let request_id: UInt64 }
+    }
+
+    private struct SubmissionDecision: Decodable {
+        let jsonrpc: String
+        let method: String
+        let params: Params
+
+        struct Params: Decodable {
+            let request_id: UInt64
+            let allowed: Bool
+        }
     }
 
     @TaskLocal static var requestIngress: RequestIngress?
+    @TaskLocal static var authorizeReferenceSubmission: (@Sendable () async -> Bool)?
 
     let router: Router
     private let stderr = FileHandle.standardError
@@ -43,6 +97,11 @@ final class Server {
         // guarantees responses flush before the process exits on stdin close.
         await withTaskGroup(of: Void.self) { group in
             while let line = reader.nextLine() {
+                if let decision = try? Codec.decode(line, as: SubmissionDecision.self),
+                   decision.jsonrpc == "2.0", decision.method == "ax.reference_submission_decision" {
+                    input.decideSubmission(decision.params.request_id, allowed: decision.params.allowed)
+                    continue
+                }
                 let ingress = RequestIngress(receivedAt: ContinuousClock().now, input: input)
                 group.addTask { [weak self] in
                     await Self.$requestIngress.withValue(ingress) {
@@ -61,7 +120,21 @@ final class Server {
         do {
             let req = try Codec.decode(line, as: Request.self)
             do {
-                let result = try await router.handle(method: req.method, params: req.params)
+                let result: JSONValue
+                if req.method == "ax.act_on_reference_guarded", let input = Self.requestIngress?.input {
+                    let id = req.id
+                    result = try await Self.$authorizeReferenceSubmission.withValue({ [weak self] in
+                        guard let self else { return false }
+                        let allowed = await input.waitForSubmission(id) {
+                            self.write(SubmissionReady(params: .init(request_id: id)))
+                        }
+                        return allowed && !input.isClosed
+                    }) {
+                        try await router.handle(method: req.method, params: req.params)
+                    }
+                } else {
+                    result = try await router.handle(method: req.method, params: req.params)
+                }
                 write(Response(id: req.id, result: result))
             } catch let err as RpcError {
                 write(ErrorResponse(id: req.id, error: err))
