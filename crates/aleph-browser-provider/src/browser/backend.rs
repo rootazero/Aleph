@@ -431,11 +431,11 @@ impl EffectVerificationExt for EffectVerification {
 /// about the third the day it existed — and it was a lie in the expensive
 /// direction, telling a `cdp` profile's reader to go configure Chrome MCP.
 pub(crate) fn unsupported_by_driver(op: &'static str, supported_by: BrowserDriver) -> BrowserError {
+    let driver = supported_by.as_wire();
     BrowserError::ActionFailed(format!(
-        "{op} is not available on this profile's driver — a profile with \
-         driver = \"{}\" serves it. Change the profile's driver, or use one that already \
-         has it (the default profile is a good starting point).",
-        supported_by.as_wire()
+        "{op} is not available on this profile's driver — a {driver} profile \
+         (driver = \"{driver}\") serves it. Change the profile's driver, or use one that already \
+         has it (the default profile is a good starting point)."
     ))
 }
 

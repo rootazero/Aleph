@@ -50,7 +50,7 @@ pub(crate) struct ExternalServerConfig {
 pub(crate) struct Tool {
     pub name: String,
     pub description: String,
-    pub accepts_page_id: bool,
+    pub input_properties: HashSet<String>,
 }
 
 struct Connection {
@@ -154,12 +154,14 @@ impl McpClient {
                 Tool {
                     name: format!("{}:{}", connection.name, tool.name),
                     description: tool.description.unwrap_or_default(),
-                    accepts_page_id: tool
+                    input_properties: tool
                         .input_schema
                         .as_ref()
                         .and_then(|schema| schema.get("properties"))
-                        .and_then(|properties| properties.get("pageId"))
-                        .is_some(),
+                        .and_then(Value::as_object)
+                        .into_iter()
+                        .flat_map(|properties| properties.keys().cloned())
+                        .collect(),
                 }
             }));
             match page.next_cursor {

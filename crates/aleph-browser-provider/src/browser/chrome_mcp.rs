@@ -3,7 +3,7 @@
 //! Spawns `chrome-devtools-mcp` as a stdio MCP server per profile.
 //! Sessions are lazily created on first tool call and cached by profile name.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
@@ -22,7 +22,7 @@ use crate::utils::no_window::NoWindow;
 /// A running Chrome `DevTools` MCP session.
 struct ChromeMcpSession {
     client: McpClient,
-    /// The tool names the server advertised at connect time.
+    /// The tool names and accepted argument names advertised at connect time.
     ///
     /// The server is pinned to `chrome-devtools-mcp@latest`, so its tool set
     /// can change under us between releases. Without this snapshot an upstream
@@ -30,14 +30,17 @@ struct ChromeMcpSession {
     /// click; with it, the driver says which tools the server actually offers.
     /// `None` when the server advertised nothing — an empty list must not be
     /// read as "the server offers no tools".
-    advertised_tools: Option<HashMap<String, bool>>,
+    advertised_tools: Option<HashMap<String, HashSet<String>>>,
 }
 
 /// The unqualified tool names the server advertises.
 ///
 /// `McpClient::list_tools` returns server-qualified names ("chrome-mcp-x:click");
 /// the driver calls tools by their bare name, so the prefix is stripped here.
-async fn advertised_tools(client: &McpClient, server_name: &str) -> Option<HashMap<String, bool>> {
+async fn advertised_tools(
+    client: &McpClient,
+    server_name: &str,
+) -> Option<HashMap<String, HashSet<String>>> {
     let prefix = format!("{server_name}:");
     let tools: HashMap<_, _> = client
         .list_tools()
@@ -49,10 +52,35 @@ async fn advertised_tools(client: &McpClient, server_name: &str) -> Option<HashM
                 .strip_prefix(&prefix)
                 .unwrap_or(&tool.name)
                 .to_owned();
-            (name, tool.accepts_page_id)
+            (name, tool.input_properties)
         })
         .collect();
     (!tools.is_empty()).then_some(tools)
+}
+
+fn adapt_tool_arguments(
+    tool_name: &str,
+    properties: &HashSet<String>,
+    page_id: Option<u32>,
+    args: &mut serde_json::Value,
+) -> Result<(), BrowserError> {
+    let page_id = page_id.filter(|_| properties.contains("pageId"));
+    let upload_paths = tool_name == "upload_file" && properties.contains("filePaths");
+    if page_id.is_none() && !upload_paths {
+        return Ok(());
+    }
+    let params = args.as_object_mut().ok_or_else(|| {
+        BrowserError::ChromeMcpError("Chrome DevTools MCP tool arguments must be an object".into())
+    })?;
+    if let Some(page_id) = page_id {
+        params.insert("pageId".into(), serde_json::json!(page_id));
+    }
+    if upload_paths {
+        if let Some(path) = params.remove("filePath") {
+            params.insert("filePaths".into(), serde_json::Value::Array(vec![path]));
+        }
+    }
+    Ok(())
 }
 
 /// Build the argument vector for `chrome --remote-debugging-port=0`.
@@ -472,7 +500,7 @@ impl ChromeMcpDriver {
         // here first, with the server's own tool list attached — not as an
         // opaque "unknown tool" error at the moment the user clicks.
         if let Some(advertised) = session.advertised_tools.as_ref() {
-            let Some(&accepts_page_id) = advertised.get(tool_name) else {
+            let Some(properties) = advertised.get(tool_name) else {
                 let mut offered: Vec<&str> = advertised.keys().map(String::as_str).collect();
                 offered.sort_unstable();
                 return Err(BrowserError::ChromeMcpError(format!(
@@ -481,14 +509,7 @@ impl ChromeMcpDriver {
                     offered.join(", ")
                 )));
             };
-            if let Some(page_id) = page_id.filter(|_| accepts_page_id) {
-                let params = args.as_object_mut().ok_or_else(|| {
-                    BrowserError::ChromeMcpError(
-                        "page-scoped tool arguments must be an object".into(),
-                    )
-                })?;
-                params.insert("pageId".into(), serde_json::json!(page_id));
-            }
+            adapt_tool_arguments(tool_name, properties, page_id, &mut args)?;
         }
         // Two error shapes, kept apart deliberately. A failure of the *call*
         // (the client never got an answer) is a transport failure; a failure
@@ -893,6 +914,24 @@ impl ChromeMcpDriver {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn upload_arguments_follow_the_advertised_schema() {
+        use serde_json::json;
+
+        let mut args = json!({"uid": "1_2", "filePath": "/staged/file.txt"});
+        let legacy = args.clone();
+        let properties = ["filePath".into()].into_iter().collect();
+        super::adapt_tool_arguments("upload_file", &properties, Some(7), &mut args).unwrap();
+        assert_eq!(args, legacy);
+
+        let properties = ["pageId".into(), "filePaths".into()].into_iter().collect();
+        super::adapt_tool_arguments("upload_file", &properties, Some(7), &mut args).unwrap();
+        assert_eq!(
+            args,
+            json!({"uid": "1_2", "pageId": 7, "filePaths": ["/staged/file.txt"]})
+        );
+    }
+
     use super::*;
     use crate::browser::profile::BrowserType;
 
