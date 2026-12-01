@@ -15,6 +15,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from websockets.exceptions import InvalidMessage
+
 QA = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(QA / "browser_managed"), str(QA / "channels")]
 from qa_rpc import Rpc, ran, ws_connect  # noqa: E402
@@ -195,7 +197,8 @@ async def connect(gateway, port):
     while gateway.poll() is None:
         try:
             ws = await ws_connect(f"ws://{HOST}:{port}/ws")
-        except OSError:
+        except (OSError, InvalidMessage):
+            # A listener may accept and close before its HTTP router is ready.
             await asyncio.sleep(0.2)
         else:
             try:
