@@ -20,6 +20,10 @@
 
 ## 构建与发布 / Build and publish
 
+发行流程先用固定工具链构建一次 NSH Web 资产，三个 Core 构建通过 `bundled-web-panel` 内嵌同一份产物。桌面打包统一使用 `--native-panel`。Leptos 构建仍随发行 Core 提供 Terminal、Viewer、社区 DOM 和其他兼容入口。 / The release workflow builds the NSH Web assets once with pinned tools, then embeds that artifact in each Core through `bundled-web-panel`. Desktop packaging selects `--native-panel`. The release Core also includes the Leptos build for Terminal, Viewer, community DOM and other compatibility routes.
+
+S6 在本地使用隔离开发签名清单，实装替换和回退 macOS、Linux 归档及 Windows ZIP，核对已配对设备和 SQLite 停机快照。后续公开发布遵循下方 workflow 的签名及版本规则。 / S6 used an isolated development manifest to exercise real replacement and restoration with the macOS and Linux archives and Windows ZIP. It verified paired-device and stopped SQLite snapshot continuity. Public releases follow the workflow signing and version rules below. [最终整包 / Final packages](../superpowers/runs/2026-12-01-nsh-s6-final-package-receipt.md)
+
 1. 从上一个 release 到本次提交整理 `CHANGELOG.md`，并加入新 CalVer 小节 `## [YY.M.D]`。 / Add the release notes before bumping the version.
 2. `just verify-build` 可在 `origin/main` 运行三平台构建，上传产物供验收。 / The build-only run uploads artifacts without publishing.
 3. 从 `main` 运行 `just release YY.M.D`。命令核对版本与新标签，更新 `VERSION`、`Cargo.toml`、`Cargo.lock` 和 `desktop/nsh-shell/nsh.json`，提交后推送并触发同一个 workflow。 / Publishing requires a fresh tag and successful builds on all three platforms.

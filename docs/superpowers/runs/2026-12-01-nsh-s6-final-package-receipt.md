@@ -56,3 +56,9 @@ The browser loaded the embedded assets from the sealed macOS package with both W
 | Explicit rollback | `30ad29e6d48aad89ba89c3afe645dd7cd8024c649ca333679b4ded56f6481590` | `cf1295585537e8021fad411f10d578fb338d7f7f296666f38c73de365c8b0b05` | `9e0e0ad4ce1e1e6942b2f2ecea210bc4cfc25135f69739bc23b8b9767765ce75` | `a4b7581620f0640261e71ad7f0f774ca5a3940e6ad17ff196bc6932875987970` |
 
 Loopback report SHA-256 `6f3e06a76b26b9a9d279a8ed1aca3fcfaf3a8612bfd689a15c5afd7f4d83def6`. Embedded index SHA-256 `7a071739126422a2e0d0236139114f7d2d1995d7568c1f0f5c1857e83cbb2597`. NSH Wasm SHA-256 `b03aba5b2301500009136de32943224cf71e77b411f033700487949da6c75b88`.
+
+## 本地切换与保留边界 / Local cutover and compatibility
+
+`cf06637ec` 和 `3e4734f2e` 分别合入了已验收的桌面和 Web 默认值。与验收构建 `9800538f591fb77d875a49a82acd77631dbbd594` 对照，产品源码、打包接线和 gitlink 相同。显式关闭 `gateway.panel_web_root` 或 `gateway.panel_web_preview_bookmarks` 可分别回退旧首页或旧书签。默认 HTTPS 首页和 16 条精确书签使用 NSH。兼容路径、Windows Local 和明文回环仍使用发布包的 Leptos 构件。
+
+The verified desktop and Web defaults landed independently in `cf06637ec` and `3e4734f2e`. Product source, packaging and gitlinks match the acceptance build. Each Web flag can restore its legacy route independently. The default HTTPS root and 16 exact bookmarks use NSH. Compatibility paths, Windows Local and plain loopback use the packaged Leptos assets. [入口与消费者台账 / Entry and consumer ledger](../plans/2026-11-28-nsh-panel-production-entry-ledger.md#s6-入口处置--s6-entry-disposition)
