@@ -3,7 +3,7 @@
 use std::io;
 use std::path::Path;
 
-use aleph_skills_provider_ipc::{manifest_digest, RootLayout, MAX_MANIFEST_BYTES};
+use aleph_skills_provider_ipc::{MAX_MANIFEST_BYTES, RootLayout, manifest_digest};
 
 use crate::domain::skill::{SkillContent, SkillManifest, SkillSource};
 use crate::gateway::security::SharedTokenManager;
@@ -12,8 +12,8 @@ use super::provider::{
     SkillAccess, SkillCatalogChange, SkillContext, SkillEntry, SkillProviderError, SkillsProvider,
 };
 use super::{
-    shared_skill_system, CoOccurrenceLog, InstallResult, SkillConfigUpdate, SkillStatusEntry,
-    UsageStore,
+    CoOccurrenceLog, InstallResult, SkillConfigUpdate, SkillStatusEntry, UsageStore,
+    shared_skill_system,
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -73,35 +73,33 @@ impl<'a> Management<'a> {
         let config_value = system.load_or_cached_config_value().await;
         let manifest =
             SkillManifest::from_metadata(entry.summary.metadata.clone(), SkillContent::new(""));
-        let eligibility = system.inner.eligibility.evaluate(&manifest, &config_value);
         let id = manifest.id().as_str().to_owned();
         let path = self.context.manifest_path(entry);
-        let vault_key = credential_name(entry);
+        let vault_key = SkillCredential::for_entry(entry);
         let (usage, stored_secret) = tokio::task::spawn_blocking(move || {
             let usage = path
                 .as_deref()
                 .and_then(super::usage::sidecar_dir_for_manifest)
                 .and_then(|root| UsageStore::new(root).get(&id));
-            let stored = vault_key.is_some_and(|key| {
-                SharedTokenManager::global()
-                    .and_then(|vault| vault.list_secret_names().ok())
-                    .is_some_and(|names| names.contains(&key))
-            });
+            let stored = vault_key.is_some_and(|binding| binding.read().is_some());
             (usage, stored)
         })
         .await
         .unwrap_or_default();
+        let stored_env = manifest.primary_env().filter(|_| stored_secret);
+        let eligibility = system.inner.eligibility.evaluate_spec_with_env(
+            manifest.eligibility(),
+            &config_value,
+            |name| stored_env == Some(name),
+        );
         let config = system.inner.config.read().await;
-        let runtime_key = super::SkillSystem::api_key_present(&manifest);
-        let mut status = SkillStatusEntry::build(
+        SkillStatusEntry::build(
             &manifest,
             &eligibility,
             config.get_entry(manifest.id()),
-            runtime_key,
+            stored_secret || super::SkillSystem::api_key_present(&manifest),
             usage,
-        );
-        status.api_key_set = stored_secret || runtime_key;
-        status
+        )
     }
 
     async fn find(&self, id: &str) -> Result<SkillEntry, ManagementError> {
@@ -125,55 +123,65 @@ impl<'a> Management<'a> {
         let credential = match api_key {
             Some(value) if value.trim().is_empty() => return Err(ManagementError::EmptyCredential),
             Some(value) => Some((
-                credential_name(&entry).ok_or(ManagementError::NoCredential)?,
+                SkillCredential::for_entry(&entry)
+                    .ok_or(ManagementError::NoCredential)?
+                    .key,
                 SharedTokenManager::global().ok_or(ManagementError::Vault)?,
-                value,
+                zeroize::Zeroizing::new(value),
             )),
             None => None,
         };
         let system = shared_skill_system();
         if let Some((key, vault, value)) = credential {
-            let audit_key = key.clone();
-            let mut config = system.inner.config.write().await;
-            let config_changed = !updates.is_empty();
-            let mut next = config.clone();
-            for update in updates {
-                next.apply_update(&entry.summary.metadata.id, update);
-            }
-            let path = system.inner.config_path.clone();
-            let result = tokio::task::spawn_blocking(move || {
-                let previous = vault.get_secret(&key).map_err(|_| ManagementError::Vault)?;
-                vault
-                    .store_secret(&key, &value)
-                    .map_err(|_| ManagementError::Vault)?;
-                if config_changed {
-                    if let Err(error) = next.save(&path) {
-                        let restored = if let Some(previous) = previous {
-                            vault.store_secret(&key, previous.expose())
-                        } else {
-                            vault.delete_secret(&key).map(|_| ())
-                        };
-                        restored.map_err(|_| ManagementError::CredentialRollback)?;
-                        return Err(error.into());
-                    }
+            let provider = self.provider.clone();
+            let id = entry.summary.metadata.id.clone();
+            let caller = crate::gateway::caller_identity::current_caller_user();
+            tokio::spawn(async move {
+                let audit_key = key.clone();
+                let mut config = system.inner.config.write().await;
+                let config_changed = !updates.is_empty();
+                let mut next = config.clone();
+                for update in updates {
+                    next.apply_update(&id, update);
                 }
-                Ok(next)
+                let path = system.inner.config_path.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    let previous = vault.get_secret(&key).map_err(|_| ManagementError::Vault)?;
+                    vault
+                        .store_secret(&key, &value)
+                        .map_err(|_| ManagementError::Vault)?;
+                    if config_changed {
+                        if let Err(error) = next.save(&path) {
+                            let restored = if let Some(previous) = previous {
+                                vault.store_secret(&key, previous.expose())
+                            } else {
+                                vault.delete_secret(&key).map(|_| ())
+                            };
+                            restored.map_err(|_| ManagementError::CredentialRollback)?;
+                            return Err(error.into());
+                        }
+                    }
+                    Ok(next)
+                })
+                .await
+                .map_err(io::Error::other)?;
+                if matches!(result, Err(ManagementError::CredentialRollback)) {
+                    provider.invalidate(SkillCatalogChange::All);
+                }
+                *config = result?;
+                drop(config);
+                provider.invalidate(SkillCatalogChange::All);
+                if let Some(log) = crate::security::audit::global() {
+                    log.log(crate::security::audit::AuditEntry::authority_change(
+                        caller,
+                        format!("skills.update: stored key '{audit_key}'"),
+                    ))
+                    .await;
+                }
+                Ok::<_, ManagementError>(())
             })
             .await
-            .map_err(io::Error::other)?;
-            if matches!(result, Err(ManagementError::CredentialRollback)) {
-                self.provider.invalidate(SkillCatalogChange::All);
-            }
-            *config = result?;
-            drop(config);
-            self.provider.invalidate(SkillCatalogChange::All);
-            if let Some(log) = crate::security::audit::global() {
-                log.log(crate::security::audit::AuditEntry::authority_change(
-                    crate::gateway::caller_identity::current_caller_user(),
-                    format!("skills.update: stored key '{audit_key}'"),
-                ))
-                .await;
-            }
+            .map_err(io::Error::other)??;
         } else if !updates.is_empty() {
             system
                 .persist_settings(&entry.summary.metadata.id, updates)
@@ -236,19 +244,42 @@ impl<'a> Management<'a> {
     }
 }
 
-fn credential_name(entry: &SkillEntry) -> Option<String> {
-    let metadata = &entry.summary.metadata;
-    let variable = metadata.primary_env.as_deref()?;
-    let identity = serde_json::to_vec(&(
-        metadata.id.as_str(),
-        &entry.summary.ticket.root_id,
-        variable,
-    ))
-    .expect("skill credential identity serializes");
-    Some(format!(
-        "skill_{}",
-        hex::encode(&manifest_digest(&identity)[..16])
-    ))
+#[derive(Clone)]
+pub(crate) struct SkillCredential {
+    pub(crate) variable: String,
+    key: String,
+}
+
+impl SkillCredential {
+    pub(crate) fn for_entry(entry: &SkillEntry) -> Option<Self> {
+        let metadata = &entry.summary.metadata;
+        let variable = metadata.primary_env.as_deref()?;
+        if variable.is_empty() || variable.contains(['=', '\0']) {
+            return None;
+        }
+        let identity = serde_json::to_vec(&(
+            metadata.id.as_str(),
+            &entry.summary.ticket.root_id,
+            variable,
+        ))
+        .expect("skill credential identity serializes");
+        Some(Self {
+            variable: variable.to_owned(),
+            key: format!("skill_{}", hex::encode(&manifest_digest(&identity)[..16])),
+        })
+    }
+
+    pub(crate) fn in_names(&self, names: &std::collections::HashSet<String>) -> bool {
+        names.contains(&self.key)
+    }
+
+    pub(crate) fn read(&self) -> Option<crate::secrets::DecryptedSecret> {
+        SharedTokenManager::global()?
+            .get_secret(&self.key)
+            .ok()
+            .flatten()
+            .filter(|secret| !secret.expose().is_empty())
+    }
 }
 
 fn remove_current_manifest(

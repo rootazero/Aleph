@@ -450,6 +450,7 @@ impl ReadSkillTool {
             available_files,
             file_path == skill_manifest,
             provenance,
+            None,
         )
         .await
     }
@@ -506,6 +507,7 @@ impl ReadSkillTool {
             available_files,
             primary,
             entry.summary.metadata.source.provenance(),
+            crate::skill::management::SkillCredential::for_entry(entry),
         )
         .await
     }
@@ -519,6 +521,7 @@ impl ReadSkillTool {
         available_files: Vec<String>,
         primary: bool,
         provenance: String,
+        credential: Option<crate::skill::management::SkillCredential>,
     ) -> std::result::Result<ReadSkillOutput, ToolError> {
         let size = raw_content.len() as u64;
         if size > self.max_file_size {
@@ -547,10 +550,11 @@ impl ReadSkillTool {
                 .consent
                 .clone()
                 .unwrap_or_else(ShellHookConsent::shared);
-            let ctx = crate::skill::SkillPreprocessContext::for_manifest_read(
+            let ctx = crate::skill::SkillPreprocessContext::for_manifest_read_with_credential(
                 skill_manifest,
                 skill_dir.to_path_buf(),
                 consent,
+                credential,
             );
             crate::skill::preprocess_skill_content(&raw_content, &ctx)
                 .await
