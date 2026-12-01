@@ -70,6 +70,32 @@ const hello = (maxInflight = 1, featuresOrConnectionId = ["live_events"]) => ({
 
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
+test("desktop open-chat goes through the NSH route for the current document", async () => {
+  const { player, env, events } = harness();
+  const document = "a".repeat(32);
+  const listeners = new Map();
+  const replies = [];
+  const routes = [];
+  env.addEventListener = (name, listener) => listeners.set(name, listener);
+  env.__alephShellBridge = { document, reply: (raw) => replies.push(JSON.parse(raw)) };
+  env.history = { pushState: (_state, _title, route) => routes.push(route) };
+  await createHost(player, env);
+  events.length = 0;
+  const native = (message, overrides = {}) => listeners.get("message")({
+    source: null, origin: "", data: JSON.stringify(message), ...overrides,
+  });
+  native({ kind: "probe", request: 1 });
+  native({ kind: "open-chat", request: 2, document }, { origin: env.location.origin });
+  native({ kind: "open-chat", request: 3, document: "b".repeat(32) });
+  native({ kind: "open-chat", request: 4, document });
+  assert.deepEqual(replies, [
+    { kind: "ready", request: 1, document },
+    { kind: "chat-opened", request: 4, document },
+  ]);
+  assert.deepEqual(routes, ["/v1/panel/#/chat"]);
+  assert.deepEqual(events, [{ name: "aleph.route.changed", data: { module: "aleph:chat" } }]);
+});
+
 test("encodes_and_decodes_golden_frames", () => {
   for (const { name, payload, wire_hex } of golden.frames) {
     assert.equal(hex(encodeFrame(payload, golden.max_payload)), wire_hex, name);

@@ -1,4 +1,4 @@
-//! HTTPS browser ingress. The Cookie references an existing Core device credential.
+//! Same-origin browser ingress for paired HTTPS sessions and private literal loopback.
 
 use std::{
     collections::HashMap,
@@ -24,7 +24,7 @@ use axum::{
     },
     http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
     middleware::{self, Next},
-    response::{IntoResponse, Redirect, Response},
+    response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
     Extension, Json, Router,
 };
@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 use super::{
     cleanup,
-    dispatch::{CallerSnapshot, DispatchPeer},
+    dispatch::{active_local_owner, CallerSnapshot, DispatchPeer},
     event_admission::{next_received, V1Event, V1EventFeed},
     reply_writer::Writes,
     rpc, ConnectionContext,
@@ -54,7 +54,10 @@ use crate::{
             JsonRpcRequest, JsonRpcResponse, AUTH_REQUIRED, INTERNAL_ERROR, METHOD_NOT_FOUND,
         },
         rate_limiter::{RateLimitKey, RateLimitScope},
-        security::{store::SecurityStore, DeviceTokenManager},
+        security::{
+            store::{SecurityStore, OWNER_USER_ID},
+            DeviceTokenManager,
+        },
         server::{ConnectionState, GatewaySharedState},
         trusted_proxy::resolve_client,
     },
@@ -112,10 +115,88 @@ impl WebBinding {
     }
 }
 
+#[derive(Clone)]
+pub(super) enum WebAuthority {
+    Device(WebBinding),
+    Loopback(Arc<SecurityStore>),
+}
+
+impl WebAuthority {
+    pub(super) fn current_role(&self) -> Option<&'static str> {
+        match self {
+            Self::Device(binding) => binding.current_role(),
+            Self::Loopback(store) => active_local_owner(store),
+        }
+    }
+
+    fn user(&self) -> &str {
+        match self {
+            Self::Device(binding) => &binding.user,
+            Self::Loopback(_) => OWNER_USER_ID,
+        }
+    }
+
+    fn snapshot(&self, role: &'static str) -> CallerSnapshot {
+        match self {
+            Self::Device(binding) => binding.snapshot(role),
+            Self::Loopback(_) => CallerSnapshot {
+                role: Some(role.to_owned()),
+                user: Some(OWNER_USER_ID.to_owned()),
+                verified_user: Some(OWNER_USER_ID.to_owned()),
+                device_id: None,
+            },
+        }
+    }
+
+    fn expires(&self) -> Option<Instant> {
+        match self {
+            Self::Device(binding) => Some(binding.expires),
+            Self::Loopback(_) => None,
+        }
+    }
+}
+
+#[derive(Clone)]
+struct WebRequest {
+    ip: IpAddr,
+    loopback_origin: Option<String>,
+}
+
+impl WebRequest {
+    fn origin<'a>(&'a self, headers: &'a HeaderMap, uri: &Uri) -> Result<&'a str, StatusCode> {
+        let origin = match self.loopback_origin.as_deref() {
+            Some(expected) => one_header(headers, header::ORIGIN)
+                .filter(|origin| *origin == expected && uri.query().is_none()),
+            None => same_origin(headers, uri),
+        };
+        origin.ok_or(StatusCode::FORBIDDEN)
+    }
+
+    fn authority(
+        &self,
+        state: &WebIngress,
+        headers: &HeaderMap,
+        origin: &str,
+    ) -> Result<WebAuthority, StatusCode> {
+        if self.loopback_origin.is_some() {
+            return state
+                .gateway
+                .security_store
+                .clone()
+                .map(WebAuthority::Loopback)
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE);
+        }
+        bound_session(state, headers, origin)
+            .map(WebAuthority::Device)
+            .ok_or(StatusCode::UNAUTHORIZED)
+    }
+}
+
 pub(in crate::gateway::server) fn routes(
     gateway: Arc<GatewaySharedState>,
     stop: CancellationToken,
     native_tls: bool,
+    plaintext_loopback: Option<SocketAddr>,
     panel_web_dir: Option<&Path>,
     preview_bookmarks: bool,
     panel_web_root: bool,
@@ -151,6 +232,11 @@ pub(in crate::gateway::server) fn routes(
         stop,
     }));
     let router = router.merge(panel_routes(panel_web_dir));
+    let router = if panel_available && (panel_web_root || preview_bookmarks) {
+        router.route("/v1/panel-entry.js", get(panel_entry_script))
+    } else {
+        router
+    };
     let router = if panel_web_root && panel_available {
         router.merge(
             Router::new()
@@ -191,8 +277,8 @@ pub(in crate::gateway::server) fn routes(
         router
     };
     router.route_layer(middleware::from_fn_with_state(
-        (gateway, native_tls),
-        require_https,
+        (gateway, native_tls, plaintext_loopback),
+        require_web_transport,
     ))
 }
 
@@ -200,9 +286,25 @@ async fn redirect_panel_entry(
     query: Option<Extension<crate::gateway::middleware::redact_query::RedactedQuery>>,
     destination: &'static str,
 ) -> Response {
-    // Legacy credential and deep-link queries still belong to the legacy entry.
     if query.is_some() {
-        return crate::gateway::control_plane::serve_index().await;
+        // The middleware keeps query contents out of this handler. Only the
+        // browser sees its original URL and submits a ticket to the session API.
+        let handoff = format!(
+            r#"<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Aleph Panel</title><script src="/v1/panel-entry.js" defer></script></head><body><a id="panel-entry" href="{destination}">Open Aleph Panel</a></body></html>"#,
+        );
+        return (
+            [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::REFERRER_POLICY, "no-referrer"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "default-src 'none'; script-src 'self'; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+                ),
+            ],
+            Html(handoff),
+        )
+            .into_response();
     }
     (
         [(header::CACHE_CONTROL, "no-store")],
@@ -211,13 +313,33 @@ async fn redirect_panel_entry(
         .into_response()
 }
 
-async fn require_https(
-    State((gateway, native_tls)): State<(Arc<GatewaySharedState>, bool)>,
+async fn panel_entry_script() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/javascript; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        include_str!("panel_entry.js"),
+    )
+}
+
+async fn require_web_transport(
+    State((gateway, native_tls, plaintext_loopback)): State<(
+        Arc<GatewaySharedState>,
+        bool,
+        Option<SocketAddr>,
+    )>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     mut request: Request,
     next: Next,
 ) -> Result<Response, StatusCode> {
+    let mut loopback_origin = None;
     let ip = if native_tls {
+        peer.ip()
+    } else if let Some(listener) = plaintext_loopback {
+        loopback_origin =
+            Some(literal_loopback_origin(listener, peer, &request).ok_or(StatusCode::FORBIDDEN)?);
         peer.ip()
     } else {
         let headers = request.headers();
@@ -232,8 +354,64 @@ async fn require_https(
         }
         client.ip
     };
-    request.extensions_mut().insert(ip);
+    request.extensions_mut().insert(WebRequest {
+        ip,
+        loopback_origin,
+    });
     Ok(next.run(request).await)
+}
+
+fn literal_loopback_origin(
+    listener: SocketAddr,
+    peer: SocketAddr,
+    request: &Request,
+) -> Option<String> {
+    let headers = request.headers();
+    if !listener.ip().is_loopback()
+        || !peer.ip().is_loopback()
+        || request
+            .uri()
+            .scheme_str()
+            .is_some_and(|scheme| scheme != "http")
+        || headers.keys().any(|key| {
+            let name = key.as_str();
+            name.starts_with("x-forwarded-")
+                || matches!(
+                    name,
+                    "forwarded" | "via" | "x-real-ip" | "authorization" | "proxy-authorization"
+                )
+        })
+    {
+        return None;
+    }
+    for value in headers.get_all(header::COOKIE).iter() {
+        if value.to_str().ok()?.split(';').any(|cookie| {
+            cookie
+                .trim()
+                .split('=')
+                .next()
+                .is_some_and(|name| name.trim() == COOKIE)
+        }) {
+            return None;
+        }
+    }
+    let authority = request_authority(headers, request.uri())?;
+    let socket_authority = listener.to_string();
+    let browser_authority = if listener.port() == 80 {
+        socket_authority.strip_suffix(":80")?
+    } else {
+        &socket_authority
+    };
+    if authority != socket_authority && authority != browser_authority {
+        return None;
+    }
+    let origin = format!("http://{browser_authority}");
+    if headers.contains_key(header::ORIGIN)
+        && one_header(headers, header::ORIGIN) != Some(origin.as_str())
+    {
+        return None;
+    }
+    Some(origin)
 }
 
 /// Content policy for the TSX Panel web package: its own scripts plus the
@@ -318,6 +496,7 @@ fn same_origin<'a>(headers: &'a HeaderMap, uri: &Uri) -> Option<&'a str> {
 enum Credentials {
     DeviceToken(String),
     LegacyDeviceToken(String),
+    LegacyBootstrapTicket(String),
     BootstrapTicket(String),
 }
 
@@ -328,7 +507,9 @@ impl Credentials {
     ) -> Result<crate::gateway::security::store::DeviceTokenRow, StatusCode> {
         let token = match self {
             Self::DeviceToken(token) | Self::LegacyDeviceToken(token) if !token.is_empty() => token,
-            Self::BootstrapTicket(ticket) if !ticket.is_empty() => {
+            Self::BootstrapTicket(ticket) | Self::LegacyBootstrapTicket(ticket)
+                if !ticket.is_empty() =>
+            {
                 manager
                     .exchange_principal_bound_bootstrap_ticket(&ticket)
                     .map_err(|_| StatusCode::UNAUTHORIZED)?
@@ -354,14 +535,17 @@ fn throttle(state: &GatewaySharedState, ip: IpAddr) -> Result<(), StatusCode> {
 
 async fn exchange(
     State(state): State<Arc<WebIngress>>,
-    Extension(ip): Extension<IpAddr>,
+    Extension(access): Extension<WebRequest>,
     OriginalUri(uri): OriginalUri,
     request: Request,
 ) -> Result<impl IntoResponse, StatusCode> {
+    if access.loopback_origin.is_some() {
+        return Err(StatusCode::FORBIDDEN);
+    }
     let origin = same_origin(request.headers(), &uri)
         .ok_or(StatusCode::FORBIDDEN)?
         .to_owned();
-    throttle(&state.gateway, ip)?;
+    throttle(&state.gateway, access.ip)?;
     let previous_session = cookie_handle(request.headers());
     let Json(credentials) = timeout(
         IO_TIMEOUT,
@@ -391,8 +575,10 @@ async fn exchange(
         .unwrap_or_else(|error| error.into_inner());
     sessions.retain(|_, binding| binding.expires > Instant::now());
     // A legacy credential can initialize a session, but cannot replace a live binding.
-    if matches!(credentials, Credentials::LegacyDeviceToken(_))
-        && previous_session
+    if matches!(
+        credentials,
+        Credentials::LegacyDeviceToken(_) | Credentials::LegacyBootstrapTicket(_)
+    ) && previous_session
             .and_then(|handle| sessions.get(&handle))
             .is_some_and(|binding| binding.origin == origin && binding.current_role().is_some())
     {
@@ -463,19 +649,21 @@ fn bound_session(state: &WebIngress, headers: &HeaderMap, origin: &str) -> Optio
 
 async fn download_artifact(
     State(state): State<Arc<WebIngress>>,
-    Extension(ip): Extension<IpAddr>,
+    Extension(access): Extension<WebRequest>,
     OriginalUri(uri): OriginalUri,
     request: Request,
 ) -> Result<Response, StatusCode> {
-    let origin = same_origin(request.headers(), &uri).ok_or(StatusCode::FORBIDDEN)?;
-    let rate_key = RateLimitKey::new(&format!("web-v1:artifact:{ip}"), RateLimitScope::RpcHeavy);
+    let origin = access.origin(request.headers(), &uri)?;
+    let rate_key = RateLimitKey::new(
+        &format!("web-v1:artifact:{}", access.ip),
+        RateLimitScope::RpcHeavy,
+    );
     state
         .gateway
         .rate_limiter
         .check_and_record(&rate_key)
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
-    let binding =
-        bound_session(&state, request.headers(), origin).ok_or(StatusCode::UNAUTHORIZED)?;
+    let binding = access.authority(&state, request.headers(), origin)?;
     let role = binding.current_role().ok_or(StatusCode::UNAUTHORIZED)?;
     let Json(params) = timeout(
         IO_TIMEOUT,
@@ -503,10 +691,10 @@ async fn download_artifact(
     let role_is_current = || binding.current_role() == Some(role);
     let artifact = crate::gateway::caller_identity::with_verified_caller_identity(
         Some(role.to_owned()),
-        Some(binding.user.clone()),
+        Some(binding.user().to_owned()),
         false,
         None,
-        Some(binding.user.clone()),
+        Some(binding.user().to_owned()),
         async {
             let metadata = sessions.get_metadata(&key).await.ok().flatten()?;
             if !crate::gateway::visibility::session_visible(&metadata) {
@@ -546,16 +734,17 @@ async fn download_artifact(
 async fn upgrade(
     ws: WebSocketUpgrade,
     State(state): State<Arc<WebIngress>>,
-    Extension(ip): Extension<IpAddr>,
+    Extension(access): Extension<WebRequest>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let origin = same_origin(&headers, &uri).ok_or(StatusCode::FORBIDDEN)?;
+    let origin = access.origin(&headers, &uri)?;
+    let ip = access.ip;
     throttle(&state.gateway, ip)?;
     if one_header(&headers, header::SEC_WEBSOCKET_PROTOCOL) != Some(SUBPROTOCOL) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    let binding = bound_session(&state, &headers, origin).ok_or(StatusCode::UNAUTHORIZED)?;
+    let binding = access.authority(&state, &headers, origin)?;
     binding.current_role().ok_or(StatusCode::UNAUTHORIZED)?;
     let permit = state
         .sockets
@@ -641,15 +830,18 @@ fn at_capacity(
 async fn serve(
     socket: &mut WebSocket,
     gateway: &GatewaySharedState,
-    binding: WebBinding,
+    binding: WebAuthority,
     ip: IpAddr,
     stop: &CancellationToken,
     reservation: &mut PendingAdmission,
 ) {
+    let hello_deadline = Instant::now() + IO_TIMEOUT;
+    let expires = binding.expires();
+    let hello_deadline = expires.map_or(hello_deadline, |expires| expires.min(hello_deadline));
     let first = tokio::select! {
         biased;
         _ = stop.cancelled() => return,
-        first = timeout_at(binding.expires.min(Instant::now() + IO_TIMEOUT), read(socket)) => first,
+        first = timeout_at(hello_deadline, read(socket)) => first,
     };
     let Some((_, request)) = first.ok().flatten() else {
         return;
@@ -670,7 +862,7 @@ async fn serve(
             gateway
                 .security_store
                 .as_deref()
-                .and_then(|store| system_hello::subject_for(store, &binding.user)),
+                .and_then(|store| system_hello::subject_for(store, binding.user())),
             super::V1_FEATURES,
         )
     } else {
@@ -712,7 +904,6 @@ async fn serve(
             &granted,
         )
     });
-    let expires = binding.expires;
     let cancellation = stop.child_token();
     let _cancel_on_close = cancellation.clone().drop_guard();
     let peer = DispatchPeer::web(
@@ -907,7 +1098,12 @@ async fn serve(
         biased;
         _ = stop.cancelled() => {},
         _ = revoked => {},
-        _ = timeout_at(expires, traffic) => {},
+        _ = async {
+            match expires {
+                Some(deadline) => { let _ = timeout_at(deadline, traffic).await; }
+                None => { let _ = traffic.await; }
+            }
+        } => {},
     }
     cleanup::run_cleanup(&conn_id, &ctx, &Arc::new(PendingInvokes::new())).await;
     reservation.conn_id = None;
