@@ -11,7 +11,7 @@ use crate::extension::panel::{
 use crate::extension::plugin_trust::OwnerTrustPolicy;
 use crate::extension::types::PluginRecord;
 
-const ENTRY_LIMIT: usize = 4 * 1024 * 1024;
+use aleph_protocol::panel::PANEL_MODULE_MAX_BYTES as ENTRY_LIMIT;
 const GENERATION_LIMIT: usize = 64 * 1024 * 1024;
 
 pub(in crate::extension) struct PreparedPanelPublication {

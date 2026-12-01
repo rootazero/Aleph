@@ -275,7 +275,11 @@ pub(in crate::gateway::server) fn routes(
             bookmarks =
                 bookmarks.route(path, get(move |query| redirect_panel_entry(query, destination)));
         }
-        router.merge(bookmarks.route_layer(crate::gateway::middleware::RedactQueryLayer::new()))
+        router.merge(
+            bookmarks
+                .route("/panel/{plugin}/{tab}", get(redirect_community_entry))
+                .route_layer(crate::gateway::middleware::RedactQueryLayer::new()),
+        )
     } else {
         router
     };
@@ -285,9 +289,20 @@ pub(in crate::gateway::server) fn routes(
     ))
 }
 
+async fn redirect_community_entry(
+    query: Option<Extension<crate::gateway::middleware::redact_query::RedactedQuery>>,
+    uri: Uri,
+) -> Response {
+    let path = uri.path();
+    if aleph_protocol::panel::PanelTabKey::from_community_path(path).is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    redirect_panel_entry(query, &format!("/v1/panel/#{path}")).await
+}
+
 async fn redirect_panel_entry(
     query: Option<Extension<crate::gateway::middleware::redact_query::RedactedQuery>>,
-    destination: &'static str,
+    destination: &str,
 ) -> Response {
     if query.is_some() {
         // The middleware keeps query contents out of this handler. Only the
@@ -417,11 +432,31 @@ fn literal_loopback_origin(
     Some(origin)
 }
 
-/// Content policy for the TSX Panel web package: its own scripts plus the
-/// WebAssembly module NSH compiles, images it renders from blobs, and
-/// network access only back to this origin (`/v1/session`, `/v1/ws`).
-const PANEL_CSP: &str =
-    "script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self'";
+/// NSH's browser WebView inherits this policy into its opaque srcdoc.
+/// Allow the checked-in bridge script by hash and its verified Blob import.
+fn panel_content_security_policy() -> &'static HeaderValue {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::{Digest, Sha256};
+    use std::sync::OnceLock;
+
+    static POLICY: OnceLock<HeaderValue> = OnceLock::new();
+    POLICY.get_or_init(|| {
+        let document = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/interfaces/panel/modules/communityDocument.ts"
+        ));
+        let script = document
+            .split_once("<script>")
+            .and_then(|(_, html)| html.split_once("</script>"))
+            .expect("community Panel document has a bridge script")
+            .0
+            .replace("\r\n", "\n");
+        let digest = STANDARD.encode(Sha256::digest(script.as_bytes()));
+        HeaderValue::from_str(&format!(
+            "script-src 'self' 'wasm-unsafe-eval' 'sha256-{digest}' blob:; img-src 'self' blob: data:; connect-src 'self'"
+        )).expect("Panel content policy is an ASCII HTTP header")
+    })
+}
 
 #[cfg(feature = "bundled-web-panel")]
 #[derive(rust_embed::RustEmbed)]
@@ -479,7 +514,7 @@ fn panel_routes(dir: Option<&Path>) -> Router {
                 let headers = response.headers_mut();
                 headers.insert(
                     header::CONTENT_SECURITY_POLICY,
-                    HeaderValue::from_static(PANEL_CSP),
+                    panel_content_security_policy().clone(),
                 );
                 headers.insert(
                     header::X_CONTENT_TYPE_OPTIONS,

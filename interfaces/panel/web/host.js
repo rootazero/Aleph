@@ -251,6 +251,7 @@ export async function createHost(player, env = globalThis) {
     if (section) return { section };
     const moduleRoute = MODULE_ROUTES.get(location.hash);
     if (moduleRoute) return moduleRoute;
+    if (location.hash.startsWith("#/panel/")) return { community: location.hash.slice(1) };
     // An ordinary entry without a fragment preserves the saved layout. An
     // explicit but unknown fragment falls back to Overview instead.
     return location.hash ? { section: "overview" } : null;

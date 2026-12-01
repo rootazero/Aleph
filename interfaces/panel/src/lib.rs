@@ -30,6 +30,7 @@ use shared_ui_logic::prefs::{self, Binding, PanelPrefs, PrefsRepair};
 use shared_ui_logic::transcript::chat_panel::ChatState;
 
 mod canvas;
+mod module_source;
 mod terminal;
 mod viewer;
 use canvas::CanvasModel;
@@ -493,10 +494,44 @@ impl PanelModel {
         )
     }
 
+    /// Validate a community route using the shared Panel route rules.
+    pub fn community_key(path: String) -> Option<String> {
+        PanelProjection::explicit_key(&path).map(|key| key.qualified())
+    }
+
+    /// Protocol bounds for one complete community module.
+    pub fn module_limits() -> JsonValue {
+        use aleph_protocol::panel::{PANEL_MODULE_CHUNK_BYTES, PANEL_MODULE_MAX_BYTES};
+        json!({ "chunk": PANEL_MODULE_CHUNK_BYTES, "total": PANEL_MODULE_MAX_BYTES })
+    }
+
+    /// Confirm the scoped host's returned bytes match the snapshot's SHA-256.
+    pub fn verify_module(chunks: Vec<String>, integrity: String) -> bool {
+        module_source::verify(&chunks, &integrity)
+    }
+
+    /// Check the legacy module ABI identity against the current publication.
+    pub fn verify_module_description(description: JsonValue, key: JsonValue) -> bool {
+        let Ok(descriptor) = serde_json::from_value::<PanelTabDescriptor>(description) else {
+            return false;
+        };
+        let Ok(expected) = serde_json::from_value::<PanelTabKey>(key) else {
+            return false;
+        };
+        descriptor.api_major == PANEL_UI_API_MAJOR
+            && descriptor.key == expected
+            && !descriptor.entry.trim().is_empty()
+            && !descriptor.label.trim().is_empty()
+    }
+
     /// The shell's whole view model for one snapshot and one stored layout:
     /// `{ revision, tabs, slots, layout, stored, repair, projectionError }`.
     /// `stored` is what the shell writes back to storage.
     pub fn view(snapshot: JsonValue, stored_layout: Option<String>) -> JsonValue {
+        let project_generation = snapshot
+            .pointer("/project_context/generation")
+            .and_then(JsonValue::as_u64)
+            .unwrap_or_default();
         let (projection, projection_error) = project(snapshot);
         let registry = projection.registry();
         let restored = restore(stored_layout.as_deref(), &registry);
@@ -512,6 +547,8 @@ impl PanelModel {
                     "status": status_name(&descriptor.status),
                     "statusDetail": descriptor.status_detail,
                     "permissions": descriptor.permissions,
+                    "sourceKey": descriptor.key,
+                    "integrity": registry.asset_integrity(&descriptor.key),
                     "renderer": renderer(&descriptor.key),
                 })
             })
@@ -539,6 +576,7 @@ impl PanelModel {
 
         json!({
             "revision": registry.source_revision(),
+            "projectGeneration": project_generation,
             "tabs": tabs,
             "slots": slots,
             "layout": layout_json(&restored.layout),

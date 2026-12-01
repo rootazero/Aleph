@@ -1,0 +1,26 @@
+# 社区 DOM 的 NSH Web 验收 / Community DOM on NSH Web
+
+旧 `/panel/community-live/fixture` 书签进入共享 NSH。Core 按当前主体、项目代次和已发布快照读取同一份入口。NSH 在隔离 iframe 内校验摘要和声明后挂载模块。夹具通过真实指针聚焦、键盘输入及 Core 停用、恢复和卸载，观察每次挂载对应一次释放。此回执覆盖 Web；原生 WebView、版本替换和独立成员验收仍在后续矩阵中。
+
+The legacy bookmark opened the NSH module. The fixture exercised project- and revision-scoped reads, digest and declaration validation, a sandboxed iframe, pointer focus, keyboard input, and Core disable, re-enable and uninstall. Each of the two successful mounts emitted one unmount. This receipt covers Web. Native WebView, version replacement and an independent member remain part of the later matrix.
+
+- Exact bundled Core SHA-256 `232a8396f16d728290a5acf9aae54d9b172ef0fb837b861ce98f635dd4558477`.
+- External NSH Web Wasm SHA-256 `60ed2c8015bb586571173962b04330b0367700a6228af0482e4f77f11ee05c5f`.
+- Each run read six ordered chunks, received an authorized `sessions.list` result, denied undeclared `health` inside the bridge, and exercised the real module UI. Keyboard input was checked after a pointer click. The browser issued zero Leptos loader or Wasm requests. Chromium and actual Core exits were 0 in all five cases.
+
+| Transport | Width (px) | Browser report SHA-256 |
+| --- | ---: | --- |
+| Private loopback | 1100 | `57dce2d040277e9b9bc7e2cae4f7ad58fb11201c8ca1a4a12e616c17931e9d70` |
+| Native TLS | 390 | `0da0ea5376348bb5d39d0a2bdbf1bfda81feac993b2028ad1284443c5397fb51` |
+| Native TLS | 1100 | `978e3c6cb79e236452591e916600bef64a0680bdb47944fad1b4ec5959c7ad62` |
+| Trusted reverse proxy | 390 | `6fd0413423f6569b3ac415090975aee0dc657a781c5157ade1d8e3b1bdd67bd4` |
+| Trusted reverse proxy | 1100 | `9bbf02761f1284100b79915eb432f5d18ba19f9e884dbe40e576d7edad91c517` |
+
+复跑使用生产安装目录下的合成社区模块、隔离 Core 和真实 Chromium。按需修改 `--transport` 和 `--width`，每次使用新输出目录。
+
+Reproduce using the synthetic module installed under the production plugin root, an isolated Core and real Chromium. Select the transport and width for each row and give each case a fresh output directory.
+
+```sh
+python3 qa/nsh_s2_shell/community_module.py "$server" "$web_assets" "$fresh_evidence" \
+  --transport native --width 390 --lifecycle
+```

@@ -795,7 +795,10 @@ async fn dispatch_ordinary(
             });
             let local_panel = matches!(
                 peer.bound.map(|bound| &bound.authority),
-                Some(BoundAuthority::Web(super::web_v1::WebAuthority::Loopback(_)))
+                Some(
+                    BoundAuthority::Web(super::web_v1::WebAuthority::Loopback(_))
+                        | BoundAuthority::Desktop(_)
+                )
             );
             dispatch_snapshot(
                 text,

@@ -417,7 +417,11 @@ impl HandlerRegistry {
         );
 
         registry.register("panel.capabilities.snapshot", panel_capabilities::handle);
-        registry.register("panel.project.select", panel_capabilities::handle_select);
+        registry.register("panel.project.select", panel_capabilities::handle_scoped);
+        registry.register(
+            aleph_protocol::panel::PANEL_MODULE_CHUNK_METHOD,
+            panel_capabilities::handle_scoped,
+        );
 
         // Service handlers
         registry.register("services.start", services::handle_start);

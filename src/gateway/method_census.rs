@@ -324,6 +324,7 @@ pub(crate) mod tests {
         ("memory_config.update", Class::Admin),
         ("panel.capabilities.snapshot", Class::Open),
         ("panel.project.select", Class::Open),
+        (aleph_protocol::panel::PANEL_MODULE_CHUNK_METHOD, Class::Open),
         ("plugin.install", Class::Admin),
         ("plugin.marketplace.add", Class::Admin),
         ("plugin.marketplace.browse", Class::Admin),
