@@ -28,6 +28,12 @@ macOS 整包已在隔离目录解开。`CFBundleShortVersionString` 为 `26.9.1`
 | `Aleph-26.9.1-linux-x86_64.tar.gz` | `f978569b479627aa26f2ce7d93ee36b15780b99a15c5bcd70bf0fe214eac39a1` |
 | `Aleph-26.9.1-windows-x86_64.zip` | `a33e75faff4d8177bd12852d05d2acfa0bf6008211ea32af8951e02926821007` |
 
+## 三平台开发签名 / Three-platform development signing
+
+2026-12-01 使用 NSH 0.7.2 和独立开发 Ed25519 密钥为上表三份完整归档制作清单。`latest.json` SHA-256 为 `1a4126c991537c5f82fd3aea55f42fc2daeb0299280a8913613d2eb42ee13f07`，`latest.json.sig` 为 `b3bf140269b6508892d3a28a331f664c044a911ad9f081604ca55a9df745e3ab`。密钥保留在本机隔离测试目录，生产信任配置沿用仓库原值。 / On December 1, 2026, NSH 0.7.2 signed a manifest for all three complete archives with an isolated development Ed25519 key. The manifest and signature digests are listed above. The key resides in the isolated local fixture and the production configuration retains its original trust settings.
+
+用 `nsh-updater` 0.7.2 的 `Config::check` 和 `Download` 核验每个目标的选择、大小和完整内容。以 `26.9.0` 测试配置选出 `26.9.1`，缺签名、篡改清单和同长度的归档字节篡改均被拒绝。`26.9.1` 配置跳过同版本更新。验收日志 SHA-256 `025141137adfd95bdbd61dc6da8fd6207d4ddc66e132b05584fdc4eaf7deda3f`。实际安装、升级和回退见独立实装验收。 / The updater library selected the 26.9.1 assets for a 26.9.0 test configuration and verified the size and full content for every platform. It rejected a missing signature, a changed manifest and an equal-length archive mutation, and skipped a 26.9.1 to 26.9.1 update. Installation, upgrade and rollback have separate acceptance checks.
+
 ## 候选签名工作流 / Candidate signing workflow
 
 工作流 SHA-256 `8d23c71d8ebec77acfa5f3c3523d5bb45edc9afb46fc7b3e900ca1118b238116` 通过 actionlint 1.7.9。配置解析确认签名候选只需 `contents: read`，发布任务另需 `publish`。本地执行工作流的准备步骤，候选缺密钥时退出失败。 / The workflow passed actionlint. The preparation step failed when signing was requested without a key. Only the separate publication job has write access.
