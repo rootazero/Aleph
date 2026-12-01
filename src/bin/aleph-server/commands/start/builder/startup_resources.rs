@@ -27,6 +27,11 @@ pub(in crate::commands::start) struct StartupResources {
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
     a2a_workers: Vec<tokio::task::JoinHandle<()>>,
+    channels: Option<Arc<alephcore::gateway::channel_registry::ChannelRegistry>>,
+    channel_health: Option<alephcore::gateway::channel_health_monitor::ChannelHealthMonitor>,
+    channel_shutdown: tokio_util::sync::CancellationToken,
+    delivery_worker: Option<tokio::task::JoinHandle<()>>,
+    inbound_worker: Option<tokio::task::JoinHandle<()>>,
     cleanup_called: AtomicBool,
 }
 
@@ -46,6 +51,11 @@ impl StartupResources {
             terminal_source: None,
             a2a_registry: None,
             a2a_workers: Vec::new(),
+            channels: None,
+            channel_health: None,
+            channel_shutdown: tokio_util::sync::CancellationToken::new(),
+            delivery_worker: None,
+            inbound_worker: None,
             cleanup_called: AtomicBool::new(false),
         }
     }
@@ -165,6 +175,46 @@ impl StartupResources {
         self.a2a_workers.push(worker);
     }
 
+    pub(in crate::commands::start) fn install_channel_health(
+        &mut self,
+        monitor: alephcore::gateway::channel_health_monitor::ChannelHealthMonitor,
+    ) {
+        self.channel_health = Some(monitor);
+    }
+
+    pub(in crate::commands::start) fn install_channels(
+        &mut self,
+        channels: Arc<alephcore::gateway::channel_registry::ChannelRegistry>,
+    ) {
+        self.channels = Some(channels);
+    }
+
+    pub(in crate::commands::start) fn install_delivery_worker(
+        &mut self,
+        store: Arc<alephcore::gateway::delivery_queue::DeliveryStore>,
+    ) {
+        if let Some(channels) = &self.channels {
+            self.delivery_worker = alephcore::gateway::delivery_queue::spawn_owned_drain(
+                channels.clone(),
+                store,
+                self.channel_shutdown.clone(),
+            );
+        }
+    }
+
+    pub(in crate::commands::start) fn channel_shutdown(
+        &self,
+    ) -> tokio_util::sync::CancellationToken {
+        self.channel_shutdown.clone()
+    }
+
+    pub(in crate::commands::start) fn install_inbound_worker(
+        &mut self,
+        worker: Option<tokio::task::JoinHandle<()>>,
+    ) {
+        self.inbound_worker = worker;
+    }
+
     pub(in crate::commands::start) async fn cleanup(&mut self) -> Result<(), AlephError> {
         self.cleanup_with_gateway_stop(std::future::ready(()), std::future::ready(()))
             .await
@@ -185,6 +235,41 @@ impl StartupResources {
             policy.stop_admission();
         }
         let mut observation_failure = None;
+        if let Some(channels) = &self.channels {
+            channels.close_channel_admission().await;
+        }
+        if let Some(monitor) = self.channel_health.as_mut() {
+            monitor.shutdown().await;
+            self.channel_health = None;
+        }
+        if let Some(channels) = &self.channels {
+            for (id, result) in channels.shutdown_channels().await {
+                if let Err(error) = result {
+                    tracing::error!(channel = %id, %error, "Channel cleanup failed");
+                    observation_failure.get_or_insert_with(|| {
+                        AlephError::other(format!("Channel {id} cleanup failed: {error}"))
+                    });
+                }
+            }
+            if observation_failure.is_none() {
+                self.channels = None;
+            }
+        }
+        self.channel_shutdown.cancel();
+        for (name, worker) in [
+            ("outbound delivery", &mut self.delivery_worker),
+            ("inbound router", &mut self.inbound_worker),
+        ] {
+            if let Some(handle) = worker.as_mut() {
+                if let Err(error) = handle.await {
+                    tracing::error!(%error, worker = name, "Channel worker join failed");
+                    observation_failure.get_or_insert_with(|| {
+                        AlephError::other(format!("{name} worker join failed: {error}"))
+                    });
+                }
+                *worker = None;
+            }
+        }
         if let Some(registry) = &self.a2a_registry {
             registry.close().await;
         }
@@ -313,11 +398,17 @@ impl StartupResources {
     pub(in crate::commands::start) async fn finish<T, E>(
         &mut self,
         result: Result<T, E>,
-    ) -> Result<T, E> {
-        if let Err(error) = self.cleanup().await {
+    ) -> Result<T, E>
+    where
+        E: From<AlephError>,
+    {
+        let cleanup = self.cleanup().await;
+        if let Err(error) = &cleanup {
             tracing::warn!(%error, "Startup resource cleanup failed");
         }
-        result
+        let value = result?;
+        cleanup?;
+        Ok(value)
     }
 }
 
@@ -475,9 +566,9 @@ mod tests {
         use alephcore::capability::facade::Zahir;
         use alephcore::capability::ownership::LifetimeScope;
         use alephcore::capability::projection_host::ProjectionHost;
+        use alephcore::tools::ToolRegistrationScope;
         use alephcore::tools::descriptor::ToolCapabilityDescriptor;
         use alephcore::tools::registry::ToolHandlerRegistry;
-        use alephcore::tools::ToolRegistrationScope;
 
         tokio::time::timeout(Duration::from_secs(10), async {
             for close_after_mutation in [false, true] {

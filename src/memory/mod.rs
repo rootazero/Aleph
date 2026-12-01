@@ -30,6 +30,7 @@ pub mod explain;
 pub mod extensions;
 pub mod flush;
 pub mod insights;
+mod markdown_frontmatter;
 pub mod namespace;
 pub mod note_retrieval;
 pub mod notes;

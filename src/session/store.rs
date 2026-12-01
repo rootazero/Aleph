@@ -37,7 +37,7 @@
 //! `session_events` queries are short and use prepared statements, so the
 //! mutex-hold time is bounded.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
@@ -51,9 +51,44 @@ use crate::session::events::{
     TurnId,
 };
 use crate::session::service::{SessionError, SessionId};
+use crate::session::tool_execution::{
+    self, ToolExecutionEvidence, ToolExecutionKey, ToolExecutionState,
+};
 
 mod observation;
 pub use observation::{RunObservation, RunObservationCut};
+
+/// Outcome of one conditional transition in the session journal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToolExecutionAppend {
+    Committed(EventSeq),
+    AlreadyRecorded,
+    Reconciled(EventSeq),
+}
+
+/// Live rows plus the identities whose physical execution facts were retired.
+/// Retired payloads stay outside the recovery and transcript event streams.
+#[derive(Default)]
+pub struct RecoveryEvents {
+    pub events: Vec<SessionEventRecord>,
+    pub(crate) retired_tool_executions: RetiredToolExecutions,
+}
+
+#[derive(Default)]
+pub(crate) struct RetiredToolExecutions {
+    calls: HashMap<TurnId, HashSet<String>>,
+    turns: HashSet<TurnId>,
+}
+
+impl RetiredToolExecutions {
+    pub(crate) fn contains(&self, turn_id: TurnId, call_id: &str) -> bool {
+        self.turns.contains(&turn_id)
+            || self
+                .calls
+                .get(&turn_id)
+                .is_some_and(|calls| calls.contains(call_id))
+    }
+}
 
 #[async_trait]
 pub trait SessionEventStore: Send + Sync + 'static {
@@ -90,6 +125,42 @@ pub trait SessionEventStore: Send + Sync + 'static {
         retire: Option<Retire>,
         durability: Durability,
     ) -> Result<(), SessionError>;
+
+    /// Write a conditional admission or settlement at Barrier durability.
+    async fn append_tool_execution(
+        &self,
+        _session_id: &SessionId,
+        _event: &SessionEvent,
+        _at: Timestamp,
+    ) -> Result<ToolExecutionAppend, SessionError> {
+        Err(tool_execution::refused(
+            "store lacks a conditional execution writer",
+        ))
+    }
+
+    async fn load_recovery_events(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<RecoveryEvents, SessionError> {
+        Ok(RecoveryEvents {
+            events: self.load_all_events(session_id).await?,
+            ..RecoveryEvents::default()
+        })
+    }
+
+    /// Append one recovery answer for a still-unanswered tracked request.
+    async fn append_tool_execution_repair(
+        &self,
+        _session_id: &SessionId,
+        _request_seq: EventSeq,
+        _expected: ToolExecutionState,
+        _event: &SessionEvent,
+        _at: Timestamp,
+    ) -> Result<bool, SessionError> {
+        Err(tool_execution::refused(
+            "store lacks a conditional execution repair writer",
+        ))
+    }
 
     /// Single append = a batch of one. Kept for direct-store writers and tests.
     ///
@@ -1313,10 +1384,17 @@ fn write_batch(
     rows: &[EncodedRow],
     retire: Option<Retire>,
     at: i64,
+    tracked: &[&ToolExecutionKey],
 ) -> Result<(), SessionError> {
-    let tx = conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(|e| SessionError::Storage(format!("append_batch BEGIN IMMEDIATE failed: {e}")))?;
+    let tx = begin_event_write(conn)?;
+    for key in tracked {
+        let (rows, retired) = read_execution_rows(&tx, session_key, key)?;
+        if retired || !rows.is_empty() {
+            return Err(tool_execution::refused(
+                "tracked call key already has durable evidence",
+            ));
+        }
+    }
     // Retire FIRST so the batch's own rows, appended after, stay live.
     if let Some(r) = retire {
         let retired = retire_in_txn(&tx, session_key, r, at)
@@ -1338,6 +1416,20 @@ fn write_batch(
                 .map_err(|e| SessionError::Storage(e.to_string()))?;
         }
     }
+    insert_event_rows(&tx, session_key, rows)?;
+    commit_event_write(tx)
+}
+
+fn begin_event_write(conn: &mut Connection) -> Result<rusqlite::Transaction<'_>, SessionError> {
+    conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| SessionError::Storage(format!("append_batch BEGIN IMMEDIATE failed: {e}")))
+}
+
+fn insert_event_rows(
+    tx: &rusqlite::Transaction<'_>,
+    session_key: &str,
+    rows: &[EncodedRow],
+) -> Result<(), SessionError> {
     for row in rows {
         tx.execute(
             "INSERT INTO session_events
@@ -1354,11 +1446,173 @@ fn write_batch(
         )
         .map_err(|e| SessionError::Storage(e.to_string()))?;
     }
+    Ok(())
+}
+
+fn commit_event_write(tx: rusqlite::Transaction<'_>) -> Result<(), SessionError> {
     tx.commit().map_err(|e| {
         SessionError::AppendOutcomeUnknown(format!(
             "storage error: append_batch COMMIT failed: {e}"
         ))
     })
+}
+
+fn encode_event_row(
+    seq: EventSeq,
+    event: &SessionEvent,
+    at: Timestamp,
+) -> Result<EncodedRow, SessionError> {
+    let seq = i64::try_from(seq)
+        .map_err(|_| SessionError::Storage(format!("seq {seq} exceeds i64::MAX")))?;
+    Ok(EncodedRow {
+        seq,
+        turn_id: extract_turn_id(event).map(|id| id.to_string()),
+        event_type: event_type_tag(event),
+        payload: encode_row(event)?,
+        created_at: at,
+        fts_body: render_event_text(event),
+    })
+}
+
+/// Reconciliation compares the exact inserted row, including a private write
+/// nonce. A separate command with an identical attempt cannot supply this proof.
+fn reconcile_tool_execution(
+    conn: &Connection,
+    session_key: &str,
+    candidate: &EncodedRow,
+    seq: EventSeq,
+    error: SessionError,
+) -> Result<ToolExecutionAppend, SessionError> {
+    let found = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM session_events
+          WHERE session_id = ?1 AND seq = ?2 AND payload_json = ?3
+            AND event_type = ?4 AND created_at = ?5 AND retired_at IS NULL)",
+        params![
+            session_key,
+            candidate.seq,
+            candidate.payload,
+            candidate.event_type,
+            candidate.created_at
+        ],
+        |row| row.get::<_, bool>(0),
+    );
+    match found {
+        Ok(true) => Ok(ToolExecutionAppend::Reconciled(seq)),
+        _ => Err(error),
+    }
+}
+
+fn read_execution_rows(
+    conn: &Connection,
+    session_key: &str,
+    key: &ToolExecutionKey,
+) -> Result<(Vec<SessionEventRecord>, bool), SessionError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT seq, created_at, payload_json, retired_at IS NOT NULL
+         FROM session_events WHERE session_id = ?1 AND turn_id = ?2
+           AND (event_type IN ('tool_execution_tracked', 'tool_execution_admitted', 'tool_execution_settled')
+                OR (retired_at IS NULL AND event_type IN
+                    ('tool_call_requested', 'tool_call_effective_input', 'tool_result', 'tool_error')))
+         ORDER BY seq ASC",
+    ).map_err(recovery_sql_error)?;
+    let mut rows = stmt
+        .query(params![session_key, key.turn_id.to_string()])
+        .map_err(recovery_sql_error)?;
+    let mut related = Vec::new();
+    let mut retired = false;
+    while let Some(row) = rows.next().map_err(recovery_sql_error)? {
+        let seq = row.get(0).map_err(recovery_sql_error)?;
+        let at = row.get(1).map_err(recovery_sql_error)?;
+        let payload: String = row.get(2).map_err(recovery_sql_error)?;
+        let is_retired: bool = row.get(3).map_err(recovery_sql_error)?;
+        if is_retired {
+            retired |=
+                retired_execution_call_id(&payload).is_none_or(|call_id| call_id == key.call_id);
+            continue;
+        }
+        match decode_row(seq, at, &payload) {
+            DecodedRow::Event(record)
+                if tool_execution::call_key(&record.event)
+                    == Some((key.turn_id, key.call_id.as_str())) =>
+            {
+                related.push(record)
+            }
+            DecodedRow::Undecodable(error) => return Err(SessionError::UndecodableRecord(error)),
+            _ => {}
+        }
+    }
+    Ok((related, retired))
+}
+
+fn retired_execution_call_id(payload: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(payload).ok()?;
+    Some(value.get("key")?.get("call_id")?.as_str()?.to_owned())
+}
+
+fn read_retired_tool_executions(
+    conn: &Connection,
+    session_key: &str,
+) -> Result<RetiredToolExecutions, SessionError> {
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT turn_id, payload_json FROM session_events WHERE session_id = ?1
+           AND retired_at IS NOT NULL AND event_type IN
+               ('tool_execution_tracked', 'tool_execution_admitted', 'tool_execution_settled')",
+        )
+        .map_err(recovery_sql_error)?;
+    let mut rows = stmt
+        .query(params![session_key])
+        .map_err(recovery_sql_error)?;
+    let mut retired = RetiredToolExecutions::default();
+    while let Some(row) = rows.next().map_err(recovery_sql_error)? {
+        let turn_id: String = row.get(0).map_err(recovery_sql_error)?;
+        let turn_id = TurnId::parse_str(&turn_id).map_err(|_| {
+            tool_execution::refused("retired execution evidence has invalid turn identity")
+        })?;
+        let payload: String = row.get(1).map_err(recovery_sql_error)?;
+        if let Some(call_id) = retired_execution_call_id(&payload) {
+            retired.calls.entry(turn_id).or_default().insert(call_id);
+        } else {
+            retired.turns.insert(turn_id);
+        }
+    }
+    Ok(retired)
+}
+
+fn next_event_seq(
+    tx: &rusqlite::Transaction<'_>,
+    session_key: &str,
+) -> Result<EventSeq, SessionError> {
+    replay_head(tx, session_key)?
+        .checked_add(1)
+        .ok_or_else(|| SessionError::Storage("seq overflow".into()))
+}
+
+fn index_event_rows(conn: &Connection, session_key: &str, rows: &[EncodedRow]) {
+    // Mirror content-bearing events into the FTS index so prior turns stay
+    // BM25-searchable after compaction evicts them from context. Strictly
+    // best-effort and outside the transaction: an indexing failure must
+    // never block the authoritative append above (continuity of the log
+    // outranks searchability).
+    for row in rows.iter().filter(|r| r.fts_body.is_some()) {
+        if let Err(e) = conn.execute(
+            "INSERT INTO session_events_fts
+             (body, session_id, seq, event_type, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                row.fts_body,
+                session_key,
+                row.seq,
+                row.event_type,
+                row.created_at
+            ],
+        ) {
+            tracing::debug!(
+                error = %e,
+                "session_events_fts index insert failed; session_search degraded"
+            );
+        }
+    }
 }
 
 #[async_trait]
@@ -1376,61 +1630,28 @@ impl SessionEventStore for SqliteEventStore {
                 "append_batch: empty batch with nothing to retire".into(),
             ));
         }
+        let tracked = tool_execution::validate_batch(events)?;
         let session_key = session_id_to_string(session_id)?;
         let mut rows = Vec::with_capacity(events.len());
         for (i, (event, at)) in events.iter().enumerate() {
             let seq = first_seq
                 .checked_add(i as u64)
                 .ok_or_else(|| SessionError::Storage("seq overflow".into()))?;
-            let seq = i64::try_from(seq)
-                .map_err(|_| SessionError::Storage(format!("seq {seq} exceeds i64::MAX")))?;
-            rows.push(EncodedRow {
-                seq,
-                turn_id: extract_turn_id(event).map(|u| u.to_string()),
-                event_type: event_type_tag(event),
-                payload: encode_row(event)?,
-                created_at: *at,
-                fts_body: render_event_text(event),
-            });
+            rows.push(encode_event_row(seq, event, *at)?);
         }
         let at = crate::session::events::now_ms();
 
         let mut conn = self.conn.lock().await;
-        // A Barrier fsyncs the WAL at THIS commit only; a Normal batch never
-        // touches the pragma, so whatever level the connection was opened at
-        // is exactly what it commits under.
-        match durability {
-            Durability::Barrier => with_synchronous_full(&mut conn, |c| {
-                write_batch(c, &session_key, &rows, retire, at)
-            })??,
-            Durability::Normal => write_batch(&mut conn, &session_key, &rows, retire, at)?,
+        // Direct store callers must also persist the tracking fence at FULL.
+        if durability == Durability::Barrier || !tracked.is_empty() {
+            with_synchronous_full(&mut conn, |c| {
+                write_batch(c, &session_key, &rows, retire, at, &tracked)
+            })??;
+        } else {
+            write_batch(&mut conn, &session_key, &rows, retire, at, &tracked)?;
         }
 
-        // Mirror content-bearing events into the FTS index so prior turns stay
-        // BM25-searchable after compaction evicts them from context. Strictly
-        // best-effort and outside the transaction: an indexing failure must
-        // never block the authoritative append above (continuity of the log
-        // outranks searchability).
-        for row in rows.iter().filter(|r| r.fts_body.is_some()) {
-            if let Err(e) = conn.execute(
-                "INSERT INTO session_events_fts
-                 (body, session_id, seq, event_type, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![
-                    row.fts_body,
-                    session_key,
-                    row.seq,
-                    row.event_type,
-                    row.created_at
-                ],
-            ) {
-                tracing::debug!(
-                    error = %e,
-                    "session_events_fts index insert failed; session_search degraded"
-                );
-            }
-        }
-
+        index_event_rows(&conn, &session_key, &rows);
         Ok(())
     }
 
@@ -1680,6 +1901,115 @@ impl SessionEventStore for SqliteEventStore {
             }
         }
         Ok(result)
+    }
+
+    async fn append_tool_execution(
+        &self,
+        session_id: &SessionId,
+        event: &SessionEvent,
+        at: Timestamp,
+    ) -> Result<ToolExecutionAppend, SessionError> {
+        let key = tool_execution::transition_key(event)
+            .ok_or_else(|| tool_execution::refused("expected an admission or a settlement"))?;
+        let session_key = session_id_to_string(session_id)?;
+        let mut conn = self.conn.lock().await;
+        with_synchronous_full(&mut conn, |conn| {
+            let tx = begin_event_write(conn)?;
+            let (rows, retired) = read_execution_rows(&tx, &session_key, key)?;
+            if retired {
+                return Err(tool_execution::refused(
+                    "same-key execution evidence was retired",
+                ));
+            }
+            let evidence = ToolExecutionEvidence::from_rows(&rows);
+            if evidence
+                .check_transition(event)
+                .map_err(tool_execution::refused)?
+            {
+                return Ok(ToolExecutionAppend::AlreadyRecorded);
+            }
+            let seq = next_event_seq(&tx, &session_key)?;
+            let mut row = encode_event_row(seq, event, at)?;
+            let mut envelope: serde_json::Value = serde_json::from_str(&row.payload)?;
+            envelope["tool_execution_write_id"] = serde_json::json!(uuid::Uuid::new_v4());
+            row.payload = envelope.to_string();
+            insert_event_rows(&tx, &session_key, std::slice::from_ref(&row))?;
+            match commit_event_write(tx) {
+                Ok(()) => Ok(ToolExecutionAppend::Committed(seq)),
+                Err(error) => reconcile_tool_execution(conn, &session_key, &row, seq, error),
+            }
+        })?
+    }
+
+    async fn load_recovery_events(
+        &self,
+        session_id: &SessionId,
+    ) -> Result<RecoveryEvents, SessionError> {
+        let session_key = session_id_to_string(session_id)?;
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction().map_err(recovery_sql_error)?;
+        let events = fold_strict(query_rows(&tx, &session_key, 0, i64::MAX)?)
+            .map_err(SessionError::UndecodableRecord)?;
+        let retired_tool_executions = read_retired_tool_executions(&tx, &session_key)?;
+        tx.commit().map_err(recovery_sql_error)?;
+        Ok(RecoveryEvents {
+            events,
+            retired_tool_executions,
+        })
+    }
+
+    async fn append_tool_execution_repair(
+        &self,
+        session_id: &SessionId,
+        request_seq: EventSeq,
+        expected: ToolExecutionState,
+        event: &SessionEvent,
+        at: Timestamp,
+    ) -> Result<bool, SessionError> {
+        if expected == ToolExecutionState::Legacy {
+            return Err(tool_execution::refused(
+                "expected tracked recovery evidence",
+            ));
+        }
+        let SessionEvent::ToolError {
+            turn_id, call_id, ..
+        } = event
+        else {
+            return Err(tool_execution::refused(
+                "a recovery answer must be a tool error",
+            ));
+        };
+        let key = ToolExecutionKey {
+            turn_id: *turn_id,
+            call_id: call_id.clone(),
+        };
+        let session_key = session_id_to_string(session_id)?;
+        let mut conn = self.conn.lock().await;
+        let commit = with_synchronous_full(&mut conn, |conn| {
+            let tx = begin_event_write(conn)?;
+            let (rows, retired) = read_execution_rows(&tx, &session_key, &key)?;
+            let evidence = ToolExecutionEvidence::from_rows(&rows);
+            if evidence.delivered() {
+                return Ok(None);
+            }
+            if evidence.request() != Some(request_seq)
+                || evidence.recovery_state(retired) != expected
+            {
+                return Err(tool_execution::refused(
+                    "recovery evidence changed before repair",
+                ));
+            }
+            let row = encode_event_row(next_event_seq(&tx, &session_key)?, event, at)?;
+            insert_event_rows(&tx, &session_key, std::slice::from_ref(&row))?;
+            commit_event_write(tx)?;
+            Ok(Some(row))
+        })??;
+        if let Some(row) = commit {
+            index_event_rows(&conn, &session_key, std::slice::from_ref(&row));
+            Ok(true)
+        } else {
+            Ok(false)
+        }
     }
 
     async fn load_all_events(
@@ -2460,6 +2790,9 @@ fn session_id_to_string(id: &SessionId) -> Result<String, SessionError> {
 /// so it can be indexed for per-turn replay/trim.
 const fn extract_turn_id(event: &SessionEvent) -> Option<uuid::Uuid> {
     match event {
+        SessionEvent::ToolExecutionTracked { key, .. }
+        | SessionEvent::ToolExecutionAdmitted { key, .. }
+        | SessionEvent::ToolExecutionSettled { key, .. } => Some(key.turn_id),
         SessionEvent::TurnStarted { turn_id, .. }
         | SessionEvent::UserMessage { turn_id, .. }
         | SessionEvent::AssistantMessage { turn_id, .. }
@@ -2532,6 +2865,9 @@ pub(crate) const fn event_type_tag(event: &SessionEvent) -> &'static str {
         SessionEvent::ToolCallApproved { .. } => "tool_call_approved",
         SessionEvent::ToolCallDenied { .. } => "tool_call_denied",
         SessionEvent::ToolCallParked { .. } => "tool_call_parked",
+        SessionEvent::ToolExecutionTracked { .. } => "tool_execution_tracked",
+        SessionEvent::ToolExecutionAdmitted { .. } => "tool_execution_admitted",
+        SessionEvent::ToolExecutionSettled { .. } => "tool_execution_settled",
         SessionEvent::ToolResult { .. } => "tool_result",
         SessionEvent::ToolError { .. } => "tool_error",
         SessionEvent::SubagentSpawned { .. } => "subagent_spawned",
@@ -3306,6 +3642,7 @@ mod tests {
             turn_id: tid,
             call_id: "call-2".into(),
             error: "replay failed".into(),
+            delivery_unavailable: false,
             at: at + 1,
         };
         assert!(matches!(
@@ -4501,6 +4838,7 @@ mod tests {
                     turn_id: tid,
                     call_id: "c2".into(),
                     error: "linker failed: undefined symbol".into(),
+                    delivery_unavailable: false,
                     at,
                 },
                 at,
@@ -5081,6 +5419,63 @@ mod tests {
     // durability restored either way
     // -----------------------------------------------------------------------
 
+    #[test]
+    fn tool_execution_reconciliation_requires_the_exact_live_sqlite_candidate() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        migrate_add_session_events(&conn).unwrap();
+        let session = session_id_to_string(&sample_session_id()).unwrap();
+        let key = ToolExecutionKey {
+            turn_id: TurnId::new_v4(),
+            call_id: "ack".into(),
+        };
+        let event = SessionEvent::ToolExecutionSettled {
+            key,
+            attempt_id: uuid::Uuid::new_v4(),
+            settlement: crate::session::ToolExecutionSettlement::Succeeded,
+            at: 7,
+        };
+        let mut candidate = encode_event_row(3, &event, 9).unwrap();
+        let lost = || SessionError::AppendOutcomeUnknown("lost commit acknowledgement".into());
+        let verify = |conn: &Connection, row: &EncodedRow| {
+            reconcile_tool_execution(conn, &session, row, 3, lost())
+        };
+        assert!(matches!(
+            verify(&conn, &candidate),
+            Err(SessionError::AppendOutcomeUnknown(_))
+        ));
+
+        // Persist the same semantic fact from a different command.
+        let mut envelope: serde_json::Value = serde_json::from_str(&candidate.payload).unwrap();
+        envelope["tool_execution_write_id"] = serde_json::json!(uuid::Uuid::new_v4());
+        candidate.payload = envelope.to_string();
+        with_synchronous_full(&mut conn, |conn| {
+            let tx = begin_event_write(conn).unwrap();
+            insert_event_rows(&tx, &session, std::slice::from_ref(&candidate)).unwrap();
+            commit_event_write(tx).unwrap();
+        })
+        .unwrap();
+        let mut competing = encode_event_row(3, &event, 9).unwrap();
+        envelope["tool_execution_write_id"] = serde_json::json!(uuid::Uuid::new_v4());
+        competing.payload = envelope.to_string();
+        assert!(matches!(
+            verify(&conn, &competing),
+            Err(SessionError::AppendOutcomeUnknown(_))
+        ));
+        assert_eq!(
+            verify(&conn, &candidate).unwrap(),
+            ToolExecutionAppend::Reconciled(3)
+        );
+        conn.execute(
+            "UPDATE session_events SET retired_at = 1 WHERE session_id = ?1 AND seq = 3",
+            params![session],
+        )
+        .unwrap();
+        assert!(matches!(
+            verify(&conn, &candidate),
+            Err(SessionError::AppendOutcomeUnknown(_))
+        ));
+    }
+
     /// Atomicity without an injected failure: pre-seed seq 3, then batch
     /// [1, 2, 3]. Row 3 collides on the primary key, and rows 1 and 2 —
     /// already INSERTed inside the same transaction — must roll back with it.
@@ -5263,7 +5658,7 @@ mod tests {
         rest_at_normal(&conn);
         let (inside, written) = with_synchronous_full(&mut conn, |c| {
             let inside = pragma_synchronous(c);
-            (inside, write_batch(c, &session_key, &rows, None, at))
+            (inside, write_batch(c, &session_key, &rows, None, at, &[]))
         })
         .unwrap();
         written.unwrap();

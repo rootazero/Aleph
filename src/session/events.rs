@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::session::tool_execution::{
+    ToolExecutionAttempt, ToolExecutionKey, ToolExecutionSettlement,
+};
 use crate::tools::descriptor::ToolCallIdentity;
 
 /// Wire-safe owner identity for durable capability claims.
@@ -636,6 +639,25 @@ pub enum SessionEvent {
         identity: Option<ToolCallIdentity>,
         at: Timestamp,
     },
+    /// Fence marker. Appended in the same batch immediately after its request.
+    ToolExecutionTracked {
+        key: ToolExecutionKey,
+        parent: Option<ToolExecutionKey>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        operation_owner_user_id: Option<String>,
+        at: Timestamp,
+    },
+    ToolExecutionAdmitted {
+        key: ToolExecutionKey,
+        attempt: ToolExecutionAttempt,
+        at: Timestamp,
+    },
+    ToolExecutionSettled {
+        key: ToolExecutionKey,
+        attempt_id: uuid::Uuid,
+        settlement: ToolExecutionSettlement,
+        at: Timestamp,
+    },
     /// The durable post-guardrail input that actually reached the tool handler
     /// for a dispatched call (Phase 2B safe-replay marker). Written by the
     /// harness AFTER the tool-call guardrail, the before-tool hooks, and the
@@ -686,6 +708,9 @@ pub enum SessionEvent {
         turn_id: TurnId,
         call_id: String,
         error: String,
+        /// True when this error closes the model reply without the handler's output.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        delivery_unavailable: bool,
         at: Timestamp,
     },
 
@@ -865,6 +890,11 @@ pub const fn durability_of(event: &SessionEvent) -> Durability {
     match event {
         SessionEvent::ToolCallRequested { .. }
         | SessionEvent::ToolCallEffectiveInput { .. }
+        | SessionEvent::ToolExecutionTracked { .. }
+        | SessionEvent::ToolExecutionAdmitted { .. }
+        | SessionEvent::ToolExecutionSettled { .. }
+        | SessionEvent::ToolResult { .. }
+        | SessionEvent::ToolError { .. }
         | SessionEvent::RunStarted { .. }
         | SessionEvent::ResumeAttempted { .. }
         | SessionEvent::UserMessage { .. } => Durability::Barrier,
@@ -883,8 +913,6 @@ pub const fn durability_of(event: &SessionEvent) -> Durability {
         // U3: an intent stamp whose LOSS reads "outcome unknown" — the safe
         // direction — so it does not buy an fsync.
         | SessionEvent::ToolCallParked { .. }
-        | SessionEvent::ToolResult { .. }
-        | SessionEvent::ToolError { .. }
         | SessionEvent::SubagentSpawned { .. }
         | SessionEvent::SubagentReturned { .. }
         | SessionEvent::CompactionPerformed { .. }
@@ -1044,6 +1072,49 @@ pub(crate) mod fixtures {
                 },
             ),
             (
+                "ToolExecutionTracked",
+                SessionEvent::ToolExecutionTracked {
+                    key: ToolExecutionKey {
+                        turn_id: t,
+                        call_id: "call-1".into(),
+                    },
+                    parent: None,
+                    operation_owner_user_id: None,
+                    at: 1,
+                },
+            ),
+            (
+                "ToolExecutionAdmitted",
+                SessionEvent::ToolExecutionAdmitted {
+                    key: ToolExecutionKey {
+                        turn_id: t,
+                        call_id: "call-1".into(),
+                    },
+                    attempt: ToolExecutionAttempt {
+                        attempt_id: uuid::Uuid::nil(),
+                        target: crate::capability::descriptor::CapabilityId {
+                            namespace: "aleph/tools".into(),
+                            name: "test".into(),
+                        },
+                        input: crate::session::ToolExecutionInputEvidence::Withheld,
+                        owner_generation: None,
+                    },
+                    at: 1,
+                },
+            ),
+            (
+                "ToolExecutionSettled",
+                SessionEvent::ToolExecutionSettled {
+                    key: ToolExecutionKey {
+                        turn_id: t,
+                        call_id: "call-1".into(),
+                    },
+                    attempt_id: uuid::Uuid::nil(),
+                    settlement: ToolExecutionSettlement::Succeeded,
+                    at: 1,
+                },
+            ),
+            (
                 "ToolCallEffectiveInput",
                 SessionEvent::ToolCallEffectiveInput {
                     turn_id: t,
@@ -1096,6 +1167,7 @@ pub(crate) mod fixtures {
                     turn_id: t,
                     call_id: "c".into(),
                     error: "e".into(),
+                    delivery_unavailable: false,
                     at: 0,
                 },
             ),
@@ -2084,7 +2156,7 @@ mod tests {
     /// is ignorable yet, and `durability_of` has no wildcard arm to hide a
     /// new variant behind.
     #[test]
-    fn durability_barrier_set_is_exactly_the_five_ruled_events() {
+    fn durability_barrier_set_matches_the_durable_event_contract() {
         let sample = fixtures::sample_of_every_kind();
         let mut sampled: Vec<&str> = sample.iter().map(|(n, _)| *n).collect();
         sampled.sort_unstable();
@@ -2107,9 +2179,14 @@ mod tests {
                 "RunStarted",
                 "ToolCallEffectiveInput",
                 "ToolCallRequested",
+                "ToolError",
+                "ToolExecutionAdmitted",
+                "ToolExecutionSettled",
+                "ToolExecutionTracked",
+                "ToolResult",
                 "UserMessage"
             ]
-        ); // U3
+        );
         assert!(
             sample.iter().all(|(_, e)| !ignorable(e)),
             "no event is ignorable this round"

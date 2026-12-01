@@ -284,7 +284,7 @@ if [ "$PAIRED" = "1" ]; then
 else
   expect "receipt reports the measured zero" "No devices were bound to them" "$OUT"
 fi
-expect "receipt reports the frozen legs"   "no running goals, loops or crons" "$OUT"
+expect "receipt reports the frozen legs"   "no running goals, loops, crons or pending team tasks" "$OUT"
 # The bootstrap-ticket leg, on the wire and out of the CLI. The ticket minted
 # above was redeemed by the pairing driver, so the honest count here is zero —
 # and zero is exactly what proves the whole path: only a deactivation carries

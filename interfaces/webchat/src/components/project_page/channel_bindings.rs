@@ -75,10 +75,7 @@ fn write_failure(i18n: I18nCtx, err: &str) -> String {
     admin_refusal::settings_write_error(i18n, err, str::to_string)
 }
 
-/// The localized label for one peer kind.
-///
-/// Exhaustive on purpose: a third variant added to the wire enum is a compile
-/// error here, which is how the picker cannot silently stop offering one.
+/// The localized label for a stored peer kind, including legacy thread bindings.
 fn kind_label(i18n: I18nCtx, kind: BindingPeerKind) -> String {
     match kind {
         BindingPeerKind::Group => t_string!(i18n, project_room.channel_kind_group).to_string(),
@@ -166,7 +163,6 @@ pub fn ChannelBindingsSection(project_id: String, dash: DashboardState) -> impl 
     let channel_id = RwSignal::new(String::new());
     let peer_id = RwSignal::new(String::new());
     let label = RwSignal::new(String::new());
-    let kind = RwSignal::new(BindingPeerKind::Group);
 
     // The READ path is classified too. A member may open this page, and
     // `projects.channel.list` is open to members — but a transport failure and
@@ -324,32 +320,6 @@ pub fn ChannelBindingsSection(project_id: String, dash: DashboardState) -> impl 
                     prop:value=move || peer_id.get()
                     on:input=move |ev| peer_id.set(event_target_value(&ev))
                 />
-                <select
-                    class="px-2 py-1.5 rounded-md bg-surface-sunken border border-border text-sm text-text-primary"
-                    on:change=move |ev| {
-                        // The option VALUE is the wire spelling and the option
-                        // TEXT is the localized label. Sending back what the
-                        // user saw instead of the key is how a decorated label
-                        // stops matching anything server-side.
-                        //
-                        // A value that does not parse leaves the signal alone
-                        // rather than defaulting: the option list is built from
-                        // `ALL`, so there is no such value, and picking one
-                        // would mean binding a kind nobody chose.
-                        if let Ok(parsed) = event_target_value(&ev).parse::<BindingPeerKind>() {
-                            kind.set(parsed);
-                        }
-                    }
-                >
-                    {BindingPeerKind::ALL
-                        .into_iter()
-                        .map(|k| {
-                            view! {
-                                <option value=k.as_str()>{kind_label(i18n, k)}</option>
-                            }
-                        })
-                        .collect_view()}
-                </select>
                 <input
                     type="text"
                     class="flex-1 min-w-0 px-2 py-1.5 rounded-md bg-surface-sunken border border-border text-sm text-text-primary focus:outline-none focus:border-primary/60"
@@ -365,7 +335,6 @@ pub fn ChannelBindingsSection(project_id: String, dash: DashboardState) -> impl 
                         let channel = channel_id.get_untracked().trim().to_string();
                         let peer = peer_id.get_untracked().trim().to_string();
                         let text = label.get_untracked().trim().to_string();
-                        let chosen = kind.get_untracked();
                         if channel.is_empty() || peer.is_empty() {
                             return;
                         }
@@ -375,7 +344,7 @@ pub fn ChannelBindingsSection(project_id: String, dash: DashboardState) -> impl 
                                     &dash,
                                     &project,
                                     &channel,
-                                    chosen,
+                                    BindingPeerKind::Group,
                                     &peer,
                                     named,
                                 )

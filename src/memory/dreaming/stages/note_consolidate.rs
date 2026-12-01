@@ -554,7 +554,7 @@ async fn execute_merge(
         .filter(|f| !keeper_note.facts.contains(f))
         .cloned()
         .collect();
-    keeper_note.append_facts(&fresh_facts);
+    keeper_note.append_facts(&fresh_facts)?;
     keeper_note.add_links(&absorbed_note.links);
 
     // Merge unique tags

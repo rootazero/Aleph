@@ -58,6 +58,9 @@ impl AllowlistToolService {
 
 #[async_trait]
 impl ToolService for AllowlistToolService {
+    fn journals_tool_execution(&self) -> bool {
+        self.inner.journals_tool_execution()
+    }
     async fn execute(&self, name: &str, input: Value) -> Result<ToolOutput, ToolError> {
         if !self.is_allowed(name) {
             return Err(self.deny(name, &input).await);

@@ -224,7 +224,7 @@ async fn run_monitor(
 /// silent while down, still within its hourly budget. Returns the ids restarted
 /// (used by tests).
 async fn sweep(
-    registry: &ChannelRegistry,
+    registry: &Arc<ChannelRegistry>,
     stale_threshold: chrono::Duration,
     limiter: &mut RestartLimiter,
 ) -> Vec<ChannelId> {
@@ -421,7 +421,7 @@ mod tests {
 
     #[tokio::test]
     async fn sweep_over_empty_registry_restarts_nothing() {
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let mut lim = RestartLimiter::new(Duration::from_secs(3600), 10);
         let restarted = sweep(&registry, chrono::Duration::seconds(300), &mut lim).await;
         assert!(restarted.is_empty());

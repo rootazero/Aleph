@@ -35,9 +35,8 @@ pub struct PairingRequest {
 ///
 /// `user_id` is `None` only for a row written before the column existed and
 /// never adopted; every live write path sets it (the store's `COALESCE`
-/// defaults an unbound approval to the owner). A `None` here therefore reads
-/// as "unlinked → owner semantics", the same thing
-/// [`PairingStore::sender_user`] means by it.
+/// defaults an unbound approval to the owner). A `None` here denotes a
+/// legacy approval without principal attribution.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ApprovedSender {
     /// Channel-native sender identity (phone, Telegram id, …), normalized.
@@ -98,8 +97,12 @@ pub trait PairingStore: Send + Sync {
         channel: Option<&str>,
     ) -> Result<Vec<PairingRequest>, PairingError>;
 
-    /// Check if a sender is in the approved list
-    async fn is_approved(&self, channel: &str, sender_id: &str) -> Result<bool, PairingError>;
+    /// Read approval and principal attribution from the same stored row.
+    async fn approved_sender(
+        &self,
+        channel: &str,
+        sender_id: &str,
+    ) -> Result<Option<ApprovedSender>, PairingError>;
 
     /// Get approved senders for a channel, each carrying the principal it is
     /// bound to.
@@ -118,29 +121,9 @@ pub trait PairingStore: Send + Sync {
     /// Revoke every approved sender bound to `user_id`, returning the
     /// `(channel, sender_id)` pairs actually removed.
     ///
-    /// The deactivation counterpart of `gateway.devices.revoke`: a walled
-    /// principal must lose the channel axis the same way they lose the device
-    /// axis, and for the same reason — both are credentials that answer "this
-    /// traffic is that person".
-    ///
-    /// **Why removal rather than a liveness check inside [`Self::sender_user`]:**
-    /// that resolver's `None` does not mean "refused", it means *unlinked*, and
-    /// its consumer (`inbound_router::executor`) reads unlinked as legacy owner
-    /// semantics — it stamps no attribution and the run is adopted by the
-    /// operator. Answering a deactivated member with `None` would therefore
-    /// hand them the **owner's** scope, memory and sessions: strictly more
-    /// authority than the leak it was meant to close. A refusal folded into a
-    /// value that already means something else inverts into a grant.
+    /// The deactivation counterpart of `gateway.devices.revoke`. Inbound admission
+    /// also checks current user status for approvals that are still present.
     async fn revoke_for_user(&self, user_id: &str) -> Result<Vec<(String, String)>, PairingError>;
-
-    /// Looks up the Aleph user id linked to an approved channel sender.
-    ///
-    /// Returns `None` when the sender has not been approved (unknown
-    /// `channel`/`sender_id` pair) — including on an internal DB error, so
-    /// callers can treat "no link" and "lookup failed" the same way. P1's
-    /// inbound-session-attribution consumer degrades to no attribution
-    /// rather than failing the whole request.
-    async fn sender_user(&self, channel: &str, sender_id: &str) -> Option<String>;
 }
 
 /// Default pairing-code TTL (24h), mirroring the documented
@@ -529,17 +512,21 @@ impl PairingStore for SqlitePairingStore {
         Ok(requests)
     }
 
-    async fn is_approved(&self, channel: &str, sender_id: &str) -> Result<bool, PairingError> {
+    async fn approved_sender(
+        &self,
+        channel: &str,
+        sender_id: &str,
+    ) -> Result<Option<ApprovedSender>, PairingError> {
         let conn = self.conn.lock().await;
-        let exists: Option<i64> = conn
+        let approval = conn
             .query_row(
-                "SELECT 1 FROM approved_senders WHERE channel = ?1 AND sender_id = ?2",
+                "SELECT sender_id, user_id, approved_at FROM approved_senders \
+                 WHERE channel = ?1 AND sender_id = ?2",
                 params![channel, sender_id],
-                |row| row.get(0),
+                ApprovedSender::from_row,
             )
             .optional()?;
-
-        Ok(exists.is_some())
+        Ok(approval)
     }
 
     async fn list_approved(&self, channel: &str) -> Result<Vec<ApprovedSender>, PairingError> {
@@ -548,13 +535,7 @@ impl PairingStore for SqlitePairingStore {
             "SELECT sender_id, user_id, approved_at FROM approved_senders \
              WHERE channel = ?1 ORDER BY approved_at DESC",
         )?;
-        let rows = stmt.query_map(params![channel], |row| {
-            Ok(ApprovedSender {
-                sender_id: row.get(0)?,
-                user_id: row.get::<_, Option<String>>(1)?,
-                approved_at: row.get(2)?,
-            })
-        })?;
+        let rows = stmt.query_map(params![channel], ApprovedSender::from_row)?;
 
         let mut senders = Vec::new();
         for row in rows {
@@ -601,28 +582,15 @@ impl PairingStore for SqlitePairingStore {
         }
         Ok(revoked)
     }
+}
 
-    async fn sender_user(&self, channel: &str, sender_id: &str) -> Option<String> {
-        let conn = self.conn.lock().await;
-        match conn
-            .query_row(
-                "SELECT user_id FROM approved_senders WHERE channel = ?1 AND sender_id = ?2",
-                params![channel, sender_id],
-                |row| row.get::<_, Option<String>>(0),
-            )
-            .optional()
-        {
-            Ok(user_id) => user_id.flatten(),
-            Err(e) => {
-                tracing::warn!(
-                    "sender_user lookup failed for {}:{}: {}",
-                    channel,
-                    sender_id,
-                    e
-                );
-                None
-            }
-        }
+impl ApprovedSender {
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            sender_id: row.get(0)?,
+            user_id: row.get(1)?,
+            approved_at: row.get(2)?,
+        })
     }
 }
 
@@ -688,7 +656,13 @@ mod tests {
         assert_eq!(request.sender_id, "+15551234567");
 
         // Should be approved now
-        assert!(store.is_approved("imessage", "+15551234567").await.unwrap());
+        assert!(
+            store
+                .approved_sender("imessage", "+15551234567")
+                .await
+                .unwrap()
+                .is_some()
+        );
 
         // Pairing request should be deleted
         let pending = store.list_pending(Some("imessage")).await.unwrap();
@@ -710,7 +684,13 @@ mod tests {
         assert!(pending.is_empty());
 
         // Should NOT be approved
-        assert!(!store.is_approved("imessage", "+15551234567").await.unwrap());
+        assert!(
+            store
+                .approved_sender("imessage", "+15551234567")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -747,11 +727,23 @@ mod tests {
             .unwrap();
         store.approve("imessage", &code, None).await.unwrap();
 
-        assert!(store.is_approved("imessage", "+15551234567").await.unwrap());
+        assert!(
+            store
+                .approved_sender("imessage", "+15551234567")
+                .await
+                .unwrap()
+                .is_some()
+        );
 
         store.revoke("imessage", "+15551234567").await.unwrap();
 
-        assert!(!store.is_approved("imessage", "+15551234567").await.unwrap());
+        assert!(
+            store
+                .approved_sender("imessage", "+15551234567")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -787,7 +779,13 @@ mod tests {
             .unwrap()
             .is_empty());
         // ...and the sender was NOT approved.
-        assert!(!store.is_approved("imessage", "+15551234567").await.unwrap());
+        assert!(
+            store
+                .approved_sender("imessage", "+15551234567")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[tokio::test]
@@ -810,7 +808,13 @@ mod tests {
         }
 
         assert!(store.approve("imessage", &code, None).await.is_ok());
-        assert!(store.is_approved("imessage", "+15551234567").await.unwrap());
+        assert!(
+            store
+                .approved_sender("imessage", "+15551234567")
+                .await
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// Upserts a pairing request then approves it, optionally linking an
@@ -835,13 +839,25 @@ mod tests {
         let store = SqlitePairingStore::in_memory().unwrap();
         approve_fixture(&store, "telegram", "12345", None).await;
         assert_eq!(
-            store.sender_user("telegram", "12345").await.as_deref(),
+            store
+                .approved_sender("telegram", "12345")
+                .await
+                .unwrap()
+                .unwrap()
+                .user_id
+                .as_deref(),
             Some(OWNER_USER_ID)
         );
 
         approve_fixture(&store, "telegram", "67890", Some("u-alice")).await;
         assert_eq!(
-            store.sender_user("telegram", "67890").await.as_deref(),
+            store
+                .approved_sender("telegram", "67890")
+                .await
+                .unwrap()
+                .unwrap()
+                .user_id
+                .as_deref(),
             Some("u-alice")
         );
     }
@@ -853,7 +869,13 @@ mod tests {
         store.raw_insert_approved("telegram", "old-peer").await;
         store.run_migrations().await.unwrap();
         assert_eq!(
-            store.sender_user("telegram", "old-peer").await.as_deref(),
+            store
+                .approved_sender("telegram", "old-peer")
+                .await
+                .unwrap()
+                .unwrap()
+                .user_id
+                .as_deref(),
             Some(OWNER_USER_ID)
         );
     }
@@ -866,7 +888,13 @@ mod tests {
         approve_fixture(&store, "telegram", "12345", Some("u-alice")).await;
         approve_fixture(&store, "telegram", "12345", None).await;
         assert_eq!(
-            store.sender_user("telegram", "12345").await.as_deref(),
+            store
+                .approved_sender("telegram", "12345")
+                .await
+                .unwrap()
+                .unwrap()
+                .user_id
+                .as_deref(),
             Some("u-alice")
         );
     }
@@ -874,6 +902,12 @@ mod tests {
     #[tokio::test]
     async fn sender_user_returns_none_for_unknown_pair() {
         let store = SqlitePairingStore::in_memory().unwrap();
-        assert_eq!(store.sender_user("telegram", "never-approved").await, None);
+        assert!(
+            store
+                .approved_sender("telegram", "never-approved")
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

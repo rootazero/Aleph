@@ -55,6 +55,7 @@ impl ScopedToolService {
             approval_requester: None,
             config_approval_requester: None,
             turn_context: None,
+            desktop_invocation: None,
             remote_clarification: None,
             #[cfg(target_os = "linux")]
             paired_shell: None,
@@ -74,13 +75,19 @@ impl ScopedToolService {
         }
     }
 
+    pub(crate) fn with_desktop_invocation(
+        mut self,
+        invocation: crate::gateway::desktop_capability::DesktopInvocation,
+    ) -> Self {
+        self.desktop_invocation = Some(invocation);
+        self
+    }
+
     /// Request-owned opt-in: deliver Layer 2 results as the structured value
     /// for an RPC transport instead of the budgeted model-context text.
     /// Only the service built for that single request carries it; it is never
     /// global or task-local.
     #[must_use]
-    #[allow(dead_code)] // used by tests only — no production opt-in since the terminal
-                        // herdr removal (5dd337df1); the transport itself is still covered
     pub(crate) fn with_structured_rpc_transport(mut self) -> Self {
         self.result_transport = super::ResultTransport::StructuredRpc;
         self

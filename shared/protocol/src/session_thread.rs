@@ -71,6 +71,35 @@ pub struct HistoryWindow {
     pub total: Option<usize>,
 }
 
+/// Authorized history for a call, addressed by its original run and call ID.
+/// A request and its delivery can repeat this snapshot on different pages.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryToolCall {
+    pub run_id: String,
+    pub call_id: String,
+    pub name: String,
+    pub status: HistoryToolStatus,
+    /// Event-log head when this call was read, used to ignore stale pages.
+    pub observed_through: u64,
+    /// True when a committed settlement has no available delivery to show.
+    pub delivery_missing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub presentation: Option<crate::Presentation>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryToolStatus {
+    Unknown,
+    NotDispatched,
+    Succeeded,
+    Failed,
+    AuthorizationRefused,
+    Cancelled,
+}
+
 /// Setting `chat.history.scrollback` opts into pagination in projection order.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChatHistoryScrollbackRequest {

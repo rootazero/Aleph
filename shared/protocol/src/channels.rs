@@ -70,7 +70,7 @@ pub const CONFIGURABLE_CHANNEL_TYPES: &[&str] = &[
 ///
 /// Named rather than inlined so the server-side reconciliation can subtract
 /// exactly one thing and say why.
-pub const FACTORY_TABLE_BYPASS: &[&str] = &["imessage"];
+pub const FACTORY_TABLE_BYPASS: &[&str] = &["imessage", "webhook"];
 
 #[cfg(test)]
 mod tests {

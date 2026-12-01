@@ -1383,8 +1383,8 @@ async fn start_server_body(
     let acp_manager = {
         let app_cfg = app_config.read().await;
         if app_cfg.acp.enabled {
-            use alephcore::acp::manager::AcpAdapterManager;
             use alephcore::AcpAdapterEntry;
+            use alephcore::acp::manager::AcpAdapterManager;
 
             // Start with preset defaults, then overlay user config
             let mut entries: std::collections::HashMap<String, AcpAdapterEntry> =
@@ -1856,8 +1856,8 @@ async fn start_server_body(
     ) {
         {
             use alephcore::event::{EventContext, EventFilter, EventHandler, GlobalBus};
-            use alephcore::teams::messages::{Aggregator, AggregatorConfig};
             use alephcore::teams::TeamNotifier;
+            use alephcore::teams::messages::{Aggregator, AggregatorConfig};
 
             // Wrap the router so concurrent task-completion / failure-storm
             // notifications coalesce into a single leader delivery (see
@@ -3192,10 +3192,10 @@ async fn start_server_body(
             &agent_result.agent_registry,
             &agent_result.tool_registry,
         ) {
-            use alephcore::tasks::heartbeat::dedup::{init_dedup_schema, DedupEngine};
+            use alephcore::tasks::heartbeat::dedup::{DedupEngine, init_dedup_schema};
             use alephcore::tasks::heartbeat::executor::DefaultHeartbeatAdapter;
             use alephcore::tasks::heartbeat::probe::DefaultProbeExecutor;
-            use alephcore::tasks::heartbeat::service::timer::{run_heartbeat_loop, TickContext};
+            use alephcore::tasks::heartbeat::service::timer::{TickContext, run_heartbeat_loop};
 
             let (hb_state, hb_wake, hb_change_emitter) = {
                 let guard = hb_svc.lock().await;
@@ -3742,7 +3742,7 @@ async fn start_server_body(
     let app_config_snapshot = app_config_for_channels.read().await.clone();
     let channel_policy =
         Arc::new(alephcore::gateway::channel_policy::ChannelPolicyProjection::default());
-    let channel_registry = initialize_channels(
+    let (channel_registry, channel_delivery_store) = initialize_channels(
         &mut server,
         &app_config_snapshot,
         &app_config_for_channels,
@@ -3752,8 +3752,13 @@ async fn start_server_body(
         full_config.gateway.delivery_queue.to_runtime(),
         full_config.gateway.send_retry.to_policy(),
         &channel_policy,
+        Arc::clone(&ownership_tree),
+        startup_resources,
     )
     .await;
+    projection_host
+        .mount_channels(channel_registry.clone())
+        .await?;
 
     // ── HITL channel-backed approval & clarification wiring ─────────────
     // Now that `channel_registry` exists, wire the full HITL loop:
@@ -3965,12 +3970,19 @@ async fn start_server_body(
         // parked the call because the caller may not decide — so addressing them
         // to the caller's session would let a member answer their own
         // escalation. See `OperatorApprovalRequester`'s module doc.
-        alephcore::gateway::execution_engine::set_config_approval_requester(Arc::new(
-            OperatorApprovalRequester::for_config_tier(
-                exec_approval_manager.clone(),
-                event_bus.clone(),
-            ),
+        let operator_approval = Arc::new(OperatorApprovalRequester::for_config_tier(
+            exec_approval_manager.clone(),
+            event_bus.clone(),
         ));
+        alephcore::gateway::execution_engine::set_config_approval_requester(
+            operator_approval.clone(),
+        );
+        alephcore::gateway::desktop_capability::register_handlers(
+            server.handlers_mut(),
+            tool_registry_phase2.clone(),
+            projection_host.facade(),
+            Some(operator_approval),
+        );
 
         // Phase 1 delivery surface: register the desktop shell as an addressable
         // outbound surface and spawn the core R5 router. The router applies the
@@ -4116,21 +4128,21 @@ async fn start_server_body(
     // Channel health monitor — safety net that auto-restarts wedged channels
     // (status=Error + silent past the staleness threshold). Each channel still
     // owns its own reconnect backoff for detected drops; this catches the
-    // undetected "zombie socket" case. Started before `channel_registry` is
-    // moved into the inbound router; bound to graceful shutdown alongside the
-    // memory monitor below. `check_secs = 0` disables it.
-    let mut channel_health_monitor =
+    // undetected "zombie socket" case. `check_secs = 0` disables it.
+    startup_resources.install_channel_health(
         alephcore::gateway::channel_health_monitor::ChannelHealthMonitor::start(
             channel_registry.clone(),
             full_config.gateway.channel_health.clone(),
-        );
+        ),
+    );
 
-    initialize_inbound_router(
-        channel_registry,
+    let inbound_worker = initialize_inbound_router(
+        channel_registry.clone(),
         channel_policy,
         agent_result.execution_adapter,
         agent_result.agent_registry,
         channel_pairing_store,
+        auth_bundle.security_store.clone(),
         shared_orch,
         gc_executor,
         workspace_manager,
@@ -4148,8 +4160,28 @@ async fn start_server_body(
         trusted_operator_control.clone(),
         public_private_turn,
         args.daemon,
+        startup_resources.channel_shutdown(),
     )
     .await;
+    startup_resources.install_inbound_worker(inbound_worker);
+
+    let start_results = channel_registry.start_all().await;
+    for (id, result) in &start_results {
+        match result {
+            Ok(()) => println!("  ✓ Channel {id} started"),
+            Err(error) => eprintln!("  ✗ Channel {id} failed: {error}"),
+        }
+    }
+    if !args.daemon {
+        let started = start_results
+            .iter()
+            .filter(|(_, result)| result.is_ok())
+            .count();
+        println!("Auto-started {}/{} channels", started, start_results.len());
+    }
+    if let Some(store) = channel_delivery_store {
+        startup_resources.install_delivery_worker(store);
+    }
 
     // Same file `Config::load` / `ConfigPatcher` / `AgentManager` use — the
     // watcher must not reload from a different one than the rest of the
@@ -4161,6 +4193,7 @@ async fn start_server_body(
         &event_bus,
         args.daemon,
         Some(app_config_for_reload),
+        channel_registry.clone(),
     )
     .await
     .map(|(_, handle)| handle);
@@ -4240,7 +4273,6 @@ async fn start_server_body(
                 }
             }
         }
-        channel_health_monitor.shutdown().await;
         let extension_manager = alephcore::extension::try_extension_manager();
         if let Some(em) = &extension_manager {
             if let Err(error) = em.stop_watcher() {
@@ -4309,10 +4341,10 @@ async fn start_server_body(
                 .await;
         }
     };
-    if let Err(error) = startup_resources
+    let startup_cleanup = startup_resources
         .cleanup_with_gateway_stop(quiesce_producers, gateway_stop)
-        .await
-    {
+        .await;
+    if let Err(error) = &startup_cleanup {
         tracing::warn!(%error, "Startup resource cleanup failed; continuing sibling teardown");
     }
     // Dispose the builtin router scope first so it runs before the bash reaper
@@ -4432,6 +4464,7 @@ async fn start_server_body(
     }
 
     run_result?;
+    startup_cleanup?;
 
     Ok(())
 }
@@ -4442,7 +4475,7 @@ mod panel_overflow_fixture;
 #[cfg(test)]
 mod tests {
     use super::{
-        diagnostics_enabled_from_env, startup_diagnostics_control, OwnershipTree, ProjectionHost,
+        OwnershipTree, ProjectionHost, diagnostics_enabled_from_env, startup_diagnostics_control,
     };
     use alephcore::cli::endpoint::{read_endpoint, remove_endpoint};
     use std::sync::Arc;

@@ -11,12 +11,12 @@ const SETTLE_MS: u64 = 300;
 #[derive(Clone, Copy)]
 pub(super) enum PostTarget {
     Global,
-    Process { pid: i32, window_id: Option<u32> },
+    Process { pid: i32, window_id: Option<u64> },
     Unavailable,
 }
 
 impl PostTarget {
-    pub(super) fn process(pid: i32, window_id: Option<u32>) -> Self {
+    pub(super) fn process(pid: i32, window_id: Option<u64>) -> Self {
         if pid > 0 {
             Self::Process {
                 pid,

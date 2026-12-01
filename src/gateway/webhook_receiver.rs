@@ -36,14 +36,14 @@
 
 use crate::sync_primitives::Arc;
 use axum::{
+    Router,
     body::Bytes,
     extract::State,
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     routing::post,
-    Router,
 };
-use hmac::{digest::KeyInit, Hmac, Mac};
+use hmac::{Hmac, Mac, digest::KeyInit};
 use sha2::Sha256;
 use std::collections::HashMap;
 use tokio::sync::RwLock;
@@ -53,7 +53,7 @@ use super::channel::{ChannelId, ChannelResult, ChannelStatus, InboundMessageSend
 
 type HmacSha256 = Hmac<Sha256>;
 
-pub use aleph_slot_api::webhook::{WebhookHandler, WEBHOOK_ROUTE_PREFIX};
+pub use aleph_slot_api::webhook::{WEBHOOK_ROUTE_PREFIX, WebhookHandler};
 
 /// One webhook handler mounted at its own path, paired with the inbound sink
 /// of the channel that owns it.
@@ -123,12 +123,14 @@ pub(crate) fn is_mountable_path(path: &str) -> bool {
 /// Handler work is async; holding the table's `RwLock` across that await
 /// would let one slow platform starve every other mount, plus block every
 /// `channel.start` / `stop`.
+#[derive(Clone)]
 pub(crate) struct MountedHandler {
     pub(crate) handler: Arc<dyn WebhookHandler>,
     pub(crate) inbound: InboundMessageSender,
     pub(crate) status: Arc<RwLock<ChannelStatus>>,
     pub(crate) channel_id: ChannelId,
     pub(crate) source_revision: u64,
+    pub(crate) bound: Option<Arc<super::channel_registry::binding::BoundWebhookIngress>>,
 }
 
 /// Live `path -> mount` map behind the single webhook route.
@@ -139,7 +141,8 @@ pub(crate) struct MountedHandler {
 /// authenticated endpoint the operator believes is gone.
 #[derive(Default)]
 pub struct WebhookMountTable {
-    mounts: RwLock<HashMap<String, WebhookMount>>,
+    mounts: RwLock<HashMap<String, MountedHandler>>,
+    reservations: std::sync::Mutex<HashMap<String, ChannelId>>,
     /// Dispatch-time publication authority. `None` refuses every dispatch: a
     /// table that nobody bound to a registry's source cannot tell a current
     /// mount from a stale one, so it serves nothing instead of serving
@@ -147,7 +150,39 @@ pub struct WebhookMountTable {
     guard: Option<Arc<dyn LegacyWebhookGuard>>,
 }
 
+pub(crate) struct WebhookRouteReservation {
+    table: Arc<WebhookMountTable>,
+    path: String,
+}
+
+impl Drop for WebhookRouteReservation {
+    fn drop(&mut self) {
+        self.table.reservations.lock().unwrap().remove(&self.path);
+    }
+}
+
 impl WebhookMountTable {
+    pub(crate) async fn reserve(
+        self: &Arc<Self>,
+        path: &str,
+        channel_id: &ChannelId,
+    ) -> Result<WebhookRouteReservation, super::channel::ChannelError> {
+        use super::channel::ChannelError;
+
+        if !is_mountable_path(path) {
+            return Err(ChannelError::ConfigError("Invalid webhook route".into()));
+        }
+        let mounts = self.mounts.read().await;
+        let mut reservations = self.reservations.lock().unwrap();
+        if mounts.get(path).is_some_and(|mount| &mount.channel_id != channel_id)
+            || reservations.contains_key(path)
+            || reservations.values().any(|owner| owner == channel_id)
+        {
+            return Err(ChannelError::Busy(format!("Webhook route {path} is in use")));
+        }
+        reservations.insert(path.to_owned(), channel_id.clone());
+        Ok(WebhookRouteReservation { table: self.clone(), path: path.to_owned() })
+    }
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -159,8 +194,8 @@ impl WebhookMountTable {
     #[must_use]
     pub(crate) fn guarded_by(guard: Arc<dyn LegacyWebhookGuard>) -> Self {
         Self {
-            mounts: RwLock::new(HashMap::new()),
             guard: Some(guard),
+            ..Self::default()
         }
     }
 
@@ -206,6 +241,22 @@ impl WebhookMountTable {
             return false;
         }
 
+        self.publish(mount, None).await
+    }
+
+    pub(crate) async fn mount_bound(
+        &self,
+        mount: WebhookMount,
+        ingress: Arc<super::channel_registry::binding::BoundWebhookIngress>,
+    ) -> bool {
+        self.publish(mount, Some(ingress)).await
+    }
+
+    async fn publish(
+        &self,
+        mount: WebhookMount,
+        bound: Option<Arc<super::channel_registry::binding::BoundWebhookIngress>>,
+    ) -> bool {
         let path = mount.handler.path().to_string();
 
         if !is_mountable_path(&path) {
@@ -219,14 +270,23 @@ impl WebhookMountTable {
         }
 
         let mut mounts = self.mounts.write().await;
+        if self.reservations.lock().unwrap().get(&path)
+            .is_some_and(|owner| owner != &mount.channel_id)
+        {
+            warn!(path = %path, channel_id = %mount.channel_id, "webhook route is reserved");
+            return false;
+        }
         if let Some(existing) = mounts.get(&path) {
             // Same channel restarting: always take the fresh handler. Keeping
             // the old clone is precisely the staleness this table prevents.
             if existing.channel_id != mount.channel_id {
-                // Two channels want one path — operator misconfiguration. Pick
-                // by channel id, not by arrival order: `start_all` iterates a
-                // HashMap, so arrival order would make route ownership a
-                // per-boot coin flip.
+                if existing.bound.is_some() || bound.is_some() {
+                    warn!(path = %path, holder = %existing.channel_id, refused = %mount.channel_id,
+                        "duplicate webhook path — keeping the serving channel");
+                    return false;
+                }
+                // For two legacy channels, keep the lower ID to make the
+                // result independent of HashMap iteration order at boot.
                 if existing.channel_id.as_str() <= mount.channel_id.as_str() {
                     warn!(
                         path = %path,
@@ -246,7 +306,17 @@ impl WebhookMountTable {
         }
 
         let channel_id = mount.channel_id.clone();
-        mounts.insert(path.clone(), mount);
+        mounts.insert(
+            path.clone(),
+            MountedHandler {
+                handler: mount.handler,
+                inbound: mount.inbound,
+                status: mount.status,
+                channel_id: mount.channel_id,
+                source_revision: mount.source_revision,
+                bound,
+            },
+        );
         info!(path = %path, channel_id = %channel_id, "webhook handler mounted");
         true
     }
@@ -276,15 +346,18 @@ impl WebhookMountTable {
 
     /// Exact-path lookup. The key is the configured path verbatim.
     pub(crate) async fn lookup(&self, path: &str) -> Option<MountedHandler> {
+        self.mounts.read().await.get(path).cloned()
+    }
+
+    pub(crate) async fn with_current_bound<T>(
+        &self,
+        path: &str,
+        ingress: &super::channel_registry::binding::BoundWebhookIngress,
+        action: impl FnOnce() -> T,
+    ) -> Option<T> {
         let mounts = self.mounts.read().await;
-        let mount = mounts.get(path)?;
-        Some(MountedHandler {
-            handler: Arc::clone(&mount.handler),
-            inbound: mount.inbound.clone(),
-            status: Arc::clone(&mount.status),
-            channel_id: mount.channel_id.clone(),
-            source_revision: mount.source_revision,
-        })
+        let current = mounts.get(path)?.bound.as_deref()?;
+        std::ptr::eq(current, ingress).then(action)
     }
 }
 
@@ -398,10 +471,17 @@ async fn webhook_endpoint(
         );
     }
 
-    // The mount must still be the channel's current Legacy publication: once
-    // it is not, the endpoint is gone for that path even though this clone is
-    // still live.
-    if !table.mount_is_current(&mounted).await {
+    let ticket = if let Some(ingress) = &mounted.bound {
+        ingress.admit(&table, uri.path()).await
+    } else {
+        None
+    };
+    let current = if mounted.bound.is_some() {
+        ticket.is_some()
+    } else {
+        table.mount_is_current(&mounted).await
+    };
+    if !current {
         warn!(
             path = %uri.path(),
             channel_id = %mounted.channel_id,
@@ -431,18 +511,31 @@ async fn webhook_endpoint(
         }
     }
 
-    match mounted.handler.handle(&headers, body).await {
+    let parsed = mounted.handler.handle(&headers, body).await;
+    match parsed {
         Ok(messages) => {
-            let mut dropped = 0usize;
-            for msg in messages {
-                if mounted.inbound.send(msg).is_err() {
-                    dropped += 1;
-                    warn!(
-                        path = %uri.path(),
-                        "Failed to forward inbound message (no subscriber on the channel)"
+            let dropped = if let Some(ingress) = &mounted.bound {
+                let Some(dropped) = ingress
+                    .submit(&table, uri.path(), &mounted.inbound, messages)
+                    .await
+                else {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        String::from("Not Found: no webhook mounted at this path"),
                     );
+                };
+                dropped
+            } else {
+                let mut dropped = 0;
+                for msg in messages {
+                    if mounted.inbound.send(msg).is_err() {
+                        dropped += 1;
+                        warn!(path = %uri.path(), "Failed to forward inbound message (no subscriber on the channel)");
+                    }
                 }
-            }
+                dropped
+            };
+            drop(ticket);
             if dropped > 0 {
                 // 503 so the sender retries: silently returning 200 would let
                 // messages vanish while the channel looks healthy.
@@ -1131,7 +1224,7 @@ mod tests {
             ..Default::default()
         };
 
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let id = registry
             .register(Box::new(WebhookChannel::new("held", config.clone())))
             .await;

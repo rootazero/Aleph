@@ -67,7 +67,7 @@ impl Lane {
             match suffix {
                 "get" | "list" | "search" | "status" | "describe" | "history" | "effective"
                 | "catalog" | "neighbors" | "subscribe" | "unsubscribe" | "stats" | "browse" => {
-                    return Self::Query
+                    return Self::Query;
                 }
                 "install" | "uninstall" => return Self::System,
                 "run" | "send" | "invoke" | "execute" => return Self::Execute,
@@ -80,7 +80,17 @@ impl Lane {
     /// Explicit overrides for methods whose name doesn't match the
     /// suffix heuristic or whose family puts them in a non-default lane.
     fn override_for(method: &str) -> Option<Self> {
+        use aleph_protocol::desktop_capability as desktop;
         match method {
+            // Desktop sessions and action receipts have their own idempotency authority.
+            desktop::STATUS
+            | desktop::SESSION_OPEN
+            | desktop::SESSION_CLOSE
+            | desktop::WINDOWS
+            | desktop::SNAPSHOT
+            | desktop::VERIFY
+            | desktop::SCREENSHOT => Some(Self::Query),
+            desktop::ACT => Some(Self::Execute),
             // Read-only ops with no dot-suffix (or whose suffix doesn't
             // match the Query rule).
             "health" | "echo" | "version" | "system.info" | "request.state" => Some(Self::Query),
