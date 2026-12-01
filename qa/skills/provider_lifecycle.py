@@ -184,7 +184,19 @@ async def measure(root, gateway, companion, count, lifecycle):
         env = configure(root, port, model.sockets[0].getsockname()[1], count)
         markdown_tool = "qa-markdown-cli"
         if companion and lifecycle:
-            directory = root / "home/.aleph/skills" / markdown_tool
+            skills = root / "home/.aleph/skills"
+            for skill_id, description, policy in (
+                ("qa-user-only", "SKILLS_QA_USER_ONLY_932C", "disable-model-invocation: true"),
+                ("qa-model-only", "SKILLS_QA_MODEL_ONLY_932C", "user-invocable: false"),
+            ):
+                directory = skills / skill_id
+                directory.mkdir()
+                (directory / "SKILL.md").write_text(
+                    f"---\nname: {skill_id}\ndescription: {description}\n{policy}\n---\n"
+                    "This fixture exercises Skill invocation policy.\n",
+                    encoding="utf-8",
+                )
+            directory = skills / markdown_tool
             directory.mkdir()
             (directory / "SKILL.md").write_text(
                 f"---\nname: {markdown_tool}\ndescription: QA Markdown CLI declaration\n"
@@ -217,6 +229,9 @@ async def measure(root, gateway, companion, count, lifecycle):
                         offered = {tool["name"] for tool in fixture.turns[0]["tools"]}
                         assert markdown_tool in offered, offered
                         assert "skills-qa" not in offered, offered
+                        observed = json.dumps(fixture.turns[0])
+                        assert "SKILLS_QA_MODEL_ONLY_932C" in observed
+                        assert "SKILLS_QA_USER_ONLY_932C" not in observed
                         result["markdown_cli_first_turn"] = True
                     result["first_use"] = await sample(process.pid)
                     result["warm_turn_ms"] = await chat(rpc, fixture, "Warm Skills QA turn", True)
@@ -228,7 +243,14 @@ async def measure(root, gateway, companion, count, lifecycle):
                         assert any(row["id"] == "skills-qa" for row in refresh["skills"]), refresh
                         if lifecycle:
                             commands = await rpc.result("commands.list")
-                            assert any(command["name"] == "skills-qa" for command in commands["commands"]), commands
+                            names = {command["name"] for command in commands["commands"]}
+                            assert {"skills-qa", "qa-user-only"} <= names, commands
+                            assert "qa-model-only" not in names, commands
+                            user_only = await rpc.call("tools.invoke", {
+                                "tool_name": "skill_read", "arguments": {"skill_id": "qa-user-only"},
+                            })
+                            assert "error" in user_only, user_only
+                            result["invocation_policy"] = True
                             listed = await rpc.result("tools.invoke", {
                                 "tool_name": "skill_list", "arguments": {},
                             })
@@ -297,6 +319,20 @@ async def measure(root, gateway, companion, count, lifecycle):
                             running = skill_children(process.pid)
                             assert len(running) == 1 and running[0] != crashed, running
                             result["crash_recovery"] = True
+
+                            await patch(rpc, enabled=False)
+                            await patch(rpc, enabled=True)
+                            assert not skill_children(process.pid)
+                            async with await connect(process, port) as other_ws:
+                                other = Gateway(other_ws)
+                                await other.result("connect", {"client_type": "cli"})
+                                observations = await asyncio.gather(
+                                    rpc.result("skills.refresh"), other.result("skills.refresh"),
+                                )
+                            assert all(observation["catalog"] == "ready" for observation in observations)
+                            running = skill_children(process.pid)
+                            assert len(running) == 1, running
+                            result["concurrent_first_use"] = True
 
                             private_marker = "SKILLS_QA_WORKSPACE_ALPHA_932C"
                             projects = [root / "alpha", root / "beta"]
