@@ -50,7 +50,7 @@
 - [x] 从同一 Debian 提交以锁定 release profile 构建 x86_64 Core 与 TSX 宿主，并复验 ELF 类型、CLI 版本、二进制 SHA-256 及临时 swap 清理。 / Built the x86_64 Core and TSX host with the locked release profile and verified the ELF types, CLI version, binary hashes and temporary swap cleanup. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#debian-x86_64-原生编译--debian-x86_64-native-build)
 - [x] 在 Debian 13.8 检查 Ubuntu 24.04 x64 release Core、Terminal provider 的 ELF 依赖并运行 Core CLI。 / Verified Ubuntu-built ELF dependencies and the Core CLI on Debian. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md)
 - [x] 在 Debian 13.8 解包 Ubuntu 24.04 x64 当前默认整包，验证可交互聊天输入框及测试退出清理。 / Verified the Ubuntu archive’s active composer and listener cleanup on Debian. [回执 / Receipt](../runs/2026-11-30-nsh-s6-pve-source-receipt.md#ubuntu-整包在-debian-的桌面验收--ubuntu-archive-on-the-debian-desktop)
-- [ ] 以 Ubuntu 24.04 为正式 Linux 构建基线，在 Debian 安装并运行同一个正式候选包，记录发行版差异及资产哈希。 / Build the formal candidate on Ubuntu 24.04, then install and exercise the same package on Debian and record distribution differences and asset hashes.
+- [x] 以 Ubuntu 24.04 为正式 Linux 构建基线，在 Debian 13.8 隔离桌面安装并验证所选完整归档。 / Built the selected archive on Ubuntu 24.04 and exercised the same complete archive on an isolated Debian 13.8 desktop. [回执 / Receipt](../runs/2026-12-01-nsh-s6-same-source-entry-receipt.md#pve-同源整包开发签名与数据恢复--same-source-pve-archives-development-signing-and-data-restoration)
 
 ### Task 2 — 收齐原生平台证据 / Close native platform gates
 
@@ -145,7 +145,7 @@
 - [x] macOS 同源整包在原生 TLS 的 HTTP/1.1 对照通过真实 Viewer grant、首帧与关闭绑定标签；记录同包 HTTP/2 兑换返回 403。 / The packaged macOS Viewer passed the native TLS HTTP/1.1 control with a real grant, first frame and bound target close. The same package returned 403 on HTTP/2 consume. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#有效-grant-与关闭绑定标签--valid-grant-and-bound-target-close)
 - [x] 修复 Viewer 原生 TLS HTTP/2 的 authority 解析。重建 Core 后验证 HTTP/2 与 HTTP/1.1 的首帧和绑定标签关闭，并在 HTTP/2 单独验证显式撤销。 / The rebuilt Core passed first-frame and bound-target closure checks over both HTTP versions, plus a separate HTTP/2 grant revocation. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#viewer-的-http2-来源校验--viewer-origin-validation-over-http2)
 - [x] 同一修复 Core 在可信 TLS 反代完成 Viewer 首帧、关闭绑定标签和画面移除。 / The same rebuilt Core passed Viewer frame and target-close checks through the trusted TLS proxy. [回执 / Receipt](../runs/2026-11-29-nsh-s5-viewer-dom-receipt.md#viewer-可信-tls-反代--viewer-through-a-trusted-tls-proxy)
-- [ ] Terminal、Standalone Viewer、DOM 已发布扩展分别记录当前入口、资源、准入、撤销/退出及生命周期。复用已提交回执，按当前候选包补变更影响的场景。 / Reuse existing evidence and retest affected lifecycle and access paths against the selected candidate.
+- [x] 所选候选以 Debian 正式归档实测 Terminal 输入、重连、重新附着和退出；同源 Core 实测 Viewer grant、首帧与目标关闭，以及模块 DOM 启停、卸载与撤回。 / The selected Debian archive passed Terminal input, reconnect, reattachment and exit. The same-source Core passed Viewer grant, first frame and target closure, plus modular DOM lifecycle and withdrawal. [回执 / Receipt](../runs/2026-12-01-nsh-s6-same-source-entry-receipt.md)
 
 ### Task 4 — 在隔离候选证明正式 Web 入口 / Prove production URLs in staging
 
@@ -226,8 +226,9 @@
 - [x] 用同一提交的 macOS arm64、Ubuntu x86_64、Windows x64 更新归档制作隔离开发签名清单。NSH 0.7.2 验证三份完整文件，拒绝缺签名、改动的清单或归档，并跳过同版本更新。 / Signed the three same-source update archives with an isolated development key. NSH 0.7.2 verified the complete files, rejected missing signatures and altered manifests or archives, and skipped an equal-version update. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#三平台开发签名--three-platform-development-signing)
 - [x] macOS、Debian-test 与 Windows-test 以 NSH 0.7.2 验证实际签名归档，并在隔离安装目录执行预备、安装替换和整目录恢复。 / On macOS, Debian-test and Windows-test, NSH 0.7.2 verified the signed archives, staged and applied the replacements, and the fixture restored each complete installation directory. [回执 / Receipt](../runs/2026-11-30-nsh-s6-rollback-assets-receipt.md#开发签名整包安装演练--development-signed-installation-rehearsal)
 - [x] NSH 发行脚本提供原生候选打包开关，macOS 实包以空资料启动并显示私有 IPC 已认证的原生 Panel，退出回收包内 Core。 / The opt-in release packaging mode produced a macOS archive that opened the authenticated native Panel through its bundled private IPC and reaped the owned Core on quit. [回执 / Receipt](../runs/2026-12-01-nsh-s6-desktop-packaging-receipt.md)
+- [x] 所选同源开发归档在三平台经实际 NSH 更新器换包和整目录回退。实装 Core 读回既有设备身份与同一 SQLite 会话，按升级、原地回退、候选再启动、恢复旧整包及停机快照验证。 / The three selected archives went through signed installation and complete restoration with the NSH updater. Installed Cores verified the original paired identity and SQLite conversation during upgrade, in-place rollback, candidate restart and restoration of the previous package and stopped snapshot. [回执 / Receipt](../runs/2026-12-01-nsh-s6-same-source-entry-receipt.md)
 - [ ] 候选默认入口变更后，使用正式脚本重建三平台完整包及所需安装器、更新清单，核对实际主入口、Core 和 SHA-256。 / Rebuild all three archives, installers and the update manifest from the candidate default changes. Verify the entry points, Core and SHA-256 digests.
-- [ ] 对每个平台从已验签的上一版整包安装到隔离测试配置，再通过实际支持的更新路径升级，验证启动、版本、既有设备身份/目标和 SQLite 业务数据，演练恢复同一套旧包和资料。记录验签输出、迁移/回退兼容及重启结果。签名或回退证据缺失时保留门槛。 / Rehearse signed upgrade and rollback on each platform with representative existing state. Verify restored app, Core, trust and data.
+- [ ] 对切换默认值后的整包重跑三平台已验签替换、目标和设备身份、SQLite 数据以及停机快照恢复。 / Repeat signed replacement, saved target and device identity, SQLite data and stopped-snapshot restoration with the post-cutover archives on all three platforms.
 
 ### Task 6 — 分别提交桌面和 Web 默认值 / Switch desktop and Web defaults
 
