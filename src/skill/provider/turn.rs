@@ -105,6 +105,13 @@ pub(crate) fn scope_explicit_invocation<T>(
     TURN.scope(turn, run)
 }
 
+pub(crate) fn with_prepared_turn<T>(
+    turn: Option<SkillTurn>,
+    run: impl Future<Output = T>,
+) -> impl Future<Output = T> {
+    TURN.scope(turn, run)
+}
+
 pub(crate) fn current_turn() -> Option<SkillTurn> {
     TURN.try_with(Clone::clone).ok().flatten()
 }

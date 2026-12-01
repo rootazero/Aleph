@@ -14,7 +14,7 @@ use crate::orchestrator::errors::FlowError;
 use crate::orchestrator::flow_registry::FlowRegistry;
 use crate::orchestrator::flow_spec::{AgentId, FlowId, FlowInput, FlowSpec};
 use crate::orchestrator::resolver::{
-    depth_guard, resolve_flow_id, resolve_session, SessionResolveInput, DEFAULT_AGENT_FLOW_ID,
+    DEFAULT_AGENT_FLOW_ID, SessionResolveInput, depth_guard, resolve_flow_id, resolve_session,
 };
 use crate::orchestrator::sandbox_factory::SandboxFactory;
 
@@ -1337,6 +1337,7 @@ impl Orchestrator {
         let exec_workspace = crate::sandbox::context::current_exec_workspace_binding();
         let fs_scope = crate::tools::fs_scope::current();
         let pending_media = crate::gateway::media::current_pending_media();
+        let skill_turn = crate::skill::provider::current_turn();
 
         let owns_checkout = exec_workspace
             .as_ref()
@@ -1384,7 +1385,7 @@ impl Orchestrator {
             // and the panic itself cannot violate invariants across the
             // boundary — it just aborts this future and we convert it to an
             // error below.
-            let outcome = std::panic::AssertUnwindSafe(crate::agents::with_agent_id(
+            let harness_run = crate::agents::with_agent_id(
                 Some(agent_id_for_scope),
                 crate::projects::with_project_root(
                     // rust-doctor-disable-next-line excessive-clone
@@ -1436,6 +1437,10 @@ impl Orchestrator {
                         ),
                     ),
                 ),
+            );
+            let outcome = std::panic::AssertUnwindSafe(crate::skill::provider::with_prepared_turn(
+                skill_turn,
+                harness_run,
             ))
             .catch_unwind()
             .await;
@@ -1601,6 +1606,16 @@ mod outcome_tests {
                 .contains(&needle.split_whitespace().collect::<String>())
         };
 
+        assert!(contains(&run_loop, "crate::skill::provider::with_turn("));
+        assert!(contains(
+            pre_spawn,
+            "let skill_turn = crate::skill::provider::current_turn();"
+        ));
+        assert!(contains(
+            spawned,
+            "crate::skill::provider::with_prepared_turn(skill_turn, harness_run)"
+        ));
+
         for (publisher, capture, wrapper) in [
             (
                 "with_exec_workspace_binding(",
@@ -1737,11 +1752,13 @@ mod outcome_tests {
         assert!(TerminateReason::HitMaxIterations { used: 200 }.is_hit_limit());
         assert!(TerminateReason::ContextBudgetExhausted.is_hit_limit());
         assert!(TerminateReason::StallTimeout { elapsed_ms: 30_000 }.is_hit_limit());
-        assert!(TerminateReason::TurnTimeout {
-            phase: "think".into(),
-            elapsed_ms: 60_000
-        }
-        .is_hit_limit());
+        assert!(
+            TerminateReason::TurnTimeout {
+                phase: "think".into(),
+                elapsed_ms: 60_000
+            }
+            .is_hit_limit()
+        );
         assert!(TerminateReason::ConsecutiveFailureCap { consecutive: 3 }.is_hit_limit());
         assert!(TerminateReason::VerifierVeto { vetos: 10 }.is_hit_limit());
     }
@@ -1790,11 +1807,13 @@ mod outcome_tests {
 
     #[test]
     fn budget_partial_result_is_hit_limit() {
-        assert!(TerminateReason::BudgetExhaustedPartialResult {
-            reason: "hit_max_iterations".into(),
-            partial_summary: "did some work".into(),
-        }
-        .is_hit_limit());
+        assert!(
+            TerminateReason::BudgetExhaustedPartialResult {
+                reason: "hit_max_iterations".into(),
+                partial_summary: "did some work".into(),
+            }
+            .is_hit_limit()
+        );
     }
 
     #[test]
