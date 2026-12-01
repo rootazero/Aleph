@@ -66,6 +66,27 @@ async function main() {
       await new Promise(resolve => setTimeout(resolve, 2250));
       assert.equal(calls.filter(call => call.method === 'panel.capabilities.snapshot').length, snapshots);
     };
+    let memberScoped = false;
+    if (fixture.memberTicket) {
+      const memberContext = await browser.newContext({ viewport: { width: fixture.width, height: 800 } });
+      try {
+        const member = await memberContext.newPage();
+        const memberCalls = [];
+        observe(member, memberCalls);
+        await member.goto(`${origin}/panel/community-live/fixture`);
+        await member.getByRole('textbox', { name: 'Pairing ticket or device token' }).fill(fixture.memberTicket);
+        await member.getByRole('button', { name: 'Pair with ticket', exact: true }).click();
+        await expect(member.frameLocator('iframe[sandbox]').getByText('Scoped bridge verified')).toBeVisible();
+        assert(memberCalls.some(call => call.method === 'sessions.list' && call.reply?.result));
+        await member.goto(`${origin}/v1/panel/#/extensions`);
+        await expect.poll(() => memberCalls.find(call => call.method === 'extensions.installed')?.reply?.error?.message)
+          .toMatch(/operator privileges/i);
+        await expect(member.getByRole('button', { name: 'Disable Community fixture' })).toHaveCount(0);
+        memberScoped = true;
+      } finally {
+        await memberContext.close();
+      }
+    }
     if (fixture.lifecycle) {
       const management = await context.newPage();
       observe(management, managementCalls);
@@ -96,7 +117,7 @@ async function main() {
     assert(requests.some(url => /\/nsh\.[\w-]+\.wasm$/.test(new URL(url).pathname)));
     assert(!requests.some(url => /aleph_panel_bg\.wasm|panel_loader\.js/.test(url)));
     console.log(JSON.stringify({ loaded: true, scoped: true, keyboard: true, chunks: reads.length, lifecycle,
-      lifecycleFromCore: fixture.lifecycle, errors }));
+      lifecycleFromCore: fixture.lifecycle, memberScoped, errors }));
   } catch (error) {
     console.error('Panel:', (await page.locator('body').innerText()).slice(0, 1800));
     console.error('Frames:', page.frames().map(frame => frame.url()));

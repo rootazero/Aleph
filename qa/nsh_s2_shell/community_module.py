@@ -2,11 +2,13 @@
 """Exercise a published community module on an isolated Gateway with real Chromium."""
 import argparse
 import base64
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import signal
+import sqlite3
 import subprocess
 import tempfile
 
@@ -49,7 +51,10 @@ def main():
     parser.add_argument('transport', choices=('loopback', 'native', 'proxy'))
     parser.add_argument('width', type=int, choices=(390, 1100))
     parser.add_argument('--lifecycle', action='store_true')
+    parser.add_argument('--member', action='store_true')
     args = parser.parse_args()
+    if args.member and args.transport == 'loopback':
+        parser.error('--member requires a TLS transport')
     server, assets, evidence = (path.resolve() for path in (args.server, args.assets, args.evidence))
     evidence.mkdir(mode=0o700, parents=True, exist_ok=False)
     with tempfile.TemporaryDirectory(prefix='aleph-nsh-community-') as temp:
@@ -101,6 +106,13 @@ asset_integrity = "sha256-{integrity}"
                     der = subprocess.check_output(['openssl', 'pkey', '-pubin', '-outform', 'DER'], input=public_key)
                     fixture.update(origin=f'https://127.0.0.1:{port}', ticket=pairing_ticket(server, root, env),
                                    spki=base64.b64encode(hashlib.sha256(der).digest()).decode())
+                    if args.member:
+                        member = 'u-community-member-fixture'
+                        with closing(sqlite3.connect(aleph / 'data/security.db')) as db, db:
+                            db.execute('INSERT INTO users (user_id, display_name, role, status, created_at) '
+                                       'VALUES (?, ?, ?, ?, ?)',
+                                       (member, 'Community member fixture', 'member', 'active', 1700000000))
+                        fixture['memberTicket'] = pairing_ticket(server, root, env, member)
                 subprocess.run(['node', str(Path(__file__).with_suffix('.cjs'))], check=True, text=True,
                                input=json.dumps(fixture), stdout=browser, stderr=subprocess.STDOUT, timeout=140)
             finally:
