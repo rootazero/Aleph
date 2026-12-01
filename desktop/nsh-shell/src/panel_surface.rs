@@ -50,14 +50,31 @@ thread_local! {
     static SURFACE_HOST: RefCell<Weak<panel_host::Handle>> = const { RefCell::new(Weak::new()) };
 }
 
+fn install_host(local_socket: Option<OsString>) -> bool {
+    if LOCAL_SOCKET.set(local_socket).is_err() {
+        return false;
+    }
+    aleph_panel_ui::install_artifact_saver(|session_key, id| {
+        Box::pin(save_artifact(session_key, id))
+    });
+    true
+}
+
 pub(crate) fn register(local_socket: Option<OsString>) {
-    if LOCAL_SOCKET.set(local_socket).is_ok() {
-        aleph_panel_ui::install_artifact_saver(|session_key, id| {
-            Box::pin(save_artifact(session_key, id))
-        });
+    if install_host(local_socket) {
         platform::register();
     }
 }
+
+#[cfg(feature = "packaged-tsx-panel")]
+pub(crate) fn activate_packaged() {
+    if install_host(None) {
+        platform::register_packaged_ui_sets();
+    }
+}
+
+#[cfg(feature = "packaged-tsx-panel")]
+pub(crate) use platform::register_components as register_packaged_components;
 
 async fn save_artifact(session_key: String, id: String) -> Result<bool, String> {
     use nsh_core::{element::host_call, file_dialog::SaveDialog, prelude::pick_save_path};
