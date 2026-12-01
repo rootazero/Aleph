@@ -917,7 +917,9 @@ mod tests {
 
     #[tokio::test]
     async fn managed_wait_uses_receipt_before_both_output_pipes_are_drained() {
-        let (job, _requests) = transport::connected_test_job().await;
+        let (job, requests) = transport::connected_test_job().await;
+        let (writer, mut reader) = tokio::io::duplex(1024);
+        let requests = tokio::spawn(requests.write_to(writer));
         let id = job.id;
         let connection = job.connection.clone();
         let mut process = RemoteProcess::start(job, 456);
@@ -930,7 +932,22 @@ mod tests {
                 chunk: StreamChunk::new(vec![byte; MAX_STREAM_BYTES]).unwrap(),
             });
         }
-        tokio::task::yield_now().await;
+        let mut credited = [false; 2];
+        for _ in chunks {
+            let frame = tokio::time::timeout(
+                Duration::from_secs(2),
+                aleph_sandbox_provider_ipc::read_frame(&mut reader),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let Some(SandboxRequest::OutputCredit { id: actual, stream }) = frame else {
+                panic!("expected first output credits: {frame:?}");
+            };
+            assert_eq!(actual, id);
+            credited[stream_index(stream)] = true;
+        }
+        assert_eq!(credited, [true; 2]);
         for (stream, byte) in chunks {
             connection.receive_test_event(SandboxEvent::Output {
                 id,
@@ -975,6 +992,7 @@ mod tests {
         })
         .await
         .unwrap();
+        requests.abort();
     }
 
     #[tokio::test]
