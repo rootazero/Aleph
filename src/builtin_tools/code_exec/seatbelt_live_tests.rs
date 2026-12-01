@@ -15,8 +15,8 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::{CodeExecArgs, Language};
-use crate::sandbox::driver::{OsSandboxDriverTrait, OsSandboxProfile};
-use crate::sandbox::platforms::macos::seatbelt::SeatbeltDriver;
+use crate::sandbox::driver::{ExecutionPolicy, OsSandboxDriverTrait};
+use crate::sandbox::provider::SandboxProvider;
 use crate::sandbox::SandboxOutput;
 use crate::utils::shell::{python3_in, resolve_in, ShellKind};
 
@@ -92,9 +92,14 @@ async fn run(
     stdin: Option<&[u8]>,
     env: &HashMap<String, String>,
     cwd: &Path,
-    profile: &OsSandboxProfile,
+    profile: &ExecutionPolicy,
 ) -> SandboxOutput {
-    SeatbeltDriver::new()
+    let provider = SandboxProvider::new(crate::sandbox::SandboxConfig::default());
+    provider
+        .prepare_execution()
+        .await
+        .expect("installed provider starts");
+    let output = provider
         .run(
             &program.to_string_lossy(),
             argv,
@@ -107,7 +112,9 @@ async fn run(
             None,
         )
         .await
-        .expect("sandbox-exec spawns")
+        .expect("sandbox-exec spawns");
+    provider.close().await.expect("provider stopped");
+    output
 }
 
 fn stderr(out: &SandboxOutput) -> String {
@@ -116,7 +123,7 @@ fn stderr(out: &SandboxOutput) -> String {
 
 #[tokio::test]
 async fn bash_tool_runs_when_path_puts_an_unrunnable_bash_first() {
-    let driver = SeatbeltDriver::new();
+    let driver = SandboxProvider::new(crate::sandbox::SandboxConfig::default());
     assert!(
         driver.is_supported(),
         "every macOS ships /usr/bin/sandbox-exec"
@@ -127,7 +134,7 @@ async fn bash_tool_runs_when_path_puts_an_unrunnable_bash_first() {
 
     let workspace = tempfile::tempdir().expect("workspace");
     let profile = driver
-        .profile_for(
+        .execution_policy(
             &tool_args(Language::Shell).as_capabilities(),
             workspace.path(),
         )
@@ -190,12 +197,12 @@ async fn python_runs_when_path_puts_an_unrunnable_python3_first() {
         return;
     }
 
-    let driver = SeatbeltDriver::new();
+    let driver = SandboxProvider::new(crate::sandbox::SandboxConfig::default());
     let (dir, fake_python) = witness("python3", "/usr/bin/python3");
     let path = path_var(dir.path());
     let workspace = tempfile::tempdir().expect("workspace");
     let profile = driver
-        .profile_for(
+        .execution_policy(
             &tool_args(Language::Python).as_capabilities(),
             workspace.path(),
         )

@@ -569,14 +569,15 @@ async fn start_server_body(
         Arc::new(ApprovalGate::new(None))
     };
 
+    let sandbox_provider =
+        alephcore::sandbox::provider::SandboxProvider::new(loaded_app_config.sandbox.clone());
     let sandbox: Arc<dyn alephcore::sandbox::Sandbox> = {
+        use alephcore::sandbox::build_sandbox;
         use alephcore::sandbox::rate_limit::SandboxRateLimitConfig;
-        use alephcore::sandbox::{build_sandbox, create_platform_driver_from_config};
 
-        let os_driver = create_platform_driver_from_config(&loaded_app_config.sandbox);
         build_sandbox(
             &loaded_app_config.sandbox,
-            os_driver,
+            sandbox_provider.clone(),
             approval_gate.clone(),
             SandboxRateLimitConfig::from(loaded_app_config.sandbox.rate_limit.clone()),
             &loaded_app_config.security,
@@ -4405,6 +4406,9 @@ async fn start_server_body(
             "managed companion exit was not confirmed on shutdown"
         ),
         Err(_) => tracing::warn!("managed companion shutdown timed out"),
+    }
+    if let Err(error) = sandbox_provider.close().await {
+        tracing::warn!(%error, "sandbox provider cleanup was not confirmed on shutdown");
     }
     // PTY kill/journal/driver join is owned by StartupResources above, before
     // final capability events, event-hub close, bridge join and scope disposal.

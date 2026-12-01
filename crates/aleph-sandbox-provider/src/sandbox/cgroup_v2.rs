@@ -20,45 +20,13 @@
 
 use std::path::PathBuf;
 
-/// Standard cgroup v2 unified hierarchy mount point. Mandatory on cgroup
-/// v2 systems; absent on cgroup-v1-only systems.
-pub const UNIFIED_HIERARCHY: &str = "/sys/fs/cgroup";
+#[cfg(target_os = "linux")]
+use aleph_sandbox_provider_ipc::linux_preflight::delegated_parent;
+use aleph_sandbox_provider_ipc::linux_preflight::{parse_proc_self_cgroup_path, UNIFIED_HIERARCHY};
 
 /// CPU bandwidth period in microseconds. 100ms is the kernel default and
 /// what `cpu.max` expects as the second column.
 pub const CPU_PERIOD_US: u64 = 100_000;
-
-/// Parse the first cgroup-v2 line from `/proc/self/cgroup` content.
-///
-/// cgroup v2 lines look like: `0::/user.slice/.../my.scope\n`
-/// cgroup v1 lines look like: `3:freezer:/foo\n` (non-zero hierarchy id,
-/// controller name in the middle column)
-///
-/// Returns `Some(PathBuf)` only for the `0::<path>` v2 form. On a v2-only
-/// system, the first (and usually only) line is the v2 line.
-pub fn parse_proc_self_cgroup_path(contents: &str) -> Option<PathBuf> {
-    for line in contents.lines() {
-        let mut parts = line.splitn(3, ':');
-        let id = parts.next()?;
-        let ctrl = parts.next()?;
-        let path = parts.next()?;
-        if id == "0" && ctrl.is_empty() {
-            let path = PathBuf::from(path);
-            // Defense-in-depth: the unified-hierarchy path is later joined
-            // under `/sys/fs/cgroup`, and `Path::join` does NOT normalize
-            // `..`. A `ParentDir` component would let the join escape the
-            // hierarchy root, so reject it (soft-degrade: SP-5 skipped).
-            if path
-                .components()
-                .any(|c| matches!(c, std::path::Component::ParentDir))
-            {
-                return None;
-            }
-            return Some(path);
-        }
-    }
-    None
-}
 
 /// Format a `cpu.max` line for `pct`% of one CPU.
 /// `cpu.max` accepts `"<quota_us> <period_us>"`. Quota = pct * period / 100.
@@ -128,49 +96,6 @@ pub struct CgroupV2Limits {
 
 #[cfg(target_os = "linux")]
 impl StrictShellCgroup {
-    fn delegated_parent() -> std::io::Result<PathBuf> {
-        use std::{fs, io, path::Path};
-
-        let membership = fs::read_to_string("/proc/self/cgroup")?;
-        let relative = parse_proc_self_cgroup_path(&membership)
-            .ok_or_else(|| io::Error::other("no unified cgroup membership"))?;
-        let unit = relative
-            .parent()
-            .filter(|parent| *parent != Path::new("/"))
-            .filter(|_| {
-                relative
-                    .file_name()
-                    .is_some_and(|name| name == "supervisor")
-            })
-            .and_then(|parent| parent.strip_prefix("/").ok())
-            .ok_or_else(|| {
-                io::Error::other("strict shell requires a delegated supervisor subgroup")
-            })?;
-        let parent = Path::new(UNIFIED_HIERARCHY).join(unit);
-        if !fs::read_to_string(parent.join("cgroup.procs"))?
-            .trim()
-            .is_empty()
-        {
-            return Err(io::Error::other("delegated cgroup root is not empty"));
-        }
-        Ok(parent)
-    }
-
-    pub(crate) fn can_delegate() -> bool {
-        Self::delegated_parent().is_ok_and(|parent| {
-            let controllers = std::fs::read_to_string(parent.join("cgroup.controllers"));
-            std::fs::OpenOptions::new()
-                .write(true)
-                .open(parent.join("cgroup.subtree_control"))
-                .is_ok()
-                && controllers.is_ok_and(|available| {
-                    ["cpu", "memory", "pids"]
-                        .into_iter()
-                        .all(|required| available.split_whitespace().any(|name| name == required))
-                })
-        })
-    }
-
     /// The service must run in `DelegateSubgroup=supervisor`. The unit's
     /// otherwise empty root owns the controllers; never walk ancestors for
     /// a writable fallback (which could be a slice shared by other services).
@@ -187,7 +112,7 @@ impl StrictShellCgroup {
         if memory_mb == 0 || cpu_percent == 0 || pids == 0 {
             return Err(io::Error::other("strict shell limits must be positive"));
         }
-        let parent = Self::delegated_parent()?;
+        let parent = delegated_parent()?;
         fs::write(parent.join("cgroup.subtree_control"), b"+cpu +memory +pids")?;
         let path = tempfile::Builder::new()
             .prefix("aleph-jsonl-")

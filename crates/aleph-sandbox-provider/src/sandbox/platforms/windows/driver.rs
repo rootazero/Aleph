@@ -272,6 +272,7 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
         env: &HashMap<String, String>,
         cwd: &Path,
         profile: &OsSandboxProfile,
+        _lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
     ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
         // Typed refusal first: nothing is created while any blocker applies.
         self.managed_spawn_preflight()?;
@@ -331,7 +332,7 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
             use windows_sys::Win32::System::Threading::CREATE_NEW_PROCESS_GROUP;
 
             // SP-3a: when the profile carries a windows_init_policy,
-            // wrap the target with `aleph-server sandbox-init-windows
+            // wrap the target with `aleph-sandbox-provider sandbox-init-windows
             // --policy <json> -- <program> <args>`. The init child
             // applies the restricted token + Low IL before launching
             // the target via CreateProcessAsUserW (which inherits the
@@ -344,7 +345,7 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                         .and_then(std::fs::canonicalize)
                         .map_err(|e| {
                             SandboxError::ExecutionFailed(format!(
-                                "cannot determine aleph-server path: {e}"
+                                "cannot determine Sandbox provider path: {e}"
                             ))
                         })?;
                     let mut c = tokio::process::Command::new(aleph_exe);
@@ -369,7 +370,8 @@ impl OsSandboxDriverTrait for WindowsSandboxDriver {
                 .stderr(std::process::Stdio::piped())
                 .stdin(std::process::Stdio::piped())
                 .creation_flags(
-                    CREATE_NEW_PROCESS_GROUP | crate::utils::no_window::CREATE_NO_WINDOW,
+                    CREATE_NEW_PROCESS_GROUP
+                        | windows_sys::Win32::System::Threading::CREATE_NO_WINDOW,
                 )
                 // Belt-and-braces: if our future is dropped (e.g. upstream
                 // cancellation) the OS terminates the child instead of
@@ -654,6 +656,7 @@ mod tests {
                 &HashMap::new(),
                 std::path::Path::new("."),
                 &profile,
+                None,
             )
             .await;
         assert!(matches!(

@@ -384,6 +384,43 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-sandbox-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-sandbox-provider-ipc",
+ "async-trait",
+ "landlock",
+ "libc",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aleph-sandbox-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-protocol",
+ "base64 0.23.1",
+ "libc",
+ "regex",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "aleph-slot-api"
 version = "26.9.1"
 dependencies = [
@@ -520,6 +557,7 @@ dependencies = [
  "aleph-graph-provider-ipc",
  "aleph-logging",
  "aleph-protocol",
+ "aleph-sandbox-provider-ipc",
  "aleph-slot-api",
  "aleph-terminal-provider-ipc",
  "aleph-webhook-provider-ipc",
@@ -574,7 +612,6 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken",
  "k256",
- "landlock",
  "lettre",
  "libc",
  "libyaml-rs",
@@ -611,7 +648,6 @@ dependencies = [
  "same-file",
  "schemars 1.2.3",
  "scraper",
- "seccompiler",
  "secrecy 0.10.3",
  "semver",
  "serde",

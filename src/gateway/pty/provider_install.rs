@@ -128,6 +128,23 @@ pub(crate) fn resolve_graph_provider(
     )
 }
 
+pub(crate) fn resolve_sandbox_provider(
+    server_exe: &Path,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-sandbox-provider.exe"
+    } else {
+        "aleph-sandbox-provider"
+    };
+    resolve_provider(
+        server_exe,
+        Some("bundled"),
+        "sandbox",
+        executable,
+        aleph_sandbox_provider_ipc::PROTOCOL_VERSION,
+    )
+}
+
 fn resolve_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,

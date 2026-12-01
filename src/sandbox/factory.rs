@@ -135,7 +135,7 @@ mod tests {
 
     use super::*;
     use crate::sandbox::capabilities::SandboxCapabilities;
-    use crate::sandbox::driver::OsSandboxProfile;
+    use crate::sandbox::driver::ExecutionPolicy;
     use crate::sandbox::rate_limit::SandboxRateLimitConfig;
 
     /// Minimal driver used for factory tests — never invoked because the
@@ -152,19 +152,6 @@ mod tests {
             false
         }
 
-        fn profile_for(
-            &self,
-            _capabilities: &SandboxCapabilities,
-            _cwd: &Path,
-        ) -> Result<OsSandboxProfile, SandboxError> {
-            Ok(OsSandboxProfile {
-                contents: String::new(),
-                max_memory_mb: None,
-                linux_init_policy: None,
-                windows_init_policy: None,
-            })
-        }
-
         async fn run(
             &self,
             _program: &str,
@@ -172,7 +159,7 @@ mod tests {
             _env: &HashMap<String, String>,
             _stdin: Option<&[u8]>,
             _cwd: &Path,
-            _profile: &OsSandboxProfile,
+            _profile: &ExecutionPolicy,
             _timeout: Duration,
             _max_output_bytes: usize,
             _lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
@@ -424,19 +411,6 @@ mod tests {
             true
         }
 
-        fn profile_for(
-            &self,
-            _capabilities: &SandboxCapabilities,
-            _cwd: &Path,
-        ) -> Result<OsSandboxProfile, SandboxError> {
-            Ok(OsSandboxProfile {
-                contents: String::new(),
-                max_memory_mb: None,
-                linux_init_policy: None,
-                windows_init_policy: None,
-            })
-        }
-
         async fn run(
             &self,
             _program: &str,
@@ -444,7 +418,7 @@ mod tests {
             _env: &HashMap<String, String>,
             _stdin: Option<&[u8]>,
             _cwd: &Path,
-            _profile: &OsSandboxProfile,
+            _profile: &ExecutionPolicy,
             _timeout: Duration,
             _max_output_bytes: usize,
             _lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,

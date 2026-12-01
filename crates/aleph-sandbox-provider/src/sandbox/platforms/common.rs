@@ -15,16 +15,7 @@ use crate::sandbox::live_tail::{LiveStream, LiveTail};
 const POST_EXIT_DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 const REAP_TIMEOUT: Duration = Duration::from_secs(2);
 
-pub const LINUX_PLATFORM_DEFAULT_READ_ROOTS: &[&str] = &[
-    "/bin",
-    "/sbin",
-    "/usr",
-    "/etc",
-    "/lib",
-    "/lib64",
-    "/nix/store",
-    "/run/current-system/sw",
-];
+pub use aleph_sandbox_provider_ipc::platform::LINUX_PLATFORM_DEFAULT_READ_ROOTS;
 
 #[must_use]
 pub fn is_wsl() -> bool {
@@ -333,11 +324,11 @@ where
             return Ok(());
         }
         let bytes = chunk.get(..n).unwrap_or(&chunk);
-        capture_output(bytes, head_cap, tail_cap, tee.as_ref(), captured);
+        capture_output(bytes, head_cap, tail_cap, tee.as_ref(), captured).await;
     }
 }
 
-fn capture_output(
+async fn capture_output(
     bytes: &[u8],
     head_cap: usize,
     tail_cap: usize,
@@ -345,7 +336,7 @@ fn capture_output(
     captured: &mut Drained,
 ) {
     if let Some((live, stream)) = tee {
-        live.push(*stream, bytes);
+        live.push(*stream, bytes).await;
     }
     let Drained { head, tail, total } = captured;
     *total = total.saturating_add(bytes.len() as u64);
@@ -390,7 +381,8 @@ async fn drain_fixed_jsonl<R: tokio::io::AsyncRead + Unpin>(
                     tail_cap,
                     tee.as_ref(),
                     captured,
-                );
+                )
+                .await;
                 line.clear();
             } else if line.len() < 64 {
                 line.push(byte);
@@ -484,6 +476,7 @@ async fn run_child(
     // ever held for a runaway child, split evenly between the opening bytes and
     // a rolling window on the most recent ones; everything between the two is
     // read and counted but not kept.
+    let timeout = lifecycle.map_or(timeout, |control| control.remaining(timeout));
     const DRAIN_BUFFER_FACTOR: u64 = 8;
     let buffer_ceiling = (max_output_bytes as u64).saturating_mul(DRAIN_BUFFER_FACTOR);
     let head_cap = usize::try_from(buffer_ceiling / 2).unwrap_or(usize::MAX);
@@ -493,7 +486,7 @@ async fn run_child(
     // does not carry task-locals into the spawned future, so each drain task
     // has to be handed an owned clone instead of looking it up itself.
     // `None` (foreground) leaves both loops byte-identical to their pre-tee form.
-    let live = crate::sandbox::context::current_live_tail();
+    let live = crate::sandbox::live_tail::current_live_tail();
     // The driver's one report of the OS child, made on THIS task before the
     // drain starts. The registry's journal hook rides on it
     // (`ProcessRegistry::attach_live`), and firing it here — on the task that
@@ -575,7 +568,7 @@ async fn run_child(
                     // Close the writer before any lingering wrapper is drained.
                     // The terminal phase is not published until the group is empty.
                     if let Some(control) = lifecycle {
-                        control.retire_input();
+                        control.retire_input().await;
                     }
                     reap_strict_shell_child(&mut child, scope, forced).await?;
                 }
@@ -1176,7 +1169,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn run_child_with_drain_tees_both_streams_into_the_live_tail() {
-        use crate::sandbox::context::LIVE_TAIL;
+        use crate::sandbox::live_tail::LIVE_TAIL;
         use tokio::process::Command;
 
         let spawn = || {
@@ -1221,7 +1214,7 @@ mod tests {
     /// Windows driver takes the same path and a pid is a pid on both.
     #[tokio::test]
     async fn run_child_with_drain_publishes_the_child_pid_into_the_scoped_tail() {
-        use crate::sandbox::context::LIVE_TAIL;
+        use crate::sandbox::live_tail::LIVE_TAIL;
         let spawn = || {
             let (prog, args) = if cfg!(windows) {
                 ("cmd", ["/C", "echo hi"])
@@ -1303,7 +1296,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn live_tail_keeps_tracking_past_the_drain_ceiling() {
-        use crate::sandbox::context::LIVE_TAIL;
+        use crate::sandbox::live_tail::LIVE_TAIL;
         use tokio::process::Command;
 
         // max_output_bytes = 64 ⇒ drain ceiling 512 bytes (8x). Emit ~4 KB of

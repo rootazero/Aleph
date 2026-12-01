@@ -1,7 +1,7 @@
 //! SP-2 init binary logic — applies landlock + seccomp inside the bwrap
 //! mount namespace, then `execvp()`s the target program.
 //!
-//! Invoked as `aleph-server sandbox-init --policy <json> -- <target>
+//! Invoked as `aleph-sandbox-provider sandbox-init --policy <json> -- <target>
 //! <target-args...>` by `BubblewrapDriver::run`. Lives in a hidden CLI
 //! subcommand on the existing aleph-server binary (no separate helper
 //! artifact — R3 core minimalism).

@@ -672,7 +672,7 @@ pub(super) mod tests {
         };
         use crate::gateway::session_store::types::SessionPatch;
         use crate::sandbox::exec_approval::gate::ApprovalGate;
-        use crate::sandbox::platforms::linux::bwrap::{BubblewrapDriver, LinuxSandboxOptions};
+        use crate::sandbox::provider::SandboxProvider;
         use crate::sandbox::shell_input::{nonblocking_test_pipe, JsonlFrame};
         use crate::tools::adapters::mcp_adapter::McpRegistryTool;
         use crate::tools::descriptor::ToolCapabilityDescriptor;
@@ -734,14 +734,12 @@ pub(super) mod tests {
             .overrides
             .insert("bash".into(), PermissionAction::Allow);
         config.sandbox.enabled = true;
+        config.sandbox.linux.cpu_quota_percent = Some(50);
+        config.sandbox.linux.max_pids = Some(16);
         config.sandbox.workspace_root = root.path().join("sandbox");
         let sandbox = crate::sandbox::build_sandbox(
             &config.sandbox,
-            Arc::new(BubblewrapDriver::with_options(LinuxSandboxOptions {
-                cpu_quota_percent: Some(50),
-                max_pids: Some(16),
-                ..Default::default()
-            })),
+            SandboxProvider::new(config.sandbox.clone()),
             Arc::new(ApprovalGate::new(None)),
             Default::default(),
             &config.security,

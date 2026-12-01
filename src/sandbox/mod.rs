@@ -13,7 +13,6 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 pub mod capabilities;
-pub(crate) mod cgroup_v2;
 pub mod command;
 pub mod command_policy;
 pub mod config;
@@ -24,16 +23,17 @@ pub(crate) mod dns;
 pub mod driver;
 pub mod exec_approval;
 pub mod factory;
+#[cfg(all(test, target_os = "linux"))]
+mod fixed_jsonl_provider_tests;
 pub mod hooks;
 pub mod live_tail;
 pub mod managed;
-pub mod platforms;
 pub mod policy;
 pub mod protected_paths;
+pub mod provider;
 pub mod proxy;
 pub mod rate_limit;
 pub mod resource_governor;
-pub mod sandbox_init;
 pub mod scrub;
 pub mod security_kernel_hook;
 #[cfg(target_os = "linux")]
@@ -44,7 +44,6 @@ pub(crate) mod shell_policy;
 #[cfg(target_os = "linux")]
 pub(crate) mod shell_workspace;
 pub mod summary;
-pub mod windows_init;
 pub mod workspace;
 pub mod worktree;
 
@@ -53,11 +52,10 @@ pub use command::{SandboxCommand, SandboxDenialHint, SandboxError, SandboxOutput
 pub use command_policy::{CommandPolicy, CommandPolicyHook};
 pub use config::SandboxConfig;
 pub use context::{current_justification, current_session};
-pub use driver::{OsSandboxDriverTrait, OsSandboxProfile};
+pub use driver::{ExecutionPolicy, OsSandboxDriverTrait};
 pub use factory::{build_sandbox, NoopSandbox};
 pub use hooks::{SandboxHookContext, SandboxHookResult, SandboxHooks};
 pub use live_tail::{LiveSnapshot, LiveStream, LiveTail};
-pub use platforms::create_platform_driver_from_config;
 #[cfg(target_os = "linux")]
 pub use shell_policy::ShellPolicy;
 #[cfg(target_os = "linux")]

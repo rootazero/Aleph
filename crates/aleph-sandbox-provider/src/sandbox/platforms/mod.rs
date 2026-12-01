@@ -11,37 +11,8 @@ pub mod windows;
 
 pub mod common;
 
-/// System directories this platform's OS sandbox grants for executing
-/// programs, so `utils::shell` can prefer candidates under them.
-///
-/// A program resolved elsewhere may be one the sandbox cannot run: seatbelt
-/// refuses the exec of a symlink it may not read (exit 71) or dyld refuses the
-/// libraries (exit 134). On Linux the list is what bwrap binds into a
-/// workspace-only sandbox when `include_platform_defaults` is on (the default);
-/// with it off nothing is bound and the list is merely a preference. Each arm
-/// returns the list its own driver builds the sandbox from, not a copy of it.
-/// Windows has no such list — its resolver walks its own ladder
-/// (`utils::shell::resolve`).
-#[cfg(not(windows))]
-#[must_use]
-pub fn exec_read_roots() -> &'static [&'static str] {
-    #[cfg(target_os = "macos")]
-    {
-        macos::seatbelt::EXEC_READ_ROOTS
-    }
-    #[cfg(target_os = "linux")]
-    {
-        common::LINUX_PLATFORM_DEFAULT_READ_ROOTS
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-    {
-        &[]
-    }
-}
-
-#[must_use]
-pub fn create_platform_driver_from_config(
-    config: &crate::sandbox::config::SandboxConfig,
+pub fn create_platform_driver(
+    config: &crate::sandbox::config::NativeSandboxConfig,
 ) -> Arc<dyn crate::sandbox::driver::OsSandboxDriverTrait> {
     create_platform_driver_with_config(
         &config.linux,
@@ -191,7 +162,7 @@ mod tests {
     use super::*;
     use crate::sandbox::capabilities::SandboxCapabilities;
     use crate::sandbox::command::SandboxError;
-    use crate::sandbox::config::SandboxConfig;
+    use crate::sandbox::config::NativeSandboxConfig as SandboxConfig;
 
     #[test]
     fn configured_deny_read_globs_fail_closed_through_the_factory() {
@@ -202,7 +173,7 @@ mod tests {
             deny_read_globs: vec!["**/.env".into()],
             ..SandboxConfig::default()
         };
-        let driver = create_platform_driver_from_config(&config);
+        let driver = create_platform_driver(&config);
         let ws = tempfile::tempdir().unwrap();
 
         let err = driver
@@ -226,7 +197,7 @@ mod tests {
         // which OS trees the host happens to have.
         let mut config = SandboxConfig::default();
         config.linux.include_platform_defaults = false;
-        let driver = create_platform_driver_from_config(&config);
+        let driver = create_platform_driver(&config);
         let ws = tempfile::tempdir().unwrap();
 
         let profile = driver

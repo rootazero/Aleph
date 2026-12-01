@@ -1,0 +1,887 @@
+//! Demand-started owner and execution adapter for native Sandbox isolation.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use aleph_sandbox_provider_ipc::{
+    config::NativeSandboxConfig, ApprovedRoot, Completion, ExecutionFailure, ExecutionMode,
+    ExecutionPlan, OutputStream, SandboxEvent, SandboxRequest, StdinMode, StreamChunk,
+    MAX_STREAM_BYTES,
+};
+use async_trait::async_trait;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
+use tokio_util::sync::CancellationToken;
+
+use crate::capability::provider::{
+    ProviderHandle, ProviderId, ProviderLifecycle, ProviderState, ProviderTransport,
+};
+
+use super::driver::{ExecutionPolicy, OsSandboxDriverTrait};
+use super::managed::{ManagedChild, ManagedExit, ManagedProcess, ManagedStdio};
+use super::shell_lifecycle::ShellLifecycle;
+use super::{SandboxConfig, SandboxError, SandboxOutput};
+
+mod transport;
+use transport::{Connection, Job};
+
+type ConnectionResult = Result<Arc<Connection>, String>;
+type CleanupResult = Result<(), String>;
+
+pub struct SandboxProvider {
+    config: NativeSandboxConfig,
+    owner: Arc<Owner>,
+}
+
+struct Owner {
+    handle: ProviderHandle,
+    launch: Mutex<Option<Launch>>,
+    stop: CancellationToken,
+}
+
+struct Launch {
+    ready: watch::Receiver<Option<ConnectionResult>>,
+    cleanup: watch::Receiver<Option<CleanupResult>>,
+}
+
+impl SandboxProvider {
+    pub fn new(config: SandboxConfig) -> Arc<Self> {
+        let id = ProviderId::new("sandbox").expect("static provider ID");
+        let handle = ProviderHandle::new(ProviderLifecycle::new(id, ProviderTransport::Bridge));
+        handle
+            .transition(if config.enabled {
+                ProviderState::Cold
+            } else {
+                ProviderState::Disabled
+            })
+            .expect("initial sandbox provider transition");
+        Arc::new(Self {
+            config: NativeSandboxConfig {
+                linux: config.linux,
+                windows: config.windows,
+                deny_read_globs: config.deny_read_globs,
+                allow_unix_sockets: config.allow_unix_sockets,
+                dangerously_allow_all_unix_sockets: config.dangerously_allow_all_unix_sockets,
+                allow_local_binding: config.allow_local_binding,
+            },
+            owner: Arc::new(Owner {
+                handle,
+                launch: Default::default(),
+                stop: CancellationToken::new(),
+            }),
+        })
+    }
+
+    pub fn handle(&self) -> &ProviderHandle {
+        &self.owner.handle
+    }
+
+    pub async fn close(&self) -> Result<(), SandboxError> {
+        let mut cleanup = {
+            let launch = self
+                .owner
+                .launch
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match self.handle().state() {
+                ProviderState::Cold => {
+                    let _ = self.handle().transition(ProviderState::Disabled);
+                }
+                ProviderState::Starting | ProviderState::Ready => {
+                    let _ = self.handle().transition(ProviderState::Stopping);
+                }
+                _ => {}
+            }
+            self.owner.stop.cancel();
+            let Some(launch) = launch.as_ref() else {
+                return Ok(());
+            };
+            launch.cleanup.clone()
+        };
+        wait_value(&mut cleanup)
+            .await
+            .and_then(|result| result)
+            .map_err(execution_error)
+    }
+
+    async fn ensure_ready(&self) -> Result<(), SandboxError> {
+        let mut ready = {
+            let mut launch = self
+                .owner
+                .launch
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            match self.handle().state() {
+                ProviderState::Ready => return Ok(()),
+                ProviderState::Cold if !self.owner.stop.is_cancelled() => {
+                    let generation = self
+                        .handle()
+                        .transition(ProviderState::Starting)
+                        .map_err(execution_error)?
+                        .generation;
+                    let (startup, ready) = watch::channel(None);
+                    let (finished, cleanup) = watch::channel(None);
+                    *launch = Some(Launch { ready, cleanup });
+                    let owner = self.owner.clone();
+                    let config = self.config.clone();
+                    tokio::spawn(async move {
+                        let (connected, rx) = oneshot::channel();
+                        let process = tokio::spawn(transport::serve(
+                            generation,
+                            config,
+                            owner.stop.clone(),
+                            connected,
+                        ));
+                        let connected = rx
+                            .await
+                            .unwrap_or_else(|_| Err("sandbox provider startup task ended".into()));
+                        {
+                            let _launch = owner
+                                .launch
+                                .lock()
+                                .unwrap_or_else(|error| error.into_inner());
+                            let connected = match (owner.handle.state(), connected) {
+                                (ProviderState::Starting, Ok(connection)) => owner
+                                    .handle
+                                    .transition(ProviderState::Ready)
+                                    .map(|_| connection)
+                                    .map_err(|error| error.to_string()),
+                                (_, Err(error)) => Err(error),
+                                _ => Err("sandbox provider admission closed during startup".into()),
+                            };
+                            let _ = startup.send(Some(connected));
+                        }
+                        let result = process
+                            .await
+                            .map_err(|error| error.to_string())
+                            .and_then(|result| result);
+                        let _launch = owner
+                            .launch
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        let state = owner.handle.state();
+                        let target = if state == ProviderState::Stopping && result.is_ok() {
+                            ProviderState::Stopped
+                        } else {
+                            ProviderState::Failed
+                        };
+                        let _ = owner.handle.transition(target);
+                        let _ = finished.send(Some(result));
+                    });
+                }
+                ProviderState::Starting => {}
+                ProviderState::Disabled => return Err(SandboxError::Disabled),
+                _ => return Err(execution_error("sandbox provider admission is closed")),
+            }
+            launch
+                .as_ref()
+                .expect("starting provider has an owner task")
+                .ready
+                .clone()
+        };
+        wait_value(&mut ready)
+            .await
+            .and_then(|result| result)
+            .map(|_| ())
+            .map_err(execution_error)
+    }
+
+    fn connection(&self) -> Result<Arc<Connection>, SandboxError> {
+        let launch = self
+            .owner
+            .launch
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let connection = launch
+            .as_ref()
+            .and_then(|launch| launch.ready.borrow().clone())
+            .and_then(Result::ok)
+            .ok_or_else(|| execution_error("sandbox provider has no admitted connection"))?;
+        self.handle()
+            .acquire_call(connection.generation)
+            .map_err(execution_error)?;
+        Ok(connection)
+    }
+
+    async fn start_job(
+        &self,
+        plan: ExecutionPlan,
+        #[cfg(target_os = "linux")] workspace: Option<&std::fs::File>,
+        lifecycle: Option<&ShellLifecycle>,
+    ) -> Result<Job, SandboxError> {
+        let connection = self.connection()?;
+        let started = Instant::now();
+        let timeout = plan.timeout;
+        let deadline = started
+            .checked_add(timeout)
+            .ok_or_else(|| execution_error("sandbox execution deadline out of range"))?;
+        #[cfg(target_os = "linux")]
+        let plan = {
+            let mut plan = plan;
+            if let Some(workspace) = workspace {
+                use aleph_sandbox_provider_ipc::workspace_fd::WorkspaceIdentity;
+                plan.root.fixed_identity =
+                    Some(WorkspaceIdentity::from_file(workspace).map_err(execution_error)?);
+            }
+            plan
+        };
+        let submit = async {
+            connection
+                .execute(
+                    plan,
+                    deadline,
+                    #[cfg(target_os = "linux")]
+                    workspace,
+                    || {
+                        let launch = self
+                            .owner
+                            .launch
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        self.handle()
+                            .acquire_call(connection.generation)
+                            .map_err(io::Error::other)?;
+                        Ok(launch)
+                    },
+                )
+                .await
+                .map_err(execution_error)
+        };
+        if let Some(control) = lifecycle {
+            tokio::select! {
+                biased;
+                _ = control.cancelled() => Err(control.cancel_before_spawn()),
+                result = submit => result,
+            }
+        } else {
+            submit.await
+        }
+    }
+
+    async fn run_job(
+        &self,
+        plan: ExecutionPlan,
+        input: Option<&[u8]>,
+        #[cfg(target_os = "linux")] workspace: Option<&std::fs::File>,
+        lifecycle: Option<&ShellLifecycle>,
+    ) -> Result<SandboxOutput, SandboxError> {
+        let max_output_bytes = plan.max_output_bytes;
+        let mut job = self
+            .start_job(
+                plan,
+                #[cfg(target_os = "linux")]
+                workspace,
+                lifecycle,
+            )
+            .await?;
+        if let Some(control) = lifecycle {
+            control.dispatched_to_provider();
+        }
+        let mut input = input.map(|bytes| bytes.chunks(MAX_STREAM_BYTES));
+        let tail = super::context::current_live_tail();
+        let mut captured = [Vec::new(), Vec::new()];
+        let mut eof = [false; 2];
+        let mut cancel_sent = false;
+        loop {
+            let frame = tokio::select! {
+                biased;
+                _ = async { lifecycle.expect("guarded lifecycle").cancelled().await }, if lifecycle.is_some() && !cancel_sent => {
+                    job.connection.out.control.send(SandboxRequest::Cancel { id: job.id }).await.map_err(execution_error)?;
+                    cancel_sent = true;
+                    continue;
+                }
+                frame = job.next() => frame.map_err(execution_error)?,
+            };
+            match frame.event {
+                SandboxEvent::StdinCredit { .. } => {
+                    let request = match input.as_mut().and_then(Iterator::next) {
+                        Some(bytes) => SandboxRequest::Stdin {
+                            id: job.id,
+                            chunk: StreamChunk::new(bytes.to_vec()).map_err(execution_error)?,
+                        },
+                        None => SandboxRequest::StdinEof { id: job.id },
+                    };
+                    tokio::select! {
+                        biased;
+                        _ = async { lifecycle.expect("guarded lifecycle").cancelled().await }, if lifecycle.is_some() && !cancel_sent => {},
+                        _ = job.connection.closed.cancelled() => return Err(execution_error("sandbox provider disconnected")),
+                        sent = job.connection.out.data.send(request) => { sent.map_err(execution_error)?; }
+                    }
+                }
+                SandboxEvent::LivePid { pid, .. } => {
+                    if let Some(tail) = &tail {
+                        tail.set_child_pid(pid);
+                    }
+                }
+                SandboxEvent::Ready {
+                    service_pid: None, ..
+                } => {
+                    if let Some(control) = lifecycle {
+                        #[cfg(target_os = "linux")]
+                        if let Some(input) = frame.fixed_input {
+                            if control.ready_with_input(input).is_err() {
+                                control.request_cancel();
+                            }
+                            continue;
+                        }
+                        control.ready();
+                    }
+                }
+                SandboxEvent::InputRetired { .. } => {
+                    #[cfg(target_os = "linux")]
+                    if let Some(control) = lifecycle {
+                        control.retire_input();
+                    }
+                    job.connection
+                        .out
+                        .control
+                        .send(SandboxRequest::InputClosed { id: job.id })
+                        .await
+                        .map_err(execution_error)?;
+                }
+                SandboxEvent::LiveOutput { stream, chunk, .. } => {
+                    if let Some(tail) = &tail {
+                        tail.push(live_stream(stream), &chunk.into_bytes());
+                    }
+                    credit(&job, stream).await.map_err(execution_error)?;
+                }
+                SandboxEvent::Output { stream, chunk, .. } => {
+                    let i = stream_index(stream);
+                    let chunk = chunk.into_bytes();
+                    if eof[i] || chunk.len() > max_output_bytes.saturating_sub(captured[i].len()) {
+                        return Err(execution_error(
+                            "invalid sandbox output sequence or ceiling",
+                        ));
+                    }
+                    captured[i].extend_from_slice(&chunk);
+                    credit(&job, stream).await.map_err(execution_error)?;
+                }
+                SandboxEvent::OutputEof { stream, .. } if !eof[stream_index(stream)] => {
+                    eof[stream_index(stream)] = true
+                }
+                SandboxEvent::Finished { completion, .. } if eof == [true; 2] => {
+                    job.finish();
+                    if let Some(control) = lifecycle {
+                        if completion.reaped {
+                            control.reaped(completion.stopped);
+                        } else if !completion.spawned {
+                            control.provider_refused_before_spawn(completion.stopped);
+                        }
+                    }
+                    return result(completion, captured, self.platform());
+                }
+                _ => return Err(execution_error("unexpected sandbox execution event")),
+            }
+        }
+    }
+}
+
+impl Drop for SandboxProvider {
+    fn drop(&mut self) {
+        self.owner.stop.cancel();
+    }
+}
+
+#[async_trait]
+impl OsSandboxDriverTrait for SandboxProvider {
+    fn platform(&self) -> &'static str {
+        aleph_sandbox_provider_ipc::platform::sandbox_platform()
+    }
+
+    fn is_supported(&self) -> bool {
+        aleph_sandbox_provider_ipc::platform::native_available()
+    }
+
+    fn denial_signatures(&self) -> &'static [&'static str] {
+        aleph_sandbox_provider_ipc::platform::denial_signatures()
+    }
+
+    fn supports_shell_lifecycle(&self) -> bool {
+        self.is_supported()
+    }
+
+    async fn prepare_execution(&self) -> Result<(), SandboxError> {
+        self.ensure_ready().await
+    }
+
+    fn managed_spawn_preflight(&self) -> Result<(), SandboxError> {
+        if aleph_sandbox_provider_ipc::execution_modes().contains(&ExecutionMode::Managed)
+            && self.is_supported()
+        {
+            return Ok(());
+        }
+        Err(SandboxError::UnsupportedPolicy {
+            platform: self.platform(),
+            feature: "managed_spawn".into(),
+            reason: "this sandbox platform cannot hand a confined service process to an owner"
+                .into(),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn can_run_fixed_jsonl(&self) -> bool {
+        use crate::gateway::pty::provider_install::resolve_sandbox_provider;
+        use aleph_sandbox_provider_ipc::linux_preflight::{
+            can_delegate, check_immutable_system_executable, BWRAP, JSONL_PROGRAM,
+        };
+        let linux = &self.config.linux;
+        linux.no_new_privs
+            && linux.cgroup_enabled
+            && linux.include_platform_defaults
+            && self.config.deny_read_globs.is_empty()
+            && linux.cpu_quota_percent.is_some_and(|quota| quota > 0)
+            && linux.max_pids.is_some_and(|pids| pids > 0)
+            && can_delegate()
+            && check_immutable_system_executable(BWRAP).is_ok()
+            && check_immutable_system_executable(JSONL_PROGRAM).is_ok()
+            && std::env::current_exe().is_ok_and(|server| resolve_sandbox_provider(&server).is_ok())
+    }
+
+    async fn run(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &HashMap<String, String>,
+        stdin: Option<&[u8]>,
+        cwd: &Path,
+        policy: &ExecutionPolicy,
+        timeout: Duration,
+        max_output_bytes: usize,
+        lifecycle: Option<&ShellLifecycle>,
+    ) -> Result<SandboxOutput, SandboxError> {
+        let mode = if lifecycle.is_some() {
+            ExecutionMode::ControlledShell
+        } else {
+            ExecutionMode::Foreground
+        };
+        let mut plan = plan(
+            mode,
+            program,
+            args,
+            env,
+            cwd,
+            policy,
+            timeout,
+            max_output_bytes,
+        );
+        if let Some(stdin) = stdin {
+            plan.stdin = StdinMode::Credited;
+            plan.stdin_bytes = stdin.len();
+        }
+        self.run_job(
+            plan,
+            stdin,
+            #[cfg(target_os = "linux")]
+            None,
+            lifecycle,
+        )
+        .await
+    }
+
+    #[cfg(target_os = "linux")]
+    async fn run_fixed_jsonl(
+        &self,
+        workspace: &std::fs::File,
+        policy: &ExecutionPolicy,
+        timeout: Duration,
+        max_output_bytes: usize,
+        lifecycle: &ShellLifecycle,
+    ) -> Result<SandboxOutput, SandboxError> {
+        use aleph_sandbox_provider_ipc::linux_preflight::{JSONL_ARGS, JSONL_PROGRAM};
+        let args = JSONL_ARGS.map(str::to_owned);
+        let plan = plan(
+            ExecutionMode::FixedJsonl,
+            JSONL_PROGRAM,
+            &args,
+            &HashMap::new(),
+            &policy.root,
+            policy,
+            timeout,
+            max_output_bytes,
+        );
+        self.run_job(plan, None, Some(workspace), Some(lifecycle))
+            .await
+    }
+
+    async fn spawn_managed(
+        &self,
+        program: &str,
+        args: &[String],
+        env: &HashMap<String, String>,
+        cwd: &Path,
+        policy: &ExecutionPolicy,
+        timeout: Duration,
+    ) -> Result<ManagedChild, SandboxError> {
+        let deadline = Instant::now()
+            .checked_add(timeout)
+            .ok_or_else(|| execution_error("sandbox execution deadline out of range"))?;
+        let mut plan = plan(
+            ExecutionMode::Managed,
+            program,
+            args,
+            env,
+            cwd,
+            policy,
+            timeout,
+            0,
+        );
+        plan.stdin = StdinMode::Credited;
+        plan.live_output = false;
+        let mut job = self
+            .start_job(
+                plan,
+                #[cfg(target_os = "linux")]
+                None,
+                None,
+            )
+            .await?;
+        let pid = match tokio::time::timeout_at(deadline, job.next())
+            .await
+            .map_err(execution_error)?
+            .map_err(execution_error)?
+            .event
+        {
+            SandboxEvent::Ready {
+                service_pid: Some(pid),
+                ..
+            } if pid != 0 => pid,
+            SandboxEvent::Finished { completion, .. } => {
+                job.finish();
+                result(completion, Default::default(), self.platform())?;
+                return Err(execution_error(
+                    "sandbox managed child exited before readiness",
+                ));
+            }
+            _ => return Err(execution_error("sandbox managed child has no service PID")),
+        };
+        Ok(ManagedChild {
+            process: Box::new(RemoteProcess::start(job, pid)),
+            keepalive: None,
+        })
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan(
+    mode: ExecutionMode,
+    program: &str,
+    args: &[String],
+    env: &HashMap<String, String>,
+    cwd: &Path,
+    policy: &ExecutionPolicy,
+    timeout: Duration,
+    max_output_bytes: usize,
+) -> ExecutionPlan {
+    ExecutionPlan {
+        mode,
+        capabilities: policy.capabilities.clone(),
+        root: ApprovedRoot {
+            policy_root: policy.root.clone(),
+            cwd: cwd.to_owned(),
+            #[cfg(target_os = "linux")]
+            fixed_identity: None,
+        },
+        program: program.into(),
+        args: args.to_vec(),
+        env: env.clone(),
+        timeout,
+        expires_at: std::time::SystemTime::UNIX_EPOCH,
+        max_output_bytes,
+        stdin: StdinMode::None,
+        stdin_bytes: 0,
+        live_output: super::context::current_live_tail().is_some(),
+    }
+}
+
+struct RemoteProcess {
+    pid: u32,
+    pipes: ManagedStdio,
+    cancel: CancellationToken,
+    exited: watch::Receiver<Option<Result<ManagedExit, String>>>,
+}
+
+impl RemoteProcess {
+    fn start(job: Job, pid: u32) -> Self {
+        let (stdin, input) = tokio::io::duplex(MAX_STREAM_BYTES);
+        let (stdout, out) = tokio::io::duplex(MAX_STREAM_BYTES);
+        let (stderr, err) = tokio::io::duplex(MAX_STREAM_BYTES);
+        let cancel = CancellationToken::new();
+        let (finished, exited) = watch::channel(None);
+        tokio::spawn({
+            let cancel = cancel.clone();
+            async move {
+                let result = supervise(job, input, out, err, cancel)
+                    .await
+                    .map_err(|error| error.to_string());
+                let _ = finished.send(Some(result));
+            }
+        });
+        Self {
+            pid,
+            pipes: ManagedStdio {
+                stdin: Some(Box::new(stdin)),
+                stdout: Some(Box::new(stdout)),
+                stderr: Some(Box::new(stderr)),
+            },
+            cancel,
+            exited,
+        }
+    }
+}
+
+#[async_trait]
+impl ManagedProcess for RemoteProcess {
+    fn service_pid(&self) -> u32 {
+        self.pid
+    }
+    fn take_stdio(&mut self) -> ManagedStdio {
+        std::mem::take(&mut self.pipes)
+    }
+    fn start_kill(&mut self) -> io::Result<()> {
+        self.cancel.cancel();
+        Ok(())
+    }
+    async fn wait(&mut self) -> io::Result<ManagedExit> {
+        wait_value(&mut self.exited)
+            .await
+            .and_then(|result| result)
+            .map_err(io::Error::other)
+    }
+}
+
+impl Drop for RemoteProcess {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+async fn supervise(
+    mut job: Job,
+    mut stdin: tokio::io::DuplexStream,
+    stdout: tokio::io::DuplexStream,
+    stderr: tokio::io::DuplexStream,
+    cancel: CancellationToken,
+) -> io::Result<ManagedExit> {
+    let mut senders = Vec::new();
+    let mut output_tasks = Vec::new();
+    for (stream, mut pipe) in [
+        (OutputStream::Stdout, stdout),
+        (OutputStream::Stderr, stderr),
+    ] {
+        let (tx, mut rx) = mpsc::channel::<StreamChunk>(1);
+        senders.push(Some(tx));
+        let out = job.connection.out.control.clone();
+        let id = job.id;
+        let cancelled = cancel.clone();
+        output_tasks.push(tokio::spawn(async move {
+            while let Some(chunk) = rx.recv().await {
+                // A supervisor may drop a pipe and still wait for the process.
+                let bytes = chunk.into_bytes();
+                tokio::select! {
+                    _ = cancelled.cancelled() => break,
+                    _ = pipe.write_all(&bytes) => {},
+                }
+                if out
+                    .send(SandboxRequest::OutputCredit { id, stream })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+    let (input, mut credits) = mpsc::channel(1);
+    let id = job.id;
+    let out = job.connection.out.data.clone();
+    let stdin_task = tokio::spawn(async move {
+        let mut bytes = vec![0; MAX_STREAM_BYTES];
+        while credits.recv().await.is_some() {
+            let count = stdin.read(&mut bytes).await.unwrap_or(0);
+            let request = if count == 0 {
+                SandboxRequest::StdinEof { id }
+            } else {
+                SandboxRequest::Stdin {
+                    id,
+                    chunk: StreamChunk::new(bytes[..count].to_vec()).expect("bounded stdin buffer"),
+                }
+            };
+            if out.send(request).await.is_err() || count == 0 {
+                break;
+            }
+        }
+    });
+    let outcome = async {
+        let mut cancel_sent = false;
+        loop {
+            let frame = tokio::select! {
+                biased;
+                _ = cancel.cancelled(), if !cancel_sent => {
+                    job.connection.out.control.send(SandboxRequest::Cancel { id }).await.map_err(io::Error::other)?;
+                    cancel_sent = true;
+                    continue;
+                }
+                frame = job.next() => frame?,
+            };
+            match frame.event {
+                SandboxEvent::StdinCredit { .. } => { let _ = input.try_send(()); }
+                SandboxEvent::Output { stream, chunk, .. } => {
+                    senders[stream_index(stream)].as_ref().ok_or_else(|| io::Error::other("sandbox output arrived after EOF"))?.try_send(chunk).map_err(|_| io::Error::other("sandbox exceeded managed output credits"))?;
+                }
+                SandboxEvent::OutputEof { stream, .. } => { senders[stream_index(stream)].take(); }
+                SandboxEvent::Finished { completion, .. } if completion.reaped => {
+                    job.finish();
+                    let outcome = result(completion, Default::default(), aleph_sandbox_provider_ipc::platform::sandbox_platform()).map_err(io::Error::other)?;
+                    if senders.iter().any(Option::is_some) { return Err(io::Error::other("sandbox child finished before output EOF")); }
+                    return Ok(ManagedExit { code: outcome.exit_code });
+                }
+                _ => return Err(io::Error::other("unexpected sandbox managed event")),
+            }
+        }
+    }.await;
+    stdin_task.abort();
+    if outcome.is_err() {
+        for task in output_tasks {
+            task.abort();
+        }
+    }
+    outcome
+}
+
+fn stream_index(stream: OutputStream) -> usize {
+    match stream {
+        OutputStream::Stdout => 0,
+        OutputStream::Stderr => 1,
+    }
+}
+
+fn live_stream(stream: OutputStream) -> super::LiveStream {
+    match stream {
+        OutputStream::Stdout => super::LiveStream::Stdout,
+        OutputStream::Stderr => super::LiveStream::Stderr,
+    }
+}
+
+async fn credit(job: &Job, stream: OutputStream) -> io::Result<()> {
+    job.connection
+        .out
+        .control
+        .send(SandboxRequest::OutputCredit { id: job.id, stream })
+        .await
+        .map_err(io::Error::other)
+}
+
+async fn wait_value<T: Clone>(rx: &mut watch::Receiver<Option<T>>) -> Result<T, String> {
+    rx.wait_for(Option::is_some)
+        .await
+        .map_err(|_| "sandbox provider owner stopped without a receipt".to_owned())
+        .map(|value| value.clone().expect("watch predicate checked"))
+}
+
+fn execution_error(error: impl std::fmt::Display) -> SandboxError {
+    SandboxError::ExecutionFailed(error.to_string())
+}
+
+fn result(
+    completion: Completion,
+    [stdout, stderr]: [Vec<u8>; 2],
+    platform: &'static str,
+) -> Result<SandboxOutput, SandboxError> {
+    if let Some(error) = completion.error {
+        return Err(match error {
+            ExecutionFailure::Disabled => SandboxError::Disabled,
+            ExecutionFailure::BackendUnavailable { reason } => {
+                SandboxError::BackendUnavailable { platform, reason }
+            }
+            ExecutionFailure::CapabilityDenied { reason } => {
+                SandboxError::CapabilityDenied { reason }
+            }
+            ExecutionFailure::ProfileGeneration { reason } => {
+                SandboxError::ProfileGeneration(reason)
+            }
+            ExecutionFailure::Io { reason } => SandboxError::Io(reason),
+            ExecutionFailure::Timeout { elapsed_ms } => SandboxError::Timeout {
+                elapsed_ms,
+                partial_stdout: stdout,
+                partial_stderr: stderr,
+                drain_incomplete: completion.drain_incomplete,
+            },
+            ExecutionFailure::ExecutionFailed { reason } => SandboxError::ExecutionFailed(reason),
+            ExecutionFailure::UnsupportedPolicy { feature, reason } => {
+                SandboxError::UnsupportedPolicy {
+                    platform,
+                    feature,
+                    reason,
+                }
+            }
+            ExecutionFailure::Other { reason } => SandboxError::Other(reason),
+        });
+    }
+    Ok(SandboxOutput {
+        exit_code: completion.exit_code,
+        signal: completion.signal,
+        stdout,
+        stderr,
+        truncated: completion.stdout_truncated_bytes > 0 || completion.stderr_truncated_bytes > 0,
+        stdout_truncated_bytes: completion.stdout_truncated_bytes,
+        stderr_truncated_bytes: completion.stderr_truncated_bytes,
+        drain_incomplete: completion.drain_incomplete,
+        duration_ms: completion.duration_ms,
+        ..Default::default()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::Poll;
+
+    #[tokio::test]
+    async fn sandbox_owner_cold_and_disabled_are_passive() {
+        let cold = SandboxProvider::new(SandboxConfig::default());
+        assert_eq!(cold.handle().state(), ProviderState::Cold);
+        assert_eq!(cold.handle().generation(), 0);
+        cold.close().await.unwrap();
+        assert!(matches!(
+            cold.ensure_ready().await,
+            Err(SandboxError::Disabled)
+        ));
+        assert_eq!(cold.handle().generation(), 0);
+        let disabled = SandboxProvider::new(SandboxConfig {
+            enabled: false,
+            ..Default::default()
+        });
+        assert!(matches!(
+            disabled.ensure_ready().await,
+            Err(SandboxError::Disabled)
+        ));
+        assert_eq!(disabled.handle().generation(), 0);
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a verified bundled Sandbox provider installed beside this test binary"]
+    async fn sandbox_owner_keeps_launch_after_first_waiter_is_cancelled() {
+        use std::future::{poll_fn, Future};
+        let provider = SandboxProvider::new(SandboxConfig::default());
+        let mut first = Box::pin(provider.ensure_ready());
+        poll_fn(|cx| {
+            assert!(first.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        assert_eq!(provider.handle().state(), ProviderState::Starting);
+        drop(first);
+        let (first, second) = tokio::join!(provider.ensure_ready(), provider.ensure_ready());
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(provider.connection().unwrap().generation, 1);
+        provider.close().await.unwrap();
+        assert_eq!(provider.handle().state(), ProviderState::Stopped);
+        assert!(provider.ensure_ready().await.is_err());
+        assert_eq!(provider.handle().generation(), 1);
+    }
+}
