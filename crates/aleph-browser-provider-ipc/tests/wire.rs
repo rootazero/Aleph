@@ -1,5 +1,6 @@
 use std::{io::ErrorKind, num::NonZeroU64, path::PathBuf};
 
+use aleph_browser_provider_ipc::config::{BrowserDriver, BrowserSystemConfig, ProfileConfig};
 use aleph_browser_provider_ipc::{
     read_frame, write_frame, AuthorizedProfile, BulkEndpoint, Hello, Operation, ProfileScope,
     Ready, Reply, ReplyEnvelope, Request, RequestEnvelope, StagedUpload, TransferChunk, TransferId,
@@ -75,6 +76,66 @@ fn request_rejects_wrong_generation_and_composed_profile() {
     };
     profile.name = "default__u-owner".into();
     assert_eq!(envelope.validate(2), Err(ValidationError::Profile));
+}
+
+#[test]
+fn passive_profile_admission_preserves_default_aliases_and_owner_boundary() {
+    let mut settings = BrowserSystemConfig::default();
+    settings
+        .profiles
+        .insert("office".into(), ProfileConfig::default());
+    let owner = ProfileScope::MachineOwner;
+    let member = ProfileScope::Principal {
+        id: "u-alice".into(),
+    };
+    let profile = |name: &str, scope: ProfileScope| AuthorizedProfile {
+        name: name.into(),
+        scope,
+    };
+    assert_eq!(
+        profile("default", member.clone())
+            .configured_profile(&settings)
+            .unwrap()
+            .driver,
+        BrowserDriver::Cdp
+    );
+    assert_eq!(
+        profile("user", owner.clone())
+            .configured_profile(&settings)
+            .unwrap()
+            .driver,
+        BrowserDriver::ExistingSession
+    );
+    assert!(profile("user", member.clone())
+        .configured_profile(&settings)
+        .is_err());
+    assert!(profile("default__u-alice", owner.clone())
+        .configured_profile(&settings)
+        .is_err());
+    assert!(profile("missing", owner)
+        .configured_profile(&settings)
+        .is_err());
+    assert!(profile("office", member)
+        .configured_profile(&settings)
+        .is_ok());
+}
+
+#[test]
+fn engine_switch_carries_an_explicit_clean_start_choice() {
+    let request = Request::SwitchEngine {
+        profile: AuthorizedProfile {
+            name: "default".into(),
+            scope: ProfileScope::MachineOwner,
+        },
+        engine: aleph_slot_api::browser::Engine::Chromium,
+        migrate: false,
+    };
+    let value = serde_json::to_value(&request).unwrap();
+    assert_eq!(value["migrate"], false);
+    assert!(matches!(
+        serde_json::from_value(value).unwrap(),
+        Request::SwitchEngine { migrate: false, .. }
+    ));
 }
 
 #[test]
