@@ -48,6 +48,7 @@ pub struct RegistryEntry {
     pub(crate) cold: Option<Arc<ColdSnapshot>>,
     pub(crate) observation: Option<Arc<crate::capability::events::SourceObservation>>,
     pub(crate) domain_policy: Option<DomainPolicyPlacement>,
+    pub(crate) computer_use: Option<Arc<dyn crate::capability::computer_use::ComputerUseAdmission>>,
 }
 
 /// Core-owned placement, never decoded from a Tool descriptor or client input.
@@ -506,6 +507,7 @@ impl RegistryEntry {
             cold: self.cold.clone(),
             observation: self.observation.clone(),
             domain_policy: self.domain_policy,
+            computer_use: self.computer_use.clone(),
         }
     }
 
@@ -527,6 +529,7 @@ impl RegistryEntry {
             cold: None,
             observation: None,
             domain_policy: None,
+            computer_use: None,
         }
     }
 }
@@ -1605,7 +1608,7 @@ impl ToolHandlerRegistry {
         handler: Arc<dyn ToolHandler>,
         max_result_tokens: Option<usize>,
     ) -> Result<RegistrationHandle, ToolError> {
-        self.register_placed(descriptor, handler, max_result_tokens, None)
+        self.register_placed(descriptor, handler, max_result_tokens, None, None)
     }
 
     pub(crate) fn register_domain_adapter(
@@ -1614,7 +1617,31 @@ impl ToolHandlerRegistry {
         handler: Arc<dyn ToolHandler>,
         placement: DomainPolicyPlacement,
     ) -> Result<RegistrationHandle, ToolError> {
-        self.register_placed(descriptor, handler, None, Some(placement))
+        self.register_placed(descriptor, handler, None, Some(placement), None)
+    }
+
+    pub(crate) fn register_computer_use(
+        &self,
+        descriptor: ToolCapabilityDescriptor,
+        handler: Arc<dyn ToolHandler>,
+        max_result_tokens: Option<usize>,
+        admission: Arc<dyn crate::capability::computer_use::ComputerUseAdmission>,
+    ) -> Result<RegistrationHandle, ToolError> {
+        if descriptor.source != ToolSource::Builtin
+            || !crate::capability::computer_use::TOOL_NAMES.contains(&descriptor.name.as_str())
+        {
+            return Err(ToolError::InvalidDescriptor {
+                name: descriptor.name,
+                reason: "Computer Use admission requires a Computer Use Builtin".into(),
+            });
+        }
+        self.register_placed(
+            descriptor,
+            handler,
+            max_result_tokens,
+            None,
+            Some(admission),
+        )
     }
 
     fn register_placed(
@@ -1623,6 +1650,7 @@ impl ToolHandlerRegistry {
         handler: Arc<dyn ToolHandler>,
         max_result_tokens: Option<usize>,
         domain_policy: Option<DomainPolicyPlacement>,
+        computer_use: Option<Arc<dyn crate::capability::computer_use::ComputerUseAdmission>>,
     ) -> Result<RegistrationHandle, ToolError> {
         let name = descriptor.name.clone();
         let definition = handler.definition();
@@ -1660,6 +1688,7 @@ impl ToolHandlerRegistry {
                 let mut records = current.value.records.clone();
                 let mut entry = RegistryEntry {
                     domain_policy,
+                    computer_use: computer_use.clone(),
                     ..RegistryEntry::admitted(Arc::clone(&handler), normalized, max_result_tokens)
                 };
                 if let Some(factory) = self.observations.get() {
@@ -4030,6 +4059,7 @@ mod tests {
                 cold: None,
                 observation: None,
                 domain_policy: None,
+                computer_use: None,
             };
             let candidate = CanonicalToolState::from_records(
                 [(CallableRecordKey::from_descriptor(&entry.descriptor), entry)].into(),

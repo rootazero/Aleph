@@ -567,17 +567,62 @@ pub(super) fn command_error(code: DesktopErrorCode) -> DesktopCommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capability::computer_use::{
+        current_call, ComputerUseAdmission, ComputerUseCall, ComputerUseError, ComputerUseResidual,
+        ComputerUseRuntime,
+    };
     use crate::capability::ownership::OwnershipTree;
-    use crate::tools::handlers::builtin::BuiltinHandler;
+    use crate::gateway::security::{store::UserRole, DeviceTokenManager, SecurityStore};
+    use crate::tools::handlers::{builtin::BuiltinHandler, ToolHandler};
     use crate::tools::registry::ToolHandlerRegistry;
+    use crate::tools::service::{ToolDefinition, ToolOutput};
 
-    #[test]
-    fn paired_builtin_availability_tracks_late_canonical_publication_and_withdrawal() {
+    struct FakeProvider;
+
+    #[async_trait::async_trait]
+    impl ComputerUseAdmission for FakeProvider {
+        async fn acquire(
+            self: Arc<Self>,
+            _: CancellationToken,
+            _: Instant,
+        ) -> Result<ComputerUseCall, ComputerUseError> {
+            Ok(ComputerUseCall::new(7, self))
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ComputerUseRuntime for FakeProvider {
+        fn revision(&self) -> &str {
+            "paired-test"
+        }
+
+        async fn retire(&self, _: Instant) -> Result<(), ComputerUseResidual> {
+            Ok(())
+        }
+    }
+
+    struct WindowListHandler(ToolDefinition);
+
+    #[async_trait::async_trait]
+    impl ToolHandler for WindowListHandler {
+        fn definition(&self) -> ToolDefinition {
+            self.0.clone()
+        }
+
+        async fn invoke(&self, input: Value) -> Result<ToolOutput, ToolError> {
+            assert_eq!(input["action"], "window_list");
+            assert_eq!(current_call().map(|call| call.generation()), Some(7));
+            Ok(ToolOutput {
+                value: json!({ "windows": [] }),
+                metadata: Default::default(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn paired_builtin_availability_tracks_late_canonical_publication_and_withdrawal() {
         let canonical = Arc::new(ToolHandlerRegistry::new());
-        let facade = Arc::new(ZahirFacade::new(
-            canonical.as_ref().clone(),
-            Arc::new(OwnershipTree::new()),
-        ));
+        let facade = ZahirFacade::new(canonical.as_ref().clone(), Arc::new(OwnershipTree::new()));
         let mut tools = LoopToolRegistry::new();
         tools.bind_canonical_registry(canonical.clone(), Arc::new(|_| false));
         assert!(tools.bind_canonical_facade(facade));
@@ -590,22 +635,56 @@ mod tests {
         // Registration happens after the paired capability has been wired, as
         // it does when a provider publishes a builtin later in server startup.
         assert!(!capability.available(TOOLS[0]));
-        let handler = Arc::new(BuiltinHandler::new(
+        let definition = BuiltinHandler::new(
             TOOLS[0].to_owned(),
             Arc::new(crate::builtin_tools::desktop::DesktopTool::new()),
-        ));
+        )
+        .definition();
         canonical
-            .register(
-                crate::tools::descriptor::ToolCapabilityDescriptor::from_definition(
-                    &handler.definition(),
-                    0,
-                ),
-                handler,
+            .register_computer_use(
+                crate::tools::descriptor::ToolCapabilityDescriptor::from_definition(&definition, 0),
+                Arc::new(WindowListHandler(definition)),
+                Some(1200),
+                Arc::new(FakeProvider),
             )
             .unwrap();
         assert!(capability.available(TOOLS[0]));
 
+        let store = Arc::new(SecurityStore::in_memory().unwrap());
+        store
+            .create_user("operator", "Operator", UserRole::Admin)
+            .unwrap();
+        let tokens = DeviceTokenManager::new(store.clone());
+        let ticket = tokens
+            .create_bootstrap_ticket(None, Some("operator"))
+            .unwrap();
+        let token = tokens
+            .exchange_bootstrap_ticket(&ticket, None, None, None)
+            .unwrap();
+        let row = tokens
+            .validate_device_token(&token.device_token)
+            .unwrap()
+            .unwrap();
+        let principal = PairedDesktopPrincipal {
+            store,
+            token_id: row.token_id,
+            device_id: row.device_id,
+            user_id: "operator".into(),
+            connection_id: "paired-test".into(),
+        };
+        let input = json!({ "action": "window_list" });
+        assert_eq!(
+            capability
+                .observe(principal.clone(), None, TOOLS[0], input.clone())
+                .await
+                .unwrap(),
+            json!({ "windows": [] })
+        );
+
         assert!(canonical.unregister(TOOLS[0]).is_some());
-        assert!(!capability.available(TOOLS[0]));
+        assert_eq!(
+            capability.observe(principal, None, TOOLS[0], input).await,
+            Err(DesktopErrorCode::CapabilityUnavailable)
+        );
     }
 }
