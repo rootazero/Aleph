@@ -157,6 +157,7 @@ pub(in crate::gateway::server) fn routes(
             ("/chat/history", "/v1/panel/#/chat/history"),
             ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
             ("/dashboard/runtimes", "/v1/panel/#/dashboard/runtimes"),
+            ("/dashboard/trace", "/v1/panel/#/dashboard/trace"),
             ("/dashboard/usage", "/v1/panel/#/dashboard/usage"),
             ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
             ("/settings/appearance", "/v1/panel/#/settings/appearance"),
