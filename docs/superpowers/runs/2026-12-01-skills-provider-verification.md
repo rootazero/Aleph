@@ -8,6 +8,8 @@ The lifecycle fixture stages private copies of the binaries under a path accepte
 
 The paired runs use ordinary first and warm turns before sampling live disablement on the branch. The baseline has no equivalent Provider disable transition. Disabled PSS includes all allocations retained after an active turn and the configuration update. / 配对阶段执行普通首轮和热态回合，再在分支上采样热停用。基线没有对应的 Provider 停用状态。停用 PSS 包含活跃回合及配置更新后仍由 Gateway 保留的内存。
 
+The release workflow stages the Skills binary and matching protocol metadata for Linux, macOS and Windows. Local validation covered Linux x86-64 execution, the development staging helper, workflow YAML, shell syntax and the release manifest contract. macOS signing and Windows installer execution await platform validation. / 发行工作流为 Linux、macOS 和 Windows 暂存 Skills 可执行文件及匹配的协议元数据。本机验证覆盖 Linux x86-64 运行、开发暂存脚本、工作流 YAML、Shell 语法和发行清单契约。macOS 签名与 Windows 安装器执行仍需在对应平台验证。 [Release workflow](../../../.github/workflows/aleph-app-release.yml) · [Release reference](../../reference/RELEASE.md)
+
 ## Checks completed before the native run / 原生运行前的检查
 
 - `cargo test` passed 82 tests across the IPC, parser, companion catalog, and stdio suites. The stdio suite starts the standalone companion and checks the typed protocol. Companion Clippy and the Panel `cargo check` passed. / IPC、解析器、伴随程序目录和标准输入输出套件共通过 82 项测试。标准输入输出套件启动独立伴随程序并验证类型化协议。伴随程序 Clippy 和 Panel `cargo check` 通过。
@@ -16,6 +18,10 @@ The paired runs use ordinary first and warm turns before sampling live disableme
 - The first native smoke test found that a build without the optional embedded Skills assets failed to publish even user-installed skills. The fix keeps the installed catalog available and leaves the embedded version unstamped so a later sync can populate it. / 首轮原生试跑发现，缺少可选内置资产的构建连用户已安装技能也无法发布。修复后继续使用本地安装目录，并保留未登记的内置版本，供后续同步补齐。 [Startup fix](../../../src/bundled/extractor.rs)
 - A subsequent native smoke run returned installed skills through the explicit catalog, body, and resource RPCs, but the first model prompt lacked the Skills index. The spawned harness now carries the same Skills turn scope as tool preparation. Read-only filesystem access events no longer invalidate the catalog. / 后续原生试跑通过显式接口取到了目录、正文和附件，但首轮模型提示词缺少技能列表。生成模型提示词的任务现在继承工具准备阶段的技能作用域，文件读取也不会再使目录失效。 [Harness scope](../../../src/orchestrator/dispatch.rs) · [Filesystem events](../../../src/extension/watcher.rs)
 - Independent read-only reviews identified stale plugin root observations, stale slash grants, and missing direct-invocation scope. The branch binds observations to the current plugin declarations and checks the slash grant at the tool authorization boundary. Direct skill tool invocation inherits the authorized agent scope. / 独立只读审查发现过期插件根目录观察、过期斜杠预授权及直接调用缺少作用域的问题。分支将观察绑定至当前插件声明，在工具授权边界校验预授权，并让直接调用继承已授权的 Agent 作用域。 [Authority fix](../../../src/skill/provider/turn.rs) · [Dispatch](../../../src/tools/scoped/dispatch.rs) · [Direct invocation](../../../src/gateway/handlers/tools_invoke.rs)
+
+## Focused Core tests / Core 定向测试
+
+The Core test binary passed 44 tests covering the provider lifecycle, scoped Capability leases, projection addition and withdrawal, companion installation, missing embedded assets, filesystem invalidation and slash pre-grant policy. The first run of the lease-revocation test overflowed the default test-thread stack in the local opt-level-0 build. All 44 tests passed with `RUST_MIN_STACK=33554432`, matching the Gateway's release worker stack floor. / Core 测试二进制通过 44 项定向测试，覆盖提供者生命周期、作用域 Capability 租约、投影新增与撤回、伴随程序安装、缺少内置资产、文件变更失效和斜杠预授权。采用 Core 优化级别 0 的本地构建中，撤回租约的测试首次运行超出默认测试线程栈。将 `RUST_MIN_STACK` 设为 `33554432` 后 44 项全部通过，该值等同于 Gateway release 工作线程栈的下限。 [Lease-revocation test](../../../src/skill/provider/tests.rs) · [Gateway stack floor](../../../src/bin/aleph-server/main.rs)
 
 ## Linux Gateway results / Linux Gateway 验收
 
