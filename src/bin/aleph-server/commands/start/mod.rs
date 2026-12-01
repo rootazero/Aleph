@@ -1383,8 +1383,8 @@ async fn start_server_body(
     let acp_manager = {
         let app_cfg = app_config.read().await;
         if app_cfg.acp.enabled {
-            use alephcore::AcpAdapterEntry;
             use alephcore::acp::manager::AcpAdapterManager;
+            use alephcore::AcpAdapterEntry;
 
             // Start with preset defaults, then overlay user config
             let mut entries: std::collections::HashMap<String, AcpAdapterEntry> =
@@ -1682,6 +1682,13 @@ async fn start_server_body(
         server.set_canvas_store(canvas_store.clone());
     }
 
+    let computer_use_provider = Arc::new(
+        alephcore::gateway::desktop_capability::provider::ComputerUseProvider::bundled(
+            std::env::current_exe()?,
+            Default::default(),
+        ),
+    );
+    startup_resources.install_computer_use(computer_use_provider.clone());
     let agent_result = register_agent_handlers(
         &mut server,
         session_store.clone(),
@@ -1856,8 +1863,8 @@ async fn start_server_body(
     ) {
         {
             use alephcore::event::{EventContext, EventFilter, EventHandler, GlobalBus};
-            use alephcore::teams::TeamNotifier;
             use alephcore::teams::messages::{Aggregator, AggregatorConfig};
+            use alephcore::teams::TeamNotifier;
 
             // Wrap the router so concurrent task-completion / failure-storm
             // notifications coalesce into a single leader delivery (see
@@ -2291,10 +2298,11 @@ async fn start_server_body(
             .map(|t| t.name.clone())
             .collect();
         let inner: Arc<dyn alephcore::executor::ToolRegistry> = tool_registry.clone();
-        match alephcore::tools::handlers::builtin::register_builtin_routers(
+        match alephcore::tools::handlers::builtin::register_builtin_routers_with_computer_use(
             &tool_registry_phase2,
             inner,
             names,
+            Some(computer_use_provider.clone()),
         )
         .await
         {
@@ -3193,10 +3201,10 @@ async fn start_server_body(
             &agent_result.agent_registry,
             &agent_result.tool_registry,
         ) {
-            use alephcore::tasks::heartbeat::dedup::{DedupEngine, init_dedup_schema};
+            use alephcore::tasks::heartbeat::dedup::{init_dedup_schema, DedupEngine};
             use alephcore::tasks::heartbeat::executor::DefaultHeartbeatAdapter;
             use alephcore::tasks::heartbeat::probe::DefaultProbeExecutor;
-            use alephcore::tasks::heartbeat::service::timer::{TickContext, run_heartbeat_loop};
+            use alephcore::tasks::heartbeat::service::timer::{run_heartbeat_loop, TickContext};
 
             let (hb_state, hb_wake, hb_change_emitter) = {
                 let guard = hb_svc.lock().await;
@@ -4476,7 +4484,7 @@ mod panel_overflow_fixture;
 #[cfg(test)]
 mod tests {
     use super::{
-        OwnershipTree, ProjectionHost, diagnostics_enabled_from_env, startup_diagnostics_control,
+        diagnostics_enabled_from_env, startup_diagnostics_control, OwnershipTree, ProjectionHost,
     };
     use alephcore::cli::endpoint::{read_endpoint, remove_endpoint};
     use std::sync::Arc;

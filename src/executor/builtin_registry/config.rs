@@ -11,6 +11,8 @@ use crate::memory::store::MemoryBackend;
 /// Configuration for builtin tools
 #[derive(Clone, Default)]
 pub struct BuiltinToolConfig {
+    /// Route the Computer Use tools through canonical, generation-bound admission.
+    pub computer_use_provider: bool,
     /// Tavily API key for search tool
     pub tavily_api_key: Option<String>,
     /// Live search handle for multi-provider search (`SearXNG`, Tavily,

@@ -98,7 +98,7 @@ struct Pin {
     pins: Arc<AtomicUsize>,
 }
 impl GenerationPin for Pin {
-    fn claim_submission(&self) -> bool {
+    fn claim_submission(&self, commit: &mut dyn FnMut() -> bool) -> bool {
         let Some(provider) = self.provider.upgrade() else {
             return false;
         };
@@ -109,6 +109,7 @@ impl GenerationPin for Pin {
                 .active
                 .as_ref()
                 .is_some_and(|active| active.generation == self.generation)
+            && commit()
     }
 }
 

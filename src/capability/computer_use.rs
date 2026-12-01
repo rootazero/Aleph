@@ -68,8 +68,10 @@ pub trait ComputerUseRuntime: Send + Sync {
 }
 
 pub(crate) trait GenerationPin: Send + Sync {
-    fn claim_submission(&self) -> bool;
+    fn claim_submission(&self, commit: &mut dyn FnMut() -> bool) -> bool;
 }
+
+pub(crate) type SubmissionClaim = Box<dyn FnOnce() -> bool + Send>;
 
 /// An invocation keeps the pin alive until its owned work settles.
 #[derive(Clone)]
@@ -123,8 +125,11 @@ impl ComputerUseCall {
         self.runtime.as_ref()
     }
 
-    pub(crate) fn claim_submission(&self) -> bool {
-        self.pin.as_ref().is_some_and(|pin| pin.claim_submission())
+    fn claim_submission(&self, commit: Option<SubmissionClaim>) -> bool {
+        let mut commit = commit;
+        self.pin.as_ref().is_some_and(|pin| {
+            pin.claim_submission(&mut || commit.take().is_none_or(|claim| claim()))
+        })
     }
 }
 
@@ -208,7 +213,10 @@ pub fn current_call() -> Option<ComputerUseCall> {
     })
 }
 
-pub(crate) fn submission_guard(guard: Option<AxSubmissionGuard>) -> Option<AxSubmissionGuard> {
+pub(crate) fn submission_guard(
+    guard: Option<AxSubmissionGuard>,
+    commit: Option<SubmissionClaim>,
+) -> Option<AxSubmissionGuard> {
     let call = current_call()?;
     let invocation = COMPUTER_USE_INVOCATION
         .try_with(Clone::clone)
@@ -228,7 +236,10 @@ pub(crate) fn submission_guard(guard: Option<AxSubmissionGuard>) -> Option<AxSub
                 return false;
             }
         }
-        call.claim_submission()
+        if call.escape_changed() {
+            return false;
+        }
+        call.claim_submission(commit)
     }))
 }
 

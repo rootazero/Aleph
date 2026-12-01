@@ -422,9 +422,10 @@ fn render_reference_snapshot(
         elements.push((projected, token_index));
     }
     let generation = if snapshot.app_pid > 0 {
+        let has_native_references = !records.is_empty();
         let publish = || read.publish(session, snapshot.app_pid, records);
         let result = match crate::gateway::desktop_capability::current_desktop_invocation() {
-            Some(invocation) => match invocation.publish(publish) {
+            Some(invocation) => match invocation.publish_snapshot(has_native_references, publish) {
                 Ok(result) => result,
                 Err(_) => {
                     return element_ref::reference_error_output(
