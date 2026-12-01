@@ -122,13 +122,16 @@ def stop_baseline_chromium(gateway_pid, profile, known):
     roots = [pid for pid in engines if pid in table and table[pid][0] == gateway_pid]
     if len(roots) != 1:
         raise RuntimeError(f"expected one scratch Chromium owned by Gateway, found {roots}")
-    pid = roots[0]
+    signal_owned_process(roots[0], known, signal.SIGTERM)
+
+
+def signal_owned_process(pid, known, signum):
     process = os.pidfd_open(pid)
     try:
         fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
         if known[pid] != fields[19]:
-            raise RuntimeError("scratch Chromium PID no longer identifies the measured process")
-        signal.pidfd_send_signal(process, signal.SIGTERM)
+            raise RuntimeError(f"PID {pid} no longer identifies the measured process")
+        signal.pidfd_send_signal(process, signum)
     finally:
         os.close(process)
 
@@ -288,6 +291,7 @@ async def run(args, root):
                     while browser_tree(gateway.pid, profile, known)[0]:
                         await asyncio.sleep(0.5)
                     stopped = await measure(gateway.pid, profile, known, False, False)
+                    lifecycle = None
                     if args.provider:
                         disabled = await provider_status(rpc)
                         if disabled.get("state") != "Disabled" or disabled.get("cleanup_unconfirmed"):
@@ -308,10 +312,35 @@ async def run(args, root):
                         restarted = await provider_status(rpc)
                         if not ran(ok, reopened) or restarted["generation"] <= ready["generation"]:
                             raise RuntimeError(f"fresh generation activation failed: {reopened}, {restarted}")
+                        lifecycle = await verify_worker_crash(
+                            rpc, gateway.pid, profile, known, page_url, restarted["generation"]
+                        )
+                        lifecycle["disabled_generation"] = disabled["generation"]
+                        lifecycle["reenabled_generation"] = restarted["generation"]
                     return {"cold": cold, "active": active, "stopped": stopped,
-                            "stop_trigger": "disable" if args.provider else "fixture_chromium_sigterm"}
+                            "stop_trigger": "disable" if args.provider else "fixture_chromium_sigterm",
+                            **({"lifecycle": lifecycle} if lifecycle is not None else {})}
         finally:
             stop_gateway(gateway)
+
+
+async def verify_worker_crash(rpc, gateway_pid, profile, known, page_url, generation):
+    _, workers, engines = browser_tree(gateway_pid, profile, known)
+    if len(workers) != 1 or not engines:
+        raise RuntimeError(f"crash test needs an active Browser tree: {workers=}, {engines=}")
+    signal_owned_process(next(iter(workers)), known, signal.SIGKILL)
+    async with asyncio.timeout(35):
+        while True:
+            status = await provider_status(rpc)
+            if (status["state"] == "Cold" and not status["cleanup_unconfirmed"]
+                    and not browser_tree(gateway_pid, profile, known)[0]):
+                break
+            await asyncio.sleep(0.25)
+    ok, result = await rpc.invoke("browser_open", {"url": page_url, "profile": "default"})
+    recovered = await provider_status(rpc)
+    if not ran(ok, result) or recovered["state"] != "Ready" or recovered["generation"] <= generation:
+        raise RuntimeError(f"Browser Provider did not recover from worker death: {result}, {recovered}")
+    return {"crashed_generation": generation, "recovered_generation": recovered["generation"]}
 
 
 def require_reload(reply, expected_state):
