@@ -125,6 +125,7 @@ async fn serve(
     let (stop_escape, mut stopping) = oneshot::channel::<()>();
     let escape = escape_monitor.then(|| {
         let platform = Arc::clone(platform);
+        let held = Arc::clone(held);
         let stdout = Arc::clone(stdout);
         let sequence = Arc::clone(&sequence);
         tokio::spawn(async move {
@@ -140,10 +141,13 @@ async fn serve(
                 if listener.is_aborted() {
                     let current = sequence.fetch_add(1, Ordering::SeqCst) + 1;
                     listener.reset();
-                    if send(&stdout, ProviderFrame::Escape { sequence: current })
-                        .await
-                        .is_err()
-                    {
+                    let reported = send(&stdout, ProviderFrame::Escape { sequence: current }).await;
+                    if let Err(error) = held.release(platform.as_ref(), None).await {
+                        eprintln!(
+                            "Computer Use could not release all held inputs after Escape: {error}"
+                        );
+                    }
+                    if reported.is_err() {
                         break;
                     }
                 }

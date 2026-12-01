@@ -13,7 +13,7 @@ use aleph_protocol::desktop_bridge::methods::{ax::*, perm};
 use async_trait::async_trait;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 
-use crate::capability::computer_use::{current_call, submission_guard};
+use crate::capability::computer_use::{current_call, submission_guard, SubmissionClaim};
 
 /// The provider owns all native state. This adapter only translates the tool's
 /// existing platform contracts into requests for its admitted generation.
@@ -23,13 +23,14 @@ impl ComputerUsePlatform {
     async fn invoke(
         operation: ProviderOperation,
         guard: Option<AxSubmissionGuard>,
+        commit: Option<SubmissionClaim>,
     ) -> Result<OperationResult> {
         let call = current_call().ok_or_else(|| {
             DesktopError::NotAvailable("Computer Use call is not admitted".into())
         })?;
         let authorize = operation
             .requires_commit()
-            .then(|| submission_guard(guard))
+            .then(|| submission_guard(guard, commit))
             .flatten();
         let request = ProviderRequest {
             call_id: 0,
@@ -47,8 +48,15 @@ impl ComputerUsePlatform {
         request: AxReferenceAction,
         target: Option<DesktopProcessIdentity>,
         guard: Option<AxSubmissionGuard>,
+        commit: Option<SubmissionClaim>,
     ) -> Result<AxActionResult> {
-        match Self::invoke(ProviderOperation::ActOnReference { request, target }, guard).await? {
+        match Self::invoke(
+            ProviderOperation::ActOnReference { request, target },
+            guard,
+            commit,
+        )
+        .await?
+        {
             OperationResult::Action(result) => Ok(result),
             _ => Err(response_mismatch()),
         }
@@ -61,13 +69,13 @@ fn response_mismatch() -> DesktopError {
 
 macro_rules! operation {
     ($operation:expr, $variant:ident) => {
-        match Self::invoke($operation, None).await? {
+        match Self::invoke($operation, None, None).await? {
             OperationResult::$variant(value) => Ok(value),
             _ => Err(response_mismatch()),
         }
     };
     ($operation:expr) => {
-        match Self::invoke($operation, None).await? {
+        match Self::invoke($operation, None, None).await? {
             OperationResult::Unit => Ok(()),
             _ => Err(response_mismatch()),
         }
@@ -498,14 +506,14 @@ impl AccessibilityCapability for ComputerUsePlatform {
         operation!(ProviderOperation::SnapshotReferences(params), References)
     }
     async fn act_on_reference(&self, request: AxReferenceAction) -> Result<AxActionResult> {
-        Self::act(request, None, None).await
+        Self::act(request, None, None, None).await
     }
     async fn act_on_reference_guarded(
         &self,
         request: AxReferenceAction,
         guard: AxSubmissionGuard,
     ) -> Result<AxActionResult> {
-        Self::act(request, None, Some(guard)).await
+        Self::act(request, None, Some(guard), None).await
     }
     async fn set_value(&self, params: SetValueParams) -> Result<AxActionResult> {
         operation!(ProviderOperation::SetValue(params), Action)

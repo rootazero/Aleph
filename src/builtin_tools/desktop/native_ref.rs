@@ -225,6 +225,7 @@ impl DesktopTool {
             let action_result = if let Some(desktop_rpc) = desktop_rpc {
                 let guard_platform = worker_platform.clone();
                 let guard_target = target.clone();
+                let submission = desktop_rpc.clone();
                 let guard = AxSubmissionGuard::new(move || async move {
                     if !isolated {
                         let current =
@@ -260,13 +261,14 @@ impl DesktopTool {
                     {
                         return false;
                     }
-                    desktop_rpc.claim_submission().is_ok()
+                    isolated || desktop_rpc.claim_submission().is_ok()
                 });
                 if isolated {
                     crate::gateway::desktop_capability::provider::ComputerUsePlatform::act(
                         request,
                         Some(target.clone()),
                         Some(guard),
+                        Some(Box::new(move || submission.claim_submission().is_ok())),
                     )
                     .await
                 } else {
@@ -276,6 +278,7 @@ impl DesktopTool {
                 crate::gateway::desktop_capability::provider::ComputerUsePlatform::act(
                     request,
                     Some(target.clone()),
+                    None,
                     None,
                 )
                 .await

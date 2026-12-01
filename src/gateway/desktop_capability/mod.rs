@@ -95,11 +95,18 @@ impl DesktopInvocation {
         Some((ticket.approval_cancel.clone(), ticket.deadline))
     }
 
-    pub(crate) fn publish<T>(&self, operation: impl FnOnce() -> T) -> Result<T, DesktopErrorCode> {
+    pub(crate) fn publish_snapshot<T, E>(
+        &self,
+        has_native_references: bool,
+        operation: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Result<T, E>, DesktopErrorCode> {
+        let provider = has_native_references
+            .then(crate::capability::computer_use::current_call)
+            .flatten();
         self.session
             .as_ref()
             .ok_or(DesktopErrorCode::SessionUnavailable)?
-            .with_active(operation)
+            .publish_snapshot(provider, operation)
     }
 
     pub(crate) fn claim_submission(&self) -> Result<(), DesktopErrorCode> {

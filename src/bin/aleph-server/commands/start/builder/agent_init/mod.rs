@@ -523,6 +523,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
 
         // Build tool config with memory backend, embedder, search API key, and agent management deps
         let tool_config = alephcore::executor::BuiltinToolConfig {
+            computer_use_provider: true,
             memory_runtime: Some(memory_runtime.clone()),
             raw_memory_store: Some(raw_store.clone()),
             tavily_api_key,
@@ -1635,6 +1636,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             .await;
         let tool_registry =
             match BuiltinToolRegistry::with_config(alephcore::executor::BuiltinToolConfig {
+                computer_use_provider: true,
                 memory_runtime: Some(memory_runtime.clone()),
                 raw_memory_store: Some(raw_store.clone()),
                 session_manager: Some(session_store.clone()),

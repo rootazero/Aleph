@@ -125,11 +125,12 @@ impl ComputerUseDriver for CompanionDriver {
         };
         let requested = identity.clone();
         tokio::spawn(async move {
+            let startup_stop = owner.stop.clone();
             let launched = match (&tree, post_spawn) {
                 (Err(error), _) => Err(io::Error::other(error.to_string())),
                 (_, Err(error)) => Err(error),
                 (Ok(_), Ok(())) => tokio::select! { biased;
-                    _ = owner.stop.cancelled() => Err(io::Error::from(io::ErrorKind::Interrupted)),
+                    _ = startup_stop.cancelled() => Err(io::Error::from(io::ErrorKind::Interrupted)),
                     result = time::timeout(START_TIMEOUT, owner.handshake(requested)) => result.unwrap_or_else(|_| Err(io::Error::from(io::ErrorKind::TimedOut))),
                 },
             };
@@ -214,12 +215,11 @@ impl ComputerUseRuntime for Companion {
     async fn retire(&self, deadline: Instant) -> Result<(), ComputerUseResidual> {
         self.stop.cancel();
         let mut settled = self.settled.clone();
-        time::timeout_at(deadline, settled.wait_for(Option::is_some))
+        let receipt = time::timeout_at(deadline, settled.wait_for(Option::is_some))
             .await
             .map_err(|_| residual("companion retirement deadline elapsed"))?
-            .map_err(|_| residual("companion owner ended without a reap receipt"))?
-            .clone()
-            .expect("settled companion")
+            .map_err(|_| residual("companion owner ended without a reap receipt"))?;
+        receipt.clone().expect("settled companion")
     }
 
     async fn invoke(
