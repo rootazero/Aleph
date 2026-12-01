@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::Path;
 use tokio::sync::Mutex;
+use tokio_util::sync::CancellationToken;
 use tracing::{debug, info};
 
 /// A pending pairing request
@@ -67,16 +68,36 @@ pub enum PairingError {
 /// only across a synchronous admission decision, never across transport work.
 #[doc(hidden)]
 #[derive(Clone)]
-pub struct PairingAuthority(Arc<std::sync::Mutex<bool>>);
+pub struct PairingAuthority(Arc<std::sync::Mutex<PairingAuthorityState>>);
 
-impl PairingAuthority {
-    pub(crate) fn permit(&self) -> Option<std::sync::MutexGuard<'_, bool>> {
-        let current = self.0.lock().unwrap();
-        (*current).then_some(current)
+type WeakReceiptToken = std::sync::Weak<CancellationToken>;
+
+#[derive(Default)]
+struct PairingAuthorityState {
+    revoked: bool,
+    receipts: Vec<WeakReceiptToken>,
+}
+
+pub(crate) struct PairingPermit<'a>(std::sync::MutexGuard<'a, PairingAuthorityState>);
+
+impl PairingPermit<'_> {
+    pub(crate) fn bind_receipt(&mut self, token: &Arc<CancellationToken>) {
+        self.0
+            .receipts
+            .retain(|receipt| receipt.strong_count() != 0);
+        self.0.receipts.push(Arc::downgrade(token));
     }
 }
 
-type PairingAuthorities = HashMap<(String, String), std::sync::Weak<std::sync::Mutex<bool>>>;
+impl PairingAuthority {
+    pub(crate) fn permit(&self) -> Option<PairingPermit<'_>> {
+        let current = self.0.lock().unwrap();
+        (!current.revoked).then_some(PairingPermit(current))
+    }
+}
+
+type PairingAuthorities =
+    HashMap<(String, String), std::sync::Weak<std::sync::Mutex<PairingAuthorityState>>>;
 
 /// Trait for pairing request storage
 #[async_trait]
@@ -166,7 +187,11 @@ impl SqlitePairingStore {
             .remove(&(channel.to_owned(), sender_id.to_owned()))
             .and_then(|authority| authority.upgrade())
         {
-            *authority.lock().unwrap() = false;
+            let mut state = authority.lock().unwrap();
+            state.revoked = true;
+            for receipt in state.receipts.drain(..).filter_map(|token| token.upgrade()) {
+                receipt.cancel();
+            }
         }
     }
 
@@ -300,7 +325,7 @@ impl PairingStore for SqlitePairingStore {
             return PairingAuthority(authority);
         }
         authorities.retain(|_, authority| authority.strong_count() != 0);
-        let authority = Arc::new(std::sync::Mutex::new(true));
+        let authority = Arc::new(std::sync::Mutex::new(PairingAuthorityState::default()));
         authorities.insert(key, Arc::downgrade(&authority));
         PairingAuthority(authority)
     }

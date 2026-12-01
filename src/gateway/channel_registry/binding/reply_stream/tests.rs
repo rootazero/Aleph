@@ -155,7 +155,12 @@ async fn registered(
     registry
         .register_bound_channel(
             Box::new(channel),
-            lifecycle_contract().with_reply_stream(transport),
+            lifecycle_contract()
+                .with_reply_stream(transport)
+                .with_ingress_authority(super::super::ingress::BoundIngressAuthority {
+                    account: super::super::ingress::SelectedIngressAccount("account".into()),
+                    route: super::super::ingress::IngressRouteCompatibility("route".into()),
+                }),
             tree.clone(),
             ChannelInitialState::Cold,
         )
@@ -471,4 +476,130 @@ async fn bound_reply_settlement_only_retries_definitely_unsent_text() {
         });
         assert_eq!(&transport.effects.lock().unwrap()[3..], expected.as_slice());
     }
+}
+
+#[tokio::test]
+async fn bound_receipt_withdrawal_fences_ordinary_and_stream_effect_admissions() {
+    use super::super::BOUND_ROUTE_ADMISSION_BARRIER;
+    use super::super::ingress::IngressAdmission;
+    use crate::gateway::channel::{InboundMessage, UserId};
+    use crate::gateway::channel_registry::BoundSendMode;
+    use crate::gateway::inbound_router::{ChannelConfig, DmPolicy, InboundMessageRouter};
+    use crate::gateway::pairing_store::{PairingStore, SqlitePairingStore};
+    use crate::gateway::routing_config::RoutingConfig;
+    use tokio::sync::Notify;
+
+    let transport = RecordingTransport::new(
+        StreamTextOutcome::CardConfirmed,
+        StreamCleanupOutcome::Complete,
+    );
+    let (registry, _, id, observation) = registered(transport.clone()).await;
+    let pairing = Arc::new(SqlitePairingStore::in_memory().unwrap());
+    let users = Arc::new(crate::gateway::security::store::SecurityStore::in_memory().unwrap());
+    users.ensure_bootstrap_owner().unwrap();
+    let mut router =
+        InboundMessageRouter::new(registry.clone(), pairing.clone(), RoutingConfig::default())
+            .with_security_store(users);
+    router.register_channel_config(
+        id.as_str(),
+        ChannelConfig {
+            dm_policy: DmPolicy::Pairing,
+            ..Default::default()
+        },
+    );
+    let router = Arc::new(router);
+    let mut inbox = registry.open_bound_inbox(&router).await;
+    let approve = || async {
+        let (code, _) = pairing
+            .upsert(id.as_str(), "user", Default::default())
+            .await
+            .unwrap();
+        pairing.approve(id.as_str(), &code, None).await.unwrap();
+    };
+    let accept = |key| {
+        registry.admit_bound_ingress(
+            &observation,
+            InboundMessage {
+                id: MessageId::new(key),
+                channel_id: id.clone(),
+                conversation_id: ConversationId::new("chat"),
+                sender_id: UserId::new("user"),
+                sender_name: None,
+                text: "hello".into(),
+                attachments: Vec::new(),
+                timestamp: chrono::Utc::now(),
+                reply_to: None,
+                is_group: false,
+                raw: None,
+                metadata: Vec::new(),
+            },
+        )
+    };
+    let ordinary = |receipt| {
+        registry.send_receipt_reported(
+            &id,
+            OutboundMessage::text("chat", "ordinary"),
+            receipt,
+            BoundSendMode::Ordinary,
+        )
+    };
+
+    approve().await;
+    assert_eq!(accept("first").await, IngressAdmission::Accepted);
+    let first = inbox.try_recv().unwrap().receipt;
+    let old = registry
+        .open_receipt_reply_stream(first.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    old.snapshot("before withdrawal".into()).await.unwrap();
+    assert!(ordinary(first.clone()).await.result.is_ok());
+    let healthy_effects = transport.effects.lock().unwrap().len();
+    assert_eq!(healthy_effects, 3);
+
+    let captured = Arc::new(Notify::new());
+    let resume = Arc::new(Notify::new());
+    let pending_send = BOUND_ROUTE_ADMISSION_BARRIER
+        .scope((captured.clone(), resume.clone()), ordinary(first.clone()));
+    let revoke = async {
+        captured.notified().await;
+        pairing.revoke(id.as_str(), "user").await.unwrap();
+        resume.notify_one();
+    };
+    let (report, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(pending_send, revoke)
+    })
+    .await
+    .unwrap();
+    assert!(matches!(report.result, Err(ChannelError::ConfigError(_))));
+    assert!(first.cancellation.is_cancelled());
+    assert!(old.snapshot("after withdrawal".into()).await.is_err());
+    assert_eq!(
+        old.settle("after withdrawal".into()).await.text,
+        StreamTextOutcome::Stale
+    );
+    assert!(
+        registry
+            .open_receipt_reply_stream(first.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(transport.effects.lock().unwrap().len(), healthy_effects);
+
+    approve().await;
+    assert_eq!(accept("second").await, IngressAdmission::Accepted);
+    let current = inbox.try_recv().unwrap().receipt;
+    assert!(!first.is_live());
+    assert!(ordinary(current.clone()).await.result.is_ok());
+    let new = registry
+        .open_receipt_reply_stream(current.clone())
+        .await
+        .unwrap()
+        .unwrap();
+    new.snapshot("current snapshot".into()).await.unwrap();
+    assert_eq!(
+        new.settle("current settlement".into()).await.text,
+        StreamTextOutcome::CardConfirmed
+    );
+    assert_eq!(transport.effects.lock().unwrap().len(), healthy_effects + 4);
 }

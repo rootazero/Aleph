@@ -5,17 +5,23 @@ use super::super::sanitize::sanitize_llm_output;
 use super::ReplyEmitter;
 use crate::gateway::channel::{ChannelError, OutboundMessage};
 use crate::gateway::channel_registry::binding::reply_stream::{
-    BoundReplyStream, BoundReplyTarget, StreamCleanupOutcome, StreamSettlement, StreamTextOutcome,
+    BoundReplyStream, StreamCleanupOutcome, StreamSettlement, StreamTextOutcome,
 };
-use crate::gateway::channel_registry::binding::{ingress::IngressReceipt, BoundObservation};
-use crate::gateway::channel_registry::{BoundSendMode, QueueDisposition, SendReport};
+#[cfg(test)]
+use crate::gateway::channel_registry::binding::{BoundObservation, reply_stream::BoundReplyTarget};
+use crate::gateway::channel_registry::{BoundSendMode, SendReport};
 use crate::gateway::event_emitter::EventEmitError;
 use crate::sync_primitives::Ordering;
 
 pub(in crate::gateway::reply_emitter) struct BoundReplyDelivery {
-    pub(super) observation: BoundObservation,
-    receipt: Option<IngressReceipt>,
+    source: BoundReplySource,
     stream: Mutex<StreamState>,
+}
+
+enum BoundReplySource {
+    Receipt(IngressReceipt),
+    #[cfg(test)]
+    Observation(BoundObservation),
 }
 
 #[derive(Default)]
@@ -29,23 +35,27 @@ enum StreamState {
 }
 
 impl ReplyEmitter {
-    /// Attach the original Router observation, captured when the message was admitted.
-    pub(crate) fn with_bound_observation(mut self, observation: BoundObservation) -> Self {
+    fn with_bound_reply(mut self, source: BoundReplySource) -> Self {
+        let observation = match &source {
+            BoundReplySource::Receipt(receipt) => &receipt.observation,
+            #[cfg(test)]
+            BoundReplySource::Observation(observation) => observation,
+        };
         self.config.stream_enabled &= observation.supports_reply_stream();
         self.bound_reply = Some(BoundReplyDelivery {
-            observation,
-            receipt: None,
+            source,
             stream: Mutex::new(StreamState::Pending),
         });
         self
     }
 
+    #[cfg(test)]
+    pub(crate) fn with_bound_observation(self, observation: BoundObservation) -> Self {
+        self.with_bound_reply(BoundReplySource::Observation(observation))
+    }
+
     pub(crate) fn with_ingress_receipt(self, receipt: IngressReceipt) -> Self {
-        let mut emitter = self.with_bound_observation(receipt.observation.clone());
-        if let Some(delivery) = &mut emitter.bound_reply {
-            delivery.receipt = Some(receipt);
-        }
-        emitter
+        self.with_bound_reply(BoundReplySource::Receipt(receipt))
     }
 
     pub(super) async fn send_reply_reported(&self, message: OutboundMessage) -> SendReport {
@@ -55,30 +65,34 @@ impl ReplyEmitter {
                 .send_reported(&self.route.channel_id, message)
                 .await;
         };
-        if let Some(receipt) = &bound.receipt {
-            let mode = if self.bound_stream_selected() {
-                BoundSendMode::Settlement
-            } else {
-                BoundSendMode::Ordinary
-            };
-            return self
-                .channel_registry
-                .send_receipt_reported(&self.route.channel_id, message, receipt.clone(), mode)
-                .await;
-        }
-        let result = self
-            .channel_registry
-            .send_bound_reply_once(&self.route.channel_id, &bound.observation, message)
-            .await;
-        let queue = if result.is_ok() {
-            QueueDisposition::Delivered
-        } else {
-            QueueDisposition::NotQueueable
-        };
-        SendReport {
-            result,
-            queue,
-            policy: None,
+        match &bound.source {
+            BoundReplySource::Receipt(receipt) => {
+                let mode = if self.bound_stream_selected() {
+                    BoundSendMode::Settlement
+                } else {
+                    BoundSendMode::Ordinary
+                };
+                self.channel_registry
+                    .send_receipt_reported(&self.route.channel_id, message, receipt.clone(), mode)
+                    .await
+            }
+            #[cfg(test)]
+            BoundReplySource::Observation(observation) => {
+                let result = self
+                    .channel_registry
+                    .send_bound_reply_once(&self.route.channel_id, observation, message)
+                    .await;
+                let queue = if result.is_ok() {
+                    QueueDisposition::Delivered
+                } else {
+                    QueueDisposition::NotQueueable
+                };
+                SendReport {
+                    result,
+                    queue,
+                    policy: None,
+                }
+            }
         }
     }
 
@@ -106,25 +120,23 @@ impl ReplyEmitter {
             return;
         }
         if matches!(*stream, StreamState::Pending) {
-            let target = BoundReplyTarget {
-                channel_id: self.route.channel_id.clone(),
-                conversation_id: self.route.conversation_id.as_str().to_owned(),
-                reply_to: self
-                    .route
-                    .reply_to
-                    .as_ref()
-                    .map(|id| id.as_str().to_owned()),
-                inbound_message_id: self
-                    .route
-                    .inbound_message_id
-                    .as_ref()
-                    .map(|id| id.as_str().to_owned()),
+            let opened = match &bound.source {
+                BoundReplySource::Receipt(receipt) => {
+                    self.channel_registry
+                        .open_receipt_reply_stream(receipt.clone())
+                        .await
+                }
+                #[cfg(test)]
+                BoundReplySource::Observation(observation) => {
+                    self.channel_registry
+                        .open_bound_reply_stream(
+                            observation.clone(),
+                            BoundReplyTarget::from(&self.route),
+                        )
+                        .await
+                }
             };
-            *stream = match self
-                .channel_registry
-                .open_bound_reply_stream(bound.observation.clone(), target)
-                .await
-            {
+            *stream = match opened {
                 Ok(Some(handle)) => StreamState::Active(handle),
                 Ok(None) => StreamState::Ordinary,
                 Err(error) => {
