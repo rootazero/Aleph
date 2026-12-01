@@ -73,7 +73,7 @@ use crate::extension::visibility::ScopeKey;
 use crate::gateway::inbound_router::SLASH_COMMAND_MODE_KEY;
 use crate::skill::SkillSystem;
 
-use super::{RunRequest, slash_skill_scope};
+use super::{slash_skill_scope, RunRequest};
 
 #[cfg(test)]
 mod tests;
@@ -158,6 +158,18 @@ async fn admit_provider_skill(
                     .filter_map(|name| crate::skill::frontmatter::pregrant_tool_name(name))
                     .filter(|name| crate::executor::is_builtin_tool_name(name)),
             );
+        }
+        if let Some(path) = context.manifest_path(&entry.summary.ticket) {
+            let id = id.to_owned();
+            if let Err(error) = tokio::task::spawn_blocking(move || {
+                if let Some(dir) = crate::skill::usage::sidecar_dir_for_manifest(&path) {
+                    crate::skill::record_use_in_dir(dir, &id);
+                }
+            })
+            .await
+            {
+                tracing::warn!(%error, "Could not record slash Skill use");
+            }
         }
         Some((declared, registered))
     }
