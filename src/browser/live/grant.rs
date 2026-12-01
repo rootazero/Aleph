@@ -42,6 +42,7 @@ use rand::rngs::SysRng;
 use rand::Rng;
 use sha2::{Digest, Sha256};
 
+#[cfg(test)]
 use super::control::{TargetControl, ViewerLease};
 use crate::security::secret_equal_bytes;
 
@@ -175,10 +176,7 @@ enum Stage {
 
 /// A live viewer WS bound to this grant. `publish_live` installs it after
 /// the AuthOk write commits; `revoke` closes it via the lease.
-struct LiveViewer {
-    control: Arc<TargetControl>,
-    lease: ViewerLease,
-}
+type LiveViewer = Box<dyn FnOnce() + Send + Sync>;
 
 struct GrantEntry {
     issuer: IssuerIdentity,
@@ -523,20 +521,25 @@ impl ViewerGrantStore {
     /// Install the live viewer WS *after* the AuthOk write committed. Any
     /// prior live WS is superseded: its lease is revoked, which fires its
     /// close signal. Returns false if the grant vanished in between.
+    #[cfg(test)]
     pub(crate) fn publish_live(
         &self,
         grant_id: &str,
         control: Arc<TargetControl>,
         lease: ViewerLease,
     ) -> bool {
+        self.publish_remote(grant_id, Box::new(move || {
+            let _ = control.revoke(&lease, InterventionEnd::Revoked);
+        }))
+    }
+
+    pub(crate) fn publish_remote(&self, grant_id: &str, close: LiveViewer) -> bool {
         let mut inner = self.lock();
         let Some(entry) = inner.entries.get_mut(grant_id).filter(|e| e.alive()) else {
             return false;
         };
-        if let Some(old) = entry.live.replace(LiveViewer { control, lease }) {
-            // Lock order is store -> control here, and the control plane
-            // never calls into this store, so there is no cycle.
-            let _ = old.control.revoke(&old.lease, InterventionEnd::Revoked);
+        if let Some(previous) = entry.live.replace(close) {
+            previous();
         }
         true
     }
@@ -607,7 +610,7 @@ impl ViewerGrantStore {
             return false;
         };
         if let Some(live) = entry.live {
-            let _ = live.control.revoke(&live.lease, InterventionEnd::Revoked);
+            live();
         }
         true
     }

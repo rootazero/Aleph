@@ -33,6 +33,7 @@
 use crate::sync_primitives::{Arc, OnceLock};
 
 pub mod backend;
+pub mod browser_source;
 pub mod constraints;
 pub mod descriptor;
 pub mod diagnostic_control;

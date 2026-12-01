@@ -1,0 +1,355 @@
+#!/usr/bin/env python3
+"""Measure an isolated Gateway and its Browser processes using Linux PSS."""
+
+import argparse
+import asyncio
+from contextlib import asynccontextmanager
+import json
+import os
+import platform
+import signal
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+QA = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(QA / "browser_managed"), str(QA / "channels")]
+from qa_rpc import Rpc, ran, ws_connect  # noqa: E402
+from webhook_provider_lifecycle import HOST, process_table, socket_port  # noqa: E402
+
+PROVIDER = "aleph-browser-provider"
+SAMPLES = 7
+INTERVAL_SECONDS = 0.5
+PAGE_TITLE = "Aleph browser provider PSS fixture"
+
+
+def configure(root, browser, port):
+    home = root / "home"
+    aleph_home = home / ".aleph"
+    aleph_home.mkdir(parents=True)
+    profile = root / "chromium-profile"
+    config = aleph_home / "config.toml"
+    config.write_text(f'''[gateway]
+host = "{HOST}"
+port = {port}
+[general]
+default_provider = "qa-local"
+[agents]
+[[agents.list]]
+id = "main"
+default = true
+name = "Browser PSS QA"
+[providers.qa-local]
+enabled = true
+verified = true
+protocol = "anthropic"
+base_url = "http://127.0.0.1:1"
+api_key = "local-fixture"
+models = ["qa-model"]
+[general.browser.policy]
+block_private = false
+[general.browser.playwright_cli]
+headless = true
+[general.browser.runtime]
+binary_path = {json.dumps(str(browser))}
+[general.browser.profiles.default]
+driver = "cdp"
+engine = "chromium"
+user_data_dir = {json.dumps(str(profile))}
+extra_args = ["--disable-gpu"]
+[policies.browser]
+enabled = true
+''' + "".join(f"\n[{section}]\nenabled = false\n" for section in (
+        "cron", "heartbeat", "mcp", "acp", "evolution", "skills", "strategy", "memory",
+    )), encoding="utf-8")
+    (aleph_home / "approval-policy.json").write_text(json.dumps({
+        "defaults": {"browser_open": "allow"}, "allowlist": [], "blocklist": [],
+    }), encoding="utf-8")
+    env = {key: os.environ[key] for key in ("PATH", "LANG", "LC_ALL") if key in os.environ}
+    env.update(HOME=str(home), ALEPH_HOME=str(aleph_home),
+               XDG_CONFIG_HOME=str(home / ".config"), XDG_DATA_HOME=str(home / ".local/share"),
+               XDG_CACHE_HOME=str(home / ".cache"), NO_PROXY="127.0.0.1,localhost",
+               RUST_MIN_STACK="268435456")
+    return config, profile, env
+
+
+def process_pss(pid):
+    for line in Path(f"/proc/{pid}/smaps_rollup").read_text().splitlines():
+        if line.startswith("Pss:"):
+            return int(line.split()[1])
+    raise ValueError(f"missing PSS for {pid}")
+
+
+def browser_tree(gateway_pid, profile, known):
+    """Follow verified profile/worker roots, retaining identities across reparenting."""
+    table = process_table()
+    selected = set()
+    marker = os.fsencode(f"--user-data-dir={profile}")
+    workers = set()
+    engines = set()
+    active = {}
+    for pid, (parent, _, _, _) in table.items():
+        try:
+            fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+            if fields[0] == "Z":
+                continue
+            active[pid] = (parent, fields[19])
+            if parent == gateway_pid and Path(os.readlink(f"/proc/{pid}/exe")).name == PROVIDER:
+                workers.add(pid)
+            if marker in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+                engines.add(pid)
+        except (FileNotFoundError, ProcessLookupError, PermissionError):
+            continue
+    selected.update(pid for pid, (_, started) in active.items() if known.get(pid) == started)
+    selected.update(workers | engines)
+    while True:
+        children = {pid for pid, (ppid, _) in active.items() if ppid in selected}
+        if children <= selected:
+            break
+        selected.update(children)
+    known.update({pid: active[pid][1] for pid in selected})
+    return selected, workers, engines
+
+
+def stop_baseline_chromium(gateway_pid, profile, known):
+    # The original CDP manager only reaps the other drivers. Exit the verified
+    # test-owned Chromium process while the original Gateway remains online.
+    _, _, engines = browser_tree(gateway_pid, profile, known)
+    table = process_table()
+    roots = [pid for pid in engines if pid in table and table[pid][0] == gateway_pid]
+    if len(roots) != 1:
+        raise RuntimeError(f"expected one scratch Chromium owned by Gateway, found {roots}")
+    pid = roots[0]
+    process = os.pidfd_open(pid)
+    try:
+        fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+        if known[pid] != fields[19]:
+            raise RuntimeError("scratch Chromium PID no longer identifies the measured process")
+        signal.pidfd_send_signal(process, signal.SIGTERM)
+    finally:
+        os.close(process)
+
+
+def summarize(samples):
+    return {"median": statistics.median(samples), "min": min(samples), "max": max(samples)}
+
+
+async def measure(gateway_pid, profile, known, worker_expected, engine_expected):
+    rows = []
+    while len(rows) < SAMPLES:
+        selected, workers, engines = browser_tree(gateway_pid, profile, known)
+        if bool(workers) != worker_expected or bool(engines) != engine_expected:
+            raise RuntimeError(f"unexpected Browser processes: workers={workers}, engines={engines}")
+        if not engine_expected and not worker_expected and selected:
+            raise RuntimeError(f"previous Browser descendants remain: {selected}")
+        try:
+            rows.append({"gateway_kib": process_pss(gateway_pid),
+                         "browser_tree_kib": sum(process_pss(pid) for pid in selected),
+                         "browser_pids": sorted(selected)})
+        except (FileNotFoundError, ProcessLookupError):
+            # Resample a coherent view when a short-lived Chromium helper exits.
+            pass
+        await asyncio.sleep(INTERVAL_SECONDS)
+    return {"samples": rows, **{key: summarize([row[key] for row in rows])
+                               for key in ("gateway_kib", "browser_tree_kib")}}
+
+
+async def serve_page(reader, writer):
+    try:
+        await reader.readuntil(b"\r\n\r\n")
+        body = f"<!doctype html><title>{PAGE_TITLE}</title><h1>{PAGE_TITLE}</h1>".encode()
+        writer.write(f"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\n"
+                     f"Content-Length: {len(body)}\r\n\r\n".encode() + body)
+        await writer.drain()
+    except (asyncio.IncompleteReadError, ConnectionResetError):
+        # Chromium may open and then discard a speculative connection.
+        pass
+    finally:
+        writer.close()
+        await writer.wait_closed()
+
+
+@asynccontextmanager
+async def connect(gateway, port):
+    while gateway.poll() is None:
+        try:
+            ws = await ws_connect(f"ws://{HOST}:{port}/ws")
+        except OSError:
+            await asyncio.sleep(0.2)
+        else:
+            try:
+                yield ws
+            finally:
+                await ws.close()
+            return
+    raise RuntimeError(f"Gateway exited {gateway.returncode} during startup")
+
+
+async def provider_status(rpc):
+    reply = await rpc.call("capabilities.describe", {"namespace": "aleph/resources"})
+    rows = reply.get("result", {}).get("capabilities", [])
+    matches = [row["descriptor"]["provider_status"] for row in rows
+               if row["descriptor"]["id"] == "aleph/resources/browser.runtime"]
+    if len(matches) != 1:
+        raise RuntimeError(f"expected one Browser Provider capability: {reply}")
+    return matches[0]
+
+
+async def passive_status(rpc):
+    for method in ("browser_config.get", "tools.catalog"):
+        reply = await rpc.call(method, {})
+        if "error" in reply:
+            raise RuntimeError(f"{method}: {reply['error']}")
+    return await provider_status(rpc)
+
+
+async def check_cold_variant(args, root, policy, expected_state):
+    """Run passive discovery with a disabled policy or an absent revision."""
+    root.mkdir()
+    port = socket_port()
+    config, profile, env = configure(root, args.chrome, port)
+    config.write_text(config.read_text().replace("[policies.browser]\nenabled = true", policy))
+    with (root / "gateway.log").open("wb") as log:
+        gateway = subprocess.Popen([args.server, "--config", config, "--port", str(port), "start"],
+                                   cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            async with asyncio.timeout(40), connect(gateway, port) as ws:
+                rpc = Rpc(ws)
+                connected = await rpc.call("connect", {"client_info": {"name": "qa-browser-provider-cold"}})
+                if "error" in connected:
+                    raise RuntimeError(f"connect: {connected['error']}")
+                status = await passive_status(rpc)
+                if status["state"] != expected_state or status["generation"] != 0:
+                    raise RuntimeError(f"unexpected passive state with {policy!r}: {status}")
+                if browser_tree(gateway.pid, profile, {})[0]:
+                    raise RuntimeError(f"passive discovery started Browser processes with {policy!r}")
+                return status["state"]
+        finally:
+            stop_gateway(gateway)
+
+
+def stop_gateway(gateway):
+    if gateway.poll() is None:
+        gateway.terminate()
+        try:
+            gateway.wait(timeout=20)
+        except subprocess.TimeoutExpired:
+            gateway.kill()
+            gateway.wait()
+
+
+async def run(args, root):
+    port = socket_port()
+    config, profile, env = configure(root, args.chrome, port)
+    page = await asyncio.start_server(serve_page, HOST, 0)
+    page_url = f"http://{HOST}:{page.sockets[0].getsockname()[1]}/"
+    with (root / "gateway.log").open("wb") as log:
+        gateway = subprocess.Popen([args.server, "--config", config, "--port", str(port), "start"],
+                                   cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            async with page, asyncio.timeout(200):
+                async with connect(gateway, port) as ws:
+                    rpc = Rpc(ws)
+                    connected = await rpc.call("connect", {"client_info": {"name": "qa-browser-provider-pss"}})
+                    if "error" in connected:
+                        raise RuntimeError(f"connect: {connected['error']}")
+                    known = {}
+                    if args.provider:
+                        status = await passive_status(rpc)
+                        if status.get("state") != "Cold" or status.get("generation") != 0:
+                            raise RuntimeError(f"Browser Provider activated by a passive query: {status}")
+                    await asyncio.sleep(5)
+                    cold = await measure(gateway.pid, profile, known, False, False)
+                    ok, result = await rpc.invoke("browser_open", {"url": page_url, "profile": "default"})
+                    if not ran(ok, result) or not result.get("tab_id"):
+                        raise RuntimeError(f"browser_open did not load fixture: {result}")
+                    ok, result = await rpc.invoke("browser_snapshot", {"profile": "default"})
+                    if not ran(ok, result) or PAGE_TITLE not in json.dumps(result):
+                        raise RuntimeError(f"browser_snapshot did not observe fixture: {result}")
+                    active = await measure(gateway.pid, profile, known, args.provider, True)
+                    if args.provider:
+                        ready = await provider_status(rpc)
+                        if ready.get("state") != "Ready" or not ready.get("accepting"):
+                            raise RuntimeError(f"Browser Provider did not become ready: {ready}")
+                        pending = config.with_suffix(".pending")
+                        pending.write_text(config.read_text().replace("[policies.browser]\nenabled = true",
+                                                                      "[policies.browser]\nenabled = false"))
+                        pending.replace(config)
+                        reply = await rpc.call("config.reload", {})
+                        if "error" in reply:
+                            raise RuntimeError(f"config.reload: {reply['error']}")
+                    else:
+                        stop_baseline_chromium(gateway.pid, profile, known)
+                    while browser_tree(gateway.pid, profile, known)[0]:
+                        await asyncio.sleep(0.5)
+                    stopped = await measure(gateway.pid, profile, known, False, False)
+                    if args.provider:
+                        disabled = await provider_status(rpc)
+                        if disabled.get("state") != "Disabled" or disabled.get("cleanup_unconfirmed"):
+                            raise RuntimeError(f"Browser Provider stop was unconfirmed: {disabled}")
+                        ok, denied = await rpc.invoke("browser_open", {"url": page_url, "profile": "default"})
+                        if ran(ok, denied):
+                            raise RuntimeError(f"browser_open succeeded while disabled: {denied}")
+                        if browser_tree(gateway.pid, profile, known)[0]:
+                            raise RuntimeError("browser_open while disabled created a browser process")
+                        pending.write_text(config.read_text().replace("[policies.browser]\nenabled = false",
+                                                                      "[policies.browser]\nenabled = true"))
+                        pending.replace(config)
+                        resumed = await rpc.call("config.reload", {})
+                        if "error" in resumed or browser_tree(gateway.pid, profile, known)[0]:
+                            raise RuntimeError(f"re-enable did not leave the provider dormant: {resumed}")
+                        ok, reopened = await rpc.invoke("browser_open", {"url": page_url, "profile": "default"})
+                        restarted = await provider_status(rpc)
+                        if not ran(ok, reopened) or restarted["generation"] <= ready["generation"]:
+                            raise RuntimeError(f"fresh generation activation failed: {reopened}, {restarted}")
+                    return {"cold": cold, "active": active, "stopped": stopped,
+                            "stop_trigger": "disable" if args.provider else "fixture_chromium_sigterm"}
+        finally:
+            stop_gateway(gateway)
+
+
+async def verify(args, root):
+    measured = await run(args, root)
+    if args.provider:
+        measured["cold_start_variants"] = {
+            "disabled": await check_cold_variant(
+                args, root / "disabled", "[policies.browser]\nenabled = false", "Disabled"
+            ),
+            "missing_revision": await check_cold_variant(
+                args, root / "missing-revision",
+                f'[policies.browser]\nenabled = true\nprovider_revision = "qa-absent-{os.urandom(8).hex()}"',
+                "Cold",
+            ),
+        }
+    return measured
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--server", type=Path, required=True)
+    parser.add_argument("--chrome", type=Path, required=True)
+    parser.add_argument("--provider", action="store_true", help="expect an installed Browser Provider")
+    args = parser.parse_args()
+    if platform.system() != "Linux":
+        parser.error("Linux /proc PSS is required")
+    args.server = args.server.resolve(strict=True)
+    args.chrome = args.chrome.resolve(strict=True)
+    with tempfile.TemporaryDirectory(prefix="aleph-browser-pss-") as scratch:
+        root = Path(scratch)
+        try:
+            results = asyncio.run(verify(args, root))
+        except Exception:
+            for log in sorted(root.rglob("gateway.log")):
+                print(f"{log.relative_to(root)}:", file=sys.stderr)
+                print("\n".join(log.read_text(errors="replace").splitlines()[-35:]), file=sys.stderr)
+            raise
+        print(json.dumps({"server": str(args.server), "chrome": str(args.chrome),
+                          "kernel": platform.release(), "captured_unix_secs": int(time.time()),
+                          **results}, indent=2))
+
+
+if __name__ == "__main__":
+    main()

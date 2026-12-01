@@ -105,6 +105,12 @@ pub async fn dispatch_mouse_event(
     session: Option<&SessionId>,
     ev: &MouseEvent,
 ) -> Result<()> {
+    conn.call(session, "Input.dispatchMouseEvent", mouse_event_params(ev))
+        .await?;
+    Ok(())
+}
+
+pub fn mouse_event_params(ev: &MouseEvent) -> serde_json::Value {
     let buttons = match ev.r#type {
         MouseType::Released => 0,
         _ => ev.button.mask(),
@@ -123,9 +129,7 @@ pub async fn dispatch_mouse_event(
         params["deltaX"] = json!(ev.delta_x);
         params["deltaY"] = json!(ev.delta_y);
     }
-    conn.call(session, "Input.dispatchMouseEvent", params)
-        .await?;
-    Ok(())
+    params
 }
 
 pub async fn dispatch_key_event(
@@ -133,6 +137,12 @@ pub async fn dispatch_key_event(
     session: Option<&SessionId>,
     ev: &KeyEvent,
 ) -> Result<()> {
+    conn.call(session, "Input.dispatchKeyEvent", key_event_params(ev))
+        .await?;
+    Ok(())
+}
+
+pub fn key_event_params(ev: &KeyEvent) -> serde_json::Value {
     let mut params = json!({
         "type": ev.r#type.as_wire(),
         "key": ev.key,
@@ -147,8 +157,7 @@ pub async fn dispatch_key_event(
         // Pages that read the legacy `keyCode` see nothing without the native mirror.
         params["nativeVirtualKeyCode"] = json!(vk);
     }
-    conn.call(session, "Input.dispatchKeyEvent", params).await?;
-    Ok(())
+    params
 }
 
 pub async fn insert_text(

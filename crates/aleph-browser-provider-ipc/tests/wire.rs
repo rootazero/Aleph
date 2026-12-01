@@ -2,9 +2,9 @@ use std::{io::ErrorKind, num::NonZeroU64, path::PathBuf};
 
 use aleph_browser_provider_ipc::config::{BrowserDriver, BrowserSystemConfig, ProfileConfig};
 use aleph_browser_provider_ipc::{
-    AuthorizedProfile, BulkEndpoint, CONTROL_FRAME_LIMIT, Hello, Operation, PROTOCOL_VERSION,
-    ProfileScope, Ready, Reply, ReplyEnvelope, Request, RequestEnvelope, StagedUpload,
-    TransferChunk, TransferId, TransferManifest, ValidationError, read_frame, write_frame,
+    read_frame, write_frame, AuthorizedProfile, BulkEndpoint, Hello, Operation, ProfileScope,
+    Ready, Reply, ReplyEnvelope, Request, RequestEnvelope, StagedUpload, TransferChunk, TransferId,
+    TransferManifest, ValidationError, CONTROL_FRAME_LIMIT, PROTOCOL_VERSION,
 };
 use aleph_slot_api::browser::{BrowserOperation, BrowserReply, RecordStartOptions};
 use tokio::io::AsyncWriteExt;
@@ -106,26 +106,18 @@ fn passive_profile_admission_preserves_default_aliases_and_owner_boundary() {
             .driver,
         BrowserDriver::ExistingSession
     );
-    assert!(
-        profile("user", member.clone())
-            .configured_profile(&settings)
-            .is_err()
-    );
-    assert!(
-        profile("default__u-alice", owner.clone())
-            .configured_profile(&settings)
-            .is_err()
-    );
-    assert!(
-        profile("missing", owner)
-            .configured_profile(&settings)
-            .is_err()
-    );
-    assert!(
-        profile("office", member)
-            .configured_profile(&settings)
-            .is_ok()
-    );
+    assert!(profile("user", member.clone())
+        .configured_profile(&settings)
+        .is_err());
+    assert!(profile("default__u-alice", owner.clone())
+        .configured_profile(&settings)
+        .is_err());
+    assert!(profile("missing", owner)
+        .configured_profile(&settings)
+        .is_err());
+    assert!(profile("office", member)
+        .configured_profile(&settings)
+        .is_ok());
 }
 
 #[test]

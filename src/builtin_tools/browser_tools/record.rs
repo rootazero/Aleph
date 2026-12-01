@@ -8,10 +8,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::cdp_backend::recording::{
-    RecordStartOptions, RecordingReceipt, RecordingStatus,
-};
-use crate::browser::manager::ProfileManager;
+use crate::browser::artifact_paths::{default_recording_path, uniquify};
+use aleph_slot_api::browser::recording::{RecordStartOptions, RecordingReceipt, RecordingStatus,};
+use crate::browser::remote_manager::ProfileManager;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
@@ -257,10 +256,7 @@ impl AlephTool for BrowserRecordTool {
         let (backend, tab_id) = match pair {
             Ok(pair) => pair,
             Err(e) => {
-                return Ok(BrowserRecordOutput::failed(super::backend_error_text(
-                    &self.manager,
-                    &e,
-                )));
+                return Ok(BrowserRecordOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?));
             }
         };
         match request {
@@ -280,7 +276,7 @@ impl AlephTool for BrowserRecordTool {
                     }),
                     Err(e) => Ok(BrowserRecordOutput::failed(format!(
                         "record start failed: {}",
-                        super::backend_error_text(&self.manager, &e)
+                        super::operation_error_text(&self.manager, Self::NAME, &e)?
                     ))),
                 }
             }
@@ -321,10 +317,7 @@ impl AlephTool for BrowserRecordTool {
                             receipt: Some(receipt),
                         })
                     }
-                    Err(e) => Ok(BrowserRecordOutput::failed(super::backend_error_text(
-                        &self.manager,
-                        &e,
-                    ))),
+                    Err(e) => Ok(BrowserRecordOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?)),
                 }
             }
             RecordRequest::Status => match backend.record_status(&tab_id).await {
@@ -351,10 +344,7 @@ impl AlephTool for BrowserRecordTool {
                     recording: None,
                     receipt: None,
                 }),
-                Err(e) => Ok(BrowserRecordOutput::failed(super::backend_error_text(
-                    &self.manager,
-                    &e,
-                ))),
+                Err(e) => Ok(BrowserRecordOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?)),
             },
         }
     }

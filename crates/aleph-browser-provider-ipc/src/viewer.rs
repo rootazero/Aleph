@@ -76,6 +76,7 @@ pub enum Event {
         profile: String,
         browser_session_id: String,
         target_id: Option<String>,
+        epochs: Vec<(String, u64)>,
         cause: BoundaryCause,
     },
     TargetClosed {

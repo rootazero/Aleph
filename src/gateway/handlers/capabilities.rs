@@ -54,6 +54,14 @@ async fn describe_mounted(
                 schema: crate::memory::runtime::graph_recompute_status_schema(),
             });
         }
+        if let Some((descriptor, status)) = facade.describe_browser_provider(&scope) {
+            let mut descriptor = wire_descriptor(&descriptor);
+            descriptor["provider_status"] = json!(status);
+            descriptions.push(CapabilityDescription {
+                descriptor,
+                schema: json!(schemars::schema_for!(crate::gateway::browser_provider::BrowserProviderSnapshot)),
+            });
+        }
         host.describe_channels(&scope).await.map(|(cursor, rows)| {
             descriptions.extend(rows.into_iter().map(|row| {
                 let mut descriptor = wire_descriptor(&row.descriptor);

@@ -128,6 +128,24 @@ pub(crate) fn resolve_graph_provider(
     )
 }
 
+pub(crate) fn resolve_browser_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-browser-provider.exe"
+    } else {
+        "aleph-browser-provider"
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "browser",
+        executable,
+        aleph_browser_provider_ipc::PROTOCOL_VERSION,
+    )
+}
+
 fn resolve_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,
@@ -225,6 +243,7 @@ fn verify_revision(
     if metadata.revision != revision
         || metadata.platform != platform_id()
         || metadata.protocol != protocol
+        || revision.strip_prefix("dev-").is_some_and(|sha| sha != metadata.sha256)
     {
         return Err(ProviderInstallError::Metadata);
     }

@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::types::WaitCondition;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
@@ -271,7 +271,7 @@ impl AlephTool for BrowserWaitForTool {
                         found: false,
                         message: Some(format!(
                             "Wait failed: {}",
-                            super::backend_error_text(&self.manager, &e)
+                            super::operation_error_text(&self.manager, Self::NAME, &e)?
                         )),
                         interrupted_by_user: false,
                     }),
@@ -280,7 +280,7 @@ impl AlephTool for BrowserWaitForTool {
             Err(e) => Ok(BrowserWaitForOutput {
                 success: false,
                 found: false,
-                message: Some(super::backend_error_text(&self.manager, &e)),
+                message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
                 interrupted_by_user: false,
             }),
         }

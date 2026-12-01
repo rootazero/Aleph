@@ -25,6 +25,7 @@ pub(in crate::commands::start) struct StartupResources {
     events: Option<Arc<alephcore::capability::events::InMemoryEventStream>>,
     bridge: Option<alephcore::gateway::capability_events::CapabilityEventBridge>,
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
+    browser_provider: Option<alephcore::gateway::browser_provider::BrowserProviderRuntime>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
     a2a_workers: Vec<tokio::task::JoinHandle<()>>,
     channels: Option<Arc<alephcore::gateway::channel_registry::ChannelRegistry>>,
@@ -49,6 +50,7 @@ impl StartupResources {
             events: None,
             bridge: None,
             terminal_source: None,
+            browser_provider: None,
             a2a_registry: None,
             a2a_workers: Vec::new(),
             channels: None,
@@ -103,6 +105,38 @@ impl StartupResources {
         source: Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>,
     ) {
         self.terminal_source = Some(source);
+    }
+
+    pub(in crate::commands::start) fn install_browser_provider(
+        &mut self,
+        provider: alephcore::gateway::browser_provider::BrowserProviderRuntime,
+    ) {
+        self.browser_provider = Some(provider);
+    }
+
+    async fn shutdown_browser(&mut self) -> Result<(), AlephError> {
+        let Some(provider) = &self.browser_provider else {
+            return Ok(());
+        };
+        let companion_cleanup = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            alephcore::builtin_tools::browser_tools::companion::shutdown_all_companions(),
+        )
+        .await;
+        let receipt = provider
+            .shutdown(super::super::helpers::ORDERLY_BROWSER_STOP_BUDGET)
+            .await;
+        if let Some(error) = receipt.error {
+            return Err(AlephError::other(format!("browser provider cleanup failed: {error}")));
+        }
+        self.browser_provider = None;
+        match companion_cleanup {
+            Ok(0) => Ok(()),
+            Ok(unconfirmed) => Err(AlephError::other(format!(
+                "{unconfirmed} managed companion exits were unconfirmed"
+            ))),
+            Err(_) => Err(AlephError::other("managed companion shutdown timed out")),
+        }
     }
 
     fn policy(&self) -> Option<Arc<alephcore::capability::policy::PolicyEngine>> {
@@ -307,6 +341,8 @@ impl StartupResources {
         }
         let terminal_failure = self.shutdown_terminal().await.err();
         observation_failure = observation_failure.or(terminal_failure);
+        let browser_failure = self.shutdown_browser().await.err();
+        observation_failure = observation_failure.or(browser_failure);
         // Join the timers while Memory is available to their dispatch paths.
         quiesce_producers.await;
         let failure = match &self.memory {

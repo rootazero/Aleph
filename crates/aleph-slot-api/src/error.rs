@@ -234,6 +234,10 @@ pub enum AlephError {
     #[error("Validation error: {0}")]
     Validation(String),
 
+    /// The tool was dispatched and no definitive result was received.
+    #[error("The outcome of tool '{name}' is unknown. Check current state before attempting it again.")]
+    ToolOutcomeUnknown { name: String },
+
     /// ACP harness operation failed with a classified reason.
     ///
     /// `code` is the stable wire token from `AcpErrorCode::as_str()`
@@ -431,6 +435,7 @@ impl AlephError {
             | Self::SandboxUnavailable { .. }
             | Self::ExecutionTimeout { .. }
             | Self::Validation(_)
+            | Self::ToolOutcomeUnknown { .. }
             | Self::AcpError { .. } => None,
         }
     }
@@ -570,6 +575,7 @@ impl AlephError {
             Self::Validation(msg) => {
                 format!("Validation failed: {msg}")
             }
+            Self::ToolOutcomeUnknown { .. } => self.to_string(),
             Self::AcpError {
                 code,
                 message,
@@ -702,7 +708,7 @@ impl AlephError {
             Self::ConfigError { .. } => ErrorClass::Unexpected,
             Self::InvalidConfig { .. } => ErrorClass::Unexpected,
             Self::KeychainError { .. } => ErrorClass::Unexpected,
-            Self::Other { .. } => ErrorClass::Unexpected,
+            Self::Other { .. } | Self::ToolOutcomeUnknown { .. } => ErrorClass::Unexpected,
             Self::PermissionDenied { .. } => ErrorClass::Unexpected,
             Self::VideoError { .. } => ErrorClass::Unexpected,
             Self::NotFound(_) => ErrorClass::Unexpected,

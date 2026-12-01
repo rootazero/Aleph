@@ -48,6 +48,8 @@ KEEP=1 ./qa/busy_input/run.sh queue  # keep the scratch dir for post-mortem
                                      # (unix only: pgrep)
 ALEPH_QA_DRIVER=cdp ./qa/browser_managed/run.sh tools   # the same verbs over Aleph's own CDP client
                                      # runnable under cdp: open tools frames exec-offload
+python3 qa/browser_provider/measure_linux.py --server "$ALEPH_SERVER" --chrome "$ALEPH_QA_CHROME" --provider
+                                     # managed lifecycle, passive discovery, Gateway/browser PSS
 
 ./qa/browser_dual/run.sh provision # the ledger installs obscura from the REAL release
                                    # (needs the network — see below); then the asset
@@ -2006,6 +2008,5 @@ python qa/browser_live/check_docs.py                 # doc entry points + exact 
 
 **历史证据 / Historical evidence (2026-10-12):** The retired native IPC fixture exercised QA-owned-root + fake Gateway + in-memory backend only (`desktop/shell` `qa-owned-root`), see [native-ipc-qa-audit.md](../docs/reports/verify-20261007/native-ipc-qa-audit.md); it is not production OS-keyring, protected pairing, or full-Panel proof (仅限 QA 范围，非生产 OS keyring / protected pairing / 完整 Panel). Windows `src/sandbox/platforms/windows/managed_launch.rs` is contract-only; its production module was type-checked by `cargo check -p alephcore`, but its fake-API tests remain uncompiled and untested, with no production caller and no WFP / admin evidence; the runtime still returns `UnsupportedPolicy` and `managed-companion` stays BLOCKED (仅契约；生产模块已类型检查，但 fake-API 测试未编译未测试，无生产调用方 / WFP / admin 证据). No #48 / #53 completion and no #56 production completion is claimed.
 
-- **共同边界 / Shared boundary**：Gateway 独占 CDP（Gateway owns CDP）；Panel/TUI 仅 I/O only 呈现；仅显式合法 `[gateway] browser_viewer_origin` 才 opt-in，默认（None / 非法）deny-only；producer 的 `Safe` 被钳为 `Pending`，`Safe` 只来自用户经 `browser.viewer.resource.decide` 的 revision CAS；绑定走精确 binding / owner / generation；#27 TUI paired/browser 已接线，Windows Credential Manager standalone probe 1/1 已通过；macOS/Linux provider 与真实 pairing/browser E2E 仍 blocked；`NetworkContextGrant` / proxy 未触碰；**not production ready**。
-Gateway owns CDP; Panel/TUI are I/O only; opt-in only for an explicit valid `[gateway] browser_viewer_origin`, default deny-only; producer `Safe` is clamped to `Pending` and `Safe` comes only from the user's decision CAS; exact binding/owner/generation; #27 TUI paired/browser wiring is implemented; the Windows Credential Manager standalone probe passed 1/1; macOS/Linux providers and real pairing/browser E2E remain blocked; network grants untouched; not production ready.
+- **共同边界 / Shared boundary**：Gateway 持有资源和授权，Provider 执行 CDP。Panel/TUI 仅做 I/O。必须显式配置有效的 `[gateway] browser_viewer_origin`。资源初始为 `Pending`，用户经 `browser.viewer.resource.decide` 执行 revision CAS 才能标记 `Safe`。 / The provider owns CDP. Gateway owns the grants. Panel/TUI are I/O only. The default is deny-only. Routes validate the exact binding, owner, generation, and document epoch. [Browser Provider](../docs/reference/BROWSER_PROVIDER.md)
 <!-- browser-live-docs:end -->
