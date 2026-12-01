@@ -67,15 +67,29 @@ pub(crate) struct InstalledTerminalProvider {
 impl InstalledTerminalProvider {
     pub(crate) fn revalidate(&self) -> Result<(), ProviderInstallError> {
         for entry in &self.entries {
-            let current = entry.reopen(&self.trust)?;
-            if current.identity != entry.identity {
-                return Err(path_error(
-                    &entry.path,
-                    untrusted("installation entry changed"),
-                ));
-            }
+            entry.reopen_same(&self.trust)?;
         }
         Ok(())
+    }
+
+    /// Refresh Feishu content immediately before launch to detect an in-place
+    /// update since resolution in addition to the shared identity checks.
+    pub(crate) fn revalidate_feishu(&self) -> Result<(), ProviderInstallError> {
+        self.revalidate()?;
+        let [.., manifest, executable] = self.entries.as_slice() else {
+            return Err(ProviderInstallError::Metadata);
+        };
+        let manifest = manifest.reopen_same(&self.trust)?;
+        let executable = executable.reopen_same(&self.trust)?;
+        let digest = manifest_digest(
+            &manifest,
+            &self.revision,
+            aleph_feishu_provider_ipc::PROTOCOL_VERSION,
+        )?;
+        if digest != self.digest {
+            return Err(ProviderInstallError::Digest);
+        }
+        verify_executable(&executable, digest)
     }
 }
 
@@ -110,6 +124,23 @@ pub(crate) fn resolve_webhook_provider(
     )
 }
 
+pub(crate) fn resolve_feishu_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-feishu-provider.exe"
+    } else {
+        "aleph-feishu-provider"
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "feishu",
+        executable,
+        aleph_feishu_provider_ipc::PROTOCOL_VERSION,
+    )
+}
 pub(crate) fn resolve_graph_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,
@@ -221,36 +252,11 @@ fn verify_revision(
     let directory = installation.join(revision);
     entries.push(VerifiedEntry::open(&directory, true, false, &trust)?);
     let manifest = VerifiedEntry::open(&directory.join("manifest.json"), false, false, &trust)?;
-    let metadata: Manifest = serde_json::from_slice(&manifest.read_metadata()?)?;
-    if metadata.revision != revision
-        || metadata.platform != platform_id()
-        || metadata.protocol != protocol
-    {
-        return Err(ProviderInstallError::Metadata);
-    }
-    let mut digest = [0; 32];
-    hex::decode_to_slice(&metadata.sha256, &mut digest)
-        .map_err(|_| ProviderInstallError::Metadata)?;
+    let digest = manifest_digest(&manifest, revision, protocol)?;
     entries.push(manifest);
     let executable = directory.join(executable);
     let entry = VerifiedEntry::open(&executable, false, false, &trust)?;
-    platform::validate_executable(&entry.file).map_err(|error| path_error(&executable, error))?;
-    let mut hasher = Sha256::new();
-    let mut bytes = BufReader::new(&entry.file);
-    loop {
-        let chunk = bytes
-            .fill_buf()
-            .map_err(|error| path_error(&executable, error))?;
-        if chunk.is_empty() {
-            break;
-        }
-        hasher.update(chunk);
-        let length = chunk.len();
-        bytes.consume(length);
-    }
-    if hasher.finalize().as_slice() != digest {
-        return Err(ProviderInstallError::Digest);
-    }
+    verify_executable(&entry, digest)?;
     entries.push(entry);
     let installed = InstalledTerminalProvider {
         executable,
@@ -261,6 +267,45 @@ fn verify_revision(
     };
     installed.revalidate()?;
     Ok(installed)
+}
+
+fn manifest_digest(
+    entry: &VerifiedEntry,
+    revision: &str,
+    protocol: u16,
+) -> Result<[u8; 32], ProviderInstallError> {
+    let metadata: Manifest = serde_json::from_slice(&entry.read_metadata()?)?;
+    if metadata.revision != revision
+        || metadata.platform != platform_id()
+        || metadata.protocol != protocol
+    {
+        return Err(ProviderInstallError::Metadata);
+    }
+    let mut digest = [0; 32];
+    hex::decode_to_slice(&metadata.sha256, &mut digest)
+        .map_err(|_| ProviderInstallError::Metadata)?;
+    Ok(digest)
+}
+
+fn verify_executable(entry: &VerifiedEntry, digest: [u8; 32]) -> Result<(), ProviderInstallError> {
+    platform::validate_executable(&entry.file).map_err(|error| path_error(&entry.path, error))?;
+    let mut hasher = Sha256::new();
+    let mut bytes = BufReader::new(&entry.file);
+    loop {
+        let chunk = bytes
+            .fill_buf()
+            .map_err(|error| path_error(&entry.path, error))?;
+        if chunk.is_empty() {
+            break;
+        }
+        hasher.update(chunk);
+        let length = chunk.len();
+        bytes.consume(length);
+    }
+    if hasher.finalize().as_slice() != digest {
+        return Err(ProviderInstallError::Digest);
+    }
+    Ok(())
 }
 
 pub(super) fn platform_id() -> String {
@@ -339,8 +384,15 @@ impl VerifiedEntry {
         read().map_err(|error| path_error(path, error))
     }
 
-    fn reopen(&self, trust: &platform::Trust) -> Result<Self, ProviderInstallError> {
-        Self::open(&self.path, self.directory, self.ancestor, trust)
+    fn reopen_same(&self, trust: &platform::Trust) -> Result<Self, ProviderInstallError> {
+        let current = Self::open(&self.path, self.directory, self.ancestor, trust)?;
+        if current.identity != self.identity {
+            return Err(path_error(
+                &self.path,
+                untrusted("installation entry changed"),
+            ));
+        }
+        Ok(current)
     }
 
     fn read_metadata(&self) -> Result<Vec<u8>, ProviderInstallError> {

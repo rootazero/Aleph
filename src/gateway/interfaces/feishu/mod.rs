@@ -4,6 +4,7 @@ pub(crate) mod auth;
 pub(crate) mod config;
 pub(crate) mod envelope;
 pub(crate) mod message_ops;
+pub(crate) mod process;
 pub(crate) mod types;
 
 pub mod feishu_inbound;

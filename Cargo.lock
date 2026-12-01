@@ -267,6 +267,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-feishu-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-feishu-provider-ipc",
+ "tokio",
+]
+
+[[package]]
+name = "aleph-feishu-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-slot-api",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "aleph-graph-provider"
 version = "26.9.1"
 dependencies = [
@@ -517,6 +537,7 @@ dependencies = [
  "aleph-desktop-linux",
  "aleph-desktop-macos",
  "aleph-desktop-windows",
+ "aleph-feishu-provider-ipc",
  "aleph-graph-provider-ipc",
  "aleph-logging",
  "aleph-protocol",
