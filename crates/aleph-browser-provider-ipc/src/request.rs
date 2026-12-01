@@ -3,17 +3,17 @@ use std::net::SocketAddr;
 
 use aleph_protocol::browser_live::{BrowserTargetBinding, InterventionEnd};
 use aleph_slot_api::browser::{
-    validate_browser_operation, ActionTarget, BrowserError, BrowserOperation, BrowserReply, Engine,
-    RecordStartOptions, ScreenshotOpts,
+    ActionTarget, BrowserError, BrowserFailureClass, BrowserOperation, BrowserReply,
+    EffectVerification, Engine, RecordStartOptions, ScreenshotOpts, validate_browser_operation,
 };
-use aleph_slot_api::scope_id::{is_composed_id, GLOBAL_NS, NS_SEP, OWNER_USER_ID};
+use aleph_slot_api::scope_id::{GLOBAL_NS, NS_SEP, OWNER_USER_ID, is_composed_id};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::{BrowserDriver, BrowserSystemConfig, ProfileConfig, SsrfConfig};
 use crate::{
-    AttachViewer, ControlEvent, TransferChunk, TransferId, TransferManifest, ViewerAttachment,
-    ViewerFrame, ViewerInput, ViewerInputReply, MAX_TRANSFER_BYTES, PROTOCOL_VERSION,
+    AttachViewer, ControlEvent, MAX_TRANSFER_BYTES, PROTOCOL_VERSION, TransferChunk, TransferId,
+    TransferManifest, ViewerAttachment, ViewerFrame, ViewerInput, ViewerInputReply,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -258,6 +258,8 @@ pub enum Reply {
         value: BrowserReply,
         receipt: Option<BrowserReceipt>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        effect: Option<EffectVerification>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         artifact: Option<TransferManifest>,
     },
     QaObserved {
@@ -305,6 +307,7 @@ pub enum FailureKind {
     Admission,
     InvalidRequest,
     Browser,
+    PlaywrightCliMissing,
     Transport,
     Timeout,
     Artifact,
@@ -316,16 +319,43 @@ pub enum FailureKind {
 pub struct Failure {
     pub kind: FailureKind,
     pub detail: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub browser_class: Option<BrowserFailureClass>,
+}
+
+impl Failure {
+    pub fn new(kind: FailureKind, detail: impl ToString) -> Self {
+        Self {
+            kind,
+            detail: detail.to_string(),
+            browser_class: None,
+        }
+    }
+
+    pub fn from_browser(kind: FailureKind, error: &BrowserError) -> Self {
+        Self {
+            kind,
+            detail: error.to_string(),
+            browser_class: Some(error.failure_class()),
+        }
+    }
 }
 
 /// Reliable output from the control connection, ordered with replies.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ControlMessage {
-    Reply { reply: ReplyEnvelope },
-    Event { event: ControlEvent },
+    Reply {
+        reply: ReplyEnvelope,
+    },
+    Event {
+        event: ControlEvent,
+    },
     /// Complete generation demand, emitted before replies that change resource liveness.
-    Demand { generation: u64, active: bool },
+    Demand {
+        generation: u64,
+        active: bool,
+    },
 }
 
 /// Large messages use a separate connection so a partial bulk write cannot
