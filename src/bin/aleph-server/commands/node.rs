@@ -32,7 +32,6 @@ use alephcore::cluster::{
 use alephcore::gateway::protocol::JsonRpcResponse;
 use alephcore::gateway::server::connection::parse_response_frame;
 use alephcore::routing::session_key::SessionKey;
-use alephcore::sandbox::config::SandboxConfig;
 use alephcore::sandbox::exec_approval::gate::ApprovalGate;
 use alephcore::sandbox::factory::build_sandbox;
 use alephcore::sandbox::platforms::create_platform_driver_from_config;
@@ -277,6 +276,7 @@ pub async fn handle_node(
     center: String,
     name: String,
     tags: Vec<String>,
+    config: &alephcore::Config,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The node is a standalone process: nothing else installs a tracing
     // subscriber for it (the `start` command sets one up, but this subcommand
@@ -284,7 +284,7 @@ pub async fn handle_node(
     // confirmation, no refusal, no reconnect diagnostics.
     init_node_tracing();
 
-    let (table, approval_slot) = build_command_table(&name).await?;
+    let (table, approval_slot) = build_command_table(&name, config).await?;
     let table = Arc::new(table);
     let declared = table.descriptors();
     let url = format!("{}/ws", center.trim_end_matches('/'));
@@ -437,18 +437,19 @@ async fn persist_identity(path: Option<&Path>, id: &NodeIdentity) {
 /// fail-closed (same as the old headless `None` requester).
 async fn build_command_table(
     name: &str,
+    config: &alephcore::Config,
 ) -> Result<(CommandTable, ApprovalSlot), Box<dyn std::error::Error>> {
-    let cfg = SandboxConfig::default();
-    let driver = create_platform_driver_from_config(&cfg);
+    let cfg = &config.sandbox;
+    let driver = create_platform_driver_from_config(cfg);
     let slot: ApprovalSlot = Arc::new(RwLock::new(None));
     let requester = Arc::new(CenterApprovalRequester::new(slot.clone()));
     let gate = Arc::new(ApprovalGate::new(Some(requester)));
     let sandbox = build_sandbox(
-        &cfg,
+        cfg,
         driver,
         gate,
-        SandboxRateLimitConfig::default(),
-        &alephcore::ShellSecurityConfig::default(),
+        SandboxRateLimitConfig::from(cfg.rate_limit.clone()),
+        &config.security,
     );
     let bash = alephcore::builtin_tools::BashExecTool::new().with_sandbox(sandbox);
     let session = SessionKey::ephemeral(format!("node-{name}"));

@@ -14,7 +14,7 @@ use super::{SandboxCommand, SandboxConfig};
 /// The same compiled hooks used for launch, not a recompilation of the live
 /// config. The fingerprint lets the authority reject drift between boot and
 /// the current app config even if a reload did not rebuild the sandbox.
-pub(crate) struct ShellPolicy {
+pub struct ShellPolicy {
     config: Value,
     command: Arc<CommandPolicyHook>,
     operator: Option<Arc<SecurityKernelHook>>,

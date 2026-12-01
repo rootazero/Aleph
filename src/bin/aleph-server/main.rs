@@ -426,7 +426,8 @@ async fn async_main(args: Args) -> Result<(), Box<dyn std::error::Error>> {
                         .into(),
                 );
             };
-            return commands::node::handle_node(center, name, tags).await;
+            let config = alephcore::Config::load()?;
+            return commands::node::handle_node(center, name, tags, &config).await;
         }
         Some(Command::SandboxDebug {
             network,
@@ -436,7 +437,9 @@ async fn async_main(args: Args) -> Result<(), Box<dyn std::error::Error>> {
             log_denials,
             command,
         }) => {
+            let config = alephcore::Config::load()?;
             return commands::handle_sandbox_debug(
+                &config,
                 network,
                 fs_write,
                 fs_read,

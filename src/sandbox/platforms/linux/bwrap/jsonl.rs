@@ -329,7 +329,6 @@ mod tests {
             Default::default(),
             &crate::config::types::ShellSecurityConfig::default(),
         );
-        let sandbox = sandbox.as_workspace().unwrap();
         let supervisor = fs::read_to_string("/proc/self/cgroup").unwrap();
         let supervisor =
             crate::sandbox::cgroup_v2::parse_proc_self_cgroup_path(&supervisor).unwrap();

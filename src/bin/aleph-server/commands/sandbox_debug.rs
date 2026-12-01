@@ -18,7 +18,6 @@ use std::sync::Arc;
 
 use alephcore::sandbox::capabilities::{NetworkPolicy, SandboxCapabilities};
 use alephcore::sandbox::command::SandboxCommand;
-use alephcore::sandbox::config::SandboxConfig;
 use alephcore::sandbox::denial_logger::DenialLogger;
 use alephcore::sandbox::exec_approval::gate::{
     ApprovalGate, ApprovalOutcome, ApprovalRequester, ApprovalResponse,
@@ -46,6 +45,7 @@ use alephcore::sandbox::rate_limit::SandboxRateLimitConfig;
 /// `WorkspaceSandbox` that production boot uses, then either prints
 /// its summary or executes a single command under it.
 pub async fn handle_sandbox_debug(
+    config: &alephcore::Config,
     network: Option<String>,
     fs_write: Vec<PathBuf>,
     fs_read: Vec<PathBuf>,
@@ -53,8 +53,8 @@ pub async fn handle_sandbox_debug(
     log_denials: bool,
     command: Vec<String>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let cfg = SandboxConfig::default();
-    let driver = create_platform_driver_from_config(&cfg);
+    let cfg = &config.sandbox;
+    let driver = create_platform_driver_from_config(cfg);
     // Debug mode auto-approves every capability elevation so the
     // operator does not get prompted for each smoke test. The real
     // daemon never wires this requester; only the debug CLI does.
@@ -62,11 +62,11 @@ pub async fn handle_sandbox_debug(
         Arc::new(DebugAutoApprover) as Arc<dyn ApprovalRequester>
     )));
     let sandbox = build_sandbox(
-        &cfg,
+        cfg,
         driver,
         gate,
-        SandboxRateLimitConfig::default(),
-        &alephcore::ShellSecurityConfig::default(),
+        SandboxRateLimitConfig::from(cfg.rate_limit.clone()),
+        &config.security,
     );
 
     // 1. Print summary.
