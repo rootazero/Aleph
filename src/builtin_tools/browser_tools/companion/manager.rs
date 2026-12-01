@@ -1140,7 +1140,8 @@ mod tests {
             launched: AtomicBool::new(false),
         });
         let producer =
-            BrowserLiveProducer::new(ResourceRegistry::default(), ViewerGrantStore::default());
+            BrowserLiveProducer::new(ResourceRegistry::default(), ViewerGrantStore::default())
+                .with_event_bus(Arc::new(GatewayEventBus::default()));
         let manager = CompanionManager::with_steps(
             Some(producer),
             Some(launcher),
