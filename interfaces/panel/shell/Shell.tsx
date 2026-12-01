@@ -32,7 +32,7 @@ import type { PanelTab, PanelView, Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
 const OVERVIEW = "aleph:overview";
-const DASHBOARD_SECTIONS = new Set<DashboardSection>(["overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat"]);
+const DASHBOARD_SECTIONS = new Set<DashboardSection>(["overview", "runtimes", "jobs", "usage", "logs", "subagents", "heartbeat", "trace"]);
 
 type PhoneOverlay = "more" | "alerts";
 type WebRoute = PanelRoute | { overlay: PhoneOverlay } | { settings: SettingsSection };

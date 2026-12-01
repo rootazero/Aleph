@@ -177,6 +177,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "heartbeat.list",
     "heartbeat.get",
     "heartbeat.runs",
+    "trace.get",
     "projects.list",
     "projects.get",
     "projects.rename",
@@ -263,6 +264,14 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "connection.warning",
 ];
 
+fn visibility_payload<'a>(
+    frame: &'a serde_json::Value,
+    data: Option<&'a serde_json::Value>,
+) -> Option<&'a serde_json::Value> {
+    // Bare stream notifications put run_id and session_key directly in params.
+    data.or_else(|| frame.get("params"))
+}
+
 /// Whether an already-admitted wire frame (the exact bytes [`admit_event`]
 /// returned) names a v1 topic. Reads the topic from the frame as sent, with
 /// the same [`extract_topic_and_data`] every admission term uses, so a
@@ -271,11 +280,22 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
 /// nothing it cannot name.
 ///
 /// [`admit_event`]: event_admission::admit_event
-pub(super) fn v1_event_admitted(wire: &str) -> bool {
+pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
     serde_json::from_str::<serde_json::Value>(wire)
         .ok()
         .is_some_and(|frame| {
-            let (topic, _) = extract_topic_and_data(&frame);
+            let (topic, data) = extract_topic_and_data(&frame);
+            if topic == "stream.agent_trace" {
+                return has_session_store
+                    && matches!(
+                        crate::gateway::event_visibility::session_identity_of(
+                            topic,
+                            visibility_payload(&frame, data),
+                        ),
+                        crate::gateway::event_visibility::SessionIdentity::ByRunId(id)
+                            if !id.is_empty()
+                    );
+            }
             V1_EVENT_TOPICS.contains(&topic)
                 || aleph_protocol::team_topic::team_topic_id(topic).is_some_and(|team_id| {
                     topic["team.".len() + team_id.len()..]

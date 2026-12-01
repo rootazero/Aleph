@@ -405,6 +405,30 @@ impl PanelModel {
         aleph_protocol::scope::project_scope_id(&project_id)
     }
 
+    /// Project admitted live and replay trace entries with the shared Panel preset.
+    pub fn trace_rows(entries: JsonValue) -> JsonValue {
+        use aleph_protocol::{
+            AgentTracePresentationPreset, AgentTraceReplayEntry,
+            present_agent_trace_event_with_preset,
+        };
+
+        let Ok(entries) = serde_json::from_value::<Vec<AgentTraceReplayEntry>>(entries) else {
+            return JsonValue::Null;
+        };
+        JsonValue::Array(
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let row = present_agent_trace_event_with_preset(
+                        &entry.event,
+                        AgentTracePresentationPreset::PanelTrace,
+                    )?;
+                    Some(json!({ "step": entry.step, "row": row }))
+                })
+                .collect(),
+        )
+    }
+
     /// Arrange an admitted subagent snapshot using the shared tree projection.
     pub fn subagent_trees(nodes: JsonValue, sort: String, filter: String) -> JsonValue {
         use aleph_protocol::subagent_tree::{SubagentNode, build_tree};
