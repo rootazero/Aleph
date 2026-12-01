@@ -1311,3 +1311,196 @@ async fn a_policy_halt_is_not_resumed_by_a_late_user_message() {
         harness.terminate_reason(),
     );
 }
+
+// ---------------------------------------------------------------------------
+// One terminate reason — the trace and the harness must not disagree
+// ---------------------------------------------------------------------------
+
+/// Replays `responses` in order, then `"answered"`. Appends a genuine user
+/// message while call number `inject_on` (zero-based) is in flight.
+struct ScriptedSteeringProvider {
+    session: Arc<dyn crate::session::service::SessionService>,
+    sid: crate::session::service::SessionId,
+    responses: Vec<ProviderResponse>,
+    inject_on: Option<usize>,
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl AiProvider for ScriptedSteeringProvider {
+    fn process<'a>(
+        &'a self,
+        _payload: RequestPayload<'a>,
+    ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>> {
+        Box::pin(async move {
+            let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if self.inject_on == Some(call) {
+                self.session
+                    .emit_event(
+                        &self.sid,
+                        SessionEvent::UserMessage {
+                            turn_id: uuid::Uuid::new_v4(),
+                            content: MessageContent {
+                                text: "one more thing".into(),
+                                blocks: vec![],
+                                thinking: None,
+                                thinking_signature: None,
+                            },
+                            at: now_ms(),
+                            synthetic: false,
+                            author_user_id: None,
+                        },
+                    )
+                    .await
+                    .expect("inject steering message");
+            }
+            Ok(self
+                .responses
+                .get(call)
+                .cloned()
+                .unwrap_or_else(|| ProviderResponse::text_only("answered".into())))
+        })
+    }
+    fn name(&self) -> &str {
+        "scripted-steering"
+    }
+    fn color(&self) -> &str {
+        "#000000"
+    }
+}
+
+fn truncated_text(text: &str) -> ProviderResponse {
+    ProviderResponse {
+        stop_reason: StopReason::MaxTokens,
+        ..ProviderResponse::text_only(text.into())
+    }
+}
+
+struct TracedRun {
+    harness: AgentHarness,
+    outcome: crate::harness::trace::LoopTraceSessionOutcome,
+    hit_limit: bool,
+    calls: usize,
+}
+
+async fn traced_run(
+    tag: &str,
+    responses: Vec<ProviderResponse>,
+    inject_on: Option<usize>,
+    halting: bool,
+) -> TracedRun {
+    let (sink, events) = RecordingTraceSink::new();
+    let (session, sid) = fresh_session(tag).await;
+    let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let provider: Arc<dyn AiProvider> = Arc::new(ScriptedSteeringProvider {
+        session: session.clone(),
+        sid: sid.clone(),
+        responses,
+        inject_on,
+        calls: calls.clone(),
+    });
+    let mut deps = minimal_deps(session, Arc::new(MixedTools), provider);
+    deps.trace_sink = Some(sink);
+    if halting {
+        deps.verifier_chain = Some(Arc::new(
+            crate::verification::VerifierChain::builder()
+                .with(Arc::new(AlwaysHaltVerifier))
+                .build(),
+        ));
+    }
+    let harness = AgentHarness::new(deps);
+    harness
+        .run(
+            &sid,
+            &mut NoopHarnessCallback,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("run should end without an error");
+
+    let captured = events.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let (outcome, hit_limit) = captured
+        .iter()
+        .find_map(|event| match event {
+            LoopTraceEvent::SessionCompleted {
+                outcome, hit_limit, ..
+            } => Some((*outcome, *hit_limit)),
+            _ => None,
+        })
+        .expect("SessionCompleted must be emitted");
+    TracedRun {
+        harness,
+        outcome,
+        hit_limit,
+        calls: calls.load(std::sync::atomic::Ordering::SeqCst),
+    }
+}
+
+#[tokio::test]
+async fn halt_trace_matches_the_terminate_reason() {
+    let run = traced_run("halt-trace", vec![], None, true).await;
+
+    assert!(matches!(
+        run.harness.terminate_reason(),
+        crate::orchestrator::dispatch::TerminateReason::StopHookHalt { .. }
+    ));
+    assert!(run.harness.hit_limit());
+    assert_eq!(
+        (run.outcome, run.hit_limit),
+        (
+            crate::harness::trace::LoopTraceSessionOutcome::HitLimit,
+            true
+        ),
+    );
+}
+
+/// An exhausted recovery is a limit for the trace, but the harness was not
+/// forced to stop: the model produced its last answer by itself.
+#[tokio::test]
+async fn exhausted_output_trace_matches_the_terminate_reason() {
+    let responses = vec![truncated_text("partial"); 4];
+    let run = traced_run("exhausted-trace", responses, None, false).await;
+
+    assert_eq!(
+        run.harness.terminate_reason(),
+        crate::orchestrator::dispatch::TerminateReason::MaxOutputTokensExhausted,
+    );
+    assert!(!run.harness.hit_limit());
+    assert_eq!(
+        (run.outcome, run.hit_limit),
+        (
+            crate::harness::trace::LoopTraceSessionOutcome::HitLimit,
+            true
+        ),
+    );
+}
+
+/// A degraded turn that a follow-up message reopened is not how the run ended.
+#[tokio::test]
+async fn followup_clears_a_degraded_reason() {
+    // Initial call plus EMPTY_RESPONSE_RETRIES (2); the message lands on the last.
+    let responses = vec![ProviderResponse::text_only(String::new()); 3];
+    let run = traced_run("followup-clears", responses, Some(2), false).await;
+
+    assert_eq!(run.calls, 4, "the follow-up message must get its own turn");
+    assert_eq!(
+        run.harness.terminate_reason(),
+        crate::orchestrator::dispatch::TerminateReason::Completed,
+    );
+    assert_eq!(
+        (run.outcome, run.hit_limit),
+        (
+            crate::harness::trace::LoopTraceSessionOutcome::Completed,
+            false
+        ),
+    );
+}
+
+/// `is_hit_limit` is true for an exhausted recovery, so using it as the
+/// follow-up gate would drop the user's message.
+#[tokio::test]
+async fn degraded_reason_still_admits_a_followup() {
+    let responses = vec![truncated_text("partial"); 4];
+    let run = traced_run("followup-admitted", responses, Some(3), false).await;
+
+    assert_eq!(run.calls, 5, "the late message must be answered");
+}

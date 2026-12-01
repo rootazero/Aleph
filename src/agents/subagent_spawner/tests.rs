@@ -830,6 +830,83 @@ mod tests {
         assert_eq!(result.iterations, 3);
     }
 
+    struct AlwaysHaltVerifier;
+
+    #[async_trait::async_trait]
+    impl crate::verification::TurnVerifier for AlwaysHaltVerifier {
+        async fn verify(
+            &self,
+            _ctx: &crate::verification::TurnVerifyContext<'_>,
+            _cancel: &CancellationToken,
+        ) -> crate::verification::VerifierVerdict {
+            crate::verification::VerifierVerdict::Halt {
+                reason: "policy stop".into(),
+            }
+        }
+    }
+
+    /// Run a child that never produces text and return the summary its parent
+    /// session recorded.
+    async fn recorded_summary(halting: bool) -> String {
+        let mut base = make_base(Arc::new(AlwaysToolCallProvider {
+            calls: AtomicUsize::new(0),
+        }));
+        let parent = crate::routing::session_key::SessionKey::Main {
+            agent_id: "main".into(),
+            main_key: "main".into(),
+            epoch: 0,
+        };
+        base.session.attach(parent.clone()).await.unwrap();
+        base.parent_session_id = Some(parent.to_key_string());
+        if halting {
+            base.verifier_chain = Some(Arc::new(
+                crate::verification::VerifierChain::builder()
+                    .with(Arc::new(AlwaysHaltVerifier))
+                    .build(),
+            ));
+        }
+        let agent = AgentDef::new("silent", AgentMode::SubAgent)
+            .with_allowed_tools(vec!["*".into()])
+            .with_max_iterations(2);
+        let req = SpawnRequest {
+            agent_def: &agent,
+            task: "never answer",
+            context_summary: None,
+            model: None,
+            timeout_secs: 10,
+            cancel: CancellationToken::new(),
+            spawn_context: None,
+            fork_source: None,
+            isolation: None,
+            strategy: None,
+            session_mode: None,
+            request_id: None,
+        };
+        spawn(&base, req).await.expect("spawn ok");
+        base.session
+            .get_events(&parent, None, None)
+            .await
+            .unwrap()
+            .into_iter()
+            .find_map(|record| match record.event {
+                SessionEvent::SubagentReturned { summary, .. } => Some(summary),
+                _ => None,
+            })
+            .expect("the parent must record SubagentReturned")
+    }
+
+    #[tokio::test]
+    async fn summary_names_the_stop_that_happened() {
+        assert_eq!(
+            recorded_summary(false).await,
+            "[no final response: the sub-agent stopped at its iteration limit]"
+        );
+        assert_eq!(
+            recorded_summary(true).await,
+            "[no final response: the sub-agent was stopped (stop_hook_halt)]"
+        );
+    }
+
     #[tokio::test]
     async fn spawn_timeout_returns_timed_out_error() {
         let provider: Arc<dyn AiProvider> = Arc::new(SlowProvider {

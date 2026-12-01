@@ -22,13 +22,14 @@
 //!   * `guardrails.rs` — `apply_tool_call_guardrail`
 //!   * `prompt.rs` — `build_prompt` (sync per-turn message assembler)
 
-use crate::sync_primitives::{AtomicBool, AtomicU32, AtomicU64, Mutex, Ordering};
+use crate::sync_primitives::{AtomicU32, AtomicU64, Mutex, Ordering};
 use std::sync::OnceLock;
 use std::time::Instant;
 
 use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
+use crate::harness::agent::think::GraceReason;
 use crate::harness::callback::HarnessCallback;
 use crate::harness::deps::HarnessDeps;
 use crate::harness::trait_def::{HarnessError, TurnState, TurnStep};
@@ -49,6 +50,10 @@ pub(crate) mod think;
 /// not itself wait another full `turn_timeout`. Fail-soft on expiry.
 const GRACE_TIMEOUT_BUDGET: std::time::Duration = std::time::Duration::from_secs(30);
 
+/// Max times a `Done` turn may be overridden by a late user message, so an
+/// appender that keeps writing cannot spin the loop forever.
+const MAX_FOLLOWUP_CONTINUATIONS: usize = 8;
+
 /// Stage 5b tool-call guardrail outcome. `Block` means the helper already
 /// fired `on_safety_block` + emitted `ToolError`; the caller `continue`s.
 pub(crate) enum ToolCallGuardOutcome {
@@ -62,22 +67,14 @@ pub struct AgentHarness {
     /// Tracks agent activity for stall detection. `None` when stall detection
     /// is disabled (no `stall_config` in deps).
     pub(crate) stall_tracker: Option<crate::harness::deps::StallTracker>,
-    /// Historically set when `context_budget.before_turn` returned
-    /// `FinalReply`; that path now escalates through `SplitSession` →
-    /// `CompactToFit`'s deterministic truncation floor instead (never a hard
-    /// stop). Surfaced through [`AgentHarness::hit_limit`] so the
-    /// orchestrator bridge can populate `FlowOutcome::hit_limit`.
-    hit_limit: AtomicBool,
     /// Cumulative provider-reported token usage across every LLM call in
     /// this run (`input + output + cache_read + cache_creation`). Read after
     /// the run via [`AgentHarness::total_tokens`] by the orchestrator bridge
     /// and subagent spawner. A harness instance serves a single run, so the
     /// counter is never reset.
     total_tokens: AtomicU64,
-    /// Precise loop-exit cause. Defaults to `Completed` and is overwritten
-    /// at each cap site inside `run()`. Granular complement to
-    /// [`hit_limit`]; read after the run via [`AgentHarness::terminate_reason`].
-    /// One run per harness instance — never reset.
+    /// The one record of why the run ended; [`AgentHarness::hit_limit`] and the
+    /// trace outcome are derived from it. Defaults to `Completed`.
     terminate_reason: Mutex<TerminateReason>,
     /// One push per `ToolCallCompleted` trace event so the timeline carries
     /// the same metadata trace consumers see (name, duration, success). Read
@@ -160,7 +157,6 @@ impl AgentHarness {
         Self {
             deps,
             stall_tracker,
-            hit_limit: AtomicBool::new(false),
             total_tokens: AtomicU64::new(0),
             terminate_reason: Mutex::new(TerminateReason::Completed),
             tool_timeline: Mutex::new(Vec::new()),
@@ -231,10 +227,9 @@ impl AgentHarness {
             .clear();
     }
 
-    /// `true` if a budget directive forced an early exit during this run.
-    /// A harness instance serves exactly one run, so this flag is never reset.
+    /// `true` if the loop forced this run to stop.
     pub fn hit_limit(&self) -> bool {
-        self.hit_limit.load(Ordering::Relaxed)
+        self.terminate_reason().is_forced_stop()
     }
 
     /// The session id at the end of the most recent `run()`. `None` when
@@ -344,10 +339,7 @@ impl AgentHarness {
         });
     }
 
-    /// Set the `TerminateReason` for the run. Called at each cap site in
-    /// `run()` (stall, turn timeout, consecutive-failure, verifier-veto,
-    /// max-iter) and at cancellation. Last writer wins — the loop is
-    /// single-threaded and only writes once per run anyway.
+    /// Record why the run is ending. The last writer wins.
     pub(crate) fn set_terminate_reason(&self, reason: TerminateReason) {
         *self
             .terminate_reason
@@ -355,35 +347,38 @@ impl AgentHarness {
             .unwrap_or_else(|e| e.into_inner()) = reason;
     }
 
-    /// Cap-site helper for the timeout-driven caps (`StallTimeout` and
-    /// `TurnTimeout`): record `hit_limit`, set the terminate reason, and run
-    /// the boundary grace turn under [`GRACE_TIMEOUT_BUDGET`] — a per-turn /
-    /// stall timeout means the underlying step is likely slow or hung, so the
-    /// salvage call must not itself wait another full `turn_timeout`. The
-    /// other cap sites use [`Self::force_done_with_grace`] (no timeout wrap)
-    /// because they already have their own bail-out path.
-    async fn force_done_with_timeout(
+    /// Forget a recorded reason: a follow-up message reopened the run, so the
+    /// degraded turn before it is not how the run ended.
+    fn clear_terminate_reason(&self) {
+        *self
+            .terminate_reason
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = TerminateReason::default();
+    }
+
+    /// Record why the loop is stopping the run and fire the boundary grace turn.
+    ///
+    /// After a timeout the underlying step is likely slow or hung, so that grace
+    /// turn runs under [`GRACE_TIMEOUT_BUDGET`] as a whole.
+    async fn force_done(
         &self,
         session: &SessionId,
         callback: &mut dyn HarnessCallback,
         iterations: usize,
         reason: TerminateReason,
+        grace_reason: GraceReason,
         cancel: &CancellationToken,
     ) {
-        self.hit_limit.store(true, Ordering::Relaxed);
         self.set_terminate_reason(reason);
-        if tokio::time::timeout(
-            GRACE_TIMEOUT_BUDGET,
-            self.fire_boundary_grace_turn(
-                session,
-                callback,
-                iterations,
-                crate::harness::agent::think::GraceReason::Timeout,
-                cancel,
-            ),
-        )
-        .await
-        .is_err()
+        let grace_turn =
+            self.fire_boundary_grace_turn(session, callback, iterations, grace_reason, cancel);
+        if grace_reason != GraceReason::Timeout {
+            grace_turn.await;
+            return;
+        }
+        if tokio::time::timeout(GRACE_TIMEOUT_BUDGET, grace_turn)
+            .await
+            .is_err()
         {
             tracing::warn!(
                 ?session,
@@ -392,27 +387,6 @@ impl AgentHarness {
                  terminal summary may be incomplete",
             );
         }
-    }
-
-    /// Cap-site helper for the non-timeout caps (`ConsecutiveFailureCap`,
-    /// `VerifierVeto`, `HitMaxIterations` — including the follow-up
-    /// continuation re-check that bumps `iterations` past `max_iterations`):
-    /// record `hit_limit`, set the terminate reason, and run the boundary
-    /// grace turn unguarded. The timeout-driven caps use
-    /// [`Self::force_done_with_timeout`] instead.
-    async fn force_done_with_grace(
-        &self,
-        session: &SessionId,
-        callback: &mut dyn HarnessCallback,
-        iterations: usize,
-        reason: TerminateReason,
-        grace_reason: crate::harness::agent::think::GraceReason,
-        cancel: &CancellationToken,
-    ) {
-        self.hit_limit.store(true, Ordering::Relaxed);
-        self.set_terminate_reason(reason);
-        self.fire_boundary_grace_turn(session, callback, iterations, grace_reason, cancel)
-            .await;
     }
 
     /// Fold one provider `TokenUsage` into the accumulated breakdown.
@@ -443,13 +417,6 @@ impl AgentHarness {
                 .unwrap_or_else(|e| e.into_inner()) = Some(u.clone());
         }
     }
-
-    /// Max times a `Done` turn may be overridden because a steering message
-    /// landed during the run's final turn (Pi `getFollowUpMessages` parity).
-    /// Bounds a pathological appender that keeps writing user messages so the
-    /// loop can never spin forever on follow-up continuations alone; the
-    /// normal stop/iteration caps still apply on top of this.
-    /// (Constant inlined at the only call site — see `followup_continuations < 8` below.)
 
     /// Lazy-construct a `LoopTraceEvent` and forward to `trace_sink`.
     /// Returns immediately when no sink is wired — the closure is not invoked.
@@ -547,11 +514,11 @@ impl AgentHarness {
         let mut consecutive_failure_turns: usize = 0;
         // Pi `getFollowUpMessages` parity: how many times a `Done` turn has been
         // overridden because a steering message arrived after the model's final
-        // turn. Bounded by 8 (constant inlined at the gate; see run()).
+        // turn.
         let mut followup_continuations: usize = 0;
         let mut tool_history: std::collections::VecDeque<ToolCallSummary> =
             std::collections::VecDeque::with_capacity(TOOL_HISTORY_WINDOW);
-        let result: Result<crate::harness::trace::LoopTraceSessionOutcome, HarnessError> = loop {
+        let result: Result<(), HarnessError> = loop {
             if cancel.is_cancelled() {
                 self.set_terminate_reason(TerminateReason::Cancelled);
                 break Err(HarnessError::Cancelled);
@@ -564,17 +531,18 @@ impl AgentHarness {
                         ?elapsed,
                         "stall watchdog tripped; forcing Done with hit_limit",
                     );
-                    self.force_done_with_timeout(
+                    self.force_done(
                         &current_session,
                         callback,
                         iterations,
                         TerminateReason::StallTimeout {
                             elapsed_ms: elapsed.as_millis().try_into().unwrap_or(u64::MAX),
                         },
+                        GraceReason::Timeout,
                         cancel,
                     )
                     .await;
-                    break Ok(crate::harness::trace::LoopTraceSessionOutcome::HitLimit);
+                    break Ok(());
                 }
             }
             match self
@@ -594,7 +562,7 @@ impl AgentHarness {
                         ?elapsed,
                         "per-turn timeout tripped; forcing Done with hit_limit",
                     );
-                    self.force_done_with_timeout(
+                    self.force_done(
                         &current_session,
                         callback,
                         iterations,
@@ -602,10 +570,11 @@ impl AgentHarness {
                             phase: "Think".into(),
                             elapsed_ms: elapsed.as_millis().try_into().unwrap_or(u64::MAX),
                         },
+                        GraceReason::Timeout,
                         cancel,
                     )
                     .await;
-                    break Ok(crate::harness::trace::LoopTraceSessionOutcome::HitLimit);
+                    break Ok(());
                 }
                 Err(e) => {
                     // Only a genuine cancel records `Cancelled`. The blanket
@@ -727,7 +696,7 @@ impl AgentHarness {
                                         cap,
                                         "consecutive failure cap reached; forcing Done",
                                     );
-                                    self.force_done_with_grace(
+                                    self.force_done(
                                         &current_session,
                                         callback,
                                         iterations,
@@ -736,13 +705,11 @@ impl AgentHarness {
                                                 .try_into()
                                                 .unwrap_or(u32::MAX),
                                         },
-                                        crate::harness::agent::think::GraceReason::ConsecutiveFailureCap,
+                                        GraceReason::ConsecutiveFailureCap,
                                         cancel,
                                     )
                                     .await;
-                                    break Ok(
-                                        crate::harness::trace::LoopTraceSessionOutcome::HitLimit,
-                                    );
+                                    break Ok(());
                                 }
                             }
                         }
@@ -760,14 +727,14 @@ impl AgentHarness {
                             // Surface a context-rich terminal message instead
                             // of a silent HitLimit break. The remaining steps are
                             // already in the prompt (the `[verifier veto]` events).
-                            self.force_done_with_grace(
+                            self.force_done(
                                 &current_session,
                                 callback,
                                 iterations,
                                 TerminateReason::VerifierVeto {
                                     vetos: verifier_veto_count.try_into().unwrap_or(u32::MAX),
                                 },
-                                crate::harness::agent::think::GraceReason::VerifierVeto,
+                                GraceReason::VerifierVeto,
                                 cancel,
                             )
                             .await;
@@ -779,31 +746,10 @@ impl AgentHarness {
                             // value is never read). The control-flow's
                             // terminal-ness is encoded by the `break` that
                             // follows, not by a redundant assignment.
-                            break Ok(crate::harness::trace::LoopTraceSessionOutcome::HitLimit);
+                            break Ok(());
                         }
                     } else {
                         verifier_veto_count = 0;
-                    }
-                    if let Some(limit) = cap {
-                        if iterations >= limit {
-                            // C1: rescue a runaway that ended on an unresolved
-                            // tool_use so the user gets a terminal summary
-                            // instead of an empty / mid-thought response.
-                            // No-op when the last assistant turn already has
-                            // text — well-behaved capped runs pay nothing.
-                            self.force_done_with_grace(
-                                &current_session,
-                                callback,
-                                iterations,
-                                TerminateReason::HitMaxIterations {
-                                    used: iterations.try_into().unwrap_or(u32::MAX),
-                                },
-                                crate::harness::agent::think::GraceReason::MaxIterations,
-                                cancel,
-                            )
-                            .await;
-                            break Ok(crate::harness::trace::LoopTraceSessionOutcome::HitLimit);
-                        }
                     }
                 }
                 Ok(TurnStep {
@@ -835,42 +781,38 @@ impl AgentHarness {
                     // resumed the loop anyway — the policy gate held or not
                     // depending purely on message timing, and the terminate
                     // reason kept saying `StopHookHalt` while further turns ran.
-                    // Cheap atomic first so the common path never pays the
+                    // Cheap check first so the common path never pays the
                     // seq-ranged store read.
-                    if !self.hit_limit()
-                        && followup_continuations < 8
-                        && self.has_unanswered_user_message(&current_session).await
+                    if self.hit_limit()
+                        || followup_continuations >= MAX_FOLLOWUP_CONTINUATIONS
+                        || !self.has_unanswered_user_message(&current_session).await
                     {
-                        followup_continuations = followup_continuations.saturating_add(1);
-                        if let Some(ref tracker) = self.stall_tracker {
-                            tracker.record_activity().await;
-                        }
-                        iterations = iterations.saturating_add(1);
-                        // Re-check the iteration cap here too: the follow-up
-                        // continuation bumps `iterations` and loops, so without
-                        // this a steering message arriving each final turn drives
-                        // the run past `max_iterations` (and past hit_limit /
-                        // HitMaxIterations accounting). Mirror the Continue arm.
-                        if let Some(limit) = cap {
-                            if iterations >= limit {
-                                self.force_done_with_grace(
-                                    &current_session,
-                                    callback,
-                                    iterations,
-                                    TerminateReason::HitMaxIterations {
-                                        used: iterations.try_into().unwrap_or(u32::MAX),
-                                    },
-                                    crate::harness::agent::think::GraceReason::MaxIterations,
-                                    cancel,
-                                )
-                                .await;
-                                break Ok(crate::harness::trace::LoopTraceSessionOutcome::HitLimit);
-                            }
-                        }
-                        continue;
+                        break Ok(());
                     }
-                    break Ok(crate::harness::trace::LoopTraceSessionOutcome::Completed);
+                    followup_continuations = followup_continuations.saturating_add(1);
+                    self.clear_terminate_reason();
+                    if let Some(ref tracker) = self.stall_tracker {
+                        tracker.record_activity().await;
+                    }
+                    iterations = iterations.saturating_add(1);
                 }
+            }
+            // Both ways of going round again are bounded here. The grace turn
+            // gives a run that ended on an unresolved tool_use a terminal
+            // summary; it skips itself when the last turn already has text.
+            if cap.is_some_and(|limit| iterations >= limit) {
+                self.force_done(
+                    &current_session,
+                    callback,
+                    iterations,
+                    TerminateReason::HitMaxIterations {
+                        used: iterations.try_into().unwrap_or(u32::MAX),
+                    },
+                    GraceReason::MaxIterations,
+                    cancel,
+                )
+                .await;
+                break Ok(());
             }
         };
 
@@ -897,18 +839,19 @@ impl AgentHarness {
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(current_session.clone());
 
-        let terminate_reason = Some(self.terminate_reason());
+        let terminate_reason = self.terminate_reason();
         let duration_ms = Some(self.duration_ms());
         let token_breakdown = Some(self.token_breakdown());
         let tool_timeline = self.tool_timeline();
 
         let (outcome, hit_limit) = match &result {
-            Ok(outcome) => (
-                *outcome,
-                matches!(
-                    outcome,
-                    crate::harness::trace::LoopTraceSessionOutcome::HitLimit,
-                ),
+            Ok(()) if terminate_reason.is_hit_limit() => (
+                crate::harness::trace::LoopTraceSessionOutcome::HitLimit,
+                true,
+            ),
+            Ok(()) => (
+                crate::harness::trace::LoopTraceSessionOutcome::Completed,
+                false,
             ),
             Err(e) => {
                 tracing::warn!(
@@ -936,13 +879,13 @@ impl AgentHarness {
                 .unwrap_or(usize::MAX),
             hit_limit,
             final_text,
-            terminate_reason,
+            terminate_reason: Some(terminate_reason),
             duration_ms,
             token_breakdown,
             tool_timeline,
         });
 
-        result.map(|_| ())
+        result
     }
 }
 
