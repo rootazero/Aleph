@@ -5,7 +5,7 @@
 // only wires them.
 import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, platform, signal, Storage, Text, View, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
-import { PanelModel } from "aleph/panel";
+import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
 import { Capabilities } from "../modules/Capabilities";
 import { Chat } from "../modules/Chat";
@@ -16,8 +16,8 @@ import { Projects } from "../modules/Projects";
 import { CommunityModule } from "../modules/CommunityModule";
 import { Sessions } from "../modules/Sessions";
 import { Teams } from "../modules/Teams";
-import { Voice } from "../modules/Voice";
 import { Terminal } from "../modules/Terminal";
+import { Voice } from "../modules/Voice";
 import { VOICE_CAPTURE_HOST_TIMEOUT_MS } from "../modules/voiceHostAudio";
 import { CommandPalette } from "./CommandPalette";
 import { bindCommands, type Command, type KeyedCommand, menuCommands, resolveKeys, shellCommands } from "./commands";
@@ -29,7 +29,7 @@ import { type CommandSpec, type ConnectionState, createSdk, type DashboardSectio
 import { isSettingsSection, Settings, type SettingsSection } from "./Settings";
 import { Sidebar } from "./Sidebar";
 import { MoreDrawer } from "./MoreDrawer";
-import { PhoneAlerts } from "./PhoneAlerts";
+import { PhoneAlerts, type SystemAlert } from "./PhoneAlerts";
 import type { PanelTab, PanelView, Slot } from "./view";
 
 const INITIAL: ConnectionState = { state: "connecting", endpoint: "", subject: null, pairing: false };
@@ -69,6 +69,9 @@ const rpc = createPanelRpc((topic, envelope) => host.call(topic, envelope,
 export function Shell() {
   const connection = signal<ConnectionState>(INITIAL);
   const generation = signal(0);
+  let alertModel = new AlertModel();
+  const alerts = signal<SystemAlert[]>([]);
+  const publishAlerts = () => alerts.set(alertModel.visible() as SystemAlert[]);
   const view = signal<PanelView | null>(null);
   const notice = signal<string | null>(null);
   const settingsSection = signal<SettingsSection | null>(null);
@@ -185,6 +188,8 @@ export function Shell() {
           identity = next.subject && next.endpoint ? { endpoint: next.endpoint, subject: next.subject } : null;
         }
         generation.update((value) => value + 1);
+        alertModel = new AlertModel();
+        alerts.set([]);
         phoneOverlay.set(null);
         snapshot = null;
         storageKey = null;
@@ -303,6 +308,8 @@ export function Shell() {
   };
 
   const applyEvent = (event: PanelEvent) => {
+    if (event?.topic?.startsWith("alerts.") && connection().state === "connected" &&
+        alertModel.receive(event.topic, event.data ?? null)) publishAlerts();
     for (const listener of [...eventListeners]) listener(event);
   };
 
@@ -493,7 +500,8 @@ export function Shell() {
     sdk: PanelSdk;
   } | null>(null);
   const phoneApprovalCount = () => phoneApprovals()?.approvals.entries().length ?? 0;
-  const phoneApprovalsEnabled = computed(() => horizontalSizeClass() === "compact" &&
+  const phoneApprovalsEnabled = computed(() =>
+    (horizontalSizeClass() === "compact" || phoneOverlay() !== null) &&
     view()?.slots.some((slot) => slot.state === "live") === true && connection().state === "connected");
   effect(() => {
     if (!phoneApprovalsEnabled()) {
@@ -589,14 +597,16 @@ export function Shell() {
               />
             </If>
           </View>
-          <If when={phoneOverlay() === "more" && !readerMode() && horizontalSizeClass() === "compact"}>
+          <If when={phoneOverlay() === "more" && !readerMode()}>
             <MoreDrawer view={view} navigate={openModule} openAlerts={() => showPhoneOverlay("alerts")}
-              pendingApprovals={phoneApprovalCount} close={() => showPhoneOverlay(null)} />
+              pendingApprovals={phoneApprovalCount} alertCount={() => alerts().length} close={() => showPhoneOverlay(null)} />
           </If>
           <If when={phoneOverlay() === "alerts" && !readerMode() ? phoneApprovals() : null}>
             {(state) => (
               <Each of={[state()]} key={(item) => item.generation}>
-                {(item) => <PhoneAlerts approvals={item().approvals} sdk={item().sdk}
+                {(item) => <PhoneAlerts approvals={item().approvals} sdk={item().sdk} alerts={alerts}
+                  dismiss={(key) => { alertModel.dismiss(key); publishAlerts(); }}
+                  dismissAll={() => { alertModel.dismissAll(); publishAlerts(); }}
                   back={() => showPhoneOverlay("more", true)} close={() => showPhoneOverlay(null)} />}
               </Each>
             )}

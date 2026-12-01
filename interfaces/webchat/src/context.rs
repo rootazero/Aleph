@@ -3074,53 +3074,10 @@ impl DashboardState {
                 &format!("Alert event received: {} - {:?}", event.topic, event.data).into(),
             );
 
-            // Parse alert data and update state
-            if event.topic.starts_with("alerts.") {
-                // Extract alert type from topic (e.g., "alerts.system.health" -> "system.health")
-                let alert_key = event.topic.strip_prefix("alerts.").unwrap_or(&event.topic);
-
-                // Parse alert data
-                if let Some(severity) = event.data.get("severity").and_then(|s| s.as_str()) {
-                    let level = match severity {
-                        "info" => crate::components::sidebar::AlertLevel::Info,
-                        "warning" => crate::components::sidebar::AlertLevel::Warning,
-                        "error" | "critical" => crate::components::sidebar::AlertLevel::Critical,
-                        _ => {
-                            web_sys::console::warn_1(
-                                &format!("Unknown alert severity: {severity}").into(),
-                            );
-                            crate::components::sidebar::AlertLevel::None
-                        }
-                    };
-
-                    let count = event
-                        .data
-                        .get("count")
-                        .and_then(serde_json::Value::as_u64)
-                        .map(|c| c as u32);
-
-                    let message = event
-                        .data
-                        .get("message")
-                        .and_then(|m| m.as_str())
-                        .map(std::string::ToString::to_string);
-
-                    // Create SystemAlert with String key (no memory leak)
-                    let alert = crate::components::sidebar::SystemAlert {
-                        key: alert_key.to_string(),
-                        level,
-                        count,
-                        message,
-                    };
-
-                    // Update alert state
-                    state.update_alert(alert.key.clone(), alert);
-                } else {
-                    // If no severity, clear the alert
-                    web_sys::console::warn_1(
-                        &format!("Alert event missing severity field: {}", event.topic).into(),
-                    );
-                    state.clear_alert(alert_key);
+            if let Some((key, alert)) = shared_ui_logic::alerts::alert_event(&event.topic, &event.data) {
+                match alert {
+                    Some(alert) => state.update_alert(key.to_owned(), alert),
+                    None => state.clear_alert(key),
                 }
             }
         });
