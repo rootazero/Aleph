@@ -623,6 +623,7 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
         ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
         ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
         ("/dashboard/runtimes", "/v1/panel/#/dashboard/runtimes"),
+        ("/dashboard/trace", "/v1/panel/#/dashboard/trace"),
         ("/dashboard/usage", "/v1/panel/#/dashboard/usage"),
         ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
         ("/settings/behavior", "/v1/panel/#/settings/behavior"),
@@ -658,7 +659,7 @@ async fn preview_bookmarks_require_opt_in_and_keep_queries_on_legacy_entry() {
             assert!(!fallback.headers().contains_key(header::LOCATION), "{url}");
         }
     }
-    for url in ["/dashboard/logs?token=fixture", "/dashboard/trace"] {
+    for url in ["/dashboard/logs?token=fixture", "/dashboard/trace/other"] {
         let response = get_panel(app.clone(), url).await;
         assert_eq!(response.status(), default.status());
         assert!(!response.headers().contains_key(header::LOCATION));
