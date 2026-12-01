@@ -1747,3 +1747,113 @@ async fn truncated_turn_skips_the_verifier() {
 
     assert_eq!(run.verifier_asked, 0, "no truncated turn is verified");
 }
+
+// ---------------------------------------------------------------------------
+// A backend withdrawn mid-run ends the call, not the loop
+// ---------------------------------------------------------------------------
+
+/// Lists `noop_tool` until it is first called, then reports it gone.
+#[derive(Default)]
+struct WithdrawnTools {
+    gone: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait::async_trait]
+impl crate::tools::service::ToolService for WithdrawnTools {
+    async fn execute(
+        &self,
+        name: &str,
+        _input: serde_json::Value,
+    ) -> Result<ToolOutput, crate::tools::service::ToolError> {
+        self.gone.store(true, std::sync::atomic::Ordering::SeqCst);
+        Err(crate::tools::service::ToolError::NotFound { name: name.into() })
+    }
+    async fn list(&self) -> Vec<crate::tools::service::ToolDefinition> {
+        Vec::new()
+    }
+    async fn describe(&self, _name: &str) -> Option<crate::tools::service::ToolDefinition> {
+        None
+    }
+    fn metadata_schema(&self) -> std::sync::Arc<[crate::tool_metadata::ToolDefinition]> {
+        if self.gone.load(std::sync::atomic::Ordering::SeqCst) {
+            return std::sync::Arc::from([]);
+        }
+        std::sync::Arc::from(vec![crate::tool_metadata::ToolDefinition::new(
+            "noop_tool",
+            "does nothing",
+            serde_json::json!({ "type": "object" }),
+            crate::ToolCategory::Builtin,
+        )])
+    }
+}
+
+/// Calls `noop_tool` once, then answers. Records the tool names each request
+/// offered.
+#[derive(Default)]
+struct OfferedToolsProvider {
+    offered: Mutex<Vec<Vec<String>>>,
+}
+
+impl AiProvider for OfferedToolsProvider {
+    fn process<'a>(
+        &'a self,
+        payload: RequestPayload<'a>,
+    ) -> Pin<Box<dyn Future<Output = AlephResult<ProviderResponse>> + Send + 'a>> {
+        let names = payload
+            .tools
+            .unwrap_or_default()
+            .iter()
+            .map(|tool| tool.name.clone())
+            .collect();
+        let call = {
+            let mut offered = self.offered.lock().unwrap_or_else(|e| e.into_inner());
+            offered.push(names);
+            offered.len()
+        };
+        Box::pin(async move {
+            Ok(if call == 1 {
+                tool_response(&["a"], StopReason::ToolUse)
+            } else {
+                ProviderResponse::text_only("answered".into())
+            })
+        })
+    }
+    fn name(&self) -> &str {
+        "offered-tools"
+    }
+    fn color(&self) -> &str {
+        "#000000"
+    }
+}
+
+#[tokio::test]
+async fn a_withdrawn_backend_ends_the_call_not_the_loop() {
+    let (session, sid) = fresh_session("withdrawn-backend").await;
+    let provider = Arc::new(OfferedToolsProvider::default());
+    let deps = minimal_deps(
+        session.clone(),
+        Arc::new(WithdrawnTools::default()),
+        provider.clone(),
+    );
+    AgentHarness::new(deps)
+        .run(
+            &sid,
+            &mut NoopHarnessCallback,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("a withdrawn backend must not end the run");
+
+    let answers = session
+        .get_events(&sid, None, None)
+        .await
+        .expect("read the log")
+        .into_iter()
+        .filter(|record| {
+            matches!(&record.event, SessionEvent::ToolError { call_id, .. } if call_id == "a")
+        })
+        .count();
+    assert_eq!(answers, 1);
+    let offered = provider.offered.lock().unwrap_or_else(|e| e.into_inner());
+    assert_eq!(*offered, [vec!["noop_tool".to_string()], vec![]]);
+}

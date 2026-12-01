@@ -3234,3 +3234,410 @@ async fn layer3_spill_leaves_an_already_persisted_marker_alone() {
         "a persisted marker must pass Layer 3 untouched"
     );
 }
+
+// =============================================================================
+// Every call of an aborted or cancelled group gets an outcome
+// =============================================================================
+
+/// A durable session whose writes of chosen events fail.
+struct FaultSession {
+    inner: Arc<crate::session::InProcessActorSessionService>,
+    fails_on: fn(&SessionEvent) -> bool,
+    repair_fails: bool,
+    repairs: std::sync::atomic::AtomicUsize,
+}
+
+impl FaultSession {
+    async fn new(fails_on: fn(&SessionEvent) -> bool) -> Arc<Self> {
+        Self::with_repair(fails_on, false).await
+    }
+
+    async fn with_repair(fails_on: fn(&SessionEvent) -> bool, repair_fails: bool) -> Arc<Self> {
+        Arc::new(Self {
+            inner: durable_session().await,
+            fails_on,
+            repair_fails,
+            repairs: std::sync::atomic::AtomicUsize::new(0),
+        })
+    }
+
+    fn check(&self, event: &SessionEvent) -> Result<(), SessionError> {
+        if (self.fails_on)(event) {
+            return Err(SessionError::Storage("simulated storage failure".into()));
+        }
+        Ok(())
+    }
+
+    async fn log(&self) -> Vec<SessionEvent> {
+        self.inner
+            .get_events(&sample_session_id(), None, None)
+            .await
+            .expect("read the log")
+            .into_iter()
+            .map(|record| record.event)
+            .collect()
+    }
+
+    /// Every answer recorded for `call_id`: a `ToolError` text, or `"result"`.
+    async fn answers(&self, call_id: &str) -> Vec<String> {
+        self.log()
+            .await
+            .into_iter()
+            .filter_map(|event| match event {
+                SessionEvent::ToolError {
+                    call_id: id, error, ..
+                } if id == call_id => Some(error),
+                SessionEvent::ToolResult { call_id: id, .. } if id == call_id => {
+                    Some("result".into())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn only_answer(&self, call_id: &str) -> String {
+        let answers = self.answers(call_id).await;
+        assert_eq!(answers.len(), 1, "{call_id} needs one answer: {answers:?}");
+        answers[0].clone()
+    }
+}
+
+#[async_trait]
+impl SessionService for FaultSession {
+    async fn attach(&self, id: SessionId) -> Result<SessionHandle, SessionError> {
+        self.inner.attach(id).await
+    }
+
+    async fn get_events(
+        &self,
+        id: &SessionId,
+        from: Option<EventSeq>,
+        to: Option<EventSeq>,
+    ) -> Result<Vec<SessionEventRecord>, SessionError> {
+        self.inner.get_events(id, from, to).await
+    }
+
+    async fn emit_event(
+        &self,
+        id: &SessionId,
+        event: SessionEvent,
+    ) -> Result<EventSeq, SessionError> {
+        self.check(&event)?;
+        self.inner.emit_event(id, event).await
+    }
+
+    async fn emit_batch(
+        &self,
+        id: &SessionId,
+        events: Vec<SessionEvent>,
+        retire: Option<crate::session::events::Retire>,
+    ) -> Result<Vec<EventSeq>, SessionError> {
+        for event in &events {
+            self.check(event)?;
+        }
+        self.inner.emit_batch(id, events, retire).await
+    }
+
+    async fn commit_tool_execution(
+        &self,
+        id: &SessionId,
+        event: SessionEvent,
+    ) -> Result<crate::session::ToolExecutionCommit, SessionError> {
+        self.inner.commit_tool_execution(id, event).await
+    }
+
+    async fn repair_tool_calls(
+        &self,
+        id: &SessionId,
+        turn_id: crate::session::events::TurnId,
+        call_ids: &[String],
+    ) -> Result<usize, SessionError> {
+        self.repairs
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.repair_fails {
+            return Err(SessionError::Other("simulated repair failure".into()));
+        }
+        self.inner.repair_tool_calls(id, turn_id, call_ids).await
+    }
+
+    async fn subscribe(
+        &self,
+        id: &SessionId,
+    ) -> Result<broadcast::Receiver<SessionEventRecord>, SessionError> {
+        self.inner.subscribe(id).await
+    }
+
+    async fn wake(&self, id: &SessionId) -> Result<SessionHandle, SessionError> {
+        self.inner.wake(id).await
+    }
+
+    async fn detach(&self, id: &SessionId) -> Result<(), SessionError> {
+        self.inner.detach(id).await
+    }
+}
+
+/// Sleeps for its `ms` argument without listening to cancellation, and records
+/// the `id` argument of every call that reached the handler.
+struct GroupTool {
+    concurrent_safe: bool,
+    entered: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Cancelled by a call that carries `cancel_run: true`.
+    run_cancel: tokio_util::sync::CancellationToken,
+}
+
+#[async_trait]
+impl crate::tools::runtime::LoopTool for GroupTool {
+    fn name(&self) -> &str {
+        "group_tool"
+    }
+    fn description(&self) -> &str {
+        "sleeps for the given time"
+    }
+    fn schema(&self) -> serde_json::Value {
+        serde_json::json!({ "type": "object" })
+    }
+    async fn execute(
+        &self,
+        input: serde_json::Value,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> crate::tools::runtime::ToolResult {
+        let id = input["id"].as_str().unwrap_or_default().to_owned();
+        self.entered.lock().unwrap().push(id);
+        if input["cancel_run"] == true {
+            self.run_cancel.cancel();
+        }
+        let ms = input["ms"].as_u64().unwrap_or(0);
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        crate::tools::runtime::ToolResult::Success {
+            output: serde_json::json!("ok"),
+        }
+    }
+    fn is_concurrent_safe(&self, _input: &serde_json::Value) -> bool {
+        self.concurrent_safe
+    }
+    fn max_duration_ms(&self) -> Option<u64> {
+        Some(600_000)
+    }
+}
+
+struct GroupRun {
+    result: Result<usize, crate::harness::HarnessError>,
+    entered: Vec<String>,
+    done: Vec<String>,
+    elapsed: std::time::Duration,
+}
+
+fn group_call(id: &str, mut arguments: serde_json::Value) -> NativeToolCall {
+    arguments["id"] = id.into();
+    NativeToolCall {
+        thought_signature: None,
+        id: id.into(),
+        name: "group_tool".into(),
+        arguments,
+    }
+}
+
+fn sleeping_call(id: &str, ms: u64) -> NativeToolCall {
+    group_call(id, serde_json::json!({ "ms": ms }))
+}
+
+/// Run one batch of `group_tool` calls. `concurrency` of `None` is serial.
+async fn run_group_calls(
+    session: &Arc<FaultSession>,
+    calls: Vec<NativeToolCall>,
+    concurrency: Option<usize>,
+) -> GroupRun {
+    let entered = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let run_cancel = tokio_util::sync::CancellationToken::new();
+    let mut registry = crate::tools::runtime::LoopToolRegistry::new();
+    registry.register(Box::new(GroupTool {
+        concurrent_safe: concurrency.is_some(),
+        entered: entered.clone(),
+        run_cancel: run_cancel.clone(),
+    }));
+    let tools: Arc<dyn ToolService> = Arc::new(crate::tools::ScopedToolService::new(
+        Arc::new(registry),
+        std::collections::BTreeSet::new(),
+    ));
+    let harness = AgentHarness::new(HarnessDeps {
+        parallel_tool_concurrency: concurrency,
+        ..scoped_deps(session.clone(), tools)
+    });
+    let mut callback = DoneOrderCallback::default();
+    let started = tokio::time::Instant::now();
+    let result = harness
+        .act(
+            &sample_session_id(),
+            uuid::Uuid::new_v4(),
+            calls,
+            &mut callback,
+            0,
+            &run_cancel,
+        )
+        .await;
+    let entered = entered.lock().unwrap().clone();
+    GroupRun {
+        result,
+        entered,
+        done: callback.done.into_iter().map(|(id, _)| id).collect(),
+        elapsed: started.elapsed(),
+    }
+}
+
+fn result_of_a(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::ToolResult { call_id, .. } if call_id == "a")
+}
+
+fn request_of_b(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::ToolCallRequested { call_id, .. } if call_id == "b")
+}
+
+fn assert_original_error(result: &Result<usize, crate::harness::HarnessError>) {
+    let error = result.as_ref().expect_err("the storage failure must abort");
+    assert!(
+        error.to_string().contains("simulated storage failure"),
+        "{error}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_abort_persists_a_sibling_that_finishes_in_time() {
+    let session = FaultSession::new(result_of_a).await;
+    let calls = vec![sleeping_call("a", 0), sleeping_call("b", 500)];
+    let run = run_group_calls(&session, calls, Some(2)).await;
+
+    assert_original_error(&run.result);
+    assert_eq!(session.only_answer("b").await, "result");
+    assert_eq!(run.done, ["b"]);
+    // The owner saw `a` succeed; only its output could not be stored.
+    assert!(session
+        .only_answer("a")
+        .await
+        .starts_with("SETTLEMENT RECORDED"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_abort_records_an_unfinished_sibling_as_unknown() {
+    let session = FaultSession::new(result_of_a).await;
+    let calls = vec![sleeping_call("a", 0), sleeping_call("b", 60_000)];
+    let run = run_group_calls(&session, calls, Some(2)).await;
+
+    assert_original_error(&run.result);
+    assert!(
+        run.elapsed < std::time::Duration::from_secs(6),
+        "the wait is bounded: {:?}",
+        run.elapsed
+    );
+    assert!(session
+        .only_answer("b")
+        .await
+        .starts_with("OUTCOME UNKNOWN"));
+    assert!(
+        run.done.is_empty(),
+        "an unknown outcome is not a completion"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn group_abort_does_not_start_queued_calls() {
+    let session = FaultSession::new(result_of_a).await;
+    let calls = vec![
+        sleeping_call("a", 0),
+        sleeping_call("b", 500),
+        sleeping_call("c", 1),
+    ];
+    let run = run_group_calls(&session, calls, Some(2)).await;
+
+    assert_original_error(&run.result);
+    assert_eq!(run.entered, ["a", "b"]);
+    assert!(session.only_answer("c").await.starts_with("NOT EXECUTED"));
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_abort_answers_every_call_in_the_group() {
+    let session = FaultSession::new(result_of_a).await;
+    let calls = vec![
+        sleeping_call("a", 0),
+        sleeping_call("b", 1),
+        sleeping_call("c", 2),
+    ];
+    let run = run_group_calls(&session, calls, None).await;
+
+    assert_original_error(&run.result);
+    assert_eq!(run.entered, ["a"]);
+    assert!(session
+        .only_answer("a")
+        .await
+        .starts_with("SETTLEMENT RECORDED"));
+    for id in ["b", "c"] {
+        let answer = session.only_answer(id).await;
+        assert!(answer.contains("call not executed"), "{answer}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn request_failure_closes_the_calls_never_requested() {
+    let session = FaultSession::new(request_of_b).await;
+    let calls = vec![
+        sleeping_call("a", 0),
+        sleeping_call("b", 1),
+        sleeping_call("c", 2),
+    ];
+    let run = run_group_calls(&session, calls, Some(4)).await;
+
+    assert_original_error(&run.result);
+    assert!(run.entered.is_empty());
+    assert!(session.only_answer("a").await.starts_with("NOT EXECUTED"));
+    for id in ["b", "c"] {
+        let answer = session.only_answer(id).await;
+        assert!(answer.contains("call not executed"), "{answer}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn serial_group_stops_at_the_next_call_when_cancelled() {
+    let session = FaultSession::new(|_| false).await;
+    let calls = vec![
+        group_call("a", serde_json::json!({ "cancel_run": true })),
+        sleeping_call("b", 1),
+        sleeping_call("c", 2),
+    ];
+    let run = run_group_calls(&session, calls, None).await;
+
+    run.result.expect("a cancelled batch is not an error");
+    assert_eq!(run.entered, ["a"]);
+    for id in ["b", "c"] {
+        let answer = session.only_answer(id).await;
+        assert!(answer.contains("cancelled"), "{answer}");
+    }
+    let requested = session
+        .log()
+        .await
+        .into_iter()
+        .filter(|event| matches!(event, SessionEvent::ToolCallRequested { .. }))
+        .count();
+    assert_eq!(requested, 1, "a call that never started was not requested");
+}
+
+#[tokio::test(start_paused = true)]
+async fn repair_failure_keeps_the_original_error() {
+    let session = FaultSession::with_repair(result_of_a, true).await;
+    let calls = vec![sleeping_call("a", 0), sleeping_call("b", 1)];
+    let run = run_group_calls(&session, calls, Some(2)).await;
+
+    assert_original_error(&run.result);
+    assert_eq!(
+        session.repairs.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the repair must have been tried"
+    );
+}
+
+#[tokio::test]
+async fn a_service_without_repair_refuses() {
+    let session = MockSession::new(vec![turn_started_event()]);
+    let refused = session
+        .repair_tool_calls(&sample_session_id(), uuid::Uuid::new_v4(), &["a".into()])
+        .await;
+    assert!(refused.is_err());
+}
