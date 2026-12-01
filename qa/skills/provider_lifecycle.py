@@ -297,6 +297,28 @@ async def measure(root, gateway, companion, count, lifecycle):
                                        project=projects[1], marker=private_marker)
                             result["workspace_isolation"] = True
 
+                            plugin_id = "qa-skills-plugin"
+                            plugin = root / "source" / plugin_id
+                            plugin_manifest = plugin / "skills" / "qa-plugin-skill" / "SKILL.md"
+                            plugin_manifest.parent.mkdir(parents=True)
+                            plugin_marker = "SKILLS_QA_PLUGIN_932C"
+                            (plugin / "package.json").write_text(json.dumps({
+                                "name": plugin_id, "version": "1.0.0",
+                                "pi": {"skills": ["skills"]},
+                            }), encoding="utf-8")
+                            plugin_manifest.write_text(
+                                f"---\nname: qa-plugin-skill\ndescription: {plugin_marker}\n---\n"
+                                "Local plugin skills fixture.\n", encoding="utf-8",
+                            )
+                            installed = await rpc.result("plugins.install", {"url": str(plugin)})
+                            selector = installed["plugin"]["selector"]
+                            assert selector == f"g:{plugin_id}", installed
+                            await rpc.result("plugins.enable", {"selector": selector})
+                            await chat(rpc, fixture, "Mounted plugin Skills QA turn", True, marker=plugin_marker)
+                            await rpc.result("plugins.disable", {"selector": selector})
+                            await chat(rpc, fixture, "Withdrawn plugin Skills QA turn", False, marker=plugin_marker)
+                            result["plugin_skill_withdrawal"] = True
+
                             await rpc.result("skills.update", {"skill_id": "skills-qa", "enabled": False})
                             await chat(rpc, fixture, "Individually disabled Skills QA turn", False)
                             await rpc.result("skills.update", {"skill_id": "skills-qa", "enabled": True})
