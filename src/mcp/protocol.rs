@@ -677,7 +677,9 @@ impl InitializeParams {
             },
             client_info: ClientInfo {
                 name: "Aleph".to_string(),
-                version: env!("ALEPH_VERSION").to_string(),
+                version: option_env!("ALEPH_VERSION")
+                    .unwrap_or(env!("CARGO_PKG_VERSION"))
+                    .to_string(),
             },
         }
     }

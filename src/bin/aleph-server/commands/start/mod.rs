@@ -55,7 +55,7 @@ mod helpers;
 use helpers::{
     build_http_provider, build_sqlite_session_service, initialize_extension_manager,
     initialize_session_store, initialize_tracing, install_mask_patterns, load_gateway_config,
-    print_boot_marker, print_startup_banner, validate_bind_address, ORDERLY_BROWSER_STOP_BUDGET,
+    print_boot_marker, print_startup_banner, validate_bind_address,
 };
 
 mod runtime_warmup;
@@ -449,7 +449,19 @@ async fn start_server_body(
         capability_events.clone(),
         capability_event_bridge,
     );
-    let projection_host = ProjectionHost::mount_with_runtime_and_events(
+    let browser_provider = alephcore::gateway::browser_provider::BrowserProviderRuntime::new(
+        std::env::current_exe()?,
+        alephcore::utils::paths::get_data_dir()?.join("browser-provider"),
+        alephcore::gateway::browser_provider::BrowserProviderDesired::from_config(&loaded_app_config),
+    );
+    startup_resources.install_browser_provider(browser_provider.clone());
+    if let Err(error) = browser_provider.recover().await {
+        tracing::warn!(%error, "Browser Provider recovery pending");
+    }
+    let browser_source = Arc::new(alephcore::capability::browser_source::BrowserCapabilitySource::new(
+        browser_provider.clone(),
+    ));
+    let projection_host = ProjectionHost::mount_with_runtime_sources(
         (*tool_registry_phase2).clone(),
         Arc::clone(&ownership_tree),
         memory_runtime.clone(),
@@ -457,6 +469,7 @@ async fn start_server_body(
         Arc::clone(&capability_policy),
         capability_events,
         diagnostics_enabled,
+        Some(&browser_source),
     );
     startup_resources.install_projection_host(projection_host.clone());
     alephcore::capability::projection_host::set_projection_host(Arc::clone(&projection_host));
@@ -1709,6 +1722,7 @@ async fn start_server_body(
         tool_registry_phase2.clone(),
         diagnostics_control,
         Arc::clone(&capability_policy),
+        browser_provider.clone(),
     )
     .await?;
     if app_config.read().await.memory.enabled {
@@ -2239,6 +2253,7 @@ async fn start_server_body(
                 .with_vault(auth_bundle.auth_ctx.shared_token_mgr.clone())
                 .with_event_bus(event_bus.clone())
                 .with_terminal_capability_source(terminal_source.clone())
+                .with_browser_capability_source(browser_source.clone())
                 .with_memory_runtime(memory_runtime.clone()),
         )
     };
@@ -2258,6 +2273,7 @@ async fn start_server_body(
         auth_bundle.auth_ctx.shared_token_mgr.clone(),
         acp_manager.clone(),
         mcp_handle.clone(),
+        browser_provider,
     );
     let mut builtin_registration_scope: Option<alephcore::tools::ToolRegistrationScope> = None;
     // Config-patching tools use the same `ConfigPatcher`; it is built after
@@ -4391,37 +4407,6 @@ async fn start_server_body(
     if unconfirmed > 0 {
         tracing::warn!(unconfirmed, "shell cleanup was not confirmed on shutdown");
     }
-    // Browser companions own their own close/revoke/reap protocol.
-    // Unconfirmed exits here are distinct from the Memory completion barrier.
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        alephcore::builtin_tools::browser_tools::companion::shutdown_all_companions(),
-    )
-    .await
-    {
-        Ok(0) => {}
-        Ok(unconfirmed) => tracing::warn!(
-            unconfirmed,
-            "managed companion exit was not confirmed on shutdown"
-        ),
-        Err(_) => tracing::warn!("managed companion shutdown timed out"),
-    }
-    // PTY kill/journal/driver join is owned by StartupResources above, before
-    // final capability events, event-hub close, bridge join and scope disposal.
-    // Same shape and the same reason as the background-bash reap above: the
-    // browsers are OUR child processes, `Child` does not kill on drop, and
-    // under `attach --cdp` playwright-cli was never their parent. Reached by
-    // both signal paths and by a fatal listener error. Without it
-    // every restart leaves a Chromium behind for the next boot's sweep to
-    // find — and on a host where argv is unreadable that sweep declines to
-    // act, by design, so the leak would be permanent.
-    // Browser reaping retains its own bounded child-exit policy; it does not
-    // impose a deadline on the source-owned Memory drain above.
-    let browsers =
-        alephcore::browser::manager::shutdown_browsers_global(ORDERLY_BROWSER_STOP_BUDGET).await;
-    if browsers > 0 {
-        tracing::info!(count = browsers, "stopped managed browsers on shutdown");
-    }
     // The projection barrier. Everything that could append an event has stopped
     // by now, but the drain is asynchronous: without this the process can exit
     // (and drop the store) with rows still queued — a projection gap
@@ -5022,7 +5007,7 @@ mod tests {
             &alephcore::utils::source_scan::production_prefix(&src),
         );
         let mount = production
-            .find("ProjectionHost::mount_with_runtime_and_events(")
+            .find("ProjectionHost::mount_with_runtime_sources(")
             .expect("startup must mount the canonical host with one diagnostics decision");
         let decision = production
             .find("let diagnostics_enabled =")
@@ -5096,7 +5081,7 @@ mod tests {
         let production = alephcore::utils::source_scan::code_text(&production);
 
         for call in [
-            "ProjectionHost::mount_with_runtime_and_events(",
+            "ProjectionHost::mount_with_runtime_sources(",
             "set_projection_host(",
             "wait_until_ready(",
         ] {
@@ -5116,7 +5101,7 @@ mod tests {
             .find("set_mcp_tool_registry(")
             .expect("set_mcp_tool_registry call must exist (sibling census)");
         let mount_at = production
-            .find("ProjectionHost::mount_with_runtime_and_events(")
+            .find("ProjectionHost::mount_with_runtime_sources(")
             .expect(
                 "ProjectionHost::mount_with_runtime_and_events call must exist (asserted above)",
             );

@@ -82,7 +82,7 @@ webhook_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\)
 graph_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-graph-provider-ipc/src/lib.rs")"
 browser_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-browser-provider-ipc/src/lib.rs")"
 if [ -z "$server" ]; then
-    ALEPH_TERMINAL_PROVIDER_REVISION="$version" cargo build --locked --release \
+    ALEPH_TERMINAL_PROVIDER_REVISION="$version" ALEPH_BROWSER_PROVIDER_REVISION="$version" cargo build --locked --release \
         -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-browser-provider \
         --bin aleph-server --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-browser-provider \
         --manifest-path "$root/Cargo.toml"

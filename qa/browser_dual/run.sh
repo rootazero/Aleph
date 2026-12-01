@@ -79,12 +79,11 @@ fi
 # `command -v obscura` finds nothing on a machine that installed it through
 # Aleph — obscura is never put on PATH — and the fixture would then have
 # refused to run beside a perfectly good binary.
-# Read from the ledger's one author (`obscura_tag!` in src/runtimes/specs.rs)
-# rather than spelled here: a second copy would keep pointing this fixture at
-# the previous build after a bump, with nothing red (判据 §1).
-OBSCURA_TAG="$(sed -n 's/^ *"\(v[0-9][0-9.]*\)"$/\1/p' "$REPO/src/runtimes/specs.rs" | head -1)"
+# Read the same pinned tag as both the runtime ledger and the provider.
+OBSCURA_TAG_SOURCE="$REPO/src/runtimes/obscura_tag.rs"
+OBSCURA_TAG="$(sed -n 's/^ *"\(v[0-9][0-9.]*\)"$/\1/p' "$OBSCURA_TAG_SOURCE")"
 if [ -z "$OBSCURA_TAG" ]; then
-  echo "could not read the pinned obscura tag from src/runtimes/specs.rs" >&2
+  echo "could not read the pinned obscura tag from $OBSCURA_TAG_SOURCE" >&2
   exit 69
 fi
 OBSCURA_REPO="h4ckf0r0day/obscura"
@@ -243,13 +242,21 @@ export RUST_MIN_STACK="${RUST_MIN_STACK:-268435456}"
 
 TARGET_DIR="$(cd "$REPO" && HOME="$REAL_HOME" cargo metadata --no-deps --format-version 1 2>/dev/null \
   | python3 -c 'import sys,json; print(json.load(sys.stdin)["target_directory"])' 2>/dev/null)"
-BIN="${TARGET_DIR:-$REPO/target}/debug/aleph-server"
+QA_BUILD_PROFILE="${ALEPH_QA_BUILD_PROFILE:-debug}"
+QA_BUILD_FLAGS=()
+case "$QA_BUILD_PROFILE" in
+  debug) ;;
+  release) QA_BUILD_FLAGS=(--release) ;;
+  *) echo "unknown QA build profile: $QA_BUILD_PROFILE" >&2; exit 64 ;;
+esac
+BIN="${TARGET_DIR:-$REPO/target}/$QA_BUILD_PROFILE/aleph-server"
 
 say "build ($STAGE)"
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
-  qa_build --bin aleph-server || { echo "build failed" >&2; exit 1; }
+  qa_build --locked "${QA_BUILD_FLAGS[@]}" -p alephcore -p aleph-browser-provider --bin aleph-server --bin aleph-browser-provider || { echo "build failed" >&2; exit 1; }
 fi
 [ -x "$BIN" ] || { echo "no binary at $BIN" >&2; exit 1; }
+(cd "$REPO" && HOME="$REAL_HOME" bash scripts/stage_development_provider.sh "$QA_BUILD_PROFILE" browser) || exit 1
 
 say "serve the page fixture on 127.0.0.1:$PAGE_PORT"
 for f in index second stall caps caps-iframe; do

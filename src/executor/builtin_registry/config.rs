@@ -60,7 +60,7 @@ pub struct BuiltinToolConfig {
     /// Agent manager for persistent agent definition storage (TOML config)
     pub agent_manager: Option<Arc<crate::config::agent_manager::AgentManager>>,
     /// Browser profile manager for browser_* tools
-    pub browser_profile_manager: Option<Arc<crate::browser::manager::ProfileManager>>,
+    pub browser_provider: Option<crate::gateway::browser_provider::BrowserProviderRuntime>,
     /// Browser-live producer from the single composed runtime (the SAME
     /// stores/owner registry the viewer issuer and backend hold). Boot sets it
     /// only when `[gateway] browser_viewer_origin` is explicit and valid

@@ -265,6 +265,7 @@ impl ConstraintFactsSource for SpecialPolicyFacts {
 pub struct ZahirFacade {
     adapter: ToolBackendAdapter,
     provider_adapter: ProviderBackendAdapter,
+    browser: Option<crate::capability::browser_source::BrowserCapabilitySource>,
     tree: Arc<OwnershipTree>,
     memory: Option<Arc<MemoryRuntime>>,
     policy: Arc<crate::capability::policy::PolicyEngine>,
@@ -292,6 +293,7 @@ impl ZahirFacade {
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(providers),
+            browser: None,
             policy: Arc::new(
                 crate::capability::policy::PolicyEngine::with_shared_tree(
                     tree.clone(),
@@ -335,6 +337,7 @@ impl ZahirFacade {
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(ProviderRegistry::new()),
+            browser: None,
             tree,
             memory: None,
             policy,
@@ -373,13 +376,31 @@ impl ZahirFacade {
         specials: CapabilityHandlerRegistry,
         events: Arc<crate::capability::events::InMemoryEventStream>,
     ) -> Arc<Self> {
+        Self::new_with_runtime_sources(registry, tree, memory, policy, specials, events, None)
+    }
+
+    pub(crate) fn new_with_runtime_sources(
+        registry: ToolHandlerRegistry,
+        tree: Arc<OwnershipTree>,
+        memory: Arc<MemoryRuntime>,
+        policy: Arc<crate::capability::policy::PolicyEngine>,
+        specials: CapabilityHandlerRegistry,
+        events: Arc<crate::capability::events::InMemoryEventStream>,
+        browser: Option<&crate::capability::browser_source::BrowserCapabilitySource>,
+    ) -> Arc<Self> {
         let providers = ProviderRegistry::new();
         providers
             .register(memory.provider_registration())
             .expect("memory provider must be registered once");
+        if let Some(browser) = browser {
+            providers
+                .register(browser.provider_registration())
+                .expect("browser provider must be registered once");
+        }
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(providers),
+            browser: browser.cloned(),
             tree,
             memory: Some(memory),
             policy,
@@ -406,6 +427,7 @@ impl ZahirFacade {
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(providers),
+            browser: None,
             tree,
             memory: Some(memory),
             policy,
@@ -1765,6 +1787,19 @@ impl ZahirFacade {
             .ok()?
             .describe_graph_recompute(&scope.visibility)?;
         ToolBackendAdapter::descriptor_in_scope(&descriptor, scope).then_some((descriptor, status))
+    }
+
+    pub(crate) fn describe_browser_provider(
+        &self,
+        scope: &Scope,
+    ) -> Option<(CapabilityDescriptor, crate::gateway::browser_provider::BrowserProviderSnapshot)> {
+        if self.adapter.registry.is_closed() {
+            return None;
+        }
+        let entry = self.provider_adapter.entry(&crate::capability::browser_source::browser_provider_id())?;
+        let source = self.browser.as_ref()?;
+        ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
+            .then(|| (entry.descriptor, source.snapshot()))
     }
 
     fn resources_in_scope(&self, scope: &Scope) -> Vec<CapabilityDescriptor> {

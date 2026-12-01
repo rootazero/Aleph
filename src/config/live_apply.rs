@@ -36,13 +36,49 @@ use super::reload_impact::{
 };
 use super::{Config, TerminalConfig};
 use crate::capability::tool_adapters::TerminalCapabilitySource;
+use crate::gateway::browser_provider::{BrowserProviderApply, BrowserProviderDesired};
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::pty::provider::TerminalConfigReceipt;
 use crate::gateway::pty::TerminalResidual;
 use crate::sync_primitives::Arc;
 
 pub(crate) const TERMINAL_TARGET: &str = "policies.terminal";
+pub(crate) const BROWSER_POLICY_TARGET: &str = "policies.browser";
+pub(crate) const BROWSER_SETTINGS_TARGET: &str = "general.browser";
 pub(crate) const GRAPH_RECOMPUTE_TARGET: &str = "memory.dreaming.graph_recompute";
+
+pub(crate) fn browser_changed_targets(before: &Config, after: &Config) -> Vec<&'static str> {
+    let mut targets = Vec::new();
+    if before.policies.browser != after.policies.browser {
+        targets.push(BROWSER_POLICY_TARGET);
+    }
+    if !BrowserProviderDesired::same_settings(&before.general.browser, &after.general.browser) {
+        targets.push(BROWSER_SETTINGS_TARGET);
+    }
+    targets
+}
+
+pub(crate) async fn browser_landed(
+    apply: Option<BrowserProviderApply>,
+    targets: Vec<&'static str>,
+    applied: &mut Vec<&'static str>,
+    warnings: &mut Vec<String>,
+) {
+    if let Some(apply) = apply {
+        match apply.wait().await {
+            Some(receipt) if receipt.applied => applied.extend(targets),
+            Some(receipt) => warnings.push(format!(
+                "Browser settings were saved. Runtime application is unconfirmed: {}",
+                receipt
+                    .error
+                    .map_or_else(|| "unknown outcome".into(), |error| error.to_string()),
+            )),
+            None => {
+                warnings.push("Browser settings were saved. The runtime receipt was lost.".into())
+            }
+        }
+    }
+}
 
 pub(crate) struct TerminalLiveApply(
     Result<Option<TerminalConfigReceipt>, TerminalResidual>,
@@ -190,7 +226,10 @@ pub(crate) fn apply_live_sections_without_terminal(
             // this function's return value (see `reload_impact::classify`'s
             // doc on the bare "policies" path).
             "policies.spend" => crate::spend::update_policy(cfg.policies.spend.clone()),
-            TERMINAL_TARGET | GRAPH_RECOMPUTE_TARGET => continue,
+            TERMINAL_TARGET
+            | BROWSER_POLICY_TARGET
+            | BROWSER_SETTINGS_TARGET
+            | GRAPH_RECOMPUTE_TARGET => continue,
             // `[search]`'s handle is a boot-installed `SearchHandle`: an
             // `ArcSwap` over the whole `SearchRegistry` plus the vault handle
             // the rebuild needs, because `SearchBackendConfig::api_key` is
@@ -273,6 +312,8 @@ mod tests {
             "policies.spend",
             "policies.terminal",
             "search",
+            BROWSER_POLICY_TARGET,
+            BROWSER_SETTINGS_TARGET,
             GRAPH_RECOMPUTE_TARGET,
         ];
         for target in LIVE_SECTIONS.iter().chain(LIVE_SUBSECTIONS.iter()) {

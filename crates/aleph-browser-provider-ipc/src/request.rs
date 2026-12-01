@@ -3,17 +3,17 @@ use std::net::SocketAddr;
 
 use aleph_protocol::browser_live::{BrowserTargetBinding, InterventionEnd};
 use aleph_slot_api::browser::{
-    ActionTarget, BrowserError, BrowserFailureClass, BrowserOperation, BrowserReply,
-    EffectVerification, Engine, RecordStartOptions, ScreenshotOpts, validate_browser_operation,
+    validate_browser_operation, ActionTarget, BrowserError, BrowserFailureClass, BrowserOperation,
+    BrowserReply, EffectVerification, Engine, RecordStartOptions, ScreenshotOpts,
 };
-use aleph_slot_api::scope_id::{GLOBAL_NS, NS_SEP, OWNER_USER_ID, is_composed_id};
+use aleph_slot_api::scope_id::{is_composed_id, GLOBAL_NS, NS_SEP, OWNER_USER_ID};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::config::{BrowserDriver, BrowserSystemConfig, ProfileConfig, SsrfConfig};
 use crate::{
-    AttachViewer, ControlEvent, MAX_TRANSFER_BYTES, PROTOCOL_VERSION, TransferChunk, TransferId,
-    TransferManifest, ViewerAttachment, ViewerFrame, ViewerInput, ViewerInputReply,
+    AttachViewer, ControlEvent, TransferChunk, TransferId, TransferManifest, ViewerAttachment,
+    ViewerFrame, ViewerInput, ViewerInputReply, MAX_TRANSFER_BYTES, PROTOCOL_VERSION,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,6 +211,7 @@ pub struct QaObservation {
     pub console_after: Option<String>,
     pub network_before: Option<String>,
     pub network_after: Option<String>,
+    pub driver: crate::config::BrowserDriver,
     pub engine: Option<Engine>,
 }
 

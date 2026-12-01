@@ -645,13 +645,31 @@ impl ProjectionHost {
         events: Arc<crate::capability::events::InMemoryEventStream>,
         diagnostics_enabled: bool,
     ) -> Arc<Self> {
-        let facade = ZahirFacade::new_with_memory_and_policy_and_specials_and_events(
+        Self::mount_with_runtime_sources(
+            registry, tree, memory, specials, policy, events, diagnostics_enabled, None,
+        )
+    }
+
+    /// Compose externally managed provider registrations before the initial projection.
+    #[must_use]
+    pub fn mount_with_runtime_sources(
+        registry: ToolHandlerRegistry,
+        tree: Arc<OwnershipTree>,
+        memory: Arc<crate::memory::runtime::MemoryRuntime>,
+        specials: CapabilityHandlerRegistry,
+        policy: Arc<crate::capability::policy::PolicyEngine>,
+        events: Arc<crate::capability::events::InMemoryEventStream>,
+        diagnostics_enabled: bool,
+        browser: Option<&crate::capability::browser_source::BrowserCapabilitySource>,
+    ) -> Arc<Self> {
+        let facade = ZahirFacade::new_with_runtime_sources(
             registry.clone(),
             tree.clone(),
             memory,
             policy,
             specials,
             events,
+            browser,
         );
         Self::mount_sources(
             registry,

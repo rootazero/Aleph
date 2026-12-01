@@ -201,7 +201,14 @@ export RUST_MIN_STACK="${RUST_MIN_STACK:-268435456}"
 
 TARGET_DIR="$(cd "$REPO" && HOME="$REAL_HOME" cargo metadata --no-deps --format-version 1 2>/dev/null \
   | python3 -c 'import sys,json; print(json.load(sys.stdin)["target_directory"])' 2>/dev/null)"
-BIN="${TARGET_DIR:-$REPO/target}/debug/aleph-server"
+QA_BUILD_PROFILE="${ALEPH_QA_BUILD_PROFILE:-debug}"
+QA_BUILD_FLAGS=()
+case "$QA_BUILD_PROFILE" in
+  debug) ;;
+  release) QA_BUILD_FLAGS=(--release) ;;
+  *) echo "unknown QA build profile: $QA_BUILD_PROFILE" >&2; exit 64 ;;
+esac
+BIN="${TARGET_DIR:-$REPO/target}/$QA_BUILD_PROFILE/aleph-server"
 SERVER_PID=""
 PAGE_PID=""
 PAGE2_PID=""
@@ -240,11 +247,12 @@ trap cleanup EXIT
 
 say "build ($SCENARIO)"
 if [ "${SKIP_BUILD:-0}" != "1" ]; then
-  if ! qa_build --bin aleph-server; then
+  if ! qa_build --locked "${QA_BUILD_FLAGS[@]}" -p alephcore -p aleph-browser-provider --bin aleph-server --bin aleph-browser-provider; then
     echo "build failed" >&2; exit 1
   fi
 fi
 [ -x "$BIN" ] || { echo "no binary at $BIN" >&2; exit 1; }
+(cd "$REPO" && HOME="$REAL_HOME" bash scripts/stage_development_provider.sh "$QA_BUILD_PROFILE" browser) || exit 1
 
 say "serve the page fixture on 127.0.0.1:$PAGE_PORT"
 PAGE2DIR="$QA_ROOT/page2"

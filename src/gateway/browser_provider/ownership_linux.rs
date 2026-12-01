@@ -1,0 +1,299 @@
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+pub(super) const TOKEN_ENV: &str = "ALEPH_BROWSER_PROVIDER_OWNER_TOKEN";
+const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
+const POLL: Duration = Duration::from_millis(30);
+
+#[derive(Clone)]
+pub(super) struct Evidence {
+    path: PathBuf,
+    record: Record,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    token: String,
+    uid: u32,
+    boot_id: String,
+    supervisor_pid: u32,
+    supervisor_birth: u64,
+}
+
+pub(super) struct StateLock {
+    dir: PathBuf,
+    _file: File,
+}
+
+impl StateLock {
+    pub(super) fn acquire(dir: &Path) -> io::Result<Self> {
+        prepare_dir(dir)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK)
+            .open(dir.join("owner.lock"))?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() || metadata.uid() != effective_uid() || metadata.mode() & 0o077 != 0
+        {
+            return Err(io::Error::other("untrusted browser process ownership lock"));
+        }
+        // flock serializes recovery and holds ownership until worker cleanup settles.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self {
+            dir: dir.to_owned(),
+            _file: file,
+        })
+    }
+
+    pub(super) fn recover(&self, deadline: Instant) -> io::Result<()> {
+        recover(&self.dir, deadline)
+    }
+}
+
+impl Evidence {
+    pub(super) fn create(lock: &StateLock) -> io::Result<Self> {
+        let dir = &lock.dir;
+        let supervisor_pid = std::process::id();
+        let record = Record {
+            token: hex::encode(rand::random::<[u8; 32]>()),
+            uid: effective_uid(),
+            boot_id: fs::read_to_string(BOOT_ID)?,
+            supervisor_pid,
+            supervisor_birth: process_identity(supervisor_pid)?.birth,
+        };
+        let path = dir.join(format!("{}.json", record.token));
+        let mut temp = tempfile::NamedTempFile::new_in(dir)?;
+        serde_json::to_writer(&mut temp, &record)?;
+        temp.flush()?;
+        temp.as_file().sync_all()?;
+        temp.persist_noclobber(&path)?;
+        File::open(dir)?.sync_all()?;
+        Ok(Self { path, record })
+    }
+
+    pub(super) fn token(&self) -> &str {
+        &self.record.token
+    }
+
+    pub(super) fn settle(&self, deadline: Instant) -> io::Result<()> {
+        let entry = format!("{TOKEN_ENV}={}", self.record.token);
+        let mut empty_scan = false;
+        loop {
+            if Instant::now() >= deadline {
+                return Err(io::Error::other(
+                    "browser process ownership cleanup is unconfirmed",
+                ));
+            }
+            let mut found = false;
+            for process in fs::read_dir("/proc")? {
+                let process = process?;
+                let name = process.file_name();
+                let Some(pid) = name.to_str().and_then(|name| name.parse::<u32>().ok()) else {
+                    continue;
+                };
+                if let Some(identity) = matches_owner(pid, self.record.uid, entry.as_bytes())? {
+                    // The pidfd binds the signal to a single process even if its PID is reused.
+                    if let Some(fd) = pidfd(pid)? {
+                        if matches_owner(pid, self.record.uid, entry.as_bytes())? == Some(identity)
+                        {
+                            found = true;
+                            terminate(fd)?;
+                        }
+                    }
+                }
+            }
+            if !found && empty_scan {
+                return self.remove();
+            }
+            empty_scan = !found;
+            std::thread::sleep(POLL);
+        }
+    }
+
+    pub(super) fn remove(&self) -> io::Result<()> {
+        match fs::remove_file(&self.path) {
+            Ok(()) => File::open(self.path.parent().expect("evidence has a parent"))?.sync_all(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn recover(dir: &Path, deadline: Instant) -> io::Result<()> {
+    let boot_id = fs::read_to_string(BOOT_ID)?;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let path = entry.path();
+        if path.extension().is_none_or(|extension| extension != "json") {
+            continue;
+        }
+        let metadata = fs::symlink_metadata(&path)?;
+        if !metadata.is_file()
+            || metadata.uid() != effective_uid()
+            || metadata.mode() & 0o077 != 0
+            || metadata.len() > 4096
+        {
+            return Err(io::Error::other(
+                "untrusted browser process ownership evidence",
+            ));
+        }
+        let record: Record = serde_json::from_reader(File::open(&path)?)?;
+        let token_is_valid =
+            record.token.len() == 64 && record.token.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if record.uid != effective_uid()
+            || !token_is_valid
+            || path.file_stem().and_then(|stem| stem.to_str()) != Some(record.token.as_str())
+        {
+            return Err(io::Error::other(
+                "invalid browser process ownership evidence",
+            ));
+        }
+        let evidence = Evidence { path, record };
+        if evidence.record.boot_id != boot_id {
+            evidence.remove()?;
+            continue;
+        }
+        match process_identity(evidence.record.supervisor_pid) {
+            Ok(identity)
+                if identity.birth == evidence.record.supervisor_birth && identity.state != b'Z' =>
+            {
+                return Err(io::Error::other("browser process owner is still running"));
+            }
+            Ok(_) => {}
+            Err(error) if process_vanished(&error) => {}
+            Err(error) => return Err(error),
+        }
+        evidence.settle(deadline)?;
+    }
+    Ok(())
+}
+
+fn prepare_dir(dir: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
+    let metadata = fs::symlink_metadata(dir)?;
+    if metadata.is_dir() && metadata.uid() == effective_uid() && metadata.mode() & 0o077 == 0 {
+        return Ok(());
+    }
+    Err(io::Error::other(
+        "browser process ownership directory must be private",
+    ))
+}
+
+fn effective_uid() -> u32 {
+    // The effective uid is a property of this process and takes no arguments.
+    unsafe { libc::geteuid() }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Identity {
+    state: u8,
+    birth: u64,
+}
+
+fn process_identity(pid: u32) -> io::Result<Identity> {
+    let stat = fs::read(format!("/proc/{pid}/stat"))?;
+    let end = stat
+        .iter()
+        .rposition(|byte| *byte == b')')
+        .ok_or_else(invalid_stat)?;
+    let mut fields = stat[end + 1..]
+        .split(|byte| byte.is_ascii_whitespace())
+        .filter(|field| !field.is_empty());
+    let state = fields
+        .next()
+        .and_then(|field| field.first())
+        .copied()
+        .ok_or_else(invalid_stat)?;
+    let birth = fields
+        .nth(18)
+        .and_then(|field| std::str::from_utf8(field).ok())
+        .and_then(|field| field.parse().ok())
+        .ok_or_else(invalid_stat)?;
+    Ok(Identity { state, birth })
+}
+
+fn invalid_stat() -> io::Error {
+    io::Error::other("invalid /proc process identity")
+}
+
+fn matches_owner(pid: u32, uid: u32, entry: &[u8]) -> io::Result<Option<u64>> {
+    let owner = match fs::metadata(format!("/proc/{pid}")) {
+        Ok(metadata) => metadata.uid(),
+        Err(error) if process_vanished(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if owner != uid {
+        return Ok(None);
+    }
+    let identity = match process_identity(pid) {
+        Ok(identity) if identity.state != b'Z' => identity,
+        Ok(_) => return Ok(None),
+        Err(error) if process_vanished(&error) => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    match fs::read(format!("/proc/{pid}/environ")) {
+        Ok(env) if env.split(|byte| *byte == 0).any(|value| value == entry) => {
+            Ok(Some(identity.birth))
+        }
+        Ok(_) => Ok(None),
+        Err(error)
+            if process_vanished(&error) || error.kind() == io::ErrorKind::PermissionDenied =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn pidfd(pid: u32) -> io::Result<Option<OwnedFd>> {
+    // pidfd_open returns an owned file descriptor on success.
+    let raw = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+    if raw >= 0 {
+        return Ok(Some(unsafe { OwnedFd::from_raw_fd(raw as i32) }));
+    }
+    let error = io::Error::last_os_error();
+    if process_vanished(&error) {
+        return Ok(None);
+    }
+    Err(error)
+}
+
+fn terminate(fd: OwnedFd) -> io::Result<()> {
+    // The identity and token were read again after the pidfd was obtained.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            libc::SIGKILL,
+            std::ptr::null::<libc::siginfo_t>(),
+            0,
+        )
+    };
+    if result == 0 {
+        return Ok(());
+    }
+    let error = io::Error::last_os_error();
+    if process_vanished(&error) {
+        return Ok(());
+    }
+    Err(error)
+}
+
+fn process_vanished(error: &io::Error) -> bool {
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
+}

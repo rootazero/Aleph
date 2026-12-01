@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::manager::CompanionTabReceipt;
 use super::manager::{
     CallerIdentity, CompanionLauncher, CompanionManager, CompanionTabs, LaunchRequest, StartError,
     StopError,
@@ -16,12 +17,13 @@ use super::process::SandboxLauncher;
 use super::protocol::{CanonicalEndpoint, HttpEndpointProver};
 use crate::approval::{ActionType, ApprovalPolicy};
 use crate::browser::backend::BrowserBackend;
-use crate::browser::cdp_backend::{BrowserOperationRecord, CdpBackend};
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_backend::RemoteBrowserBackend;
+use crate::browser::remote_manager::ProfileManager;
 use crate::error::Result;
 use crate::sandbox::Sandbox;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
+use aleph_slot_api::browser::{BrowserOperation, BrowserReply};
 
 const MAX_PROGRAM_BYTES: usize = 256;
 const MAX_ARGS: usize = 32;
@@ -100,10 +102,11 @@ impl BrowserCompanionOutput {
     }
 }
 
-/// Real tab seam: the CDP backend's `open_tab_with_record` receipt.
+/// Keep the same generation available for the managed service lifetime.
 struct BackendTabs {
-    backend: Arc<dyn BrowserBackend>,
+    backend: RemoteBrowserBackend,
     profiles: Arc<ProfileManager>,
+    _demand: crate::gateway::browser_provider::BrowserProviderDemand,
 }
 
 #[async_trait]
@@ -111,22 +114,43 @@ impl CompanionTabs for BackendTabs {
     async fn open_tab(
         &self,
         url: &str,
-    ) -> std::result::Result<(String, BrowserOperationRecord), String> {
-        let cdp = self
+    ) -> std::result::Result<(String, CompanionTabReceipt), StartError> {
+        let operation = BrowserOperation::OpenTab { url: url.into() };
+        let (reply, receipt) =
+            self.backend
+                .execute_with_receipt(operation)
+                .await
+                .map_err(|error| {
+                    if matches!(
+                        error,
+                        crate::browser::error::BrowserError::ProviderOutcomeUnknown
+                    ) {
+                        StartError::OpenTabOutcomeUnknown
+                    } else {
+                        StartError::OpenTab(super::super::backend_error_text(
+                            &self.profiles,
+                            &error,
+                        ))
+                    }
+                })?;
+        let (BrowserReply::OpenTab { value }, Some(receipt)) = (reply, receipt) else {
+            return Err(StartError::OpenTab(
+                "CDP did not return an operation receipt".into(),
+            ));
+        };
+        let lease = self
             .backend
-            .as_any()
-            .downcast_ref::<CdpBackend>()
-            .ok_or_else(|| "the profile is not CDP-backed; no operation receipt".to_owned())?;
-        cdp.open_tab_with_record(url)
+            .provider_lease()
             .await
-            .map_err(|e| super::super::backend_error_text(&self.profiles, &e))
+            .map_err(|error| StartError::OpenTab(error.to_string()))?;
+        Ok((value, CompanionTabReceipt::Provider { lease, receipt }))
     }
 
     async fn close_tab(&self, tab_id: &str) -> std::result::Result<(), String> {
         self.backend
             .close_tab(tab_id)
             .await
-            .map_err(|e| super::super::backend_error_text(&self.profiles, &e))
+            .map_err(|error| super::super::backend_error_text(&self.profiles, &error))
     }
 }
 
@@ -231,38 +255,40 @@ impl AlephTool for BrowserCompanionTool {
 
     async fn call(&self, args: Self::Args) -> Result<Self::Output> {
         match args.action {
-            CompanionAction::Start => Ok(self.start(&args).await),
+            CompanionAction::Start => self.start(&args).await,
             CompanionAction::Status | CompanionAction::Stop => Ok(self.inspect(&args).await),
         }
     }
 }
 
 impl BrowserCompanionTool {
-    async fn start(&self, args: &BrowserCompanionArgs) -> BrowserCompanionOutput {
+    async fn start(&self, args: &BrowserCompanionArgs) -> Result<BrowserCompanionOutput> {
         if crate::sandbox::context::current_exec_workspace_binding()
             .is_some_and(|workspace| workspace.is_owned_worktree())
         {
-            return BrowserCompanionOutput::fail(
+            return Ok(BrowserCompanionOutput::fail(
                 "a new browser companion cannot outlive an owned worktree",
-            );
+            ));
         }
         let request = match build_request(args) {
             Ok(r) => r,
-            Err(message) => return BrowserCompanionOutput::fail(message),
+            Err(message) => return Ok(BrowserCompanionOutput::fail(message)),
         };
         let Some(owner) = CallerIdentity::capture() else {
-            return BrowserCompanionOutput::fail("no session or run in scope");
+            return Ok(BrowserCompanionOutput::fail("no session or run in scope"));
         };
         // Unsupported hosts / unconfigured publication fail before any card.
         if let Err(error) = self.manager.preflight() {
-            return BrowserCompanionOutput::fail(error.to_string());
+            return Ok(BrowserCompanionOutput::fail(error.to_string()));
         }
         let endpoint = request.endpoint.as_string();
         // Private networks stay denied by default (managed companions have no
         // exemption); a loopback endpoint needs the operator's explicit
         // `block_private = false`.
         if let Err(violation) = self.profiles.check_navigation(&endpoint).await {
-            return BrowserCompanionOutput::fail(format!("Blocked: {violation}"));
+            return Ok(BrowserCompanionOutput::fail(format!(
+                "Blocked: {violation}"
+            )));
         }
         if let Some(message) = super::super::check_browser_approval(
             self.approval_policy.as_ref(),
@@ -272,43 +298,52 @@ impl BrowserCompanionTool {
         )
         .await
         {
-            return BrowserCompanionOutput::fail(message);
+            return Ok(BrowserCompanionOutput::fail(message));
         }
         let profile = match super::super::resolve_caller_profile(&self.profiles, &args.profile) {
             Ok(p) => p,
             Err(e) => {
-                return BrowserCompanionOutput::fail(super::super::backend_error_text(
-                    &self.profiles,
-                    &e,
+                return Ok(BrowserCompanionOutput::fail(
+                    super::super::backend_error_text(&self.profiles, &e),
                 ))
             }
         };
-        if let Err(e) = self.profiles.prepare_engine(&profile, None).await {
-            return BrowserCompanionOutput::fail(super::super::backend_error_text(
-                &self.profiles,
-                &e,
-            ));
-        }
-        let backend = match super::super::backend_for_key(&self.profiles, &profile) {
-            Ok(b) => b,
-            Err(e) => {
-                return BrowserCompanionOutput::fail(super::super::backend_error_text(
-                    &self.profiles,
-                    &e,
+        let backend = match self.profiles.remote_backend(&profile) {
+            Ok(backend) => backend,
+            Err(error) => {
+                return Ok(BrowserCompanionOutput::fail(
+                    super::super::backend_error_text(&self.profiles, &error),
                 ))
             }
         };
-        if backend.as_any().downcast_ref::<CdpBackend>().is_none() {
-            return BrowserCompanionOutput::fail(
-                "browser_companion needs a CDP-backed profile; nothing was launched",
-            );
+        match backend.prepare_engine(None).await {
+            Ok(Some(_)) => {}
+            Ok(None) => {
+                return Ok(BrowserCompanionOutput::fail(
+                    "browser_companion needs a CDP-backed profile; nothing was launched",
+                ))
+            }
+            Err(error) => {
+                return Ok(BrowserCompanionOutput::fail(
+                    super::super::backend_error_text(&self.profiles, &error),
+                ))
+            }
         }
+        let demand = match backend.demand().await {
+            Ok(demand) => demand,
+            Err(error) => {
+                return Ok(BrowserCompanionOutput::fail(
+                    super::super::backend_error_text(&self.profiles, &error),
+                ))
+            }
+        };
         let tabs = Arc::new(BackendTabs {
             backend,
-            profiles: Arc::clone(&self.profiles),
+            profiles: self.profiles.clone(),
+            _demand: demand,
         });
         match self.manager.start(owner, request, tabs).await {
-            Ok((id, endpoint)) => BrowserCompanionOutput {
+            Ok((id, endpoint)) => Ok(BrowserCompanionOutput {
                 success: true,
                 companion_id: Some(id),
                 state: Some("running".into()),
@@ -316,11 +351,21 @@ impl BrowserCompanionTool {
                 message: Some(
                     "Companion running; its page is published for explicit viewing.".into(),
                 ),
-            },
-            Err(error @ StartError::Unsupported(_)) => {
-                BrowserCompanionOutput::fail(error.to_string())
+            }),
+            Err(StartError::OpenTabOutcomeUnknown) => {
+                Err(crate::error::AlephError::ToolOutcomeUnknown {
+                    name: "browser_companion".into(),
+                })
             }
-            Err(error) => BrowserCompanionOutput::fail(error.to_string()),
+            Err(StartError::RollbackIncomplete { cause, reap })
+                if matches!(*cause, StartError::OpenTabOutcomeUnknown) =>
+            {
+                tracing::warn!(%reap, "companion rollback cleanup unconfirmed after ambiguous browser tab open");
+                Err(crate::error::AlephError::ToolOutcomeUnknown {
+                    name: "browser_companion".into(),
+                })
+            }
+            Err(error) => Ok(BrowserCompanionOutput::fail(error.to_string())),
         }
     }
 
