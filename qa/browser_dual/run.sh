@@ -462,11 +462,17 @@ fi
 say "start server (cwd=$CWD)"
 (cd "$CWD" && env ${SERVER_ENV[@]+"${SERVER_ENV[@]}"} "$BIN" start) >"$QA_ROOT/server.log" 2>&1 &
 SERVER_PID=$!
+health_url="http://127.0.0.1:$GATEWAY_PORT/health"
 for _ in $(seq 1 90); do
-  curl -sf -o /dev/null "http://127.0.0.1:$GATEWAY_PORT/health" && break
+  curl -sf --max-time 2 -o /dev/null "$health_url" && break
   kill -0 "$SERVER_PID" 2>/dev/null || { echo "server died"; tail -40 "$QA_ROOT/server.log"; exit 1; }
   sleep 1
 done
+if ! curl -sf --max-time 2 -o /dev/null "$health_url"; then
+  echo "Gateway health check timed out on port $GATEWAY_PORT" >&2
+  tail -40 "$QA_ROOT/server.log" >&2
+  exit 1
+fi
 echo "gateway up on $GATEWAY_PORT"
 
 say "drive: $STAGE"
