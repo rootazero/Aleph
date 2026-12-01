@@ -1,0 +1,46 @@
+[
+  {
+    "revision": "7905a969fc1e85ce78ea5315b6f570512d565e77",
+    "removal_slice": "browser-viewer",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/browser_viewer",
+    "paths": [
+      "interfaces/webchat/src/platform/wide/views/browser/model.rs",
+      "interfaces/webchat/src/platform/wide/views/browser/session.rs",
+      "interfaces/webchat/src/platform/wide/views/browser/transport.rs"
+    ]
+  },
+  {
+    "revision": "01cda43e46aed284dc274990896265c3f26f6361",
+    "removal_slice": "canvas-operations",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/canvas_ops.rs",
+    "paths": ["interfaces/webchat/src/platform/wide/views/canvas/ops.rs"]
+  },
+  {
+    "revision": "5b9638fe913098073bd872f4b92106f5300edb37",
+    "removal_slice": "terminal",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/terminal",
+    "paths": [
+      "interfaces/webchat/tabs/terminal-ui/src/history.rs",
+      "interfaces/webchat/tabs/terminal-ui/src/host.rs",
+      "interfaces/webchat/tabs/terminal-ui/src/keymap.rs",
+      "interfaces/webchat/tabs/terminal-ui/src/recovery.rs",
+      "interfaces/webchat/tabs/terminal-ui/src/render.rs",
+      "interfaces/webchat/tabs/terminal-ui/src/session.rs",
+      "interfaces/webchat/tabs/terminal-ui/src/tabs.rs"
+    ]
+  },
+  {
+    "revision": "055747e46260d371093276dd75c8cb14d23f09a8",
+    "removal_slice": "system-alerts",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/alerts.rs",
+    "paths": [
+      "interfaces/webchat/src/components/sidebar/types.rs",
+      "interfaces/webchat/src/context.rs",
+      "interfaces/webchat/src/state/notifications.rs"
+    ]
+  }
+]
