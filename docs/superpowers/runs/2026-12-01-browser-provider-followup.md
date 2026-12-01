@@ -58,6 +58,8 @@ NSH 0.7.2 在 Hyprland 真机上验证了两份发布包。初版 `Aleph-26.9.1-
 
 The NSH 0.7.2 archives each launched from the extracted release on a real Hyprland desktop. The harness identified the bundled Gateway and Browser Provider, opened a page in Chromium, read its snapshot, and observed `Cold`, `Ready`, then `Disabled` after config reload with zero Browser processes. The compact Gateway also passed real CDP tools, managed tools, both Browser and Auto PDF rendering, Chrome DevTools MCP Existing Session, CDP-to-Obscura switching, and live Viewer closure on target destruction. [Linux desktop harness](../../../qa/browser_provider/verify_nsh_linux.py)
 
+另外使用同一紧凑 Gateway 与重新构建的退出修复版 Browser Provider，重新跑通上述六个真实场景。 / The same six cases also passed using the measured compact Gateway with a newly built Browser Provider containing the Viewer release fix.
+
 ## macOS desktop package / macOS 桌面包
 
 在 Apple Silicon Mac 上使用 NSH 0.7.2 构建 `Aleph-26.9.1-macos-aarch64.tar.gz`，SHA-256 为 `8094158f08e94a518d07f6e145f20ace75f11147ea42a596318ac6c635587dcd`。验证了本地 ad-hoc 签名、四个 Provider 的独立签名、协议和 SHA-256，并比对归档与包内文件。将应用复制到正常用户安装路径后，实机看到 NSH 主窗口和包内 Gateway，首次空闲时 Browser Provider 未启动。通过原生菜单执行 **Quit Aleph and Stop Server** 后，确认包内 Gateway 退出并释放监听端口。Browser Provider SHA-256 为 `e865c46b4d4594fbbce309881f5b64f9f994591f81a4e580c86696c6d4c305b7`。
@@ -75,6 +77,10 @@ The first managed-companion run stopped while Seatbelt loaded the generated prof
 含端口限制及 Darwin 进程组修复的第二份原生包 SHA-256 为 `51d3ee9185d3fda60998b9643efb64eca3fe784bf6a82933aefa85a6338d0f85`。包内 Gateway 完成真实 Chrome、快照和停用。托管伴侣通过实际 Agent 工具、单次审批及设备配对启动。Playwright Viewer 收到帧，随后用户接管并点击，沙箱内的服务计数恰好增加一次，最后用户交回控制。退出后确认 Gateway、Provider、伴侣、私有 Chrome 和监听端口全部清理。Gateway 日志仍报告标签页关闭未确认，桌面退出菜单也有一次超时。前者来自最后一个 Viewer 断开时留下的目标控制墓碑，后者来自 Cron 等待下一次轮询。 [Viewer 解绑](../../../crates/aleph-browser-provider/src/browser/live/mod.rs) · [Cron 退出](../../../src/tasks/cron/service/timer.rs)
 
 The second native archive with port confinement and Darwin process-group cleanup repeated the real Chrome snapshot and disable cycle. The managed companion started through an Agent tool with one-time approval and device pairing. The Playwright Viewer received a frame. The user then took control, clicked once, and ceded control. The sandboxed service counted exactly one click. The Gateway, Provider, companion, private Chrome and listener were all absent after exit. Gateway still reported an unconfirmed tab close, and the native Quit menu timed out in one run. The trace showed a target-control tombstone left by detaching the last Viewer and a separate Cron delay until the next polling interval.
+
+退出修复让最后一个 Viewer 断开时释放控制权，使仍存活的标签页可继续由 Agent 使用和关闭。Cron 的睡眠现在可被退出信号唤醒。Linux Gateway 编译检查通过，Browser Provider 发布版单测串行执行为 1,089 通过、4 忽略。单独编译当前 Cron `state.rs` 和 `timer.rs` 并链接发布版依赖，7 项定向测试均通过，其中包括睡眠中的定时器退出时没有派发任务的回归。 [Viewer 回归](../../../crates/aleph-browser-provider/src/browser/live/tests.rs) · [Cron 回归](../../../src/tasks/cron/service/timer.rs)
+
+The shutdown fix releases control when the last Viewer disconnects, so the Agent can still use and close a live tab. A shutdown signal now wakes the sleeping Cron timer. The Linux Gateway compile check passed, and the serial release-mode Browser Provider suite returned 1,089 passes and four ignored tests. Compiling the current Cron state and timer sources in isolation against release dependencies gave seven passes, including the regression that shuts down the sleeping timer without dispatching a job.
 
 ## Windows desktop package / Windows 桌面包
 
