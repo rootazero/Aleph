@@ -50,6 +50,7 @@ pub(crate) struct ExternalServerConfig {
 pub(crate) struct Tool {
     pub name: String,
     pub description: String,
+    pub accepts_page_id: bool,
 }
 
 struct Connection {
@@ -149,9 +150,17 @@ impl McpClient {
                     return Vec::new();
                 }
             };
-            tools.extend(page.tools.into_iter().map(|tool| Tool {
-                name: format!("{}:{}", connection.name, tool.name),
-                description: tool.description.unwrap_or_default(),
+            tools.extend(page.tools.into_iter().map(|tool| {
+                Tool {
+                    name: format!("{}:{}", connection.name, tool.name),
+                    description: tool.description.unwrap_or_default(),
+                    accepts_page_id: tool
+                        .input_schema
+                        .as_ref()
+                        .and_then(|schema| schema.get("properties"))
+                        .and_then(|properties| properties.get("pageId"))
+                        .is_some(),
+                }
             }));
             match page.next_cursor {
                 Some(cursor) if seen.insert(cursor.clone()) => params = json!({"cursor": cursor}),
