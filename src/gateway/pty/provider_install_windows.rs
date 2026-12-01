@@ -33,7 +33,6 @@ struct LocalAllocation(*mut c_void);
 
 // SAFETY: The pointer uniquely owns process-local memory returned by Windows.
 // Moving the owner preserves its address, and LocalFree has no thread affinity.
-// The allocation is not shared across threads.
 unsafe impl Send for LocalAllocation {}
 
 impl Drop for LocalAllocation {
@@ -48,6 +47,15 @@ pub(super) struct Trust {
     installer: LocalAllocation,
     operator_install: bool,
 }
+
+// SAFETY: `Trust` is only read after `for_server` returns: `allows` compares
+// SIDs with the thread-safe IsValidSid/IsWellKnownSid/EqualSid calls and
+// `operator_sid` reads the immutable TOKEN_USER bytes that `for_server` filled
+// in. Neither field is mutated once the value is shared, so concurrent
+// validation of the same trust boundary observes the same bytes. The
+// allocations are released only in `Drop`, which requires unique ownership, so
+// sharing the trust boundary cannot free memory under a live reader.
+unsafe impl Sync for Trust {}
 
 impl Trust {
     pub(super) fn for_server(file: &File) -> io::Result<Self> {
