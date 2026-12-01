@@ -21,4 +21,32 @@ All eight browser scenarios exited `0`. The root scenarios verified `307`, `Cach
 | Proxy / 390 px | `402345f764633802c7ffa7b8a96c64fa6763afb1182e6dfad349e6f5eea156e4` | `90e73080d804755420c2ef1f34e9872cd47e7ceeba277f7e81475b0b39e777ba` |
 | Proxy / 1100 px | `a6e037f56ebed6539197fd1a256ed5f5d0b4e6e64bce8313550de9eab4f911e9` | `e27a3a55f93c11e03ffd2d9f767b1f411cd407380169204a45d354705f6ef2f3` |
 
-这组证据对应显式启用的候选根入口。旧书签的逐条业务结果、保留消费者的生命周期和切换后实装回退分别见 S6 计划。 / These results cover the explicitly enabled candidate root. Per-bookmark effects, retained consumer lifecycles, and installed rollback after the default changes are tracked in the S6 plan.
+## 正式书签与兼容入口 / Formal bookmarks and compatibility entries
+
+同一个 Core 和 Web 包又从正式根入口运行四组 Chromium。每组实际请求 16 条精确书签、32 条查询参数或尾斜杠变体和 10 条继续由 Leptos 提供的入口。16 条精确书签均以 `307` 和 `Cache-Control: no-store` 到达对应片段。变体和兼容入口均返回 `200`，加载旧 Panel。兼容入口包括 `/more`、`/more/alerts`、`/dashboard/overview`、`/settings/plugins`、`/chat`、`/projects`、`/extensions`、`/terminal`、`/viewer/browser` 和模块化 `/panel/...` 路径。业务读写和历史通过各切片回执单独验证。
+
+Four additional Chromium runs used the formal root with the same Core and Web package. Each requested 16 exact bookmarks, 32 query or trailing-slash variants and 10 entries still served by Leptos. All exact bookmarks returned a `307` with `Cache-Control: no-store` and the expected fragment. Each variant and compatibility entry returned `200` and loaded the legacy Panel. Individual slice receipts cover business effects and browser history.
+
+| TLS / 视口 / Viewport | 58 条请求报告 / Route report SHA-256 |
+|---|---|
+| Native / 390 px | `6adda03806226c3655dfd590d369b4e8a9be7c846d272cb6957526c7fd6e4a9d` |
+| Native / 1100 px | `9606d4fe7345085eda5770841bd34f3abbd983f9cf20c80a0351bd4cb3cef50c` |
+| Proxy / 390 px | `e38c054bb256733ed2c648c3c9b4a81e411e3c28e679486a226934f5f97c8a41` |
+| Proxy / 1100 px | `fb2bb2e2b6c8106d93492e9e12134ce26c244ba9bd9b35204b710fbd01563c56` |
+
+## 同源 macOS 归档和保留消费者 / Same-source macOS archive and retained consumers
+
+macOS 归档从隔离目录启动，严格校验外层与嵌套签名。本机原生窗口通过随包 IPC 显示已连接的 Overview。菜单退出回收了随包 Core、监听与 socket。Viewer 在启用候选根入口的同一个 Core 上通过受信反代验证画面和绑定目标关闭。DOM 消费页加载包含 `a866918b6` 修复的模块化客户端，管理页使用随 Core 提供的旧资源。实际停用和移除各卸载一次，随后 4.5 秒停止读取，刷新无发布声明。首次复测夹具用了旧模块化 Wasm，只观察到初次快照。替换为正确构建后全程退出 `0`。
+
+The isolated macOS archive passed deep, strict signature verification. The native window displayed the connected Overview through bundled IPC, and the quit menu reaped the bundled Core, listener and socket. Viewer verified frames and bound-target teardown through the trusted proxy on the same Core with the candidate root enabled. The DOM consumer used the modular client with the `a866918b6` fix, and the management page used the bundled legacy assets. Disabling and removing the plugin each unmounted it once, stopped reads for 4.5 seconds, and left no published declaration after reload. The first retry used an older modular Wasm and observed only the initial snapshot. The corrected run exited `0`.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| macOS archive | `ef911952d4ebdc5446f0f84ba55cbda44041025d65743d50edba86c53c0fe54a` |
+| macOS Core after bundle sealing | `a551b3e71525aa62bec6c3771e44167932d7356b3f30292224bc1b45de627e76` |
+| macOS native report | `f8021628c9a187b0b6e88e2c0e27629ec6e080a8947fc491c30c31cb7fd0cb36` |
+| Viewer lifecycle transcript | `54598a691b0a10fb0af0195d51bfa8e578aa33e7d4973f944466d73d799e522f` |
+| Corrected DOM lifecycle report | `7a8b950cd8e2a4280e607cf7946bebfbde70040e176b6f398eea991e0d16ddab` |
+| Corrected DOM snapshot transcript | `36efa5673a1c95e51e5cf00eb94a58f3bb7db665d9e0a510dd3cb5fcfa44f751` |
+
+这组证据对应显式启用的候选根入口。切换后的实装回退见 S6 计划。 / These results cover the explicitly enabled candidate root. Installed rollback after the default changes is tracked in the S6 plan.
