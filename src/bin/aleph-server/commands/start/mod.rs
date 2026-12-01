@@ -1688,7 +1688,7 @@ async fn start_server_body(
             (&app_config.read().await.policies.computer_use).into(),
         ),
     );
-    alephcore::config::live_apply::install_computer_use_provider(computer_use_provider.clone());
+    alephcore::install_computer_use_provider(computer_use_provider.clone());
     startup_resources.install_computer_use(computer_use_provider.clone());
     let agent_result = register_agent_handlers(
         &mut server,
