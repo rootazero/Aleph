@@ -1,6 +1,6 @@
 # Loop core roadmap / 循环核心分级路线图
 
-**Status / 状态:** G1–G8 已由用户批准（2026-12-01）；G9、G10 为批准后的增补，待批准。G1–G8 approved; G9 and G10 are an amendment pending approval.
+**Status / 状态:** G1–G10 已由用户批准（2026-12-01）。Approved. 实施计划按阶段编写：阶段 0–1 见 `docs/superpowers/plans/2026-12-01-loop-core-stage-0-1.md`。
 Baseline / 基线 `9eafe4f89`, branch `loop-core`. 参考 pi `8d91521bf`（`packages/agent/src/agent-loop.ts`、`packages/durable`）。
 下文问题均来自读源码，尚未用测试复现；每阶段先写失败测试，复现不了的条目撤销并记录。 / Findings come from reading source. Each stage starts with a failing test; a finding that does not reproduce is withdrawn and recorded.
 
