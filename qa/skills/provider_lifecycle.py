@@ -42,6 +42,8 @@ def configure(root, port, model_port, count):
             + "Synthetic skill instructions for memory measurement.\n" * 30,
             encoding="utf-8",
         )
+        if index == 0:
+            (directory / "reference.md").write_text("SKILLS_QA_LEASED_RESOURCE\n", encoding="utf-8")
     config.write_text(f'''[gateway]
 host = "{HOST}"
 port = {port}
@@ -196,6 +198,8 @@ async def measure(root, gateway, companion, count, lifecycle):
                         status = await rpc.result("skills.status")
                         assert status["catalog"] == "dormant", status
                         assert status["provider"]["state"] == "Cold", status
+                        commands = await rpc.result("commands.list")
+                        assert all(command["name"] != "skills-qa" for command in commands["commands"])
                         assert not skill_children(process.pid)
                     result["cold"] = await sample(process.pid)
                     result["first_turn_ms"] = await chat(rpc, fixture, "First Skills QA turn", True)
@@ -208,6 +212,23 @@ async def measure(root, gateway, companion, count, lifecycle):
                         refresh = await rpc.result("skills.refresh")
                         assert any(row["id"] == "skills-qa" for row in refresh["skills"]), refresh
                         if lifecycle:
+                            commands = await rpc.result("commands.list")
+                            assert any(command["name"] == "skills-qa" for command in commands["commands"]), commands
+                            listed = await rpc.result("tools.invoke", {
+                                "tool_name": "skill_list", "arguments": {},
+                            })
+                            assert "skills-qa" in json.dumps(listed), listed
+                            read = await rpc.result("tools.invoke", {
+                                "tool_name": "skill_read", "arguments": {"skill_id": "skills-qa"},
+                            })
+                            assert "Synthetic skill instructions" in json.dumps(read), read
+                            resource = await rpc.result("tools.invoke", {
+                                "tool_name": "skill_read", "arguments": {
+                                    "skill_id": "skills-qa", "file_name": "reference.md",
+                                },
+                            })
+                            assert "SKILLS_QA_LEASED_RESOURCE" in json.dumps(resource), resource
+                            result["explicit_skill_tools"] = True
                             await patch(rpc, provider_revision="missing-revision")
                             rejected = await rpc.result("skills.status")
                             assert rejected["provider"]["selected_revision"] == "qa-v1", rejected
@@ -221,6 +242,8 @@ async def measure(root, gateway, companion, count, lifecycle):
                         assert TARGET in disabled["live_applied"], disabled
                         status = await rpc.result("skills.status")
                         assert status["catalog"] == "disabled", status
+                        commands = await rpc.result("commands.list")
+                        assert all(command["name"] != "skills-qa" for command in commands["commands"])
                         assert not skill_children(process.pid)
                         assert not Path(f"/proc/{running[0]}").exists()
                         result["disabled"] = await sample(process.pid)

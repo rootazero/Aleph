@@ -7,7 +7,7 @@ use crate::domain::skill::{SkillContent, SkillManifest};
 use crate::routing::session_key::SessionKey;
 use crate::skill::eligibility::EligibilityService;
 use crate::skill::snapshot::SkillSnapshot;
-use crate::skill::usage::{sidecar_dir_for_manifest, SkillState, UsageStore};
+use crate::skill::usage::{SkillState, UsageStore, sidecar_dir_for_manifest};
 
 use super::{
     SkillAccess, SkillCatalog, SkillContext, SkillEntry, SkillProviderError, SkillsProvider,
@@ -199,6 +199,23 @@ impl SkillTurn {
         let config = existing.load_or_cached_config_value().await;
         let overrides = existing.inner.config.read().await.clone();
         let evaluate = EligibilityService::new();
+        let names = if catalog
+            .entries
+            .iter()
+            .any(|entry| entry.summary.metadata.primary_env.is_some())
+        {
+            tokio::task::spawn_blocking(|| {
+                crate::gateway::security::SharedTokenManager::global()
+                    .and_then(|vault| vault.list_secret_names().ok())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect::<std::collections::HashSet<_>>()
+            })
+            .await
+            .unwrap_or_default()
+        } else {
+            Default::default()
+        };
         let mut usage = HashMap::new();
         let mut snapshot = SkillSnapshot {
             version: catalog.revision,
@@ -208,9 +225,15 @@ impl SkillTurn {
         for entry in &catalog.entries {
             let mut metadata = entry.summary.metadata.clone();
             let override_entry = overrides.entries.get(metadata.id.as_str());
+            let credential = super::super::management::SkillCredential::for_entry(entry)
+                .filter(|credential| credential.in_names(&names));
             if override_entry.is_some_and(|entry| entry.enabled == Some(false))
                 || !evaluate
-                    .evaluate_spec(&metadata.eligibility, &config)
+                    .evaluate_spec_with_env(&metadata.eligibility, &config, |name| {
+                        credential
+                            .as_ref()
+                            .is_some_and(|credential| credential.variable == name)
+                    })
                     .is_eligible()
             {
                 continue;

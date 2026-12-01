@@ -126,14 +126,23 @@ impl SkillPreprocessContext {
         skill_dir: PathBuf,
         consent: Arc<ShellHookConsent>,
     ) -> Self {
+        Self::for_manifest_read_with_credential(manifest, skill_dir, consent, None)
+    }
+
+    pub(crate) fn for_manifest_read_with_credential(
+        manifest: &Path,
+        skill_dir: PathBuf,
+        consent: Arc<ShellHookConsent>,
+        credential: Option<super::management::SkillCredential>,
+    ) -> Self {
         let shell: Box<dyn InlineShell> =
             match crate::tools::turn_context::current_inline_shell_refusal() {
                 Some(reason) => Box::new(Withheld(reason)),
-                None => Box::new(SkillShell::for_manifest(
-                    manifest,
-                    skill_dir.clone(),
-                    consent,
-                )),
+                None => {
+                    let mut shell = SkillShell::for_manifest(manifest, skill_dir.clone(), consent);
+                    shell.credential = credential;
+                    Box::new(shell)
+                }
             };
         Self::new(skill_dir, shell)
     }
@@ -313,6 +322,7 @@ pub struct SkillShell {
     /// The run's directory (`CLAUDE_PROJECT_DIR`); `None` outside a run.
     run_dir: Option<PathBuf>,
     consent: Arc<ShellHookConsent>,
+    credential: Option<super::management::SkillCredential>,
 }
 
 impl SkillShell {
@@ -351,6 +361,7 @@ impl SkillShell {
             plugin,
             run_dir: crate::sandbox::context::current_exec_workspace(),
             consent,
+            credential: None,
         }
     }
 }
@@ -412,7 +423,22 @@ impl InlineShell for SkillShell {
                     .await,
             );
         }
-        run_inline_process(cmd, command).await
+        let Some(credential) = self.credential.clone() else {
+            return run_inline_process(cmd, command).await;
+        };
+        let variable = credential.variable.clone();
+        let Some(secret) = tokio::task::spawn_blocking(move || credential.read())
+            .await
+            .map_err(|error| format!("skill credential lookup failed: {error}"))?
+        else {
+            return run_inline_process(cmd, command).await;
+        };
+        command.env(variable, secret.expose());
+        let redact = |output: String| output.replace(secret.expose(), "[redacted]");
+        run_inline_process(cmd, command)
+            .await
+            .map(&redact)
+            .map_err(redact)
     }
 }
 
