@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { chromium } = require('@playwright/test');
+const { chromium, expect } = require('@playwright/test');
 
 const fixture = JSON.parse(fs.readFileSync(0, 'utf8'));
 const isExchange = (response) => new URL(response.url()).pathname === '/v1/session'
@@ -75,6 +75,47 @@ async function verifyDashboardBookmarks(page) {
   return results;
 }
 
+async function verifyPrimaryBookmark(page, route) {
+  const definitions = {
+    '/agents/': ["#/agents", () => page.getByRole('button', { name: 'Refresh agents', exact: true }), 'agents.list'],
+    '/teams/': ["#/teams", () => page.getByText('No teams', { exact: true }), 'teams.list'],
+    '/chat/': ["#/chat", () => page.getByPlaceholder('Message Aleph'), 'panel.capabilities.snapshot'],
+    '/dashboard/': ["#/dashboard/overview", () => page.getByText('Gateway: healthy', { exact: true }), 'health'],
+    '/projects/': ["#/projects", () => page.getByText('No visible projects.', { exact: true }), 'projects.list'],
+    '/settings/': ["#/settings", () => page.getByText('Appearance', { exact: true }).first(), 'panel.capabilities.snapshot'],
+  };
+  const [hash, visible, method] = definitions[route];
+  const results = [];
+  const paths = [];
+  page.on('request', request => paths.push(new URL(request.url()).pathname));
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== '/v1/ws') return;
+    const pending = new Set();
+    socket.on('framesent', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const message = JSON.parse(payload.subarray(4));
+      if (message.method === method) pending.add(message.id);
+    });
+    socket.on('framereceived', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const message = JSON.parse(payload.subarray(4));
+      if (pending.delete(message.id)) results.push(message.error ?? null);
+    });
+  });
+  await page.goto(`${fixture.origin}${route}`);
+  await page.waitForURL(`${fixture.origin}/v1/panel/${hash}`);
+  await visible().waitFor();
+  await expect.poll(() => results.length).toBeGreaterThanOrEqual(1);
+  const beforeReload = results.length;
+  await page.reload();
+  await visible().waitFor();
+  await expect.poll(() => results.length).toBeGreaterThan(beforeReload);
+  assert(results.every(result => result === null));
+  assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+  assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
+  return { route, method, successfulReplies: results.length, visibleAfterReload: true, legacyAssets: 0 };
+}
+
 (async () => {
   const browser = await chromium.launch({
     channel: 'chrome', args: [`--ignore-certificate-errors-spki-list=${fixture.spki}`],
@@ -97,6 +138,19 @@ async function verifyDashboardBookmarks(page) {
       fs.writeFileSync(path.join(fixture.out, 'report.json'), JSON.stringify({
         width: fixture.width, transport: fixture.transport, dashboard,
       }, null, 2));
+      return;
+    }
+    if (fixture.primaryBookmark) {
+      try {
+        const report = { bookmark: await verifyPrimaryBookmark(first.page, fixture.primaryBookmark) };
+        fs.writeFileSync(path.join(fixture.out, 'report.json'), JSON.stringify({
+          width: fixture.width, transport: fixture.transport, ...report,
+        }, null, 2));
+      } catch (error) {
+        console.error(`Bookmark URL: ${first.page.url()}`);
+        console.error(`Visible Panel: ${(await first.page.locator('body').innerText()).slice(0, 2000)}`);
+        throw error;
+      }
       return;
     }
     const conflict = await openBookmark(paired, fixture.legacy);

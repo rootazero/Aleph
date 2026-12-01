@@ -49,7 +49,7 @@ export type PanelRoute =
   | { section: DashboardSection }
   | { community: string }
   | { module: "aleph:memory-nebula" | "aleph:projects"; view?: "table" }
-  | { module: "aleph:chat" | "aleph:sessions" | "aleph:terminal" };
+  | { module: "aleph:agents" | "aleph:chat" | "aleph:sessions" | "aleph:teams" | "aleph:terminal" };
 
 /**
  * A command in the palette, with an optional default key. Module commands

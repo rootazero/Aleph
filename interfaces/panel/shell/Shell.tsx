@@ -51,8 +51,9 @@ function readWebRoute(route: unknown): WebRoute | null {
   const community = (route as { community?: unknown } | null)?.community;
   if (typeof community === "string" && PanelModel.communityKey(community)) return { community };
   const value = route as { module?: unknown; view?: unknown } | null;
-  if ((value?.module === "aleph:projects" || value?.module === "aleph:chat"
-    || value?.module === "aleph:sessions" || value?.module === "aleph:terminal") && value.view === undefined) {
+  if ((value?.module === "aleph:agents" || value?.module === "aleph:chat"
+    || value?.module === "aleph:projects" || value?.module === "aleph:sessions"
+    || value?.module === "aleph:teams" || value?.module === "aleph:terminal") && value.view === undefined) {
     return { module: value.module };
   }
   if (value?.module === "aleph:memory-nebula" && (value.view === undefined || value.view === "table")) {

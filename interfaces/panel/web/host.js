@@ -43,12 +43,14 @@ const SETTINGS_ROUTES = new Map(SETTINGS_SECTIONS.map((section) => [
 ]));
 const SETTINGS_PATHS = new Map([...SETTINGS_ROUTES].map(([path, section]) => [section, path]));
 const MODULE_ROUTES = new Map([
+  ["#/agents", { module: "aleph:agents" }],
   ["#/chat", { module: "aleph:chat" }],
   ["#/chat/history", { module: "aleph:sessions" }],
   ["#/dashboard/memory", { module: "aleph:memory-nebula", view: "table" }],
   ["#/memory", { module: "aleph:memory-nebula" }],
   ["#/memory?view=table", { module: "aleph:memory-nebula", view: "table" }],
   ["#/projects", { module: "aleph:projects" }],
+  ["#/teams", { module: "aleph:teams" }],
   ["#/terminal", { module: "aleph:terminal" }],
 ]);
 const HEADER_BYTES = 4;

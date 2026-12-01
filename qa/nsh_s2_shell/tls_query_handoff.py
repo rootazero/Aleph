@@ -20,7 +20,12 @@ def main():
     parser.add_argument('out', type=Path)
     parser.add_argument('transport', choices=('native', 'proxy'))
     parser.add_argument('width', type=int, choices=(390, 1100))
-    parser.add_argument('--dashboard-bookmarks', action='store_true')
+    parser.add_argument('--external-assets', action='store_true',
+                        help='use the supplied NSH Web package in place of the embedded package')
+    scenarios = parser.add_mutually_exclusive_group()
+    scenarios.add_argument('--dashboard-bookmarks', action='store_true')
+    scenarios.add_argument('--primary-bookmark',
+                           choices=('/agents/', '/chat/', '/dashboard/', '/projects/', '/settings/', '/teams/'))
     args = parser.parse_args()
     server, web, out = (path.resolve() for path in (args.server, args.web, args.out))
     out.mkdir(parents=True)
@@ -33,10 +38,11 @@ def main():
         env = dict(os.environ, HOME=str(home), ALEPH_HOME=str(aleph), NO_PROXY='localhost,127.0.0.1')
         port = fixture_port()
         write_config(aleph, port, web, reverse_proxy=args.transport == 'proxy',
-                     preview_bookmarks=args.dashboard_bookmarks)
-        config = aleph / 'config.toml'
-        config.write_text(''.join(line for line in config.read_text().splitlines(keepends=True)
-                                  if not line.startswith('panel_web_dir =')))
+                     preview_bookmarks=bool(args.dashboard_bookmarks or args.primary_bookmark))
+        if not args.external_assets:
+            config = aleph / 'config.toml'
+            config.write_text(''.join(line for line in config.read_text().splitlines(keepends=True)
+                                      if not line.startswith('panel_web_dir =')))
         with (out / 'gateway.log').open('w') as log:
             gateway = Gateway(server, root, env, port, log)
             proxy = None
@@ -64,6 +70,7 @@ def main():
                     'width': args.width,
                     'transport': args.transport,
                     'dashboardBookmarks': args.dashboard_bookmarks,
+                    'primaryBookmark': args.primary_bookmark,
                 }
                 subprocess.run(['node', str(Path(__file__).with_suffix('.cjs'))], input=json.dumps(fixture),
                                text=True, check=True, timeout=100)
