@@ -50,6 +50,8 @@ ALEPH_QA_DRIVER=cdp ./qa/browser_managed/run.sh tools   # the same verbs over Al
                                      # runnable under cdp: open tools frames exec-offload
 python3 qa/browser_provider/measure_linux.py --server "$ALEPH_SERVER" --chrome "$ALEPH_QA_CHROME" --provider
                                      # managed lifecycle, passive discovery, Gateway/browser PSS
+python3 qa/browser_provider/verify_nsh_linux.py "$UNPACKED_ALEPH" --chrome "$ALEPH_QA_CHROME"
+                                     # active Linux desktop, free Local port 18790, unpacked NSH bundle
 
 ./qa/browser_dual/run.sh provision # the ledger installs obscura from the REAL release
                                    # (needs the network — see below); then the asset
