@@ -40,7 +40,8 @@ pub struct ComputerUseStatus {
 #[async_trait]
 /// Startup owns any partially launched child until it returns. On cancellation,
 /// it must settle promptly and return either a runtime to retire or an error
-/// only after verifying that no child remains.
+/// only after verifying that no child remains. Unverified cleanup must return
+/// `ComputerUseError::Residual` and retain its owner until verification succeeds.
 pub trait ComputerUseDriver: Send + Sync {
     async fn start(
         &self,
@@ -48,6 +49,12 @@ pub trait ComputerUseDriver: Send + Sync {
         revision: Option<&str>,
         stop: CancellationToken,
     ) -> Result<Arc<dyn ComputerUseRuntime>, ComputerUseError>;
+    /// Return success only after the retained startup owner verifies cleanup.
+    async fn verify_startup_cleanup(&self) -> Result<(), ComputerUseResidual> {
+        Err(ComputerUseResidual {
+            reason: "startup cleanup has no verified receipt".into(),
+        })
+    }
 }
 struct Active {
     generation: u64,
@@ -62,6 +69,7 @@ struct State {
     residual: Option<ComputerUseResidual>,
     retired: Vec<Arc<dyn ComputerUseRuntime>>,
     idle_epoch: u64,
+    startup_residual: bool,
 }
 pub struct ComputerUseProvider {
     driver: Arc<dyn ComputerUseDriver>,
@@ -109,6 +117,7 @@ impl ComputerUseProvider {
                 residual: None,
                 retired: Vec::new(),
                 idle_epoch: 0,
+                startup_residual: false,
             }),
             transition: AsyncMutex::new(()),
             changed: Notify::new(),
@@ -120,7 +129,7 @@ impl ComputerUseProvider {
             intent: s.intent.clone(),
             active_revision: s.active.as_ref().map(|a| a.runtime.revision().to_owned()),
             generation: s.active.as_ref().map(|a| a.generation),
-            ready: s.intent.enabled && s.active.is_some(),
+            ready: s.intent.enabled && !s.startup_residual && s.active.is_some(),
             residual: s.residual.clone(),
         }
     }
@@ -169,7 +178,7 @@ impl ComputerUseProvider {
         match result {
             Ok(()) => {
                 s.retired.retain(|r| !Arc::ptr_eq(r, &runtime));
-                if s.retired.is_empty() {
+                if s.retired.is_empty() && !s.startup_residual {
                     s.residual = None;
                 }
                 Ok(())
@@ -219,6 +228,28 @@ impl ComputerUseProvider {
             }
             (s.intent.clone(), s.retired.clone())
         };
+        let startup_residual = self.state.lock().unwrap().startup_residual;
+        if startup_residual {
+            match tokio::time::timeout(DRAIN, self.driver.verify_startup_cleanup())
+                .await
+                .unwrap_or_else(|_| {
+                    Err(ComputerUseResidual {
+                        reason: "startup cleanup verification deadline elapsed".into(),
+                    })
+                }) {
+                Ok(()) => {
+                    let mut s = self.state.lock().unwrap();
+                    s.startup_residual = false;
+                    if s.retired.is_empty() {
+                        s.residual = None;
+                    }
+                }
+                Err(residual) => {
+                    self.state.lock().unwrap().residual = Some(residual.clone());
+                    return Err(ComputerUseError::Residual(residual));
+                }
+            }
+        }
         for runtime in retired {
             self.reap(runtime).await?;
         }
@@ -257,7 +288,16 @@ impl ComputerUseProvider {
                     stop.cancel();
                 }
                 tokio::select! {
-                    result = &mut start => break result?,
+                    result = &mut start => match result {
+                        Ok(runtime) => break runtime,
+                        Err(ComputerUseError::Residual(residual)) => {
+                            let mut s = self.state.lock().unwrap();
+                            s.startup_residual = true;
+                            s.residual = Some(residual.clone());
+                            return Err(ComputerUseError::Residual(residual));
+                        }
+                        Err(error) => return Err(error),
+                    },
                     _ = changed => {},
                 }
             };
@@ -331,7 +371,7 @@ impl ComputerUseProvider {
     /// Reserve an already eligible runtime without starting a cold provider.
     pub fn try_acquire_ready(self: &Arc<Self>) -> Option<ComputerUseCall> {
         let mut s = self.state.lock().unwrap();
-        if !s.intent.enabled {
+        if !s.intent.enabled || s.startup_residual {
             return None;
         }
         let a = s.active.as_mut()?;
@@ -354,6 +394,9 @@ impl ComputerUseProvider {
         let mut s = self.state.lock().unwrap();
         if !s.intent.enabled {
             return Err(ComputerUseError::Disabled);
+        }
+        if s.startup_residual {
+            return Err(ComputerUseError::Residual(s.residual.clone().unwrap()));
         }
         let a = s
             .active
@@ -385,6 +428,9 @@ impl ComputerUseAdmission for ComputerUseProvider {
                     let mut s = self.state.lock().unwrap();
                     if !s.intent.enabled {
                         return Err(ComputerUseError::Disabled);
+                    }
+                    if s.startup_residual {
+                        return Err(ComputerUseError::Residual(s.residual.clone().unwrap()));
                     }
                     if let Some(a) = s.active.as_mut() {
                         a.pins.fetch_add(1, Ordering::SeqCst);

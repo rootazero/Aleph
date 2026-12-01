@@ -70,6 +70,8 @@ async fn computer_use_lifecycle_passive_status_and_shared_pin() {
 
 struct ControlledDriver {
     starts: AtomicUsize,
+    startup_unverified: std::sync::atomic::AtomicBool,
+    startup_owned: std::sync::atomic::AtomicBool,
     entered: tokio::sync::Semaphore,
     release: tokio::sync::Semaphore,
     block: std::sync::atomic::AtomicBool,
@@ -99,6 +101,18 @@ impl ComputerUseRuntime for ControlledRuntime {
 }
 #[async_trait]
 impl ComputerUseDriver for ControlledDriver {
+    async fn verify_startup_cleanup(&self) -> Result<(), ComputerUseResidual> {
+        if self.cleanup_fails.load(Ordering::SeqCst) {
+            return Err(ComputerUseResidual {
+                reason: "startup child remains".into(),
+            });
+        }
+        if self.startup_owned.swap(false, Ordering::SeqCst) {
+            self.reaped.fetch_add(1, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
     async fn start(
         &self,
         _: u64,
@@ -106,6 +120,12 @@ impl ComputerUseDriver for ControlledDriver {
         stop: CancellationToken,
     ) -> Result<Arc<dyn ComputerUseRuntime>, ComputerUseError> {
         self.starts.fetch_add(1, Ordering::SeqCst);
+        if self.startup_unverified.load(Ordering::SeqCst) {
+            self.startup_owned.store(true, Ordering::SeqCst);
+            return Err(ComputerUseError::Residual(ComputerUseResidual {
+                reason: "startup owner retained child".into(),
+            }));
+        }
         self.entered.add_permits(1);
         if self.block.load(Ordering::SeqCst) {
             tokio::select! { p = self.release.acquire() => { p.unwrap().forget(); }, _ = stop.cancelled() => {} }
@@ -123,6 +143,8 @@ impl ComputerUseDriver for ControlledDriver {
 fn controlled() -> (Arc<ComputerUseProvider>, Arc<ControlledDriver>) {
     let d = Arc::new(ControlledDriver {
         starts: AtomicUsize::new(0),
+        startup_unverified: false.into(),
+        startup_owned: false.into(),
         entered: tokio::sync::Semaphore::new(0),
         release: tokio::sync::Semaphore::new(0),
         block: false.into(),
@@ -279,4 +301,34 @@ async fn computer_use_lifecycle_cold_reconcile_and_reenable_remain_lazy() {
     let b = p.try_acquire_ready().unwrap();
     assert_eq!(a.generation(), b.generation());
     assert_eq!(d.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn computer_use_lifecycle_startup_residual_requires_verified_receipt() {
+    let (p, d) = controlled();
+    drop(call(p.clone()).await);
+    d.startup_unverified.store(true, Ordering::SeqCst);
+    d.cleanup_fails.store(true, Ordering::SeqCst);
+    assert!(matches!(
+        p.reconcile(revision("two")).await,
+        Err(ComputerUseError::Residual(_))
+    ));
+    assert!(!p.snapshot().ready);
+    assert!(p.try_acquire_ready().is_none());
+    assert!(p
+        .clone()
+        .acquire(CancellationToken::new(), Instant::now() + DRAIN)
+        .await
+        .is_err());
+    assert!(p.shutdown().await.is_err());
+    assert!(d.startup_owned.load(Ordering::SeqCst));
+    assert_eq!(d.starts.load(Ordering::SeqCst), 2);
+    assert_eq!(d.reaped.load(Ordering::SeqCst), 0);
+    d.startup_unverified.store(false, Ordering::SeqCst);
+    d.cleanup_fails.store(false, Ordering::SeqCst);
+    p.reconcile(revision("three")).await.unwrap();
+    assert!(!d.startup_owned.load(Ordering::SeqCst));
+    assert_eq!(d.reaped.load(Ordering::SeqCst), 2);
+    assert!(p.snapshot().ready);
+    assert!(p.snapshot().residual.is_none());
 }
