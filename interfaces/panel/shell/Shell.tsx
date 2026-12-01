@@ -13,6 +13,7 @@ import { createExecutionApprovals } from "../modules/chat/ExecutionApprovals";
 import { MemoryNebula } from "../modules/MemoryNebula";
 import { Overview } from "../modules/Overview";
 import { Projects } from "../modules/Projects";
+import { CommunityModule } from "../modules/CommunityModule";
 import { Sessions } from "../modules/Sessions";
 import { Teams } from "../modules/Teams";
 import { Voice } from "../modules/Voice";
@@ -47,6 +48,8 @@ function readWebRoute(route: unknown): WebRoute | null {
   if (typeof section === "string" && DASHBOARD_SECTIONS.has(section as DashboardSection)) {
     return { section: section as DashboardSection };
   }
+  const community = (route as { community?: unknown } | null)?.community;
+  if (typeof community === "string" && PanelModel.communityKey(community)) return { community };
   const value = route as { module?: unknown; view?: unknown } | null;
   if ((value?.module === "aleph:projects" || value?.module === "aleph:chat"
     || value?.module === "aleph:sessions" || value?.module === "aleph:terminal") && value.view === undefined) {
@@ -128,7 +131,13 @@ export function Shell() {
       webRoute.set(null);
       return false;
     }
+    const community = "community" in route ? PanelModel.communityKey(route.community) : undefined;
+    if ("community" in route && !view()?.tabs.some((tab) => tab.key === community && tab.renderer === "dom" && tab.status === "enabled")) {
+      notice.set("The community module is unavailable.");
+      return false;
+    }
     const target = "section" in route ? OVERVIEW
+      : "community" in route ? community ?? OVERVIEW
       : route.module === "aleph:sessions" && horizontalSizeClass() !== "compact" ? "aleph:chat"
       : route.module;
     const navigated = access.navigate(target, "section" in route ? route : undefined);
@@ -434,7 +443,47 @@ export function Shell() {
     const current = view();
     const active = current?.layout.active;
     const slot = active ? current?.slots.find((candidate) => candidate.key === active) : undefined;
-    return slot ? [{ slot, generation: generation() }] : [];
+    if (!current || !slot) return [];
+    const declaration = slot.renderer === "dom" ? `#${current.projectGeneration}#${current.revision}` : "";
+    const epoch = generation();
+    return [{ slot, generation: epoch, key: `${slot.key}#${slot.renderer}#${epoch}${declaration}` }];
+  });
+
+  effect(() => {
+    const selected = mounted()[0];
+    if (selected?.slot.renderer !== "dom") return;
+
+    // Match the published module's lifetime. An outstanding read cannot
+    // update the next tab or connection after this owner is disposed.
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const refresh = async () => {
+      try {
+        const next = await rpc("panel.capabilities.snapshot", {});
+        if (disposed || selected.generation !== generation()) return;
+        const current = view();
+        if (!current || current.layout.active !== selected.slot.key) return;
+        const made = PanelModel.view(next, current.stored) as PanelView;
+        if (made.revision !== current.revision || made.projectGeneration !== current.projectGeneration || made.projectionError) {
+          snapshot = next;
+          view.set(made);
+          if (made.projectionError) notice.set(`Capabilities rejected: ${made.projectionError}`);
+        }
+      } catch (error) {
+        if (disposed || selected.generation !== generation()) return;
+        const current = view();
+        if (!current || current.layout.active !== selected.slot.key) return;
+        snapshot = null;
+        view.set(PanelModel.view(null, current.stored) as PanelView);
+        notice.set(`Capabilities unavailable: ${(error as Error).message}`);
+      }
+      if (!disposed) timer = setTimeout(() => void refresh(), 2_000);
+    };
+    timer = setTimeout(() => void refresh(), 2_000);
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+    };
   });
 
   const phoneApprovals = signal<{
@@ -503,12 +552,13 @@ export function Shell() {
               else={
                 <If when={connection().state === "connected"} else={<Offline connection={connection} />}>
                   <View class="flex-1">
-                    <Each of={mounted()} key={(item) => `${item.slot.key}#${item.slot.renderer}#${item.generation}`}>
+                    <Each of={mounted()} key={(item) => item.key}>
                       {(item) => {
                         const sdk = createSdk(item().slot.key, item().generation, access);
                         cleanup(() => sdk.dispose());
                         return <ModuleSlot slot={item().slot} tab={tabOf(item().slot.key)} tabs={view()?.tabs ?? []} sdk={sdk}
-                          route={webRoute} setReaderMode={(active) => readerMode.set(active)} />;
+                          revision={view()?.revision ?? 0} projectGeneration={view()?.projectGeneration ?? 0}
+                          appearance={() => prefs()?.appearance} route={webRoute} setReaderMode={(active) => readerMode.set(active)} />;
                       }}
                     </Each>
                   </View>
@@ -563,12 +613,16 @@ export function Shell() {
 // a slot's key and renderer are fixed for its row.
 function ModuleSlot(props: {
   slot: Slot; tab: PanelTab | undefined; tabs: PanelTab[]; sdk: PanelSdk;
+  revision: number; projectGeneration: number;
+  appearance: () => Prefs["appearance"] | undefined;
   route: () => PanelRoute | null;
   setReaderMode: (active: boolean) => void;
 }) {
   const { slot, tab, sdk } = props;
   if (slot.renderer === "dom") {
-    return <Unavailable title={tab?.label ?? slot.key} detail="This tab needs the classic Panel; it does not run in this renderer yet." />;
+    return tab && tab.integrity
+      ? <CommunityModule tab={tab} sdk={sdk} revision={props.revision} projectGeneration={props.projectGeneration} appearance={props.appearance} />
+      : <Unavailable title={tab?.label ?? slot.key} detail="The module source is unavailable." />;
   }
   switch (slot.key) {
     case OVERVIEW:

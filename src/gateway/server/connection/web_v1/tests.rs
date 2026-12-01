@@ -703,6 +703,14 @@ async fn web_root_requires_enabled_entry_and_an_installed_panel_index() {
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         assert!(!has_redirect(&response), "{path}");
     }
+    let viewer = get_panel(app.clone(), "/viewer/browser").await;
+    assert_eq!(viewer.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(viewer.headers()[header::LOCATION], "/v1/panel/viewer.html");
+    assert_eq!(viewer.headers()[header::REFERRER_POLICY], "no-referrer");
+    assert_eq!(viewer.headers()[header::CACHE_CONTROL], "no-store");
+    let viewer_query = get_panel(app.clone(), "/viewer/browser?grant=fixture").await;
+    assert_eq!(viewer_query.status(), StatusCode::BAD_REQUEST);
+    assert!(!has_redirect(&viewer_query));
     assert!(!has_redirect(
         &get_panel(build_router(&gateway, false), "/").await
     ));
@@ -728,6 +736,7 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
     let bookmarks = [
         ("/chat/history", "/v1/panel/#/chat/history"),
         ("/terminal", "/v1/panel/#/terminal"),
+        ("/panel/community.fixture/notes", "/v1/panel/#/panel/community.fixture/notes"),
         ("/dashboard/overview", "/v1/panel/#/dashboard/overview"),
         ("/dashboard/subagents", "/v1/panel/#/dashboard/subagents"),
         ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
@@ -788,6 +797,30 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
     }
 }
 
+#[test]
+fn full_panel_module_chunk_fits_web_response() {
+    use aleph_protocol::panel::{PanelModuleChunk, PANEL_MODULE_CHUNK_BYTES, PANEL_MODULE_MAX_BYTES};
+    use axum::extract::ws::Message;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let chunk = PanelModuleChunk {
+        bytes_base64: STANDARD.encode(vec![0; PANEL_MODULE_CHUNK_BYTES]),
+        offset: 0,
+        next_offset: PANEL_MODULE_CHUNK_BYTES,
+        size: PANEL_MODULE_MAX_BYTES,
+    };
+    let response = crate::gateway::protocol::JsonRpcResponse::success(
+        Some(json!(2)),
+        serde_json::to_value(chunk).unwrap(),
+    );
+    let Message::Binary(bytes) = super::response_message(&response).unwrap() else {
+        panic!("expected a binary frame");
+    };
+    let (payload, _) = super::split_frame(&bytes, super::MAX_MESSAGE).unwrap().unwrap();
+    let decoded: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(decoded["result"]["next_offset"], PANEL_MODULE_CHUNK_BYTES);
+}
+
 #[tokio::test]
 async fn panel_route_serves_index_with_csp() {
     let root = tempfile::tempdir().unwrap();
@@ -803,10 +836,15 @@ async fn panel_route_serves_index_with_csp() {
     for path in ["/v1/panel/", "/v1/panel/index.html"] {
         let response = get_panel(app.clone(), path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
-        assert_eq!(
-            response.headers()[header::CONTENT_SECURITY_POLICY],
-            "script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self'"
-        );
+        let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        let script = csp
+            .strip_prefix("script-src 'self' 'wasm-unsafe-eval' 'sha256-")
+            .and_then(|value| value.strip_suffix("' blob:; img-src 'self' blob: data:; connect-src 'self'"))
+            .expect("Panel CSP includes the community bridge hash");
+        assert_eq!(script.len(), 44);
+        assert!(!csp.contains("'unsafe-inline'"));
         assert_eq!(
             response.headers()[header::X_CONTENT_TYPE_OPTIONS],
             "nosniff"

@@ -531,6 +531,7 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     // Project selection and discovery revalidate the current paired principal.
     ("panel.project.select", Treatment::KeyChecked),
     ("panel.capabilities.snapshot", Treatment::ListFiltered),
+    (aleph_protocol::panel::PANEL_MODULE_CHUNK_METHOD, Treatment::KeyChecked),
     // UI attachment controls are connection- and mount-key checked by the
     // capability_ui handlers; the opaque surface id is never sufficient.
     ("capabilities.ui.attach", Treatment::KeyChecked),

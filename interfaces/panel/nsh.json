@@ -6,6 +6,7 @@
   "rust": ".",
   "capabilities": {
     "picker": true,
+    "webview": { "hosts": [] },
     "host": [
       "aleph.artifactSaveBinding",
       "aleph.rpc", "aleph.pair", "aleph.connect", "aleph.connection", "aleph.initialRoute", "aleph.navigate", "aleph.fontScale",

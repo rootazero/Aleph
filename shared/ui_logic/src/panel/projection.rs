@@ -162,19 +162,7 @@ impl PanelProjection {
     /// Parse the explicit community selection path without turning arbitrary paths
     /// into browser mounts.
     pub fn explicit_key(path: &str) -> Option<PanelTabKey> {
-        let mut segments = path.strip_prefix("/panel/")?.split('/');
-        let plugin_id = segments.next()?;
-        let tab_id = segments.next()?;
-        if segments.next().is_some()
-            || !valid_identity_segment(plugin_id)
-            || !valid_identity_segment(tab_id)
-        {
-            return None;
-        }
-        Some(PanelTabKey {
-            plugin_id: plugin_id.to_owned(),
-            tab_id: tab_id.to_owned(),
-        })
+        PanelTabKey::from_community_path(path)
     }
     /// Select a projected descriptor only when the caller explicitly supplies
     /// the current canonical snapshot revision.

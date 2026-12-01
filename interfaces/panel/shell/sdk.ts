@@ -47,6 +47,7 @@ export type Intent = Record<string, unknown>;
 export type DashboardSection = "overview" | "runtimes" | "jobs" | "usage" | "logs" | "subagents" | "heartbeat" | "trace" | "tasks" | "extensions";
 export type PanelRoute =
   | { section: DashboardSection }
+  | { community: string }
   | { module: "aleph:memory-nebula" | "aleph:projects"; view?: "table" }
   | { module: "aleph:chat" | "aleph:sessions" | "aleph:terminal" };
 
