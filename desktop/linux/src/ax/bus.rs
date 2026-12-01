@@ -12,18 +12,6 @@ use atspi::{AccessibilityConnection, Role, State};
 
 use aleph_desktop::{DesktopError, Result};
 
-pub(super) async fn wait_for_process_exit(pid: i32) {
-    loop {
-        // SAFETY: pid came from the bus daemon, and signal zero only probes existence.
-        let process_exists = unsafe { libc::kill(pid, 0) } == 0
-            || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH);
-        if !process_exists {
-            return;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-}
-
 /// How many application pid lookups may be in flight at once.
 ///
 /// One per application on the bus, and they are answered by the message bus
