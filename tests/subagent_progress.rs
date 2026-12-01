@@ -66,6 +66,7 @@ fn background_subagent_check_status_returns_progress() {
             tool_name: "read_file".into(),
             input: serde_json::json!({"path": "/tmp/x"}),
             duration_ms: 12,
+            scratchpad_completion_seq: None,
         },
         result: alephcore::tools::runtime::ToolResult::Success {
             output: serde_json::json!({"contents": "hello"}),

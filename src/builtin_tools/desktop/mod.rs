@@ -27,12 +27,15 @@ mod window_lookup;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+pub(crate) use tests::post_observation::DesktopRpcFixture;
 
 pub use ax::{
     DesktopAxQueryByRole, DesktopAxQueryByRoleArgs, DesktopAxQueryFocused,
     DesktopAxQueryFocusedArgs, DesktopAxQueryTree, DesktopAxQueryTreeArgs, DesktopAxSnapshot,
     DesktopAxSnapshotArgs,
 };
+pub(crate) use element_ref::invalidate_session as invalidate_reference_session;
 pub use gui_locate::{DesktopGuiLocate, DesktopGuiLocateArgs};
 pub use perm::{DesktopCheckPermissions, DesktopCheckPermissionsArgs};
 pub use set_of_marks::{DesktopSom, DesktopSomArgs};
@@ -138,17 +141,14 @@ impl DesktopTool {
     /// Acquire the computer-use session lock for a mutating action.
     ///
     /// The desktop tool is a shared singleton, so the controlling session is
-    /// resolved at call time from the turn context — the same source the
-    /// approval audit uses ([`audit_identity`]). The returned guard holds the
-    /// lock until it drops (end of this `call`), giving cross-session mutual
-    /// exclusion over the one physical desktop. Outside a scoped turn (direct
-    /// calls, tests) there is no session to arbitrate, so locking is skipped.
+    /// resolved from the current call's owned desktop session or agent turn.
+    /// The guard gives cross-session mutual exclusion over the physical desktop.
+    /// Unscoped legacy calls have no session to arbitrate.
     fn acquire_lock(
         &self,
     ) -> std::result::Result<Option<session_lock::SessionLockGuard>, DesktopOutput> {
-        let session_id = match crate::tools::turn_context::current_turn_context() {
-            Some(turn) => turn.session_key.to_key_string(),
-            None => return Ok(None),
+        let Some(session_id) = held_inputs::scoped_session_id() else {
+            return Ok(None);
         };
         match session_lock::acquire_for_session(&session_id) {
             Ok(guard) => Ok(Some(guard)),
@@ -648,12 +648,12 @@ impl AlephTool for DesktopTool {
     const NAME: &'static str = "desktop";
     const DESCRIPTION: &'static str = r#"Control the desktop — see the screen and interact with it.
 
-ALWAYS SAY WHICH APP YOU ARE DRIVING. Pass `app` (name or bundle id, e.g.
-"Notes" / "com.apple.Notes"), or `pid`, or `window_id` on every click, drag,
-hover, scroll, type_text, key_combo, key_button, mouse_button and paste. The event is then
-delivered straight into that process: the user's physical mouse pointer never
-moves, and the app does not have to be frontmost — you work in the background
-while the user keeps using their machine. This is the preferred path.
+TARGET THE APP. Pass `app` (name or bundle id, e.g. "Notes" / "com.apple.Notes"),
+`pid`, or `window_id`. Prefer native accessibility actions. On macOS, targeted
+click, text, key and paste paths work in the background when supported by the
+app. The macOS Bridge refuses targeted double-click, scroll, drag, hover and
+mouse button hold. Choose a native accessibility action or ask the user when
+the required input is unavailable.
 
 Name no app and the event goes to the global input tap instead: it PHYSICALLY
 DRAGS THE USER'S CURSOR across the screen and only lands wherever focus already
@@ -886,7 +886,7 @@ Pythonic action script — UI-TARS-finetuned models can emit `script` containing
                 Ok(None) => {
                     return Ok(DesktopOutput::failed(
                         "Approved desktop call has no owning session.",
-                    ))
+                    ));
                 }
                 Err(out) => return Ok(out),
             }

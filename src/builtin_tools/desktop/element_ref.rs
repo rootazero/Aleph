@@ -308,6 +308,13 @@ impl Drop for PendingAction {
     }
 }
 
+/// Invalidate a closed session's tokens while retaining outstanding PID fences.
+pub(crate) fn invalidate_session(session: &str) {
+    let mut store = STORE.lock().unwrap_or_else(|error| error.into_inner());
+    store.lanes.retain(|(owner, _), _| owner != session);
+    store.lru.retain(|(owner, _)| owner != session);
+}
+
 /// Drop every lane — daemon shutdown and tests. Idempotent.
 #[cfg(test)]
 pub fn clear_all() {

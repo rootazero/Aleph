@@ -4,14 +4,17 @@
 //! (tree walking, permission checks, value coercion) happens in the Swift
 //! helper — the Rust side only marshals JSON in and out.
 
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use tracing::debug;
 
 use aleph_desktop::bridge::client::{map_bridge_method_error, rpc_timeout_for, BridgeRemoteReply};
-use aleph_desktop::traits::AccessibilityCapability;
+use aleph_desktop::traits::{ax::AxSubmissionGuard, AccessibilityCapability};
 use aleph_desktop::{CancellationToken, DesktopError, Result, SwiftBridge};
 use aleph_protocol::desktop_bridge::errors::{ERR_AX_REFERENCE, ERR_PERMISSION_DENIED};
 use aleph_protocol::desktop_bridge::methods::ax::{
@@ -38,29 +41,48 @@ impl BridgeAccessibility {
         action: AxReferenceAction,
         timeout: Duration,
     ) -> Result<AxActionResult> {
+        self.act_bound(action, timeout, None).await
+    }
+
+    async fn act_bound(
+        &self,
+        action: AxReferenceAction,
+        timeout: Duration,
+        submission: Option<AxSubmissionGuard>,
+    ) -> Result<AxActionResult> {
         let bridge = Arc::clone(&self.bridge);
         // The worker owns the receiver once admitted. Dropping the caller does
         // not drop the bound dispatch or make its pending AX effect disappear.
         tokio::spawn(async move {
             let is_set_value = matches!(&action.mutation, AxMutation::SetValue { .. });
             let mut definitive = None;
-            let transport = bridge
-                .call_bound(
-                    METHOD_ACT_ON_REFERENCE,
-                    action,
-                    timeout,
-                    &CancellationToken::new(),
-                    |reply| {
-                        definitive = definitive_ax_reply(reply, is_set_value);
-                        definitive.is_some()
-                    },
-                )
-                .await;
+            let cancel = CancellationToken::new();
+            let classify = |reply: &BridgeRemoteReply| {
+                definitive = definitive_ax_reply(reply, is_set_value);
+                definitive.is_some()
+            };
+            let permitted = Arc::new(AtomicBool::new(submission.is_none()));
+            let transport = if let Some(submission) = submission {
+                let permitted = Arc::clone(&permitted);
+                let guard = AxSubmissionGuard::new(move || async move {
+                    let allowed = submission.authorize().await.is_ok();
+                    permitted.store(allowed, Ordering::Release);
+                    allowed
+                });
+                bridge
+                    .call_bound_ax_guarded(action, timeout, &cancel, guard, classify)
+                    .await
+            } else {
+                bridge
+                    .call_bound(METHOD_ACT_ON_REFERENCE, action, timeout, &cancel, classify)
+                    .await
+            };
             match transport {
                 Ok(_) => definitive.unwrap_or_else(|| Err(unsettled_ax_outcome())),
                 Err(err @ (DesktopError::BridgeBackoff(_) | DesktopError::BridgeDisabled(_))) => {
                     Err(err)
                 }
+                Err(err) if !permitted.load(Ordering::Acquire) => Err(err),
                 Err(_) => Err(unsettled_ax_outcome()),
             }
         })
@@ -167,6 +189,19 @@ impl AccessibilityCapability for BridgeAccessibility {
     async fn act_on_reference(&self, action: AxReferenceAction) -> Result<AxActionResult> {
         self.act_on_reference_with_timeout(action, rpc_timeout_for(METHOD_ACT_ON_REFERENCE))
             .await
+    }
+
+    async fn act_on_reference_guarded(
+        &self,
+        action: AxReferenceAction,
+        submission: AxSubmissionGuard,
+    ) -> Result<AxActionResult> {
+        self.act_bound(
+            action,
+            rpc_timeout_for(METHOD_ACT_ON_REFERENCE),
+            Some(submission),
+        )
+        .await
     }
 
     async fn set_value(&self, params: SetValueParams) -> Result<AxActionResult> {

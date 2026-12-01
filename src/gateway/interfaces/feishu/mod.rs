@@ -602,7 +602,7 @@ mod lifecycle_tests {
     async fn registry_replacement_releases_old_port_and_closes_retained_api() {
         use crate::gateway::channel_registry::ChannelRegistry;
         let id = "feishu-real-replacement";
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let (old, api, address, refresh) = live_webhook(id).await;
         let provider = old.provider.clone();
         let generation = provider.generation();
@@ -650,7 +650,7 @@ mod lifecycle_tests {
     async fn incomplete_webhook_join_is_failed_and_blocks_replacement_and_restart() {
         use crate::gateway::channel_registry::{ChannelRegistry, DesiredChannelState};
         let id = "feishu-incomplete-join";
-        let registry = ChannelRegistry::new();
+        let registry = Arc::new(ChannelRegistry::new());
         let mut old = FeishuChannel::for_test(id, test_config()).unwrap();
         old.start().await.unwrap();
         let provider = old.provider.clone();

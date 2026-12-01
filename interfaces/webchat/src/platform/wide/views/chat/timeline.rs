@@ -93,11 +93,9 @@ pub fn build_rows(
     let mut acc: Option<ExploreAcc> = None;
 
     for m in messages {
-        // A step is any iteration-tagged assistant bubble that is NOT the
-        // run's final answer — this includes the still-streaming current turn
-        // (`assistant-{run}` is stamped as step 1 in `start_assistant_message`).
-        // Its narration text and tool calls are derived into separate rows
-        // below instead of folding the whole bubble into one strip.
+        // Nonterminal step narration and tools render as separate rows.
+        // The streaming current turn gets an iteration from
+        // `start_assistant_message`.
         if is_step(m) {
             let run = run_id_of(m);
             if acc.as_ref().is_some_and(|a| a.run_id != run) {
@@ -113,7 +111,7 @@ pub fn build_rows(
                 });
             }
             for t in &m.tool_calls {
-                if is_explore_tool(&t.tool_name) {
+                if t.observed_through.is_none() && is_explore_tool(&t.tool_name) {
                     let a = acc.get_or_insert_with(|| ExploreAcc {
                         key: format!("explore:{run}:{}", t.tool_id),
                         run_id: run.clone(),
@@ -246,11 +244,11 @@ fn is_final_answer(m: &ChatMessage) -> bool {
         && (m.tool_calls.is_empty() || m.is_final)
 }
 
-/// Whether this bubble folds into the step strip: any iteration-tagged
-/// assistant turn that isn't the final answer (finalized intermediates, the
-/// streaming current step, tool-only or empty placeholder turns).
+/// Whether this bubble folds into the step strip: an iteration-tagged
+/// assistant turn with no final answer or error. Failed replies use the
+/// message bubble to show the error alongside any preview and tools.
 fn is_step(m: &ChatMessage) -> bool {
-    m.role == "assistant" && m.iteration.is_some() && !is_final_answer(m)
+    m.role == "assistant" && m.iteration.is_some() && m.error.is_none() && !is_final_answer(m)
 }
 
 /// Stable `<For>` key for a timeline row.
@@ -280,6 +278,11 @@ fn is_step(m: &ChatMessage) -> bool {
 /// handled reactively (the step→final transition via `is_intermediate`, or a
 /// day/clock change); separators key on their day.
 #[must_use]
+/// Address a tool view by its run and call, including when IDs contain colons.
+pub(crate) fn tool_row_key(run_id: &str, call_id: &str) -> String {
+    format!("tool:{}:{run_id}{call_id}", run_id.len())
+}
+
 pub fn row_key(row: &TimelineRow) -> String {
     match row {
         TimelineRow::DaySeparator { key, .. } => format!("sep:{key}"),
@@ -291,8 +294,10 @@ pub fn row_key(row: &TimelineRow) -> String {
         } => format!("{id}:{is_intermediate}:{clock}"),
         TimelineRow::Narration { id, .. } => format!("narr:{id}"),
         TimelineRow::ToolLine { run_id, tool } => format!(
-            "tool:{run_id}:{}:{}:{:?}",
-            tool.tool_id, tool.status, tool.duration_ms
+            "{}:{}:{:?}",
+            tool_row_key(run_id, &tool.tool_id),
+            tool.status,
+            tool.duration_ms
         ),
         TimelineRow::ExploreGroup {
             key,
@@ -541,6 +546,8 @@ mod tests {
             status: status.into(),
             duration_ms: None,
             started_at_ms: None,
+            observed_through: None,
+            delivery_missing: false,
         }
     }
 
@@ -570,6 +577,8 @@ mod tests {
                 status: "completed".into(),
                 duration_ms: Some(3),
                 started_at_ms: None,
+                observed_through: None,
+                delivery_missing: false,
             }],
             is_streaming: streaming,
             is_intermediate: false,

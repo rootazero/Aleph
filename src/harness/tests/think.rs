@@ -456,6 +456,14 @@ async fn a_think_turn_with_thinking_emits_one_reasoning_record() {
         .expect("run_turn should succeed");
     assert_eq!(state, TurnState::Done);
 
+    let events = session
+        .get_events(&sample_session_id(), None, None)
+        .await
+        .unwrap();
+    let assistant_seq = events.iter().find_map(|record| {
+        matches!(&record.event, SessionEvent::AssistantMessage { content, .. } if content.text == "hi")
+            .then_some(record.seq)
+    }).expect("Think appended its assistant message");
     let events = recorded.lock().unwrap_or_else(|e| e.into_inner());
     let reasoning: Vec<(usize, String)> = events
         .iter()
@@ -471,15 +479,24 @@ async fn a_think_turn_with_thinking_emits_one_reasoning_record() {
         vec![(1, "Weighing the two readings of the question.".to_string())],
         "exactly one reasoning record, on iteration 1: {events:?}"
     );
-    let text_iteration = events.iter().find_map(|e| match e {
-        LoopTraceEvent::TextEmitted { iteration, .. } => Some(*iteration),
-        _ => None,
-    });
-    assert_eq!(
-        text_iteration,
-        Some(1),
-        "the text record shares the iteration"
-    );
+    let text_index = events
+        .iter()
+        .position(|event| {
+            matches!(
+                event,
+                LoopTraceEvent::TextEmitted {
+                    iteration: 1,
+                    text,
+                    assistant_source_seq: Some(seq),
+                    ..
+                } if text == "hi" && *seq == assistant_seq
+            )
+        })
+        .expect("trace carries the appended assistant sequence");
+    assert!(matches!(
+        events[text_index + 1],
+        LoopTraceEvent::ReasoningEmitted { iteration: 1, .. }
+    ));
 }
 
 /// A blank thinking block — whitespace only, which also covers `Some("")` —

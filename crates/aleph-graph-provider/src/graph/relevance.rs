@@ -153,9 +153,8 @@ pub fn all_related(
                 // keep the rest; its nodes are re-materialised on the next
                 // tick. (P7 graceful degradation — a transient per-node bug
                 // should not cost the entire daily relatedness rebuild.)
-                Err(_) => tracing::warn!(
-                    partition = t,
-                    "relevance worker panicked; skipping its slice for this recompute"
+                Err(_) => eprintln!(
+                    "relevance worker {t} panicked; skipping its slice for this recompute"
                 ),
             }
         }

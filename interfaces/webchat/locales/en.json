@@ -2423,7 +2423,12 @@
     "cat_run": "run",
     "cat_search": "search",
     "cat_tool": "tool",
-    "status_unknown": "Outcome unknown — the run ended before this call reported back"
+    "status_unknown": "Outcome unknown — the run ended before this call reported back",
+    "status_history_unknown": "Outcome unknown from durable history",
+    "status_not_dispatched": "Never entered the protected dispatch boundary",
+    "status_authorization_refused": "Authorization refused before execution",
+    "status_cancelled": "Cancelled",
+    "delivery_missing": "Output unavailable"
   },
   "narration": {
     "compaction_ok": "⚠️ Context window overflowed: history compacted, retry succeeded",
@@ -2527,6 +2532,8 @@
   "voice": {
     "exit_hint": "✕ esc to exit",
     "mic_audio_context": "The audio context failed to start",
+    "mic_ended": "The microphone disconnected. Close voice mode and reopen it to try again",
+    "capture_limit": "Voice capture reached the 30-second limit",
     "mic_denied_browser": "The browser blocked the microphone: click the permission icon in the address bar, set this site's microphone to “Allow”, then reload the page",
     "mic_denied_native": "Microphone permission required: System Settings → Privacy & Security → Microphone",
     "mic_not_found": "No microphone detected",

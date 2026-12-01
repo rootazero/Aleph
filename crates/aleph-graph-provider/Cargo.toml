@@ -1,0 +1,9 @@
+[package]
+name = "aleph-graph-provider"
+version.workspace = true
+edition.workspace = true
+publish = false
+
+[dependencies]
+aleph-graph-provider-ipc = { path = "../aleph-graph-provider-ipc" }
+serde_json.workspace = true

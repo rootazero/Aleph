@@ -9,7 +9,10 @@ use tokio::sync::watch;
 use super::services::MemoryServices;
 use super::{MemoryOperation, MemoryRuntime, MemoryRuntimeConfig, MemoryServicesConfig};
 
+use crate::memory::dreaming::recompute::GraphRecomputeOwner;
+
 pub(super) struct MemoryBundle {
+    pub(super) graph_recompute: Arc<GraphRecomputeOwner>,
     pub(super) note_memory_dir: PathBuf,
     pub(super) backend: Arc<SqliteMemoryBackend>,
     stop: watch::Sender<bool>,
@@ -23,6 +26,7 @@ impl MemoryBundle {
         owner: Weak<MemoryRuntime>,
     ) -> Result<Arc<Self>, AlephError> {
         Ok(Arc::new(Self {
+            graph_recompute: GraphRecomputeOwner::new(Default::default()),
             note_memory_dir: config.note_memory_dir.clone(),
             backend: Arc::new(
                 SqliteMemoryBackend::new(&config.metadata_path)?
@@ -47,8 +51,26 @@ impl MemoryBundle {
         std::fs::create_dir_all(&config.note_memory_dir).map_err(|error| {
             AlephError::other(format!("memory notes initialization failed: {error}"))
         })?;
+        let graph_settings = match inputs {
+            Some(inputs) => inputs
+                .app_config
+                .read()
+                .await
+                .memory
+                .dreaming
+                .graph_recompute
+                .clone(),
+            None => Default::default(),
+        };
+        self.graph_recompute.boot(graph_settings).await;
         if let Some(inputs) = inputs {
-            let services = MemoryServices::initialize(config, inputs, self.backend.clone()).await?;
+            let services = MemoryServices::initialize(
+                config,
+                inputs,
+                self.backend.clone(),
+                self.graph_recompute.clone(),
+            )
+            .await?;
             let indexer = services.indexer.clone();
             *self
                 .services
@@ -198,6 +220,7 @@ impl MemoryBundle {
     }
 
     pub(super) fn request_stop(&self) {
+        self.graph_recompute.request_stop();
         self.stop.send_replace(true);
     }
 

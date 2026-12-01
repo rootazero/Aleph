@@ -12,7 +12,10 @@ pub use relay::StreamRegistry;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+
+use aleph_protocol::panel_voice::VoiceStreamCompletion;
 
 /// Backend-agnostic transcript update. `committed` is locked (won't change);
 /// `interim` is the floating hypothesis (may be rewritten next delta).
@@ -69,6 +72,13 @@ pub struct StreamHandles {
     /// s16le PCM frames, 16 kHz mono (matches `StreamConfig::sample_rate`).
     pub audio_tx: mpsc::Sender<Vec<u8>>,
     pub delta_rx: mpsc::Receiver<TranscriptDelta>,
+    pub(crate) finish: Option<StreamFinish>,
+    pub(crate) cancellation: CancellationToken,
+}
+
+pub(crate) struct StreamFinish {
+    pub(crate) request: oneshot::Sender<()>,
+    pub(crate) result: oneshot::Receiver<VoiceStreamCompletion>,
 }
 
 /// The Aleph contract. Each vendor protocol implements this; `build_transcriber`

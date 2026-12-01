@@ -13,25 +13,55 @@ use crate::capability::facade::{
     CapabilitySnapshot, Cursor, Projection, Reference, Scope, TransportTarget,
 };
 use crate::capability::ownership::BindingValidationError;
-use crate::capability::provider::ProviderCallError;
+use crate::capability::provider::{ProviderCallError, ProviderState};
 
 const CHANNEL_NAMESPACE: &str = "aleph/gateway/channels";
 
-struct BoundCapabilityCut {
-    descriptors: Vec<CapabilityDescriptor>,
-    source_revision: u64,
+/// A read-only view of one source registration and its runtime state.
+#[derive(Clone)]
+pub struct ProjectedChannel {
+    pub descriptor: CapabilityDescriptor,
+    pub state: ProviderState,
+    pub(crate) schema: serde_json::Value,
+}
+
+pub(crate) struct BoundCapabilityCut {
+    channels: Vec<ProjectedChannel>,
+    pub(crate) cursor: Cursor,
+}
+
+impl BoundCapabilityCut {
+    pub(crate) fn in_scope<'a>(
+        &'a self,
+        scope: &'a Scope,
+    ) -> impl Iterator<Item = &'a ProjectedChannel> {
+        self.channels
+            .iter()
+            .filter(move |channel| descriptor_in_scope(&channel.descriptor, scope))
+    }
 }
 
 impl ChannelRegistry {
+    pub(crate) fn subscribe_bound_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.bound_changes.subscribe()
+    }
+
+    pub(super) fn notify_bound_change(&self) {
+        self.bound_changes
+            .send_modify(|revision| *revision = revision.saturating_add(1));
+    }
     /// Describe bound channels from one source publication cut.
     pub(crate) async fn describe_bound_capabilities(
         &self,
         scope: &Scope,
     ) -> Result<CapabilitySnapshot, ChannelBindingError> {
-        let cut = self.bound_capability_cut(scope).await?;
+        let cut = self.bound_capability_cut().await;
         Ok(CapabilitySnapshot {
-            capabilities: cut.descriptors,
-            committed_cursor: Cursor(cut.source_revision),
+            capabilities: cut
+                .in_scope(scope)
+                .map(|row| row.descriptor.clone())
+                .collect(),
+            committed_cursor: cut.cursor,
         })
     }
 
@@ -40,7 +70,7 @@ impl ChannelRegistry {
         &self,
         scope: &Scope,
     ) -> Result<Vec<CapabilityDescriptor>, ChannelBindingError> {
-        Ok(self.bound_capability_cut(scope).await?.descriptors)
+        Ok(self.describe_bound_capabilities(scope).await?.capabilities)
     }
 
     /// Project the descriptors from one source publication cut onto a transport.
@@ -49,7 +79,7 @@ impl ChannelRegistry {
         target: TransportTarget,
         scope: &Scope,
     ) -> Result<Projection, ChannelBindingError> {
-        let cut = self.bound_capability_cut(scope).await?;
+        let cut = self.bound_capability_cut().await;
         Ok(Projection {
             target,
             metadata: ProjectionMetadata {
@@ -64,9 +94,8 @@ impl ChannelRegistry {
                 ..ProjectionMetadata::default()
             },
             capabilities: cut
-                .descriptors
-                .into_iter()
-                .map(|descriptor| descriptor.id)
+                .in_scope(scope)
+                .map(|row| row.descriptor.id.clone())
                 .collect(),
         })
     }
@@ -169,33 +198,41 @@ impl ChannelRegistry {
         Ok(capture)
     }
 
-    async fn bound_capability_cut(
-        &self,
-        scope: &Scope,
-    ) -> Result<BoundCapabilityCut, ChannelBindingError> {
+    pub(crate) async fn bound_capability_cut(&self) -> BoundCapabilityCut {
         let _lifecycle = self.lifecycle_sync.lock().await;
         let channels = self.channels.read().await;
-        let mut descriptors: Vec<_> = channels
+        let mut projected: Vec<_> = channels
             .values()
             .filter_map(|entry| {
                 let ChannelRegistration::Bound(bound) = &entry.registration else {
                     return None;
                 };
-                descriptor_in_scope(&bound.descriptor, scope).then(|| bound.descriptor.clone())
+                let descriptor = &bound.descriptor;
+                let generation = bound
+                    .ownership
+                    .generation(&descriptor.id, &descriptor.visibility)?;
+                bound
+                    .ownership
+                    .with_current_binding(
+                        &descriptor.id,
+                        &descriptor.visibility,
+                        generation,
+                        &descriptor.owner,
+                        &descriptor.lifetime,
+                        || ProjectedChannel {
+                            descriptor: descriptor.clone(),
+                            state: bound.provider.state(),
+                            schema: bound.contract.lifecycle_schema.clone(),
+                        },
+                    )
+                    .ok()
             })
             .collect();
-        descriptors.sort_by(|left, right| {
-            left.id
-                .namespace
-                .cmp(&right.id.namespace)
-                .then_with(|| left.id.name.cmp(&right.id.name))
-        });
-        Ok(BoundCapabilityCut {
-            descriptors,
-            source_revision: self
-                .source_revision
-                .load(std::sync::atomic::Ordering::Relaxed),
-        })
+        projected.sort_by(|left, right| left.descriptor.id.name.cmp(&right.descriptor.id.name));
+        BoundCapabilityCut {
+            channels: projected,
+            cursor: Cursor(*self.bound_changes.borrow()),
+        }
     }
 }
 

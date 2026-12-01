@@ -485,30 +485,36 @@ pub fn ToolCard(run_id: String, tool_id: String, tool_name: String) -> impl Into
     // templates — one constant, not a literal per surface.
     let is_canvas_tool = tool_name == crate::views::canvas::CANVAS_TOOL;
 
+    let run_for_status = run_id.clone();
     let tid_for_status = tool_id.clone();
-    let tid_for_expand = tool_id.clone();
-    let body_key = full_body_key(&tool_id);
-    // Read the shared `tool_id → status` index rather than rescanning the whole
+    let tid_for_expand = crate::views::chat::timeline::tool_row_key(&run_id, &tool_id);
+    let body_key = full_body_key(&tid_for_expand);
+    // Read the shared run/call index rather than rescanning the whole
     // transcript per card per streamed token (see `ToolIndex`). Absent context
     // (storybook) falls back to the same lookup done directly.
     let tool_index = use_context::<crate::views::chat::state::ToolIndex>();
     let status = Memo::new(move |_| match tool_index {
-        Some(idx) => idx.status_of(&tid_for_status),
-        None => chat
-            .messages
-            .with(|msgs| crate::views::chat::state::find_tool_status(msgs, &tid_for_status)),
+        Some(idx) => idx.status_of(&run_for_status, &tid_for_status),
+        None => chat.messages.with(|msgs| {
+            crate::views::chat::state::find_tool_status(msgs, &run_for_status, &tid_for_status)
+        }),
     });
 
     let run_for_payload = run_id;
     let tid_for_payload = tool_id;
     let payload = Memo::new(move |_| {
-        workspace
+        let mut payload = workspace
             .as_ref()
-            .and_then(|ws| ws.get_tool_payload(&run_for_payload, &tid_for_payload))
+            .and_then(|ws| ws.get_tool_payload(&run_for_payload, &tid_for_payload))?;
+        if status.with(|status| status.as_ref().is_some_and(|entry| entry.durable)) {
+            payload.args = None;
+            payload.result = None;
+        }
+        Some(payload)
     });
 
-    // Expand state lives in the shared `WorkspaceState` (override set keyed by
-    // tool_id), not a card-local signal, for two reasons: (1) the keyed `<For>`
+    // Expand state lives in the shared `WorkspaceState` keyed to the run and
+    // call for two reasons: (1) the keyed `<For>`
     // rendering this card remounts on every streamed token (row_key folds in
     // content length), which would reset a card-local signal to its default
     // mid-run; (2) the same tool is rendered by two cards — the chat bubble and
@@ -608,13 +614,28 @@ pub fn ToolCard(run_id: String, tool_id: String, tool_name: String) -> impl Into
         }
     };
 
-    let running = move || matches!(status.get(), Some((s, _, _)) if s == "running");
-    let failed = move || matches!(status.get(), Some((s, _, _)) if s == "failed");
-    let succeeded = move || matches!(status.get(), Some((s, _, _)) if s == "completed");
-    // Fourth state: the run settled while this row was still running and the
-    // authoritative summary never named it (see `state::TOOL_STATUS_UNKNOWN`).
-    // Rendered as a muted dash — neither a lie about success nor a false alarm.
-    let unknown = move || matches!(status.get(), Some((s, _, _)) if s == crate::views::chat::state::TOOL_STATUS_UNKNOWN);
+    let is_status = move |value: &str| {
+        status.with(|entry| entry.as_ref().is_some_and(|entry| entry.status == value))
+    };
+    let running = move || is_status("running");
+    let failed = move || is_status("failed");
+    let succeeded = move || is_status("completed");
+    let status_note = move || {
+        let entry = status.get()?;
+        let label = match entry.status.as_str() {
+            "not_dispatched" => t_string!(i18n, tool_card.status_not_dispatched),
+            "authorization_refused" => t_string!(i18n, tool_card.status_authorization_refused),
+            "cancelled" => t_string!(i18n, tool_card.status_cancelled),
+            crate::views::chat::state::TOOL_STATUS_UNKNOWN if entry.durable => {
+                t_string!(i18n, tool_card.status_history_unknown)
+            }
+            crate::views::chat::state::TOOL_STATUS_UNKNOWN => {
+                t_string!(i18n, tool_card.status_unknown)
+            }
+            _ => return None,
+        };
+        Some((label.to_string(), entry.durable))
+    };
 
     // Shared 1s clock for the live elapsed timer on long-running rows. Only
     // read inside the `running` branch below, so done/failed rows never
@@ -644,8 +665,8 @@ pub fn ToolCard(run_id: String, tool_id: String, tool_name: String) -> impl Into
                     {
                         let status = status;
                         move || {
-                            match (tick, status.get()) {
-                                (Some(t), Some((_, _, Some(start)))) => {
+                            match (tick, status.get().and_then(|entry| entry.started_at_ms)) {
+                                (Some(t), Some(start)) => {
                                     let elapsed = t.0.get() - start;
                                     (elapsed >= crate::state::run_clock::LONG_RUN_THRESHOLD_MS)
                                         .then(|| view! {
@@ -663,7 +684,7 @@ pub fn ToolCard(run_id: String, tool_id: String, tool_name: String) -> impl Into
                     <span class="shrink-0 text-[11px] text-success">"✓"</span>
                     // Sub-second completions just show the ✓ — a "0s" label reads as
                     // broken, not fast (final-review F4).
-                    {move || status.get().and_then(|(_, d, _)| d).filter(|d| *d >= 1000).map(|d| view! {
+                    {move || status.get().and_then(|entry| entry.duration_ms).filter(|d| *d >= 1000).map(|d| view! {
                         <span class="shrink-0 text-[10px] font-mono text-text-tertiary">
                             {crate::state::run_clock::fmt_elapsed(d as i64)}
                         </span>
@@ -672,11 +693,17 @@ pub fn ToolCard(run_id: String, tool_id: String, tool_name: String) -> impl Into
                 <Show when=failed>
                     <span class="shrink-0 text-[11px] text-danger">"✗"</span>
                 </Show>
-                <Show when=unknown>
-                    <span
-                        class="shrink-0 text-[11px] text-text-tertiary"
-                        title=move || t_string!(i18n, tool_card.status_unknown).to_string()
-                    >"–"</span>
+                {move || status_note().map(|(note, durable)| {
+                    if durable {
+                        view! { <span class="shrink-0 text-[11px] text-text-tertiary">{note}</span> }.into_any()
+                    } else {
+                        view! { <span class="shrink-0 text-[11px] text-text-tertiary" title=note>"–"</span> }.into_any()
+                    }
+                })}
+                <Show when=move || status.with(|entry| entry.as_ref().is_some_and(|entry| entry.delivery_missing))>
+                    <span class="shrink-0 text-[11px] text-text-tertiary">
+                        {move || t_string!(i18n, tool_card.delivery_missing).to_string()}
+                    </span>
                 </Show>
                 {move || match diff_stat() {
                     Some((a, r)) => view! {
@@ -760,6 +787,35 @@ fn render_body(
     let Some(p) = payload else {
         return view! { <span class="text-text-tertiary italic text-xs">"…"</span> }.into_any();
     };
+    if let Some(aleph_protocol::Presentation::FileChanges { changes }) = &p.presentation {
+        use aleph_protocol::file_change::LineTag;
+        use shared_ui_logic::transcript::stats_label;
+
+        let lines = changes
+            .iter()
+            .flat_map(|change| {
+                std::iter::once(DiffLine {
+                    sign: ' ',
+                    text: format!("{} ({})", change.path, stats_label(change)),
+                })
+                .chain(
+                    change
+                        .hunks
+                        .iter()
+                        .flat_map(|hunk| hunk.lines.iter())
+                        .map(|line| DiffLine {
+                            sign: match line.tag {
+                                LineTag::Ctx => ' ',
+                                LineTag::Add => '+',
+                                LineTag::Del => '-',
+                            },
+                            text: line.text.clone(),
+                        }),
+                )
+            })
+            .collect();
+        return capped_diff(lines, expanded, labels, on_toggle);
+    }
     if let Some(res) = p.result.as_ref() {
         if let Some(err) = error_message(res) {
             return capped_block(&err, "text-danger", expanded, labels, on_toggle);
@@ -1151,6 +1207,7 @@ mod tests {
 
     fn payload(args: Value) -> Option<ToolPayload> {
         Some(ToolPayload {
+            presentation: None,
             args: Some(args),
             result: None,
         })

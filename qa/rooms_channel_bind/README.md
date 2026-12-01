@@ -57,21 +57,24 @@ Those two assertions had never once executed before.
 | 6 | `unbind` stops future turns and keeps what is already filed. |
 | 7 | An `agent_switch` mints a new session key and the room survives it — the reason the binding table is keyed on the conversation rather than the key. |
 | 8 / 8b | Ruling AQ evidence, two doors onto a bound-but-silent conversation, with the stored rows quoted verbatim. **Evidence, not a verdict.** |
-| A | `require_operator_tier` refuses a real chat-tier connection, and it is the *tier* refusal, not an earlier one. |
+| A | The live `projects.bind_workspace` RPC refuses a chat-tier owner at the directory-choice gate. A follow-up read confirms the room still has no bound workspace. / 房间所有者使用 chat-tier 连接时，目录选择授权拒绝写入，随后读回确认工作目录仍为空。 |
 | B | Both new clients, both directions, over a live wire. |
 | C | A genuine store failure drives `RescopeOutcome::Unknown`, and both faces say "I cannot say". |
 | E | A non-admin's `bind` comes back as `ADMIN_REQUIRED_MESSAGE`, and nothing is bound. |
+| Thread compatibility / 线程兼容 | New thread binding is rejected. An existing thread binding remains listable and removable. / 新建线程绑定被拒绝，历史绑定仍可列出和解绑。 |
+| Roster removal / 名册移除 | Affected members receive `projects.changed`, immediately lose room session visibility, and receive no subsequent room content. Remaining members still see the session and receive the next turn. / 被移除成员收到名册刷新并失去房间会话与后续消息的可见性，在册成员仍可读会话、收消息。 |
 
 ## Three oracles
 
-1. **`memory.db` → `notes_index.agent_id`.** The mock answers every group turn
+1. **`$ALEPH_HOME/metadata.db` → `notes_index.agent_id`.** The mock answers every group turn
    with `note_manage(create, filename=<marker>)`, and `note_manage` resolves its
    partition through `project_scope::session_write_id` — off the run's ambient
    `ScopeAttribution`. So the partition a marker's note landed in *is* the scope
    that turn ran under, read from disk rather than asked of the server.
-2. **`sessions.db` → `owner_user_id` / `scope_id`.** Ruling AQ asks for the
-   stored row verbatim, and a row on disk is the one thing here that cannot
-   describe itself wrongly.
+2. **`$ALEPH_HOME/data/sessions/<key>/metadata.json` → `owner_user_id` / `scope_id`.**
+   The fixture selects the file session backend and reads its persisted metadata.
+   Its final case temporarily moves the session directory to exercise a listing error.
+   / 装置使用文件会话后端，直接读取持久化元数据，并临时移走会话目录以验证读取故障回执。
 3. **The mock's request log.** `<room_context>` and the speaker prefix exist only
    in the request that carried them.
 
@@ -90,9 +93,9 @@ Those two assertions had never once executed before.
   carries `caller_role = "guest"`, capping the turn at `ExecTier::Ask`, and every
   `note_manage` the mock issues parks for approval — a dozen 120-second approval
   races in a fixture whose subject is attribution. The tier is orthogonal to
-  everything scenarios 1–8b assert (scope comes from `pairing_store::sender_user`,
-  never from the role), and the one claim that *is* about the tier gate is driven
-  over a member's Panel connection instead.
+  everything scenarios 1–8b assert. Channel attribution uses the approved
+  sender's user binding. Addendum A exercises the workspace authorization
+  check over a member's Panel connection.
 - **Every group message says `@aleph`.** An unregistered channel config defaults
   to `require_mention = true`; without it every group message is refused with
   `Mention required in group` and nothing runs at all.

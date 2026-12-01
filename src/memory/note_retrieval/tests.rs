@@ -2,6 +2,7 @@
 mod tests {
     use super::super::*;
     use crate::memory::context::{MemoryFact, NoteType};
+    use crate::memory::notes::store::GraphDerivedRows;
     use crate::memory::store::SqliteMemoryBackend;
     use tempfile::tempdir;
 
@@ -291,9 +292,13 @@ mod tests {
 
         // Materialize A -> B; now B surfaces via associative expansion.
         backend
-            .replace_graph_related(
+            .replace_graph_derived(
                 "default",
-                &[("general/alpha".to_string(), "general/beta".to_string(), 4.0)],
+                &GraphDerivedRows {
+                    communities: vec![],
+                    insights: vec![],
+                    related: vec![("general/alpha".to_string(), "general/beta".to_string(), 4.0)],
+                },
             )
             .await
             .unwrap();

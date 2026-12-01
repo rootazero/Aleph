@@ -39,8 +39,13 @@ impl TraceApi {
         state: &DashboardState,
         session_key: &str,
         run_ids: Vec<String>,
+        history_narration_only: bool,
     ) -> Result<TraceRuns, String> {
-        let params = serde_json::json!({ "session_key": session_key, "run_ids": run_ids });
+        let params = serde_json::json!({
+            "session_key": session_key,
+            "run_ids": run_ids,
+            "history_narration_only": history_narration_only,
+        });
         Self::decode_runs(state.rpc_call("trace.by_runs", params).await?)
     }
 

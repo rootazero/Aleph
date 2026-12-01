@@ -1098,6 +1098,8 @@ impl crate::gateway::channel::Channel for RigChannel {
 struct ChannelRig {
     router: InboundMessageRouter,
     adapter: Arc<CapturingAdapter>,
+    pairing: Arc<SqlitePairingStore>,
+    users: Arc<crate::gateway::security::SecurityStore>,
     agent: Arc<AgentInstance>,
     temp: tempfile::TempDir,
     next_id: std::sync::atomic::AtomicU64,
@@ -1189,13 +1191,20 @@ impl ChannelRig {
 
         let adapter = Arc::new(CapturingAdapter::default());
         let execution: Arc<dyn ExecutionAdapter> = adapter.clone();
+        let pairing =
+            Arc::new(SqlitePairingStore::new(temp.path().join("pairing.db")).expect("pairing store"));
+        let users = Arc::new(
+            crate::gateway::security::SecurityStore::open(temp.path().join("security.db"))
+                .expect("security store"),
+        );
         let mut router = InboundMessageRouter::with_execution(
             channels,
-            Arc::new(SqlitePairingStore::in_memory().expect("pairing store")),
+            pairing.clone(),
             RoutingConfig::default(),
             agents,
             execution,
         )
+        .with_security_store(users.clone())
         .with_command_parser(Arc::new(crate::command::CommandParser::new(catalog)));
         router.register_channel_config(
             RIG_CHANNEL,
@@ -1218,6 +1227,8 @@ impl ChannelRig {
         Self {
             router,
             adapter,
+            pairing,
+            users,
             agent,
             temp,
             next_id: std::sync::atomic::AtomicU64::new(0),
@@ -1233,28 +1244,7 @@ impl ChannelRig {
     /// lane's FIFO ticket synchronously and then `tokio::spawn`s the delivery —
     /// there is no handle to join, by design.
     async fn deliver(&self, text: &str) -> RunRequest {
-        let n = self
-            .next_id
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-        let msg = InboundMessage {
-            id: MessageId::new(format!("m-{n}")),
-            channel_id: ChannelId::new(RIG_CHANNEL),
-            conversation_id: ConversationId::new("conv-1"),
-            sender_id: UserId::new("u1"),
-            sender_name: None,
-            text: text.to_string(),
-            attachments: vec![],
-            timestamp: chrono::Utc::now(),
-            reply_to: None,
-            is_group: false,
-            raw: None,
-            metadata: vec![],
-        };
-        self.router
-            .handle_message(msg)
-            .await
-            .expect("the router must not error on a plain DM");
-
+        self.receive(text).await;
         for _ in 0..400 {
             if let Some(request) = self.adapter.take() {
                 return request;
@@ -1408,6 +1398,17 @@ impl ChannelRig {
     /// The twin of [`ChannelRig::deliver`] for the case where being swallowed
     /// is the outcome under test rather than a test failure.
     async fn try_deliver(&self, text: &str) -> Option<RunRequest> {
+        self.receive(text).await;
+        for _ in 0..40 {
+            if let Some(request) = self.adapter.take() {
+                return Some(request);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        None
+    }
+
+    async fn receive(&self, text: &str) {
         let n = self
             .next_id
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1429,14 +1430,6 @@ impl ChannelRig {
             .handle_message(msg)
             .await
             .expect("the router must not error on a plain DM");
-
-        for _ in 0..40 {
-            if let Some(request) = self.adapter.take() {
-                return Some(request);
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
-        }
-        None
     }
 
     /// Carry a request the router produced the rest of the way down, through
@@ -1571,6 +1564,85 @@ async fn a_channel_side_question_cannot_write_a_file() {
         refusal.contains("/btw side question"),
         "the refusal must name the side question, got: {refusal}"
     );
+}
+
+#[tokio::test]
+async fn channel_ingress_carries_one_verified_identity_to_model_and_command_runs() {
+    use crate::gateway::PairingStore;
+    use crate::gateway::inbound_router::SLASH_COMMAND_MODE_KEY;
+    use crate::gateway::security::store::{UserRole, UserStatus};
+    use crate::scope::{ScopeAttribution, scope_from_metadata};
+
+    const USER: &str = "u-channel-rig";
+    const COMMAND: &str = "/skills";
+    let rig = ChannelRig::new(false).await;
+    let pairing_db = rusqlite::Connection::open(rig.temp.path().join("pairing.db")).unwrap();
+    pairing_db
+        .execute(
+            "INSERT INTO approved_senders (channel, sender_id, approved_at)
+             VALUES (?1, 'u1', '2026-01-01T00:00:00Z')",
+            [RIG_CHANNEL],
+        )
+        .unwrap();
+
+    let legacy = rig.deliver("legacy channel message").await;
+    assert!(scope_from_metadata(&legacy.metadata).is_none());
+    assert!(!legacy.metadata.contains_key(super::AUTHOR_USER_KEY));
+
+    let (code, _) = rig
+        .pairing
+        .upsert(RIG_CHANNEL, "u1", Default::default())
+        .await
+        .unwrap();
+    rig.pairing
+        .approve(RIG_CHANNEL, &code, Some(USER))
+        .await
+        .unwrap();
+    rig.users
+        .create_user(USER, "Channel member", UserRole::Member)
+        .unwrap();
+
+    for (input, is_command) in [("linked channel message", false), (COMMAND, true)] {
+        let request = rig.deliver(input).await;
+        assert_eq!(
+            request.metadata.contains_key(SLASH_COMMAND_MODE_KEY),
+            is_command
+        );
+        assert_eq!(
+            scope_from_metadata(&request.metadata),
+            Some(ScopeAttribution::personal(USER))
+        );
+        assert_eq!(
+            request.metadata.get(super::AUTHOR_USER_KEY).map(String::as_str),
+            Some(USER)
+        );
+    }
+
+    let user_db = rusqlite::Connection::open(rig.temp.path().join("security.db")).unwrap();
+    user_db
+        .execute_batch("ALTER TABLE users RENAME TO unavailable_users")
+        .unwrap();
+    assert!(rig.try_deliver("unavailable user store").await.is_none());
+    assert!(rig.try_deliver(COMMAND).await.is_none());
+    user_db
+        .execute_batch("ALTER TABLE unavailable_users RENAME TO users")
+        .unwrap();
+
+    rig.users
+        .update_user(USER, None, None, Some(UserStatus::Deactivated))
+        .unwrap();
+    assert!(rig.try_deliver("deactivated channel user").await.is_none());
+    assert!(rig.try_deliver(COMMAND).await.is_none());
+
+    user_db
+        .execute("DELETE FROM users WHERE user_id = ?1", [USER])
+        .unwrap();
+    assert!(rig.try_deliver("missing channel user").await.is_none());
+    assert!(rig.try_deliver(COMMAND).await.is_none());
+
+    pairing_db.execute_batch("DROP TABLE approved_senders").unwrap();
+    assert!(rig.try_deliver("unavailable pairing store").await.is_none());
+    assert!(rig.try_deliver(COMMAND).await.is_none());
 }
 
 /// The control. Same rig, same conversation, same tool — only the leading

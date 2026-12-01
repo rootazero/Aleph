@@ -1010,6 +1010,7 @@ impl crate::orchestrator::dispatch::HarnessRunner for NoCompleteHarness {
 async fn no_sender_outlives_dispatch() {
     use crate::gateway::execution_engine::AgentTraceEmitSink;
     use crate::harness::trace_sink::NoopTraceSink;
+    use crate::sync_primitives::AtomicU64;
 
     let mut spec_map = FlowSet::new();
     let spec = FlowSpec {
@@ -1037,8 +1038,11 @@ async fn no_sender_outlives_dispatch() {
     drop(initial_rx);
     // The long-lived holder: an `Arc` of the emit sink that lives OUTSIDE
     // dispatch for the whole test.
-    let held_sink: Arc<dyn crate::harness::TraceSink> =
-        Arc::new(AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx));
+    let held_sink: Arc<dyn crate::harness::TraceSink> = Arc::new(AgentTraceEmitSink::new(
+        Arc::new(NoopTraceSink),
+        &tx,
+        Arc::new(AtomicU64::new(1)),
+    ));
 
     let handle = orch
         .dispatch(FlowRequest {

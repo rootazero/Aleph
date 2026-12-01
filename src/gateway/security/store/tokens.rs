@@ -323,9 +323,19 @@ impl SecurityStore {
         token_id: &str,
         device_id: &str,
     ) -> SqliteResult<Option<(String, UserRole)>> {
+        self.with_active_device_principal(token_id, device_id, |user, role| (user.into(), role))
+    }
+
+    /// Keep the store lock through the caller's synchronous submission claim.
+    pub(crate) fn with_active_device_principal<T>(
+        &self,
+        token_id: &str,
+        device_id: &str,
+        claim: impl FnOnce(&str, UserRole) -> T,
+    ) -> SqliteResult<Option<T>> {
         let conn = self.conn.lock().unwrap_or_else(|error| error.into_inner());
         Ok(active_device_principal_on(&conn, token_id, device_id)?
-            .map(|(user, role, _)| (user, role)))
+            .map(|(user, role, _)| claim(&user, role)))
     }
 
     /// Reserve this database's writer slot without blocking behind a competing

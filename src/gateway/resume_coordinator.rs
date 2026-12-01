@@ -38,8 +38,8 @@ use crate::session::events::{
     now_ms, EventSeq, RunOutcome, SessionEvent, SessionEventRecord, Timestamp,
 };
 use crate::session::reduction::{
-    is_disposition_bearing, reduce_disposition, reduce_run, unanswered_seed_provenance,
-    LogContradiction, RunDisposition, RunReduction,
+    is_disposition_bearing, reduce_disposition, reduce_recovery_run, reduce_run,
+    unanswered_seed_provenance, LogContradiction, RunDisposition, RunReduction,
 };
 use crate::session::replay::{
     ReplayPrepare, ReplayPreparer, ReplayRequest, REPLAY_MAX_ATTEMPTS_PER_CALL,
@@ -1753,7 +1753,7 @@ impl ResumeCoordinator {
         if self.defer_if_running(session_id, report) {
             return;
         }
-        let events = match self.event_store.load_all_events(session_id).await {
+        let events = match self.event_store.load_recovery_events(session_id).await {
             Ok(events) => events,
             // A row this build cannot decode is the log refusing to be read,
             // under the same kind the marker scan names — not a failed repair,
@@ -1775,7 +1775,7 @@ impl ResumeCoordinator {
                 return;
             }
         };
-        let reduction = match reduce_run(&events) {
+        let reduction = match reduce_recovery_run(&events) {
             Ok(reduction) => reduction,
             Err(c) => {
                 self.refuse_log(session_id, c, report);
@@ -1793,7 +1793,7 @@ impl ResumeCoordinator {
         // rather than resume a run whose anchor nobody can name.
         let Some(run_started) = reduction
             .run_anchor
-            .and_then(|seq| events.iter().find(|r| r.seq == seq))
+            .and_then(|seq| events.events.iter().find(|r| r.seq == seq))
         else {
             report.refused.push((
                 session_id.clone(),
@@ -2095,14 +2095,14 @@ impl ResumeCoordinator {
 
             // Re-derive: the commit above changed the log, so the next loop
             // iteration must answer against the log as it is now.
-            let events = match self.event_store.load_all_events(session_id).await {
+            let events = match self.event_store.load_recovery_events(session_id).await {
                 Ok(events) => events,
                 Err(e) => {
                     self.refuse_replay(session_id, e, report);
                     break;
                 }
             };
-            match reduce_run(&events) {
+            match reduce_recovery_run(&events) {
                 Ok(next) => reduction = next,
                 Err(c) => {
                     self.refuse_log(session_id, c, report);
@@ -3949,6 +3949,7 @@ mod tests {
         };
         let carrier = |turn_id, m| SessionEvent::SeedProvenance {
             turn_id,
+            source_run_id: None,
             telecom_provenance: m,
             at: 1,
         };

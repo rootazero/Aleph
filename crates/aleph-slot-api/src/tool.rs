@@ -65,6 +65,14 @@ pub enum ToolError {
     #[error("tool {name} execution failed: {cause}")]
     Execution { name: String, cause: String },
 
+    /// Waiting ended before the execution owner could report a settlement.
+    #[error("OUTCOME UNKNOWN — waiting for tool {name} ended before its outcome was available. Its side effects may have landed. Verify the current state before deciding whether to repeat it.")]
+    OutcomeUnknown { name: String },
+
+    /// The handler returned, but the output authority could no longer release it.
+    #[error("tool {name} returned, but authorization changed before its output could be released")]
+    OutputWithheld { name: String },
+
     /// The call was refused before it ran — by a hook, a person, or because
     /// nobody could be asked ([`RefusedBy`]). A verdict, not a failure: its
     /// kind is `Permission` whatever `reason` says (a hook's prose, the user's
@@ -168,6 +176,15 @@ impl ToolError {
                 | Self::Transport { .. }
                 | Self::ApprovalExpired { .. }
                 | Self::Cancelled { .. }
+        )
+    }
+
+    /// Whether this error describes missing delivery rather than a handler output.
+    #[must_use]
+    pub const fn is_delivery_unavailable(&self) -> bool {
+        matches!(
+            self,
+            Self::OutcomeUnknown { .. } | Self::OutputWithheld { .. }
         )
     }
 

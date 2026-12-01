@@ -379,6 +379,9 @@ pub fn owner_and_scope_visible_to(
 /// plus every session in a project room they are on the roster of.
 #[must_use]
 pub fn session_visible(meta: &SessionMetadata) -> bool {
+    if SessionKey::from_key_string(&meta.key).is_some_and(|key| key.is_tool_operation()) {
+        return false;
+    }
     match visible_owner_filter() {
         None => true,
         Some(caller) => session_visible_to(meta, &caller),
@@ -410,6 +413,9 @@ pub fn not_found_response(id: Option<serde_json::Value>) -> JsonRpcResponse {
 /// other predicate in this module — a caller must never be let through
 /// because the visibility check itself couldn't complete.
 pub async fn existing_session_is_visible(store: &dyn SessionStore, key: &SessionKey) -> bool {
+    if key.is_tool_operation() {
+        return false;
+    }
     match store.get_metadata(key).await {
         Ok(Some(meta)) => session_visible(&meta),
         Ok(None) => true,
@@ -436,10 +442,14 @@ pub async fn existing_session_is_visible(store: &dyn SessionStore, key: &Session
 ///   `SessionStore` backends' list filter goes through, so a room's transcript
 ///   follows the roster here exactly as it does in `sessions.list`.
 pub async fn ambient_transcript_visible(store: &dyn SessionStore, session_key: &str) -> bool {
+    let key = SessionKey::from_key_string(session_key);
+    if key.as_ref().is_some_and(SessionKey::is_tool_operation) {
+        return false;
+    }
     let Some(actor) = ambient_actor() else {
         return true;
     };
-    let Some(key) = SessionKey::from_key_string(session_key) else {
+    let Some(key) = key else {
         return false;
     };
     match store.get_metadata(&key).await {

@@ -1,6 +1,8 @@
 //! Dispatch snapshot-bound mutations to the existing accessibility capability.
 
-use aleph_desktop::{system_types::DesktopProcessIdentity, DesktopPlatform};
+use aleph_desktop::{
+    system_types::DesktopProcessIdentity, traits::ax::AxSubmissionGuard, DesktopPlatform,
+};
 use aleph_protocol::desktop_bridge::methods::ax::{
     AxMutation, AxReferenceAction, AxReferenceError,
 };
@@ -74,8 +76,10 @@ impl DesktopTool {
             .escape_listener()
             .and_then(|listener| listener.abort_generation());
         let dispatch_deadline = operator_approval::current_dispatch_deadline();
+        let desktop_rpc = crate::gateway::desktop_capability::current_desktop_invocation();
         let mut invocation = operator_approval::take_desktop_approval();
         let mut approved_policy_request = None;
+        let mut submission_policy_request = None;
         if let (Some(policy), Some((kind, subject))) =
             (&self.approval_policy, super::classify_approval(args))
         {
@@ -85,28 +89,41 @@ impl DesktopTool {
                 AxMutation::SetValue { .. } => "write a value to an accessibility element".into(),
                 AxMutation::Perform { .. } => "perform a native accessibility action".into(),
             };
+            if desktop_rpc.is_some() {
+                submission_policy_request = Some((policy.clone(), request.clone()));
+            }
             let decision = crate::approval::lift_ask(policy.check(&request).await, kind);
             match decision {
                 ApprovalDecision::Allow => policy.record(&request, &decision).await,
                 ApprovalDecision::Deny { ref reason } => {
                     policy.record(&request, &decision).await;
-                    return DesktopOutput::failed(match mutation {
+                    let message = match mutation {
                         AxMutation::SetValue { .. } => {
                             "The desktop policy denied the value write.".into()
                         }
                         AxMutation::Perform { .. } => {
                             format!("Action denied by approval policy: {reason}")
                         }
-                    });
+                    };
+                    return element_ref::reference_error_output("permission_denied", message);
                 }
                 ApprovalDecision::Ask { .. } => {
                     let Some(invocation) =
                         invocation.as_mut().filter(|_| escape_generation.is_some())
                     else {
+                        if desktop_rpc.is_some() {
+                            return element_ref::reference_error_output(
+                                "approval_refused",
+                                "Single-use desktop approval is unavailable.",
+                            );
+                        }
                         return Self::approval_required(request.display_target);
                     };
                     if let Err(error) = invocation.validate_before_dispatch() {
-                        return DesktopOutput::failed(error.to_string());
+                        return element_ref::reference_error_output(
+                            "approval_refused",
+                            error.to_string(),
+                        );
                     }
                     let mut card = ApprovalAction::bare(
                         "desktop",
@@ -121,7 +138,8 @@ impl DesktopTool {
                         AxMutation::Perform { action } => format!("ax_action ({action}) → {scope}"),
                     };
                     if invocation.request(&card).await.outcome != ApprovalOutcome::Approved {
-                        return DesktopOutput::failed(
+                        return element_ref::reference_error_output(
+                            "approval_refused",
                             "Operator approval was not granted for this desktop call.",
                         );
                     }
@@ -137,7 +155,8 @@ impl DesktopTool {
             Ok(None) => None,
             Err(output) => return output,
         };
-        if let Some((policy, request)) = approved_policy_request {
+        let approved_once = approved_policy_request.is_some();
+        if let Some((policy, request)) = approved_policy_request.filter(|_| desktop_rpc.is_none()) {
             let current = match app_for_reference(platform.as_ref(), record.pid).await {
                 Ok(app) => app,
                 Err(output) => return output,
@@ -163,10 +182,13 @@ impl DesktopTool {
         let (caller, caller_lifetime) = tokio::sync::oneshot::channel::<()>();
         let result = tokio::spawn(async move {
             let _session_guard = session_guard;
-            if let Some(invocation) = invocation {
-                if let Err(error) = invocation.validate_before_dispatch() {
-                    return DesktopOutput::failed(error.to_string());
-                }
+            if (desktop_rpc.is_none() || approved_once) && invocation.as_ref().is_some_and(|approval| {
+                approval.validate_before_dispatch().is_err()
+            }) {
+                return element_ref::reference_error_output(
+                    "approval_refused",
+                    "Desktop approval is no longer valid.",
+                );
             }
             if worker_platform.escape_listener().is_some_and(|listener| {
                 listener.is_aborted() || listener.abort_generation() != escape_generation
@@ -179,12 +201,51 @@ impl DesktopTool {
                     "The accessibility capability is unavailable.",
                 );
             };
-            if caller.is_closed() || dispatch_deadline.is_some_and(|(cancel, deadline)| {
-                cancel.is_cancelled() || tokio::time::Instant::now() >= deadline
+            if caller.is_closed() || dispatch_deadline.as_ref().is_some_and(|(cancel, deadline)| {
+                cancel.is_cancelled() || tokio::time::Instant::now() >= *deadline
             }) {
                 return DesktopOutput::failed("Desktop call ended before native dispatch.");
             }
-            match ax.act_on_reference(request).await {
+            let action_result = if let Some(desktop_rpc) = desktop_rpc {
+                let guard_platform = worker_platform.clone();
+                let guard_target = target.clone();
+                let guard = AxSubmissionGuard::new(move || async move {
+                    let current = app_for_reference(guard_platform.as_ref(), guard_target.pid).await;
+                    if !current.is_ok_and(|current| current == guard_target) {
+                        return false;
+                    }
+                    if let Some((policy, request)) = submission_policy_request {
+                        let decision = crate::approval::lift_ask(
+                            policy.check(&request).await,
+                            request.action_type,
+                        );
+                        match decision {
+                            ApprovalDecision::Allow => {},
+                            ApprovalDecision::Deny { .. } => return false,
+                            ApprovalDecision::Ask { .. } if !approved_once => return false,
+                            ApprovalDecision::Ask { .. } => {},
+                        }
+                    }
+                    if caller.is_closed()
+                        || dispatch_deadline.is_some_and(|(cancel, deadline)| {
+                            cancel.is_cancelled() || tokio::time::Instant::now() >= deadline
+                        })
+                        || guard_platform.escape_listener().is_some_and(|listener| {
+                            listener.is_aborted() || listener.abort_generation() != escape_generation
+                        })
+                        || (approved_once && !invocation.is_some_and(|approval| {
+                            approval.validate_before_dispatch().is_ok()
+                        }))
+                    {
+                        return false;
+                    }
+                    desktop_rpc.claim_submission().is_ok()
+                });
+                ax.act_on_reference_guarded(request, guard).await
+            } else {
+                ax.act_on_reference(request).await
+            };
+            match action_result {
                 Ok(result) => native::ax_action_output(result),
                 Err(aleph_desktop::DesktopError::AxReference {
                     code: AxReferenceError::NativeActionUnsettled, ..
@@ -204,18 +265,19 @@ impl DesktopTool {
         drop(caller_lifetime);
         let mut output = match result {
             Ok(output) => output,
-            Err(_) => return refusal(
-                AxReferenceError::ActionOutcomeUnknown,
-                "The accessibility action did not return a result. Re-observe before taking another action.",
-            ),
+            Err(_) => {
+                return refusal(
+                    AxReferenceError::ActionOutcomeUnknown,
+                    "The accessibility action did not return a result. Re-observe before taking another action.",
+                );
+            }
         };
         if output.success {
             if matches!(args.observe.as_deref(), Some("state" | "screenshot")) {
-                let window_id = record.window_id.and_then(|id| u32::try_from(id).ok());
                 self.attach_post_observation(
                     platform.as_ref(),
                     platform.screen(),
-                    super::observe::PostTarget::process(record.pid, window_id),
+                    super::observe::PostTarget::process(record.pid, record.window_id),
                     args.observe.as_deref() == Some("screenshot"),
                     &mut output,
                 )

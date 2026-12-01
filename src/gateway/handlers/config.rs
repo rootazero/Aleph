@@ -91,6 +91,27 @@ pub(crate) async fn reload_with_terminal_source(
     event_bus: Arc<GatewayEventBus>,
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
 ) -> JsonRpcResponse {
+    reload_with_sources(
+        request,
+        watcher,
+        app_config,
+        event_bus,
+        terminal_source,
+        None,
+        None,
+    )
+    .await
+}
+
+pub(crate) async fn reload_with_sources(
+    request: JsonRpcRequest,
+    watcher: Arc<ConfigWatcher>,
+    app_config: Arc<RwLock<Config>>,
+    event_bus: Arc<GatewayEventBus>,
+    terminal_source: Option<Arc<TerminalCapabilitySource>>,
+    _channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
+    memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
+) -> JsonRpcResponse {
     debug!("Handling config.reload with subsystem refresh");
 
     let mut reloaded = Vec::new();
@@ -140,6 +161,14 @@ pub(crate) async fn reload_with_terminal_source(
                     error.to_string(),
                 )),
             }
+            if let Some(runtime) = &memory_runtime {
+                use crate::config::live_apply::GRAPH_RECOMPUTE_TARGET;
+                match runtime.reconcile_graph_recompute().await {
+                    Ok(true) => live_applied.push(GRAPH_RECOMPUTE_TARGET),
+                    Ok(false) => {}
+                    Err(error) => failed.push((GRAPH_RECOMPUTE_TARGET.into(), error.to_string())),
+                }
+            }
             reloaded.push("app_config".to_string());
             reloaded.extend(live_applied.iter().map(|s| format!("live:{s}")));
 
@@ -153,6 +182,15 @@ pub(crate) async fn reload_with_terminal_source(
         Err(e) => {
             failed.push(("app_config".to_string(), e.to_string()));
         }
+    }
+
+    #[cfg(not(test))]
+    if let Some(channels) = _channels.filter(|_| reloaded.iter().any(|value| value == "app_config")) {
+        let webhook_failures = channels.refresh_webhook_providers().await;
+        if webhook_failures.is_empty() {
+            reloaded.push("live:webhook_provider".into());
+        }
+        failed.extend(webhook_failures.into_iter().map(|(id, error)| (format!("webhook_provider:{id}"), error)));
     }
 
     let ok = failed.is_empty();

@@ -1,4 +1,4 @@
-//! Whole-turn voice RPC wire limits and typed failures shared by Core and clients.
+//! Voice RPC contracts shared by Core and clients.
 
 use serde::{Deserialize, Serialize};
 
@@ -18,6 +18,31 @@ pub const VOICE_TURN_CAPTURE_METHOD: &str = "voice.turn.capture";
 pub const VOICE_TURN_CAPTURE_READY_METHOD: &str = "voice.turn.capture_ready";
 pub const VOICE_TURN_CAPTURE_FINISH_METHOD: &str = "voice.turn.capture_finish";
 pub const VOICE_TURN_CAPTURE_CANCEL_METHOD: &str = "voice.turn.capture_cancel";
+
+pub const VOICE_STREAM_FINISH_METHOD: &str = "voice.stream.finish";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceStreamFinishParams {
+    pub stream_id: String,
+}
+
+/// Outcome of admitting a finish request. The accepted request completes asynchronously.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum VoiceStreamFinishResult {
+    Accepted,
+    Unsupported,
+    Unavailable,
+}
+
+/// Terminal proof from the adapter, delivered on `voice.transcribe.delta`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum VoiceStreamCompletion {
+    Confirmed { text: String },
+    Empty,
+    Failed,
+}
 
 pub fn is_capture_control(method: &str) -> bool {
     matches!(

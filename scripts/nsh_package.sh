@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Packages the desktop app with the nsh toolchain, then adds the bundled
-# aleph-server and its terminal companion.
+# aleph-server and its Terminal, Webhook, and Memory Galaxy providers.
 #
 #   scripts/nsh_package.sh --target <macos|windows|linux> --out <dir>
-#                          [--server <path> --provider <path>] [--bridge <path>]
+#                          [--server <path> --provider <path> --webhook-provider <path> --graph-provider <path>] [--bridge <path>] [--native-panel]
 #
 # Output: `nsh package`'s app (<dir>/Aleph.app on macOS, <dir>/Aleph/ on
 # Windows and Linux) with aleph-server beside the app's executable (on macOS
@@ -12,11 +12,11 @@
 # the helpers and then the app are signed again (ad hoc), keeping the app's
 # entitlements; without that the bundle no longer verifies and the updater
 # refuses to install it. `--server` and `--bridge` use prebuilt binaries
-# instead of building them. A prebuilt server requires a matching `--provider`.
+# instead of building them. A prebuilt server requires matching terminal, webhook, and graph providers.
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path>] [--bridge <path>] [--native-panel]" >&2
+    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --webhook-provider <path> --graph-provider <path>] [--bridge <path>] [--native-panel]" >&2
     exit 2
 }
 
@@ -29,6 +29,8 @@ target=""
 out=""
 server=""
 provider=""
+webhook_provider=""
+graph_provider=""
 bridge=""
 native_panel=false
 while [ $# -gt 0 ]; do
@@ -36,6 +38,8 @@ while [ $# -gt 0 ]; do
         --target) target="${2:-}"; shift 2 || usage ;;
         --out) out="${2:-}"; shift 2 || usage ;;
         --server) server="${2:-}"; shift 2 || usage ;;
+        --webhook-provider) webhook_provider="${2:-}"; shift 2 || usage ;;
+        --graph-provider) graph_provider="${2:-}"; shift 2 || usage ;;
         --provider) provider="${2:-}"; shift 2 || usage ;;
         --bridge) bridge="${2:-}"; shift 2 || usage ;;
         --native-panel) native_panel=true; shift ;;
@@ -47,7 +51,9 @@ case "$target" in
     *) usage ;;
 esac
 [ -n "$out" ] || usage
-if [[ -n "$server" && -z "$provider" || -z "$server" && -n "$provider" ]]; then usage; fi
+if [[ -n "$server" || -n "$provider" || -n "$webhook_provider" || -n "$graph_provider" ]]; then
+    [[ -n "$server" && -n "$provider" && -n "$webhook_provider" && -n "$graph_provider" ]] || usage
+fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
 source "$root/scripts/install.sh"
@@ -72,9 +78,12 @@ exe_suffix=""
 
 protocol="$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' "$root/shared/protocol/src/terminal_provider.rs")"
 
+webhook_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-webhook-provider-ipc/src/lib.rs")"
+graph_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-graph-provider-ipc/src/lib.rs")"
 if [ -z "$server" ]; then
     ALEPH_TERMINAL_PROVIDER_REVISION="$version" cargo build --locked --release \
-        -p alephcore -p aleph-terminal-provider --bin aleph-server --bin aleph-terminal-provider \
+        -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider \
+        --bin aleph-server --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider \
         --manifest-path "$root/Cargo.toml"
     # The workspace may build into a shared target directory; ask cargo
     # where. JSON escapes Windows backslashes, which Git Bash reads as `/`.
@@ -82,9 +91,13 @@ if [ -z "$server" ]; then
         sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's/\\\\/\//g')"
     server="$target_dir/release/aleph-server$exe_suffix"
     provider="$target_dir/release/aleph-terminal-provider$exe_suffix"
+    webhook_provider="$target_dir/release/aleph-webhook-provider$exe_suffix"
+    graph_provider="$target_dir/release/aleph-graph-provider$exe_suffix"
 fi
 [ -f "$server" ] || fail "aleph-server not found at $server"
 [ -f "$provider" ] || fail "aleph-terminal-provider not found at $provider"
+[ -f "$webhook_provider" ] || fail "aleph-webhook-provider not found at $webhook_provider"
+[ -f "$graph_provider" ] || fail "aleph-graph-provider not found at $graph_provider"
 if [ "$target" = "macos" ]; then
     if [ -z "$bridge" ]; then
         (cd "$root/desktop/macos/bridge" && swift build -c release --product AlephBridge)
@@ -129,10 +142,11 @@ app="$out/$name"
 if [ "$target" = macos ]; then
     app+=.app
     server_dir="$app/Contents/MacOS"
+    # Bundle metadata and revision selectors are resources. MacOS/ is
+    # reserved for nested code and rejects the extensionless selectors.
     provider_dir="$app/Contents/Resources"
 else
-    server_dir="$app"
-    provider_dir="$server_dir"
+    provider_dir="$app"
 fi
 if [ "$target" = macos ]; then
     # Digest the nested executable after signing. Seal the outer bundle only
@@ -140,10 +154,22 @@ if [ "$target" = macos ]; then
     install -m 755 "$provider" "$work/aleph-terminal-provider"
     provider="$work/aleph-terminal-provider"
     codesign --force --sign - --identifier ai.aleph.terminal-provider "$provider"
+    install -m 755 "$webhook_provider" "$work/aleph-webhook-provider"
+    webhook_provider="$work/aleph-webhook-provider"
+    codesign --force --sign - --identifier ai.aleph.webhook-provider "$webhook_provider"
+    install -m 755 "$graph_provider" "$work/aleph-graph-provider"
+    graph_provider="$work/aleph-graph-provider"
+    codesign --force --sign - --identifier ai.aleph.graph-provider "$graph_provider"
 fi
 provider_hash="$(sha256_file "$provider")"
-stage_terminal_provider "$provider_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash"
-select_terminal_provider "$provider_dir" "$work"
+webhook_hash="$(sha256_file "$webhook_provider")"
+graph_hash="$(sha256_file "$graph_provider")"
+stage_provider "$provider_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash" terminal
+stage_provider "$provider_dir" "$work" "$webhook_provider" "$target-$arch" "$version" "$webhook_protocol" "$webhook_hash" webhook
+stage_provider "$provider_dir" "$work" "$graph_provider" "$target-$arch" "$version" "$graph_protocol" "$graph_hash" graph
+select_provider "$provider_dir" "$work" terminal
+select_provider "$provider_dir" "$work" webhook
+select_provider "$provider_dir" "$work" graph
 
 case "$target" in
     macos)
@@ -151,7 +177,9 @@ case "$target" in
         install -m 755 "$bridge" "$server_dir/AlephBridge"
         codesign --force --sign - --identifier ai.aleph.server "$server_dir/aleph-server"
         codesign --force --sign - --identifier ai.aleph.bridge "$server_dir/AlephBridge"
-        codesign --verify --strict "$provider_dir/aleph-providers/terminal/$version/aleph-terminal-provider"
+        for kind in terminal webhook graph; do
+            codesign --verify --strict "$provider_dir/aleph-providers/$kind/$version/aleph-$kind-provider"
+        done
         codesign --force --sign - \
             --preserve-metadata=entitlements,requirements,flags,runtime "$app"
         codesign --verify --deep --strict "$app"
@@ -195,7 +223,7 @@ case "$target" in
                 (cd "$out" && MSYS2_ARG_CONV_EXCL=/O "$iscc" "/O$installer_dir" "$name.iss")
                 [ -s "$out/$name-setup.exe" ] || fail "Inno Setup did not write $name-setup.exe"
             else
-                echo "nsh_package: removed the installer built without aleph-server (Inno Setup not found)" >&2
+                echo "nsh_package: removed the installer built without aleph-server or its providers (Inno Setup not found)" >&2
             fi
         fi
         ;;

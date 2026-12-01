@@ -215,6 +215,7 @@ fn failures(errors: &[String]) -> Vec<SessionEventRecord> {
                 turn_id: uuid::Uuid::nil(),
                 call_id,
                 error: error.clone(),
+                delivery_unavailable: false,
                 at: now_ms(),
             },
         ));

@@ -302,6 +302,47 @@ impl ScreenCapability for MacOSScreen {
         }
     }
 
+    /// Capture one named display.
+    ///
+    /// The id is the one `screen.list_displays` reported, and it is passed
+    /// through to the helper *explicitly* — there is no "capture whatever is
+    /// on screen" fallback for a request that named a display. If that
+    /// display is gone, the request fails; it does not quietly hand back the
+    /// primary display instead.
+    ///
+    /// The `xcap` fallback targets the same id, and it is the same screen:
+    /// `xcap`'s macOS monitor id *is* the `CGDirectDisplayID` the helper
+    /// reports, so the two rails name displays in one namespace.
+    async fn screenshot_display(
+        &self,
+        display_id: u32,
+        region: Option<ScreenRegion>,
+    ) -> Result<Screenshot> {
+        match self
+            .screenshot_display_via_bridge(display_id, region.as_ref())
+            .await
+        {
+            Ok(shot) if !is_degenerate(&shot) => Ok(shot),
+            Ok(_) => {
+                warn!(
+                    "screen.capture bridge returned a degenerate frame for display {display_id}; falling back to xcap"
+                );
+                self.inner.screenshot_display(display_id, region).await
+            }
+            Err(err) => {
+                warn!(
+                    error = %err,
+                    display_id,
+                    "screen.capture bridge call failed for display; falling back to xcap"
+                );
+                // The fallback keeps the requested id, so it fails the same way
+                // when the display really is gone ("Display with id N not
+                // found") instead of widening the request to another screen.
+                self.inner.screenshot_display(display_id, region).await
+            }
+        }
+    }
+
     // ── Targeted rail (pid-scoped, cursor-free) ──────────────────────
     //
     // Each of these posts into one process's event queue via the Swift helper.
@@ -634,6 +675,51 @@ impl MacOSScreen {
         })
     }
 
+    /// SCK-backed capture of one named display via the Swift helper.
+    ///
+    /// `display_id` is always sent: the helper treats an explicit id as the
+    /// display to capture and fails when no display carries it.
+    async fn screenshot_display_via_bridge(
+        &self,
+        display_id: u32,
+        region: Option<&ScreenRegion>,
+    ) -> Result<Screenshot> {
+        use aleph_protocol::desktop_bridge::methods::screen::{
+            CaptureParams, CaptureResult, Region, METHOD_CAPTURE,
+        };
+        let params = CaptureParams {
+            display_id: Some(display_id),
+            // The region is display-local (origin at the target display's
+            // top-left) and is passed through unchanged — the helper reads it
+            // in the same space.
+            region: region.map(|r| Region {
+                x: f64::from(r.x),
+                y: f64::from(r.y),
+                width: f64::from(r.width),
+                height: f64::from(r.height),
+            }),
+            window_id: None,
+            show_cursor: None,
+        };
+        let rpc: CaptureResult =
+            self.bridge
+                .call(METHOD_CAPTURE, params)
+                .await
+                .map_err(|e| match e {
+                    DesktopError::BridgeFailed(m) => DesktopError::ScreenCapture(format!(
+                        "bridge screen.capture (display {display_id}): {m}"
+                    )),
+                    other => other,
+                })?;
+        Ok(Screenshot {
+            image_base64: rpc.png_base64,
+            width: rpc.width,
+            height: rpc.height,
+            format: "png".to_string(),
+            scale_factor: rpc.scale,
+        })
+    }
+
     /// SCK-backed display enumeration via the Swift helper.
     async fn display_list_via_bridge(&self) -> Result<Vec<DisplayInfo>> {
         use aleph_protocol::desktop_bridge::methods::screen::{
@@ -791,6 +877,80 @@ sys.stdout.flush()
         assert_eq!(
             std::fs::read_to_string(&log_path).unwrap(),
             "screen.capture_owned_window\n"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A 4x4 PNG with two colours (red top half, blue bottom half).
+    ///
+    /// Two colours on purpose: a one-colour frame is "degenerate" for the
+    /// capture check, and a degenerate frame would send the request down the
+    /// xcap fallback instead of exercising the helper path this test is about.
+    const TWO_COLOUR_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAFElEQVR4nGP4z8AARwwoHDQuggMAnqMP8dxMDd4AAAAASUVORK5CYII=";
+
+    #[tokio::test]
+    async fn display_capture_sends_the_explicit_display_id_and_region() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "aleph-display-capture-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("fake-bridge");
+        let log_path = dir.join("requests.log");
+        let script = format!(
+            r#"#!/usr/bin/env python3
+import json
+import sys
+request = json.loads(sys.stdin.readline())
+with open({log:?}, "a", encoding="utf-8") as log:
+    log.write(json.dumps(request) + "\n")
+response = {{"jsonrpc": "2.0", "id": request["id"],
+           "result": {{"png_base64": {png:?}, "width": 4, "height": 4, "scale": 2.0}}}}
+sys.stdout.write(json.dumps(response) + "\n")
+sys.stdout.flush()
+"#,
+            log = log_path.to_string_lossy(),
+            png = TWO_COLOUR_PNG_BASE64
+        );
+        std::fs::write(&script_path, script).unwrap();
+        let mut permissions = std::fs::metadata(&script_path).unwrap().permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script_path, permissions).unwrap();
+
+        let bridge = Arc::new(SwiftBridge::new(script_path));
+        let screen = MacOSScreen::new(bridge);
+        let shot = screen
+            .screenshot_display(
+                42,
+                Some(ScreenRegion {
+                    x: 10,
+                    y: 20,
+                    width: 30,
+                    height: 40,
+                }),
+            )
+            .await
+            .expect("the helper answered with a frame");
+        // The metadata comes from the frame the helper actually produced.
+        assert_eq!(shot.width, 4);
+        assert_eq!(shot.height, 4);
+        assert_eq!(shot.scale_factor, Some(2.0));
+
+        let log = std::fs::read_to_string(&log_path).unwrap();
+        assert!(log.contains("\"method\":\"screen.capture\""), "{log}");
+        // The display is named, not implied: no default-display fallback can
+        // express itself as a missing id.
+        assert!(log.contains("\"display_id\":42"), "{log}");
+        // The region travels in display-local points, unchanged.
+        assert!(
+            log.contains("\"region\":{\"x\":10.0,\"y\":20.0,\"width\":30.0,\"height\":40.0}"),
+            "{log}"
         );
         std::fs::remove_dir_all(dir).unwrap();
     }

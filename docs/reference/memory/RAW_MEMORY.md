@@ -1,12 +1,12 @@
 # Raw Memory (L0)
 
-> Short-lived, high-volume conversation and attachment data consumed by the compression pipeline and session-context restore. Markdown is the source of truth; SQLite stores only a rebuildable metadata index.
+> L0 会话与附件数据供压缩和上下文恢复使用。Markdown 持有正文，`metadata.db` 持有文件映射和持久工作状态。 / L0 conversation and attachment data supports compression and session-context restore. Markdown owns the body, and `metadata.db` owns the file mapping and durable work state.
 
 ## 1. Role
 
 Raw memory is the L0 **ephemeral** layer of Aleph's memory stack. Conversation turns, session-compaction summaries, tool output, attachment text, corrections, and related capture events are written through `RawMemoryStore`. The production implementation is `MarkdownSessionStore`: each record's body is a readable Markdown file under `raw/memories/<sha256(agent_id)>/`, while `metadata.db` stores `raw_memory_index` fields such as ID, owner, session, source, path, processing state, and timestamp.
 
-`metadata.db` also owns the `agents`, `workspaces`, and `sessions` identity/index tables. These tables preserve the original IDs. They are derived metadata and may be rebuilt; raw content is never stored in a SQLite content table. The compression pipeline reads the Markdown body through `RawMemoryStore`, then marks the metadata index row processed after the note write succeeds.
+`metadata.db` also owns the `agents`, `workspaces`, and `sessions` identity tables, the correction sequence and activation fences, and the Raw processing flag. The compression pipeline reads through `RawMemoryStore` and marks the metadata row processed after the note write succeeds. Back up `metadata.db` with `raw/` to retain the full production state. / 备份时一起保留 `metadata.db` 与 `raw/`。Markdown 文件缺少压缩状态、纠正序号与激活边界，恢复时依赖数据库。
 
 Raw records remain queryable by literal path prefix, source, session, ID, and owner for session-context tools. Owner and visibility checks are applied before reads, dashboard results, and deletion.
 
@@ -25,7 +25,7 @@ The rule of thumb: capture data that must remain auditable or feed compression i
 
 ## 3. Markdown Layout and Metadata Index
 
-A raw body is stored as readable Markdown with metadata frontmatter. The physical directory uses a SHA-256 agent key and a UUID file name, so caller-controlled IDs cannot escape the store. Deletion uses a durable recovery tombstone under `raw/recovery/` and startup recovery repairs interrupted filesystem/SQLite boundaries.
+A Raw record has typed YAML front matter and a verbatim body. The shared parser recognizes whole-line `---` delimiters, LF, CRLF, and an initial UTF-8 BOM. The file path uses the SHA-256 agent key and a generated UUID. Deletion uses a recovery tombstone under `raw/recovery/` to reconcile interrupted file and SQLite operations at startup. / Raw 和 Note 共用 Markdown 文件边界解析。Raw 的目录与文件名由存储层生成，删除中断通过恢复记录协调。 [Markdown framing](../../../src/memory/markdown_frontmatter.rs)
 
 The SQLite side contains metadata only:
 
@@ -44,9 +44,19 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_raw_memory_agent_path
     ON raw_memory_index(agent_id, path) WHERE path IS NOT NULL;
 ```
 
-The index is never the raw content source. Every lookup and search reads the current Markdown body. `is_processed` is durable work state, and pending rows are ordered by `created_at`. The partial unique path index preserves the old per-agent path identity rule while allowing different agents to use the same path.
+Every lookup and search reads the Markdown body through the index. `is_processed` is durable work state, and pending rows are ordered by `created_at`. The partial unique path index preserves per-agent path identity while allowing different agents to use the same path. Path-scoped body search skips unreadable documents and diagnoses them so a damaged candidate does not hide other matches. Queue and direct reads report the failure. / 路径正文搜索可越过损坏候选。工作队列和直接读取仍报告损坏。
 
-The old SQLite `raw_memories` table and its production implementation were removed. The optional `aleph-migrate` binary is an offline, explicitly selected legacy importer only; the server never opens it and never falls back to it.
+### 3.1 导入旧 SQLite Raw / Import legacy SQLite Raw
+
+停服后使用旧库的一致备份作为源，并备份目标 home 的 `metadata.db` 与 `raw/`。 / Stop Aleph, use a consistent copy of the legacy SQLite source, and back up the destination `metadata.db` and `raw/`.
+
+```bash
+aleph-migrate import-raw --db /path/to/legacy-memory.db --aleph-home /path/to/aleph-home
+```
+
+The command reads `raw_memories` from a read-only snapshot in `created_at, rowid` order. Each row lands in the production Markdown store with its original ID, scope, fields and processing state. For correction paths, the old `feedback_distill` watermark determines whether Dream already distilled the row, separately from the compression flag. The importer stops at the first invalid or conflicting row. The committed prefix survives. Retry with the same source snapshot after resolving the conflict. Equivalent rows are skipped with their current work state intact. A different historical correction marker is a conflict, including an existing live row with the same ID. / 导入逐条提交，首个冲突即停止。修复后用同一源快照重跑，已提交的等价条目保持现有状态。若同 ID 条目的历史纠正标记不同，导入将报告冲突。 [Importer](../../../src/bin/aleph-migrate/import_raw.rs) · [Store transaction](../../../src/memory/store/markdown/raw_memory.rs)
+
+The session workflow (`export`, `transform`, `index`, `verify`) uses the standalone `migration-session-index.db` artifact. It holds the session migration index and can be published only at a new path. The service reads Raw from the production `MarkdownSessionStore`. / 会话迁移索引采用单独产物，逐条 Raw 导入直接复用生产存储。 [Migration CLI](../../../src/bin/aleph-migrate/main.rs)
 
 ## 4. `RawMemory` + `RawMemorySource`
 
@@ -110,7 +120,7 @@ The basic constructor defaults `agent_id` to `default`, generates a UUID and sta
 
 > **Removed 2026-08-06:** the `layer` column / field and its `with_layer` builder. It had zero producers and zero consumers — every row ever written carried `NULL` — while nine SELECT/INSERT statements still named it. Summary depth was always encoded in `path` (`d0`/`d1`/`d2`); "reserved for later" outlived the later. The column is nullable with no default, so dropping it from the DDL and the statements leaves existing databases readable (the stale column is simply never touched again) — the migration this was deferred over did not exist.
 
-**Persistence format.** `RawMemorySource` uses `to_persisted()` → `(&'static str, Option<String>)` for SQLite storage, where the optional JSON detail carries variant-specific data:
+**Legacy persistence.** The old SQLite `raw_memories` table encoded `RawMemorySource` using `to_persisted()` → `(&'static str, Option<String>)`. The current SQLite index uses the token for filtering, while the full typed source, including its detail, lives in the Markdown front matter. / 下表是旧 SQLite 源的 token 与详情编码。
 
 | Variant | Token | Detail JSON |
 |---|---|---|
@@ -125,7 +135,7 @@ The basic constructor defaults `agent_id` to `default`, generates a UUID and sta
 | `ToolInvocation { tool_name, success, duration_ms }` | `"tool_invocation"` | `{ "tool_name": "...", "success": true, "duration_ms": 42 }` |
 | `Reflection` | `"reflection"` | `None` |
 
-`from_persisted(token, detail)` reconstructs the enum. Unknown tokens fall through to `ToolOutput` for backward compatibility.
+The importer accepts the known tokens and reconstructs each source with the historical `from_persisted(token, detail)` rules. Unknown tokens are reported as row errors. / 导入沿用已知类型的历史解码语义，遇到未知 token 时报告相应记录。
 
 ## 5. `RawMemoryStore` Trait
 

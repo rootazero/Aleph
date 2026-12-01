@@ -164,6 +164,8 @@ enum AxReferenceRefusal: String {
     case staleReference = "stale_reference"
     case elementDisabled = "element_disabled"
     case actionUnsupported = "action_unsupported"
+    case submissionRefused = "submission_refused"
+    case prewriteStaleReference = "prewrite_stale_reference"
     case actionOutcomeUnknown = "action_outcome_unknown"
     case nativeActionUnsettled = "native_action_unsettled"
 
@@ -171,9 +173,11 @@ enum AxReferenceRefusal: String {
         let message: String
         switch self {
         case .windowScopeUnsupported: message = "macOS cannot verify an AX root for this window ID"
-        case .staleReference: message = "The AX reference is no longer live. Take a new snapshot."
+        case .staleReference, .prewriteStaleReference:
+            message = "The AX reference is no longer live. Take a new snapshot."
         case .elementDisabled: message = "The referenced AX element is disabled"
         case .actionUnsupported: message = "The referenced AX element does not support this mutation"
+        case .submissionRefused: message = "The desktop operation no longer has permission to write"
         case .actionOutcomeUnknown: message = "The AX mutation outcome is unknown. Observe the app again."
         case .nativeActionUnsettled: message = "The application may still be processing the AX mutation."
         }
@@ -501,7 +505,10 @@ actor AxQuerier {
         )
     }
 
-    func actOnReference(_ params: AxReferenceActionParams) throws -> AxActionResult {
+    func actOnReference(
+        _ params: AxReferenceActionParams,
+        authorize: (@Sendable () async -> Bool)? = nil
+    ) async throws -> AxActionResult {
         purgeReferenceSnapshots()
         let index = Int(params.reference.index)
         guard let snapshot = referenceSnapshots.first(where: { $0.id == params.reference.lease }),
@@ -531,6 +538,10 @@ actor AxQuerier {
                 throw AxReferenceRefusal.actionUnsupported.rpcError
             }
             try requireLiveLease(snapshot)
+            if let authorize {
+                guard await authorize() else { throw AxReferenceRefusal.submissionRefused.rpcError }
+                try requireLiveLease(snapshot, refusal: .prewriteStaleReference)
+            }
             return try setValue(on: handle, meta: element.observation, value: value, reference: true)
         case .perform:
             guard let action = params.mutation.action, params.mutation.value == nil else {
@@ -540,6 +551,10 @@ actor AxQuerier {
                   actionNames(handle)?.contains(action) == true
             else { throw AxReferenceRefusal.actionUnsupported.rpcError }
             try requireLiveLease(snapshot)
+            if let authorize {
+                guard await authorize() else { throw AxReferenceRefusal.submissionRefused.rpcError }
+                try requireLiveLease(snapshot, refusal: .prewriteStaleReference)
+            }
             return try performAction(on: handle, meta: element.observation, action: action, reference: true)
         }
     }
@@ -694,9 +709,12 @@ actor AxQuerier {
         scheduleReferenceExpiry()
     }
 
-    private func requireLiveLease(_ snapshot: RetainedAxSnapshot) throws {
-        guard referenceClock.now < snapshot.expires, !snapshot.app.isTerminated else {
-            throw AxReferenceRefusal.staleReference.rpcError
+    private func requireLiveLease(
+        _ snapshot: RetainedAxSnapshot, refusal: AxReferenceRefusal = .staleReference
+    ) throws {
+        guard referenceClock.now < snapshot.expires, !snapshot.app.isTerminated,
+              referenceSnapshots.contains(where: { $0.id == snapshot.id }) else {
+            throw refusal.rpcError
         }
     }
 

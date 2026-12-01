@@ -49,6 +49,11 @@ pub use aleph_slot_api::error_kind::ToolErrorKind;
 
 #[async_trait]
 pub trait ToolService: Send + Sync + 'static {
+    /// Whether this service commits its execution admission and settlement.
+    fn journals_tool_execution(&self) -> bool {
+        false
+    }
+
     async fn execute(&self, name: &str, input: serde_json::Value) -> Result<ToolOutput, ToolError>;
 
     #[cfg(all(feature = "test-helpers", target_os = "linux"))]

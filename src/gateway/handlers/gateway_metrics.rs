@@ -92,9 +92,9 @@ async fn visible_running_keys(store: &dyn SessionStore, keys: Vec<String>) -> Ve
 /// occupancy snapshot from the execution engine's `ConcurrencyLimiter` (Task
 /// 4) — "N/M run slots in use", per-agent breakdown, and queue depth — plus
 /// `running_sessions`, the authoritative set of session keys with an in-flight
-/// run (from the `SessionRunRegistry`). The latter lets a Panel paint
-/// per-session running indicators on a fresh load and for runs started by any
-/// interface, independent of client-side run-event refcounting.
+/// run (from the `SessionRunRegistry`) and its revision, when available. The
+/// running set lets a Panel paint per-session indicators on a fresh load and for
+/// runs started by any interface, independent of client-side run-event refcounting.
 ///
 /// **The two arrays that name sessions are filtered to the caller**
 /// (`running_sessions` and `busy_queue.per_session`) — this is the RPC half of
@@ -174,8 +174,8 @@ pub async fn handle_gateway_metrics_run_concurrency(
     if crate::gateway::caller_identity::caller_is_member() {
         run_concurrency.per_agent = None;
     }
-    let running_sessions =
-        visible_running_keys(sessions.as_ref(), run_manager.running_sessions()).await;
+    let (running_seq, running_sessions) = run_manager.running_sessions_snapshot();
+    let running_sessions = visible_running_keys(sessions.as_ref(), running_sessions).await;
     // Backlog waiting *behind* the run slots. Without it the gauge showed a
     // saturated engine but not the queue depth piling up behind it, and a
     // queued message was invisible on every surface (codex renders queued
@@ -208,6 +208,7 @@ pub async fn handle_gateway_metrics_run_concurrency(
     let metrics = aleph_protocol::RunConcurrencyMetrics {
         run_concurrency,
         running_sessions,
+        running_seq,
         busy_queue: aleph_protocol::BusyQueueMetrics {
             total_waiting: busy.total_waiting,
             per_session,
@@ -250,6 +251,7 @@ pub async fn handle_gateway_metrics_subagent_concurrency(
 mod tests {
     use super::*;
     use crate::gateway::caller_identity::CALLER_USER;
+    use crate::gateway::execution_adapter::ExecutionAdapter;
     use crate::gateway::lane::LaneConfig;
     use crate::gateway::session_store::file_backend::{FileSessionStore, FileSessionStoreConfig};
     use serde_json::json;
@@ -369,15 +371,13 @@ mod tests {
     }
 
     /// Wires a real `ExecutionEngine` (default config: `max_runs_global = 8`)
-    /// through the exact same `Arc<dyn ExecutionAdapter>` → `AgentRunManager`
-    /// path production boot uses, so tests using it prove the whole access
-    /// chain — not just a hand-built double.
+    /// through the same `Arc<dyn ExecutionAdapter>` → `AgentRunManager` path as boot.
     fn real_run_manager() -> Arc<AgentRunManager> {
-        use crate::gateway::agent_instance::AgentRegistry;
-        use crate::gateway::event_bus::GatewayEventBus;
-        use crate::gateway::execution_adapter::ExecutionAdapter;
+        run_manager_with_running_sessions(&[])
+    }
+
+    fn run_manager_with_running_sessions(keys: &[SessionKey]) -> Arc<AgentRunManager> {
         use crate::gateway::execution_engine::{ExecutionEngine, ExecutionEngineConfig};
-        use crate::gateway::router::AgentRouter;
 
         let engine = ExecutionEngine::new(
             ExecutionEngineConfig::default(),
@@ -387,13 +387,102 @@ mod tests {
             Arc::new(EmptyToolRegistry),
             Vec::new(),
         );
-        let execution_adapter: Arc<dyn ExecutionAdapter> = Arc::new(engine);
+        for key in keys {
+            engine.claim_session_for_test(key);
+        }
+        run_manager_with_adapter(Arc::new(engine))
+    }
+
+    fn run_manager_with_adapter(
+        execution_adapter: Arc<dyn ExecutionAdapter>,
+    ) -> Arc<AgentRunManager> {
+        use crate::gateway::agent_instance::AgentRegistry;
+        use crate::gateway::event_bus::GatewayEventBus;
+        use crate::gateway::router::AgentRouter;
+
         Arc::new(AgentRunManager::new(
             Arc::new(AgentRouter::new()),
             Arc::new(GatewayEventBus::new()),
             Arc::new(AgentRegistry::new()),
             execution_adapter,
         ))
+    }
+
+    #[tokio::test]
+    async fn run_concurrency_reports_the_authorized_versioned_running_set() {
+        use crate::gateway::caller_identity::CALLER_ROLE;
+
+        let (sessions, _temp) = empty_session_store();
+        let alice = owned_session(&sessions, "gm-versioned-alice", "u-alice").await;
+        let bob = owned_session(&sessions, "gm-versioned-bob", "u-bob").await;
+        let mut keys = vec![
+            SessionKey::from_key_string(&alice).unwrap(),
+            SessionKey::from_key_string(&bob).unwrap(),
+        ];
+        keys.extend((0..5).map(|i| SessionKey::main(format!("gm-versioned-pending-{i}"))));
+        let run_manager = run_manager_with_running_sessions(&keys);
+        let request = JsonRpcRequest::with_id("gateway.metrics.run_concurrency", None, json!(1));
+        let response = CALLER_USER
+            .scope(
+                Some("u-alice".into()),
+                CALLER_ROLE.scope(
+                    Some("member".into()),
+                    handle_gateway_metrics_run_concurrency(request, run_manager, sessions),
+                ),
+            )
+            .await;
+        assert!(response.is_success());
+        let metrics: aleph_protocol::RunConcurrencyMetrics =
+            serde_json::from_value(response.result.unwrap()).unwrap();
+        assert_eq!(metrics.running_sessions, vec![alice]);
+        assert_eq!(metrics.running_seq, Some(7));
+    }
+
+    #[tokio::test]
+    async fn run_concurrency_preserves_unversioned_adapter_keys_and_omits_the_sequence() {
+        use crate::gateway::agent_instance::AgentInstance;
+        use crate::gateway::event_emitter::EventEmitter;
+        use crate::gateway::execution_engine::{ExecutionError, RunRequest, RunStatus};
+
+        struct LegacyAdapter(Vec<String>);
+
+        #[async_trait::async_trait]
+        impl ExecutionAdapter for LegacyAdapter {
+            async fn execute(
+                &self,
+                _request: RunRequest,
+                _agent: Arc<AgentInstance>,
+                _emitter: Arc<dyn EventEmitter + Send + Sync>,
+            ) -> Result<(), ExecutionError> {
+                unreachable!("the metrics RPC does not execute runs")
+            }
+
+            async fn cancel(&self, _run_id: &str) -> Result<(), ExecutionError> {
+                unreachable!("the metrics RPC does not cancel runs")
+            }
+
+            async fn get_status(&self, _run_id: &str) -> Option<RunStatus> {
+                None
+            }
+
+            async fn active_run_count(&self) -> usize {
+                self.0.len()
+            }
+
+            fn running_sessions(&self) -> Vec<String> {
+                self.0.clone()
+            }
+        }
+
+        let keys = vec![SessionKey::main("gm-legacy").to_key_string()];
+        let run_manager = run_manager_with_adapter(Arc::new(LegacyAdapter(keys.clone())));
+        let (sessions, _temp) = empty_session_store();
+        let request = JsonRpcRequest::with_id("gateway.metrics.run_concurrency", None, json!(1));
+        let response = handle_gateway_metrics_run_concurrency(request, run_manager, sessions).await;
+        assert!(response.is_success());
+        let result = response.result.unwrap();
+        assert!(result.get("running_seq").is_none());
+        assert_eq!(result["running_sessions"], json!(keys));
     }
 
     #[tokio::test]

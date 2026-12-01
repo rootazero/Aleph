@@ -18,12 +18,12 @@
 //! }
 //! ```
 
-use crate::gateway::channel::{
+use aleph_slot_api::channel::{
     ChannelError, ChannelId, ChannelResult, ConversationId, InboundMessage, MessageId,
     OutboundMessage, SendResult, UserId,
 };
-use crate::gateway::webhook_receiver::WebhookReceiver;
 use chrono::Utc;
+use hmac::{digest::KeyInit, Hmac, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -84,10 +84,8 @@ fn default_sender_name() -> String {
 pub struct WebhookMessageOps;
 
 impl WebhookMessageOps {
-    /// Parse inbound webhook payload into InboundMessage(s).
-    ///
-    /// Convenience wrapper around [`Self::parse_inbound_payload_with_hint`] with
-    /// no delivery hint. Retained for backward compatibility.
+    /// Parse a fixture without a delivery hint.
+    #[cfg(test)]
     pub fn parse_inbound_payload(
         body: &[u8],
         channel_id: &ChannelId,
@@ -224,7 +222,10 @@ impl WebhookMessageOps {
             ChannelError::SendFailed(format!("Failed to serialize outbound payload: {e}"))
         })?;
 
-        let signature = WebhookReceiver::compute_signature(secret, &body_bytes);
+        let mut mac =
+            Hmac::<Sha256>::new_from_slice(secret.as_bytes()).expect("HMAC accepts any key size");
+        mac.update(&body_bytes);
+        let signature = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
 
         let resp = client
             .post(callback_url)
@@ -233,13 +234,31 @@ impl WebhookMessageOps {
             .body(body_bytes)
             .send()
             .await
-            .map_err(|e| ChannelError::SendFailed(format!("Webhook POST failed: {e}")))?;
+            .map_err(|error| {
+                if error.is_builder() || error.is_connect() {
+                    ChannelError::SendFailed("Could not connect to the Webhook callback".into())
+                } else {
+                    ChannelError::DeliveryIndeterminate
+                }
+            })?;
 
+        if resp.status() == reqwest::StatusCode::TOO_MANY_REQUESTS {
+            if let Some(retry_after_secs) = resp
+                .headers()
+                .get(reqwest::header::RETRY_AFTER)
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.parse::<u64>().ok())
+            {
+                return Err(ChannelError::RateLimited { retry_after_secs });
+            }
+        }
+        if resp.status().is_server_error() {
+            return Err(ChannelError::DeliveryIndeterminate);
+        }
         if !resp.status().is_success() {
-            let status = resp.status();
-            let resp_body = resp.text().await.unwrap_or_default();
             return Err(ChannelError::SendFailed(format!(
-                "Webhook callback error ({status}): {resp_body}"
+                "Webhook callback rejected delivery ({})",
+                resp.status()
             )));
         }
 
@@ -253,7 +272,7 @@ impl WebhookMessageOps {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::gateway::channel::OutboundMessage;
+    use aleph_slot_api::channel::OutboundMessage;
 
     #[test]
     fn test_parse_inbound_valid_full() {

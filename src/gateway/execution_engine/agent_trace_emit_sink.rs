@@ -46,8 +46,8 @@
 //!   lost `TurnStarted` (`NeedsResync`), but no client acts on it before Phase T.
 //! * A send with zero receivers (the drain already returned) is ignored,
 //!   exactly as `BroadcastCallback` ignores it.
-//! * It always forwards the original event to the inner sink, so trace
-//!   persistence + scratchpad progress are unaffected.
+//! * It always forwards the event to the inner sink. Scratchpad completions
+//!   get one run-scoped identity before live and persisted delivery.
 //! * On unattended runs `UnattendedRedactingSink` wraps OUTSIDE this sink
 //!   (`run_trace_sinks.rs::RunTraceSinks::build`), so every event is masked
 //!   before it is published; `RedactingEmitter` relies on that and passes
@@ -67,7 +67,7 @@
 //! bare log line before — the one signal in this domain that must not stay
 //! invisible.
 
-use crate::sync_primitives::Arc;
+use crate::sync_primitives::{Arc, AtomicU64, Ordering};
 use tokio::sync::broadcast;
 
 use crate::harness::trace::LoopTraceEvent;
@@ -111,14 +111,15 @@ pub(crate) const fn is_step_event(event: &LoopTraceEvent) -> bool {
 }
 
 /// Decorator over a parent [`TraceSink`] that mirrors step-relevant trace
-/// events onto the run's flow channel, while always forwarding the original
-/// event to the inner sink.
+/// events onto the run's flow channel and forwards every trace event to the
+/// inner sink.
 ///
 /// Holds only a [`broadcast::WeakSender`]: this sink never owns the channel,
 /// so a holder that outlives the run cannot delay the drain's `Closed`.
 pub struct AgentTraceEmitSink {
     inner: Arc<dyn TraceSink>,
     tx: broadcast::WeakSender<FlowStreamEvent>,
+    next_scratchpad_completion: Arc<AtomicU64>,
 }
 
 impl AgentTraceEmitSink {
@@ -131,16 +132,45 @@ impl AgentTraceEmitSink {
     /// never owns the channel, and a holder that outlives the run (a
     /// background subagent's metering, which holds the run's chain as its
     /// accounting sink) cannot delay the drain's `Closed`.
-    pub fn new(inner: Arc<dyn TraceSink>, tx: &broadcast::Sender<FlowStreamEvent>) -> Self {
+    /// The allocator is shared by every attempt of the logical run.
+    pub fn new(
+        inner: Arc<dyn TraceSink>,
+        tx: &broadcast::Sender<FlowStreamEvent>,
+        next_scratchpad_completion: Arc<AtomicU64>,
+    ) -> Self {
         Self {
             inner,
             tx: tx.downgrade(),
+            next_scratchpad_completion,
         }
     }
 }
 
 impl TraceSink for AgentTraceEmitSink {
     fn on_trace(&self, event: &LoopTraceEvent) {
+        let scratchpad_completion;
+        let event = match event {
+            LoopTraceEvent::ToolCallCompleted {
+                iteration,
+                call,
+                result,
+            } if call.tool_name == "scratchpad" => {
+                let mut call = call.clone();
+                // This identity is independent of provider tool IDs, which
+                // can collide after redaction. Delivery order is set downstream.
+                call.scratchpad_completion_seq = Some(
+                    self.next_scratchpad_completion
+                        .fetch_add(1, Ordering::Relaxed),
+                );
+                scratchpad_completion = LoopTraceEvent::ToolCallCompleted {
+                    iteration: *iteration,
+                    call,
+                    result: result.clone(),
+                };
+                &scratchpad_completion
+            }
+            _ => event,
+        };
         if is_step_event(event) {
             // `upgrade` fails once the run's strong senders are gone — the run
             // is over and its drain has (or is about to have) returned, so the
@@ -174,6 +204,7 @@ mod tests {
             iteration: 1,
             stream: LoopTraceTextKind::Final,
             text: "hi".into(),
+            assistant_source_seq: None,
         }));
         assert!(is_step_event(&LoopTraceEvent::ReasoningEmitted {
             iteration: 1,
@@ -214,7 +245,8 @@ mod tests {
         };
         assert!(!is_step_event(&session_completed));
         let (tx, mut rx) = flow_event_channel();
-        let sink = AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx);
+        let sink =
+            AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx, Arc::new(AtomicU64::new(1)));
         sink.on_trace(&session_completed);
         assert!(
             rx.try_recv().is_err(),
@@ -251,7 +283,8 @@ mod tests {
         ];
 
         let (tx, mut rx) = flow_event_channel();
-        let sink = AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx);
+        let sink =
+            AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx, Arc::new(AtomicU64::new(1)));
         for event in &historical {
             assert!(!is_step_event(event));
             sink.on_trace(event);
@@ -267,7 +300,8 @@ mod tests {
     #[test]
     fn on_trace_publishes_onto_the_flow_channel_before_returning() {
         let (tx, mut rx) = flow_event_channel();
-        let sink = AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx);
+        let sink =
+            AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx, Arc::new(AtomicU64::new(1)));
 
         sink.on_trace(&LoopTraceEvent::TurnStarted { iteration: 2 });
 
@@ -289,7 +323,8 @@ mod tests {
         use crate::gateway::execution_engine::event_drain::{emit_flow_event, DrainState};
 
         let (tx, mut rx) = flow_event_channel();
-        let sink = AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx);
+        let sink =
+            AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx, Arc::new(AtomicU64::new(1)));
         sink.on_trace(&LoopTraceEvent::ProviderUsage {
             agent_id: "main".into(),
             input_tokens: 120,
@@ -327,7 +362,8 @@ mod tests {
     #[tokio::test]
     async fn a_live_sink_does_not_keep_the_channel_open() {
         let (tx, mut rx) = flow_event_channel();
-        let sink = AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx);
+        let sink =
+            AgentTraceEmitSink::new(Arc::new(NoopTraceSink), &tx, Arc::new(AtomicU64::new(1)));
         drop(tx);
 
         sink.on_trace(&LoopTraceEvent::TurnStarted { iteration: 1 });

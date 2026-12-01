@@ -2423,7 +2423,12 @@
     "cat_run": "执行",
     "cat_search": "搜索",
     "cat_tool": "工具",
-    "status_unknown": "结果未知 —— 本次运行在该调用回报之前就结束了"
+    "status_unknown": "结果未知 —— 本次运行在该调用回报之前就结束了",
+    "status_history_unknown": "持久历史无法确认结果",
+    "status_not_dispatched": "未进入受保护的调度边界",
+    "status_authorization_refused": "执行前授权被拒绝",
+    "status_cancelled": "已取消",
+    "delivery_missing": "输出不可用"
   },
   "narration": {
     "compaction_ok": "⚠️ 上下文超长：已压缩历史并成功重试",
@@ -2527,6 +2532,8 @@
   "voice": {
     "exit_hint": "✕ esc 退出",
     "mic_audio_context": "音频上下文启动失败",
+    "mic_ended": "麦克风已断开。请关闭语音模式后重新打开",
+    "capture_limit": "语音采集已达到 30 秒上限",
     "mic_denied_browser": "麦克风被浏览器拒绝：点击地址栏的权限图标，把本站麦克风改为「允许」，然后刷新页面",
     "mic_denied_native": "需要麦克风权限：系统设置 → 隐私与安全 → 麦克风",
     "mic_not_found": "未检测到麦克风设备",

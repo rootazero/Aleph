@@ -765,3 +765,81 @@ async fn raw_memory_concurrent_store_instances_keep_one_complete_winner() {
         serde_json::to_value(if left_rows.is_empty() { &right } else { &left }).unwrap()
     );
 }
+
+#[tokio::test]
+async fn path_search_skips_damage_pending_read_reports_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    let mut older = raw("older", 1, "main", "recall/older");
+    older.content = "only older matches".into();
+    store.insert_raw_memory(&older).await.unwrap();
+    store
+        .insert_raw_memory(&raw("broken", 2, "main", "recall/broken"))
+        .await
+        .unwrap();
+    std::fs::write(deletion_paths(&store, "broken").await.0, "broken body").unwrap();
+    assert_eq!(
+        ids(&store
+            .search_raw_by_path_prefix("recall/", "main", "only older", 1)
+            .await
+            .unwrap()),
+        ["older"]
+    );
+    assert!(store.get_unprocessed_raw_memories("main", 2).await.is_err());
+    assert!(store
+        .get_raws_by_ids("main", &["broken".into()])
+        .await
+        .is_err());
+}
+
+#[tokio::test]
+async fn correction_upgrade_preserves_existing_sequence_and_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    store
+        .insert_raw_memory(&correction("historical", 9, "main"))
+        .await
+        .unwrap();
+    store
+        .activate_correction_feed("main", Some(10))
+        .await
+        .unwrap();
+    store
+        .insert_raw_memory(&correction("live", 1, "main"))
+        .await
+        .unwrap();
+    let page = store.correction_page("main", 0, 10).await.unwrap().unwrap();
+    assert_eq!(page[0].raw.id, "live");
+    let original_seq = page[0].seq;
+    store
+        .db
+        .lock()
+        .await
+        .execute_batch("ALTER TABLE raw_correction_sequence DROP COLUMN legacy_distilled")
+        .unwrap();
+    drop(store);
+
+    for _ in 0..2 {
+        let reopened = MarkdownSessionStore::new(dir.path()).await.unwrap();
+        let page = reopened
+            .correction_page("main", 0, 10)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(page[0].seq, original_seq);
+        assert_eq!(page[0].raw.id, "live");
+    }
+    let reopened = MarkdownSessionStore::new(dir.path()).await.unwrap();
+    reopened
+        .insert_raw_memory(&correction("later", 0, "main"))
+        .await
+        .unwrap();
+    let page = reopened
+        .correction_page("main", original_seq, 10)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(page[0].raw.id, "later");
+    assert!(page[0].seq > original_seq);
+}

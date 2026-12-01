@@ -22,19 +22,26 @@
 //!    many consecutive satisfied samples are required, and the result reports
 //!    how long it actually took (`elapsed_ms`, `samples`).
 //!
+//! The window is **one absolute deadline**, not a per-iteration budget: the
+//! same instant bounds the AX read, the sleep between reads, and the moment a
+//! result may be accepted. Evidence that arrives after the deadline cannot
+//! prove the postcondition — a read that raced the deadline is reported as the
+//! explicit `unknown` it is, never as a pass.
+//!
 //! Pure orchestration over the existing [`AccessibilityCapability`] — no new
 //! trait methods, no platform code touched (R10-aligned thin harness). Secure
 //! values are read through [`safe_value`], so a password field's contents are
 //! never compared or echoed: a value predicate over a secure element resolves
 //! to `unknown`, never to a confirmed match.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use aleph_desktop::AccessibilityCapability;
 use aleph_protocol::desktop_bridge::methods::ax::{
-    AxElement, QueryFocusedParams, QueryTreeParams, DEFAULT_MAX_NODES,
+    AxElement, AxReferenceError, QueryFocusedParams, QueryTreeParams, DEFAULT_MAX_NODES,
 };
 use serde_json::json;
+use tokio::time::Instant;
 
 use super::interactable::safe_value;
 use super::types::{DesktopOutput, StateAssertion, StatePredicate};
@@ -137,6 +144,7 @@ enum FocusObs {
 pub async fn run_verify_state(
     ax: &dyn AccessibilityCapability,
     pid: Option<i32>,
+    window_id: Option<u64>,
     expect: &[StatePredicate],
     timeout_ms: Option<u64>,
     stable_samples: Option<u64>,
@@ -149,20 +157,39 @@ pub async fn run_verify_state(
         };
     }
 
-    let timeout =
-        Duration::from_millis(timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).min(MAX_TIMEOUT_MS));
+    let scope = match (pid, window_id) {
+        (Some(pid), Some(window_id)) => VerifyScope::Window { pid, window_id },
+        (_, None) => VerifyScope::Process(pid),
+        (None, Some(_)) => return unsupported_window(),
+    };
+    let requested_ms = timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS).min(MAX_TIMEOUT_MS);
     // Zero means "sample once and report" — an instantaneous check with no
     // stability loop, which the caller uses to read current state rather than
-    // wait for it.
-    let single = timeout.is_zero();
+    // wait for it. The single read is still bounded, by the default window:
+    // an unbounded read would let a wedged bridge hold the turn forever.
+    let single = requested_ms == 0;
+    let window = if single {
+        Duration::from_millis(DEFAULT_TIMEOUT_MS)
+    } else {
+        Duration::from_millis(requested_ms)
+    };
     let need_stable = stable_samples
         .unwrap_or(DEFAULT_STABLE_SAMPLES)
         .clamp(1, MAX_STABLE_SAMPLES);
     let poll = Duration::from_millis(POLL_MS);
 
     let start = Instant::now();
+    // One absolute deadline for the whole check. It bounds the read, the sleep
+    // between reads and the moment a result may be accepted; a per-iteration
+    // budget would let a slow bridge walk past the window a little further
+    // with every poll.
+    let deadline = start + window;
     let mut samples: u64 = 0;
     let mut consecutive: u64 = 0;
+    // The last observation actually made, kept so a window that closes between
+    // two samples reports what was seen rather than nothing at all.
+    let mut last_evals = unobserved(expect);
+    let mut last_satisfied = false;
 
     // A park owes an arm to a mid-loop steer: the user's message is durably in
     // the session log and answered at the running turn's next boundary, and for
@@ -173,52 +200,69 @@ pub async fn run_verify_state(
     let mut steer = crate::session::steer_signal::watch_current_turn();
 
     loop {
-        samples += 1;
-        let evals = sample(ax, pid, expect).await;
-        let overall = fold(&evals);
-        let satisfied = overall == PredStatus::Satisfied;
-        consecutive = if satisfied { consecutive + 1 } else { 0 };
-
-        if single {
-            return report(satisfied, overall, samples, start.elapsed(), &evals, None);
-        }
-        if satisfied && consecutive >= need_stable {
-            return report(true, overall, samples, start.elapsed(), &evals, None);
-        }
-        if start.elapsed() >= timeout {
-            // cua-driver parity: a state that was satisfied at the last sample
-            // but never held for `stable_samples` consecutive samples is NOT a
-            // pass — it flickered through. Downgrade those predicates to
-            // `unknown/stability_unproven` before folding, so a caller reading
-            // only `status` never mistakes "seen once" for "settled".
-            let (overall, evals) = if satisfied && consecutive < need_stable {
-                let downgraded: Vec<PredEval> = evals
-                    .into_iter()
-                    .map(|e| match e.status {
-                        PredStatus::Satisfied => PredEval {
-                            status: PredStatus::Unknown(UnknownReason::StabilityUnproven),
-                            ..e
-                        },
-                        _ => e,
-                    })
-                    .collect();
-                (
-                    PredStatus::Unknown(UnknownReason::StabilityUnproven),
-                    downgraded,
-                )
-            } else {
-                (overall, evals)
-            };
-            return report(
-                false,
-                overall,
+        // The window may have closed during the sleep between two samples:
+        // report the last observation instead of taking another one.
+        if !single && Instant::now() >= deadline {
+            return timeout_report(
                 samples,
                 start.elapsed(),
-                &evals,
-                Some("timeout"),
+                last_evals,
+                last_satisfied,
+                consecutive,
+                need_stable,
             );
         }
 
+        samples += 1;
+        // The read is bounded by the same absolute deadline as the window: a
+        // bridge that never answers must not hold the turn past it.
+        let evals = match tokio::time::timeout_at(deadline, sample(ax, scope, expect)).await {
+            Ok(Ok(evals)) => {
+                if Instant::now() > deadline {
+                    // The evidence arrived after the window closed, so it
+                    // cannot prove the postcondition — the read raced the
+                    // deadline.
+                    return deadline_report(samples, start.elapsed(), expect);
+                }
+                evals
+            }
+            Ok(Err(())) => return unsupported_window(),
+            // The read did not finish inside the window: nothing was proven.
+            Err(_) => return deadline_report(samples, start.elapsed(), expect),
+        };
+        let overall = fold(&evals);
+        let satisfied = overall == PredStatus::Satisfied;
+        consecutive = if satisfied { consecutive + 1 } else { 0 };
+        last_satisfied = satisfied;
+        last_evals = evals;
+
+        if single {
+            return report(
+                satisfied,
+                overall,
+                samples,
+                start.elapsed(),
+                &last_evals,
+                None,
+            );
+        }
+        if satisfied && consecutive >= need_stable {
+            return report(true, overall, samples, start.elapsed(), &last_evals, None);
+        }
+        if Instant::now() >= deadline {
+            return timeout_report(
+                samples,
+                start.elapsed(),
+                last_evals,
+                last_satisfied,
+                consecutive,
+                need_stable,
+            );
+        }
+
+        // The sleep is bounded by the deadline too: never rest past the end of
+        // the window.
+        let next = (Instant::now() + poll).min(deadline);
         tokio::select! {
             biased;
             () = steer.steered() => {
@@ -230,13 +274,76 @@ pub async fn run_verify_state(
                     PredStatus::Unknown(UnknownReason::ObservationUnavailable),
                     samples,
                     start.elapsed(),
-                    &evals,
+                    &last_evals,
                     Some("user_input"),
                 );
             }
-            () = tokio::time::sleep(poll) => {}
+            () = tokio::time::sleep_until(next) => {}
         }
     }
+}
+
+/// One predicate per expected check, all unproven: the observation never came
+/// back, so nothing may be asserted about the app.
+fn unobserved(expect: &[StatePredicate]) -> Vec<PredEval> {
+    expect
+        .iter()
+        .map(|p| PredEval {
+            assert: p.assert,
+            status: PredStatus::Unknown(UnknownReason::ObservationUnavailable),
+            matched: 0,
+        })
+        .collect()
+}
+
+/// The window closed before the check could prove anything: report the
+/// explicit `unknown` state, never a verdict.
+fn deadline_report(samples: u64, elapsed: Duration, expect: &[StatePredicate]) -> DesktopOutput {
+    report(
+        false,
+        PredStatus::Unknown(UnknownReason::ObservationUnavailable),
+        samples,
+        elapsed,
+        &unobserved(expect),
+        Some("timeout"),
+    )
+}
+
+/// The window closed without a stable verdict. cua-driver parity: a state that
+/// was satisfied at the last sample but never held for `stable_samples`
+/// consecutive samples is NOT a pass — it flickered through. Those predicates
+/// are downgraded to `unknown/stability_unproven` before folding, so a caller
+/// reading only `status` never mistakes "seen once" for "settled".
+fn timeout_report(
+    samples: u64,
+    elapsed: Duration,
+    evals: Vec<PredEval>,
+    satisfied: bool,
+    consecutive: u64,
+    need_stable: u64,
+) -> DesktopOutput {
+    if satisfied && consecutive < need_stable {
+        let downgraded: Vec<PredEval> = evals
+            .into_iter()
+            .map(|e| match e.status {
+                PredStatus::Satisfied => PredEval {
+                    status: PredStatus::Unknown(UnknownReason::StabilityUnproven),
+                    ..e
+                },
+                _ => e,
+            })
+            .collect();
+        return report(
+            false,
+            PredStatus::Unknown(UnknownReason::StabilityUnproven),
+            samples,
+            elapsed,
+            &downgraded,
+            Some("timeout"),
+        );
+    }
+    let overall = fold(&evals);
+    report(false, overall, samples, elapsed, &evals, Some("timeout"))
 }
 
 /// Validate the predicate list at the request boundary (fail fast, P7).
@@ -284,12 +391,62 @@ fn validate(expect: &[StatePredicate]) -> Result<(), String> {
     Ok(())
 }
 
-/// Take one observation of the app and evaluate every predicate against it.
+#[derive(Clone, Copy)]
+enum VerifyScope {
+    Process(Option<i32>),
+    Window { pid: i32, window_id: u64 },
+}
+
+fn unsupported_window() -> DesktopOutput {
+    DesktopOutput {
+        success: false,
+        data: Some(serde_json::json!({"code": "window_scope_unsupported"})),
+        message: Some("The provider cannot observe this exact window.".into()),
+    }
+}
+
+/// Take one observation at the requested scope and evaluate every predicate.
 async fn sample(
     ax: &dyn AccessibilityCapability,
-    pid: Option<i32>,
+    scope: VerifyScope,
     expect: &[StatePredicate],
-) -> Vec<PredEval> {
+) -> Result<Vec<PredEval>, ()> {
+    let need_focus = expect.iter().any(|p| p.assert == StateAssertion::Focused);
+    if let VerifyScope::Window { pid, window_id } = scope {
+        let observation = match ax
+            .query_window_observation(
+                pid,
+                window_id,
+                QueryTreeParams {
+                    pid: Some(pid),
+                    max_depth: VERIFY_DEPTH,
+                    max_nodes: DEFAULT_MAX_NODES,
+                },
+            )
+            .await
+        {
+            Ok(observation) if !observation.tree.truncated => observation,
+            Err(aleph_desktop::DesktopError::AxReference {
+                code: AxReferenceError::WindowScopeUnsupported,
+                ..
+            }) => return Err(()),
+            _ => return Ok(unobserved(expect)),
+        };
+        let obs = Observation {
+            tree_ok: observation.tree.element.is_some(),
+            root: observation.tree.element,
+            focus: if observation.focus_known {
+                FocusObs::Read(observation.focused)
+            } else {
+                FocusObs::Failed
+            },
+        };
+        return Ok(expect.iter().map(|p| eval(p, &obs)).collect());
+    }
+
+    let VerifyScope::Process(pid) = scope else {
+        unreachable!()
+    };
     let (root, tree_ok) = match ax
         .query_tree(QueryTreeParams {
             pid,
@@ -302,7 +459,6 @@ async fn sample(
         Err(_) => (None, false),
     };
 
-    let need_focus = expect.iter().any(|p| p.assert == StateAssertion::Focused);
     let focus = if need_focus {
         match ax.query_focused(QueryFocusedParams { pid }).await {
             Ok(element) => FocusObs::Read(element),
@@ -317,7 +473,7 @@ async fn sample(
         tree_ok,
         focus,
     };
-    expect.iter().map(|p| eval(p, &obs)).collect()
+    Ok(expect.iter().map(|p| eval(p, &obs)).collect())
 }
 
 /// Evaluate one predicate against one observation.
@@ -605,6 +761,18 @@ mod tests {
         idx: Mutex<usize>,
         focused: Option<AxElement>,
         tree_err: bool,
+        exact_window: Option<(
+            i32,
+            u64,
+            aleph_protocol::desktop_bridge::methods::ax::AxWindowObservation,
+        )>,
+        /// Artificial latency of the tree read — the paused-clock tests use it
+        /// to land a read *after* the deadline.
+        delay: Option<Duration>,
+        /// A read that never returns — models a wedged bridge.
+        hang: bool,
+        /// How many tree reads were attempted.
+        reads: Mutex<usize>,
     }
 
     impl ScriptedAx {
@@ -614,15 +782,55 @@ mod tests {
                 idx: Mutex::new(0),
                 focused: None,
                 tree_err: false,
+                exact_window: None,
+                delay: None,
+                hang: false,
+                reads: Mutex::new(0),
             }
         }
         fn focused(mut self, el: Option<AxElement>) -> Self {
             self.focused = el;
             self
         }
+        fn at_window(
+            mut self,
+            pid: i32,
+            id: u64,
+            root: Option<AxElement>,
+            truncated: bool,
+        ) -> Self {
+            self.exact_window = Some((
+                pid,
+                id,
+                aleph_protocol::desktop_bridge::methods::ax::AxWindowObservation {
+                    tree: QueryResult {
+                        element: root,
+                        node_count: 1,
+                        truncated,
+                    },
+                    focused: None,
+                    focus_known: false,
+                },
+            ));
+            self
+        }
         fn tree_err(mut self) -> Self {
             self.tree_err = true;
             self
+        }
+        /// Make every tree read take `d` (paused-clock time).
+        fn delay(mut self, d: Duration) -> Self {
+            self.delay = Some(d);
+            self
+        }
+        /// Make every tree read never return.
+        fn hang(mut self) -> Self {
+            self.hang = true;
+            self
+        }
+        /// How many tree reads were attempted.
+        fn reads(&self) -> usize {
+            *self.reads.lock().unwrap_or_else(|e| e.into_inner())
         }
     }
 
@@ -632,6 +840,18 @@ mod tests {
             Ok(self.focused.clone())
         }
         async fn query_tree(&self, _p: QueryTreeParams) -> DResult<QueryResult> {
+            {
+                let mut reads = self.reads.lock().unwrap_or_else(|e| e.into_inner());
+                *reads += 1;
+            }
+            if let Some(d) = self.delay {
+                tokio::time::sleep(d).await;
+            }
+            if self.hang {
+                // A bridge that never answers: the read has to be cut off by
+                // the deadline, never waited on.
+                return std::future::pending::<DResult<QueryResult>>().await;
+            }
             if self.tree_err {
                 return Err(aleph_desktop::DesktopError::NotImplemented(
                     "query_tree".into(),
@@ -646,6 +866,20 @@ mod tests {
                 node_count: 1,
                 truncated: false,
             })
+        }
+        async fn query_window_observation(
+            &self,
+            pid: i32,
+            window_id: u64,
+            limit: QueryTreeParams,
+        ) -> DResult<aleph_protocol::desktop_bridge::methods::ax::AxWindowObservation> {
+            let (expected_pid, expected_window, observed) =
+                self.exact_window.as_ref().expect("exact window test");
+            assert_eq!(
+                (pid, window_id, limit.pid),
+                (*expected_pid, *expected_window, Some(pid))
+            );
+            Ok(observed.clone())
         }
         async fn query_by_role(
             &self,
@@ -688,6 +922,7 @@ mod tests {
         let out = run_verify_state(
             &ax,
             None,
+            None,
             &[exists("AXButton", "Save")],
             Some(5_000),
             Some(2),
@@ -706,7 +941,15 @@ mod tests {
         // A bounded walk that finds nothing cannot prove absence.
         let root = tree("AXWindow", vec![el("AXButton", Some("Cancel"))]);
         let ax = ScriptedAx::with_trees(vec![Some(root)]);
-        let out = run_verify_state(&ax, None, &[exists("AXButton", "Save")], Some(0), None).await;
+        let out = run_verify_state(
+            &ax,
+            None,
+            None,
+            &[exists("AXButton", "Save")],
+            Some(0),
+            None,
+        )
+        .await;
         let data = out.data.unwrap();
         assert_eq!(data["status"], "unknown", "absence is unknown, never false");
         assert_eq!(data["predicates"][0]["unknown_reason"], "target_missing");
@@ -714,9 +957,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn verify_sibling_window_cannot_satisfy_predicate() {
+        let sibling = tree("AXWindow", vec![el("AXButton", Some("Save"))]);
+        let target = tree("AXWindow", vec![el("AXButton", Some("Cancel"))]);
+        let id = u64::from(u32::MAX) + 3;
+        let ax = ScriptedAx::with_trees(vec![Some(sibling)]).at_window(42, id, Some(target), false);
+        let output = run_verify_state(
+            &ax,
+            Some(42),
+            Some(id),
+            &[exists("AXButton", "Save")],
+            Some(0),
+            None,
+        )
+        .await;
+        assert_eq!(output.data.unwrap()["status"], "unknown");
+        assert_eq!(ax.reads(), 0);
+    }
+
+    #[tokio::test]
+    async fn verify_truncated_window_evidence_is_unknown() {
+        let target = tree("AXWindow", vec![el("AXButton", Some("Save"))]);
+        let ax = ScriptedAx::with_trees(vec![]).at_window(42, 48, Some(target), true);
+        let output = run_verify_state(
+            &ax,
+            Some(42),
+            Some(48),
+            &[exists("AXButton", "Save")],
+            Some(0),
+            None,
+        )
+        .await;
+        assert_eq!(output.data.unwrap()["status"], "unknown");
+        assert_eq!(ax.reads(), 0);
+    }
+
+    #[tokio::test]
     async fn a_read_tree_error_is_observation_unavailable() {
         let ax = ScriptedAx::with_trees(vec![None]).tree_err();
-        let out = run_verify_state(&ax, None, &[exists("AXButton", "Save")], Some(0), None).await;
+        let out = run_verify_state(
+            &ax,
+            None,
+            None,
+            &[exists("AXButton", "Save")],
+            Some(0),
+            None,
+        )
+        .await;
         let data = out.data.unwrap();
         assert_eq!(data["status"], "unknown");
         assert_eq!(
@@ -742,7 +1029,7 @@ mod tests {
             title_contains: None,
             value: Some("right@example.com".to_string()),
         };
-        let out = run_verify_state(&ax, None, &[pred], Some(0), None).await;
+        let out = run_verify_state(&ax, None, None, &[pred], Some(0), None).await;
         let data = out.data.unwrap();
         assert_eq!(
             data["status"], "unsatisfied",
@@ -770,7 +1057,7 @@ mod tests {
             title_contains: None,
             value: Some("hunter2".to_string()),
         };
-        let out = run_verify_state(&ax, None, &[pred], Some(0), None).await;
+        let out = run_verify_state(&ax, None, None, &[pred], Some(0), None).await;
         let data = out.data.unwrap();
         assert_eq!(data["status"], "unknown");
         assert_eq!(
@@ -802,7 +1089,7 @@ mod tests {
             title_contains: None,
             value: Some("1".to_string()),
         };
-        let out = run_verify_state(&ax, None, &[pred], Some(0), None).await;
+        let out = run_verify_state(&ax, None, None, &[pred], Some(0), None).await;
         let data = out.data.unwrap();
         assert_eq!(data["status"], "unknown");
         assert_eq!(data["predicates"][0]["unknown_reason"], "multi_match");
@@ -820,7 +1107,7 @@ mod tests {
             title_contains: None,
             value: None,
         };
-        let out = run_verify_state(&ax, None, &[pred], Some(0), None).await;
+        let out = run_verify_state(&ax, None, None, &[pred], Some(0), None).await;
         assert_eq!(out.data.unwrap()["status"], "satisfied");
     }
 
@@ -835,7 +1122,7 @@ mod tests {
             title_contains: None,
             value: None,
         };
-        let out = run_verify_state(&ax, None, &[pred], Some(0), None).await;
+        let out = run_verify_state(&ax, None, None, &[pred], Some(0), None).await;
         assert_eq!(out.data.unwrap()["status"], "unsatisfied");
     }
 
@@ -861,6 +1148,7 @@ mod tests {
         let out = run_verify_state(
             &ax,
             None,
+            None,
             &[value_pred, exists("AXButton", "Nope")],
             Some(0),
             None,
@@ -872,7 +1160,7 @@ mod tests {
     #[tokio::test]
     async fn empty_expect_is_refused() {
         let ax = ScriptedAx::with_trees(vec![None]);
-        let out = run_verify_state(&ax, None, &[], Some(0), None).await;
+        let out = run_verify_state(&ax, None, None, &[], Some(0), None).await;
         assert!(!out.success);
         assert!(out.message.unwrap().contains("at least one"));
     }
@@ -887,7 +1175,7 @@ mod tests {
             title_contains: None,
             value: None,
         };
-        let out = run_verify_state(&ax, None, &[pred], Some(0), None).await;
+        let out = run_verify_state(&ax, None, None, &[pred], Some(0), None).await;
         assert!(!out.success);
         assert!(out.message.unwrap().contains("no `value`"));
     }
@@ -898,8 +1186,15 @@ mod tests {
         // reports unknown/timeout rather than hanging.
         let empty = tree("AXWindow", vec![]);
         let ax = ScriptedAx::with_trees(vec![Some(empty)]);
-        let out =
-            run_verify_state(&ax, None, &[exists("AXButton", "Save")], Some(250), Some(2)).await;
+        let out = run_verify_state(
+            &ax,
+            None,
+            None,
+            &[exists("AXButton", "Save")],
+            Some(250),
+            Some(2),
+        )
+        .await;
         let data = out.data.unwrap();
         assert_eq!(data["status"], "unknown");
         assert_eq!(data["reason"], "timeout");
@@ -914,8 +1209,15 @@ mod tests {
         // `unknown/stability_unproven`, never report satisfied.
         let root = tree("AXWindow", vec![el("AXButton", Some("Save"))]);
         let ax = ScriptedAx::with_trees(vec![Some(root)]);
-        let out =
-            run_verify_state(&ax, None, &[exists("AXButton", "Save")], Some(250), Some(3)).await;
+        let out = run_verify_state(
+            &ax,
+            None,
+            None,
+            &[exists("AXButton", "Save")],
+            Some(250),
+            Some(3),
+        )
+        .await;
         let data = out.data.unwrap();
         assert_eq!(data["status"], "unknown", "unstable is not satisfied");
         assert_eq!(data["reason"], "timeout");
@@ -939,7 +1241,7 @@ mod tests {
                 title_contains: None,
                 value: None,
             };
-            let out = run_verify_state(&ax, None, &[pred], Some(0), None).await;
+            let out = run_verify_state(&ax, None, None, &[pred], Some(0), None).await;
             assert_eq!(
                 out.data.unwrap()["status"],
                 "satisfied",
@@ -948,7 +1250,15 @@ mod tests {
         }
         // …while a genuinely different role still does not match.
         let ax = ScriptedAx::with_trees(vec![Some(root)]);
-        let out = run_verify_state(&ax, None, &[exists("AXSlider", "Save")], Some(0), None).await;
+        let out = run_verify_state(
+            &ax,
+            None,
+            None,
+            &[exists("AXSlider", "Save")],
+            Some(0),
+            None,
+        )
+        .await;
         assert_eq!(out.data.unwrap()["status"], "unknown");
     }
 
@@ -983,6 +1293,7 @@ mod tests {
                 run_verify_state(
                     &ax,
                     None,
+                    None,
                     &[exists("AXButton", "Save")],
                     Some(10_000),
                     Some(2),
@@ -994,5 +1305,88 @@ mod tests {
         let data = out.data.unwrap();
         assert_eq!(data["reason"], "user_input");
         assert_eq!(data["status"], "unknown");
+    }
+
+    /// A read that lands *after* the deadline cannot prove the postcondition.
+    ///
+    /// The only matching read here completes one millisecond past the window:
+    /// accepting it would report a pass for evidence that arrived too late, and
+    /// re-reading to make up for it would spend a second read outside the
+    /// window the caller asked for.
+    #[tokio::test(start_paused = true)]
+    async fn verify_rejects_late_success() {
+        let root = tree("AXWindow", vec![el("AXButton", Some("Save"))]);
+        let ax = ScriptedAx::with_trees(vec![Some(root)]).delay(Duration::from_millis(101));
+        let out = run_verify_state(
+            &ax,
+            None,
+            None,
+            &[exists("AXButton", "Save")],
+            Some(100),
+            Some(2),
+        )
+        .await;
+        let data = out.data.unwrap();
+        assert_ne!(
+            data["status"], "satisfied",
+            "a read that landed after the deadline cannot prove the postcondition"
+        );
+        assert_eq!(data["stable"], serde_json::Value::Bool(false));
+        assert_eq!(data["reason"], "timeout");
+        assert_eq!(
+            ax.reads(),
+            1,
+            "the check must not take a second read after the deadline"
+        );
+    }
+
+    /// The zero window means "sample once" — and that single sample is still
+    /// bounded, by the 5,000 ms default window, so a wedged bridge cannot hold
+    /// the turn.
+    #[tokio::test(start_paused = true)]
+    async fn verify_zero_runs_one_bounded_read() {
+        let root = tree("AXWindow", vec![el("AXButton", Some("Save"))]);
+        let ax = ScriptedAx::with_trees(vec![Some(root)]);
+        let out = run_verify_state(
+            &ax,
+            None,
+            None,
+            &[exists("AXButton", "Save")],
+            Some(0),
+            None,
+        )
+        .await;
+        let data = out.data.unwrap();
+        assert_eq!(data["status"], "satisfied");
+        assert_eq!(
+            data["samples"], 1,
+            "the zero window takes exactly one sample"
+        );
+        assert_eq!(ax.reads(), 1, "the zero window reads the tree once");
+        assert_eq!(
+            data["elapsed_ms"], 0,
+            "the zero window has no inter-poll sleep"
+        );
+
+        // The one read is bounded: a read that never returns is cut off at the
+        // default window instead of waiting for the bridge.
+        let hanging = ScriptedAx::with_trees(vec![None]).hang();
+        let out = run_verify_state(
+            &hanging,
+            None,
+            None,
+            &[exists("AXButton", "Save")],
+            Some(0),
+            None,
+        )
+        .await;
+        let data = out.data.unwrap();
+        assert_ne!(data["status"], "satisfied");
+        assert_eq!(data["reason"], "timeout");
+        assert_eq!(
+            data["elapsed_ms"], 5_000,
+            "the zero window's single read is bounded by the 5,000 ms default"
+        );
+        assert_eq!(hanging.reads(), 1);
     }
 }

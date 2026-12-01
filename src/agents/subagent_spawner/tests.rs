@@ -3,7 +3,7 @@ mod tests {
     use super::super::*;
     use super::super::{build_effective_task, ephemeral_for, extract_run_result};
 
-    use crate::sync_primitives::Mutex;
+    use crate::sync_primitives::{AtomicU64, Mutex};
     use std::future::Future;
     use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1533,8 +1533,13 @@ mod tests {
         let probe =
             crate::gateway::execution_engine::PersistenceProbe::new(db.clone(), "parent-run");
         let (tx, _rx) = crate::orchestrator::flow_event_channel();
-        let sinks =
-            crate::gateway::execution_engine::RunTraceSinks::build(probe.sink(), None, &tx, false);
+        let sinks = crate::gateway::execution_engine::RunTraceSinks::build(
+            probe.sink(),
+            None,
+            &tx,
+            Arc::new(AtomicU64::new(1)),
+            false,
+        );
         let (harness, accounting) = sinks.child_sinks().into_parts();
 
         let provider: Arc<dyn AiProvider> = Arc::new(UsageProvider);

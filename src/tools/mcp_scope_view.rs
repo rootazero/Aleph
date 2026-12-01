@@ -42,6 +42,9 @@ impl McpScopedToolService {
 
 #[async_trait]
 impl ToolService for McpScopedToolService {
+    fn journals_tool_execution(&self) -> bool {
+        self.parent.journals_tool_execution()
+    }
     async fn execute(&self, name: &str, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
         // Extras-only entries are not dispatchable in Stage I. Surface a
         // clear NotFound rather than silently forwarding to the parent (which

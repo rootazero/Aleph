@@ -247,6 +247,7 @@ pub fn present_agent_trace_event(
             text,
             stream,
             iteration,
+            ..
         } => {
             let label = match stream {
                 AgentTraceTextKind::Intermediate => &labels.text_intermediate,
@@ -843,6 +844,7 @@ mod tests {
                 tool_name: "read_file".into(),
                 input: json!({}),
                 duration_ms: 42,
+                scratchpad_completion_seq: None,
                 presentation: None,
             },
             result: AgentTraceToolResult::Success {
@@ -865,6 +867,7 @@ mod tests {
                 tool_name: "run".into(),
                 input: json!({}),
                 duration_ms: 5,
+                scratchpad_completion_seq: None,
                 presentation: None,
             },
             result: AgentTraceToolResult::Error {

@@ -744,6 +744,24 @@ pub(super) async fn dispatch_for_peer(
         let origin = peer.paired_shell_origin(start).await;
         return PAIRED_SHELL_ORIGIN.scope(origin, dispatch).await;
     }
+    if req.method.starts_with("capabilities.desktop.") {
+        use crate::gateway::desktop_capability::{
+            PairedDesktopPrincipal, PAIRED_DESKTOP_PRINCIPAL,
+        };
+
+        let principal = peer.paired_shell_origin(start).await.and_then(|origin| {
+            (origin.role == crate::gateway::security::store::UserRole::Admin).then(|| {
+                PairedDesktopPrincipal {
+                    store: origin.store,
+                    token_id: origin.token_id,
+                    device_id: origin.device_id,
+                    user_id: origin.user_id,
+                    connection_id: origin.conn_id,
+                }
+            })
+        });
+        return PAIRED_DESKTOP_PRINCIPAL.scope(principal, dispatch).await;
+    }
     if req.method == "trace.tool_output" && peer.bound.is_some() {
         return crate::gateway::handlers::tool_output::V1_TOOL_OUTPUT
             .scope(true, dispatch)

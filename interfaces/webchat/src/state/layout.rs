@@ -250,6 +250,7 @@ pub fn auto_reveal_decision(
 pub struct ToolPayload {
     pub args: Option<serde_json::Value>,
     pub result: Option<serde_json::Value>,
+    pub presentation: Option<aleph_protocol::Presentation>,
 }
 
 /// Top-level layout mode.
@@ -493,6 +494,18 @@ impl WorkspaceState {
         });
     }
 
+    pub fn record_tool_presentation(
+        &self,
+        run_id: &str,
+        tool_id: &str,
+        presentation: Option<aleph_protocol::Presentation>,
+    ) {
+        let key = (run_id.to_string(), tool_id.to_string());
+        self.tool_payloads.update(|payloads| {
+            payloads.entry(key).or_default().presentation = presentation;
+        });
+    }
+
     /// Lookup the payload for a tool call.
     #[must_use]
     pub fn get_tool_payload(&self, run_id: &str, tool_id: &str) -> Option<ToolPayload> {
@@ -610,10 +623,12 @@ mod tests {
     #[test]
     fn tool_payload_merges_args_and_result_independently() {
         let p1 = ToolPayload {
+            presentation: None,
             args: Some(serde_json::json!({"q": "rust"})),
             result: None,
         };
         let p2 = ToolPayload {
+            presentation: None,
             args: p1.args.clone(),
             result: Some(serde_json::json!({"ok": true})),
         };

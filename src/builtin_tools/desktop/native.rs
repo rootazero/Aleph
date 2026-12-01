@@ -116,10 +116,9 @@ impl PreparedDesktopAction {
         };
         let mut args = normalized.clone();
         let window = if let Some(id) = raw.window_id {
-            let window =
-                ResolvedWindow::lookup(screen, u64::from(id), "approval needs a current frame")
-                    .await
-                    .ok()?;
+            let window = ResolvedWindow::lookup(screen, id, "approval needs a current frame")
+                .await
+                .ok()?;
             if window.pid != pid {
                 return None;
             }
@@ -467,7 +466,7 @@ async fn resolve_target_pid(
             .map_err(|_| format!("app '{app}' has a pid ({pid}) outside the addressable range"));
     }
 
-    if let Some(window_id) = args.window_id.map(u64::from) {
+    if let Some(window_id) = args.window_id {
         let info = super::window_lookup::lookup_window(screen, window_id).await?;
         return super::window_lookup::pid_of(&info).map(Some);
     }
@@ -547,7 +546,7 @@ enum ShotSpace {
     /// One window: its pixels are relative to the window's own origin, and only
     /// `coord_space:"window"` maps them back.
     Window {
-        window_id: u32,
+        window_id: u64,
         bounds: Option<aleph_desktop::BoundingBox>,
     },
 }
@@ -996,7 +995,7 @@ impl super::DesktopTool {
         let max_w = args.max_width;
         let max_h = args.max_height;
         let display_id = args.display_id;
-        let window_id = args.window_id.map(u64::from);
+        let window_id = args.window_id;
         let needs_processing = fmt.is_some() || max_w.is_some() || max_h.is_some();
 
         // Capture: one window, a specific display, or the primary one.
@@ -1032,12 +1031,7 @@ impl super::DesktopTool {
                 Err(e) => Err(e),
             }
         } else if let Some(did) = display_id {
-            let region_clone = region;
-            tokio::task::spawn_blocking(move || {
-                aleph_desktop::perception::take_screenshot_display(did, region_clone.as_ref())
-            })
-            .await
-            .map_err(|e| crate::error::AlephError::other(format!("task join: {e}")))?
+            screen.screenshot_display(did, region).await
         } else {
             screen.screenshot(region).await
         };
@@ -1149,13 +1143,25 @@ impl super::DesktopTool {
                         .await)
                 }
             }
-            Err(e) => Ok(DesktopOutput {
-                success: false,
-                data: None,
-                message: Some(super::recovery::with_hint(format!(
-                    "Screen capability error: {e}"
-                ))),
-            }),
+            Err(e) => {
+                let code = match (&e, expected_owner_pid, display_id) {
+                    (aleph_desktop::DesktopError::NotImplemented(_), Some(_), _) => {
+                        Some("window_scope_unsupported")
+                    }
+                    (aleph_desktop::DesktopError::NotImplemented(_), _, Some(_)) => {
+                        Some("capability_unavailable")
+                    }
+                    (_, Some(_), _) | (_, _, Some(_)) => Some("target_unavailable"),
+                    _ => None,
+                };
+                Ok(DesktopOutput {
+                    success: false,
+                    data: code.map(|code| serde_json::json!({"code": code})),
+                    message: Some(super::recovery::with_hint(format!(
+                        "Screen capability error: {e}"
+                    ))),
+                })
+            }
         }
     }
 
@@ -1335,7 +1341,11 @@ impl super::DesktopTool {
         approval: Option<&super::operator_approval::ApprovedDesktopAction>,
     ) -> Result<Option<DesktopOutput>> {
         match args.action.as_str() {
-            "screenshot" => self.capture_screenshot(screen, args, None).await.map(Some),
+            "screenshot" => {
+                let owner =
+                    crate::gateway::desktop_capability::current_desktop_invocation().and(args.pid);
+                self.capture_screenshot(screen, args, owner).await.map(Some)
+            }
             "ocr" => {
                 let png_bytes = match &args.image_base64 {
                     Some(b64) => {
@@ -1779,7 +1789,7 @@ impl super::DesktopTool {
             },
             "focus_window" => {
                 let window_id = match args.window_id {
-                    Some(id) => u64::from(id),
+                    Some(id) => id,
                     None => {
                         return Ok(Some(DesktopOutput {
                             success: false,
@@ -1808,7 +1818,7 @@ impl super::DesktopTool {
             }
             "move_window" => {
                 let window_id = match args.window_id {
-                    Some(id) => u64::from(id),
+                    Some(id) => id,
                     None => {
                         return Ok(Some(invalid_args(
                             "move_window requires 'window_id' (get it from window_list)",
@@ -1841,7 +1851,7 @@ impl super::DesktopTool {
             }
             "resize_window" => {
                 let window_id = match args.window_id {
-                    Some(id) => u64::from(id),
+                    Some(id) => id,
                     None => {
                         return Ok(Some(invalid_args(
                             "resize_window requires 'window_id' (get it from window_list)",
@@ -2534,10 +2544,8 @@ impl super::DesktopTool {
                         }));
                     }
                 };
-                // Resolve app/pid/window_id to a pid the same way the rest of
-                // the tool does, so a postcondition can be scoped to the app the
-                // model just acted on. `None` means the frontmost app, matching
-                // the AX query contract.
+                // A resolved PID confirms ownership at the AX provider. The
+                // requested window still determines the observation root.
                 let pid = match resolve_target_pid(platform, screen, args).await {
                     Ok(pid) => pid,
                     Err(message) => {
@@ -2551,6 +2559,7 @@ impl super::DesktopTool {
                 let output = super::verify_state::run_verify_state(
                     ax,
                     pid,
+                    args.window_id,
                     &args.expect,
                     args.timeout_ms,
                     args.stable_samples,
@@ -2673,7 +2682,7 @@ async fn window_post_target(
 ) -> PostTarget {
     match super::window_lookup::lookup_window(screen, window_id).await {
         Ok(window) => match super::window_lookup::pid_of(&window) {
-            Ok(pid) => PostTarget::process(pid, u32::try_from(window_id).ok()),
+            Ok(pid) => PostTarget::process(pid, Some(window_id)),
             Err(_) => PostTarget::Unavailable,
         },
         Err(_) => PostTarget::Unavailable,
@@ -2683,7 +2692,7 @@ async fn window_post_target(
 fn ax_post_target(
     locator_pid: Option<i32>,
     result: &AxActionResult,
-    window_id: Option<u32>,
+    window_id: Option<u64>,
 ) -> PostTarget {
     match (
         locator_pid,
