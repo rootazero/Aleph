@@ -32,7 +32,8 @@ pub struct PlaywrightCliBackend {
 /// failure text that can carry page content.
 fn needs_file_chooser(e: &BrowserError) -> bool {
     let text = e.to_string().to_lowercase();
-    text.contains("modal state") && text.contains("browser_file_upload")
+    text.contains("the tool \"browser_file_upload\" can only be used when there is related modal state present")
+        || text.ends_with("no file chooser visible")
 }
 
 impl PlaywrightCliBackend {
@@ -493,7 +494,15 @@ impl BrowserBackend for PlaywrightCliBackend {
     }
 
     async fn network_log(&self, _tab_id: &str) -> Result<String, BrowserError> {
-        Ok(self.run(&["network"], self.action_timeout()).await?.stdout)
+        match self.run(&["requests"], self.action_timeout()).await {
+            Ok(output) => Ok(output.stdout),
+            Err(BrowserError::PlaywrightCliError(detail))
+                if detail.ends_with("Unknown command: requests") =>
+            {
+                Ok(self.run(&["network"], self.action_timeout()).await?.stdout)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn pdf(&self, _tab_id: &str, output_path: &Path) -> Result<(), BrowserError> {
