@@ -2,34 +2,34 @@ mod cards;
 
 use super::*;
 use aleph_feishu_provider_ipc::{
-    config::{GroupPolicy, GroupSessionScope},
     Admission, CoreReply, FeishuSend, Health, ProviderRequest, Responder, StagedAttachment,
+    config::{GroupPolicy, GroupSessionScope},
 };
 use aleph_slot_api::channel::OutboundMessage;
 use axum::{
+    Json, Router,
     body::Bytes,
     extract::{
-        ws::{Message, WebSocket, WebSocketUpgrade},
         State,
+        ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{any, get, post},
-    Json, Router,
 };
 use futures_util::StreamExt;
 use prost::Message as _;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     net::{Ipv4Addr, SocketAddr},
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
         Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst},
     },
 };
 use tokio::{
-    sync::{mpsc, Mutex, Notify},
+    sync::{Mutex, Notify, mpsc},
     task::JoinHandle,
 };
 
@@ -210,13 +210,16 @@ async fn effect(
     let text = content["text"].as_str().unwrap_or_default();
     match text {
         "header throttle" => {
-            return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "17")]).into_response()
+            return (StatusCode::TOO_MANY_REQUESTS, [("retry-after", "17")]).into_response();
         }
         "default throttle" | "failed caption" => {
-            return StatusCode::TOO_MANY_REQUESTS.into_response()
+            return StatusCode::TOO_MANY_REQUESTS.into_response();
+        }
+        "forbidden message" => {
+            return (StatusCode::FORBIDDEN, "<html>Forbidden</html>").into_response();
         }
         "body throttle" => {
-            return (StatusCode::BAD_REQUEST, Json(json!({"code":99991400}))).into_response()
+            return (StatusCode::BAD_REQUEST, Json(json!({"code":99991400}))).into_response();
         }
         _ => {}
     }
@@ -344,8 +347,8 @@ fn callback_request(
     payload: Value,
     valid_signature: bool,
 ) -> reqwest::RequestBuilder {
-    use base64::{prelude::BASE64_STANDARD, Engine};
-    use cbc::cipher::{block_padding::Pkcs7, BlockModeEncrypt, KeyIvInit};
+    use base64::{Engine, prelude::BASE64_STANDARD};
+    use cbc::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
     let key = Sha256::digest(b"fixture-key");
     let iv = [0x42; 16];
     let bytes = cbc::Encryptor::<aes_cbc::Aes256>::new(&key, &iv.into())
@@ -831,6 +834,13 @@ async fn feishu_transport_ordinary_delivery_outcomes() {
                 Some(stage(b"different fixture image")),
             )
             .await;
+            let forbidden = send(
+                &connection,
+                OutboundMessage::text("oc_chat", "forbidden message"),
+                None,
+            )
+            .await;
+            assert_eq!(forbidden, Effect::HttpForbidden);
             assert_eq!(lost, Effect::UnknownOutcome);
             assert_eq!(partial, Effect::UnknownOutcome);
             assert_eq!(
@@ -878,7 +888,8 @@ async fn feishu_transport_ordinary_delivery_outcomes() {
                     "lost response",
                     "upload",
                     "image oc_chat",
-                    "failed caption"
+                    "failed caption",
+                    "forbidden message",
                 ]
             );
         },

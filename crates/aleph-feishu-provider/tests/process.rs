@@ -34,7 +34,10 @@ async fn fixture_at<F>(
 ) where
     F: Future<Output = ()> + Send + 'static,
 {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_aleph-feishu-provider"));
+    // Release QA can point the same effect assertions at the verified artifact.
+    let executable = std::env::var_os("ALEPH_FEISHU_PROVIDER_TEST_BIN")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_aleph-feishu-provider").into());
+    let mut command = Command::new(executable);
     command
         .env_clear()
         .stdin(Stdio::piped())

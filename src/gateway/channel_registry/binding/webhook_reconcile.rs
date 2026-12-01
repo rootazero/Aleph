@@ -2,7 +2,9 @@ use super::{ChannelBindingError, ChannelInitialState, LifecycleResult};
 use crate::capability::ownership::OwnerGeneration;
 use crate::capability::provider::ProviderState;
 use crate::gateway::channel::{ChannelError, ChannelId, ChannelResult};
-use crate::gateway::channel_registry::{ChannelRegistration, ChannelRegistrationEntry, ChannelRegistry};
+use crate::gateway::channel_registry::{
+    ChannelRegistration, ChannelRegistrationEntry, ChannelRegistry,
+};
 use crate::gateway::interfaces::webhook::WebhookChannel;
 use crate::sync_primitives::Arc;
 
@@ -136,7 +138,6 @@ impl ChannelRegistry {
                     .await
                     .map_err(lifecycle_error)?;
                 self.spawn_bound_retirement(&incumbent)
-                    .await
                     .map_err(lifecycle_error)
                     .map(Some)
             } else {
@@ -188,8 +189,10 @@ impl ChannelRegistry {
         self.commit_bound_replacement_locked(id, expected.entry.clone(), marker, entry)
             .await
             .map_err(lifecycle_error)?;
-        let (entry, marker, provider) =
-            self.admit_bound_start(id).await.map_err(lifecycle_error)?;
+        let (entry, marker, provider) = self
+            .admit_bound_start(id, None)
+            .await
+            .map_err(lifecycle_error)?;
         let start = self.spawn_bound_start(id, &entry, marker, provider);
         let failed = ExpectedGeneration {
             entry,

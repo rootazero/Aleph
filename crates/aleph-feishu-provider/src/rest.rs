@@ -1,11 +1,11 @@
 use std::{collections::VecDeque, path::Path, time::Duration};
 
 use aleph_feishu_provider_ipc::{
-    config::{FeishuActivation, FeishuConfigShape, RenderMode},
     BoundReplyTargetWire, Effect, FeishuSend, StagedAttachment,
+    config::{FeishuActivation, FeishuConfigShape, RenderMode},
 };
-use reqwest::{multipart, Client, Method, RequestBuilder, StatusCode, Url};
-use serde_json::{json, Value};
+use reqwest::{Client, Method, RequestBuilder, StatusCode, Url, multipart};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{io::AsyncReadExt, sync::Mutex, time::Instant};
 
@@ -465,6 +465,9 @@ async fn deliver_message(request: reqwest::RequestBuilder) -> Effect {
         .and_then(|code| i32::try_from(code).ok());
     if let Some(retry_after_secs) = crate::gateway::platform_retry_after(status, &headers, code) {
         return Effect::RateLimited { retry_after_secs };
+    }
+    if status == reqwest::StatusCode::FORBIDDEN {
+        return Effect::HttpForbidden;
     }
     if !status.is_success() || code != Some(0) {
         return Effect::UnknownOutcome;

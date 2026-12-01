@@ -2,7 +2,7 @@
 pub mod config;
 mod duplex;
 
-pub use duplex::{CallError, Duplex, Incoming, Responder, Role, APPLICATION_SLOTS};
+pub use duplex::{APPLICATION_SLOTS, CallError, Duplex, Incoming, Responder, Role};
 
 use aleph_slot_api::channel::{InboundMessage, OutboundMessage};
 use config::{FeishuActivation, FeishuConfigShape};
@@ -155,6 +155,7 @@ pub struct StreamSettlementWire {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Effect {
     DefinitelyUnsent,
+    HttpForbidden,
     /// The platform explicitly rejected the operation before any visible message effect.
     RateLimited {
         retry_after_secs: u64,
