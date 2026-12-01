@@ -75,11 +75,12 @@ use crate::harness::callback::HarnessCallback;
 use crate::harness::trait_def::HarnessError;
 use crate::providers::adapter::NativeToolCall;
 use crate::session::events::{now_ms, SessionEvent, ToolOutput, TurnId};
-use crate::session::service::{SessionError, SessionId};
-use crate::session::tool_execution::ToolExecutionKey;
+use crate::session::service::SessionId;
+use crate::session::tool_execution::{call_key, ToolExecutionKey};
 use crate::sync_primitives::{Arc, AtomicBool, Ordering};
 use crate::thinker::nudges::{CROSS_BATCH_REFUSED_CAUSE, DEFERRED_TOOL_RESULT_REASON};
 use crate::tools::execution_journal::ExecutionJournal;
+use crate::tools::service::ToolDefinition;
 use tokio_util::sync::CancellationToken;
 
 impl AgentHarness {
@@ -120,7 +121,6 @@ impl AgentHarness {
         };
 
         let call_ids: Vec<String> = tool_calls.iter().map(|call| call.id.clone()).collect();
-        let mut requested = HashSet::new();
         let result = self
             .dispatch_batch(
                 session_id,
@@ -130,29 +130,53 @@ impl AgentHarness {
                 iteration,
                 &budget_turn_id,
                 run_cancel,
-                &mut requested,
             )
             .await;
         if result.is_err() {
-            let (started, unstarted): (Vec<_>, Vec<_>) = call_ids
-                .into_iter()
-                .partition(|call_id| requested.contains(call_id));
-            let session = &self.deps.session;
-            let repaired = session.repair_tool_calls(session_id, turn_id, &started);
-            if let Err(error) = repaired.await {
-                tracing::warn!(?session_id, %error, "aborted batch: call repair failed");
-            }
-            let reason = "the run aborted before this call started";
-            self.close_unexecuted_tool_uses(session_id, turn_id, &unstarted, reason)
+            self.answer_aborted_batch(session_id, turn_id, &call_ids)
                 .await;
         }
         result
     }
 
+    /// Answer every call an aborted batch left open. The log decides, because a
+    /// write whose outcome is unknown may or may not have landed: a recorded
+    /// request is repaired from its execution evidence, and a call the log never
+    /// mentions is closed as not executed.
+    async fn answer_aborted_batch(
+        &self,
+        session_id: &SessionId,
+        turn_id: TurnId,
+        call_ids: &[String],
+    ) {
+        let session = &self.deps.session;
+        let repaired = session.repair_tool_calls(session_id, turn_id, call_ids);
+        if let Err(error) = repaired.await {
+            tracing::warn!(?session_id, %error, "aborted batch: call repair failed");
+        }
+        let turn_start = self.last_prompt_seq.load(Ordering::Relaxed) + 1;
+        let recorded = match session.get_events(session_id, Some(turn_start), None).await {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                tracing::warn!(?session_id, %error, "aborted batch: log read failed");
+                return;
+            }
+        };
+        let mentioned: HashSet<_> = recorded
+            .iter()
+            .filter_map(|record| call_key(&record.event))
+            .collect();
+        let unstarted: Vec<String> = call_ids
+            .iter()
+            .filter(|call_id| !mentioned.contains(&(turn_id, call_id.as_str())))
+            .cloned()
+            .collect();
+        let reason = "the run aborted before this call started";
+        self.close_unexecuted_tool_uses(session_id, turn_id, &unstarted, reason)
+            .await;
+    }
+
     /// Partition the batch and run its groups in input order.
-    ///
-    /// `requested` collects the calls that must not be closed as unexecuted
-    /// when the batch aborts: their request was recorded, or they were answered.
     #[allow(clippy::too_many_arguments)]
     async fn dispatch_batch(
         &self,
@@ -163,7 +187,6 @@ impl AgentHarness {
         iteration: usize,
         budget_turn_id: &crate::tools::turn_budget::TurnId,
         run_cancel: &CancellationToken,
-        requested: &mut HashSet<String>,
     ) -> Result<usize, HarnessError> {
         let parallel_enabled = matches!(self.deps.parallel_tool_concurrency, Some(n) if n >= 2);
         let has_private_input = tool_calls
@@ -216,27 +239,29 @@ impl AgentHarness {
                     .await;
                 break;
             }
+            let parallel = end - start >= 2 && !canonical.is_empty();
+            // Listing tools may wait on health probes, so it comes before the
+            // steer check.
+            let offered_defs = if parallel {
+                Vec::new()
+            } else {
+                self.deps.tools.dispatchable_list().await
+            };
             // Cooperative steer checkpoint, once per group: each check is a
             // seq-ranged store read, and a parallel group is not interruptible
             // mid-flight by design. A newer user message defers everything still
             // pending. R7/R10: mechanical, no intent judgement here.
             if self.has_unanswered_user_message(session_id).await {
-                for call in remaining.by_ref() {
-                    self.emit_deferred_tool_results(
-                        session_id,
-                        turn_id,
-                        std::slice::from_ref(&call),
-                    )
+                let deferred: Vec<NativeToolCall> = remaining.by_ref().collect();
+                self.emit_deferred_tool_results(session_id, turn_id, &deferred)
                     .await?;
-                    requested.insert(call.id);
-                }
                 if let Some(ref tracker) = self.stall_tracker {
                     tracker.record_activity().await;
                 }
                 break;
             }
             let group: Vec<NativeToolCall> = remaining.by_ref().take(end - start).collect();
-            executed_count += if group.len() >= 2 && !canonical.is_empty() {
+            executed_count += if parallel {
                 self.act_parallel(
                     session_id,
                     turn_id,
@@ -246,7 +271,6 @@ impl AgentHarness {
                     budget_turn_id,
                     run_cancel,
                     &canonical[start..end],
-                    requested,
                 )
                 .await?
             } else {
@@ -258,7 +282,7 @@ impl AgentHarness {
                     iteration,
                     budget_turn_id,
                     run_cancel,
-                    requested,
+                    &offered_defs,
                 )
                 .await?
             };
@@ -321,7 +345,7 @@ impl AgentHarness {
         iteration: usize,
         budget_turn_id: &crate::tools::turn_budget::TurnId,
         run_cancel: &CancellationToken,
-        requested: &mut HashSet<String>,
+        offered_defs: &[ToolDefinition],
     ) -> Result<usize, HarnessError> {
         let mut executed_count: usize = 0;
 
@@ -334,7 +358,6 @@ impl AgentHarness {
 
         // Offered-tool snapshot for tool-name repair. An unknown name yields a
         // conservative `Global` concurrency claim, so a typo always lands here.
-        let offered_defs = self.deps.tools.dispatchable_list().await;
         let offered_names: Vec<&str> = offered_defs.iter().map(|d| d.name.as_str()).collect();
 
         let mut remaining = tool_calls.into_iter();
@@ -408,7 +431,7 @@ impl AgentHarness {
                     .flatten(),
             );
             let journal = self
-                .record_tool_request(session_id, turn_id, &call.id, request, requested)
+                .record_tool_request(session_id, turn_id, &call.id, request)
                 .await?;
 
             // Stage 5b (#9): Tool-call guardrail (Block skips THIS call).
@@ -675,7 +698,6 @@ impl AgentHarness {
         budget_turn_id: &crate::tools::turn_budget::TurnId,
         run_cancel: &CancellationToken,
         canonical: &[String],
-        requested: &mut HashSet<String>,
     ) -> Result<usize, HarnessError> {
         let mut executed_count: usize = 0;
 
@@ -720,7 +742,7 @@ impl AgentHarness {
                     .and_then(|lookup| lookup.tool_call_identity(&call.name)),
             );
             journals.push(
-                self.record_tool_request(session_id, turn_id, &call.id, request, requested)
+                self.record_tool_request(session_id, turn_id, &call.id, request)
                     .await?,
             );
 
@@ -1022,7 +1044,6 @@ impl AgentHarness {
         turn_id: TurnId,
         call_id: &str,
         request: SessionEvent,
-        requested: &mut HashSet<String>,
     ) -> Result<Option<ExecutionJournal>, HarnessError> {
         let journal = self.deps.tools.journals_tool_execution().then(|| {
             ExecutionJournal::new(
@@ -1034,21 +1055,11 @@ impl AgentHarness {
                 },
             )
         });
-        let recorded = match &journal {
-            Some(journal) => journal.open(request).await.map(drop),
-            None => {
-                let emitted = self.deps.session.emit_event(session_id, request).await;
-                emitted.map(drop)
-            }
-        };
-        // A lost acknowledgement may still have committed the request.
-        if matches!(
-            recorded,
-            Ok(()) | Err(SessionError::AppendOutcomeUnknown(_))
-        ) {
-            requested.insert(call_id.to_owned());
+        if let Some(journal) = &journal {
+            journal.open(request).await?;
+        } else {
+            self.deps.session.emit_event(session_id, request).await?;
         }
-        recorded?;
         Ok(journal)
     }
 
