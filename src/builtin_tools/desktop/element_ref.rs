@@ -83,6 +83,10 @@ static STORE: LazyLock<Mutex<Store>> = LazyLock::new(|| {
     })
 });
 
+pub(crate) fn unsettled_target_count() -> usize {
+    STORE.lock().unwrap().unsettled.len()
+}
+
 /// The closed set of ways a token can fail to resolve. Every variant maps to
 /// exactly one model-facing message; a stale token must be *readable as an
 /// instruction* ("take a fresh snapshot"), not a generic failure.

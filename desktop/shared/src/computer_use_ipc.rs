@@ -116,6 +116,7 @@ pub enum ProviderOperation {
     LaunchApp(String),
     QuitApp(String),
     RestartApp(String),
+    OpenPath(String),
     ListRunningApps,
     ProcessIdentity(i32),
     ScreenRecord(ScreenRecordConfig),
@@ -218,6 +219,7 @@ impl ProviderOperation {
             | LaunchApp(_)
             | QuitApp(_)
             | RestartApp(_)
+            | OpenPath(_)
             | ScreenRecord(_)
             | Click { .. }
             | Hover { .. }
@@ -380,4 +382,33 @@ fn encode_bounded(value: &impl Serialize, limit: usize) -> io::Result<Vec<u8>> {
     };
     serde_json::to_writer(&mut payload, value).map_err(io::Error::other)?;
     Ok(payload.bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn computer_use_transport_rejects_oversize_header_before_reading_body() {
+        let header = (DEFAULT_MAX_PAYLOAD_BYTES + 1).to_be_bytes();
+        let mut input = header.as_slice();
+        assert_eq!(
+            read_frame(&mut input).await.unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert!(input.is_empty());
+    }
+
+    #[test]
+    fn computer_use_transport_rejects_invalid_response_chunk_offsets() {
+        let mut response = ResponseBuffer::default();
+        assert!(response.push(0, "first".into(), false).unwrap().is_none());
+        assert_eq!(
+            response
+                .push(0, "duplicate".into(), false)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidData
+        );
+    }
 }

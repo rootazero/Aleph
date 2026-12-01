@@ -444,6 +444,11 @@ impl BuiltinToolRegistry {
         let system_tool = SystemTool::new(Arc::clone(&desktop_platform))
             .with_approval_policy(Arc::clone(&approval_policy))
             .with_clipboard_enabled(clipboard_enabled);
+        let system_tool = if config.computer_use_provider {
+            system_tool.with_computer_use(Arc::clone(&computer_use_platform))
+        } else {
+            system_tool
+        };
         // Automation runs arbitrary host code (AppleScript/JXA/shell/PowerShell)
         // + Shortcuts — gate it behind the same approval policy as DesktopTool/
         // PimTool via the `DesktopAutomation` action type. ⚠️ The curated default

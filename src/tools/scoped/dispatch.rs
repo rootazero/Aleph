@@ -1840,11 +1840,11 @@ impl ScopedToolService {
                                 None => invocation.await,
                             }
                         };
-                        let defer_to_desktop_action = entry.descriptor.name == "desktop";
+                        let defer_provider_to_action = matches!(entry.descriptor.name.as_str(), "desktop" | "system");
                         let invocation = crate::capability::computer_use::scope_invocation(
                             computer_use,
                             async {
-                                if !defer_to_desktop_action {
+                                if !defer_provider_to_action {
                                     crate::capability::computer_use::ensure_current_call(false).await?;
                                 }
                                 invocation.await

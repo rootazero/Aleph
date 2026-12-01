@@ -60,6 +60,10 @@ pub async fn run<F: Future<Output = bool> + Send + 'static>(
             .restart_app(&app)
             .await
             .map(|()| OperationResult::Unit),
+        OpenPath(path) => system(platform)?
+            .open_path(&path)
+            .await
+            .map(|()| OperationResult::Unit),
         SystemClipboardRead => system(platform)?
             .clipboard_read()
             .await

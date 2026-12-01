@@ -20,8 +20,8 @@ use aleph_desktop::{
 use aleph_protocol::desktop_bridge::methods::ax::AxReferenceError;
 use async_trait::async_trait;
 use tokio::{
-    io::BufReader,
-    process::{Child, ChildStdin, Command},
+    io::{AsyncWrite, BufReader},
+    process::{Child, Command},
     sync::{mpsc, oneshot, watch},
     time::{self, Duration, Instant},
 };
@@ -203,12 +203,16 @@ impl ComputerUseRuntime for Companion {
         &self.identity.revision
     }
 
+    fn is_serving(&self) -> bool {
+        !self.stop.is_cancelled() && !self.commands.is_closed()
+    }
+
     fn capabilities(&self) -> ProviderCapabilities {
         self.capabilities
     }
 
     fn escape_sequence(&self) -> Option<u64> {
-        (self.capabilities.escape_monitor && !self.stop.is_cancelled())
+        (self.capabilities.escape_monitor && self.is_serving())
             .then(|| self.escape.load(Ordering::SeqCst))
     }
 
@@ -236,8 +240,8 @@ impl ComputerUseRuntime for Companion {
     }
 }
 
-struct Owner {
-    stdin: ChildStdin,
+struct Owner<W> {
+    stdin: W,
     received: mpsc::Receiver<ProviderFrame>,
     incoming: mpsc::Receiver<Invocation>,
     stop: CancellationToken,
@@ -245,7 +249,7 @@ struct Owner {
     sequence: u64,
 }
 
-impl Owner {
+impl<W: AsyncWrite + Unpin> Owner<W> {
     async fn send(&mut self, frame: ProviderFrame) -> io::Result<()> {
         time::timeout(WRITE_TIMEOUT, write_frame(&mut self.stdin, &frame))
             .await
@@ -481,3 +485,7 @@ fn unavailable(error: impl std::fmt::Display) -> ComputerUseError {
 fn protocol_error(detail: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, detail)
 }
+
+#[cfg(test)]
+#[path = "transport_tests.rs"]
+mod tests;

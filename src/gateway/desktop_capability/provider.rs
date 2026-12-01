@@ -105,10 +105,9 @@ impl GenerationPin for Pin {
         let state = provider.state.lock().unwrap();
         state.intent.enabled
             && !state.startup_residual
-            && state
-                .active
-                .as_ref()
-                .is_some_and(|active| active.generation == self.generation)
+            && state.active.as_ref().is_some_and(|active| {
+                active.generation == self.generation && active.runtime.is_serving()
+            })
             && commit()
     }
 }
@@ -172,7 +171,11 @@ impl ComputerUseProvider {
             intent: s.intent.clone(),
             active_revision: s.active.as_ref().map(|a| a.runtime.revision().to_owned()),
             generation: s.active.as_ref().map(|a| a.generation),
-            ready: s.intent.enabled && !s.startup_residual && s.active.is_some(),
+            ready: s.intent.enabled
+                && !s.startup_residual
+                && s.active
+                    .as_ref()
+                    .is_some_and(|active| active.runtime.is_serving()),
             residual: s.residual.clone(),
         }
     }
@@ -272,6 +275,13 @@ impl ComputerUseProvider {
         // Mandatory cleanup survives newer desired-state versions.
         let (retired, draining, pending) = {
             let mut s = self.state.lock().unwrap();
+            if s.active
+                .as_ref()
+                .is_some_and(|active| !active.runtime.is_serving())
+            {
+                let active = s.active.take().expect("unhealthy active runtime");
+                s.draining.push(active);
+            }
             (
                 s.retired.clone(),
                 std::mem::take(&mut s.draining),
@@ -480,7 +490,10 @@ impl ComputerUseProvider {
         if !s.intent.enabled || s.startup_residual {
             return None;
         }
-        let a = s.active.as_mut()?;
+        let a = s
+            .active
+            .as_mut()
+            .filter(|active| active.runtime.is_serving())?;
         a.pins.fetch_add(1, Ordering::SeqCst);
         let generation = a.generation;
         let runtime = a.runtime.clone();
@@ -507,7 +520,7 @@ impl ComputerUseProvider {
         let a = s
             .active
             .as_mut()
-            .filter(|a| a.generation == generation)
+            .filter(|a| a.generation == generation && a.runtime.is_serving())
             .ok_or_else(|| ComputerUseError::Unavailable("stale generation".into()))?;
         a.pins.fetch_add(1, Ordering::SeqCst);
         let pins = a.pins.clone();
@@ -546,7 +559,11 @@ impl ComputerUseAdmission for ComputerUseProvider {
                     if s.startup_residual {
                         return Err(ComputerUseError::Residual(s.residual.clone().unwrap()));
                     }
-                    if let Some(a) = s.active.as_mut() {
+                    if let Some(a) = s
+                        .active
+                        .as_mut()
+                        .filter(|active| active.runtime.is_serving())
+                    {
                         a.pins.fetch_add(1, Ordering::SeqCst);
                         let pins = a.pins.clone();
                         let generation = a.generation;

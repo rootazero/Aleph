@@ -25,6 +25,7 @@ pub(crate) const TOOL_NAMES: &[&str] = &[
     "desktop_som",
     "desktop_gui_locate",
     "desktop_check_permissions",
+    "system",
 ];
 
 /// Present only on a canonical registration owned by the Computer Use provider.
@@ -45,6 +46,10 @@ pub trait ComputerUseAdmission: Send + Sync {
 #[async_trait]
 pub trait ComputerUseRuntime: Send + Sync {
     fn revision(&self) -> &str;
+
+    fn is_serving(&self) -> bool {
+        true
+    }
 
     async fn retire(&self, deadline: Instant) -> Result<(), ComputerUseResidual>;
 

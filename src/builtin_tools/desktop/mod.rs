@@ -39,7 +39,9 @@ pub use ax::{
     DesktopAxQueryFocusedArgs, DesktopAxQueryTree, DesktopAxQueryTreeArgs, DesktopAxSnapshot,
     DesktopAxSnapshotArgs,
 };
-pub(crate) use element_ref::invalidate_session as invalidate_reference_session;
+pub(crate) use element_ref::{
+    invalidate_session as invalidate_reference_session, unsettled_target_count,
+};
 pub use gui_locate::{DesktopGuiLocate, DesktopGuiLocateArgs};
 pub use perm::{DesktopCheckPermissions, DesktopCheckPermissionsArgs};
 pub use set_of_marks::{DesktopSom, DesktopSomArgs};
