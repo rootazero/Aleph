@@ -671,7 +671,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         canonical_mcp_host_state(
                             crate::capability::projection_host::projection_host()
                                 .map(|host| host.as_ref()),
-                        ),
+                            mcp_registry.revision(),
+                        )
+                        .await,
                     ) {
                         CanonicalMcpProjection::Applied(entries) => {
                             let joined = join_canonical_tools(
@@ -1633,16 +1635,24 @@ pub(super) enum CanonicalMcpProjection {
     ),
 }
 
-/// Read the actual applied state from the installed projection host.
-pub(super) fn canonical_mcp_host_state(
+/// Read the applied projection after it has caught up with the Tool bindings
+/// available at request assembly, including bindings installed on this turn.
+pub(super) async fn canonical_mcp_host_state(
     host: Option<&crate::capability::projection_host::ProjectionHost>,
+    registry_revision: u64,
 ) -> CanonicalMcpHostState {
     let Some(host) = host else {
         return CanonicalMcpHostState::Missing;
     };
-    host.current_snapshot()
-        .map(|snapshot| CanonicalMcpHostState::Applied(snapshot.entries))
-        .unwrap_or(CanonicalMcpHostState::Unavailable)
+    let applied = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        host.wait_for_registry_revision(crate::capability::facade::Cursor(registry_revision)),
+    )
+    .await;
+    match applied {
+        Ok(Some(snapshot)) => CanonicalMcpHostState::Applied(snapshot.entries),
+        _ => CanonicalMcpHostState::Unavailable,
+    }
 }
 
 /// Select the canonical input without changing the canonical join itself.

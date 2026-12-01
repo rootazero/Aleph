@@ -221,6 +221,7 @@ async def measure(root, gateway, companion, count, lifecycle):
                         status = await rpc.result("skills.status")
                         assert status["catalog"] == "dormant", status
                         assert status["provider"]["state"] == "Cold", status
+                        assert status["provider"]["selected_revision"] == "qa-v1", status
                         commands = await rpc.result("commands.list")
                         assert all(command["name"] != "skills-qa" for command in commands["commands"])
                         assert not skill_children(process.pid)
