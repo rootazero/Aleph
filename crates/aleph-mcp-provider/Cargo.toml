@@ -1,0 +1,29 @@
+[package]
+name = "aleph-mcp-provider"
+version.workspace = true
+edition = "2024"
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+aleph-mcp-provider-ipc = { path = "../aleph-mcp-provider-ipc" }
+tokio = { workspace = true, features = ["io-std", "net"] }
+aleph-ssrf-connect = { path = "../aleph-ssrf-connect", features = ["http-client"] }
+async-trait = "0.1"
+base64 = "0.22"
+bytes = "1"
+sysinfo = { version = "0.39", default-features = false, features = ["system"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream", "http2", "system-proxy"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+tempfile = "3"
+aleph-ssrf-connect = { path = "../aleph-ssrf-connect", features = ["test-support"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Diagnostics_ToolHelp", "Win32_System_JobObjects", "Win32_System_Threading"] }

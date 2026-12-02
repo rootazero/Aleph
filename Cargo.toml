@@ -42,6 +42,7 @@ members = [
     "crates/aleph-graph-provider-ipc",
     "crates/aleph-skills-provider-ipc",
     "crates/aleph-mcp-provider-ipc",
+    "crates/aleph-mcp-provider",
     "crates/aleph-skills-provider",
     "crates/aleph-skills-parser",
     "crates/aleph-graph-provider",
@@ -217,7 +218,7 @@ similar = { version = "3", default-features = false, features = ["std", "text"] 
 thiserror = "2.0"
 aleph-protocol = { path = "shared/protocol" }
 aleph-a2a-wire = { path = "crates/aleph-a2a-wire" }
-aleph-ssrf-connect = { path = "crates/aleph-ssrf-connect" }
+aleph-ssrf-connect = { path = "crates/aleph-ssrf-connect", features = ["http-client"] }
 # Reuse the shared voice sample-clock controller and transcript presentation logic.
 # Disable the default WASM dependencies in Core.
 shared-ui-logic = { path = "shared/ui_logic", default-features = false }
