@@ -47,6 +47,7 @@ use crate::gateway::router::SessionKey;
 use crate::gateway::security::store::OWNER_USER_ID;
 use crate::gateway::session_manager::{SessionManager, SessionManagerConfig};
 use crate::gateway::session_store::SessionStore;
+use crate::gateway::subagents::SubagentsCapability;
 use crate::looping::types::{Cadence, LoopState};
 use crate::looping::LoopRegistry;
 use crate::memory::store::markdown::MarkdownSessionStore;

@@ -24,6 +24,48 @@ Omit `--base` and use `--repeats 1` for the branch lifecycle check alone. With `
 
 ### Other fixtures / 其他夹具
 
+## Sandbox Provider QA / Sandbox Provider 验证
+
+使用与平台匹配的已安装服务和 Provider，选用符合运行时制品校验的目录。在 Windows，
+独立安装器回退夹具用本地发布样本检查摘要错误和选择器。Gateway 夹具使用相同的本地模型
+和配置测量基线与候选的启动时间和 Core 工作集，同时验证查询与冷态配置切换。
+
+Use an installed server and provider for the host platform in a directory that
+passes the runtime trust checks. The Windows rollback fixture uses local
+release assets. The Gateway fixture uses the same local model and configuration
+for both binaries, checks passive discovery and cold configuration changes, and
+records readiness time and Core RSS.
+
+```bash
+python qa/sandbox/release_lifecycle.py --server <installed-server> --receipt target/sandbox-release.json
+python qa/sandbox/gateway_startup.py --baseline <baseline-server> --candidate <candidate-server> \
+  --work-root target/sandbox-gateway --receipt target/sandbox-gateway.json
+python qa/sandbox/node_lifecycle.py --server <installed-server> --receipt target/sandbox-node.json
+python qa/sandbox/gateway_execution.py --server <installed-server> --work-root <trusted-windows-qa-directory> --receipt target/sandbox-gateway-execution.json
+python qa/sandbox/windows_release_rollback.py --work-root <trusted-windows-qa-directory>
+```
+
+By default, `release_lifecycle.py` checks the installed digest, passive summary
+and process absence. Add `--native` to exercise command execution and cleanup.
+Add `--crash-core` with `--native` to terminate the fixture Core and observe its
+provider exit. On Windows, `--crash-provider` checks that Core reports a failed
+command and observes Job cleanup after terminating the fixture provider. The
+Node fixture uses a loopback center to run its ordinary `bash` tool and records
+output, disabled denial, and the process lifetime. The Gateway execution fixture
+uses a loopback model, records actual `bash` results, verifies that incompatible
+metadata preserves the incumbent PID, then checks compatible replacement, live
+disable, and return to the installed `bundled` selection. Pass
+`--incompatible-provider` with a fixture executable built for a different wire
+version to exercise handshake rejection against an otherwise valid manifest.
+For managed browser coverage, use the `open` and `reap` scenarios below.
+
+Linux 固定 JSONL 路径可运行 `fixed_jsonl_real_workspace_process`。将测试二进制放在已校验的安装目录，与该安装的 `aleph-providers` 并列。在已委托的 cgroup v2 supervisor 子组中执行测试。 / Run `fixed_jsonl_real_workspace_process` on a Linux host with the fixed system executables and a delegated cgroup v2 supervisor subgroup. Build the Core test executable with `cargo test -p alephcore --lib --no-run`, place it alongside `aleph-providers` in the trusted installation, then run `<core-test-executable> fixed_jsonl_real_workspace_process --ignored`. The fixture checks EOF, stop, timeout, and shutdown through the installed provider. [Linux native fixture](../src/sandbox/fixed_jsonl_provider_tests.rs)
+
+逐平台结果见验收记录。 / The validation record lists results by platform.
+[验收记录 / Validation record](../docs/superpowers/runs/2026-12-02-sandbox-provider-validation.md)
+
+## Runtime fixtures / 运行夹具
+
 ```bash
 ./qa/busy_input/run.sh burst-drain   # §4.8 Round-9 wake edge, RPC face
 ./qa/busy_input/run.sh interrupt     # §4.8 Round-8 ①, channel inbound

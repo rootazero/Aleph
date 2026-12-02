@@ -3,7 +3,7 @@
 set -euo pipefail
 
 case "${1:-}" in debug|release) profile="$1" ;; *) exit 2 ;; esac
-case "${2:-}" in graph|a2a) kind="$2" ;; *) exit 2 ;; esac
+case "${2:-}" in graph|sandbox|a2a) kind="$2" ;; *) exit 2 ;; esac
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$root/scripts/install.sh"
 case "$(uname -s)" in
@@ -27,10 +27,10 @@ work="$(mktemp -d "$dest/.$kind-provider.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 checksum="$(sha256_file "$binary")"
 
-if [[ $kind == graph ]]; then
-    protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-graph-provider-ipc/src/lib.rs")"
-    stage_provider "$dest" "$work" "$binary" "$os-$arch" "dev-$checksum" "$protocol" "$checksum" graph development
-    select_provider "$dest" "$work" graph
+if [[ $kind != a2a ]]; then
+    protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-$kind-provider-ipc/src/lib.rs")"
+    stage_provider "$dest" "$work" "$binary" "$os-$arch" "dev-$checksum" "$protocol" "$checksum" "$kind" development
+    select_provider "$dest" "$work" "$kind"
 else
     revision="$(tr -d '[:space:]' < "$root/VERSION")"
     protocol="$(sed -n 's/^pub const A2A_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' "$root/shared/protocol/src/a2a_provider.rs")"

@@ -35,8 +35,8 @@ use alephcore::routing::session_key::SessionKey;
 use alephcore::sandbox::exec_approval::{ApprovalGate, ApprovalRequester, ApprovalResponse};
 use alephcore::sandbox::rate_limit::SandboxRateLimitConfig;
 use alephcore::sandbox::{
-    build_sandbox, OsSandboxDriverTrait, OsSandboxProfile, Sandbox, SandboxCapabilities,
-    SandboxConfig, SandboxError, SandboxOutput,
+    build_sandbox, ExecutionPolicy, OsSandboxDriverTrait, Sandbox, SandboxConfig, SandboxError,
+    SandboxOutput,
 };
 use alephcore::AlephTool;
 
@@ -58,19 +58,6 @@ impl OsSandboxDriverTrait for CwdRecordingDriver {
         true
     }
 
-    fn profile_for(
-        &self,
-        _capabilities: &SandboxCapabilities,
-        _cwd: &Path,
-    ) -> Result<OsSandboxProfile, SandboxError> {
-        Ok(OsSandboxProfile {
-            contents: String::new(),
-            max_memory_mb: None,
-            linux_init_policy: None,
-            windows_init_policy: None,
-        })
-    }
-
     fn supports_shell_lifecycle(&self) -> bool {
         true
     }
@@ -83,7 +70,7 @@ impl OsSandboxDriverTrait for CwdRecordingDriver {
         _env: &HashMap<String, String>,
         _stdin: Option<&[u8]>,
         cwd: &Path,
-        _profile: &OsSandboxProfile,
+        _profile: &ExecutionPolicy,
         _timeout: Duration,
         _max_output_bytes: usize,
         _lifecycle: Option<&alephcore::sandbox::shell_lifecycle::ShellLifecycle>,
