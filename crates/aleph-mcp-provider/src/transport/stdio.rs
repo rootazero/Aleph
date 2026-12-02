@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::{
-    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
     sync::Mutex as AsyncMutex,
     task::{JoinHandle, JoinSet},
@@ -296,7 +296,10 @@ async fn read_loop(
 }
 
 // The buffer retains partial lines across select branches and caps allocation before copying.
-async fn bounded_line(reader: &mut BufReader<ChildStdout>, line: &mut Vec<u8>) -> Result<bool> {
+async fn bounded_line(
+    reader: &mut (impl AsyncBufRead + Unpin),
+    line: &mut Vec<u8>,
+) -> Result<bool> {
     loop {
         let next = reader.fill_buf().await.map_err(|_| transport_lost())?;
         if next.is_empty() {
@@ -312,5 +315,59 @@ async fn bounded_line(reader: &mut BufReader<ChildStdout>, line: &mut Vec<u8>) -
         if newline.is_some() {
             return Ok(true);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stdio_environment_preserves_configured_values_and_rejects_bootstrap_keys() {
+        let mut command = Command::new("unused-server");
+        let env = HashMap::from([
+            ("PATH".into(), "/path with spaces:/another path".into()),
+            ("FIXTURE_API_KEY".into(), "explicit credential".into()),
+            ("Ld_PrElOaD".into(), "forbidden".into()),
+            ("NODE_OPTIONS".into(), "forbidden".into()),
+        ]);
+        configure_environment(&mut command, &env);
+        let vars: HashMap<_, _> = command.as_std().get_envs().collect();
+        let get = |key: &str| vars.get(std::ffi::OsStr::new(key)).copied().flatten();
+        assert_eq!(
+            get("PATH"),
+            Some(std::ffi::OsStr::new("/path with spaces:/another path"))
+        );
+        assert_eq!(
+            get("FIXTURE_API_KEY"),
+            Some(std::ffi::OsStr::new("explicit credential"))
+        );
+        assert!(
+            !vars
+                .keys()
+                .any(|key| is_unsafe_env_key(&key.to_string_lossy()))
+        );
+    }
+
+    #[tokio::test]
+    async fn stdio_stdout_frame_limit_includes_delimiter_and_bounds_allocation() {
+        let mut bytes = vec![b'x'; MAX_LINE];
+        bytes[MAX_LINE - 1] = b'\n';
+        let mut line = Vec::new();
+        assert!(
+            bounded_line(&mut BufReader::new(bytes.as_slice()), &mut line)
+                .await
+                .unwrap()
+        );
+        assert_eq!(line.len(), MAX_LINE);
+
+        line.clear();
+        bytes[MAX_LINE - 1] = b'x';
+        bytes.push(b'\n');
+        let error = bounded_line(&mut BufReader::new(bytes.as_slice()), &mut line)
+            .await
+            .expect_err("a delimiter beyond the bound is rejected");
+        assert_eq!(error.diagnosis(), Diagnosis::ProtocolError);
+        assert!(line.len() <= MAX_LINE);
     }
 }

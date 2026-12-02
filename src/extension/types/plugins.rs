@@ -263,17 +263,9 @@ pub enum PluginStatus {
     /// entry, not the per-plugin toggle. Collapsing the two would point the
     /// operator at a switch that cannot change the outcome.
     Blocked(String),
-    /// Mounted, but a declared dependency has not reached its terminal state:
-    /// the MCP manager is not attached yet, a declared MCP server has not
-    /// answered `initialize`, a required runtime is not provisioned.
-    ///
-    /// `waiting_on` is derived from the plugin's declared MCP servers and
-    /// their start reports (`extension::readiness::derive_readiness`), never
-    /// hand-written, and is never empty. It changes only when a dependency
-    /// reports — there is no timer that turns this into [`Self::Error`]
-    /// (判据 §8: "not ready" is not "failed"). The boot activation gate and the
-    /// `extension/plugins-activated` doctor check list every plugin still
-    /// here after boot, with this field as the reason.
+    /// Mounted while a declared prerequisite is unavailable. An MCP plugin
+    /// reports `mcp:manager` when no manager was attached to register its definitions.
+    /// `waiting_on` is exposed to the operator and is never empty.
     Pending { waiting_on: Vec<String> },
 }
 
