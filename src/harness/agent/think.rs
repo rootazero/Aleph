@@ -496,6 +496,17 @@ fn promote_text_tool_calls(
     count
 }
 
+/// The `ToolError` that closes call `call_id`, which will never run.
+fn unexecuted_tool_error(turn_id: TurnId, call_id: &str, reason: &str) -> SessionEvent {
+    SessionEvent::ToolError {
+        turn_id,
+        call_id: call_id.to_owned(),
+        error: format!("call not executed — {reason}"),
+        delivery_unavailable: false,
+        at: crate::session::events::now_ms(),
+    }
+}
+
 /// The response that survived `AgentHarness::call_model`, with what its
 /// recovery left behind for the rest of the turn.
 struct ModelReply {
@@ -1055,10 +1066,8 @@ impl AgentHarness {
             productive: false,
             total_tokens: usize::try_from(turn_tokens).unwrap_or(usize::MAX),
         };
-        let outcome_for_trace;
-        let metrics_for_trace;
-        let result;
-        if let VerifierVerdict::Halt { reason, .. } = verdict {
+        use crate::harness::trace::LoopTraceTurnOutcome::{Continue, Stop};
+        let (outcome, metrics, step) = if let VerifierVerdict::Halt { reason, .. } = verdict {
             tracing::info!(?session_id, reason = %reason, "verifier halted loop");
             // Persist the halt reason as a UserMessage event so transcript
             // consumers see the same termination message claude-code's
@@ -1066,21 +1075,23 @@ impl AgentHarness {
             // difference is we set TerminateReason::StopHookHalt and exit
             // immediately (no further turns).
             let new_turn = uuid::Uuid::new_v4();
-            let halt_event =
-                SessionEvent::synthetic_user(new_turn, format!("[stop hook halt] {reason}"));
-            self.deps.session.emit_event(session_id, halt_event).await?;
+            let mut close_out = vec![SessionEvent::synthetic_user(
+                new_turn,
+                format!("[stop hook halt] {reason}"),
+            )];
             // ② Close the tool_use blocks this halted turn emitted but never ran
             // — otherwise the prompt builder drops them as orphans and erases the
-            // turn's context from the salvage prompt below.
-            let pending_tool_use_ids: Vec<String> =
-                response.tool_calls.iter().map(|c| c.id.clone()).collect();
-            self.close_unexecuted_tool_uses(
-                session_id,
-                turn_id,
-                &pending_tool_use_ids,
-                "tool-loop halt",
-            )
-            .await;
+            // turn's context from the salvage prompt below. One write: the
+            // message and its closings land together or not at all.
+            let closings = response
+                .tool_calls
+                .iter()
+                .map(|call| unexecuted_tool_error(turn_id, &call.id, "tool-loop halt"));
+            close_out.extend(closings);
+            self.deps
+                .session
+                .emit_batch(session_id, close_out, None)
+                .await?;
             // ① Salvage: turn the dead halt into a final deliverable built from
             // what was already gathered, so the user gets an answer instead of
             // only the "stop hook" apology. Skips itself if the turn already has
@@ -1098,12 +1109,7 @@ impl AgentHarness {
                     reason: reason.clone(),
                 },
             );
-            self.emit(|| crate::harness::trace::LoopTraceEvent::TurnCompleted {
-                iteration: iterations,
-                outcome: crate::harness::trace::LoopTraceTurnOutcome::Stop,
-                metrics: verdict_metrics,
-            });
-            return Ok(TurnStep::done());
+            (Stop, verdict_metrics, TurnStep::done())
         } else if let VerifierVerdict::Veto { reason, .. } = verdict {
             tracing::info!(?session_id, reason = %reason, "verifier vetoed; forcing continue");
             // Surface the interception reason on the user-facing trace stream
@@ -1115,31 +1121,28 @@ impl AgentHarness {
                 reason: reason.clone(),
             });
             let new_turn = uuid::Uuid::new_v4();
-            let block_event =
-                SessionEvent::synthetic_user(new_turn, format!("[verifier veto] {reason}"));
-            self.deps
-                .session
-                .emit_event(session_id, block_event)
-                .await?;
+            let mut close_out = vec![SessionEvent::synthetic_user(
+                new_turn,
+                format!("[verifier veto] {reason}"),
+            )];
             // ② A vetoed turn re-enters the loop without executing its tool
             // calls, so close them out — an orphaned tool_use would be dropped
             // by the next prompt build, taking this turn's context (and the veto
-            // feedback's pairing) with it.
-            let pending_tool_use_ids: Vec<String> =
-                response.tool_calls.iter().map(|c| c.id.clone()).collect();
-            self.close_unexecuted_tool_uses(
-                session_id,
-                turn_id,
-                &pending_tool_use_ids,
-                "verifier veto",
-            )
-            .await;
-            outcome_for_trace = crate::harness::trace::LoopTraceTurnOutcome::Continue;
-            metrics_for_trace = verdict_metrics;
-            result = Ok(TurnStep {
+            // feedback's pairing) with it. Written with the message, as one.
+            let closings = response
+                .tool_calls
+                .iter()
+                .map(|call| unexecuted_tool_error(turn_id, &call.id, "verifier veto"));
+            close_out.extend(closings);
+            self.deps
+                .session
+                .emit_batch(session_id, close_out, None)
+                .await?;
+            let step = TurnStep {
                 vetoed: true,
                 ..TurnStep::cont(0)
-            });
+            };
+            (Continue, verdict_metrics, step)
         } else if response.tool_calls.is_empty() {
             // This turn ends the run, so a degraded final response IS the
             // loop-exit cause. Both flags were captured right after their
@@ -1154,9 +1157,7 @@ impl AgentHarness {
                     crate::orchestrator::dispatch::TerminateReason::EmptyResponseExhausted,
                 );
             }
-            outcome_for_trace = crate::harness::trace::LoopTraceTurnOutcome::Stop;
-            metrics_for_trace = verdict_metrics;
-            result = Ok(TurnStep::done());
+            (Stop, verdict_metrics, TurnStep::done())
         } else {
             self.emit(|| crate::harness::trace::LoopTraceEvent::TurnStateEntered {
                 iteration: iterations,
@@ -1173,22 +1174,21 @@ impl AgentHarness {
                     parent_cancel,
                 )
                 .await?;
-            outcome_for_trace = crate::harness::trace::LoopTraceTurnOutcome::Continue;
-            metrics_for_trace = crate::harness::trace::LoopTraceTurnMetrics {
+            let metrics = crate::harness::trace::LoopTraceTurnMetrics {
                 requested_tool_calls: requested,
                 executed_tool_calls: executed,
                 productive: executed > 0,
                 total_tokens: usize::try_from(turn_tokens).unwrap_or(usize::MAX),
             };
-            result = Ok(TurnStep::cont(executed));
-        }
+            (Continue, metrics, TurnStep::cont(executed))
+        };
 
         self.emit(|| crate::harness::trace::LoopTraceEvent::TurnCompleted {
             iteration: iterations,
-            outcome: outcome_for_trace,
-            metrics: metrics_for_trace,
+            outcome,
+            metrics,
         });
-        result
+        Ok(step)
     }
 
     /// Step 3 of a turn: call the model, then run every bounded recovery
@@ -1662,8 +1662,8 @@ impl AgentHarness {
         self.emit_reasoning(iterations, resp.thinking.as_deref());
     }
 
-    /// Close out `tool_use` blocks that will never be executed: the verifier
-    /// vetoed or halted the turn, or the response did not finish. Without a
+    /// Close out `tool_use` blocks that will never be executed: an aborted
+    /// batch left them unstarted, or the response did not finish. Without a
     /// matching result the prompt builder drops the orphaned `tool_use` block to
     /// avoid an Anthropic 400 — which silently erases the whole assistant turn
     /// (text + remaining context) from the next prompt. Emitting a synthetic
@@ -1678,13 +1678,7 @@ impl AgentHarness {
         reason: &str,
     ) {
         for id in call_ids {
-            let event = SessionEvent::ToolError {
-                turn_id,
-                call_id: id.clone(),
-                error: format!("call not executed — {reason}"),
-                delivery_unavailable: false,
-                at: crate::session::events::now_ms(),
-            };
+            let event = unexecuted_tool_error(turn_id, id, reason);
             if let Err(e) = self.deps.session.emit_event(session_id, event).await {
                 tracing::warn!(?session_id, ?e, "close_unexecuted_tool_uses emit failed");
             }

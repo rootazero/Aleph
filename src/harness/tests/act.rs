@@ -4267,3 +4267,138 @@ async fn serial_call_is_timed_from_its_own_start() {
         "latency {latency} ms includes the request write"
     );
 }
+
+// =============================================================================
+// Stage 3: a halted or vetoed turn's close-out is one write
+// =============================================================================
+
+/// Halts (`"policy stop"`) or vetoes (`"keep going"`) every turn.
+struct FixedVerdict {
+    halt: bool,
+}
+
+#[async_trait]
+impl crate::verification::TurnVerifier for FixedVerdict {
+    async fn verify(
+        &self,
+        _ctx: &crate::verification::TurnVerifyContext<'_>,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> crate::verification::VerifierVerdict {
+        if self.halt {
+            crate::verification::VerifierVerdict::Halt {
+                reason: "policy stop".into(),
+            }
+        } else {
+            crate::verification::VerifierVerdict::Veto {
+                reason: "keep going".into(),
+            }
+        }
+    }
+}
+
+fn closing_of_c2(event: &SessionEvent) -> bool {
+    matches!(event, SessionEvent::ToolError { call_id, .. } if call_id == "c2")
+}
+
+/// One turn that asks for `c1` and `c2` and meets a fixed verdict. Returns
+/// the turn's result and how many model calls the run made.
+async fn verdict_turn(
+    session: &Arc<FaultSession>,
+    halt: bool,
+) -> (Result<TurnState, crate::harness::HarnessError>, usize) {
+    let provider =
+        CapturingProvider::with_tool_calls("", vec![read_call("c1", "a"), read_call("c2", "b")]);
+    let chain = crate::verification::VerifierChain::builder()
+        .with(Arc::new(FixedVerdict { halt }))
+        .build();
+    let harness = AgentHarness::new(HarnessDeps {
+        llm: provider.clone(),
+        verifier_chain: Some(Arc::new(chain)),
+        ..scoped_deps(session.clone(), ScriptedTools::new(vec![]))
+    });
+    let result = harness
+        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .await;
+    let calls = provider.captured.lock().await.len();
+    (result, calls)
+}
+
+/// The verdict message and the closings it wrote, in log order.
+async fn close_out(session: &FaultSession) -> Vec<String> {
+    session
+        .log()
+        .await
+        .into_iter()
+        .filter_map(|event| match event {
+            SessionEvent::UserMessage {
+                content,
+                synthetic: true,
+                ..
+            } if content.text.starts_with('[') => Some(content.text),
+            SessionEvent::ToolError { call_id, error, .. }
+                if error.starts_with("call not executed") =>
+            {
+                Some(call_id)
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn halt_close_out_lands_in_one_batch() {
+    let session = FaultSession::new(|_| false).await;
+    verdict_turn(&session, true)
+        .await
+        .0
+        .expect("a halted turn ends cleanly");
+    assert_eq!(
+        close_out(&session).await,
+        ["[stop hook halt] policy stop", "c1", "c2"]
+    );
+
+    let session = FaultSession::new(closing_of_c2).await;
+    let _ = verdict_turn(&session, true).await;
+    assert_eq!(
+        close_out(&session).await,
+        Vec::<String>::new(),
+        "a refused closing takes the halt message and the other closing with it"
+    );
+}
+
+#[tokio::test]
+async fn veto_close_out_lands_in_one_batch() {
+    let session = FaultSession::new(|_| false).await;
+    verdict_turn(&session, false)
+        .await
+        .0
+        .expect("a vetoed turn continues");
+    assert_eq!(
+        close_out(&session).await,
+        ["[verifier veto] keep going", "c1", "c2"]
+    );
+
+    let session = FaultSession::new(closing_of_c2).await;
+    let _ = verdict_turn(&session, false).await;
+    assert_eq!(
+        close_out(&session).await,
+        Vec::<String>::new(),
+        "a refused closing takes the veto message and the other closing with it"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_halt_batch_ends_the_turn_with_the_error() {
+    let session = FaultSession::new(closing_of_c2).await;
+    let (result, model_calls) = verdict_turn(&session, true).await;
+
+    let error = result.expect_err("a refused close-out ends the turn");
+    assert!(
+        error.to_string().contains("simulated storage failure"),
+        "{error}"
+    );
+    assert_eq!(
+        model_calls, 1,
+        "no salvage turn runs after a failed close-out"
+    );
+}
