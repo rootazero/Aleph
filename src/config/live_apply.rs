@@ -41,8 +41,40 @@ use crate::gateway::pty::provider::TerminalConfigReceipt;
 use crate::gateway::pty::TerminalResidual;
 use crate::sync_primitives::Arc;
 
+use crate::sandbox::{config::SandboxConfig, provider::SandboxProvider};
+
+pub(crate) const SANDBOX_TARGET: &str = "sandbox";
 pub(crate) const TERMINAL_TARGET: &str = "policies.terminal";
 pub(crate) const GRAPH_RECOMPUTE_TARGET: &str = "memory.dreaming.graph_recompute";
+
+pub(crate) struct SandboxLiveApply(
+    Option<tokio::task::JoinHandle<Result<(), crate::sandbox::SandboxError>>>,
+);
+
+impl SandboxLiveApply {
+    pub(crate) async fn wait(self) -> Result<(), String> {
+        let receipt = self
+            .0
+            .ok_or_else(|| "sandbox provider is not mounted".to_owned())?;
+        receipt
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
+    }
+}
+
+pub(crate) fn sandbox_selection_changed(before: &SandboxConfig, after: &SandboxConfig) -> bool {
+    before.enabled != after.enabled || before.provider_revision != after.provider_revision
+}
+
+pub(crate) fn submit_sandbox_live(
+    config: &SandboxConfig,
+    owner: Option<&Arc<SandboxProvider>>,
+) -> SandboxLiveApply {
+    SandboxLiveApply(
+        owner.map(|owner| owner.submit_selection(config.enabled, config.provider_revision.clone())),
+    )
+}
 
 pub(crate) struct TerminalLiveApply(
     Result<Option<TerminalConfigReceipt>, TerminalResidual>,
@@ -190,7 +222,7 @@ pub(crate) fn apply_live_sections_without_terminal(
             // this function's return value (see `reload_impact::classify`'s
             // doc on the bare "policies" path).
             "policies.spend" => crate::spend::update_policy(cfg.policies.spend.clone()),
-            TERMINAL_TARGET | GRAPH_RECOMPUTE_TARGET => continue,
+            TERMINAL_TARGET | GRAPH_RECOMPUTE_TARGET | SANDBOX_TARGET => continue,
             // `[search]`'s handle is a boot-installed `SearchHandle`: an
             // `ArcSwap` over the whole `SearchRegistry` plus the vault handle
             // the rebuild needs, because `SearchBackendConfig::api_key` is
@@ -274,6 +306,7 @@ mod tests {
             "policies.terminal",
             "search",
             GRAPH_RECOMPUTE_TARGET,
+            SANDBOX_TARGET,
         ];
         for target in LIVE_SECTIONS.iter().chain(LIVE_SUBSECTIONS.iter()) {
             assert!(

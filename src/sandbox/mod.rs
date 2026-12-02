@@ -53,7 +53,7 @@ pub use command_policy::{CommandPolicy, CommandPolicyHook};
 pub use config::SandboxConfig;
 pub use context::{current_justification, current_session};
 pub use driver::{ExecutionPolicy, OsSandboxDriverTrait};
-pub use factory::{build_sandbox, NoopSandbox};
+pub use factory::{build_sandbox, build_workspace_sandbox, NoopSandbox};
 pub use hooks::{SandboxHookContext, SandboxHookResult, SandboxHooks};
 pub use live_tail::{LiveSnapshot, LiveStream, LiveTail};
 #[cfg(target_os = "linux")]

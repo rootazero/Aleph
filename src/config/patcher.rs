@@ -10,10 +10,11 @@
 
 use crate::config::backup::ConfigBackup;
 use crate::config::live_apply::{
-    apply_live_sections_without_terminal, submit_terminal_live, terminal_landed, TerminalLiveApply,
+    apply_live_sections_without_terminal, sandbox_selection_changed, submit_sandbox_live,
+    submit_terminal_live, terminal_landed, SandboxLiveApply, TerminalLiveApply, SANDBOX_TARGET,
     TERMINAL_TARGET,
 };
-use crate::config::reload_impact::dotted_prefix_matches;
+use crate::config::reload_impact::{dotted_prefix_matches, live_target_for};
 use crate::config::schema::generate_config_schema;
 use crate::config::{Config, TerminalConfig};
 use crate::error::{AlephError, Result};
@@ -115,11 +116,9 @@ pub struct PatchResult {
     pub health_check: Option<HealthCheckResult>,
     /// Non-fatal warnings
     pub warnings: Vec<String>,
-    /// Sections that were hot-applied onto the running runtime by this write
-    /// (see [`crate::config::live_apply`]). Empty for a dry-run, a no-op, and
-    /// for every section that needs a restart. Callers classify reload impact
-    /// from this rather than from the section name alone, so a `Live` verdict
-    /// is only reported when the runtime was actually there to receive it.
+    /// Sections hot-applied to the running runtime by this request, including
+    /// successful retries of a pending selection. Empty for a dry-run and for
+    /// sections that need a restart. A `Live` verdict requires runtime evidence.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub live_applied: Vec<&'static str>,
 }
@@ -188,6 +187,7 @@ pub struct ConfigPatcher {
     /// Existing terminal source; wiring this context does not initialize it.
     terminal_source: Option<Arc<crate::capability::tool_adapters::TerminalCapabilitySource>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
+    sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
 }
 
 impl ConfigPatcher {
@@ -202,6 +202,7 @@ impl ConfigPatcher {
             event_bus: None,
             terminal_source: None,
             memory_runtime: None,
+            sandbox_owner: None,
         }
     }
 
@@ -229,6 +230,15 @@ impl ConfigPatcher {
         source: Arc<crate::capability::tool_adapters::TerminalCapabilitySource>,
     ) -> Self {
         self.terminal_source = Some(source);
+        self
+    }
+
+    #[must_use]
+    pub fn with_sandbox_provider(
+        mut self,
+        owner: Arc<crate::sandbox::provider::SandboxProvider>,
+    ) -> Self {
+        self.sandbox_owner = Some(owner);
         self
     }
 
@@ -422,6 +432,24 @@ impl ConfigPatcher {
                     }
                 }
             }
+            let sandbox_patch = live_target_for(&request.path) == Some(SANDBOX_TARGET)
+                || (request.path == SANDBOX_TARGET
+                    && crate::sandbox::config::LIVE_SELECTION_KEYS
+                        .iter()
+                        .any(|key| request.patch.get(*key).is_some()));
+            if sandbox_patch {
+                let apply = {
+                    let cfg = self.config.read().await;
+                    self.sandbox_owner
+                        .as_ref()
+                        .filter(|owner| owner.selection_pending(&cfg.sandbox))
+                        .map(|owner| submit_sandbox_live(&cfg.sandbox, Some(owner)))
+                };
+                if let Some(apply) = apply {
+                    record_sandbox_apply(apply, &mut result.live_applied, &mut result.warnings)
+                        .await;
+                }
+            }
             self.reconcile_graph_recompute(&request.path, &mut result)
                 .await;
             return Ok(result);
@@ -444,7 +472,7 @@ impl ConfigPatcher {
         // sections (e.g. embedding providers). By re-applying the patch on the
         // latest config, we only mutate the targeted section and preserve
         // concurrent changes to other sections.
-        let terminal = self
+        let (terminal, sandbox) = self
             .commit_patch(&request, &top_section, terminal_patch)
             .await?;
         self.record_mtime().await;
@@ -465,6 +493,10 @@ impl ConfigPatcher {
             if terminal_landed(apply).await {
                 live_applied.push(TERMINAL_TARGET);
             }
+        }
+
+        if let Some(apply) = sandbox {
+            record_sandbox_apply(apply, &mut live_applied, &mut warnings).await;
         }
 
         // 14. Optional post-patch verification — probe the affected provider(s)
@@ -520,7 +552,7 @@ impl ConfigPatcher {
         request: &PatchRequest,
         top_section: &str,
         terminal_patch: bool,
-    ) -> Result<Option<TerminalLiveApply>> {
+    ) -> Result<(Option<TerminalLiveApply>, Option<SandboxLiveApply>)> {
         let mut config = self.config.write().await;
 
         // Re-check mtime now that we hold the write lock. The earlier
@@ -555,10 +587,11 @@ impl ConfigPatcher {
                 .terminal_source
                 .as_ref()
                 .is_some_and(|source| source.terminal_config_pending(current));
-        Ok(
-            (pending || terminal_intent_changed(&previous.policies.terminal, current))
-                .then(|| self.submit_terminal_intent(current)),
-        )
+        let terminal = (pending || terminal_intent_changed(&previous.policies.terminal, current))
+            .then(|| self.submit_terminal_intent(current));
+        let sandbox = sandbox_selection_changed(&previous.sandbox, &config.sandbox)
+            .then(|| submit_sandbox_live(&config.sandbox, self.sandbox_owner.as_ref()));
+        Ok((terminal, sandbox))
     }
 
     fn submit_terminal_intent(&self, terminal: &TerminalConfig) -> TerminalLiveApply {
@@ -775,7 +808,7 @@ impl ConfigPatcher {
         // 7. Commit to disk first; swap in-memory only on success. The
         //    boot-only offline installation remains disk-owned at save; an
         //    operator's edit does not change the running adapter.
-        let (terminal, terminal_settings_changed) = {
+        let (terminal, terminal_settings_changed, sandbox) = {
             let mut config = self.config.write().await;
             self.check_conflict().await?;
             restored.desktop.offline_stt = config.desktop.offline_stt.clone();
@@ -790,7 +823,9 @@ impl ConfigPatcher {
             let after = &config.policies.terminal;
             let terminal =
                 terminal_intent_changed(before, after).then(|| self.submit_terminal_intent(after));
-            (terminal, before != after)
+            let sandbox = sandbox_selection_changed(&previous.sandbox, &config.sandbox)
+                .then(|| submit_sandbox_live(&config.sandbox, self.sandbox_owner.as_ref()));
+            (terminal, before != after, sandbox)
         };
 
         // The restored file is ours even if live application is cancelled.
@@ -809,6 +844,9 @@ impl ConfigPatcher {
             if !terminal_settings_changed {
                 live_targets.retain(|target| *target != TERMINAL_TARGET);
             }
+            if sandbox.is_none() {
+                live_targets.retain(|target| *target != SANDBOX_TARGET);
+            }
             let mut live_applied = {
                 let cfg = self.config.read().await;
                 let mut applied = apply_live_sections_without_terminal(&cfg, &live_targets);
@@ -824,6 +862,9 @@ impl ConfigPatcher {
                 if terminal_landed(apply).await {
                     live_applied.push(TERMINAL_TARGET);
                 }
+            }
+            if let Some(apply) = sandbox {
+                record_sandbox_apply(apply, &mut live_applied, &mut warnings).await;
             }
             let complete = live_targets
                 .iter()
@@ -893,6 +934,18 @@ fn config_to_json(config: &Config) -> Result<serde_json::Value> {
         .map_err(|e| AlephError::invalid_config(format!("Failed to serialize config to JSON: {e}")))
 }
 
+async fn record_sandbox_apply(
+    apply: SandboxLiveApply,
+    live_applied: &mut Vec<&'static str>,
+    warnings: &mut Vec<String>,
+) {
+    match apply.wait().await {
+        Ok(()) => live_applied.push(SANDBOX_TARGET),
+        Err(error) => warnings.push(format!(
+            "Sandbox configuration persisted; live application failed: {error}"
+        )),
+    }
+}
 /// Navigate a dot-separated path into a JSON value.
 ///
 /// Returns `None` if any intermediate segment is missing.
@@ -1008,12 +1061,11 @@ pub(crate) fn deep_merge(target: &mut serde_json::Value, source: &serde_json::Va
     }
 }
 
-/// Build the `PatchResult` for the early-return paths of `apply` (dry-run
-/// and no-op): nothing was persisted, so `live_applied` stays empty.
 fn terminal_intent_changed(before: &TerminalConfig, after: &TerminalConfig) -> bool {
     before.enabled != after.enabled || before.provider_revision != after.provider_revision
 }
 
+/// Initialize the dry-run or no-op result before any pending live retry.
 fn early_patch_result(
     top_section: String,
     diff: Vec<FieldDiff>,
@@ -1378,6 +1430,108 @@ mod tests {
             vec!["behavior"],
             "the patcher, not the calling surface, owns the hot-apply"
         );
+    }
+
+    #[tokio::test]
+    async fn sandbox_patch_receipt_matches_the_selected_owner() {
+        use crate::capability::provider::ProviderState;
+        use crate::sandbox::provider::SandboxProvider;
+
+        let tmp = TempDir::new().unwrap();
+        let (patcher, config_path, _) = setup_patcher(&tmp);
+        let owner = SandboxProvider::new(crate::sandbox::SandboxConfig {
+            enabled: false,
+            ..Default::default()
+        });
+        let patcher = patcher.with_sandbox_provider(owner.clone());
+        patcher.record_mtime().await;
+
+        let before = std::fs::read(&config_path).unwrap();
+        let configured = Config::load_from_file(&config_path).unwrap().sandbox;
+        let unrelated = patcher
+            .apply(PatchRequest {
+                path: "sandbox".into(),
+                patch: json!({"default_timeout_seconds": configured.default_timeout_seconds}),
+                health_check: false,
+                dry_run: false,
+            })
+            .await
+            .unwrap();
+        assert!(unrelated.diff.is_empty());
+        assert!(unrelated.live_applied.is_empty());
+        assert_eq!(owner.status().state, ProviderState::Disabled);
+
+        let retry = patcher
+            .apply(PatchRequest {
+                path: "sandbox.enabled".into(),
+                patch: json!(true),
+                health_check: false,
+                dry_run: false,
+            })
+            .await
+            .unwrap();
+        assert!(retry.diff.is_empty());
+        assert_eq!(retry.live_applied, vec![SANDBOX_TARGET]);
+        assert_eq!(owner.status().state, ProviderState::Cold);
+        assert_eq!(std::fs::read(&config_path).unwrap(), before);
+
+        for (enabled, revision, state) in [
+            (false, "candidate", ProviderState::Disabled),
+            (true, "bundled", ProviderState::Cold),
+        ] {
+            let result = patcher
+                .apply(PatchRequest {
+                    path: "sandbox".into(),
+                    patch: json!({"enabled": enabled, "provider_revision": revision}),
+                    health_check: false,
+                    dry_run: false,
+                })
+                .await
+                .unwrap();
+            assert!(result.success);
+            assert_eq!(result.live_applied, vec![SANDBOX_TARGET]);
+            let status = owner.status();
+            assert_eq!(status.state, state);
+            assert_eq!(status.selected_enabled, enabled);
+            assert_eq!(status.selected_revision, revision);
+            assert!(status.active_revision.is_none());
+            let persisted = Config::load_from_file(&config_path).unwrap();
+            assert_eq!(persisted.sandbox.enabled, enabled);
+            assert_eq!(
+                persisted.sandbox.provider_revision.as_deref(),
+                Some(revision)
+            );
+        }
+
+        owner.seal_admission();
+        let request = PatchRequest {
+            path: "sandbox".into(),
+            patch: json!({"provider_revision": "after-shutdown"}),
+            health_check: false,
+            dry_run: false,
+        };
+        let first = patcher.apply(request.clone()).await.unwrap();
+        let retry = patcher.apply(request).await.unwrap();
+        assert!(retry.diff.is_empty());
+        for result in [first, retry] {
+            assert!(result.success);
+            assert!(result.live_applied.is_empty());
+            assert!(result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("live application failed")));
+        }
+        assert_eq!(owner.status().selected_revision, "bundled");
+        assert_eq!(owner.status().state, ProviderState::Disabled);
+        assert_eq!(
+            Config::load_from_file(&config_path)
+                .unwrap()
+                .sandbox
+                .provider_revision
+                .as_deref(),
+            Some("after-shutdown")
+        );
+        owner.close().await.unwrap();
     }
 
     #[tokio::test]

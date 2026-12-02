@@ -38,6 +38,17 @@ pub fn build_sandbox(
         return Arc::new(NoopSandbox);
     }
 
+    build_workspace_sandbox(cfg, driver, approval, rate_limit_config, shell_security)
+}
+
+/// Compile Gateway policy once; the provider holds the live admission switch.
+pub fn build_workspace_sandbox(
+    cfg: &SandboxConfig,
+    driver: Arc<dyn OsSandboxDriverTrait>,
+    approval: Arc<ApprovalGate>,
+    rate_limit_config: SandboxRateLimitConfig,
+    shell_security: &crate::config::types::ShellSecurityConfig,
+) -> Arc<dyn Sandbox> {
     let rate_limiter = Arc::new(SandboxRateLimiter::new(rate_limit_config));
     let mut hooks = SandboxHooks::new();
 
@@ -177,11 +188,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workspace_sandbox_summary_follows_live_admission() {
+        let root = tempfile::tempdir().unwrap();
+        let config = SandboxConfig {
+            workspace_root: root.path().to_path_buf(),
+            enabled: false,
+            ..Default::default()
+        };
+        let owner = crate::sandbox::provider::SandboxProvider::new(config.clone());
+        let sandbox = build_workspace_sandbox(
+            &config,
+            owner.clone(),
+            make_gate(),
+            SandboxRateLimitConfig::default(),
+            &Default::default(),
+        );
+        assert!(sandbox.summary().is_none());
+        owner.apply_selection(true, None).await.unwrap();
+        assert!(sandbox.summary().is_some());
+        owner.seal_admission();
+        assert!(sandbox.summary().is_none());
+        assert_eq!(owner.status().generation, 0);
+        owner.close().await.unwrap();
+    }
+
+    #[tokio::test]
     async fn build_sandbox_with_enabled_false_returns_noop() {
         let tmp = tempfile::tempdir().unwrap();
         let cfg = SandboxConfig {
             workspace_root: tmp.path().to_path_buf(),
             enabled: false,
+            provider_revision: None,
             default_timeout_seconds: 60,
             max_output_bytes: 1024,
             deny_read_globs: Vec::new(),
@@ -239,6 +276,7 @@ mod tests {
         let cfg = SandboxConfig {
             workspace_root: tmp.path().to_path_buf(),
             enabled: true,
+            provider_revision: None,
             default_timeout_seconds: 60,
             max_output_bytes: 1024,
             deny_read_globs: Vec::new(),
@@ -302,6 +340,7 @@ mod tests {
         let cfg = SandboxConfig {
             workspace_root: tmp.path().to_path_buf(),
             enabled: true,
+            provider_revision: None,
             default_timeout_seconds: 60,
             max_output_bytes: 1024,
             deny_read_globs: Vec::new(),
@@ -352,6 +391,7 @@ mod tests {
         let cfg = SandboxConfig {
             workspace_root: tmp.path().to_path_buf(),
             enabled: true,
+            provider_revision: None,
             default_timeout_seconds: 60,
             max_output_bytes: 1024,
             deny_read_globs: Vec::new(),

@@ -50,7 +50,7 @@ pub enum ProviderTransport {
 }
 
 /// Lifecycle state of one provider instance.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum ProviderState {
     Discovered,
     /// Admitted declaration, no runtime effects and no executable lease.

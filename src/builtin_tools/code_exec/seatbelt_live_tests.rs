@@ -95,7 +95,8 @@ async fn run(
     profile: &ExecutionPolicy,
 ) -> SandboxOutput {
     let provider = SandboxProvider::new(crate::sandbox::SandboxConfig::default());
-    provider
+    let mut profile = profile.clone();
+    profile.provider_generation = provider
         .prepare_execution()
         .await
         .expect("installed provider starts");
@@ -106,7 +107,7 @@ async fn run(
             env,
             stdin,
             cwd,
-            profile,
+            &profile,
             Duration::from_secs(20),
             4096,
             None,
