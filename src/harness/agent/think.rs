@@ -3,6 +3,7 @@
 use crate::sync_primitives::Ordering;
 use tokio_util::sync::CancellationToken;
 
+use super::phases::{PhaseGate, TurnPhase};
 use super::AgentHarness;
 use crate::context::budget::pressure::estimate_tokens_aware;
 use crate::context::compact::rescue::{self, RescueCx, RescueHost};
@@ -591,7 +592,7 @@ impl AgentHarness {
         tool_calls_made: usize,
         tool_history: &mut std::collections::VecDeque<ToolCallSummary>,
         parent_cancel: &CancellationToken,
-        gate: Option<&super::phases::PhaseGate>,
+        gate: Option<&PhaseGate>,
     ) -> Result<TurnStep, HarnessError> {
         // Hold a sleep-inhibit assertion for the duration of this turn so a long
         // Think→Act cycle does not get cut off by macOS idle sleep. Drop happens
@@ -813,8 +814,7 @@ impl AgentHarness {
 
         // Keep native prompt state local until the worker admits the model phase.
         if let Some(gate) = gate {
-            gate.wait(super::phases::TurnPhase::Model, parent_cancel)
-                .await?;
+            gate.wait(TurnPhase::Model, parent_cancel).await?;
         }
         // 3. Call the LLM, racing against cancel + turn-timeout. Provider-tier
         // failover — the ordered chain, model-level fallback, and the circuit
@@ -1025,27 +1025,33 @@ impl AgentHarness {
         // falsely trip the stall detector on the next iteration.
         self.record_activity().await;
 
+        // Non-executing turns still report all requested calls.
+        let verdict_metrics = crate::harness::trace::LoopTraceTurnMetrics {
+            requested_tool_calls: response.tool_calls.len(),
+            executed_tool_calls: 0,
+            productive: false,
+            total_tokens: usize::try_from(turn_tokens).unwrap_or(usize::MAX),
+        };
         // A response that did not finish cannot vouch for its tool calls: an
         // argument may have been cut where it still parses. Nothing runs, so
         // there is nothing to verify and no tool history to record.
-        if max_tokens_after_recovery && !response.tool_calls.is_empty() {
-            let call_ids: Vec<String> = response.tool_calls.iter().map(|c| c.id.clone()).collect();
+        if max_tokens_after_recovery && verdict_metrics.requested_tool_calls > 0 {
+            let call_ids = response
+                .tool_calls
+                .into_iter()
+                .map(|call| call.id)
+                .collect();
             self.close_unexecuted_tool_uses(
                 session_id,
                 turn_id,
-                &call_ids,
+                call_ids,
                 "the response did not finish, so its tool calls were not run",
             )
             .await;
             self.emit(|| crate::harness::trace::LoopTraceEvent::TurnCompleted {
                 iteration: iterations,
                 outcome: crate::harness::trace::LoopTraceTurnOutcome::Continue,
-                metrics: crate::harness::trace::LoopTraceTurnMetrics {
-                    requested_tool_calls: call_ids.len(),
-                    executed_tool_calls: 0,
-                    productive: false,
-                    total_tokens: usize::try_from(turn_tokens).unwrap_or(usize::MAX),
-                },
+                metrics: verdict_metrics,
             });
             return Ok(TurnStep {
                 truncated: true,
@@ -1080,18 +1086,6 @@ impl AgentHarness {
                 parent_cancel,
             )
             .await;
-        // Metrics for the non-executing verdict turns (verifier Halt / Veto and
-        // the empty-tool-call Stop). `executed`/`productive` are genuinely zero
-        // — nothing ran — but the model still *requested* tool calls on a
-        // Halt/Veto turn (the verifier rejected them). Reporting `requested: 0`
-        // there silently erased the attempt from trace telemetry. The Stop
-        // branch naturally lands `len() == 0` since its tool list is empty.
-        let verdict_metrics = crate::harness::trace::LoopTraceTurnMetrics {
-            requested_tool_calls: response.tool_calls.len(),
-            executed_tool_calls: 0,
-            productive: false,
-            total_tokens: usize::try_from(turn_tokens).unwrap_or(usize::MAX),
-        };
         use crate::harness::trace::LoopTraceTurnOutcome::{Continue, Stop};
         let (outcome, metrics, step) = if let VerifierVerdict::Halt { reason, .. } = verdict {
             tracing::info!(?session_id, reason = %reason, "verifier halted loop");
@@ -1187,14 +1181,22 @@ impl AgentHarness {
             (Stop, verdict_metrics, TurnStep::done())
         } else {
             if let Some(gate) = gate {
-                gate.wait(super::phases::TurnPhase::Tools, parent_cancel)
-                    .await?;
+                if let Err(error) = gate.wait(TurnPhase::Tools, parent_cancel).await {
+                    let pending = response
+                        .tool_calls
+                        .into_iter()
+                        .map(|call| call.id)
+                        .collect();
+                    let reason = "the tool phase ended before this call started";
+                    self.close_unexecuted_tool_uses(session_id, turn_id, pending, reason)
+                        .await;
+                    return Err(error);
+                }
             }
             self.emit(|| crate::harness::trace::LoopTraceEvent::TurnStateEntered {
                 iteration: iterations,
                 state: crate::harness::trace::LoopTraceState::Act,
             });
-            let requested = response.tool_calls.len();
             let executed = self
                 .act(
                     session_id,
@@ -1206,10 +1208,9 @@ impl AgentHarness {
                 )
                 .await?;
             let metrics = crate::harness::trace::LoopTraceTurnMetrics {
-                requested_tool_calls: requested,
                 executed_tool_calls: executed,
                 productive: executed > 0,
-                total_tokens: usize::try_from(turn_tokens).unwrap_or(usize::MAX),
+                ..verdict_metrics
             };
             (Continue, metrics, TurnStep::cont(executed))
         };
@@ -1705,11 +1706,11 @@ impl AgentHarness {
         &self,
         session_id: &SessionId,
         turn_id: TurnId,
-        call_ids: &[String],
+        call_ids: Vec<String>,
         reason: &str,
     ) {
         for id in call_ids {
-            let event = unexecuted_tool_error(turn_id, id, reason);
+            let event = unexecuted_tool_error(turn_id, &id, reason);
             if let Err(e) = self.deps.session.emit_event(session_id, event).await {
                 tracing::warn!(?session_id, ?e, "close_unexecuted_tool_uses emit failed");
             }

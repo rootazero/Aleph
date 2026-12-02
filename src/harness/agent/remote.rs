@@ -52,16 +52,19 @@ impl AgentHarness {
         let mut opened = false;
         let mut finalized = false;
         let mut turn = 0_u64;
+        let mut counts = (0_usize, 0_usize);
         let mut last_failure = None;
         let mut deferred = None;
         loop {
-            let call = match deferred.take() {
-                Some(call) => call,
-                None => tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => return Err(ProviderFault::Cancelled),
-                    call = calls.recv() => call.ok_or_else(disconnected)?,
-                },
+            let call = tokio::select! {
+                biased;
+                _ = cancel.cancelled() => break,
+                call = async {
+                    match deferred.take() {
+                        Some(call) => Some(call),
+                        None => calls.recv().await,
+                    }
+                } => call.ok_or_else(disconnected)?,
             };
             let HarnessCall {
                 operation,
@@ -98,6 +101,7 @@ impl AgentHarness {
                     tools,
                 }) if requested == session_key => {
                     turn = turn.checked_add(1).ok_or_else(invalid_phase)?;
+                    counts = (iterations as usize, tools as usize);
                     let phase = drive_turn(
                         &mut control,
                         &session,
@@ -106,12 +110,16 @@ impl AgentHarness {
                         reply,
                         TurnRequest {
                             ordinal: turn,
-                            iterations: iterations as usize,
-                            tools: tools as usize,
+                            iterations: counts.0,
+                            tools: counts.1,
                             owner: cancel,
                         },
                     )
                     .await;
+                    if let Some(executed) = phase.executed {
+                        counts.0 = counts.0.saturating_add(1);
+                        counts.1 = counts.1.saturating_add(executed);
+                    }
                     if let Some(split) = phase.split {
                         session = split;
                         reply_boundary = None;
@@ -169,6 +177,20 @@ impl AgentHarness {
             };
             let _ = reply.send(result);
         }
+        // The supervisor rejects further host calls after owner cancellation.
+        // Settle locally once the current phase has returned its tool results.
+        if opened && !finalized {
+            let _ = self
+                .finish_run(HarnessOutcome {
+                    session,
+                    reply_boundary,
+                    iterations: counts.0,
+                    tool_calls: counts.1,
+                    result: Err(control.cancelled()),
+                })
+                .await;
+        }
+        Err(ProviderFault::Cancelled)
     }
 }
 
@@ -182,6 +204,7 @@ struct TurnRequest<'a> {
 #[derive(Default)]
 struct TurnResult {
     split: Option<SessionId>,
+    executed: Option<usize>,
     error: Option<HarnessError>,
     next: Option<HarnessCall>,
 }
@@ -194,52 +217,85 @@ async fn drive_turn(
     mut reply: oneshot::Sender<Result<HostResult, ProviderFault>>,
     request: TurnRequest<'_>,
 ) -> TurnResult {
-    let cancel = request.owner.child_token();
-    let (tx, mut phases) = mpsc::channel(1);
-    let gate = PhaseGate(tx);
-    let step = control.staged_turn(session, request.iterations, request.tools, &cancel, &gate);
-    tokio::pin!(step);
-    loop {
-        tokio::select! {
-            biased;
-            result = &mut step => {
-                let (result, hit_limit) = result;
-                let (wire, completed) = match result {
-                    Ok(Turn::Done) => (Ok(TurnPhase::Done { hit_limit }), TurnResult::default()),
-                    Ok(Turn::Continue { executed, vetoed, split_child }) => (
-                        Ok(TurnPhase::Continue { executed: wire_count(executed), vetoed, split_child: split_child.as_ref().map(SessionId::to_key_string) }),
-                        TurnResult { split: split_child, ..TurnResult::default() },
-                    ),
-                    Err(TurnError::TimedOut(elapsed)) => (Ok(TurnPhase::ThinkTimeout { elapsed_ms: millis(elapsed) }), TurnResult::default()),
-                    Err(TurnError::Failed(error)) => (Err(fault(&error)), TurnResult { error: Some(error), ..TurnResult::default() }),
-                };
-                let _ = reply.send(wire.map(|phase| report(HarnessReply::Turn(phase))));
-                return completed;
-            }
-            phase = phases.recv() => {
-                let Some(phase) = phase else { return TurnResult::default() };
-                let (operation, response) = match phase.phase {
-                    Boundary::Model => (HarnessOperation::InvokeModel { turn: request.ordinal }, TurnPhase::Model { turn: request.ordinal }),
-                    Boundary::Tools => (HarnessOperation::ExecuteTools { turn: request.ordinal }, TurnPhase::Tools { turn: request.ordinal }),
-                };
-                let _ = reply.send(Ok(report(HarnessReply::Turn(response))));
-                let next = tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => None,
-                    next = calls.recv() => next,
-                };
-                match next {
-                    Some(HarnessCall { operation: HostOperation::Harness(actual), cancel: next_cancel, reply: next_reply }) if actual == operation => {
-                        call_cancel = next_cancel;
-                        reply = next_reply;
-                        let _ = phase.resume.send(());
+    let result = {
+        let cancel = request.owner.child_token();
+        let (tx, mut phases) = mpsc::channel(1);
+        let gate = PhaseGate(tx);
+        let step = control.staged_turn(session, request.iterations, request.tools, &cancel, &gate);
+        tokio::pin!(step);
+        loop {
+            tokio::select! {
+                biased;
+                result = &mut step => break result,
+                phase = phases.recv() => {
+                    let Some(phase) = phase else { return TurnResult::default() };
+                    let (operation, response) = match phase.phase {
+                        Boundary::Model => (HarnessOperation::InvokeModel { turn: request.ordinal }, TurnPhase::Model { turn: request.ordinal }),
+                        Boundary::Tools => (HarnessOperation::ExecuteTools { turn: request.ordinal }, TurnPhase::Tools { turn: request.ordinal }),
+                    };
+                    let _ = reply.send(Ok(report(HarnessReply::Turn(response))));
+                    let next = tokio::select! {
+                        biased;
+                        _ = cancel.cancelled() => None,
+                        next = calls.recv() => next,
+                    };
+                    match next {
+                        Some(HarnessCall { operation: HostOperation::Harness(actual), cancel: next_cancel, reply: next_reply }) if actual == operation => {
+                            call_cancel = next_cancel;
+                            reply = next_reply;
+                            let _ = phase.resume.send(());
+                        }
+                        next => {
+                            // Settle persisted tool uses before honoring the deferred request.
+                            drop(phase.resume);
+                            let _ = step.await;
+                            return TurnResult { next, ..TurnResult::default() };
+                        }
                     }
-                    next => return TurnResult { next, ..TurnResult::default() },
                 }
+                _ = call_cancel.cancelled(), if !cancel.is_cancelled() => cancel.cancel(),
             }
-            _ = call_cancel.cancelled(), if !cancel.is_cancelled() => cancel.cancel(),
         }
-    }
+    };
+    let (wire, completed) = match control.turn_result(result) {
+        Ok(Turn::Done) => (
+            Ok(TurnPhase::Done {
+                hit_limit: control.hit_limit(),
+            }),
+            TurnResult::default(),
+        ),
+        Ok(Turn::Continue {
+            executed,
+            vetoed,
+            split_child,
+        }) => (
+            Ok(TurnPhase::Continue {
+                executed: wire_count(executed),
+                vetoed,
+                split_child: split_child.as_ref().map(SessionId::to_key_string),
+            }),
+            TurnResult {
+                split: split_child,
+                executed: Some(executed),
+                ..TurnResult::default()
+            },
+        ),
+        Err(TurnError::TimedOut(elapsed)) => (
+            Ok(TurnPhase::ThinkTimeout {
+                elapsed_ms: millis(elapsed),
+            }),
+            TurnResult::default(),
+        ),
+        Err(TurnError::Failed(error)) => (
+            Err(fault(&error)),
+            TurnResult {
+                error: Some(error),
+                ..TurnResult::default()
+            },
+        ),
+    };
+    let _ = reply.send(wire.map(|phase| report(HarnessReply::Turn(phase))));
+    completed
 }
 
 async fn control_call(

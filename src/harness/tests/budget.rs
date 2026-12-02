@@ -816,7 +816,10 @@ const BUDGETED: [&str; 12] = [
 /// `agent/remote.rs` sit outside the 12 budgeted files (627 lines); the
 /// 12-file guard reports them. The 12 files measure 5086. Ratchet down to the
 /// measured value.
-const CEILING: usize = 5086;
+/// 2026-12-03 — Stage 4 cancellation follow-up reuses the unexecuted turn
+/// metrics and shares the two Act cancellation messages. The same 12 files
+/// now measure 5085 lines.
+const CEILING: usize = 5085;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

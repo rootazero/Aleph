@@ -5,7 +5,7 @@
 
 use crate::sync_primitives::Arc;
 use async_trait::async_trait;
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio_util::sync::CancellationToken;
 
 use crate::executor::ToolRegistry;
@@ -162,8 +162,7 @@ pub(crate) const READ_ONLY_TOOLS: &[&str] = &[
     // is the L2 output gate whose `action="notify"` sends the user a message
     // — auto-retrying it after a timeout would double-notify.)
     "heartbeat_list",
-    // Skill reads. (`skill_read` resolves its claim per argument — see
-    // `skill_read_claim`.)
+    // Skill reads. `skill_read` has a separate claim because it records usage.
     "skill_list",
     "skill_read",
     "skill_status",
@@ -321,22 +320,6 @@ fn a2a_agents_claim(input: &Value) -> crate::tools::concurrency::ConcurrencyClai
 /// Resolve the claim for an `inbox_read` call. `peek` / `count_only` modes
 /// are pure reads; the default mode CONSUMES unread state (`mark_read`
 /// defaults to true), so it serializes.
-/// A Markdown skill file (the default `SKILL.md` included) is preprocessed on
-/// read and may splice in the output of the skill's approved inline shell, so
-/// it is `Global`. Any other skill file is returned verbatim, a plain read.
-fn skill_read_claim(input: &Value) -> crate::tools::concurrency::ConcurrencyClaim {
-    use crate::tools::concurrency::ConcurrencyClaim;
-    let file_name = input
-        .get("file_name")
-        .and_then(Value::as_str)
-        .unwrap_or("SKILL.md");
-    if file_name.to_ascii_lowercase().ends_with(".md") {
-        ConcurrencyClaim::global()
-    } else {
-        ConcurrencyClaim::Shared
-    }
-}
-
 fn inbox_read_claim(input: &Value) -> crate::tools::concurrency::ConcurrencyClaim {
     use crate::tools::concurrency::ConcurrencyClaim;
     let flag = |name: &str| input.get(name).and_then(Value::as_bool).unwrap_or(false);
@@ -395,7 +378,8 @@ pub fn builtin_concurrency_claim(
         "note_schema" => note_schema_claim(input),
         "a2a_agents" => a2a_agents_claim(input),
         "inbox_read" => inbox_read_claim(input),
-        "skill_read" => skill_read_claim(input),
+        // Even a verbatim skill read records usage on disk.
+        "skill_read" => ConcurrencyClaim::global(),
         "session_send" => session_send_claim(input),
         _ => {
             if let Some(path) = bounded_file_writer_path(name, input) {
@@ -886,12 +870,10 @@ mod tests {
             "Grant a context capability",
         )];
         let context_registry = build_registry_from_tools(tool_registry.clone(), &context_tools);
-        assert!(
-            context_registry
-                .get("context_plugin")
-                .unwrap()
-                .requires_confirmation()
-        );
+        assert!(context_registry
+            .get("context_plugin")
+            .unwrap()
+            .requires_confirmation());
 
         // A plain read-only tool does not.
         let plain_tools = vec![make_unified_tool("search", "Search")];
@@ -948,7 +930,7 @@ mod tests {
 
     #[tokio::test]
     async fn node_invoke_claim_folds_spelling_variants_onto_one_scope() {
-        use crate::tools::concurrency::{ConcurrencyClaim, claims_conflict};
+        use crate::tools::concurrency::{claims_conflict, ConcurrencyClaim};
 
         let tool_registry = Arc::new(MockRegistry {
             results: HashMap::new(),
@@ -1079,28 +1061,20 @@ mod tests {
         );
     }
 
-    /// A Markdown skill read may splice in the output of the skill's approved
-    /// inline shell, so it never joins a parallel group. Other skill files are
-    /// returned verbatim.
+    /// Successful skill reads record usage, including reads of non-Markdown files.
     #[test]
-    fn a_markdown_skill_read_is_global() {
+    fn every_skill_read_is_global() {
         use crate::tools::concurrency::ConcurrencyClaim;
         for input in [
             json!({"skill_id": "s"}),
             json!({"skill_id": "s", "file_name": "REFERENCE.MD"}),
+            json!({"skill_id": "s", "file_name": "data.json"}),
         ] {
             assert_eq!(
                 builtin_concurrency_claim("skill_read", &input),
                 ConcurrencyClaim::global()
             );
         }
-        assert_eq!(
-            builtin_concurrency_claim(
-                "skill_read",
-                &json!({"skill_id": "s", "file_name": "data.json"})
-            ),
-            ConcurrencyClaim::Shared
-        );
     }
 
     #[tokio::test]
