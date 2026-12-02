@@ -1,9 +1,4 @@
-use std::{
-    collections::HashMap,
-    path::Path,
-    process::Stdio,
-    sync::{Arc, Mutex},
-};
+use std::{collections::HashMap, path::Path, process::Stdio, sync::Arc};
 
 use aleph_mcp_provider_ipc::Diagnosis;
 use async_trait::async_trait;
@@ -12,19 +7,18 @@ use serde_json::Value;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::{Child, ChildStdin, ChildStdout, Command},
-    sync::{Mutex as AsyncMutex, oneshot},
+    sync::Mutex as AsyncMutex,
     task::{JoinHandle, JoinSet},
 };
 use tokio_util::sync::CancellationToken;
 
-use super::{Events, McpTransport, malformed, process::ChildTree, result_message};
+use super::{Events, McpTransport, PendingRequests, malformed, process::ChildTree, result_message};
 use crate::{
     error::{EngineError, Result, mark_dispatched, transport_lost},
     jsonrpc::{JsonRpcNotification, JsonRpcRequest, JsonRpcResponse},
 };
 
 const MAX_LINE: usize = 8 * 1024 * 1024;
-const MAX_REVERSE_REQUESTS: usize = 16;
 
 const UNSAFE_ENV_KEYS: &[&str] = &[
     // Dynamic-loader hijacking (glibc / macOS dyld)
@@ -67,7 +61,7 @@ fn is_unsafe_env_key(key: &str) -> bool {
 }
 
 /// Map of in-flight request ids to the channel awaiting their response.
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<JsonRpcResponse>>>>>;
+type Pending = Arc<PendingRequests<Result<JsonRpcResponse>>>;
 
 pub(crate) struct StdioTransport {
     child: AsyncMutex<Child>,
@@ -76,6 +70,7 @@ pub(crate) struct StdioTransport {
     pending: Pending,
     reader: AsyncMutex<Option<JoinHandle<ChildStdout>>>,
     events: Events,
+    diagnostic_secrets: Vec<String>,
 }
 
 impl StdioTransport {
@@ -87,30 +82,28 @@ impl StdioTransport {
         runtime: Option<&str>,
         events: Events,
     ) -> Result<Self> {
-        check_runtime(runtime, &events).await?;
-        let mut process = Command::new(command);
-        configure_environment(&mut process, env);
-        process
-            .args(args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .kill_on_drop(true);
-        if let Some(cwd) = cwd {
-            process.current_dir(cwd);
+        tokio::select! {
+            biased;
+            _ = events.lost.cancelled() => return Err(EngineError::Local(Diagnosis::Cancelled)),
+            result = check_runtime(runtime, &events) => result?,
         }
-        // Inherit the supervising provider's process group on Unix.
-        ChildTree::configure(&mut process);
-        let mut child = process
-            .spawn()
-            .map_err(|_| EngineError::Local(Diagnosis::ConnectionUnavailable))?;
-        let tree = match ChildTree::attach(&child) {
-            Ok(tree) => tree,
-            Err(error) => {
-                let _ = child.kill().await;
-                return Err(error);
-            }
-        };
+        let (mut child, tree) = super::process::spawn(
+            command,
+            args,
+            |process| {
+                configure_environment(process, env);
+                process
+                    .stdin(Stdio::piped())
+                    .stdout(Stdio::piped())
+                    .stderr(Stdio::null());
+                if let Some(cwd) = cwd {
+                    process.current_dir(cwd);
+                }
+            },
+            &events.lost,
+            events.timeout,
+        )
+        .await?;
         let input = Arc::new(AsyncMutex::new(child.stdin.take().expect("piped stdin")));
         let output = child.stdout.take().expect("piped stdout");
         let pending = Pending::default();
@@ -127,6 +120,11 @@ impl StdioTransport {
             pending,
             reader: AsyncMutex::new(Some(reader)),
             events,
+            diagnostic_secrets: env
+                .iter()
+                .filter(|(name, _)| super::secret_env::is_secret_env(name))
+                .map(|(_, value)| value.clone())
+                .collect(),
         })
     }
 }
@@ -169,14 +167,6 @@ async fn check_runtime(runtime: Option<&str>, events: &Events) -> Result<()> {
     Err(EngineError::Local(Diagnosis::ConnectionUnavailable))
 }
 
-struct PendingRequest<'a>(&'a Pending, u64);
-
-impl Drop for PendingRequest<'_> {
-    fn drop(&mut self) {
-        self.0.lock().unwrap().remove(&self.1);
-    }
-}
-
 async fn write_line(
     input: &AsyncMutex<ChildStdin>,
     message: &impl Serialize,
@@ -212,9 +202,7 @@ impl McpTransport for StdioTransport {
         request: &JsonRpcRequest,
         _: &[(String, String)],
     ) -> Result<JsonRpcResponse> {
-        let (send, receive) = oneshot::channel();
-        self.pending.lock().unwrap().insert(request.id, send);
-        let _pending = PendingRequest(&self.pending, request.id);
+        let (_pending, receive) = self.pending.insert(request.id);
         tokio::time::timeout(self.events.timeout, async {
             write_line(&self.input, request, &self.events.lost, true).await?;
             tokio::select! {
@@ -234,6 +222,10 @@ impl McpTransport for StdioTransport {
         )
         .await
         .map_err(|_| EngineError::Transport(Diagnosis::TimedOut))?
+    }
+
+    fn diagnostic_secrets(&self) -> Vec<String> {
+        self.diagnostic_secrets.clone()
     }
 
     async fn close(&self) -> Result<()> {
@@ -274,21 +266,23 @@ async fn read_loop(
                 if let Ok(message) = serde_json::from_slice::<Value>(&line) {
                     if message.get("jsonrpc").and_then(Value::as_str) == Some("2.0") {
                         match (message.get("method").and_then(Value::as_str), message.get("id")) {
-                            (Some(_), Some(_)) if replies.len() < MAX_REVERSE_REQUESTS => {
-                                let events = events.clone();
-                                let input = input.clone();
-                                replies.spawn(async move {
-                                    let response = events.reply(message).await;
-                                    let _ = tokio::time::timeout(events.timeout, write_line(&input, &response, &events.lost, false)).await;
+                            (Some(_), Some(_)) => {
+                                pending.spawn_reverse(&mut replies, None, |associated| {
+                                    let events = events.clone();
+                                    let input = input.clone();
+                                    async move {
+                                        let response = events.reply(message, associated).await;
+                                        let _ = tokio::time::timeout(events.timeout, write_line(&input, &response, &events.lost, false)).await;
+                                    }
                                 });
                             }
                             (Some(method), None) => events.notification(method),
                             (None, Some(id)) => {
-                                if let Some(id) = id.as_u64() && let Some(send) = pending.lock().unwrap().remove(&id) {
+                                if let Some(id) = id.as_u64() && let Some(send) = pending.take(id) {
                                     let _ = send.send(result_message(message, id));
                                 }
                             }
-                            _ => {},
+                            (None, None) => {},
                         }
                     }
                 }

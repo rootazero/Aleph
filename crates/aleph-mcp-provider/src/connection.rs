@@ -6,6 +6,7 @@ use std::collections::HashMap;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
+use aleph_mcp_provider_ipc::{Diagnosis, ToolDiagnostic};
 use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
@@ -177,16 +178,17 @@ impl McpServerConnection {
         const HANDSHAKE_STEP_TIMEOUT: Duration = Duration::from_secs(60);
 
         match tokio::time::timeout(HANDSHAKE_STEP_TIMEOUT, self.probe_era(&probe_meta)).await {
-            Ok(EraProbe::Modern {
+            Ok(Err(error)) => return Err(error),
+            Ok(Ok(EraProbe::Modern {
                 version,
                 discovered,
-            }) => {
+            })) => {
                 self.adopt_modern(version, discovered, can_sample).await?;
             }
-            Ok(EraProbe::Legacy) => {
+            Ok(Ok(EraProbe::Legacy)) => {
                 self.initialize_legacy(can_sample).await?;
             }
-            Ok(EraProbe::Incompatible(supported)) => {
+            Ok(Ok(EraProbe::Incompatible(supported))) => {
                 return Err(EngineError::IoError(format!(
                     "MCP server '{}' supports only protocol {:?}; Aleph speaks {} \
                      and the handshake-based revisions up to {}",
@@ -242,7 +244,7 @@ impl McpServerConnection {
     /// modern and means *correct the request*, while everything else (a
     /// `method not found`, an HTTP error page, a transport failure) means the
     /// server predates this revision and wants the `initialize` handshake.
-    async fn probe_era(&self, probe_meta: &RequestMeta) -> EraProbe {
+    async fn probe_era(&self, probe_meta: &RequestMeta) -> Result<EraProbe> {
         let request = JsonRpcRequest::with_params(
             self.id_gen.next(),
             DISCOVER_METHOD,
@@ -251,22 +253,21 @@ impl McpServerConnection {
 
         let response = match self.transport.send_request(&request).await {
             Ok(response) => response,
-            Err(_) => {
-                // Not an answer at all. If the server is simply dead the
-                // legacy handshake fails next and reports it properly; there is
-                // nothing here worth failing the connection over.
-
-                return EraProbe::Legacy;
-            }
+            Err(error) if error.diagnosis() == Diagnosis::AuthExpired => return Err(error),
+            Err(_) => return Ok(EraProbe::Legacy),
         };
 
         let result = match response.into_result() {
             Ok(result) => result,
             Err(error) => {
-                if !is_modern_error(error.code) {
-                    return EraProbe::Legacy;
+                let failure = EngineError::Remote(crate::classify_mcp_error(&error.message));
+                if failure.diagnosis() == Diagnosis::AuthExpired {
+                    return Err(failure);
                 }
-                return match UnsupportedVersion::from_error(&error) {
+                if !is_modern_error(error.code) {
+                    return Ok(EraProbe::Legacy);
+                }
+                return Ok(match UnsupportedVersion::from_error(&error) {
                     Some(unsupported) => {
                         match select_version(&unsupported.supported, MCP_MODERN_PROTOCOL_VERSION) {
                             VersionChoice::Modern(version) => EraProbe::Modern {
@@ -288,25 +289,27 @@ impl McpServerConnection {
                             discovered: None,
                         }
                     }
-                };
+                });
             }
         };
 
         let discovered: DiscoverResult = match serde_json::from_value(result) {
             Ok(discovered) => discovered,
             Err(_) => {
-                return EraProbe::Legacy;
+                return Ok(EraProbe::Legacy);
             }
         };
 
-        match select_version(&discovered.supported_versions, MCP_MODERN_PROTOCOL_VERSION) {
-            VersionChoice::Modern(version) => EraProbe::Modern {
-                version,
-                discovered: Some(discovered),
+        Ok(
+            match select_version(&discovered.supported_versions, MCP_MODERN_PROTOCOL_VERSION) {
+                VersionChoice::Modern(version) => EraProbe::Modern {
+                    version,
+                    discovered: Some(discovered),
+                },
+                VersionChoice::Legacy => EraProbe::Legacy,
+                VersionChoice::Incompatible(supported) => EraProbe::Incompatible(supported),
             },
-            VersionChoice::Legacy => EraProbe::Legacy,
-            VersionChoice::Incompatible(supported) => EraProbe::Incompatible(supported),
-        }
+        )
     }
 
     /// Commit this connection to the stateless shape.
@@ -335,7 +338,7 @@ impl McpServerConnection {
         // again — properly this time.
         let discovered = match discovered {
             Some(discovered) => discovered,
-            None => self.rediscover().await,
+            None => self.rediscover().await?,
         };
 
         {
@@ -350,22 +353,16 @@ impl McpServerConnection {
         Ok(())
     }
 
-    /// Re-run discovery on a connection whose dialect is already settled.
-    ///
-    /// Non-fatal: a server that still will not answer leaves capabilities
-    /// empty, which degrades to "tools only" rather than failing a connection
-    /// that has already proved it speaks the protocol.
-    async fn rediscover(&self) -> DiscoverResult {
+    /// Fetch capabilities after an error established the dialect but supplied no catalog.
+    async fn rediscover(&self) -> Result<DiscoverResult> {
         let request = self.request(DISCOVER_METHOD, None);
-        let parsed = match self.transport.send_request(&request).await {
-            Ok(response) => response
-                .into_result()
-                .ok()
-                .and_then(|result| serde_json::from_value(result).ok()),
-            Err(_) => None,
-        };
-
-        parsed.unwrap_or_else(|| DiscoverResult::default())
+        let result = self
+            .transport
+            .send_request(&request)
+            .await?
+            .into_result()
+            .map_err(|error| EngineError::Remote(crate::classify_mcp_error(&error.message)))?;
+        serde_json::from_value(result).map_err(|_| EngineError::Transport(Diagnosis::ProtocolError))
     }
 
     /// Open the connection the way every revision before `2026-07-28` expects.
@@ -448,6 +445,7 @@ impl McpServerConnection {
         const MAX_PAGES: usize = 100;
         let mut items: Vec<T> = Vec::new();
         let mut cursor: Option<String> = None;
+        let mut seen = std::collections::HashSet::new();
         let mut directive = CacheDirective::default();
 
         for page_index in 0..MAX_PAGES {
@@ -468,12 +466,13 @@ impl McpServerConnection {
             let (page, next) = extract(result)?;
             items.extend(page);
             match next {
-                Some(c) if !c.is_empty() => cursor = Some(c),
-                _ => return Ok((items, directive)),
+                Some(c) if seen.insert(c.clone()) => cursor = Some(c),
+                Some(_) => return Err(EngineError::Transport(Diagnosis::ProtocolError)),
+                None => return Ok((items, directive)),
             }
         }
 
-        Ok((items, directive))
+        Err(EngineError::Transport(Diagnosis::Capacity))
     }
 
     /// Refresh the cached tools list
@@ -812,7 +811,22 @@ impl McpServerConnection {
 
         // Convert result to Value
         if call_result.is_error.unwrap_or(false) {
-            return Err(EngineError::Remote(crate::McpErrorKind::Unknown));
+            let secrets = self.transport.diagnostic_secrets();
+            let secrets: Vec<_> = secrets
+                .iter()
+                .map(String::as_str)
+                .chain(extra_headers.iter().map(|(_, value)| value.as_str()))
+                .collect();
+            let text = call_result
+                .content
+                .iter()
+                .filter_map(|content| match content {
+                    mcp_types::ToolResultContent::Text { text } => Some(text.as_str()),
+                    _ => None,
+                });
+            return Err(EngineError::ToolError(ToolDiagnostic::from_text(
+                text, &secrets,
+            )));
         }
 
         // Extract content from result. Unknown blocks become an explicit
