@@ -7,14 +7,17 @@ use std::{
         unix::{fs::OpenOptionsExt, net::UnixStream, process::CommandExt},
     },
     path::PathBuf,
-    process::{Command as SyncCommand, Stdio},
+    process::{Child as SyncChild, Command as SyncCommand, Stdio},
     sync::{Mutex, OnceLock},
     thread,
     time::Instant,
 };
 
 use aleph_mcp_provider_ipc::Diagnosis;
-use tokio::{io::AsyncReadExt, net::UnixStream as AsyncUnixStream};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::UnixStream as AsyncUnixStream,
+};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -24,6 +27,7 @@ const OBSERVER_FD: &str = "ALEPH_MCP_GUARDIAN_FD";
 const OWNER_TOKEN: &str = "ALEPH_MCP_PROVIDER_OWNER_TOKEN";
 const GUARDIAN_STATE_DIR: &str = "ALEPH_MCP_GUARDIAN_STATE_DIR";
 const GUARDIAN_ROLE: &str = "ALEPH_MCP_PROVIDER_GUARDIAN";
+const OBSERVE_EXIT: u8 = 1;
 static OBSERVER: OnceLock<OwnedFd> = OnceLock::new();
 
 pub(crate) fn start_guardian_observation() -> io::Result<()> {
@@ -191,6 +195,21 @@ impl ChildTree {
         }
     }
 
+    pub(in crate::transport) async fn probe_status(&mut self) -> io::Result<bool> {
+        let control = self
+            .control
+            .get_mut()
+            .unwrap()
+            .as_mut()
+            .ok_or(io::ErrorKind::NotConnected)?;
+        control.write_u8(OBSERVE_EXIT).await?;
+        match control.read_u8().await? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
+
     pub(in crate::transport) async fn close(&self, child: &mut Child) -> Result<()> {
         // EOF requests cleanup. Keep the supervisor alive until it proves ECHILD.
         drop(self.control.lock().unwrap().take());
@@ -264,21 +283,34 @@ fn supervise(
         .env_remove("ALEPH_TEST_SUPERVISOR_FD")
         .env_remove("ALEPH_TEST_SUPERVISOR_GROUP")
         .env_remove("ALEPH_TEST_SUPERVISOR_COMMAND");
-    let started = process.spawn().is_ok();
+    let child = process.spawn();
     // Only the server and its descendants may hold the data pipes open.
     unsafe {
         libc::close(libc::STDIN_FILENO);
         libc::close(libc::STDOUT_FILENO);
     }
-    if (&control).write_all(&[u8::from(started)]).is_ok() {
-        // Also clean up if the provider dies or drops the socket without a request.
-        let _ = (&control).read_exact(&mut [0]);
-    }
+    let mut request = [0];
+    let started = (&control).write_all(&[u8::from(child.is_ok())]);
+    let probe_status = match child {
+        Ok(mut child)
+            if started.is_ok()
+                && (&control).read_exact(&mut request).is_ok()
+                && request == [OBSERVE_EXIT] =>
+        {
+            wait_probe_exit(&control, &mut child)
+        }
+        // EOF or a lost startup reply still requires cleaning the tree.
+        _ => Ok(None),
+    };
     reap_descendants()?;
     confirm_guardian_cleanup(pending)?;
     if let Some(observer) = &observer {
         // The per-binding proof is still valid if Core has already closed its reader.
         let _ = emit(observer, 2);
+    }
+    if let Some(success) = probe_status? {
+        // The probe result is usable only after the same cleanup proof as a server.
+        let _ = (&control).write_all(&[u8::from(success)]);
     }
     Ok(())
 }
@@ -311,6 +343,26 @@ fn confirm_guardian_cleanup(pending: Option<PathBuf>) -> io::Result<()> {
         File::open(path.parent().expect("guardian evidence has a parent"))?.sync_all()?;
     }
     Ok(())
+}
+
+fn wait_probe_exit(mut control: &UnixStream, child: &mut SyncChild) -> io::Result<Option<bool>> {
+    control.set_read_timeout(Some(Duration::from_millis(20)))?;
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(Some(status.success()));
+        }
+        match control.read(&mut [0]) {
+            Ok(_) => return Ok(None),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::WouldBlock
+                        | io::ErrorKind::TimedOut
+                        | io::ErrorKind::Interrupted
+                ) => {}
+            Err(error) => return Err(error),
+        }
+    }
 }
 
 fn reap_descendants() -> io::Result<()> {
