@@ -1517,142 +1517,9 @@ where
     }
 }
 
-/// Loop continuation hook, run after EVERY completed run in the session (user
-/// turns included): the clock-gated sibling of `goal_continuation::post_run`.
-///
-/// The whole post-run decision - lazy token-baseline capture, in-flight-tick
-/// dedupe, cap enforcement, counter bump - is ONE atomic registry call
-/// (`try_claim_tick_bound`), so a stop/update racing this hook can never be
-/// clobbered, and two completing runs can never each enqueue a parallel tick
-/// chain. The snapshot read before the (awaited) token gate is only a hint;
-/// the claim re-verifies the loop's identity and returns its live origin.
-#[cfg(test)]
-pub(super) async fn loop_post_run(
-    cont_deps: &super::ContinuationDeps,
-    session_manager: &Option<Arc<dyn crate::gateway::session_store::SessionStore>>,
-    session_key: &crate::routing::session_key::SessionKey,
-    agent: &Arc<AgentInstance>,
-    policy_meta: &std::collections::HashMap<String, String>,
-    workspace: Option<&std::path::Path>,
-) {
-    if let Some(loop_reg) = crate::looping::global() {
-        let session_key_str = session_key.to_key_string();
-        if let Some(state) = loop_reg
-            .get_active(&session_key_str)
-            .filter(|state| state.creator_principal.is_none())
-        {
-            let now_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_millis() as u64);
-
-            // Live cumulative token total, read (await) BEFORE
-            // the atomic claim; only needed when the loop
-            // carries a budget — the common no-budget path
-            // reads no session state. `None` → budget
-            // unenforced this tick (iteration/deadline caps
-            // still apply inside the claim).
-            let tokens_total = if state.token_budget.is_some() {
-                match session_manager.as_ref() {
-                    Some(sm) => match sm.get_total_tokens(session_key).await {
-                        Ok(total) => total,
-                        Err(e) => {
-                            warn!(error = %e, session = %session_key_str,
-                                                    "loop: session token read failed; budget unenforced this tick");
-                            None
-                        }
-                    },
-                    None => None,
-                }
-            } else {
-                None
-            };
-
-            // Bound claim: the `state` snapshot above is from
-            // BEFORE the token await, and `stop`+`start` (or a
-            // restart under another origin) can land inside it.
-            // The registry compares the live loop's identity
-            // with the snapshot's, claims, and hands back the
-            // LIVE creator origin under one lock; a replaced
-            // loop is dropped untouched, never claimed.
-            let claimed = match loop_reg.try_claim_tick_bound(&state, tokens_total, now_ms) {
-                crate::looping::BoundTick::Claimed {
-                    decision,
-                    origin,
-                    instance,
-                } => Some((decision, origin, instance)),
-                crate::looping::BoundTick::Replaced => {
-                    info!(session = %session_key_str,
-                                        "loop: replaced/stopped during the post-run token \
-                                         gate; tick dropped");
-                    None
-                }
-            };
-            if let Some((decision, live_origin, instance)) = claimed {
-                match decision {
-                    crate::looping::TickDecision::Fire {
-                        delay_ms,
-                        wake_ms,
-                        prompt,
-                    } => {
-                        spawn_continuation_run(
-                            cont_deps.registry.clone(),
-                            cont_deps.adapter.clone(),
-                            session_key.clone(),
-                            session_key_str.clone(),
-                            prompt,
-                            policy_meta.clone(),
-                            workspace.map(std::path::Path::to_path_buf),
-                            cont_deps.event_bus.clone(),
-                            session_manager.clone(),
-                            Some(delay_ms),
-                            ContinuationKind::Loop { wake_ms, instance },
-                            // The LIVE loop CREATOR's origin as the
-                            // claim returned it (never the pre-await
-                            // snapshot's), not the completing run's:
-                            // a later ordinary turn must not launder
-                            // or narrow it.
-                            live_origin,
-                        );
-                        info!(session = %session_key_str, delay_ms,
-                                        "loop: enqueued next tick");
-                    }
-                    crate::looping::TickDecision::Exhausted { note } => {
-                        // The claim already stored Stopped + the
-                        // stop reason for loop(action='status').
-                        // Mirror the tool-stop cleanup here too so
-                        // the stale plan does not bleed into every
-                        // later turn of this reused session (and a
-                        // future start can re-plan).
-                        clear_loop_welded_strategy(&session_key_str, "cap stop");
-                        // Cap stops were the one silent ending —
-                        // the failure path already notifies. Tell
-                        // the origin channel (R5); Panel-only
-                        // sessions rely on the stored stop_reason.
-                        let origin =
-                            match crate::gateway::event_emitter::origin_fanout::channel_registry() {
-                                Some(reg) => agent
-                                    .origin_route(session_key)
-                                    .await
-                                    .map(|(ch, conv)| (reg, ch, conv)),
-                                None => None,
-                            };
-                        notify_origin(origin.as_ref(), format!("⏹ {note}")).await;
-                        info!(session = %session_key_str, note = %note,
-                                        "loop: safety cap reached, loop stopped");
-                    }
-                    crate::looping::TickDecision::Idle => {}
-                }
-            }
-        }
-    }
-}
-
 /// Which subsystem scheduled an autonomous continuation. Decides how a *run
-/// failure* is routed: a goal continuation blocks the goal for user guidance,
-/// a loop tick stops the clock-driven loop. Both leave a user-*cancelled* run
-/// untouched so the next interaction resumes. Without this, the shared failure
-/// path blocked only goals — a failed loop tick left the loop a stuck `Active`
-/// that never re-fired (silent stall).
+/// failure* is routed: a goal continuation blocks the goal for user guidance.
+/// A user-cancelled run is left untouched so the next interaction resumes.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum ContinuationKind {
     /// An autonomous goal continuation. Carries the wake stamped by
@@ -1661,12 +1528,6 @@ pub(super) enum ContinuationKind {
     /// while this continuation waited out an `AgentBusy` retry, and it must not
     /// execute (the ghost run this kills would burn a full stale LLM turn).
     Goal { wake_ms: u64 },
-    /// A clock-driven loop tick. Carries the wake stamped by
-    /// `LoopRegistry::try_claim_tick`; at fire time the tick must
-    /// `confirm_fire` with it — a mismatch means the loop was stopped or
-    /// replaced during the delay and the tick must not execute.
-    #[cfg(test)]
-    Loop { wake_ms: u64, instance: u64 },
 }
 
 /// The session's bound origin channel: `(registry, channel_id, conversation_id)`.
@@ -1733,10 +1594,10 @@ pub(super) fn carry_policy_metadata(
 /// same-session run fell into the default `Steer` mode and its machine prompt
 /// (tick directive / goal AUDIT contract) was INJECTED into the user's attended
 /// turn as if the user had typed it — while the designed collision path
-/// (`AgentBusy` → `rearm_loop_after_busy` / `rearm_goal_after_busy`, which
-/// retries the SAME claimed step without burning an iteration) sat unreachable.
-/// `Queue` makes the gate return `AgentBusy` immediately, which
-/// [`spawn_continuation_run`]'s failure routing turns into exactly that rearm.
+/// (`AgentBusy` → `rearm_goal_after_busy`, which retries the same claimed
+/// step without burning an iteration) sat unreachable. `Queue` makes the gate
+/// return `AgentBusy` immediately, which [`spawn_continuation_run`]'s failure
+/// routing turns into exactly that rearm.
 ///
 /// [`UNATTENDED_KEY`]: super::UNATTENDED_KEY
 fn continuation_metadata(
@@ -1863,15 +1724,14 @@ pub(super) fn spawn_continuation_run(
     // `session_store` variable). Threaded through so the agent-miss branch
     // below can resolve an origin channel WITHOUT a live agent, for the one
     // ending (Goal `OutOfBounds`) that must notify but has nothing else to
-    // notify with once the agent is gone. `ContinuationKind::Loop` ignores it
-    // — it has no analogous origin-resolution need on this path.
+    // notify with once the agent is gone.
     session_manager: Option<Arc<dyn crate::gateway::session_store::SessionStore>>,
     delay_ms: Option<u64>,
     kind: ContinuationKind,
     telecom_public: Option<crate::gateway::telecom::TelecomPublicContext>,
 ) {
     // Prompt cloned (not moved) so the AgentBusy retry below can re-enqueue
-    // the SAME tick prompt without recomputing it.
+    // the same continuation prompt without recomputing it.
     let cont_request = continuation_request(
         &session_key,
         prompt.clone(),
@@ -1886,8 +1746,8 @@ pub(super) fn spawn_continuation_run(
         if receipt.as_ref().is_some_and(|receipt| !receipt.is_live()) {
             return;
         }
-        // Loop cadence: wait the requested delay before this tick fires. Goal
-        // continuations pass None (immediate); loop ticks pass Some(interval).
+        // Goal continuations pass a delay when re-armed; otherwise they run
+        // immediately.
         if let Some(d) = delay_ms {
             tokio::time::sleep(std::time::Duration::from_millis(d)).await;
         }
@@ -1905,16 +1765,6 @@ pub(super) fn spawn_continuation_run(
         // fallback for exactly the case where `cont_agent` never shows up).
         let mut goal_out_of_bounds_note: Option<String> = None;
         match kind {
-            #[cfg(test)]
-            ContinuationKind::Loop { wake_ms, instance } => {
-                let confirmed = crate::looping::global()
-                    .is_some_and(|reg| reg.confirm_fire_for(&session_key_str, wake_ms, instance));
-                if !confirmed {
-                    info!(session = %session_key_str,
-                        "loop: tick superseded during its delay (loop stopped or replaced); skipping");
-                    return;
-                }
-            }
             ContinuationKind::Goal { wake_ms } => {
                 let decision = crate::goal::global().map(|store| {
                     store.confirm_fire_for_origin(
@@ -1985,10 +1835,6 @@ pub(super) fn spawn_continuation_run(
                 "continuation: agent no longer exists — terminating instead of skipping"
             );
             match kind {
-                #[cfg(test)]
-                ContinuationKind::Loop { instance, .. } => {
-                    halt_loop_on_agent_miss(&session_key_str, instance, &cont_agent_id);
-                }
                 ContinuationKind::Goal { .. } => {
                     if let Some(store) = crate::goal::global() {
                         let note = format!(
@@ -2063,23 +1909,6 @@ pub(super) fn spawn_continuation_run(
                 warn!(session = %session_key_str, kind = ?kind, reason = %reason,
                     "continuation: authority unknown at fire time; re-arming the same step");
                 let rearmed = match kind {
-                    #[cfg(test)]
-                    ContinuationKind::Loop { instance, .. } => rearm_loop_after_busy(
-                        &session_key_str,
-                        instance,
-                        origin.as_ref(),
-                        "authority unknown",
-                    )
-                    .await
-                    .map(|(d, w)| {
-                        (
-                            d,
-                            ContinuationKind::Loop {
-                                wake_ms: w,
-                                instance,
-                            },
-                        )
-                    }),
                     ContinuationKind::Goal { .. } => {
                         super::goal_continuation::rearm_goal_after_busy(
                             &session_key_str,
@@ -2182,20 +2011,6 @@ pub(super) fn spawn_continuation_run(
                 // failed run never reaches the continuation hook, so nothing
                 // re-armed the goal).
                 let (delay_ms, next_kind) = match kind {
-                    #[cfg(test)]
-                    ContinuationKind::Loop { instance, .. } => match rearm_loop_after_busy(
-                        &session_key_str,
-                        instance,
-                        origin.as_ref(),
-                        "agent busy",
-                    )
-                    .await
-                    {
-                        Some((delay_ms, wake_ms)) => {
-                            (Some(delay_ms), ContinuationKind::Loop { wake_ms, instance })
-                        }
-                        None => (None, kind),
-                    },
                     ContinuationKind::Goal { .. } => {
                         match super::goal_continuation::rearm_goal_after_busy(
                             &session_key_str,
@@ -2227,37 +2042,6 @@ pub(super) fn spawn_continuation_run(
                         )
                         .await;
                     }
-                    #[cfg(test)]
-                    ContinuationKind::Loop { instance, .. } => {
-                        match park_loop_on_transient_failure(
-                            &session_key_str,
-                            instance,
-                            &e,
-                            origin.as_ref(),
-                        )
-                        .await
-                        {
-                            TransientPark::Rearmed { delay_ms, wake_ms } => {
-                                respawn =
-                                    Some((delay_ms, ContinuationKind::Loop { wake_ms, instance }));
-                            }
-                            // The park path already ended (or found nothing to
-                            // end) and said so — stopping again here would push
-                            // a second, contradictory notice.
-                            TransientPark::Ended => {}
-                            TransientPark::NotTransient => {
-                                warn!(error = %e, session = %session_key_str,
-                                    "loop: tick run failed; stopping loop for user guidance");
-                                stop_loop_on_failure(
-                                    &session_key_str,
-                                    instance,
-                                    &e,
-                                    origin.as_ref(),
-                                )
-                                .await;
-                            }
-                        }
-                    }
                 }
             }
             if let Some((delay_ms, next_kind)) = respawn {
@@ -2284,91 +2068,6 @@ pub(super) fn spawn_continuation_run(
     ));
 }
 
-/// Loop sibling of [`super::goal_continuation::rearm_goal_after_busy`]: a woken
-/// tick could not run — it lost the session run-slot (`AgentBusy`), or its
-/// authority could not be established (`cause`). Re-arm the SAME tick with a
-/// short retry delay; or, when a cap tripped during the collision, clear the
-/// loop-welded strategy and notify the origin — mirroring [`stop_loop_on_failure`]
-/// — so a cap-trip during a busy collision never leaves the loop a silently
-/// dormant `Active` that `loop(action='status')` then misreports. Returns
-/// `(delay_ms, wake_ms)` to re-spawn, else `None`.
-///
-/// `instance` is the loop incarnation the tick was claimed for
-/// ([`crate::looping::LoopState::instance`]): the re-arm runs only against that
-/// incarnation (`rearm_after_busy_for`, checked under the registry lock). A
-/// tick's pending marker is already cleared by the time it can be busy, so a
-/// loop stopped+restarted - possibly under a different telecom origin - during
-/// the busy window looks exactly like "ours, ready to re-arm" without it; the
-/// re-spawned tick would then carry the OLD creator origin onto the NEW loop.
-/// A mismatch is a [`crate::looping::RearmDecision::Drop`]: nothing written.
-#[cfg(test)]
-pub(super) async fn rearm_loop_after_busy(
-    session_key_str: &str,
-    instance: u64,
-    origin: Option<&OriginRoute>,
-    cause: &'static str,
-) -> Option<(u64, u64)> {
-    let reg = crate::looping::global()?;
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    match reg.rearm_after_busy_for(session_key_str, now, instance) {
-        crate::looping::RearmDecision::Retry { delay_ms, wake_ms } => {
-            info!(session = %session_key_str, delay_ms, cause,
-                "loop: tick could not run at fire; re-armed the tick with a retry delay");
-            Some((delay_ms, wake_ms))
-        }
-        crate::looping::RearmDecision::Exhausted { note } => {
-            // rearm_after_busy already marked the loop Stopped with `note`.
-            // Mirror stop_loop_on_failure's cleanup: clear the loop-welded
-            // Strategy so the stale plan neither bleeds into later turns nor
-            // blocks a future re-plan, then tell the user (R5).
-            clear_loop_welded_strategy(session_key_str, "cap-trip stop");
-            notify_origin(origin, format!("⏹ {note}")).await;
-            info!(session = %session_key_str, note = %note, cause,
-                "loop: cap tripped while re-arming a tick that could not run; loop stopped");
-            None
-        }
-        crate::looping::RearmDecision::Drop => {
-            info!(session = %session_key_str, cause,
-                "loop: tick could not run at fire; loop no longer active, re-claimed, or superseded — tick dropped");
-            None
-        }
-    }
-}
-
-/// The agent-miss ending of a loop tick: stop the loop the tick was claimed
-/// for and drop its welded strategy. Fenced to `instance` under the registry
-/// lock (`transition_for`): the agent lookup is an await, so the loop may have
-/// been stopped and restarted meanwhile, and a stale tick must not stop the
-/// replacement. The strategy is cleared only when this call really stopped the
-/// loop. Returns whether it did.
-#[cfg(test)]
-pub(super) fn halt_loop_on_agent_miss(
-    session_key_str: &str,
-    instance: u64,
-    agent_id: &str,
-) -> bool {
-    let Some(reg) = crate::looping::global() else {
-        return false;
-    };
-    let applied = matches!(
-        reg.transition_for(
-            session_key_str,
-            instance,
-            crate::looping::LoopStatus::Stopped,
-            Some(format!("Halted: agent '{agent_id}' no longer exists")),
-        ),
-        crate::looping::TransitionOutcome::Applied { .. }
-    );
-    if applied {
-        // Mirror the tool-stop cleanup: clear the welded strategy so the stale
-        // plan cannot bleed into a future session under a recreated agent.
-        clear_loop_welded_strategy(session_key_str, "agent-miss stop");
-    }
-    applied
-}
-
 /// Terminate a continuation whose person was DEFINITELY refused at fire time
 /// (deactivated or deleted — `FireVerdict::Refused`). The same two
 /// lifecycle writes as the agent-miss arm above, with two differences:
@@ -2393,35 +2092,6 @@ pub(super) async fn halt_on_refused_authority(
 ) {
     use crate::scope::authority::RefusalReason;
     match kind {
-        #[cfg(test)]
-        ContinuationKind::Loop { instance, .. } => {
-            let Some(reg) = crate::looping::global() else {
-                return;
-            };
-            let note = match why {
-                RefusalReason::Deactivated => format!(
-                    "Paused: {reason}. An administrator must reactivate that person before \
-                     this loop can resume."
-                ),
-                RefusalReason::Gone => format!(
-                    "Paused: {reason}. That person no longer exists, so this loop can never run \
-                     as them. Stop it and set a new loop as a current user."
-                ),
-            };
-            if matches!(
-                // Fenced to the claimed incarnation: the authority lookup is an
-                // await, and a stale tick must not pause a replacement loop.
-                reg.transition_for(
-                    session_key_str,
-                    instance,
-                    crate::looping::LoopStatus::Paused,
-                    Some(note.clone())
-                ),
-                crate::looping::TransitionOutcome::Applied { .. }
-            ) {
-                notify_origin(origin, format!("⏸ {note}")).await;
-            }
-        }
         ContinuationKind::Goal { .. } => {
             let Some(store) = crate::goal::global() else {
                 return;
@@ -2445,177 +2115,6 @@ pub(super) async fn halt_on_refused_authority(
                     "goal pursuit: failed to block goal after an authority refusal"),
             }
         }
-    }
-}
-
-/// What [`park_loop_on_transient_failure`] did with a failed tick, so the
-/// caller neither double-notifies nor stops a loop the park path already ended.
-#[cfg(test)]
-enum TransientPark {
-    /// Same tick re-armed; re-spawn it after `delay_ms` confirming `wake_ms`.
-    Rearmed { delay_ms: u64, wake_ms: u64 },
-    /// Handled and finished here: a cap tripped while the provider was down (the
-    /// registry stopped the loop with its reason and the user was told), or
-    /// there was no claimable loop left to park. Either way the caller must not
-    /// stop it again.
-    Ended,
-    /// Not a transient provider failure — the caller owns the verdict.
-    NotTransient,
-}
-
-/// Default park when a transient tick failure carries no `Retry-After`. Same
-/// value the goal side uses (`goal_continuation::TRANSIENT_PARK_FALLBACK_MS`):
-/// this is one question — "how long is it sane to wait out a provider the whole
-/// fallback chain just failed on" — and the two continuation kinds must not
-/// answer it differently.
-#[cfg(test)]
-const LOOP_TRANSIENT_PARK_FALLBACK_MS: u64 = 300_000;
-
-/// Ceiling on a single transient park, even when the provider's own
-/// `Retry-After` asks for more. See the goal sibling for the derivation
-/// (`providers::failover::MAX_COOLDOWN`); must stay `>=`
-/// [`LOOP_TRANSIENT_PARK_FALLBACK_MS`].
-#[cfg(test)]
-const LOOP_TRANSIENT_PARK_MAX_MS: u64 = 600_000;
-
-/// A tick run failed with something that is not a cancellation and not a busy
-/// collision. Route it by what KIND of failure it was, exactly as the goal side
-/// does: [`ExecutionError::receipt_kind`] is already the single source three
-/// user surfaces read, and its own doc records that a rate-limit or network
-/// signature at THIS layer means every provider and model in the chain was
-/// tried — so the failure is genuinely transient and "retry soon" is the right
-/// answer, not `Stopped`.
-///
-/// Stopping was a verdict on a 429: a watch loop the user set for the week died
-/// permanently on one minute of provider trouble, and `loop(action='status')`
-/// reported "Halted by an error" as if the work itself had failed.
-///
-/// The park re-uses [`crate::looping::LoopRegistry::rearm_after_interruption`] —
-/// the same atomic re-arm the busy collision takes, with the provider's own
-/// backoff instead of the fixed 30 s — so a parked tick is bounded by the two
-/// caps that already guard a re-armed tick (`exhausted` and, projected onto the
-/// retry wake, `fires_out_of_bounds`) rather than by a new set of rules.
-///
-/// **New exposure this opens.** Two paths run for the first time here:
-/// * `RearmDecision::Exhausted` is now reachable from a FAILURE, not only from
-///   a busy collision. A loop whose deadline elapsed while its provider was
-///   down now ends as "reached its time limit" — the true cause — instead of
-///   "halted by an error".
-/// * A multi-hour outage can park the SAME tick many times in a row (each park
-///   costs no iteration: the tick was counted at claim). `fires_out_of_bounds`
-///   is therefore load-bearing for the first time — it is what keeps that chain
-///   from re-arming a tick that would wake past `timeout_minutes`. A loop with
-///   NO deadline and no iteration cap left will retry for as long as the
-///   provider stays down, which is the intended reading of an unbounded loop.
-#[cfg(test)]
-async fn park_loop_on_transient_failure(
-    session_key_str: &str,
-    instance: u64,
-    error: &ExecutionError,
-    origin: Option<&OriginRoute>,
-) -> TransientPark {
-    let kind = error.receipt_kind();
-    if !kind.is_transient() {
-        return TransientPark::NotTransient;
-    }
-    let Some(reg) = crate::looping::global() else {
-        return TransientPark::NotTransient;
-    };
-    // The hint rides the flattened provider error chain, the same string the
-    // classifier above read. Bounding it is not a second answer to the goal
-    // side's question — it is literally the same function.
-    let hint = crate::providers::llm_retry::extract_retry_after_str(&format!("{error}"));
-    let delay_ms = crate::goal::pursuit::bound_transient_park_delay_ms(
-        hint,
-        LOOP_TRANSIENT_PARK_FALLBACK_MS,
-        LOOP_TRANSIENT_PARK_MAX_MS,
-    );
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_millis() as u64);
-    match reg.rearm_after_interruption_for(session_key_str, now, delay_ms, instance) {
-        crate::looping::RearmDecision::Retry { delay_ms, wake_ms } => {
-            // Deliberately NOT clearing the welded strategy: a provider outage
-            // did not invalidate the plan.
-            info!(session = %session_key_str, code = kind.code(), delay_ms,
-                "loop: transient provider failure at tick; parked for retry");
-            notify_origin(
-                origin,
-                format!(
-                    "⏸ Timer loop paused on a transient provider failure ({}); \
-                     retrying in ~{}.",
-                    kind.code(),
-                    crate::looping::types::fmt_duration_ms(delay_ms)
-                ),
-            )
-            .await;
-            TransientPark::Rearmed { delay_ms, wake_ms }
-        }
-        crate::looping::RearmDecision::Exhausted { note } => {
-            // The registry already marked the loop Stopped with `note`; mirror
-            // the other authoritative endings' cleanup and tell the user (R5).
-            clear_loop_welded_strategy(session_key_str, "transient-park cap-trip stop");
-            notify_origin(origin, format!("⏹ {note}")).await;
-            info!(session = %session_key_str, note = %note,
-                "loop: cap tripped while parking a transient failure; loop stopped");
-            TransientPark::Ended
-        }
-        crate::looping::RearmDecision::Drop => {
-            // No claimable loop left — stopped by the user, gone, or already
-            // re-claimed. Stopping it again would clobber nothing but the
-            // notice would be a false alarm, so stay silent (the goal side's
-            // `Ok(false)` arm reads the same way).
-            info!(session = %session_key_str,
-                "loop: transient tick failure but the loop is no longer claimable — dropped");
-            TransientPark::Ended
-        }
-    }
-}
-
-/// Loop sibling of [`block_goal_on_failure`]: when a clock-driven loop tick run
-/// fails (non-cancellation, non-busy, and not one of the transient provider
-/// failures [`park_loop_on_transient_failure`] parks), mark the loop `Stopped`
-/// and best-effort notify the origin channel. Without this, a failed tick left
-/// the loop a stuck `Active` in the registry that the continuation hook never
-/// re-fired (it only runs on a run's success path) — a silent stall where
-/// `loop(action='status')` lies.
-#[cfg(test)]
-pub(super) async fn stop_loop_on_failure(
-    session_key_str: &str,
-    instance: u64,
-    error: &ExecutionError,
-    origin: Option<&OriginRoute>,
-) {
-    let reason: String = format!("{error}").chars().take(300).collect();
-    let Some(reg) = crate::looping::global() else {
-        return;
-    };
-    // `transition_for` is fenced to the incarnation the failed tick was claimed
-    // for (the run is an await, so the loop may have been stopped and restarted
-    // since) and, like `transition`, refuses a move out of the terminal
-    // `Stopped`. Only a stop THIS call performed clears the strategy and
-    // notifies: a replacement loop, or one the user already stopped, gets
-    // neither a stale "halted on an error" notice nor a cleared plan. The
-    // stored reason explains the halt to loop(action='status') even for
-    // Panel-only sessions with no origin channel to receive the notice.
-    if matches!(
-        reg.transition_for(
-            session_key_str,
-            instance,
-            crate::looping::LoopStatus::Stopped,
-            Some(format!("Halted by an error: {reason}")),
-        ),
-        crate::looping::TransitionOutcome::Applied { .. }
-    ) {
-        // Mirror the tool-stop cleanup (loop_manage stop): clear the
-        // loop-welded Strategy so the stale plan neither bleeds into
-        // later turns nor blocks a future start from re-planning.
-        clear_loop_welded_strategy(session_key_str, "failure stop");
-        notify_origin(
-            origin,
-            format!("⚠️ Your timer loop halted on an error and was stopped: {reason}"),
-        )
-        .await;
     }
 }
 
@@ -2663,25 +2162,6 @@ pub(super) async fn notify_origin(origin: Option<&OriginRoute>, text: String) {
             .result
         {
             warn!(channel = %ch, error = %e, "continuation: failed to deliver origin notice");
-        }
-    }
-}
-
-/// Clear the loop-welded Strategy for a session (best-effort). Gateway-side
-/// single source for every authoritative loop ending here — cap-exhaustion
-/// stop, cap-trip during a busy rearm, and failure stop — so the stale plan
-/// neither bleeds into later plain turns of this reused session nor blocks a
-/// future `start` from re-planning. The tool-side endings (`loop stop`, and
-/// `start` claiming a fresh plan slot) clear the same key in
-/// `builtin_tools/loop_manage.rs`. Mirrors
-/// `goal_continuation::clear_goal_welded_strategy` (the continuation siblings
-/// keep parity).
-#[cfg(test)]
-pub(super) fn clear_loop_welded_strategy(session: &str, context: &str) {
-    if let Some(strat) = crate::strategy::global() {
-        if let Err(e) = strat.delete(&crate::strategy::loop_key(session)) {
-            info!(session = %session, error = %e, context,
-                "loop: failed to delete welded strategy (ignored)");
         }
     }
 }
@@ -2948,309 +2428,9 @@ mod carry_policy_metadata_tests {
 }
 
 #[cfg(test)]
-mod transient_loop_park_tests {
-    use super::*;
-    use crate::looping::types::{Cadence, LoopState, LoopStatus};
-
-    /// The registry is a process global shared by the whole test binary, so
-    /// every test here keys its own session and never enumerates.
-    fn registry() -> crate::sync_primitives::Arc<crate::looping::LoopRegistry> {
-        crate::looping::global().unwrap_or_else(|| {
-            crate::looping::init_global(crate::sync_primitives::Arc::new(
-                crate::looping::LoopRegistry::default(),
-            ));
-            crate::looping::global().expect("loop registry installed")
-        })
-    }
-
-    fn now_ms() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64)
-    }
-
-    /// A claimed tick that has already fired: `confirm_fire` clears the pending
-    /// marker before the run executes, which is the state every tick failure
-    /// lands in.
-    /// The incarnation a claimed tick of `session` would carry.
-    fn inst_of(session: &str) -> u64 {
-        registry().get(session).expect("loop registered").instance
-    }
-
-    fn fired_tick(session: &str) -> LoopState {
-        LoopState::new(
-            session,
-            "watch CI",
-            Cadence::Fixed {
-                interval_ms: 300_000,
-            },
-            now_ms(),
-        )
-        .spent_iteration()
-        .with_pending_tick(None)
-    }
-
-    fn rate_limited() -> ExecutionError {
-        ExecutionError::Failed(
-            "flow: harness: llm error: Rate limit error: Anthropic API rate limited (429); \
-             retry after 60 seconds"
-                .to_string(),
-        )
-    }
-
-    /// Before this arm existed ANY non-cancellation error was a verdict: one
-    /// 429 marked a week-long watch loop `Stopped` forever and pushed "halted
-    /// on an error". The classifier that says otherwise was already in the
-    /// crate — `ExecutionError::receipt_kind`.
-    #[tokio::test]
-    async fn a_rate_limited_tick_parks_the_loop_instead_of_stopping_it() {
-        let reg = registry();
-        let session = "transient-park/rate-limited";
-        reg.put(fired_tick(session));
-
-        let (delay_ms, wake_ms) =
-            match park_loop_on_transient_failure(session, inst_of(session), &rate_limited(), None)
-                .await
-            {
-                TransientPark::Rearmed { delay_ms, wake_ms } => (delay_ms, wake_ms),
-                _ => panic!("a 429 is transient — the tick must be re-armed, not judged"),
-            };
-        assert_eq!(
-            delay_ms, 60_000,
-            "the provider's own Retry-After decides the wait"
-        );
-
-        let state = reg.get(session).expect("the loop must still be registered");
-        assert_eq!(
-            state.status,
-            LoopStatus::Active,
-            "a transient provider failure pauses a loop, it does not end it"
-        );
-        assert_eq!(
-            state.pending_tick_wake_ms,
-            Some(wake_ms),
-            "the re-armed tick must be pending, or nothing wakes it"
-        );
-        assert!(
-            state.stop_reason.is_none(),
-            "nothing stopped, so nothing may claim a stop reason"
-        );
-        assert_eq!(
-            state.iterations_used, 1,
-            "a park costs no iteration — the tick was already counted at claim"
-        );
-    }
-
-    /// The other half: a genuine failure must still stop the loop. Only the two
-    /// transient buckets get a park.
-    #[tokio::test]
-    async fn a_non_transient_failure_is_left_to_the_caller_to_stop() {
-        let reg = registry();
-        let session = "transient-park/hard-failure";
-        reg.put(fired_tick(session));
-
-        let outcome = park_loop_on_transient_failure(
-            session,
-            inst_of(session),
-            &ExecutionError::Failed("tool 'shell' is not registered for this agent".to_string()),
-            None,
-        )
-        .await;
-        assert!(
-            matches!(outcome, TransientPark::NotTransient),
-            "an unclassified failure is a verdict the caller owns"
-        );
-        let state = reg.get(session).expect("still registered");
-        assert_eq!(
-            state.status,
-            LoopStatus::Active,
-            "the park path must not touch a loop it declined to handle"
-        );
-        assert_eq!(state.pending_tick_wake_ms, None, "and must not re-arm it");
-    }
-
-    /// G11 — a spend-ceiling denial must not park a loop for automatic
-    /// retry: the ceiling does not lift until the period resets, so parking
-    /// it would spin the same tick against the same wall forever. Unlike a
-    /// genuine provider hiccup, a park here would cost NO iteration
-    /// (`a_rate_limited_tick_parks_the_loop_instead_of_stopping_it` proves
-    /// that's true even for the transient buckets), so nothing would ever
-    /// bound the retry count — an infinite billing-denial loop, not a
-    /// bounded one.
-    #[tokio::test]
-    async fn a_spend_exhausted_failure_is_left_to_the_caller_to_stop() {
-        let reg = registry();
-        let session = "transient-park/spend-exhausted";
-        reg.put(fired_tick(session));
-
-        let outcome = park_loop_on_transient_failure(
-            session,
-            inst_of(session),
-            &ExecutionError::SpendExhausted {
-                limit: crate::spend::Limit::Total,
-                reset_ms: 1_000,
-            },
-            None,
-        )
-        .await;
-        assert!(
-            matches!(outcome, TransientPark::NotTransient),
-            "a spend ceiling denial is terminal, not a provider hiccup to retry"
-        );
-        let state = reg.get(session).expect("still registered");
-        assert_eq!(state.status, LoopStatus::Active);
-        assert_eq!(state.pending_tick_wake_ms, None, "must not be re-armed");
-    }
-
-    /// The new exposure surface: `Exhausted` now enters from the FAILURE arm.
-    /// A loop whose wall-clock bound elapsed while the provider was down ends
-    /// with the true cause ("time limit"), and the caller must not then stop it
-    /// a second time with "halted by an error".
-    #[tokio::test]
-    async fn a_park_past_the_wall_clock_bound_ends_with_the_deadline_reason() {
-        let reg = registry();
-        let session = "transient-park/deadline";
-        let now = now_ms();
-        reg.put(fired_tick(session).with_deadline_ms(Some(now + 1_000)));
-
-        let outcome =
-            park_loop_on_transient_failure(session, inst_of(session), &rate_limited(), None).await;
-        assert!(
-            matches!(outcome, TransientPark::Ended),
-            "the registry already stopped it; a second stop would contradict the notice"
-        );
-        let state = reg.get(session).expect("still registered");
-        assert_eq!(state.status, LoopStatus::Stopped);
-        let reason = state.stop_reason.unwrap_or_default();
-        assert!(
-            reason.contains("time limit"),
-            "the binding bound is the deadline, not the error: {reason}"
-        );
-    }
-
-    /// A loop the user stopped while the failing tick was in flight must not be
-    /// resurrected by the park — and must not draw a "paused, retrying" notice
-    /// for something that is over.
-    #[tokio::test]
-    async fn a_stopped_loop_is_never_re_armed_by_a_park() {
-        let reg = registry();
-        let session = "transient-park/user-stopped";
-        reg.put(fired_tick(session).with_status(LoopStatus::Stopped));
-
-        let outcome =
-            park_loop_on_transient_failure(session, inst_of(session), &rate_limited(), None).await;
-        assert!(matches!(outcome, TransientPark::Ended));
-        let state = reg.get(session).expect("still registered");
-        assert_eq!(state.status, LoopStatus::Stopped);
-        assert_eq!(state.pending_tick_wake_ms, None);
-    }
-}
-
-#[cfg(test)]
 mod fire_authority_tests {
     use super::*;
-    use crate::looping::types::{Cadence, LoopState, LoopStatus};
     use std::collections::HashMap;
-
-    fn registry() -> crate::sync_primitives::Arc<crate::looping::LoopRegistry> {
-        crate::looping::global().unwrap_or_else(|| {
-            crate::looping::init_global(crate::sync_primitives::Arc::new(
-                crate::looping::LoopRegistry::default(),
-            ));
-            crate::looping::global().expect("loop registry installed")
-        })
-    }
-
-    fn now_ms() -> u64 {
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64)
-    }
-
-    /// The shape every tick is in at the gate: claimed (iteration spent),
-    /// confirmed (pending cleared).
-    /// The incarnation a claimed tick of `session` would carry.
-    fn inst_of(session: &str) -> u64 {
-        registry().get(session).expect("loop registered").instance
-    }
-
-    fn fired_tick(session: &str) -> LoopState {
-        LoopState::new(
-            session,
-            "watch CI",
-            Cadence::Fixed {
-                interval_ms: 300_000,
-            },
-            now_ms(),
-        )
-        .spent_iteration()
-        .with_pending_tick(None)
-    }
-
-    /// A refused loop is PAUSED, not stopped: every cap, tick count, prompt
-    /// and cadence survives, so an administrator reactivating the person
-    /// plus `loop(action='resume')` brings it back.
-    #[tokio::test]
-    async fn a_refused_loop_tick_pauses_the_loop_with_the_reason() {
-        let reg = registry();
-        let session = "fire-authority/refused-loop";
-        reg.put(fired_tick(session));
-
-        halt_on_refused_authority(
-            ContinuationKind::Loop {
-                wake_ms: 0,
-                instance: reg.get(session).expect("seeded").instance,
-            },
-            session,
-            crate::scope::authority::RefusalReason::Deactivated,
-            "principal deactivated",
-            None,
-        )
-        .await;
-
-        let state = reg.get(session).expect("still registered");
-        assert_eq!(state.status, LoopStatus::Paused);
-        assert!(
-            state
-                .stop_reason
-                .as_deref()
-                .is_some_and(|r| r.contains("principal deactivated")),
-            "the reason must be on the row: {:?}",
-            state.stop_reason
-        );
-        assert!(
-            state
-                .stop_reason
-                .as_deref()
-                .is_some_and(|r| r.contains("reactivate")),
-            "a deactivated person's remedy is reactivation: {:?}",
-            state.stop_reason
-        );
-    }
-
-    /// R-a: "authority unknown" re-arms the SAME claimed tick — no iteration
-    /// spent, pending re-stamped inside the stale grace.
-    #[tokio::test]
-    async fn an_unknown_authority_rearms_the_same_tick_without_spending_one() {
-        let reg = registry();
-        let session = "fire-authority/unknown-loop";
-        reg.put(fired_tick(session));
-        let used_before = reg.get(session).unwrap().iterations_used;
-
-        let (delay_ms, wake_ms) =
-            rearm_loop_after_busy(session, inst_of(session), None, "authority unknown")
-                .await
-                .expect("an Active, confirmed tick must re-arm");
-
-        let state = reg.get(session).unwrap();
-        assert_eq!(state.status, LoopStatus::Active);
-        assert_eq!(
-            state.iterations_used, used_before,
-            "no second iteration may be spent"
-        );
-        assert_eq!(state.pending_tick_wake_ms, Some(wake_ms));
-        assert_eq!(delay_ms, 30_000);
-    }
 
     /// Bob (member) continuing his own turn in Alice's (admin) room: the
     /// policy map `carry_policy_metadata` hands a continuation.
