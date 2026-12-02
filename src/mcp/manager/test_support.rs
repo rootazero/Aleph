@@ -212,7 +212,7 @@ async fn provider_handle_clones_share_shutdown_and_event_subscription() {
 
 #[tokio::test]
 async fn stop_distinguishes_a_cold_definition_from_a_missing_server() {
-    let manager = ManagerFixture::new([server_config("configured")]);
+    let manager = ManagerFixture::new([server_config("configured").with_auto_start(true)]);
 
     assert!(manager.handle.stop_server("missing").await.is_err());
     manager.handle.stop_server("configured").await.unwrap();
