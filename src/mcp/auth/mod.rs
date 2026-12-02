@@ -9,7 +9,7 @@
 //! - **Callback** ([`CallbackServer`]): Authorization code callback server
 //!
 //! Wiring: [`stored_bearer_token`] is consulted by
-//! `McpClient::start_remote_server` to inject `Authorization` headers from
+//! Core provider credentials to supply `Authorization` headers from
 //! stored tokens; the interactive flow is driven by the `mcp_login` builtin
 //! tool (see `crate::builtin_tools::mcp_login`).
 //!

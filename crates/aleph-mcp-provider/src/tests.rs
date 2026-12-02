@@ -503,6 +503,11 @@ async fn streamable_http_session_sse_reply_auth_refresh_and_preflight() {
     pipe.revision(&key, 1).await;
     assert_catalog(&pipe.snapshot(&key).await, 1, 1);
     assert_tool(
+        pipe.request(call(&key, "fixture:tool-1-1", "multiline-sse"))
+            .await,
+        "fixture tool result",
+    );
+    assert_tool(
         pipe.request(call(&key, "fixture:tool-1-1", "change")).await,
         "fixture tool result",
     );
@@ -781,6 +786,35 @@ async fn default_policy_rejects_loopback_before_dispatch() {
             diagnosis: Diagnosis::Unauthorized
         }
     );
+    pipe.shutdown().await;
+}
+
+#[tokio::test]
+async fn preflight_rejects_loopback_and_url_credentials_without_echoing_them() {
+    let mut pipe = Pipe::new(SsrfPolicy::default()).await;
+    for (url, diagnosis) in [
+        (
+            "http://127.0.0.1:1/mcp?api_key=secret",
+            Diagnosis::PreflightFailed,
+        ),
+        (
+            "https://user:secret@example.test/mcp?api_key=secret",
+            Diagnosis::InvalidRequest,
+        ),
+    ] {
+        let error = pipe
+            .request(Request::Preflight {
+                target: PreflightTarget::Remote {
+                    key: key(1),
+                    url: url.into(),
+                    headers: AccessHeaders::default(),
+                },
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error, WireFailure::NotDispatched { diagnosis });
+        assert!(!error.to_string().contains("secret"));
+    }
     pipe.shutdown().await;
 }
 

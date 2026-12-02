@@ -1,24 +1,17 @@
 //! A tool handler preserves the MCP binding and the remote dispatch outcome.
 
-#[cfg(test)]
-use crate::sync_primitives::Arc;
-
 use aleph_mcp_provider_ipc::{Diagnosis, WireFailure};
 use async_trait::async_trait;
 use serde_json::Value;
 
-#[cfg(test)]
-use crate::error::AlephError;
 use crate::extension::plugin_target::PluginAccess;
-use crate::mcp::manager::McpConnection;
-#[cfg(test)]
-use crate::mcp::McpClient;
+use crate::mcp::manager::McpBinding;
 use crate::session::events::{ToolOutput, ToolOutputMetadata};
 use crate::tools::handlers::ToolHandler;
 use crate::tools::service::{ToolDefinition, ToolDefinitionMetadata, ToolError, ToolSource};
 
 pub struct McpHandler {
-    binding: McpConnection,
+    binding: McpBinding,
     server_id: String,
     tool_name: String,
     description: String,
@@ -36,25 +29,8 @@ pub struct McpHandler {
 }
 
 impl McpHandler {
-    #[cfg(test)]
-    pub fn new(
-        client: Arc<McpClient>,
-        server_id: String,
-        tool_name: String,
-        description: String,
-        input_schema: Value,
-    ) -> Self {
-        Self::from_binding(
-            McpConnection::Legacy(client),
-            server_id,
-            tool_name,
-            description,
-            input_schema,
-        )
-    }
-
     pub(crate) fn from_binding(
-        binding: McpConnection,
+        binding: McpBinding,
         server_id: String,
         tool_name: String,
         description: String,
@@ -109,7 +85,7 @@ impl McpHandler {
     /// Gemini accept the same alphabet).
     ///
     /// `tool_name` arrives in the manager's namespaced form
-    /// (`{server}:{tool}` — see `McpServerConnection::refresh_tools`); the
+    /// (`{server}:{tool}`, from the binding catalog); the
     /// redundant prefix is stripped before composing so the LLM never sees
     /// `server__server:tool`, and any residual unsafe character (`:`, `.`,
     /// unicode) is mapped to `_`.
@@ -211,45 +187,14 @@ impl ToolHandler for McpHandler {
             });
         }
         let access = PluginAccess::for_run();
-        #[cfg(test)]
-        if matches!(&self.binding, McpConnection::Legacy(_)) && is_project_server(&self.server_id) {
-            let authorized =
-                crate::extension::mcp_config::owning_plugin_of_server_id(&self.server_id)
-                    .and_then(|owner| {
-                        crate::extension::try_extension_manager()?.plugin_scope_key(owner)
-                    })
-                    .is_some_and(|scope| access.allows(&scope));
-            if !authorized {
-                return Err(ToolError::NotFound {
-                    name: self.qualified_name(),
-                });
-            }
-        }
-        let result = match &self.binding {
-            #[cfg(test)]
-            McpConnection::Legacy(client) => client
-                .call_tool(&self.tool_name, input)
-                .await
-                .map_err(|error| map_mcp_error(self.qualified_name(), error)),
-            McpConnection::Provider(binding) => binding
-                .call_tool(&access, &self.tool_name, input)
-                .await
-                .map_err(|error| map_provider_error(self.qualified_name(), error)),
-        }?;
-        if result.success {
-            return Ok(ToolOutput {
-                value: result.content,
-                metadata: ToolOutputMetadata::default(),
-            });
-        }
-        let error = result.error.filter(|message| !message.is_empty());
-        Err(ToolError::Execution {
-            name: self.qualified_name(),
-            cause: crate::mcp::redact_mcp_error(
-                error
-                    .as_deref()
-                    .unwrap_or("MCP tool returned failure without message"),
-            ),
+        let result = self
+            .binding
+            .call_tool(&access, &self.tool_name, input)
+            .await
+            .map_err(|error| map_provider_error(self.qualified_name(), error))?;
+        Ok(ToolOutput {
+            value: result.content,
+            metadata: ToolOutputMetadata::default(),
         })
     }
 
@@ -314,57 +259,26 @@ pub(crate) fn map_provider_error(name: String, error: WireFailure) -> ToolError 
     }
 }
 
-/// Map an `AlephError` from a tools/call roundtrip into a `ToolError`.
-///
-/// Transport-like variants (network, I/O, timeouts) are marked retryable via
-/// `ToolError::Transport` / `ToolError::Timeout`. Everything else — including
-/// MCP protocol errors — is an `Execution` failure.
-///
-/// Free-text `cause` strings are passed through [`crate::mcp::redact_mcp_error`]
-/// so a server that echoes back a secret-bearing argument or URL cannot leak
-/// it into conversation history.
-#[cfg(test)]
-fn map_mcp_error(name: String, err: AlephError) -> ToolError {
-    match err {
-        AlephError::NetworkError { message, .. } => ToolError::Transport {
-            name,
-            cause: crate::mcp::redact_mcp_error(&message),
-        },
-        AlephError::IoError(msg) => ToolError::Transport {
-            name,
-            cause: crate::mcp::redact_mcp_error(&msg),
-        },
-        AlephError::McpTimeout => ToolError::Timeout {
-            name,
-            elapsed_ms: 0, // concrete latency not surfaced by this variant
-        },
-        AlephError::Timeout { .. } => ToolError::Timeout {
-            name,
-            elapsed_ms: 0,
-        },
-        AlephError::McpToolNotFound(tool) => ToolError::NotFound { name: tool },
-        // Surface schema-violation prose (whether ours or relayed from the
-        // MCP server) as a fixable validation failure so the LLM can rewrite
-        // and retry on its next turn.
-        AlephError::Validation(cause) => ToolError::ValidationFailed {
-            name,
-            cause: crate::mcp::redact_mcp_error(&cause),
-        },
-        other => ToolError::Execution {
-            name,
-            cause: crate::mcp::redact_mcp_error(&other.to_string()),
-        },
-    }
-}
-
-// =============================================================================
-// Tests
-// =============================================================================
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::manager::test_support::unready_binding;
     use serde_json::json;
+
+    fn test_handler(
+        server_id: String,
+        name: String,
+        description: String,
+        input: Value,
+    ) -> McpHandler {
+        McpHandler::from_binding(
+            unready_binding(&server_id),
+            server_id,
+            name,
+            description,
+            input,
+        )
+    }
 
     /// The ownership test is derived from the handler's own key: whatever
     /// `qualified_name` produces for a server, that server owns — and nothing
@@ -372,8 +286,7 @@ mod tests {
     #[test]
     fn a_tool_key_belongs_to_the_server_whose_handler_made_it() {
         let server = crate::extension::mcp_config::plugin_server_id("my-plug", "my_srv");
-        let key = McpHandler::new(
-            Arc::new(McpClient::new()),
+        let key = test_handler(
             server.clone(),
             "do_thing".into(),
             String::new(),
@@ -395,9 +308,7 @@ mod tests {
 
     #[test]
     fn qualified_name_uses_double_underscore() {
-        let client = Arc::new(McpClient::new());
-        let h = McpHandler::new(
-            client,
+        let h = test_handler(
             "time_server".into(),
             "get_time".into(),
             "returns current time".into(),
@@ -408,10 +319,8 @@ mod tests {
 
     #[test]
     fn definition_projects_source_and_schema() {
-        let client = Arc::new(McpClient::new());
         let schema = json!({"type": "object", "properties": {"tz": {"type": "string"}}});
-        let h = McpHandler::new(
-            client,
+        let h = test_handler(
             "time_server".into(),
             "get_time".into(),
             "desc".into(),
@@ -434,9 +343,7 @@ mod tests {
         // Production registration receives the manager's namespaced name
         // ("server:tool"); the qualified form must not double-prefix or
         // leak the provider-invalid colon.
-        let client = Arc::new(McpClient::new());
-        let h = McpHandler::new(
-            client,
+        let h = test_handler(
             "github".into(),
             "github:create_issue".into(),
             "d".into(),
@@ -447,9 +354,7 @@ mod tests {
 
     #[test]
     fn qualified_name_sanitizes_unsafe_chars_and_truncates() {
-        let client = Arc::new(McpClient::new());
-        let h = McpHandler::new(
-            client,
+        let h = test_handler(
             "svr".into(),
             "other:tool.v2".into(), // foreign prefix is NOT stripped, only sanitized
             "d".into(),
@@ -463,29 +368,15 @@ mod tests {
 
     #[test]
     fn with_flags_projects_into_definition_metadata() {
-        let client = Arc::new(McpClient::new());
-        let h = McpHandler::new(
-            client,
-            "svr".into(),
-            "read_thing".into(),
-            "d".into(),
-            json!({}),
-        )
-        .with_flags(true, true, false);
+        let h = test_handler("svr".into(), "read_thing".into(), "d".into(), json!({}))
+            .with_flags(true, true, false);
         let def = h.definition();
         assert!(def.metadata.concurrent_safe);
         assert!(def.metadata.idempotent);
         assert!(!def.metadata.requires_approval);
 
-        let client = Arc::new(McpClient::new());
-        let destructive = McpHandler::new(
-            client,
-            "svr".into(),
-            "drop_db".into(),
-            "d".into(),
-            json!({}),
-        )
-        .with_flags(false, false, true);
+        let destructive = test_handler("svr".into(), "drop_db".into(), "d".into(), json!({}))
+            .with_flags(false, false, true);
         assert!(destructive.definition().metadata.requires_approval);
         assert!(!destructive.definition().metadata.concurrent_safe);
     }
@@ -495,14 +386,8 @@ mod tests {
         use crate::tools::concurrency::ConcurrencyClaim;
         for (idempotent, read_only) in [(false, false), (true, false), (false, true), (true, true)]
         {
-            let handler = McpHandler::new(
-                Arc::new(McpClient::new()),
-                "svr".into(),
-                "claim_fixture".into(),
-                "d".into(),
-                json!({}),
-            )
-            .with_flags(idempotent, read_only, false);
+            let handler = test_handler("svr".into(), "claim_fixture".into(), "d".into(), json!({}))
+                .with_flags(idempotent, read_only, false);
             let expected = if idempotent && read_only {
                 ConcurrencyClaim::Shared
             } else {
@@ -527,70 +412,98 @@ mod tests {
     }
 
     #[test]
-    fn map_mcp_error_network_is_transport() {
-        let err = AlephError::NetworkError {
-            message: "connection reset".into(),
-            suggestion: None,
-        };
-        match map_mcp_error("s__t".into(), err) {
-            ToolError::Transport { name, cause } => {
-                assert_eq!(name, "s__t");
-                assert!(cause.contains("connection reset"));
-            }
-            other => panic!("expected Transport, got {other:?}"),
+    fn provider_dispatch_failure_preserves_retry_and_validation_classification() {
+        for diagnosis in [Diagnosis::TransportLost, Diagnosis::Transient] {
+            assert!(matches!(
+                map_provider_error("s__t".into(), WireFailure::NotDispatched { diagnosis }),
+                ToolError::Transport { .. }
+            ));
         }
-    }
-
-    #[test]
-    fn map_mcp_error_io_is_transport() {
-        let err = AlephError::IoError("stream closed".into());
-        assert!(matches!(
-            map_mcp_error("s__t".into(), err),
-            ToolError::Transport { .. }
-        ));
-    }
-
-    #[test]
-    fn map_mcp_error_timeout_is_timeout() {
-        assert!(matches!(
-            map_mcp_error("s__t".into(), AlephError::McpTimeout),
-            ToolError::Timeout { .. }
-        ));
-    }
-
-    #[test]
-    fn map_mcp_error_tool_not_found_is_not_found() {
-        let err = AlephError::McpToolNotFound("missing".into());
-        match map_mcp_error("s__t".into(), err) {
-            ToolError::NotFound { name } => assert_eq!(name, "missing"),
-            other => panic!("expected NotFound, got {other:?}"),
-        }
-    }
-
-    #[test]
-    fn map_mcp_error_other_is_execution() {
-        let err = AlephError::Other {
-            message: "boom".into(),
-            suggestion: None,
-        };
-        match map_mcp_error("s__t".into(), err) {
-            ToolError::Execution { name, cause } => {
-                assert_eq!(name, "s__t");
-                assert!(cause.contains("boom"));
-            }
-            other => panic!("expected Execution, got {other:?}"),
+        for (diagnosis, expected) in [
+            (Diagnosis::TimedOut, "timeout"),
+            (Diagnosis::ConnectionUnavailable, "missing"),
+            (Diagnosis::InvalidRequest, "validation"),
+            (Diagnosis::Cancelled, "execution"),
+        ] {
+            let error = map_provider_error("s__t".into(), WireFailure::NotDispatched { diagnosis });
+            assert_eq!(
+                match error {
+                    ToolError::Timeout { .. } => "timeout",
+                    ToolError::NotFound { .. } => "missing",
+                    ToolError::ValidationFailed { .. } => "validation",
+                    ToolError::Execution { .. } => "execution",
+                    other => panic!("unexpected tool error: {other:?}"),
+                },
+                expected
+            );
         }
     }
 
     #[tokio::test]
-    async fn invoke_tool_not_registered_returns_execution_mapped_from_not_found() {
-        // Empty McpClient: call_tool on unknown tool yields
-        // AlephError::McpToolNotFound, which map_mcp_error routes to NotFound.
-        let client = Arc::new(McpClient::new());
-        let h = McpHandler::new(client, "svr".into(), "ghost".into(), "d".into(), json!({}));
+    async fn invoke_routes_qualified_tool_and_arguments_through_the_typed_session() {
+        use crate::mcp::manager::test_support::{server_config, ManagerFixture};
+        use aleph_mcp_provider_ipc::{CoreFrame, Request, Response};
+
+        let manager = ManagerFixture::new([server_config("fixture")]);
+        let mut fixture = manager.connect("fixture", std::time::Duration::from_secs(2));
+        let mut snapshot = fixture.empty_snapshot(1);
+        let tool = crate::mcp::McpTool {
+            name: "fixture:inspect".into(),
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+            requires_confirmation: false,
+            read_only: false,
+            idempotent: false,
+        };
+        snapshot.tools.push(tool);
+        let key = snapshot.key.clone();
+        fixture.commit(snapshot);
+        let handler = McpHandler::from_binding(
+            fixture.binding.clone(),
+            "fixture".into(),
+            "inspect".into(),
+            String::new(),
+            json!({}),
+        );
+        let arguments = json!({"path": "document"});
+        let content = json!([{"type": "text", "text": "typed result"}]);
+        let response = async {
+            let Some(CoreFrame::Request {
+                id,
+                request:
+                    Request::CallTool {
+                        key: actual,
+                        name,
+                        arguments: input,
+                    },
+            }) = fixture.outgoing.recv().await
+            else {
+                panic!("expected the typed CallTool request");
+            };
+            assert_eq!(actual, key);
+            assert_eq!(name, "fixture:inspect");
+            assert_eq!(input, arguments);
+            fixture.session().reply_for_test(
+                id,
+                Ok(Response::CallTool {
+                    content: content.clone(),
+                }),
+            );
+        };
+        let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(3), async {
+            tokio::join!(handler.invoke(arguments.clone()), response)
+        })
+        .await
+        .expect("typed invocation completes");
+        assert_eq!(result.unwrap().value, content);
+    }
+
+    #[tokio::test]
+    async fn invoking_an_unavailable_binding_reports_the_qualified_tool_name() {
+        let h = test_handler("svr".into(), "ghost".into(), "d".into(), json!({}));
         let err = h.invoke(json!({})).await.expect_err("should fail");
         match err {
-            ToolError::NotFound { name } => assert_eq!(name, "ghost"),
+            ToolError::NotFound { name } => assert_eq!(name, "svr__ghost"),
             other => panic!("expected NotFound, got {other:?}"),
         }
     }
