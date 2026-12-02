@@ -160,10 +160,11 @@ select_provider() {
 install_main() {
   set -euo pipefail
   local repo="${ALEPH_REPO:-rootazero/Aleph}" tag="${ALEPH_VERSION:-latest}"
-  local platform triple base resolved dest work server revision
+  local platform triple base resolved dest work server revision explicit_tag=0
   local manifest_revision server_hash helper helper_hash file extra os arch ancestor
   local kind protocol checksum last_kind=-1 computer_use=0 webhook=0 mcp=0 index position
   local -a fields kinds hashes ordered_kinds=(terminal computer-use webhook graph a2a feishu browser skills mcp)
+  if [ "$tag" != latest ]; then explicit_tag=1; fi
   os="$(uname -s)"
   arch="$(uname -m)"
   case "$os-$arch" in
@@ -230,7 +231,28 @@ install_main() {
         mcp) mcp=1 ;;
       esac
     done
-    [[ ${kinds[1]} == terminal && $webhook == 1 && $mcp == 1 ]] || install_fail "missing terminal, webhook, or MCP checksum entry"
+    [[ ${kinds[1]} == terminal && $webhook == 1 ]] || install_fail "missing terminal or webhook checksum entry"
+    if [[ $mcp != 1 ]]; then
+      if (( explicit_tag )); then
+        local source_status source_url
+        source_url="https://raw.githubusercontent.com/$repo/$tag/crates/aleph-mcp-provider-ipc/src/lib.rs"
+        if ! source_status="$(curl -sS -o "$work/mcp-provider-ipc.rs" -w '%{http_code}' "$source_url")"; then
+          install_fail "could not inspect MCP IPC source at pinned release $tag"
+        fi
+        case "$source_status" in
+          404) ;; # The pinned source predates the MCP provider.
+          200)
+            grep -Eq '^pub const PROTOCOL_VERSION: u16 = [1-9][0-9]*;$' "$work/mcp-provider-ipc.rs" &&
+              grep -Fq 'pub const PROVIDER_ID: &str = "aleph-mcp-provider";' "$work/mcp-provider-ipc.rs" ||
+              install_fail "unrecognized MCP IPC source at pinned release $tag"
+            install_fail "pinned release $tag has MCP source but omits its checksum entry"
+            ;;
+          *) install_fail "could not establish MCP support at pinned release $tag (HTTP $source_status)" ;;
+        esac
+      else
+        install_fail "latest release metadata is missing the MCP checksum entry"
+      fi
+    fi
     if [[ $computer_use == 1 && $platform == macos-aarch64 ]]; then
       read -r helper_hash file extra && [[ $file == "$helper" && -z $extra && $helper_hash =~ ^[0-9a-f]{64}$ ]] ||
         install_fail "invalid bridge checksum entry"

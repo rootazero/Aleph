@@ -35,7 +35,7 @@ def verify(installation, assets, triple):
     revision, *protocols = settings.split()
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', revision) or len(revision) > 128:
         raise ValueError('Invalid release revision')
-    kinds = ('terminal', 'computer-use', 'webhook', 'graph', 'a2a', 'feishu', 'browser', 'skills')
+    kinds = ('terminal', 'computer-use', 'webhook', 'graph', 'a2a', 'feishu', 'browser', 'skills', 'mcp')
     helper_entry = provider_entries.pop() if triple == 'aarch64-apple-darwin' and provider_entries else None
     if (triple == 'aarch64-apple-darwin' and helper_entry is None
             or not 4 <= len(protocols) <= len(kinds) or len(protocols) != len(provider_entries)):
@@ -47,7 +47,8 @@ def verify(installation, assets, triple):
 
     def verify_binary(name, root, entry):
         digest, asset = entry.split()
-        if asset != f'{name}-{triple}{suffix}' or sha256(assets / asset) != digest:
+        asset_path = assets / asset
+        if asset != f'{name}-{triple}{suffix}' or not asset_path.is_file() or sha256(asset_path) != digest:
             raise ValueError(f'Invalid release asset or digest for {name}')
         installed = root / f'{name}{suffix}'
         if sha256(installed) != digest:
