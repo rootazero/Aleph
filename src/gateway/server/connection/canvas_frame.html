@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Canvas HTML frame</title>
+  <style>html,body,iframe{border:0;margin:0;width:100%;height:100%;display:block;overflow:hidden}</style>
+</head>
+<body>
+  <iframe id="content" title="Canvas HTML content" sandbox="allow-scripts" referrerpolicy="no-referrer"></iframe>
+  <script>
+    const content = document.getElementById('content');
+    function receive(event) {
+      if (parent === window || event.source !== parent || event.origin !== location.origin ||
+          typeof event.data !== 'string' || event.data.length > MAX_CANVAS_FRAME_CHARS) return;
+      removeEventListener('message', receive);
+      content.srcdoc = event.data;
+    }
+    addEventListener('message', receive);
+  </script>
+</body>
+</html>

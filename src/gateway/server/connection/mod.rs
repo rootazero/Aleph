@@ -417,6 +417,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
     aleph_protocol::pty::PTY_SCREEN_TOPIC,
     aleph_protocol::pty::PTY_EXIT_TOPIC,
+    aleph_protocol::canvas::TOPIC,
     "connection.warning",
 ];
 

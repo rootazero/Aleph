@@ -690,6 +690,8 @@ export async function createHost(player, env = globalThis) {
       switch (name) {
         case "aleph.appSurface":
           return Promise.resolve("panel");
+        case "aleph.canvasFrameOrigin":
+          return Promise.resolve(location.origin);
         case "aleph.rpc":
           return rpc(data);
         case "aleph.pair":

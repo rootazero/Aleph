@@ -1,24 +1,53 @@
-import { Canvas, cleanup, Image, Path2D, Picker, signal, Text, View, type CanvasRenderingContext2D, type GestureResponderEvent } from "nsh";
+import { Canvas, cleanup, host, Image, Path2D, Picker, platform, signal, Text, View, WebView, type CanvasRenderingContext2D, type GestureResponderEvent, type WebViewProps, type WebViewRef } from "nsh";
 import { Button, Input } from "nsh/base";
 import { CanvasModel } from "aleph/panel";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
-import { encodeBase64 } from "./draftAttachments";
+import { encodeBase64, MAX_ATTACHMENT_BYTES, MAX_ATTACHMENT_COUNT } from "./draftAttachments";
+
+export type CanvasAttachment = { name: string; mime_type: string; data: string };
+export type CanvasSendResult = "sent" | "refused" | "unknown";
 
 type Shape = {
   id: string; type: string; x: number; y: number; w: number; h: number; z: string;
   text?: string; title?: string; form?: string; d?: string; closed?: boolean; asset_id?: string;
   natural_w?: number; natural_h?: number;
   points?: [number, number, number][];
+  prompt?: string; reference_asset_ids?: string[]; status?: "draft" | "pending" | "done" | "failed";
 };
 type Document = { canvas: { id: string; title: string; revision: number; shapes: Shape[] } };
 type AssetChunk = { mime_type: string; data: string; offset: number; next_offset: number; size: number };
 type UploadResult = { next_offset: number; asset_id: string | null };
-type AssetLimits = { chunk: number; uploadChunk: number; max: number; images: [string, string][] };
+type AssetLimits = { chunk: number; uploadChunk: number; max: number; htmlMax: number; images: [string, string][] };
+type CanvasAsset = { kind: "html" | "image"; id: string };
 type Batch = { canvas_id: string; base_revision: number; ops: unknown[] };
 
 type Drag = { shape: Shape; x: number; y: number };
 
+function sandboxedFrame(html: string) {
+  const restrictions = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data:; base-uri 'none'; form-action 'none'";
+  const content = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${restrictions}">${html}`
+    .replaceAll("&", "&amp;").replaceAll('"', "&quot;").replaceAll("<", "&lt;");
+  return `<!doctype html><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="${restrictions}; frame-src about:"><style>html,body,iframe{border:0;margin:0;width:100%;height:100%;display:block;overflow:hidden}</style><iframe title="Canvas HTML content" sandbox="allow-scripts" referrerpolicy="no-referrer" srcdoc="${content}"></iframe>`;
+}
+
+function CanvasHtmlFrame(props: { html: string; style: NonNullable<WebViewProps["style"]> }) {
+  if (platform.os !== "web") {
+    return <WebView html={sandboxedFrame(props.html)} incognito accessibilityLabel="Canvas HTML frame" style={props.style} />;
+  }
+  const origin = signal<string | null>(null);
+  let mounted = true;
+  let view: WebViewRef | undefined;
+  cleanup(() => { mounted = false; });
+  void host.call<string>("aleph.canvasFrameOrigin", null).then(value => {
+    if (mounted && value) origin.set(value);
+  }).catch(() => {});
+  return <If when={origin()}>
+    <WebView src={`${origin()}/v1/canvas-frame`} allowOrigin={origin() ?? undefined}
+      incognito accessibilityLabel="Canvas HTML frame" style={props.style}
+      ref={value => { view = value; }} onLoad={() => view?.postMessage(props.html)} />
+  </If>;
+}
 
 function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean, image?: string) {
   const { x, y, w, h } = shape;
@@ -65,13 +94,22 @@ function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean
   }
 }
 
-export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): void }) {
+export function CanvasEditor(props: {
+  canvasId: string;
+  sdk: PanelSdk;
+  canSend(): boolean;
+  send(message: string, attachments: CanvasAttachment[]): Promise<CanvasSendResult>;
+  close(): void;
+}) {
   const model = new CanvasModel();
   const document = signal<Document | null>(null);
-  const images = signal(new Map<string, string>());
-  const failedImages = signal(new Set<string>());
+  const assets = signal(new Map<string, string>());
+  const failedAssets = signal(new Set<string>());
   const assetLimits = model.assetLimits() as AssetLimits;
   const uploading = signal(false);
+  const generating = signal(false);
+  const generationDraft = signal<{ frame: string; text: string } | null>(null);
+  const references = signal<string[]>([]);
   const selection = signal<string | null>(null);
   const preview = signal<Shape | null>(null);
   const notice = signal<string | null>(null);
@@ -86,90 +124,116 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
   const params = () => ({ canvas_id: props.canvasId });
   const publish = () => {
     document.set(model.document() as Document | null);
-    void loadImages();
+    void loadAssets();
   };
   const selected = () => document()?.canvas.shapes.find((shape) => shape.id === selection()) ?? null;
   const ordered = () => [...(document()?.canvas.shapes ?? [])].sort((left, right) => {
     if (left.z !== right.z) return left.z < right.z ? -1 : 1;
     return left.id < right.id ? -1 : Number(left.id !== right.id);
   });
-  cleanup(() => { mounted = false; });
+  let loadingAssets = false;
+  let refreshing = false;
+  const wantedAssets = () => {
+    const wanted = new Map<string, CanvasAsset>();
+    for (const shape of document()?.canvas.shapes ?? []) {
+      if ((shape.type === "image" || shape.type === "html") && shape.asset_id) {
+        wanted.set(`${shape.type}:${shape.asset_id}`, { kind: shape.type, id: shape.asset_id });
+      }
+    }
+    return wanted;
+  };
 
-  let loadingImages = false;
-  const imageIds = () => new Set((document()?.canvas.shapes ?? []).flatMap((shape) =>
-    shape.type === "image" && shape.asset_id ? [shape.asset_id] : []));
-
-  async function readImage(id: string) {
+  async function readAsset(key: string, asset: CanvasAsset) {
     const parts: string[] = [];
     let mime = "";
     let size = 0;
     let offset = 0;
     do {
-      if (!active() || !imageIds().has(id)) return;
+      if (!active() || !wantedAssets().has(key)) return;
       const part = await props.sdk.invoke("canvas.asset.read_chunk", {
-        ...params(), asset_id: id, offset,
+        ...params(), asset_id: asset.id, offset,
       }) as AssetChunk;
       if (offset === 0) {
         mime = part.mime_type;
         size = part.size;
-        if (!/^image\/[a-z0-9.+-]+$/.test(mime) ||
-            !Number.isSafeInteger(size) || size <= 0 || size > assetLimits.max) {
-          throw new Error("Invalid Canvas image metadata");
+        const validMime = asset.kind === "html" ? mime === "text/html" : /^image\/[a-z0-9.+-]+$/.test(mime);
+        const sizeLimit = asset.kind === "html" ? assetLimits.htmlMax : assetLimits.max;
+        if (!validMime || !Number.isSafeInteger(size) || size <= 0 || size > sizeLimit) {
+          throw new Error("Invalid Canvas asset metadata");
         }
       }
       const length = Math.min(assetLimits.chunk, size - offset);
       if (part.mime_type !== mime || part.size !== size || part.offset !== offset ||
           part.next_offset !== offset + length || typeof part.data !== "string" ||
           part.data.length !== 4 * Math.ceil(length / 3)) {
-        throw new Error("Invalid Canvas image chunk");
+        throw new Error("Invalid Canvas asset chunk");
       }
       parts.push(part.data);
       offset = part.next_offset;
     } while (offset < size);
-    return `data:${mime};base64,${parts.join("")}`;
+    const encoded = parts.join("");
+    if (asset.kind === "image") return `data:${mime};base64,${encoded}`;
+    const html = model.decodeHtml(encoded);
+    if (typeof html !== "string") throw new Error("Invalid Canvas HTML encoding");
+    return html;
   }
 
-  async function loadImages() {
-    const wanted = imageIds();
-    const current = images();
-    if ([...current.keys()].some((id) => !wanted.has(id))) {
-      images.set(new Map([...current].filter(([id]) => wanted.has(id))));
+  async function loadAssets() {
+    const wanted = wantedAssets();
+    const current = assets();
+    if ([...current.keys()].some((key) => !wanted.has(key))) {
+      assets.set(new Map([...current].filter(([key]) => wanted.has(key))));
     }
-    if (loadingImages || !active()) return;
-    loadingImages = true;
+    if (loadingAssets || !active()) return;
+    loadingAssets = true;
     try {
       while (active()) {
-        const id = [...imageIds()].find((id) => !images().has(id) && !failedImages().has(id));
-        if (!id) break;
+        const entry = [...wantedAssets()].find(([key]) => !assets().has(key) && !failedAssets().has(key));
+        if (!entry) break;
+        const [key, asset] = entry;
         try {
-          const source = await readImage(id);
-          if (source && active() && imageIds().has(id)) images.set(new Map(images()).set(id, source));
+          const source = await readAsset(key, asset);
+          if (source && active() && wantedAssets().has(key)) assets.set(new Map(assets()).set(key, source));
         } catch {
-          if (active() && imageIds().has(id)) failedImages.set(new Set(failedImages()).add(id));
+          if (active() && wantedAssets().has(key)) failedAssets.set(new Set(failedAssets()).add(key));
         }
       }
     } finally {
-      loadingImages = false;
+      loadingAssets = false;
     }
   }
 
-  async function refresh() {
-    if (!active() || saving()) return;
+  async function refresh(followChanges = false) {
+    if (!active() || saving() || refreshing) return;
+    refreshing = true;
     ready.set(false);
     notice.set(null);
+    preview.set(null);
+    drag = null;
     try {
-      const reply = await props.sdk.invoke("canvas.get", params());
-      if (!active()) return;
-      if (!model.open(reply)) throw new Error("Invalid canvas");
-      failedImages.set(new Set());
-      publish();
-      ready.set(true);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const reply = await props.sdk.invoke("canvas.get", params());
+        if (!active()) return;
+        const accepted = followChanges || attempt > 0
+          ? model.refreshDocument(reply)
+          : model.open(reply);
+        if (!accepted) throw new Error("Invalid canvas");
+        if (!model.needsRefresh()) {
+          failedAssets.set(new Set());
+          publish();
+          ready.set(true);
+          return;
+        }
+      }
+      if (active()) notice.set("Canvas changes are still arriving. Reload to continue editing.");
     } catch {
       if (active()) notice.set("Could not open this canvas.");
+    } finally {
+      refreshing = false;
     }
   }
 
-  async function submit(first: Batch) {
+  async function submit(first: Batch): Promise<boolean> {
     saving.set(true);
     let batch: Batch | null = first;
     let conflicts = 0;
@@ -177,7 +241,7 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
       while (batch && active()) {
         try {
           const reply = await props.sdk.invoke("canvas.apply", { ...batch, idempotency_key: newIdempotencyKey() }) as { revision?: number } | null;
-          if (!active()) return;
+          if (!active()) return false;
           if (typeof reply?.revision !== "number" || !Number.isSafeInteger(reply.revision) || reply.revision <= batch.base_revision) {
             throw new Error("Invalid canvas revision");
           }
@@ -187,19 +251,24 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
           if (!(error instanceof RpcError) || !model.revisionConflict(error.code) || conflicts >= 2) throw error;
           conflicts += 1;
           const fresh = await props.sdk.invoke("canvas.get", params());
-          if (!active()) return;
+          if (!active()) return false;
           batch = model.rebase(fresh) as Batch | null;
           if (!batch) throw new Error("Could not rebase canvas edits");
         }
         publish();
       }
+      return active();
     } catch {
       if (active()) {
         ready.set(false);
         notice.set("The change could not be confirmed. Reload this canvas before editing again.");
       }
+      return false;
     } finally {
-      if (active()) saving.set(false);
+      if (active()) {
+        saving.set(false);
+        if (ready() && model.needsRefresh()) void refresh(true);
+      }
     }
   }
 
@@ -217,7 +286,7 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
     commit({ op: "upsert_shape", shape });
   }
 
-  function add(kind: "geo" | "note" | "text") {
+  function add(kind: "geo" | "note" | "text" | "ai_image_frame") {
     const z = model.nextZ();
     if (typeof z !== "string") return;
     const { x, y } = offset();
@@ -226,9 +295,71 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
       y: Math.max(0, frame.height / 2 - y - 45), w: 150, h: 90, z,
     };
     if (kind === "geo") shape.form = "rect";
-    else shape.text = kind === "note" ? "Note" : "Text";
+    else if (kind === "ai_image_frame") {
+      shape.prompt = "";
+      shape.status = "draft";
+    } else shape.text = kind === "note" ? "Note" : "Text";
     selection.set(shape.id);
     upsert(shape);
+  }
+
+  function promptFor(frame: Shape) {
+    const draft = generationDraft();
+    return draft?.frame === frame.id ? draft.text : frame.prompt ?? "";
+  }
+
+  function toggleReference(assetId: string) {
+    references.update(current => current.includes(assetId)
+      ? current.filter(id => id !== assetId)
+      : [...current, assetId]);
+  }
+
+  async function generate() {
+    const frame = selected();
+    if (frame?.type !== "ai_image_frame" || frame.status === "pending" ||
+        !active() || !ready() || saving() || generating() || !props.canSend()) return;
+    const prompt = promptFor(frame).trim();
+    if (!prompt) return;
+    const attachments: CanvasAttachment[] = [];
+    let bytes = 0;
+    for (const assetId of references()) {
+      const source = assets().get(`image:${assetId}`);
+      const match = source?.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/);
+      if (!match) {
+        notice.set("A reference image is unavailable. Select a loaded image before generating.");
+        return;
+      }
+      const [, mime, data] = match;
+      bytes += Math.floor(data.replace(/=+$/, "").length * 3 / 4);
+      attachments.push({ name: assetId, mime_type: mime, data });
+    }
+    if (attachments.length > MAX_ATTACHMENT_COUNT || bytes > MAX_ATTACHMENT_BYTES) {
+      notice.set("Reference images exceed the Chat attachment limit.");
+      return;
+    }
+
+    generating.set(true);
+    notice.set(null);
+    try {
+      const armed: Shape = { ...frame, prompt, status: "pending", reference_asset_ids: references() };
+      const batch = model.commit([{ op: "upsert_shape", shape: armed }]) as Batch | null;
+      if (!batch) return;
+      publish();
+      if (!await submit(batch) || !active()) return;
+      const message = model.generationMessage(frame.id);
+      if (!message) return;
+      const result = await props.send(message, attachments);
+      if (!active()) return;
+      if (result === "refused") {
+        const latest = ordered().find(shape => shape.id === frame.id);
+        if (latest?.status === "pending" && latest.prompt === prompt) upsert({ ...latest, status: "failed" });
+        notice.set("The conversation did not accept the generation request.");
+      } else if (result === "unknown") {
+        notice.set("Check the conversation for the request before generating again.");
+      }
+    } finally {
+      if (active()) generating.set(false);
+    }
   }
 
   async function addImage() {
@@ -278,7 +409,7 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
         id: newIdempotencyKey(), type: "image", asset_id: assetId, natural_w: width, natural_h: height,
         x: Math.max(0, (frame.width - w) / 2 - x), y: Math.max(0, (frame.height - h) / 2 - y), w, h, z,
       };
-      images.set(new Map(images()).set(assetId, source));
+      assets.set(new Map(assets()).set(`image:${assetId}`, source));
       selection.set(shape.id);
       upsert(shape);
     } catch (failure) {
@@ -313,6 +444,17 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
     preview.set(null);
   }
 
+  const stopUpdates = props.sdk.on("canvas.updated", ({ topic, data }) => {
+    if (!active() || topic !== "canvas.updated") return;
+    if (model.observe(props.canvasId, data, ready())) {
+      drag = null;
+      preview.set(null);
+      editingText.set(null);
+      publish();
+    }
+    if (ready() && model.needsRefresh()) void refresh(true);
+  });
+  cleanup(() => { mounted = false; stopUpdates(); });
   void refresh();
   return (
     <View class="flex-1 min-w-0 min-h-0 gap-2 p-4">
@@ -323,6 +465,7 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
         <Button disabled={!ready()} onPress={() => add("geo")}><Text>Add rectangle</Text></Button>
         <Button disabled={!ready()} onPress={() => add("note")}><Text>Add note</Text></Button>
         <Button disabled={!ready()} onPress={() => add("text")}><Text>Add text</Text></Button>
+        <Button disabled={!ready()} onPress={() => add("ai_image_frame")}><Text>Add image frame</Text></Button>
         <Button disabled={!ready() || uploading()} onPress={() => void addImage()}><Text>{uploading() ? "Uploading image…" : "Add image"}</Text></Button>
         <Button disabled={!ready()} onPress={() => dispatch(model.undo())}><Text>Undo</Text></Button>
         <Button disabled={!ready()} onPress={() => dispatch(model.redo())}><Text>Redo</Text></Button>
@@ -336,6 +479,23 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
         <Button disabled={!ready() || selected()?.text === undefined} onPress={() => editingText.set(selected()?.text ?? null)}><Text>Edit shape text</Text></Button>
       </View>
       <If when={notice()}><Text>{notice()}</Text></If>
+      <If when={selected()?.type === "image" && selected()?.asset_id}>
+        <Button disabled={generating()} onPress={() => {
+          const asset = selected()?.asset_id;
+          if (asset) toggleReference(asset);
+        }}><Text>{references().includes(selected()?.asset_id ?? "") ? "Remove reference image" : "Use as reference image"}</Text></Button>
+      </If>
+      <If when={selected()?.type === "ai_image_frame" ? selected() : null}>{(frame) =>
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Input accessibilityLabel="Image prompt" value={promptFor(frame())}
+            onChange={({ value }) => generationDraft.set({ frame: frame().id, text: value })} />
+          <Text>{references().length} reference images</Text>
+          <Button disabled={!references().length || generating()} onPress={() => references.set([])}><Text>Clear references</Text></Button>
+          <Button disabled={!ready() || saving() || generating() || frame().status === "pending" || !promptFor(frame()).trim() || !props.canSend()}
+            onPress={() => void generate()}><Text>Generate image</Text></Button>
+          <If when={frame().status === "pending"}><Text>Waiting for image</Text></If>
+        </View>
+      }</If>
       <If when={editingText() !== null}>
         <View class="flex-row items-center gap-2">
           <Input accessibilityLabel="Shape text" value={editingText() ?? ""} onChange={({ value }) => editingText.set(value)} />
@@ -348,6 +508,7 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
           <Button onPress={() => editingText.set(null)}><Text>Cancel</Text></Button>
         </View>
       </If>
+      <View class="flex-1 min-h-0 overflow-hidden">
       <Canvas class="flex-1 min-h-0 rounded-md" accessibilityLabel="Canvas drawing"
         onStartShouldSetResponder={() => ready()}
         onResponderGrant={grant}
@@ -362,13 +523,30 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
           const { x, y } = offset();
           cx.translate(x, y);
           const moving = preview();
-          const sources = images();
+          const sources = assets();
           for (const shape of ordered()) {
             drawShape(cx, moving?.id === shape.id ? moving : shape, selection() === shape.id,
-              shape.asset_id ? sources.get(shape.asset_id) : undefined);
+              shape.type === "image" && shape.asset_id ? sources.get(`image:${shape.asset_id}`) : undefined);
           }
         }}
       />
+      <Each of={ordered().filter((shape) => shape.type === "html" && shape.asset_id)}
+        key={(shape) => `${shape.id}:${shape.asset_id}`}>
+        {(shape) => {
+          const key = () => `html:${shape().asset_id}`;
+          const geometry = () => {
+            const moving = preview();
+            return moving?.id === shape().id ? moving : shape();
+          };
+          return <If when={assets().has(key())}>
+            <CanvasHtmlFrame html={assets().get(key()) ?? ""}
+              style={{ position: "absolute", left: offset().x + geometry().x, top: offset().y + geometry().y,
+                width: geometry().w, height: geometry().h,
+                pointerEvents: selection() === shape().id && !preview() ? "auto" : "none" }} />
+          </If>;
+        }}
+      </Each>
+      </View>
     </View>
   );
 }

@@ -194,6 +194,10 @@ pub struct SendQueue {
 }
 
 impl SendQueue {
+    pub fn inflight(&self) -> Option<&[CanvasOp]> {
+        self.inflight.as_deref()
+    }
+
     pub fn new() -> Self {
         Self::default()
     }

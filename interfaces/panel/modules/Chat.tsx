@@ -10,6 +10,7 @@ import { TeamConversationView, type TeamConversation } from "./chat/TeamConversa
 import { ContextSheet } from "./chat/ContextSheet";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
 import { ConversationFiles } from "./chat/ConversationFiles";
+import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
 import { ExecutionApprovals } from "./chat/ExecutionApprovals";
@@ -406,9 +407,11 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     }
   };
 
-  const send = async () => {
-    const text = draft().trim();
-    if (!text || composing || sending() || savingReasoning() || attachments.picking() || activeRun() || waitingForAdmission() || recovering() || clarification.pending()) return;
+  const canSend = () => sdk.active() && !composing && !sending() && !savingReasoning() && !attachments.picking() &&
+    !activeRun() && !waitingForAdmission() && !recovering() && !clarification.pending() && !sdk.chatSendUnknown();
+
+  const sendMessage = async (text: string, canvasAttachments?: CanvasAttachment[]): Promise<CanvasSendResult> => {
+    if (!text || !canSend()) return "refused";
     const key = sessionKey();
     const params: Record<string, unknown> = {
       message: text, channel: "gui:chat", stream: true, idempotency_key: newIdempotencyKey(),
@@ -421,33 +424,35 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     if (!hasSessionRecord && reasoning() !== null) params.thinking = reasoning();
     sending.set(true);
     notice.set(null);
-    if (attachments.files().length) {
+    if (canvasAttachments) {
+      if (canvasAttachments.length) params.attachments = canvasAttachments;
+    } else if (attachments.files().length) {
       try {
         params.attachments = await attachments.payload();
-        if (!attachments.active()) return;
+        if (!attachments.active()) return "refused";
       } catch {
         if (attachments.active()) {
           notice.set("Could not read the selected attachments.");
           sending.set(false);
         }
-        return;
+        return "refused";
       }
     }
     ++historyRequest;
     loading.set(false);
     apply(model.beginSend(text, Date.now()) as Patch);
-    draft.set("");
+    if (!canvasAttachments) draft.set("");
     try {
       const result = await sdk.sendChat(params);
-      if (!sdk.rememberChat(result.session_key)) return;
-      attachments.clear();
+      if (!sdk.rememberChat(result.session_key)) return "unknown";
+      if (!canvasAttachments) attachments.clear();
       ++historyRequest;
       sessionKey.set(result.session_key);
       hasSessionRecord = true;
       apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
       if (recovering()) void load();
     } catch (failure) {
-      if (!sdk.active()) return;
+      if (!sdk.active()) return "unknown";
       apply(model.resolveSend(key ?? "", null, Date.now()) as Patch);
       if (failure instanceof RpcError && failure.code !== HOST_UNAVAILABLE) {
         if (failure.code === RESOURCE_NOT_FOUND && key) {
@@ -455,10 +460,12 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           denyHistory(key);
           historyFailed.set(true);
         }
-        draft.set(text);
+        if (!canvasAttachments) draft.set(text);
         notice.set(failure.message);
-      } else if (sdk.chatSendUnknown()) {
-        attachments.clear();
+        return "refused";
+      }
+      if (sdk.chatSendUnknown()) {
+        if (!canvasAttachments) attachments.clear();
         void load();
       } else {
         report(failure);
@@ -469,6 +476,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   };
 
   const stop = async () => {
+      return "sent";
     const runId = activeRun();
     if (!runId) return;
     try {
@@ -486,14 +494,17 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           <Sessions sdk={sdk} workspace={{
             selected: sessionKey,
             disabled: () => !canChangeConversation(),
+      return "unknown";
             select: switchConversation,
             openTeam: (selected) => { showCanvas.set(false); team.set(selected); },
           }} />
         </View>
       </If>
+  const send = () => sendMessage(draft().trim());
+
       <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} close={() => team.set(null)} />}</If>
       <If when={canvasOpen() && !team()}>
-        <CanvasLibrary sdk={sdk} close={() => showCanvas.set(false)} />
+        <CanvasLibrary sdk={sdk} canSend={canSend} send={sendMessage} close={() => showCanvas.set(false)} />
       </If>
       <View class={canvasOpen() || team() ? "hidden" : "flex-1 min-w-0 gap-2 p-4"}>
         <If when={!fullscreen()}>
