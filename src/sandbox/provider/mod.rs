@@ -1129,31 +1129,33 @@ mod tests {
             root: root.path().to_owned(),
             dispatch_paths: None,
         };
-        let output = provider
-            .run_job(
-                plan(
-                    ExecutionMode::ControlledShell,
-                    &std::env::var("COMSPEC").expect("Windows command interpreter"),
-                    &["/D".into(), "/C".into(), "echo sandbox-completed".into()],
-                    &HashMap::new(),
-                    root.path(),
+        let command = std::env::var("COMSPEC").expect("Windows command interpreter");
+        let generation = provider.handle().generation();
+        for expected in ["sandbox-completed", "sandbox-reused"] {
+            let output = provider
+                .run_job(
+                    plan(
+                        ExecutionMode::ControlledShell,
+                        &command,
+                        &["/D".into(), "/C".into(), format!("echo {expected}")],
+                        &HashMap::new(),
+                        root.path(),
+                        &policy,
+                        Duration::from_secs(10),
+                        4096,
+                    ),
                     &policy,
-                    Duration::from_secs(10),
-                    4096,
-                ),
-                &policy,
-                None,
-                None,
-            )
-            .await
-            .unwrap();
-        assert_eq!(output.exit_code, Some(0));
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap().trim(),
-            "sandbox-completed"
-        );
-        assert!(output.stderr.is_empty());
-        assert_eq!(provider.handle().state(), ProviderState::Ready);
+                    None,
+                    None,
+                )
+                .await
+                .unwrap();
+            assert_eq!(output.exit_code, Some(0));
+            assert_eq!(String::from_utf8(output.stdout).unwrap().trim(), expected);
+            assert!(output.stderr.is_empty());
+            assert_eq!(provider.handle().state(), ProviderState::Ready);
+            assert_eq!(provider.handle().generation(), generation);
+        }
         provider.close().await.unwrap();
         assert_eq!(provider.handle().state(), ProviderState::Stopped);
     }
