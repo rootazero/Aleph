@@ -73,13 +73,17 @@ cleanup() {
 trap cleanup EXIT
 
 say "build"
-if [ "${SKIP_BUILD:-0}" != "1" ]; then
-  if ! qa_build --bin aleph-server; then
-    echo "build failed" >&2; exit 1
+if [ -n "${ALEPH_SERVER_BIN:-}" ]; then
+  BIN="$ALEPH_SERVER_BIN"
+else
+  if [ "${SKIP_BUILD:-0}" != "1" ]; then
+    if ! qa_build --bin aleph-server; then
+      echo "build failed" >&2; exit 1
+    fi
   fi
+  BIN="$(cd "$REPO" && HOME="$REAL_HOME" cargo metadata --format-version 1 --no-deps \
+          | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/aleph-server"
 fi
-BIN="$(cd "$REPO" && HOME="$REAL_HOME" cargo metadata --format-version 1 --no-deps \
-        | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/aleph-server"
 [ -x "$BIN" ] || { echo "no binary at $BIN" >&2; exit 1; }
 
 say "generate a baseline config"
@@ -188,6 +192,9 @@ if [ "$MODE" != "reach" ] && [ "$MODE" != "approval" ]; then
       "http://127.0.0.1:$FEISHU_HOOK_PORT$FEISHU_HOOK_PATH" \
       "$FEISHU_TOKEN" >/dev/null 2>&1 || true
   fi
+  stop_server
+  patch_config "--ordinary-feishu"
+  start_server "$QA_ROOT/server2.log"
   python3 "$HERE/drive_lark_errors.py" \
     "http://127.0.0.1:$LARK_PORT" \
     "http://127.0.0.1:$FEISHU_HOOK_PORT$FEISHU_HOOK_PATH" \

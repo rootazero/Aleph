@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use tokio::fs;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tracing::warn;
 use uuid::Uuid;
 
@@ -211,11 +211,7 @@ impl ArtifactStore {
         id: &str,
         max_bytes: u64,
     ) -> Result<(ArtifactRecord, Vec<u8>), ArtifactError> {
-        validate_id(id)?;
-        let dir = self.session_dir(session_key);
-
-        let sidecar = read_bounded(&dir.join(format!("{id}.json")), id, MAX_SIDECAR_BYTES).await?;
-        let record: ArtifactRecord = serde_json::from_slice(&sidecar)?;
+        let (dir, record) = self.read_record(session_key, id).await?;
         // Read at most one byte past the size the sidecar claims, so a blob
         // replaced by a much larger file is rejected instead of allocated in
         // full. The claim is clamped to the store's own limit: a corrupt
@@ -245,6 +241,48 @@ impl ArtifactStore {
             )));
         }
 
+        Ok((record, bytes))
+    }
+
+    async fn read_record(
+        &self,
+        session_key: &str,
+        id: &str,
+    ) -> Result<(PathBuf, ArtifactRecord), ArtifactError> {
+        validate_id(id)?;
+        let dir = self.session_dir(session_key);
+        let sidecar = read_bounded(&dir.join(format!("{id}.json")), id, MAX_SIDECAR_BYTES).await?;
+        Ok((dir, serde_json::from_slice(&sidecar)?))
+    }
+
+    /// Read only the requested part of an immutable artifact.
+    pub(crate) async fn read_chunk(
+        &self,
+        session_key: &str,
+        id: &str,
+        offset: u64,
+        limit: u64,
+    ) -> Result<(ArtifactRecord, Vec<u8>), ArtifactError> {
+        let (dir, record) = self.read_record(session_key, id).await?;
+        if record.size > MAX_ARTIFACT_BYTES {
+            return Err(ArtifactError::TooLarge {
+                size: record.size,
+                max: MAX_ARTIFACT_BYTES,
+            });
+        }
+        let Some(remaining) = record.size.checked_sub(offset) else {
+            return Err(ArtifactError::InvalidOffset);
+        };
+        let mut file = open_artifact(&dir.join(format!("{id}.bin")), id).await?;
+        if file.metadata().await?.len() != record.size {
+            return Err(ArtifactError::Io(std::io::Error::new(
+                ErrorKind::InvalidData,
+                "artifact bytes disagree with the metadata size",
+            )));
+        }
+        let mut bytes = vec![0; remaining.min(limit).min(MAX_ARTIFACT_BYTES) as usize];
+        file.seek(std::io::SeekFrom::Start(offset)).await?;
+        file.read_exact(&mut bytes).await?;
         Ok((record, bytes))
     }
 
@@ -329,17 +367,18 @@ async fn publish(
         .map_err(ArtifactError::from)
 }
 
+async fn open_artifact(path: &Path, id: &str) -> Result<fs::File, ArtifactError> {
+    match fs::File::open(path).await {
+        Ok(file) => Ok(file),
+        Err(e) if e.kind() == ErrorKind::NotFound => Err(ArtifactError::NotFound(id.to_string())),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// Read at most `limit` bytes, mapping "missing" onto [`ArtifactError::NotFound`]
 /// and a longer file onto [`ArtifactError::TooLarge`].
-///
 async fn read_bounded(path: &Path, id: &str, limit: u64) -> Result<Vec<u8>, ArtifactError> {
-    let file = match fs::File::open(path).await {
-        Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => {
-            return Err(ArtifactError::NotFound(id.to_string()))
-        }
-        Err(e) => return Err(e.into()),
-    };
+    let file = open_artifact(path, id).await?;
 
     // Fail before allocating anything in the ordinary oversized case; the
     // bounded read below is what holds if the file grows after this check.

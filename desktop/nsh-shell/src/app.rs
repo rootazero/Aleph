@@ -71,6 +71,8 @@ fn injected_script(launch: &launch::Launch, bridge_prefix: &str) -> String {
 
 #[component]
 pub fn App() -> impl IntoElement {
+    #[cfg(feature = "packaged-tsx-panel")]
+    crate::panel_surface::activate_packaged();
     let launch = launch::current();
     let restore_bounds = launch
         .qa

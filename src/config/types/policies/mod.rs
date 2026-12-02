@@ -25,6 +25,7 @@
 
 pub mod browser;
 pub mod capability_constraints;
+pub mod computer_use;
 pub mod exec_tier;
 pub mod memory;
 pub mod metrics;
@@ -42,6 +43,7 @@ pub use exec_tier::{
 // derivation source (the side-question floor reads it), not part of this
 // module's external surface — see its doc comment in `exec_tier.rs`.
 pub use browser::BrowserPolicyConfig;
+pub use computer_use::ComputerUseConfig;
 pub(crate) use exec_tier::PLAN_REACHABLE_TOOLS;
 pub use memory::{CompressionPolicy, MemoryPolicies};
 pub use metrics::MetricsPolicy;
@@ -143,6 +145,9 @@ pub struct PoliciesConfig {
     /// liveness.
     #[serde(default)]
     pub terminal: TerminalConfig,
+    /// Desired native Computer Use provider intent, reconciled live.
+    #[serde(default)]
+    pub computer_use: ComputerUseConfig,
 
     /// Browser provider admission and signed revision selection.
     #[serde(default)]

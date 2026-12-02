@@ -118,6 +118,7 @@ pub struct ScopedToolService {
     /// Handle to the mounted Zahir facade for canonical lease validation.
     /// This is a reference to the existing authority, never a second source.
     pub(super) canonical_facade: Option<Arc<crate::capability::zahir_facade::ZahirFacade>>,
+    pub(super) live_builtin_allowlist: &'static [&'static str],
     /// Startup restrictions shared with the mounted canonical facade.
     pub(super) capability_policy: Option<Arc<crate::capability::policy::PolicyEngine>>,
     visible_mcp_servers: Option<crate::tools::handlers::McpServerFilter>,

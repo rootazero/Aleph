@@ -154,6 +154,10 @@ pub enum ArtifactError {
     #[error("invalid artifact id: {0}")]
     InvalidId(String),
 
+    /// The requested download offset is past the end of the blob.
+    #[error("artifact offset is outside the file")]
+    InvalidOffset,
+
     /// No artifact with that id under that session.
     #[error("artifact not found: {0}")]
     NotFound(String),

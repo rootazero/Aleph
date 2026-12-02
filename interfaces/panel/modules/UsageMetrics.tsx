@@ -21,6 +21,23 @@ type RunMetrics = {
   busy_queue?: { total_waiting: number; per_session: { session_key: string; depth: number }[] };
 };
 
+type Team = { id: string; name: string };
+type TokenCounts = {
+  call_count: number; input_tokens: number; output_tokens: number;
+  cache_read_tokens: number; cache_creation_tokens: number; reasoning_tokens: number;
+};
+type TeamUsage = {
+  team_id: string; member_count: number; total: TokenCounts & { cache_hit_ratio?: number | null };
+  per_agent: (TokenCounts & { agent_id: string })[];
+};
+
+function TokenBreakdown(props: { counts: TokenCounts }) {
+  return <View class="gap-1">
+    <Text class="text-foreground">{props.counts.call_count} calls · {props.counts.input_tokens} input · {props.counts.output_tokens} output</Text>
+    <Text class="text-muted-foreground">Cache read {props.counts.cache_read_tokens} · cache write {props.counts.cache_creation_tokens} · reasoning {props.counts.reasoning_tokens}</Text>
+  </View>;
+}
+
 export function UsageMetrics(props: { sdk: PanelSdk; onClose: () => void }) {
   const { sdk } = props;
   const lanes = signal<Lane[] | null>(null);
@@ -28,12 +45,63 @@ export function UsageMetrics(props: { sdk: PanelSdk; onClose: () => void }) {
   const laneError = signal<string | null>(null);
   const runError = signal(false);
   const loading = signal(false);
+  const teams = signal<Team[]>([]);
+  const selected = signal<string | null>(null);
+  const usage = signal<TeamUsage | null>(null);
+  const teamError = signal<string | null>(null);
+  let selectionRevision = 0;
   let disposed = false;
   const current = () => !disposed && sdk.active();
+
+  async function readTeam(id: string) {
+    const revision = ++selectionRevision;
+    if (selected() !== id) usage.set(null);
+    selected.set(id);
+    teamError.set(null);
+    try {
+      const result = await sdk.invoke("teams.usage", { team_id: id }) as TeamUsage;
+      if (!current() || revision !== selectionRevision) return;
+      if (result?.team_id !== id || !result.total || !Array.isArray(result.per_agent)) throw new Error();
+      usage.set(result);
+    } catch {
+      if (!current() || revision !== selectionRevision) return;
+      usage.set(null);
+      teamError.set("Team usage is unavailable.");
+    }
+  }
+
+  async function refreshTeams() {
+    let directory: Team[];
+    try {
+      const result = await sdk.invoke("teams.list") as { teams: Team[] };
+      if (!Array.isArray(result?.teams)) throw new Error();
+      directory = result.teams;
+    } catch {
+      if (current()) {
+        ++selectionRevision;
+        selected.set(null);
+        teams.set([]);
+        usage.set(null);
+        teamError.set("Team directory is unavailable.");
+      }
+      return;
+    }
+    if (!current()) return;
+    teams.set(directory);
+    const next = directory.find(team => team.id === selected()) ?? directory[0];
+    if (next) await readTeam(next.id);
+    else {
+      ++selectionRevision;
+      selected.set(null);
+      usage.set(null);
+      teamError.set("No visible teams.");
+    }
+  }
 
   async function refresh() {
     if (loading() || !current()) return;
     loading.set(true);
+    const teamRead = refreshTeams();
     const [laneResult, runResult] = await Promise.allSettled([
       sdk.invoke("gateway.metrics.lanes"),
       sdk.invoke("gateway.metrics.run_concurrency"),
@@ -49,7 +117,8 @@ export function UsageMetrics(props: { sdk: PanelSdk; onClose: () => void }) {
     const availableRun = runResult.status === "fulfilled" ? runResult.value as RunMetrics | null : null;
     run.set(typeof availableRun?.run_concurrency?.global_total === "number" ? availableRun : null);
     runError.set(run() === null);
-    loading.set(false);
+    await teamRead;
+    if (current()) loading.set(false);
   }
 
   const timer = setInterval(() => void refresh(), 10000);
@@ -86,6 +155,23 @@ export function UsageMetrics(props: { sdk: PanelSdk; onClose: () => void }) {
                 {(session) => <Text class="text-foreground">{session().session_key} · {session().depth} waiting</Text>}
               </Each>
             </View>}</If>
+          </View>}</If>
+          <Text class="font-semibold text-foreground">Team token usage</Text>
+          <View class="flex-row flex-wrap gap-2">
+            <Each of={teams()} key={(team) => team.id}>{(team) =>
+              <Button disabled={selected() === team().id} onPress={() => void readTeam(team().id)}><Text>{team().name}</Text></Button>
+            }</Each>
+          </View>
+          <If when={teamError()}>{(message) => <Text class="text-muted-foreground">{message()}</Text>}</If>
+          <If when={usage()}>{(report) => <View class="gap-2">
+            <Text class="text-foreground">Members · {report().member_count}</Text>
+            <TokenBreakdown counts={report().total} />
+            <Text class="text-muted-foreground">Cache hit · {report().total.cache_hit_ratio == null ? "—" : `${Math.round(report().total.cache_hit_ratio! * 100)}%`}</Text>
+            <Each of={report().per_agent} key={(agent) => agent.agent_id}>{(agent) => <View class="gap-1">
+              <Text class="font-semibold text-foreground">{agent().agent_id}</Text>
+              <TokenBreakdown counts={agent()} />
+            </View>}</Each>
+            <If when={!report().per_agent.length}><Text class="text-muted-foreground">No agent usage recorded.</Text></If>
           </View>}</If>
           <Text class="font-semibold text-foreground">Lane occupancy</Text>
           <If when={laneError()}><Text class="text-muted-foreground">{laneError()}</Text></If>

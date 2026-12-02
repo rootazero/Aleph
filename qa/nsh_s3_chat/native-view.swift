@@ -4,15 +4,22 @@ import Foundation
 import Vision
 
 let arguments = CommandLine.arguments
-if arguments.count == 3 && arguments[1] == "read" {
+if arguments.count == 3 && ["read", "words"].contains(arguments[1]) {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.usesLanguageCorrection = false
     try VNImageRequestHandler(url: URL(fileURLWithPath: arguments[2])).perform([request])
-    let rows: [[String: Any]] = (request.results ?? []).compactMap { observation in
-        guard let text = observation.topCandidates(1).first?.string else { return nil }
+    let rows: [[String: Any]] = (request.results ?? []).flatMap { observation -> [[String: Any]] in
+        guard let candidate = observation.topCandidates(1).first else { return [] }
+        let text = candidate.string
+        if arguments[1] == "words" {
+            return text.split(whereSeparator: { $0.isWhitespace }).compactMap { word in
+                guard let box = try? candidate.boundingBox(for: word.startIndex..<word.endIndex) else { return nil }
+                return ["text": String(word), "x": box.boundingBox.midX, "y": 1 - box.boundingBox.midY]
+            }
+        }
         let bounds = observation.boundingBox
-        return ["text": text, "x": bounds.midX, "y": 1 - bounds.midY]
+        return [["text": text, "x": bounds.midX, "y": 1 - bounds.midY]]
     }
     print(String(decoding: try JSONSerialization.data(withJSONObject: rows), as: UTF8.self))
 } else {

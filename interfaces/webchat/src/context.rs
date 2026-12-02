@@ -2033,6 +2033,55 @@ impl DashboardState {
         }
     }
 
+    /// Reconcile the mounted extension with the same scoped snapshot used on admission.
+    #[cfg(feature = "panel-modular")]
+    pub fn watch_mounted_panel_discovery(&self) {
+        let state = *self;
+        let mounted = Arc::new(AtomicBool::new(true));
+        let cleanup = mounted.clone();
+        on_cleanup(move || cleanup.store(false, Ordering::Release));
+        spawn_local(async move {
+            loop {
+                TimeoutFuture::new(2_000).await;
+                if !mounted.load(Ordering::Acquire) {
+                    break;
+                }
+                let Some((epoch, generation)) = state.panel_discovery.try_with_untracked(|discovery| {
+                    (discovery.connection_epoch(), discovery.request_generation())
+                }) else {
+                    break;
+                };
+                let result = state
+                    .rpc_call_at_epoch(epoch, aleph_protocol::panel::PANEL_UI_CAPABILITY_SNAPSHOT_METHOD, Value::Null)
+                    .await;
+                if !mounted.load(Ordering::Acquire) {
+                    break;
+                }
+                let snapshot = result.and_then(|value| {
+                    serde_json::from_value::<aleph_protocol::panel::PanelUiContextSnapshot>(value)
+                        .map_err(|error| error.to_string())
+                });
+                state.panel_discovery.try_maybe_update(|discovery| {
+                    if discovery.connection_epoch() != epoch || discovery.request_generation() != generation {
+                        return (false, ());
+                    }
+                    match snapshot {
+                        Ok(next) => {
+                            let changed = discovery.snapshot().is_none_or(|current| current.declarations != next.snapshot.declarations)
+                                || discovery.project_context() != &next.project_context;
+                            let accepted = discovery.accept_context_snapshot_for_request(epoch, generation, next);
+                            (changed && accepted == SnapshotUpdate::Accepted, ())
+                        }
+                        Err(message) => {
+                            discovery.mark_error_for_request(epoch, generation, message);
+                            (true, ())
+                        }
+                    }
+                });
+            }
+        });
+    }
+
     /// Refresh the complete canonical Panel snapshot for the current connection.
     #[cfg(feature = "panel-modular")]
     pub async fn refresh_panel_discovery(&self) -> Result<(), String> {

@@ -44,6 +44,13 @@ pub(crate) struct ChatRunStopUndecided;
 const INLINE_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
 
 impl ChatRunCancellation {
+    pub(crate) fn for_ingress(parent: &tokio_util::sync::CancellationToken) -> Self {
+        Self {
+            token: parent.child_token(),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn for_remote_task() -> Self {
         Self {
             remote_clarification: true,
@@ -104,11 +111,11 @@ impl ChatRunCancellation {
                             }
                         }
                         ChatRunCancellationState::Indeterminate => {
-                            return Err(ChatRunStopUndecided)
+                            return Err(ChatRunStopUndecided);
                         }
                         ChatRunCancellationState::Requested
                         | ChatRunCancellationState::Finished { requested: true } => {
-                            return Ok(owns_intent)
+                            return Ok(owns_intent);
                         }
                         _ => return Ok(false),
                     }
@@ -154,7 +161,7 @@ impl ChatRunCancellation {
         let requested = match *state {
             ChatRunCancellationState::Open => false,
             ChatRunCancellationState::Inline { .. } | ChatRunCancellationState::Indeterminate => {
-                return result
+                return result;
             }
             ChatRunCancellationState::Requested => true,
             ChatRunCancellationState::ClarificationRequested(_) => {

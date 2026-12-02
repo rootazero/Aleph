@@ -1,9 +1,11 @@
 //! Desktop capability error types.
 
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 /// Errors that can occur when using desktop capabilities.
-#[derive(Debug, Error)]
+#[derive(Debug, Error, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DesktopError {
     /// The requested capability is not available on this platform or configuration.
     #[error("desktop capability not available: {0}")]

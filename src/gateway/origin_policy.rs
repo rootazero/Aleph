@@ -39,7 +39,33 @@
 //!     inherit it.
 //!   * Anything else → deny.
 
-use axum::http::Uri;
+use axum::http::{header, HeaderMap, Uri};
+
+pub(crate) fn one_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?.to_str().ok()?;
+    values.next().is_none().then_some(value)
+}
+
+/// Resolve the request authority from HTTP/1 Host or HTTP/2 :authority.
+/// Both representations, when present, must agree.
+pub(crate) fn request_authority<'a>(headers: &'a HeaderMap, uri: &'a Uri) -> Option<&'a str> {
+    let host = one_header(headers, header::HOST);
+    if headers.contains_key(header::HOST) && host.is_none() {
+        return None;
+    }
+    let authority = uri.authority().map(|authority| authority.as_str());
+    if let (Some(host), Some(authority)) = (host, authority) {
+        if !host.eq_ignore_ascii_case(authority) {
+            return None;
+        }
+    }
+    let authority = authority.or(host)?;
+    if authority.contains(['@', '/', '\\', '?', '#']) {
+        return None;
+    }
+    Some(authority)
+}
 
 /// Browser-origin allow/deny policy. Cheap to clone (one `Vec<String>`), and
 /// `Send + Sync` so it can live inside a CORS predicate closure or

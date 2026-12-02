@@ -69,7 +69,7 @@ use axum::Router;
 use crate::browser::live::grant::ViewerGrantStore;
 #[cfg(test)]
 use crate::browser::live::viewer_backend::{PreparedViewer, ViewerBackend};
-use crate::gateway::origin_policy::OriginPolicy;
+use crate::gateway::origin_policy::{one_header, request_authority, OriginPolicy};
 use crate::gateway::trusted_proxy::resolve_client;
 use crate::sync_primitives::Arc;
 
@@ -253,6 +253,7 @@ fn preflight(
     state: &BrowserViewerRouteState,
     peer: SocketAddr,
     headers: &HeaderMap,
+    uri: &Uri,
 ) -> Result<ViewerOrigin, (StatusCode, &'static str)> {
     let resolved = resolve_client(
         peer.ip(),
@@ -264,14 +265,16 @@ fn preflight(
     if refuse_insecure_remote(resolved.local, secure, state.allow_insecure_remote) {
         return Err((StatusCode::UPGRADE_REQUIRED, "transport requires TLS"));
     }
-    let origin_raw = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
-    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
-    if !state.origin_policy.is_allowed(origin_raw, host) {
+    let origin_raw =
+        one_header(headers, header::ORIGIN).ok_or((StatusCode::FORBIDDEN, "origin required"))?;
+    let authority = request_authority(headers, uri)
+        .ok_or((StatusCode::FORBIDDEN, "request authority rejected"))?;
+    if !state
+        .origin_policy
+        .is_allowed(Some(origin_raw), Some(authority))
+    {
         return Err((StatusCode::FORBIDDEN, "origin not allowed"));
     }
-    let Some(origin_raw) = origin_raw else {
-        return Err((StatusCode::FORBIDDEN, "origin required"));
-    };
     parse_viewer_origin(origin_raw).ok_or((StatusCode::FORBIDDEN, "origin rejected"))
 }
 
@@ -313,10 +316,11 @@ fn parse_viewer_origin(raw: &str) -> Option<ViewerOrigin> {
 async fn consume_nonce(
     State(state): State<Arc<BrowserViewerRouteState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let origin = match preflight(&state, peer, &headers) {
+    let origin = match preflight(&state, peer, &headers, &uri) {
         Ok(origin) => origin,
         Err(refusal) => return refusal.into_response(),
     };
@@ -342,10 +346,11 @@ async fn consume_nonce(
 async fn exchange_ticket(
     State(state): State<Arc<BrowserViewerRouteState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let origin = match preflight(&state, peer, &headers) {
+    let origin = match preflight(&state, peer, &headers, &uri) {
         Ok(origin) => origin,
         Err(refusal) => return refusal.into_response(),
     };
@@ -389,10 +394,11 @@ async fn exchange_ticket(
 async fn viewer_ws_upgrade(
     State(state): State<Arc<BrowserViewerRouteState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let origin = match preflight(&state, peer, &headers) {
+    let origin = match preflight(&state, peer, &headers, &uri) {
         Ok(origin) => origin,
         Err(refusal) => return refusal.into_response(),
     };
@@ -1084,6 +1090,34 @@ mod tests {
             .await
             .expect("body");
         serde_json::from_slice(&bytes).expect("json")
+    }
+
+    #[tokio::test]
+    async fn viewer_accepts_http2_authority_without_host() {
+        let (state, store, _backend) = test_state(Duration::from_secs(2));
+        let app = browser_viewer_routes(state);
+        let (grant_id, nonce) = issue(&store, &grant_origin());
+        let consume = || serde_json::json!({"grant_id": grant_id, "nonce": nonce}).to_string();
+        let target = format!("{ORIGIN}{CONSUME_PATH}");
+
+        let mut cross_origin = post(&target, Some("https://other.example"), consume());
+        cross_origin.headers_mut().remove(header::HOST);
+        let response = app.clone().oneshot(cross_origin).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let mut conflicting_host = post(&target, Some(ORIGIN), consume());
+        conflicting_host.headers_mut().insert(
+            header::HOST,
+            axum::http::HeaderValue::from_static("other.example"),
+        );
+        let response = app.clone().oneshot(conflicting_host).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let mut matching = post(&target, Some(ORIGIN), consume());
+        matching.headers_mut().remove(header::HOST);
+        *matching.version_mut() = axum::http::Version::HTTP_2;
+        let response = app.oneshot(matching).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]

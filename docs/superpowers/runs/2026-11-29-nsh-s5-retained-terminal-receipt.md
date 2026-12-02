@@ -1,5 +1,38 @@
 # S5 Terminal 保留入口验收 / Retained Terminal verification
 
+## Terminal 所有者调用点 / Terminal ownership call sites
+
+`a14554699` 移除了旧 `pty.list` 实现及其 ambient actor 调用。保留的两个调用分别比较当前会话所有者和进程日志中退出的会话所有者。测试台账据此从三处更新到两处。使用仓库实际扫描器编译同一个守卫，旧台账复现失败，更新后的台账通过。
+
+`a14554699` removed the legacy `pty.list` implementation and its ambient actor lookup. The two remaining uses compare ownership for an addressed session and for an exited session in the process journal. The test census now counts two. Running the same guard with the repository scanner reproduced the failure before the update and passed afterward.
+
+A fresh Core build also passed 57 targeted visibility, Terminal and PTY handler tests. The two tests that require a native Terminal provider passed separately using the verified macOS package binary.
+
+重新编译 Core 后，57 项可见性、Terminal 和 PTY handler 测试通过。另用已核验的 macOS 整包 Terminal provider 单独通过两项需要原生可执行文件的测试。
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| Test-only patch from `e7edea0a0` | `ca8d1b73922d0c7d3e1ee5bcf4a417bebbf8655ca6662f3e85ba3e505e418045` |
+| Previous census failing | `db2653d5432a0f9ef87db8acaaf471c8dd3aa6150ba740c0175a141888ea1a30` |
+| Updated census passing | `ca666dd62cabc308480d1324377b1c5b89ea879f751d85c1de2dd6a299ef4eef` |
+| Fresh targeted Core suite | `9df8772a6b541381d050020b415a13e43775ae38274ab79ceae3334abf302e29` |
+| Standalone provider tests | `ddc48ab2d6ef2c565f852af5edba9eace5dcc11a1d3804546a823a83e0a6b934` |
+| Extracted macOS Terminal provider | `9477b20540e7a6592bb2050ce0eb9952174b31b978dab79254983de4ff6f51fe` |
+
+## Terminal 主题守卫复验 / Terminal topic guard verification
+
+扩大的 Gateway 回归发现 `PtyManager` 的动态事件参数让主题守卫无法解析原有两个发布点。将 `PTY_SCREEN_TOPIC` 和 `PTY_EXIT_TOPIC` 直接传给原有事件总线，沿用已有载荷、发布顺序和所有者分类。从 `692f1ba75` 应用下列补丁后重新编译，Terminal 管理器、事件分类、连接准入和 v1 路由共 70 项通过。默认忽略的一项真实 Chromium WebSocket 测试单独执行通过。
+
+The broader Gateway suite found that the dynamic argument in `PtyManager` hid two existing publications from the source census. Both publications now pass the protocol topic constants directly to the same event bus, with the existing payloads, publication order and owner classification. A fresh build from `692f1ba75` plus the patch below passed 70 Terminal manager, event visibility, connection admission and v1 routing tests. The Chromium WebSocket test, ignored by default, passed when run separately.
+
+| 证据 / Evidence | SHA-256 |
+|---|---|
+| `src/gateway/pty/manager.rs` patch | `5ba52e247c84e7bb201e6a7160754550b40b25f630334b7a7e6021d549dab818` |
+| Targeted Core suite | `abf04c97b83948bb6206f62c0ce44143d16fef397211938d855007d2b289511e` |
+| Live Chromium WebSocket test | `e8fbb2039869fb57009cd57269858abe98c7339444fc1b402b1bc75cf38cda95` |
+
+## Lima ARM64 浏览器验收 / Lima ARM64 browser verification
+
 在专用 Lima `qa-min` Ubuntu 24.04 ARM64 上，对实际 Gateway 和生产 Leptos `/terminal` 入口做了有界浏览器验收，并独立检查 Core 历史记录授权。测试使用隔离的 Gateway、HOME 和工作区，Gateway 在各轮结束时退出。/ These checks exercised the production Leptos terminal in the dedicated Lima guest and checked Core history authorization separately. Each run used a disposable Gateway, home and workspace.
 
 | 项目 / Check | 结果 / Result |
@@ -66,3 +99,21 @@
 | `manifest.json` | `6279c285d646e3a10137eb5b74568f1b86859c855152ad9c1d329bf6954999b4` |
 | `terminal_bg.wasm` | `b495db15fef2cf346867f91e8e8fdb36a899181d0d53de25dfe47c47445305c8` |
 | `/tmp/aleph-s5-terminal-modular-final.log` | `aed67fa4f46c59eb54deebae68f6aa94ad9e49a0a12b1af7b416de99c39322e7` |
+
+## Ubuntu 整包中的 Terminal / Terminal from the Ubuntu archive
+
+Ubuntu 24.04 x86_64 归档取自提交 `a866918b6bc95374ebe410f60c60815c1f67d8c7`，SHA-256 为 `f978569b479627aa26f2ce7d93ee36b15780b99a15c5bcd70bf0fe214eac39a1`。Debian 13.8 上比对包内 Core 和 provider 与 release 构建的原件，再以包内 Core 运行完整 Chromium 156.0.8078.114 用例。实际加载的 Wasm 为 `10d0d6317cb93404c800113bcd96fc06db9c0dea25f0d705930236e1f7b286e3`。两次创建与两次关闭、输入、历史和恢复均通过。重新 attach 用时 1,005 ms，重新显示用时 1,011 ms。Gateway 退出 0。 / The retained route still loaded the shared Leptos Wasm. The extracted server and provider matched the Ubuntu release build byte for byte. Chromium exercised IME, sizing, history, reattachment and close. The full run transcript SHA-256 is `5f9d68b8e584e0dfab6fa38b851329352feaa99bf6ec59d739fb325edc311329`.
+
+## S6 Debian x86_64 保留入口 / S6 Debian x86_64 retained entry
+
+Debian 13.8 的 Chromium 156.0.8078.114 在 `52d1a3b91542da2d5ec66907a3e3602f008dae56` 的真实嵌入 Leptos 上运行 `qa/terminal/panel_live.py` 完整用例。Core 与 Terminal provider 均来自同一锁定源码，provider 使用发行脚本相同的 `stage_terminal_provider` 与 `select_terminal_provider`。通过显式创建及关闭、IME 提交、历史页、resize、重连和授权检查。回连后 1,001 ms 重新 attach，1,015 ms 收到屏幕更新。浏览器和 Core 均退出 0。 / Chromium ran the full retained `/terminal` fixture on Debian against the pinned Core and embedded Leptos assets. The release installer helpers staged and selected the provider. The probe verified explicit spawn and close, IME, history, resize, reconnect and admission. Reattach took 1,001 ms and repaint 1,015 ms. Browser and Core exited 0.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core | `e310ed230c0cedc36b1c5fc534282aec5fa592dd6e33c970a6e1f0bfa6cc4a0e` |
+| Terminal provider | `170c40ddb6e4f8a1359d83fc893965fec3bead82b598c1270c9cfb38d8c1bc9e` |
+| `manifest.json` | `0da19a06cc37881862777d1f064e3401344522d0c5093ab82bbbaba29d623328` |
+| 实际 Wasm / Served Wasm | `10d0d6317cb93404c800113bcd96fc06db9c0dea25f0d705930236e1f7b286e3` |
+| 完整运行日志 / Complete run log | `7e5de8663512a205787c5d78363c9a1d7be4d7ba8d5cebd57075c5a3f0f7cf41` |
+
+早期夹具遗漏 manifest 和选中版本指针，实际 `pty.spawn` 被 Core 拒绝；最终通过发行脚本生成两者。Ubuntu 24.04 正式候选包的 Debian 实装仍待验收。 / Earlier staging attempts omitted the manifest and revision selector and Core refused `pty.spawn`. The passing run used both release helpers. Installation of the Ubuntu 24.04 release candidate on Debian remains open.

@@ -119,6 +119,7 @@ pub(crate) const LIVE_SECTIONS: &[&str] =
 ///     terminal.
 pub(crate) const LIVE_SUBSECTIONS: &[&str] = &[
     "policies.spend",
+    "policies.computer_use",
     "policies.terminal",
     super::live_apply::BROWSER_POLICY_TARGET,
     super::live_apply::BROWSER_SETTINGS_TARGET,

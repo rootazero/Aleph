@@ -94,46 +94,35 @@ try {
     $checksums = Join-Path $stage.FullName 'checksums'
     Invoke-WebRequest -UseBasicParsing -Uri "$base/aleph-checksums-$triple.txt" -OutFile $checksums
     $entries = [IO.File]::ReadAllLines($checksums)
-    if ($entries.Length -notin @(4, 5, 6, 7) -or
-        $entries[0] -cnotmatch "\A$([regex]::Escape($revision)) ([1-9][0-9]{0,4}) ([1-9][0-9]{0,4})(?: ([1-9][0-9]{0,4})(?: ([1-9][0-9]{0,4})(?: ([1-9][0-9]{0,4}))?)?)?\z") {
+    if ($entries.Length -lt 4 -or $entries.Length -gt 10 -or
+        $entries[0] -cnotmatch "\A$([regex]::Escape($revision))(?: [1-9][0-9]{0,4}){2,8}\z") {
         throw "Invalid release metadata for $tag"
     }
-    $terminalProtocol = [int]$Matches[1]
-    $webhookProtocol = [int]$Matches[2]
-    $graphProtocol = [int]$Matches[3]
-    $browserProtocol = [int]$Matches[4]
-    $skillsProtocol = [int]$Matches[5]
-    if ($terminalProtocol -gt 65535 -or $webhookProtocol -gt 65535 -or $graphProtocol -gt 65535 -or
-        $browserProtocol -gt 65535 -or $skillsProtocol -gt 65535 -or
-        (($graphProtocol -gt 0) -ne ($entries.Length -ge 5)) -or
-        (($browserProtocol -gt 0) -ne ($entries.Length -ge 6)) -or
-        (($skillsProtocol -gt 0) -ne ($entries.Length -eq 7))) { throw "Invalid release metadata for $tag" }
-    $skillsEntry = 6
-    # Single-companion manifests identify the fourth provider by its asset name.
-    if ($entries.Length -eq 6 -and $entries[5].EndsWith(" aleph-skills-provider-$triple.exe", [StringComparison]::Ordinal)) {
-        $skillsProtocol = $browserProtocol
-        $browserProtocol = 0
-        $skillsEntry = 5
-    }
+    $fields = $entries[0] -split ' '
+    if ($entries.Length -ne ($fields.Length + 1)) { throw "Invalid release metadata for $tag" }
     if ($entries[1] -cnotmatch "\A([0-9a-f]{64}) $([regex]::Escape($serverAsset))\z") { throw 'Invalid server checksum entry' }
     $serverHash = $Matches[1]
+    $orderedKinds = @('terminal', 'computer-use', 'webhook', 'graph', 'a2a', 'feishu', 'browser', 'skills')
+    $companions = @()
+    $lastKind = -1
+    for ($i = 1; $i -lt $fields.Length; $i++) {
+        $protocol = [int]$fields[$i]
+        $entry = $entries[$i + 1]
+        if ($protocol -gt 65535 -or $entry -cnotmatch "\A[0-9a-f]{64} aleph-(terminal|computer-use|webhook|graph|a2a|feishu|browser|skills)-provider-$([regex]::Escape($triple))\.exe\z") {
+            throw "Invalid provider checksum entry for $tag"
+        }
+        $kind = $Matches[1]
+        $position = [array]::IndexOf($orderedKinds, $kind)
+        if ($position -le $lastKind) { throw "Unexpected provider asset order for $tag" }
+        $lastKind = $position
+        $companions += @{ Kind = $kind; Protocol = $protocol; Entry = $entry }
+    }
+    if ($companions[0].Kind -cne 'terminal' -or 'webhook' -cnotin $companions.Kind) {
+        throw "Missing terminal or webhook checksum entry for $tag"
+    }
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$serverAsset" -OutFile $stageServer
     Assert-Digest $stageServer $serverHash
-
     $noBom = New-Object Text.UTF8Encoding($false)
-    $companions = @(
-        @{ Kind = 'terminal'; Protocol = $terminalProtocol; Entry = $entries[2] },
-        @{ Kind = 'webhook'; Protocol = $webhookProtocol; Entry = $entries[3] }
-    )
-    if ($graphProtocol -gt 0) {
-        $companions += @{ Kind = 'graph'; Protocol = $graphProtocol; Entry = $entries[4] }
-    }
-    if ($browserProtocol -gt 0) {
-        $companions += @{ Kind = 'browser'; Protocol = $browserProtocol; Entry = $entries[5] }
-    }
-    if ($skillsProtocol -gt 0) {
-        $companions += @{ Kind = 'skills'; Protocol = $skillsProtocol; Entry = $entries[$skillsEntry] }
-    }
     foreach ($companion in $companions) {
         $kind = $companion.Kind
         $providerAsset = "aleph-$kind-provider-$triple.exe"
@@ -161,7 +150,7 @@ try {
             if (-not (Test-Path -LiteralPath $directory)) { New-Item -ItemType Directory -Path $directory | Out-Null }
             Assert-InstallEntry $directory $true
         }
-        if (Test-Path -LiteralPath $companion.Selector) {
+        if ($companion.Kind -ne 'a2a' -and (Test-Path -LiteralPath $companion.Selector)) {
             Assert-InstallEntry $companion.Selector $false
             $incumbent = [IO.File]::ReadAllText($companion.Selector).TrimEnd("`r", "`n")
             if ($incumbent -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z' -or $incumbent.Length -gt 128) { throw 'Invalid incumbent revision' }
@@ -195,7 +184,10 @@ try {
     }
     Set-InstallFile $stageServer $destExe
     Assert-Digest $destExe $serverHash
-    foreach ($companion in $companions) { Set-InstallFile $companion.StageSelector $companion.Selector }
+    foreach ($companion in $companions) {
+        # A2A resolves the release revision from the server build.
+        if ($companion.Kind -ne 'a2a') { Set-InstallFile $companion.StageSelector $companion.Selector }
+    }
 } finally {
     if ($null -ne $lock) { $lock.Dispose() }
     Remove-Item -LiteralPath $stage.FullName -Recurse -Force
@@ -212,7 +204,7 @@ if (-not $env:ALEPH_INSTALL_DIR) {
 }
 Write-Host "Installed Aleph $revision in $destDir."
 if (-not $env:ALEPH_INSTALL_DIR -and $env:ALEPH_AUTOSTART -ne '0') {
-    Write-Host "Enabling start-on-boot (set ALEPH_AUTOSTART=0 to skip)…"
+    Write-Host "Enabling start-on-boot (set ALEPH_AUTOSTART=0 to skip)..."
     & $destExe service install
     if ($LASTEXITCODE -ne 0) { Write-Warning "Could not enable autostart (exit $LASTEXITCODE). Run '$destExe service install' later." }
 } else {

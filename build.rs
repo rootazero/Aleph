@@ -80,6 +80,8 @@ fn main() {
     // build`) don't enable that feature, so a gated trigger never fires and the
     // panel never re-embeds.
     println!("cargo:rerun-if-changed=interfaces/webchat/dist");
+    #[cfg(feature = "bundled-web-panel")]
+    println!("cargo:rerun-if-changed=target/nsh-web-panel");
     // `#[derive(RustEmbed)]` is a hard compile-time error when its `folder`
     // does not exist, and `dist/` holds only generated artifacts — so a fresh
     // clone (or anyone who `rm -rf`s it) cannot build alephcore at all. That

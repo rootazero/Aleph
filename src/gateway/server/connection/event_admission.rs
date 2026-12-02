@@ -19,7 +19,8 @@ use tracing::{debug, info, warn};
 use super::{
     device_revoked_id, device_revoked_should_close, event_wire_form, extract_topic_and_data,
     is_token_rotated_frame, overflow_warning_frame, rotated_should_close_remote,
-    ui_display_admits_connection, v1_event_admitted, wall_admits, ConnectionContext,
+    ui_display_admits_connection, v1_event_admitted, visibility_payload, wall_admits,
+    ConnectionContext,
 };
 
 use crate::gateway::handlers::chat_presentation::{is_tool_source_topic, project_live_tool};
@@ -157,17 +158,7 @@ async fn admit_with_presentation(
             }
         };
 
-        // The owner-scoped filter needs the frame's OWN fields
-        // (run_id/session_key), which for stream.* notifications
-        // live directly under `.params` — `event_data` above only
-        // resolves for the TopicEvent `.data` and the
-        // double-wrapped `TopicEvent::to_notification()`
-        // `.params.data` shapes (both handled by
-        // `extract_topic_and_data`), not the bare stream-form
-        // `.params` (no `GatewayEventFrame` stream.* variant
-        // nests a second `.data` inside it), so fall back to the
-        // raw `.params` object for that one remaining case.
-        let visibility_payload = event_data.or_else(|| event_obj.get("params"));
+        let visibility_payload = visibility_payload(event_obj, event_data);
 
         // `note_frame` runs unconditionally, before the filter —
         // every connection's loop keeps the shared, process-wide
@@ -197,9 +188,15 @@ async fn admit_with_presentation(
                         )
                         .await
                 }
-                // No store wired (probe/legacy wiring): skip the
-                // 4th term entirely — zero-change guarantee, see
-                // `GatewaySharedState::session_store`.
+                // Operator-only events need the connection role but no store lookup.
+                None if crate::gateway::event_visibility::session_identity_of(
+                    topic,
+                    visibility_payload,
+                ) == crate::gateway::event_visibility::SessionIdentity::OperatorOnly =>
+                {
+                    crate::tools::turn_context::role_is_operator(Some(event_caller_role.as_str()))
+                }
+                // Keep the existing storeless behavior for other event classes.
                 None => !matches!(
                     topic,
                     "capability.event" | "capability.event.status" | "capabilities.ui.display"
@@ -382,7 +379,7 @@ impl V1EventFeed {
             EventVerdict::Send(wire) => (wire, false),
             EventVerdict::ToolPresentation(wire) => (wire, true),
         };
-        if !v1_event_admitted(&wire) {
+        if !v1_event_admitted(&wire, ctx.session_store.is_some()) {
             return None;
         }
         // A frame the client cannot accept is one lost frame on a live
@@ -509,6 +506,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn operator_notifications_obey_connection_role_with_or_without_session_store() {
+        let mut fixture = fixture(false);
+        fixture
+            .ctx
+            .connections
+            .write()
+            .await
+            .get_mut("bob")
+            .unwrap()
+            .caller_role = "operator".into();
+        let frames = [
+            json!({
+                "topic": crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC,
+                "data": {"name": "git", "status": "started"}
+            }),
+            json!({
+                "topic": "cron.job.changed",
+                "data": {"job_id": "fixture-job", "change": "updated"}
+            }),
+        ];
+        for store in [Some(fixture.store.clone()), None] {
+            fixture.ctx.session_store = store;
+            for frame in &frames {
+                assert_eq!(admit(&fixture, "alice", frame).await, EventVerdict::Skip);
+                assert!(matches!(
+                    admit(&fixture, "bob", frame).await,
+                    EventVerdict::Send(_)
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn token_rotation_closes_remote_and_is_swallowed_on_loopback() {
         let frame = json!({"topic": "gateway.token.rotated", "data": {"type": "token_rotated"}});
         let remote = fixture(false);
@@ -581,17 +611,25 @@ mod tests {
     fn v1_topics_narrow_by_the_wire_frames_own_topic() {
         use crate::gateway::server::connection::{overflow_warning_frame, v1_event_admitted};
         let chunk = stream("stream.response_chunk", json!({"run_id": "r"}));
-        assert!(v1_event_admitted(&chunk.to_string()));
-        assert!(v1_event_admitted(&overflow_warning_frame(1, 1)));
+        assert!(v1_event_admitted(&chunk.to_string(), true));
+        assert!(v1_event_admitted(&overflow_warning_frame(1, 1), false));
         for topic in ["stream.ask_user", "stream.clarification_ended"] {
             let frame = stream(topic, json!({"session_key": "session"}));
-            assert!(v1_event_admitted(&frame.to_string()), "{topic}");
+            assert!(v1_event_admitted(&frame.to_string(), true), "{topic}");
         }
         let reasoning = stream("stream.reasoning", json!({"run_id": "r"}));
-        assert!(!v1_event_admitted(&reasoning.to_string()));
+        assert!(!v1_event_admitted(&reasoning.to_string(), true));
         let wrapped = json!({"jsonrpc": "2.0", "method": "event", "params": {"topic": "session.created", "data": {}}});
-        assert!(!v1_event_admitted(&wrapped.to_string()));
-        assert!(!v1_event_admitted("not json"));
+        assert!(!v1_event_admitted(&wrapped.to_string(), true));
+        assert!(!v1_event_admitted("not json", true));
+
+        let trace = stream("stream.agent_trace", json!({"run_id": "r"}));
+        assert!(v1_event_admitted(&trace.to_string(), true));
+        assert!(!v1_event_admitted(&trace.to_string(), false));
+        for payload in [json!({}), json!({"run_id": ""}), json!({"run_id": 4})] {
+            let frame = stream("stream.agent_trace", payload);
+            assert!(!v1_event_admitted(&frame.to_string(), true));
+        }
     }
 
     #[tokio::test]
@@ -633,6 +671,15 @@ mod tests {
         let mut owner = feed("alice", &features);
         let mut foreign = feed("bob", &features);
         let mut old_client = feed("alice", &features[..1]);
+        let trace = stream("stream.agent_trace", json!({"run_id":"run", "seq":7})).to_string();
+        assert_eq!(
+            foreign.admit(&fixture.ctx, Ok(trace.clone())).await,
+            None
+        );
+        assert_eq!(
+            owner.admit(&fixture.ctx, Ok(trace.clone())).await,
+            Some(super::V1Event::Send(trace))
+        );
         assert_eq!(
             foreign.admit(&fixture.ctx, Ok(tool.to_string())).await,
             None

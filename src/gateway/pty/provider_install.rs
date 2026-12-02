@@ -18,15 +18,15 @@ const EXECUTABLE: &str = if cfg!(windows) {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ProviderInstallError {
-    #[error("terminal provider installation at {path}: {source}")]
+    #[error("provider installation at {path}: {source}")]
     Path { path: PathBuf, source: io::Error },
-    #[error("invalid terminal provider revision")]
+    #[error("invalid provider revision")]
     InvalidRevision,
-    #[error("invalid terminal provider manifest: {0}")]
+    #[error("invalid provider manifest: {0}")]
     Manifest(#[from] serde_json::Error),
-    #[error("terminal provider manifest revision, platform, protocol, or digest is invalid")]
+    #[error("provider manifest revision, platform, protocol, or digest is invalid")]
     Metadata,
-    #[error("terminal provider digest does not match its manifest")]
+    #[error("provider digest does not match its manifest")]
     Digest,
     #[error("{source}")]
     SelectedDefault {
@@ -52,12 +52,14 @@ struct Manifest {
     platform: String,
     protocol: u16,
     sha256: String,
+    helper_sha256: Option<String>,
 }
 
 pub(crate) struct InstalledTerminalProvider {
     pub(crate) executable: PathBuf,
     pub(crate) revision: String,
     pub(crate) digest: [u8; 32],
+    pub(crate) helper: Option<PathBuf>,
     // Keep verified objects open through CreateProcess/exec. This also pins
     // the Windows files and directories against write/delete sharing.
     entries: Vec<VerifiedEntry>,
@@ -67,15 +69,33 @@ pub(crate) struct InstalledTerminalProvider {
 impl InstalledTerminalProvider {
     pub(crate) fn revalidate(&self) -> Result<(), ProviderInstallError> {
         for entry in &self.entries {
-            let current = entry.reopen(&self.trust)?;
-            if current.identity != entry.identity {
-                return Err(path_error(
-                    &entry.path,
-                    untrusted("installation entry changed"),
-                ));
-            }
+            entry.reopen_same(&self.trust)?;
         }
         Ok(())
+    }
+
+    /// Refresh Feishu content immediately before launch to detect an in-place
+    /// update since resolution in addition to the shared identity checks.
+    pub(crate) fn revalidate_feishu(&self) -> Result<(), ProviderInstallError> {
+        self.revalidate()?;
+        let [.., manifest, executable] = self.entries.as_slice() else {
+            return Err(ProviderInstallError::Metadata);
+        };
+        let manifest = manifest.reopen_same(&self.trust)?;
+        let executable = executable.reopen_same(&self.trust)?;
+        let metadata = read_manifest(
+            &manifest,
+            &self.revision,
+            aleph_feishu_provider_ipc::PROTOCOL_VERSION,
+        )?;
+        if metadata.helper_sha256.is_some() {
+            return Err(ProviderInstallError::Metadata);
+        }
+        let digest = decode_digest(&metadata.sha256)?;
+        if digest != self.digest {
+            return Err(ProviderInstallError::Digest);
+        }
+        verify_executable(&executable, digest)
     }
 }
 
@@ -89,6 +109,24 @@ pub(crate) fn resolve_terminal_provider(
         "terminal",
         EXECUTABLE,
         TERMINAL_PROVIDER_PROTOCOL,
+    )
+}
+
+pub(crate) fn resolve_computer_use_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-computer-use-provider.exe"
+    } else {
+        "aleph-computer-use-provider"
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "computer-use",
+        executable,
+        aleph_desktop::computer_use_ipc::COMPUTER_USE_PROVIDER_PROTOCOL,
     )
 }
 
@@ -110,6 +148,23 @@ pub(crate) fn resolve_webhook_provider(
     )
 }
 
+pub(crate) fn resolve_feishu_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-feishu-provider.exe"
+    } else {
+        "aleph-feishu-provider"
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "feishu",
+        executable,
+        aleph_feishu_provider_ipc::PROTOCOL_VERSION,
+    )
+}
 pub(crate) fn resolve_graph_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,
@@ -161,6 +216,23 @@ pub(crate) fn resolve_skills_provider(
         "skills",
         executable,
         aleph_skills_provider_ipc::PROTOCOL_VERSION,
+    )
+}
+
+pub(crate) fn resolve_a2a_provider(
+    server_exe: &Path,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-a2a-provider.exe"
+    } else {
+        "aleph-a2a-provider"
+    };
+    resolve_provider(
+        server_exe,
+        Some(env!("ALEPH_VERSION")),
+        "a2a",
+        executable,
+        aleph_protocol::a2a_provider::A2A_PROVIDER_PROTOCOL,
     )
 }
 
@@ -236,6 +308,7 @@ fn resolve_provider(
         trust,
         executable,
         protocol,
+        (provider == "computer-use" && cfg!(target_os = "macos")).then_some("AlephBridge"),
     );
     if selected_revision.is_none() {
         return installed.map_err(|source| ProviderInstallError::SelectedDefault {
@@ -253,11 +326,47 @@ fn verify_revision(
     trust: platform::Trust,
     executable: &str,
     protocol: u16,
+    helper_name: Option<&str>,
 ) -> Result<InstalledTerminalProvider, ProviderInstallError> {
     let directory = installation.join(revision);
     entries.push(VerifiedEntry::open(&directory, true, false, &trust)?);
     let manifest = VerifiedEntry::open(&directory.join("manifest.json"), false, false, &trust)?;
-    let metadata: Manifest = serde_json::from_slice(&manifest.read_metadata()?)?;
+    let metadata = read_manifest(&manifest, revision, protocol)?;
+    entries.push(manifest);
+    let executable = directory.join(executable);
+    let digest = decode_digest(&metadata.sha256)?;
+    let entry = VerifiedEntry::open(&executable, false, false, &trust)?;
+    verify_executable(&entry, digest)?;
+    entries.push(entry);
+    let helper = match (helper_name, metadata.helper_sha256) {
+        (Some(name), Some(hash)) => {
+            let helper = directory.join(name);
+            let entry = VerifiedEntry::open(&helper, false, false, &trust)?;
+            verify_executable(&entry, decode_digest(&hash)?)?;
+            entries.push(entry);
+            Some(helper)
+        }
+        (None, None) => None,
+        _ => return Err(ProviderInstallError::Metadata),
+    };
+    let installed = InstalledTerminalProvider {
+        executable,
+        revision: revision.to_owned(),
+        digest,
+        helper,
+        entries,
+        trust,
+    };
+    installed.revalidate()?;
+    Ok(installed)
+}
+
+fn read_manifest(
+    entry: &VerifiedEntry,
+    revision: &str,
+    protocol: u16,
+) -> Result<Manifest, ProviderInstallError> {
+    let metadata: Manifest = serde_json::from_slice(&entry.read_metadata()?)?;
     if metadata.revision != revision
         || metadata.platform != platform_id()
         || metadata.protocol != protocol
@@ -267,19 +376,23 @@ fn verify_revision(
     {
         return Err(ProviderInstallError::Metadata);
     }
+    Ok(metadata)
+}
+
+fn decode_digest(hash: &str) -> Result<[u8; 32], ProviderInstallError> {
     let mut digest = [0; 32];
-    hex::decode_to_slice(&metadata.sha256, &mut digest)
-        .map_err(|_| ProviderInstallError::Metadata)?;
-    entries.push(manifest);
-    let executable = directory.join(executable);
-    let entry = VerifiedEntry::open(&executable, false, false, &trust)?;
-    platform::validate_executable(&entry.file).map_err(|error| path_error(&executable, error))?;
+    hex::decode_to_slice(hash, &mut digest).map_err(|_| ProviderInstallError::Metadata)?;
+    Ok(digest)
+}
+
+fn verify_executable(entry: &VerifiedEntry, digest: [u8; 32]) -> Result<(), ProviderInstallError> {
+    platform::validate_executable(&entry.file).map_err(|error| path_error(&entry.path, error))?;
     let mut hasher = Sha256::new();
     let mut bytes = BufReader::new(&entry.file);
     loop {
         let chunk = bytes
             .fill_buf()
-            .map_err(|error| path_error(&executable, error))?;
+            .map_err(|error| path_error(&entry.path, error))?;
         if chunk.is_empty() {
             break;
         }
@@ -290,16 +403,7 @@ fn verify_revision(
     if hasher.finalize().as_slice() != digest {
         return Err(ProviderInstallError::Digest);
     }
-    entries.push(entry);
-    let installed = InstalledTerminalProvider {
-        executable,
-        revision: revision.to_owned(),
-        digest,
-        entries,
-        trust,
-    };
-    installed.revalidate()?;
-    Ok(installed)
+    Ok(())
 }
 
 pub(super) fn platform_id() -> String {
@@ -378,8 +482,15 @@ impl VerifiedEntry {
         read().map_err(|error| path_error(path, error))
     }
 
-    fn reopen(&self, trust: &platform::Trust) -> Result<Self, ProviderInstallError> {
-        Self::open(&self.path, self.directory, self.ancestor, trust)
+    fn reopen_same(&self, trust: &platform::Trust) -> Result<Self, ProviderInstallError> {
+        let current = Self::open(&self.path, self.directory, self.ancestor, trust)?;
+        if current.identity != self.identity {
+            return Err(path_error(
+                &self.path,
+                untrusted("installation entry changed"),
+            ));
+        }
+        Ok(current)
     }
 
     fn read_metadata(&self) -> Result<Vec<u8>, ProviderInstallError> {
@@ -395,6 +506,74 @@ impl VerifiedEntry {
             ));
         }
         Ok(contents)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod computer_use_tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn computer_use_provider_install_verifies_revision_protocol_and_payloads() {
+        let root = tempfile::tempdir().unwrap();
+        let server = root.path().join("aleph-server");
+        fs::write(&server, b"server").unwrap();
+        let installation = root.path().join("aleph-providers/computer-use");
+        let revision = "26.12.1";
+        let directory = installation.join(revision);
+        fs::create_dir_all(&directory).unwrap();
+        fs::write(
+            installation.join("default-revision"),
+            format!("{revision}\n"),
+        )
+        .unwrap();
+        let executable = directory.join("aleph-computer-use-provider");
+        let helper = directory.join("AlephBridge");
+        for file in [&executable, &helper] {
+            fs::write(file, b"native executable").unwrap();
+            fs::set_permissions(file, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let digest = hex::encode(Sha256::digest(b"native executable"));
+        let mut manifest = serde_json::json!({
+            "revision": revision,
+            "platform": platform_id(),
+            "protocol": aleph_desktop::computer_use_ipc::COMPUTER_USE_PROVIDER_PROTOCOL,
+            "sha256": digest,
+        });
+        if cfg!(target_os = "macos") {
+            manifest["helper_sha256"] = digest.into();
+        }
+        let manifest_path = directory.join("manifest.json");
+        let write_manifest = |manifest: &serde_json::Value| {
+            fs::write(&manifest_path, serde_json::to_vec(manifest).unwrap()).unwrap()
+        };
+        write_manifest(&manifest);
+        let resolved = resolve_computer_use_provider(&server, None).unwrap();
+        assert_eq!(resolved.revision, revision);
+        resolved.revalidate().unwrap();
+        assert_eq!(resolved.helper.is_some(), cfg!(target_os = "macos"));
+        assert!(resolve_computer_use_provider(&server, Some("26.12.2")).is_err());
+
+        manifest["protocol"] = 0.into();
+        write_manifest(&manifest);
+        assert!(matches!(
+            resolve_computer_use_provider(&server, Some(revision)),
+            Err(ProviderInstallError::Metadata)
+        ));
+        manifest["protocol"] =
+            aleph_desktop::computer_use_ipc::COMPUTER_USE_PROVIDER_PROTOCOL.into();
+        write_manifest(&manifest);
+        let tampered = if cfg!(target_os = "macos") {
+            helper
+        } else {
+            executable
+        };
+        fs::write(tampered, b"tampered").unwrap();
+        assert!(matches!(
+            resolve_computer_use_provider(&server, Some(revision)),
+            Err(ProviderInstallError::Digest)
+        ));
     }
 }
 

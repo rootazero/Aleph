@@ -11,6 +11,8 @@ use crate::memory::store::MemoryBackend;
 /// Configuration for builtin tools
 #[derive(Clone, Default)]
 pub struct BuiltinToolConfig {
+    /// Route the Computer Use tools through canonical, generation-bound admission.
+    pub computer_use_provider: bool,
     /// Tavily API key for search tool
     pub tavily_api_key: Option<String>,
     /// Live search handle for multi-provider search (`SearXNG`, Tavily,
@@ -76,6 +78,8 @@ pub struct BuiltinToolConfig {
     pub extension_manager: Option<Arc<crate::extension::ExtensionManager>>,
     /// ACP harness manager for delegate tools (`claude-code`, codex, `gemini_cli`, `acp_switch`)
     pub acp_manager: Option<Arc<AcpAdapterManager>>,
+    /// Canonical dispatch for ACP delegation in the server composition.
+    pub acp_facade: Option<std::sync::Weak<crate::capability::zahir_facade::ZahirFacade>>,
     /// A2A tool handle for the `a2a_delegate` / `a2a_agents` outbound tools.
     /// Filled by A2A subsystem init *after* the registry is built (late binding).
     /// `None` → A2A outbound tools are not registered.

@@ -28,7 +28,11 @@ const DASHBOARD_ROUTES = new Map([
   ["#/dashboard/overview", "overview"],
   ["#/dashboard/runtimes", "runtimes"],
   ["#/dashboard/cron", "jobs"],
+  ["#/dashboard/tasks", "tasks"],
   ["#/dashboard/subagents", "subagents"],
+  ["#/dashboard/heartbeat", "heartbeat"],
+  ["#/dashboard/trace", "trace"],
+  ["#/extensions", "extensions"],
   ["#/dashboard/logs", "logs"],
   ["#/dashboard/usage", "usage"],
 ]);
@@ -39,6 +43,8 @@ const SETTINGS_ROUTES = new Map(SETTINGS_SECTIONS.map((section) => [
 ]));
 const SETTINGS_PATHS = new Map([...SETTINGS_ROUTES].map(([path, section]) => [section, path]));
 const MODULE_ROUTES = new Map([
+  ["#/chat", { module: "aleph:chat" }],
+  ["#/chat/history", { module: "aleph:sessions" }],
   ["#/dashboard/memory", { module: "aleph:memory-nebula", view: "table" }],
   ["#/memory", { module: "aleph:memory-nebula" }],
   ["#/memory?view=table", { module: "aleph:memory-nebula", view: "table" }],
@@ -123,7 +129,7 @@ export async function createHost(player, env = globalThis) {
     if (location.hash === "#/more/alerts") return { overlay: "alerts" };
     const settings = SETTINGS_ROUTES.get(location.hash);
     if (settings) return { settings };
-    const section = location.hash === "#/dashboard/tasks" ? "jobs" : DASHBOARD_ROUTES.get(location.hash);
+    const section = DASHBOARD_ROUTES.get(location.hash);
     if (section) return { section };
     const moduleRoute = MODULE_ROUTES.get(location.hash);
     if (moduleRoute) return moduleRoute;
@@ -327,7 +333,28 @@ export async function createHost(player, env = globalThis) {
     pump();
   };
 
-  const connect = () => {
+  const requestLegacySession = async (token) => {
+    const refusedState = state;
+    try {
+      const response = await env.fetch("/v1/session", {
+        method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ legacy_device_token: token }),
+        signal: env.AbortSignal?.timeout?.(5000),
+      });
+      if (state !== refusedState) return;
+      // Another tab may have established a session since our first handshake.
+      if (response.status === 204 || response.status === 409) {
+        connect();
+        return;
+      }
+    } catch {
+      if (state !== refusedState) return;
+    }
+    publish({ state: "unavailable", subject: null, pairing: true });
+  };
+
+  const connect = (allowLegacyHandoff = false) => {
     voice.close("voice connection replaced");
     if (socket) {
       // Detach first: the old socket's close must not report on the new one.
@@ -367,7 +394,14 @@ export async function createHost(player, env = globalThis) {
       voice.close("voice disconnected");
       failAll("disconnected");
       if (state.state === "unavailable") return;
-      // A socket refused before it opened has no (or an expired) session Cookie.
+      if (!opened && allowLegacyHandoff) {
+        let token;
+        try { token = env.localStorage?.getItem("aleph_device_token"); } catch { /* Storage disabled. */ }
+        if (token) {
+          void requestLegacySession(token);
+          return;
+        }
+      }
       publish(opened ? { state: "disconnected" } : { state: "unavailable", subject: null, pairing: true });
     };
     socket = current;
@@ -484,7 +518,7 @@ export async function createHost(player, env = globalThis) {
 
   // Unsupported embeddings start unavailable without a state transition.
   // The initial query reports that state; do not emit a synthetic event.
-  if (supported) connect();
+  if (supported) connect(true);
 
   // The Panel's text size: the player reads it from the root element's font
   // size (16px is 100%), so set that and ask the player to report it again.
@@ -521,6 +555,11 @@ export async function createHost(player, env = globalThis) {
         case "aleph.initialRoute":
           return Promise.resolve(currentRoute());
         case "aleph.navigate": {
+          if (data?.module === "aleph:chat") {
+            env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", "/v1/panel/#/chat");
+            player.hostEvent("aleph.route.changed", { module: "aleph:chat" });
+            return Promise.resolve({ result: null });
+          }
           if (data?.overlay === "more" || data?.overlay === "alerts") {
             const path = data.overlay === "alerts" ? "/v1/panel/#/more/alerts" : "/v1/panel/#/more";
             env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);
@@ -544,6 +583,16 @@ export async function createHost(player, env = globalThis) {
           env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);
           player.hostEvent("aleph.route.changed", { section: data.section });
           return Promise.resolve({ result: null });
+        }
+        case "aleph.legacyBrowserPrefs": {
+          const storage = env.localStorage;
+          return Promise.resolve({
+            mode: storage?.getItem("aleph-theme"),
+            accent: storage?.getItem("aleph-accent"),
+            fontScale: storage?.getItem("aleph-font-scale"),
+            roundness: storage?.getItem("aleph-roundness"),
+            density: storage?.getItem("aleph-density"),
+          });
         }
         case "aleph.fontScale":
           return setFontScale(data);

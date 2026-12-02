@@ -20,7 +20,9 @@ use shared_ui_logic::panel::layout::{
 };
 use shared_ui_logic::panel::projection::PanelProjection;
 use shared_ui_logic::panel::registry::BUILTIN_NAMESPACE;
-use shared_ui_logic::prefs::appearance::{theme_tokens, FontScale};
+use shared_ui_logic::prefs::appearance::{
+    theme_tokens, Accent, Appearance, Density, FontScale, Roundness, ThemeMode,
+};
 use shared_ui_logic::prefs::commands::{
     rank, resolve_bindings, CommandKey, KeyProblem, KeySource, RankItem,
 };
@@ -387,12 +389,34 @@ fn text_field<'a>(value: &'a JsonValue, name: &str) -> &'a str {
         .unwrap_or_default()
 }
 
+type ArtifactSaveFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool, String>>>>;
+type ArtifactSaver = fn(String, String) -> ArtifactSaveFuture;
+static ARTIFACT_SAVER: std::sync::OnceLock<ArtifactSaver> = std::sync::OnceLock::new();
+
+/// Install the desktop host operation for a user-selected artifact destination.
+pub fn install_artifact_saver(saver: ArtifactSaver) {
+    let _ = ARTIFACT_SAVER.set(saver);
+}
+
 /// The Panel model the TSX shell reads: projection, layout and its edits.
 #[module]
 pub struct PanelModel;
 
 #[module]
 impl PanelModel {
+    pub fn native_artifact_save_available() -> bool {
+        ARTIFACT_SAVER.get().is_some()
+    }
+
+    /// Returns false if the user cancels the native save dialog.
+    pub async fn save_native_artifact(session_key: String, id: String) -> Result<bool, String> {
+        let saver = ARTIFACT_SAVER
+            .get()
+            .ok_or("Native file saving is unavailable")?;
+        saver(session_key, id).await
+    }
+
     /// Explain the Gateway policy for transcripts after an unbind.
     pub fn project_channel_unbind_notice() -> String {
         aleph_protocol::projects::UNBIND_KEEPS_TRANSCRIPT_NOTICE.to_owned()
@@ -401,6 +425,30 @@ impl PanelModel {
     /// Resolve a project's scope using the same encoding as the Gateway.
     pub fn project_scope_id(project_id: String) -> String {
         aleph_protocol::scope::project_scope_id(&project_id)
+    }
+
+    /// Project admitted live and replay trace entries with the shared Panel preset.
+    pub fn trace_rows(entries: JsonValue) -> JsonValue {
+        use aleph_protocol::{
+            AgentTracePresentationPreset, AgentTraceReplayEntry,
+            present_agent_trace_event_with_preset,
+        };
+
+        let Ok(entries) = serde_json::from_value::<Vec<AgentTraceReplayEntry>>(entries) else {
+            return JsonValue::Null;
+        };
+        JsonValue::Array(
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let row = present_agent_trace_event_with_preset(
+                        &entry.event,
+                        AgentTracePresentationPreset::PanelTrace,
+                    )?;
+                    Some(json!({ "step": entry.step, "row": row }))
+                })
+                .collect(),
+        )
     }
 
     /// Arrange an admitted subagent snapshot using the shared tree projection.
@@ -533,6 +581,22 @@ impl PanelModel {
             "fontFactor": font_factor,
             "density": prefs.appearance.density,
         })
+    }
+
+    /// Import the five appearance axes shared by the existing browser Panels.
+    pub fn legacy_browser_prefs(legacy: JsonValue) -> String {
+        let read = |key: &str| legacy.get(key).and_then(JsonValue::as_str);
+        PanelPrefs {
+            appearance: Appearance {
+                mode: ThemeMode::from_storage(read("mode")),
+                accent: Accent::from_storage(read("accent")),
+                font_scale: FontScale::from_storage(read("fontScale")),
+                roundness: Roundness::from_storage(read("roundness")),
+                density: Density::from_storage(read("density")),
+            },
+            ..PanelPrefs::default()
+        }
+        .to_json()
     }
 
     /// Set one appearance axis (`mode`, `accent`, `fontScale`, `roundness`,
@@ -942,6 +1006,28 @@ mod tests {
         let corrupt = PanelModel::prefs(Some("{".into()));
         assert_eq!(corrupt["repair"], "corrupt");
         assert_eq!(corrupt["stored"], default_stored());
+    }
+
+    #[test]
+    fn legacy_browser_preferences_use_existing_storage_values() {
+        let stored = PanelModel::legacy_browser_prefs(json!({
+            "mode": "glass",
+            "accent": "ocean",
+            "fontScale": "1.25",
+            "roundness": "0",
+            "density": "1.25",
+        }));
+        let imported = PanelModel::prefs(Some(stored));
+        assert_eq!(imported["appearance"]["mode"], "dark");
+        assert_eq!(imported["appearance"]["accent"], "ocean");
+        assert_eq!(imported["appearance"]["roundness"], "sharp");
+        assert_eq!(imported["density"], "spacious");
+        assert_eq!(imported["fontFactor"], 1.25);
+        assert_eq!(imported["keybindings"], json!({}));
+        assert_eq!(
+            PanelModel::legacy_browser_prefs(json!({"accent": "unknown", "fontScale": 2})),
+            default_stored(),
+        );
     }
 
     #[test]

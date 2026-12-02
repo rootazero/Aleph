@@ -460,7 +460,7 @@ pub struct QueryResult {
 }
 
 /// One owner-checked observation rooted at an exact native window.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AxWindowObservation {
     pub tree: QueryResult,
     pub focused: Option<AxElement>,

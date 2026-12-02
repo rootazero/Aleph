@@ -82,7 +82,7 @@ pub use imessage::{
 
 pub use discord::{DiscordChannel, DiscordChannelFactory, DiscordConfig};
 pub use email::{EmailChannel, EmailChannelFactory, EmailConfig};
-pub use feishu::{FeishuChannel, FeishuChannelFactory, FeishuConfig};
+pub use feishu::FeishuConfig;
 pub use irc::{IrcChannel, IrcChannelFactory, IrcConfig};
 pub use line::{LineChannel, LineChannelFactory, LineConfig};
 pub use matrix::{MatrixChannel, MatrixChannelFactory, MatrixConfig};
@@ -148,7 +148,6 @@ pub fn register_channel_plugins() {
 
     register_plain_channel!("discord", DiscordChannelFactory);
     register_plain_channel!("email", EmailChannelFactory);
-    register_plain_channel!("feishu", FeishuChannelFactory);
     register_plain_channel!("irc", IrcChannelFactory);
     register_plain_channel!("matrix", MatrixChannelFactory);
     register_plain_channel!("mattermost", MattermostChannelFactory);
@@ -353,7 +352,7 @@ mod register_tests {
         let mut expected: Vec<&str> = CONFIGURABLE_CHANNEL_TYPES
             .iter()
             .copied()
-            .filter(|t| !FACTORY_TABLE_BYPASS.contains(t))
+            .filter(|t| *t != "feishu" && !FACTORY_TABLE_BYPASS.contains(t))
             .collect();
         expected.sort_unstable();
 
@@ -382,46 +381,10 @@ mod register_tests {
         );
     }
 
-    /// The feishu entry actually builds a channel, not just resolves a name.
-    ///
-    /// `the_factory_table_matches_the_configurable_channel_set` asserts a key
-    /// is in a `HashMap` — that is the producer side, and a table entry whose
-    /// `create` rejects every config is byte-identical to a working one from
-    /// where that test stands. This walks the path `initialize_channels`
-    /// actually walks: resolve the factory, hand it a `[channels.feishu]` body,
-    /// get a live `Channel` back. Nothing here touches the network — `start()`
-    /// is what dials Lark, and this stops one step short of it.
-    #[tokio::test]
-    async fn the_feishu_factory_builds_a_channel_from_a_config_block() {
-        use crate::gateway::channel::ChannelConfig;
-
+    #[test]
+    fn feishu_does_not_have_a_plain_factory() {
         super::register_channel_plugins();
-
-        // The two fields `FeishuConfig::validate` requires; everything else has
-        // a serde default, and the default `connection_mode` is not `webhook`,
-        // so no verification_token/encrypt_key is needed.
-        let body = serde_json::json!({
-            "app_id": "cli_qa_app_id",
-            "app_secret": "qa_app_secret",
-        });
-
-        let factory = super::plugin::create(
-            "feishu",
-            ChannelConfig {
-                id: "feishu".into(),
-                channel_type: "feishu".into(),
-                enabled: true,
-                config: body.clone(),
-            },
-        )
-        .expect("feishu is registered, so the table must hand back a factory");
-        assert_eq!(factory.channel_type(), "feishu");
-
-        let channel = factory
-            .create(body)
-            .await
-            .expect("a minimally valid [channels.feishu] block must produce a channel");
-        assert_eq!(channel.info().channel_type, "feishu");
+        assert!(!super::plugin::channel_types().contains(&"feishu"));
     }
 
     /// Registration is idempotent — `register` refuses duplicates and the call

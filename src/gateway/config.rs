@@ -151,10 +151,16 @@ pub struct GatewayServerConfig {
     #[serde(default)]
     pub browser_viewer_origin: Option<String>,
     /// Directory holding the TSX Panel web package (`nsh package --target
-    /// web` output). `None` leaves `/v1/panel/` unmounted. Served over native
-    /// TLS or behind a configured HTTPS proxy, same-origin with `/v1/ws`.
+    /// web` output). `None` selects the embedded package when the build
+    /// includes it. Served over native TLS or a trusted HTTPS proxy.
     #[serde(default)]
     pub panel_web_dir: Option<std::path::PathBuf>,
+    /// Serve verified legacy bookmarks from the NSH Web Panel over HTTPS.
+    #[serde(default = "use_bundled_web_entry")]
+    pub panel_web_preview_bookmarks: bool,
+    /// Serve the NSH Web Panel from the queryless HTTPS Gateway root.
+    #[serde(default = "use_bundled_web_entry")]
+    pub panel_web_root: bool,
     /// Native in-process TLS. See [`GatewayTlsConfig`].
     #[serde(default)]
     pub tls: GatewayTlsConfig,
@@ -245,6 +251,10 @@ const fn default_idle_timeout_secs() -> u64 {
     90
 }
 
+fn use_bundled_web_entry() -> bool {
+    cfg!(feature = "bundled-web-panel")
+}
+
 impl Default for GatewayServerConfig {
     fn default() -> Self {
         Self {
@@ -256,6 +266,8 @@ impl Default for GatewayServerConfig {
             allowed_origins: Vec::new(),
             allow_any_origin: false,
             panel_web_dir: None,
+            panel_web_preview_bookmarks: use_bundled_web_entry(),
+            panel_web_root: use_bundled_web_entry(),
             browser_viewer_origin: None,
             tls: GatewayTlsConfig::default(),
             trusted_proxy: TrustedProxyConfig::default(),
@@ -513,6 +525,26 @@ mod tests {
         let config = GatewayConfig::default();
         assert_eq!(config.gateway.port, 18790);
         assert!(config.agents.contains_key("main"));
+        let bundled = cfg!(feature = "bundled-web-panel");
+        assert_eq!(config.gateway.panel_web_root, bundled);
+        assert_eq!(config.gateway.panel_web_preview_bookmarks, bundled);
+    }
+
+    #[test]
+    fn test_bundled_web_entry_can_be_disabled_independently() {
+        let config = GatewayConfig::from_toml("[gateway]\npanel_web_root = false\n").unwrap();
+        assert!(!config.gateway.panel_web_root);
+        assert_eq!(
+            config.gateway.panel_web_preview_bookmarks,
+            cfg!(feature = "bundled-web-panel")
+        );
+        let config =
+            GatewayConfig::from_toml("[gateway]\npanel_web_preview_bookmarks = false\n").unwrap();
+        assert!(!config.gateway.panel_web_preview_bookmarks);
+        assert_eq!(
+            config.gateway.panel_web_root,
+            cfg!(feature = "bundled-web-panel")
+        );
     }
 
     #[test]
@@ -527,6 +559,14 @@ model = "claude-opus-4-5"
         let config = GatewayConfig::from_toml(toml).unwrap();
         assert_eq!(config.gateway.port, 9000);
         assert_eq!(config.agents["main"].model, "claude-opus-4-5");
+        assert_eq!(
+            config.gateway.panel_web_root,
+            cfg!(feature = "bundled-web-panel")
+        );
+        assert_eq!(
+            config.gateway.panel_web_preview_bookmarks,
+            cfg!(feature = "bundled-web-panel")
+        );
     }
 
     #[test]

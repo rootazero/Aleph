@@ -296,9 +296,9 @@ pub struct GatewaySharedState {
     pub exec_approval_manager: Option<Arc<crate::exec::manager::ExecApprovalManager>>,
     /// Session store handle for the owner-scoped WS event filter (P1 data
     /// isolation, spec §5.4 — `event_visibility::EventVisibilityIndex`).
-    /// `None` in probe/legacy wiring: the 4th filter term is then skipped
-    /// (zero-change guarantee), matching every other `Option<Arc<...>>`
-    /// dependency in this struct.
+    /// Probe and legacy wiring can omit the store. Operator-only events still
+    /// require the live operator role, and capability frames requiring stored
+    /// ownership are withheld. See `connection::event_admission`.
     pub session_store: Option<Arc<dyn crate::gateway::session_store::SessionStore>>,
     pub(crate) thought_translation:
         Option<Arc<crate::gateway::handlers::thought_translation::TranslationService>>,
@@ -370,6 +370,10 @@ pub struct GatewayConfig {
     pub tls_san: Vec<String>,
     /// Mirrors `GatewayServerConfig::panel_web_dir`.
     pub panel_web_dir: Option<std::path::PathBuf>,
+    /// Mirrors `GatewayServerConfig::panel_web_preview_bookmarks`.
+    pub panel_web_preview_bookmarks: bool,
+    /// Mirrors `GatewayServerConfig::panel_web_root`.
+    pub panel_web_root: bool,
     /// Per-principal RPC rate-limit ceilings. Populated by the binary from
     /// the TOML `[gateway.rate_limit]` block (or the compiled defaults).
     /// RESTART-ONLY: read once here, when the limiter is built.
@@ -387,6 +391,8 @@ impl Default for GatewayConfig {
             allowed_origins: Vec::new(),
             allow_any_origin: false,
             panel_web_dir: None,
+            panel_web_preview_bookmarks: false,
+            panel_web_root: false,
             trusted_proxy_enabled: false,
             trusted_proxy_ips: vec!["127.0.0.1".to_string(), "::1".to_string()],
             allow_insecure_remote: false,
@@ -694,57 +700,47 @@ impl GatewayServer {
         use super::handlers::pty;
         use super::protocol::{JsonRpcRequest, JsonRpcResponse};
 
-        fn register<F, Fut>(
-            handlers: &mut HandlerRegistry,
+        fn terminal_handler<F, Fut>(
             source: &Arc<TerminalCapabilitySource>,
-            method: &str,
             handler: F,
-        ) where
+        ) -> impl Fn(JsonRpcRequest) -> Fut + Send + Sync + 'static
+        where
             F: Fn(JsonRpcRequest, Arc<TerminalCapabilitySource>) -> Fut + Send + Sync + 'static,
             Fut: std::future::Future<Output = JsonRpcResponse> + Send + 'static,
         {
             let source = source.clone();
-            handlers.register(method, move |request| handler(request, source.clone()));
+            move |request| handler(request, source.clone())
         }
 
-        let handlers = self.handlers_mut();
-        register(
-            handlers,
-            &source,
+        let registry: &mut HandlerRegistry = self.handlers_mut();
+        registry.register(
             "pty.spawn",
-            pty::handle_spawn_with_source,
+            terminal_handler(&source, pty::handle_spawn_with_source),
         );
-        register(
-            handlers,
-            &source,
+        registry.register(
             "pty.input",
-            pty::handle_input_with_source,
+            terminal_handler(&source, pty::handle_input_with_source),
         );
-        register(
-            handlers,
-            &source,
+        registry.register(
             "pty.attach",
-            pty::handle_attach_with_source,
+            terminal_handler(&source, pty::handle_attach_with_source),
         );
-        register(
-            handlers,
-            &source,
+        registry.register(
             "pty.history",
-            pty::handle_history_with_source,
+            terminal_handler(&source, pty::handle_history_with_source),
         );
-        register(
-            handlers,
-            &source,
+        registry.register(
             "pty.resize",
-            pty::handle_resize_with_source,
+            terminal_handler(&source, pty::handle_resize_with_source),
         );
-        register(
-            handlers,
-            &source,
+        registry.register(
             "pty.close",
-            pty::handle_close_with_source,
+            terminal_handler(&source, pty::handle_close_with_source),
         );
-        register(handlers, &source, "pty.list", pty::handle_list_with_source);
+        registry.register(
+            "pty.list",
+            terminal_handler(&source, pty::handle_list_with_source),
+        );
         self.terminal_source = Some(source);
     }
 
@@ -1439,12 +1435,17 @@ impl GatewayServer {
         native_tls: bool,
     ) -> Router {
         let router = self.router_from_shared(state.clone());
-        if native_tls || (state.trusted_proxy_enabled && self.config.panel_web_dir.is_some()) {
+        if native_tls
+            || (state.trusted_proxy_enabled
+                && connection::web_v1::panel_assets_available(self.config.panel_web_dir.as_deref()))
+        {
             router.merge(connection::web_v1::routes(
                 state,
                 stop,
                 native_tls,
                 self.config.panel_web_dir.as_deref(),
+                self.config.panel_web_preview_bookmarks,
+                self.config.panel_web_root,
             ))
         } else {
             router
