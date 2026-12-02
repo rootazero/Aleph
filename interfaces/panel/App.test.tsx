@@ -468,6 +468,8 @@ test("session wakeups create edit pause resume stop and open", async () => {
   await app.waitFor("Status · active");
   await app.waitFor("Trigger · Fixed · every 5m");
   await app.waitFor("Target session · s-1");
+  await app.waitFor("Iterations · 0 / 10");
+  await app.waitFor("Token budget · 1000");
   await app.press("Pause session wakeup");
   await app.waitFor("Session wakeup paused.");
   await app.waitFor("Status · paused");

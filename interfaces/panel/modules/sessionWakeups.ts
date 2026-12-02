@@ -122,8 +122,8 @@ export function positiveInteger(value: string, label: string): number | null {
 
 // Core stores wake stamps as epoch milliseconds. A relative duration is
 // accepted as well, so one formatter covers both shapes.
-export function stampLabel(value: number, relative: "in" | "ago"): string {
-  if (!Number.isFinite(value)) return "unknown";
+export function stampLabel(value: number | null | undefined, relative: "in" | "ago"): string {
+  if (value == null || !Number.isFinite(value)) return "unknown";
   if (value >= EPOCH_FLOOR) return new Date(value).toLocaleString();
   return `${relative} ${durationLabel(value)}`;
 }

@@ -213,18 +213,23 @@ export function SessionWakeups(props: { sdk: PanelSdk; onClose: () => void }) {
               <Text class="text-muted-foreground">Observed status · {status()}</Text>
             }</If>
             <Text class="text-foreground">Cadence · {cadenceLabel(row().cadence)}</Text>
-            <If when={row().next_wake_ms != null}>{(value) =>
-              <Text class="text-foreground">Next wake · {stampLabel(value(), "in")}</Text>}</If>
-            <If when={row().deadline_ms != null}>{(value) =>
-              <Text class="text-foreground">Deadline · {stampLabel(value(), "in")}</Text>}</If>
-            <If when={row().last_wake_ms != null}>{(value) =>
-              <Text class="text-foreground">Last wake · {stampLabel(value(), "ago")}</Text>}</If>
+            <If when={row().next_wake_ms != null}>
+              <Text class="text-foreground">Next wake · {stampLabel(row().next_wake_ms, "in")}</Text>
+            </If>
+            <If when={row().deadline_ms != null}>
+              <Text class="text-foreground">Deadline · {stampLabel(row().deadline_ms, "in")}</Text>
+            </If>
+            <If when={row().last_wake_ms != null}>
+              <Text class="text-foreground">Last wake · {stampLabel(row().last_wake_ms, "ago")}</Text>
+            </If>
             <If when={waitingFor(row())}>{(value) =>
               <Text class="text-foreground">Waiting for · {value()}</Text>}</If>
-            <If when={row().iterations_used != null}>{(value) =>
-              <Text class="text-foreground">Iterations · {value()}{row().max_iterations != null ? ` / ${row().max_iterations}` : ""}</Text>}</If>
-            <If when={row().token_budget != null}>{(value) =>
-              <Text class="text-foreground">Token budget · {value()}</Text>}</If>
+            <If when={row().iterations_used != null}>
+              <Text class="text-foreground">Iterations · {row().iterations_used}{row().max_iterations != null ? ` / ${row().max_iterations}` : ""}</Text>
+            </If>
+            <If when={row().token_budget != null}>
+              <Text class="text-foreground">Token budget · {row().token_budget}</Text>
+            </If>
             <If when={row().stop_reason}>{(value) =>
               <Text class="text-foreground">Stop reason · {value()}</Text>}</If>
             <If when={cleanupPending(row())}>
