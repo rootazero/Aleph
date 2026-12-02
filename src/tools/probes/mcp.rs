@@ -7,23 +7,32 @@
 //! because the manager refreshes its own state more frequently — the
 //! prompt-side gate only needs to be coarsely accurate.
 
+#[cfg(test)]
 use crate::sync_primitives::Arc;
 use std::borrow::Cow;
 
 use async_trait::async_trait;
 
+#[cfg(test)]
 use crate::mcp::McpClient;
 use crate::tool_metadata::{HealthReason, ProbeResult, ToolHealthProbe};
 
+use crate::mcp::manager::McpConnection;
+
 pub struct McpServerProbe {
-    client: Arc<McpClient>,
+    binding: McpConnection,
     server_id: String,
 }
 
 impl McpServerProbe {
+    #[cfg(test)]
     pub fn new(client: Arc<McpClient>, server_id: impl Into<String>) -> Self {
+        Self::from_binding(McpConnection::Legacy(client), server_id)
+    }
+
+    pub(crate) fn from_binding(binding: McpConnection, server_id: impl Into<String>) -> Self {
         Self {
-            client,
+            binding,
             server_id: server_id.into(),
         }
     }
@@ -32,13 +41,7 @@ impl McpServerProbe {
 #[async_trait]
 impl ToolHealthProbe for McpServerProbe {
     async fn probe(&self) -> ProbeResult {
-        let alive = self
-            .client
-            .check_server_health()
-            .await
-            .get(&self.server_id)
-            .copied()
-            .unwrap_or(false);
+        let alive = self.binding.is_ready(&self.server_id).await;
         if alive {
             ProbeResult::Healthy
         } else {

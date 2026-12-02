@@ -641,6 +641,22 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // see `TurnPermissions::turn_context`.
         let turn_context = turn_permissions.turn_context(request, run_id, unattended);
 
+        if let Some(manager) = &self.mcp_manager {
+            let access = crate::extension::plugin_target::PluginAccess::for_run();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+            let prepare = async {
+                manager.prepare_scope(&access, deadline).await?;
+                manager.wait_for_tool_projection(deadline).await
+            };
+            tokio::select! {
+                biased;
+                () = cancel_token.cancelled() => return Err(ExecutionError::Cancelled),
+                result = prepare => if let Err(error) = result {
+                    tracing::debug!(run_id, %error, "MCP discovery or projection did not settle during preparation");
+                },
+            }
+        }
+
         loop {
             if cancel_token.is_cancelled() {
                 return Err(ExecutionError::Cancelled);

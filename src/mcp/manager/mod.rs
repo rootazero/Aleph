@@ -50,16 +50,31 @@
 //! handle.shutdown().await?;
 //! ```
 
+#[cfg(test)]
 mod actor;
 mod config;
+mod connection;
 mod handle;
+pub(crate) use connection::McpConnection;
+mod provider_binding;
+mod provider_catalog;
+mod provider_credentials;
+mod provider_definitions;
+mod provider_management;
+mod provider_manager;
+mod provider_resources;
+pub use provider_binding::McpBinding;
 mod secret_resolver;
 mod types;
 
+#[cfg(test)]
 pub use actor::{HealthCheckConfig, McpManagerActor};
 pub use config::McpPersistentConfig;
 pub use handle::McpManagerHandle;
+pub(crate) use handle::PluginMcpServer;
+#[cfg(test)]
+pub use types::McpCommand;
 pub use types::{
-    HealthStatus, McpCommand, McpManagerConfig, McpManagerEvent, McpServerInfo,
-    McpServerStatusDetail, McpTransportType, ServerHealth,
+    HealthStatus, McpManagerConfig, McpManagerEvent, McpServerInfo, McpServerStatusDetail,
+    McpTransportType, ServerHealth,
 };

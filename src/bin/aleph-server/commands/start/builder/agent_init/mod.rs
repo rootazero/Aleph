@@ -571,7 +571,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             planner_provider,
             catalog_cache,
             hub_marketplace_configs,
-            hub_mcp_handle,
+            hub_mcp_handle: hub_mcp_handle.clone(),
             // The gateway's own canvas store Arc — see the parameter doc.
             canvas_store: canvas_store.clone(),
             diagnostics_control,
@@ -857,6 +857,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             ExecutionEngine::new(engine_config, provider_registry, tool_registry, tools)
                 .with_raw_memory_writer(raw_store.clone())
                 .with_memory_runtime(memory_runtime.clone())
+                .with_mcp_manager(hub_mcp_handle)
                 .with_app_config(app_config_arc.clone())
                 .with_capability_policy(capability_policy.clone())
                 .with_tool_health(tool_health.clone())

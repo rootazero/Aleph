@@ -6,8 +6,8 @@
 mod artifact_route;
 mod attachment_route;
 mod browser_live_runtime;
-mod browser_viewer_route;
 mod browser_provider_viewer;
+mod browser_viewer_route;
 mod byte_range;
 mod canvas_asset_route;
 pub mod connection;
@@ -759,7 +759,7 @@ impl GatewayServer {
         config: Arc<RwLock<crate::Config>>,
         channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
     ) {
-        self.register_config_reload_handler_with_sources(watcher, config, channels, None);
+        self.register_config_reload_handler_with_sources(watcher, config, channels, None, None);
     }
 
     pub fn register_config_reload_handler_with_sources(
@@ -768,6 +768,7 @@ impl GatewayServer {
         config: Arc<RwLock<crate::Config>>,
         channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
         browser: Option<Arc<crate::capability::browser_source::BrowserCapabilitySource>>,
+        mcp_provider: Option<super::mcp_provider::McpProviderRuntime>,
     ) {
         let bus = self.event_bus.clone();
         let source = self.terminal_source.clone();
@@ -781,6 +782,7 @@ impl GatewayServer {
                     bus.clone(),
                     source.clone(),
                     browser.clone(),
+                    mcp_provider.clone(),
                     channels.clone(),
                     memory_runtime.clone(),
                 )
@@ -2003,7 +2005,11 @@ mod tests {
             .handlers()
             .handle(&JsonRpcRequest::new("pty.list", None, Some(json!(1))))
             .await;
-        assert!(result.error.is_none(), "registered list: {:?}", result.error);
+        assert!(
+            result.error.is_none(),
+            "registered list: {:?}",
+            result.error
+        );
         assert_eq!(result.result.unwrap()["sessions"], json!([]));
         let result = server
             .handlers()

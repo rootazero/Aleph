@@ -9,28 +9,28 @@ use std::sync::Arc;
 use crate::cli::Args;
 
 use aleph_protocol::gateway_probe::DesktopIpcEndpoint;
-use alephcore::ProviderRegistry as _;
 use alephcore::capability::diagnostic_control::{DiagnosticControl, DiagnosticError};
 use alephcore::capability::ownership::OwnershipTree;
 use alephcore::capability::projection_host::ProjectionHost;
 use alephcore::cli::endpoint::{
-    IpcEndpoint, build_endpoint_url, remove_endpoint_if_matches, write_endpoint,
+    build_endpoint_url, remove_endpoint_if_matches, write_endpoint, IpcEndpoint,
 };
 use alephcore::executor::BuiltinToolRegistry;
-use alephcore::extension::{HookEvent, hooks::fire_global_observer};
+use alephcore::extension::{hooks::fire_global_observer, HookEvent};
 use alephcore::gateway::pairing_store::SqlitePairingStore;
 use alephcore::gateway::router::AgentRouter;
 use alephcore::gateway::server::{GatewayReady, GatewayRunControl};
 use alephcore::gateway::session_store::SessionStore;
-use alephcore::gateway::{GatewayConfig as FullGatewayConfig, GatewayServer};
 use alephcore::gateway::{can_create_provider_from_env, create_provider_registry_from_env};
+use alephcore::gateway::{GatewayConfig as FullGatewayConfig, GatewayServer};
 use alephcore::group_chat::{GroupChatExecutor, GroupChatOrchestrator};
 use alephcore::tasks::cron::executor::build_cron_executor_fn;
 use alephcore::tasks::cron::service::catchup::run_startup_catchup;
 use alephcore::tasks::cron::service::timer::run_timer_loop;
 use alephcore::tasks::cron::{CronService, SharedCronService};
 use alephcore::tasks::heartbeat::store::HeartbeatStore;
-use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService}; // trait needed for .default_provider()
+use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService};
+use alephcore::ProviderRegistry as _; // trait needed for .default_provider()
 
 mod builder;
 mod capability_init;
@@ -542,28 +542,6 @@ async fn start_server_body(
         });
     }
 
-    // MCP: build the manager actor here so dependent handlers can resolve
-    // `mcp_handle` below, but defer `actor.run()` until after the vault is
-    // initialized so a secret resolver can be injected before any persisted
-    // `{{secret:..}}`-bearing server auto-starts. The tool bridge is spawned
-    // later — after `agent_result` materialises — so it can carry the tool
-    // catalog's `ToolHealthCache` handle for `McpServerProbe` registration.
-    // Warn-only on failure — a missing or malformed MCP config must never
-    // abort boot.
-    let (mcp_handle, mcp_actor_pending): (
-        Option<alephcore::mcp::McpManagerHandle>,
-        Option<alephcore::mcp::McpManagerActor>,
-    ) = match alephcore::mcp::McpManagerActor::new(None).await {
-        Ok((actor, handle)) => (Some(handle), Some(actor)),
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                "MCP Manager failed to start — external MCP servers unavailable this run"
-            );
-            (None, None)
-        }
-    };
-
     // Phase 3 Task 7: compose the shared `Arc<dyn Sandbox>` once at boot.
     //
     // Exec-class tools will consume this sandbox through their constructors
@@ -877,30 +855,43 @@ async fn start_server_body(
     ));
     server.set_device_token_manager(device_token_mgr.clone());
 
-    // Now spawn the deferred MCP manager, injecting a vault-backed secret
-    // resolver so `{{secret:NAME}}` env references resolve per-server into the
-    // child process only (never the daemon's own env).
-    let mcp_task = mcp_actor_pending.map(|actor| {
-        let resolver = std::sync::Arc::new(alephcore::secrets::VaultSecretResolver::new(
-            auth_bundle.auth_ctx.shared_token_mgr.clone(),
-        ));
-        // `with_sampling_bridge` must be applied before `run()`: each server's
-        // handshake declares the `sampling` capability from whether a callback
-        // is registered, so installing it afterwards would tell every
-        // auto-started server that this host cannot service
-        // `sampling/createMessage`. The provider behind it is resolved lazily
-        // (registered later, in agent_init).
-        let task = tokio::spawn(
-            actor
-                .with_secret_resolver(resolver)
-                .with_sampling_bridge()
-                .run(),
-        );
-        if !args.daemon {
-            println!("MCP Manager spawned");
+    // Load the outbound definitions once the Vault is available. Runtime
+    // registration is passive. An eligible caller starts the private process.
+    let mcp_runtime = alephcore::gateway::mcp_provider::McpProviderRuntime::new(
+        std::env::current_exe()?,
+        alephcore::utils::paths::get_data_dir()?.join("mcp-provider"),
+        loaded_app_config.effective_mcp_provider_policy(),
+    );
+    let mcp_handle = match alephcore::mcp::McpManagerHandle::new_provider(
+        mcp_runtime.clone(),
+        None,
+        Arc::clone(&ownership_tree),
+    )
+    .await
+    {
+        Ok((handle, worker)) => {
+            startup_resources.install_mcp_manager(handle.clone(), worker);
+            handle.install_secret_resolver(Arc::new(alephcore::secrets::VaultSecretResolver::new(
+                auth_bundle.auth_ctx.shared_token_mgr.clone(),
+            )));
+            handle
+                .set_sampling_callback(alephcore::mcp::sampling_bridge::serve_sampling)
+                .await?;
+            projection_host
+                .facade()
+                .register_mcp_source(handle.clone())?;
+            projection_host
+                .facade()
+                .register_runtime_provider(mcp_runtime.provider_registration())
+                .map_err(|error| alephcore::error::AlephError::other(error.to_string()))?;
+            Some(handle)
         }
-        task
-    });
+        Err(error) => {
+            let _ = mcp_runtime.shutdown().await;
+            tracing::warn!(%error, "MCP definitions could not be loaded");
+            None
+        }
+    };
 
     // Gateway-token RPCs: read the shared token (display / QR) and rotate it
     // (revoke all authorized remotes). Authorized-only — the WS login wall
@@ -1355,12 +1346,9 @@ async fn start_server_body(
         )
         .map_err(|error| format!("failed to mount special capability adapters: {error}"))?;
 
-    // One-time migration of legacy Settings-page MCP servers
-    // (config.unified_tools.mcp) into the live actor store. Runs after the actor
-    // is running with its secret resolver, so imported {{secret:..}} servers can
-    // resolve at auto-start. Warn-only; never aborts boot.
+    // Import the effective legacy MCP definitions while the provider is cold.
     if let Some(ref h) = mcp_handle {
-        alephcore::gateway::handlers::mcp_config::migrate_unified_to_actor(
+        alephcore::gateway::handlers::mcp_config::migrate_legacy_definitions(
             &app_config,
             h,
             &auth_bundle.auth_ctx.shared_token_mgr,
@@ -1408,8 +1396,8 @@ async fn start_server_body(
     let acp_manager = {
         let app_cfg = app_config.read().await;
         if app_cfg.acp.enabled {
-            use alephcore::AcpAdapterEntry;
             use alephcore::acp::manager::AcpAdapterManager;
+            use alephcore::AcpAdapterEntry;
 
             // Start with preset defaults, then overlay user config
             let mut entries: std::collections::HashMap<String, AcpAdapterEntry> =
@@ -1757,16 +1745,10 @@ async fn start_server_body(
         memory_runtime.start().await?;
     }
 
-    // MCP tool bridge — now that `agent_result.tool_catalog` exists,
-    // spawn the bridge with the tool-catalog handle so each registered MCP
-    // tool also gets an `McpServerProbe` attached to the shared
-    // `ToolHealthCache`. The bridge subscribes to manager events *and*
-    // reconciles once against the servers already running — the auto-start
-    // above happens inside `McpManagerActor::run`, i.e. long before this
-    // point, so an events-only bridge would never see the servers this
-    // deployment actually has (see `spawn_tool_bridge`).
+    // The ready catalog projects through the canonical Tool registry and its
+    // shared health cache. The bridge reconciles admissions made during setup.
     if let Some(ref h) = mcp_handle {
-        std::mem::drop(alephcore::mcp::spawn_tool_bridge(
+        startup_resources.track_mcp_worker(alephcore::mcp::spawn_tool_bridge(
             h.clone(),
             tool_registry_phase2.clone(),
             agent_result.tool_catalog.clone(),
@@ -1787,9 +1769,10 @@ async fn start_server_body(
             use tokio::sync::broadcast::error::RecvError;
             let mut events = h.subscribe();
             let sink = tools_changed_sink.clone();
-            tokio::spawn(async move {
+            startup_resources.track_mcp_worker(tokio::spawn(async move {
                 loop {
                     match events.recv().await {
+                        Ok(McpManagerEvent::ManagerShutdown) => break,
                         Ok(event) => {
                             let (scope_detail, should_emit) = match event {
                                 McpManagerEvent::ToolsChanged {
@@ -1830,7 +1813,7 @@ async fn start_server_body(
                     }
                 }
                 tracing::debug!("MCP tools.changed publisher exiting");
-            });
+            }));
         }
         if !args.daemon {
             println!("MCP tool bridge wired");
@@ -1898,8 +1881,8 @@ async fn start_server_body(
     ) {
         {
             use alephcore::event::{EventContext, EventFilter, EventHandler, GlobalBus};
-            use alephcore::teams::TeamNotifier;
             use alephcore::teams::messages::{Aggregator, AggregatorConfig};
+            use alephcore::teams::TeamNotifier;
 
             // Wrap the router so concurrent task-completion / failure-storm
             // notifications coalesce into a single leader delivery (see
@@ -2282,6 +2265,7 @@ async fn start_server_body(
                 .with_event_bus(event_bus.clone())
                 .with_terminal_capability_source(terminal_source.clone())
                 .with_browser_capability_source(browser_source.clone())
+                .with_mcp_provider(mcp_runtime.clone())
                 .with_memory_runtime(memory_runtime.clone()),
         )
     };
@@ -3194,10 +3178,10 @@ async fn start_server_body(
             &agent_result.agent_registry,
             &agent_result.tool_registry,
         ) {
-            use alephcore::tasks::heartbeat::dedup::{DedupEngine, init_dedup_schema};
+            use alephcore::tasks::heartbeat::dedup::{init_dedup_schema, DedupEngine};
             use alephcore::tasks::heartbeat::executor::DefaultHeartbeatAdapter;
             use alephcore::tasks::heartbeat::probe::DefaultProbeExecutor;
-            use alephcore::tasks::heartbeat::service::timer::{TickContext, run_heartbeat_loop};
+            use alephcore::tasks::heartbeat::service::timer::{run_heartbeat_loop, TickContext};
 
             let (hb_state, hb_wake, hb_change_emitter) = {
                 let guard = hb_svc.lock().await;
@@ -4197,6 +4181,7 @@ async fn start_server_body(
         Some(app_config_for_reload),
         channel_registry.clone(),
         browser_source,
+        mcp_runtime,
     )
     .await
     .map(|(_, handle)| handle);
@@ -4320,17 +4305,6 @@ async fn start_server_body(
                 tracing::info!(count = stopped, "plugin services stopped at shutdown");
             }
         }
-        if let Some(ref h) = mcp_handle {
-            if let Err(error) = h.shutdown().await {
-                tracing::warn!(%error, "MCP manager orderly shutdown failed");
-            }
-        }
-        // The shutdown reply precedes the actor's final event and exit.
-        if let Some(task) = mcp_task {
-            if let Err(error) = task.await {
-                tracing::warn!(%error, "MCP manager join failed after shutdown");
-            }
-        }
         if let Some(broadcaster) = auth_bundle.mdns_broadcaster {
             broadcaster.shutdown();
         }
@@ -4447,7 +4421,7 @@ mod panel_overflow_fixture;
 #[cfg(test)]
 mod tests {
     use super::{
-        OwnershipTree, ProjectionHost, diagnostics_enabled_from_env, startup_diagnostics_control,
+        diagnostics_enabled_from_env, startup_diagnostics_control, OwnershipTree, ProjectionHost,
     };
     use alephcore::cli::endpoint::{read_endpoint, remove_endpoint};
     use std::sync::Arc;
@@ -4457,9 +4431,9 @@ mod tests {
         use super::*;
         use crate::cli::Args;
         use clap::Parser;
-        use helpers::{ShutdownRequest, wait_for_graceful_shutdown};
+        use helpers::{wait_for_graceful_shutdown, ShutdownRequest};
         use std::time::Duration;
-        use tokio::sync::{Notify, oneshot};
+        use tokio::sync::{oneshot, Notify};
 
         let dir = tempfile::tempdir().unwrap();
         let mut args = Args::parse_from(["aleph-server", "--desktop-shutdown-stdin"]);

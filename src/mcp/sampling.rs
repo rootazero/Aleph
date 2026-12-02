@@ -3,14 +3,22 @@
 //! Handles server-initiated sampling/createMessage requests,
 //! allowing MCP servers to call the host's LLM.
 
+#[cfg(test)]
 use crate::sync_primitives::Arc;
 
+#[cfg(test)]
 use serde_json::Value;
+#[cfg(test)]
 use tokio::sync::RwLock;
 
-use crate::error::{AlephError, Result};
+#[cfg(test)]
+use crate::error::AlephError;
+use crate::error::Result;
+#[cfg(test)]
 use crate::mcp::client::McpClient;
+#[cfg(test)]
 use crate::mcp::context_injector::ContextInjector;
+#[cfg(test)]
 #[cfg(test)]
 use crate::mcp::jsonrpc::mcp::{PromptRole, SamplingContent, StopReason};
 use crate::mcp::jsonrpc::mcp::{SamplingRequest, SamplingResponse};
@@ -28,6 +36,7 @@ pub type SamplingCallback = Box<
 >;
 
 /// Manages sampling requests from MCP servers
+#[cfg(test)]
 pub struct SamplingHandler {
     /// Callback to invoke for sampling requests (Arc-wrapped for cheap cloning out of lock)
     callback: Arc<RwLock<Option<Arc<SamplingCallback>>>>,
@@ -35,6 +44,7 @@ pub struct SamplingHandler {
     client: Arc<RwLock<Option<Arc<McpClient>>>>,
 }
 
+#[cfg(test)]
 impl SamplingHandler {
     /// Create a new sampling handler
     #[must_use]
@@ -162,6 +172,7 @@ impl SamplingHandler {
     }
 }
 
+#[cfg(test)]
 impl Default for SamplingHandler {
     fn default() -> Self {
         Self::new()

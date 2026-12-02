@@ -5,18 +5,18 @@
 use crate::providers::model_catalog::discovery_authority;
 use crate::sync_primitives::Arc;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use tokio::sync::RwLock;
 use tracing::{debug, info};
 
 use crate::capability::browser_source::BrowserCapabilitySource;
 use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::config::patcher::{ConfigPatcher, PatchRequest};
-use crate::config::{Config, ConfigUiHints, generate_config_schema_json};
+use crate::config::{generate_config_schema_json, Config, ConfigUiHints};
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::handlers::parse_params;
 use crate::gateway::hot_reload::ConfigWatcher;
-use crate::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse};
+use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 
 #[cfg(test)]
 mod terminal_tests;
@@ -101,6 +101,7 @@ pub(crate) async fn reload_with_terminal_source(
         None,
         None,
         None,
+        None,
     )
     .await
 }
@@ -112,6 +113,7 @@ pub(crate) async fn reload_with_sources(
     event_bus: Arc<GatewayEventBus>,
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
     browser_source: Option<Arc<BrowserCapabilitySource>>,
+    mcp_provider: Option<crate::gateway::mcp_provider::McpProviderRuntime>,
     _channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
 ) -> JsonRpcResponse {
@@ -139,10 +141,10 @@ pub(crate) async fn reload_with_sources(
             let has_profiles = !new_app_config.profiles.is_empty();
             let has_providers = !new_app_config.generation.providers.is_empty();
 
-            let (mut live_applied, terminal, browser) = {
+            let (mut live_applied, terminal, browser, mcp) = {
                 use crate::config::live_apply::{
-                    BROWSER_POLICY_TARGET, apply_live_sections_without_terminal,
-                    submit_terminal_live,
+                    apply_live_sections_without_terminal, submit_terminal_live,
+                    BROWSER_POLICY_TARGET, MCP_PROVIDER_TARGET,
                 };
                 use crate::gateway::browser_provider::BrowserProviderDesired;
 
@@ -160,7 +162,22 @@ pub(crate) async fn reload_with_sources(
                         }
                     }
                 });
+                let desired_mcp = new_app_config.effective_mcp_provider_policy();
+                let mut mcp = None;
+                if let Some(runtime) = &mcp_provider {
+                    if desired_mcp != config_guard.effective_mcp_provider_policy() {
+                        match runtime.reserve_policy(desired_mcp).await {
+                            Ok(pending) => mcp = Some(pending),
+                            Err(error) => {
+                                new_app_config.mcp_provider = config_guard.mcp_provider.clone();
+                                new_app_config.mcp.enabled = config_guard.mcp.enabled;
+                                failed.push((MCP_PROVIDER_TARGET.into(), error.to_string()));
+                            }
+                        }
+                    }
+                }
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
+                let mcp = mcp.map(crate::gateway::mcp_provider::PendingProviderPolicy::submit);
                 let targets = crate::config::reload_impact::live_targets();
                 let terminal = submit_terminal_live(
                     &config_guard.policies.terminal,
@@ -172,6 +189,7 @@ pub(crate) async fn reload_with_sources(
                     apply_live_sections_without_terminal(&config_guard, &targets),
                     terminal,
                     browser,
+                    mcp,
                 )
             };
             if let Some(browser) = browser {
@@ -191,6 +209,25 @@ pub(crate) async fn reload_with_sources(
                     None => failed.push((
                         BROWSER_POLICY_TARGET.into(),
                         "Browser Provider did not return a configuration receipt".into(),
+                    )),
+                }
+            }
+            if let Some(mcp) = mcp {
+                use crate::config::live_apply::MCP_PROVIDER_TARGET;
+                match mcp.await {
+                    Ok(receipt) if receipt.applied && receipt.error.is_none() => {
+                        live_applied.push(MCP_PROVIDER_TARGET);
+                    }
+                    Ok(receipt) => failed.push((
+                        MCP_PROVIDER_TARGET.into(),
+                        receipt.error.map_or_else(
+                            || "MCP supervisor rejected the policy".into(),
+                            |error| error.to_string(),
+                        ),
+                    )),
+                    Err(_) => failed.push((
+                        MCP_PROVIDER_TARGET.into(),
+                        "MCP supervisor receipt was lost".into(),
                     )),
                 }
             }
@@ -221,7 +258,7 @@ pub(crate) async fn reload_with_sources(
             }
             {
                 use crate::config::live_apply::{
-                    SKILLS_PROVIDER_TARGET, reconcile_skills_provider,
+                    reconcile_skills_provider, SKILLS_PROVIDER_TARGET,
                 };
                 let config = app_config.read().await;
                 match reconcile_skills_provider(&config).await {
@@ -707,12 +744,10 @@ pub async fn handle_patch_config(
     match serde_json::to_value(&result) {
         Ok(mut v) => {
             if !feishu_failures.is_empty() {
-                v["feishu_reconcile_failures"] = json!(
-                    feishu_failures
-                        .iter()
-                        .map(|(id, error)| (id.as_str(), error))
-                        .collect::<Vec<_>>()
-                );
+                v["feishu_reconcile_failures"] = json!(feishu_failures
+                    .iter()
+                    .map(|(id, error)| (id.as_str(), error))
+                    .collect::<Vec<_>>());
             }
             // Attach the reload impact so Panel users get the same
             // "takes effect live / needs restart" signal the `self_config`
@@ -1336,8 +1371,8 @@ model = "claude-opus-4-5"
 
     #[tokio::test]
     async fn test_handle_get_full_config() {
-        use crate::gateway::security::SharedTokenManager;
         use crate::gateway::security::store::SecurityStore;
+        use crate::gateway::security::SharedTokenManager;
 
         let dir = tempfile::TempDir::new().unwrap();
         let store = Arc::new(SecurityStore::in_memory().unwrap());
@@ -1581,7 +1616,7 @@ model = "claude-opus-4-5"
     /// `interfaces/webchat/src/api/tool_permissions.rs`.
     #[tokio::test]
     async fn the_emitted_key_sets_are_exactly_the_declared_wire_contract() {
-        use aleph_protocol::tool_permissions::{MEMBER_VISIBLE_KEYS, all_keys};
+        use aleph_protocol::tool_permissions::{all_keys, MEMBER_VISIBLE_KEYS};
 
         let member: Vec<String> = tool_permissions_as(Some("member"))
             .await

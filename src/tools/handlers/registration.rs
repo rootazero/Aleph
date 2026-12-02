@@ -8,11 +8,13 @@
 use crate::extension::effects::async_disposer;
 use crate::sync_primitives::Arc;
 
-use crate::mcp::{McpClient, McpTool};
+#[cfg(test)]
+use crate::mcp::McpClient;
+use crate::mcp::{manager::McpConnection, McpTool};
 use crate::tool_metadata::ToolCatalog;
 use crate::tools::descriptor::ToolCapabilityDescriptor;
-use crate::tools::handlers::ToolHandler;
 use crate::tools::handlers::mcp::McpHandler;
+use crate::tools::handlers::ToolHandler;
 use crate::tools::probes::mcp::McpServerProbe;
 use crate::tools::registration_scope::ToolRegistrationScope;
 use crate::tools::registry::ToolHandlerRegistry;
@@ -73,10 +75,32 @@ fn unusable_tool_schema_reason(schema: &Value) -> Option<&'static str> {
 /// `timeout_seconds` is the server config's request timeout (`None` = the
 /// client's own default). Each handler declares it as its wall-clock budget so
 /// the harness cannot preempt a call the MCP client would have returned.
+#[cfg(test)]
 pub async fn register_mcp_tools(
     registry: &ToolHandlerRegistry,
     tool_catalog: Option<&Arc<ToolCatalog>>,
     client: Arc<McpClient>,
+    server_id: &str,
+    tools: &[McpTool],
+    timeout_seconds: Option<u64>,
+    scope: &mut ToolRegistrationScope,
+) -> Vec<String> {
+    register_mcp_binding_tools(
+        registry,
+        tool_catalog,
+        McpConnection::Legacy(client),
+        server_id,
+        tools,
+        timeout_seconds,
+        scope,
+    )
+    .await
+}
+
+pub(crate) async fn register_mcp_binding_tools(
+    registry: &ToolHandlerRegistry,
+    tool_catalog: Option<&Arc<ToolCatalog>>,
+    binding: McpConnection,
     server_id: &str,
     tools: &[McpTool],
     timeout_seconds: Option<u64>,
@@ -87,7 +111,7 @@ pub async fn register_mcp_tools(
     // disposer compares generations before removing each projection.
     let mut catalog_entries: Vec<(String, u64, String)> = Vec::new();
     for tool in tools {
-        if client.is_retired() {
+        if binding.is_retired() {
             break;
         }
         // Quarantine structurally-unusable parameter schemas. A function-call
@@ -107,8 +131,8 @@ pub async fn register_mcp_tools(
             );
             continue;
         }
-        let mcp_handler = McpHandler::new(
-            Arc::clone(&client),
+        let mcp_handler = McpHandler::from_binding(
+            binding.clone(),
             server_id.to_string(),
             tool.name.clone(),
             tool.description.clone(),
@@ -143,7 +167,7 @@ pub async fn register_mcp_tools(
                 if let Some(disp) = tool_catalog {
                     disp.register_health_probe(
                         qualified.clone(),
-                        Arc::new(McpServerProbe::new(Arc::clone(&client), server_id)),
+                        Arc::new(McpServerProbe::from_binding(binding.clone(), server_id)),
                     );
                     if let Some(builder) = catalog_builder {
                         let catalog_id = disp.register_with_conflict_resolution(builder).await;

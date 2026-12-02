@@ -37,9 +37,9 @@ use aleph_client::{CliConfig, CliResult};
 use commands::cli_args::{
     CallsAction, ChannelAction, ChannelsAction, ChatControlAction, Commands, ConfigAction,
     CronAction, DaemonAction, GatewayAction, HeartbeatAction, HooksAction, IdentityAction,
-    LogsAction, MarketplaceAction, McpAction, MemoryAction, PluginAction, ProjectsAction,
-    ProvidersAction, ProxyAction, SandboxAction, SecretAction, ServicesAction, SessionAction,
-    SkillsAction, ToolsAction, TraceAction, UsersAction, WebhookAction, WorkspaceAction,
+    LogsAction, MarketplaceAction, MemoryAction, PluginAction, ProjectsAction, ProvidersAction,
+    ProxyAction, SandboxAction, SecretAction, ServicesAction, SessionAction, SkillsAction,
+    ToolsAction, TraceAction, UsersAction, WebhookAction, WorkspaceAction,
 };
 
 /// Aleph CLI - Personal AI Assistant Client
@@ -293,7 +293,6 @@ async fn dispatch_async(
         Commands::Logs { action } => dispatch_logs(server_url, config, action, json).await,
         Commands::Trace { action } => dispatch_trace(server_url, config, action, json).await,
         Commands::Identity { action } => dispatch_identity(server_url, config, action, json).await,
-        Commands::Mcp { action } => dispatch_mcp(server_url, config, action, json).await,
         Commands::Sandbox { action } => dispatch_sandbox(action),
         Commands::ChatControl { action } => {
             dispatch_chat_control(server_url, action, config, json).await
@@ -1220,27 +1219,6 @@ async fn dispatch_identity(
         }
         IdentityAction::List { agent } => {
             identity_cmd::list(server_url, config, agent.as_deref(), json).await
-        }
-    }
-}
-
-async fn dispatch_mcp(
-    server_url: &str,
-    config: &CliConfig,
-    action: McpAction,
-    json: bool,
-) -> CliResult<()> {
-    use commands::mcp_cmd;
-    match action {
-        McpAction::Pending => mcp_cmd::pending(server_url, config, json).await,
-        McpAction::Approve { request_id, reason } => {
-            mcp_cmd::approve(server_url, config, &request_id, reason.as_deref(), json).await
-        }
-        McpAction::Reject { request_id, reason } => {
-            mcp_cmd::reject(server_url, config, &request_id, reason.as_deref(), json).await
-        }
-        McpAction::Cancel { request_id } => {
-            mcp_cmd::cancel(server_url, config, &request_id, json).await
         }
     }
 }

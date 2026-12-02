@@ -11,6 +11,7 @@ pub(in crate::commands::start) async fn setup_config_watcher(
     app_config: Option<Arc<tokio::sync::RwLock<alephcore::Config>>>,
     channels: Arc<alephcore::gateway::channel_registry::ChannelRegistry>,
     browser: Arc<alephcore::capability::browser_source::BrowserCapabilitySource>,
+    mcp_provider: alephcore::gateway::mcp_provider::McpProviderRuntime,
 ) -> Option<(Arc<ConfigWatcher>, tokio::task::JoinHandle<()>)> {
     let path = config_path?;
 
@@ -42,6 +43,7 @@ pub(in crate::commands::start) async fn setup_config_watcher(
                     ac.clone(),
                     Some(channels),
                     Some(browser),
+                    Some(mcp_provider),
                 );
             } else {
                 register_handler!(
