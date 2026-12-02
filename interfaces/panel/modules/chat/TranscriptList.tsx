@@ -19,6 +19,7 @@ function TranscriptItem(props: {
   bindLauncher: (key: string, ref?: ViewRef) => void;
   onToggle: (key: string) => void;
   onFullscreen: (key: string) => void;
+  onThoughts: (run: string) => void;
 }) {
   const body = () => {
     const row = props.row();
@@ -40,6 +41,10 @@ function TranscriptItem(props: {
           <Text class="text-muted-foreground">{body()?.role === "user" ? "You" : "Aleph"}</Text>
           <If when={body()?.role === "assistant"} else={<Text class="text-foreground">{body()?.text}</Text>}>
             <MessageBody text={body()?.text ?? ""} streaming={body()?.streaming ?? false} layout={props.diagram} />
+            <If when={body()?.settled_run_id}>
+              {(run) => <Button class="self-start rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted"
+                onPress={() => props.onThoughts(run())}><Text>Thought blocks</Text></Button>}
+            </If>
           </If>
         </View>
       }>
@@ -62,6 +67,7 @@ export function TranscriptList(props: {
   sdk: PanelSdk;
   fullscreen: () => string | null;
   setFullscreen: (key: string | null) => void;
+  onThoughts: (run: string) => void;
   scrollback: () => Scrollback;
   loadingOlder: () => boolean;
   olderFailed: () => boolean;
@@ -178,7 +184,7 @@ export function TranscriptList(props: {
         class="flex-1">
         {(item) => <TranscriptItem row={() => props.row(item())?.()}
           reader={(key) => open().get(key)} diff={props.diff} diagram={props.diagram} fullscreen={props.fullscreen}
-          bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} />}
+          bindLauncher={bindLauncher} onToggle={toggle} onFullscreen={toggleFullscreen} onThoughts={props.onThoughts} />}
       </List>
       <If when={!following()}>
         <Button onPress={() => list?.scrollToEnd({ animated: false })}

@@ -52,6 +52,21 @@ function recordRpcFrames(page, prefix, requests) {
   return frames;
 }
 
+function recordTopicFrames(page, topic) {
+  const frames = [];
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== '/v1/ws') return;
+    socket.on('framereceived', ({ payload }) => {
+      assert.ok(Buffer.isBuffer(payload) && payload.length >= 4, 'expected a v1 binary frame');
+      assert.equal(payload.readUInt32BE(0), payload.length - 4);
+      const frame = JSON.parse(payload.subarray(4).toString('utf8'));
+      if (frame.method === topic) frames.push(frame.params);
+      if (frame.method === 'event' && frame.params?.topic === topic) frames.push(frame.params.data);
+    });
+  });
+  return frames;
+}
+
 async function graphPixel(canvas, [r, g, b]) {
   return canvas.evaluate((element, [red, green, blue]) => {
     const { width, height } = element;
@@ -1569,6 +1584,36 @@ async function verifyChatReasoning(page, chat, presets, sessions, step, shot, re
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
+async function verifySettledThoughts(page, trace, translation, raw, reply, step) {
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  await composer.fill('Read the settled fixture thought');
+  await composer.press('Enter');
+  await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
+  assert.equal(await page.getByText('Settled reasoning fixture.', { exact: true }).count(), 0);
+  assert.equal(trace.length, 0);
+  await page.getByRole('button', { name: 'Thought blocks', exact: true }).click();
+  await page.getByText('Settled reasoning fixture.', { exact: true }).waitFor();
+  assert.equal(trace.length, 1);
+  const { request, response } = trace[0];
+  assert.equal(request.params.thoughts_only, true);
+  const [run] = request.params.run_ids;
+  const [block] = response.result.runs[run];
+  assert.deepEqual(Object.keys(block).sort(), ['text', 'thought_block_ref']);
+  assert.equal(block.thought_block_ref.run_id, run);
+  await page.getByRole('button', { name: '中文', exact: true }).click();
+  await page.getByRole('button', { name: 'Translate with qa-s3/qa-s3-model', exact: true }).click();
+  await page.getByText('已验证的夹具译文', { exact: true }).waitFor();
+  const started = translation.find(({ request }) => request.method === 'thought.translation.start');
+  assert.deepEqual(started.request.params.block, block.thought_block_ref);
+  assert.equal(started.request.params.target, 'zh');
+  assert.deepEqual(raw, []);
+  await page.getByRole('button', { name: 'Back to conversation', exact: true }).click();
+  await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
+  assert.equal(await page.getByText('Settled reasoning fixture.', { exact: true }).filter({ visible: true }).count(), 0);
+  step('settled_thoughts', { singleRun: true, translation: true, noLiveReasoning: true });
+}
+
 async function verifyChatModel(page, chat, context, step, shot, reply) {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByLabel('Open Chat', { exact: true }).click();
@@ -1582,18 +1627,36 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   assert.ok(choice, 'Core did not publish the fixture model');
   await page.getByRole('button', { name: `Choose ${choice.provider_label} ${choice.model_label}`, exact: true }).click();
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
-  await composer.fill('Test the selected Chat model');
+  const prompt = 'Test the selected Chat model';
+  await composer.fill(prompt);
   await composer.press('Enter');
-  await page.getByText(reply, { exact: true }).first().waitFor();
+  await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
   const sends = chat.slice(start).filter(({ request }) => request.method === 'chat.send');
   assert.equal(sends.length, 1);
   assert.deepEqual(sends[0].request.params.model_override, {
     kind: 'qualified', provider: choice.provider, model: choice.model,
   });
   assert.ok(sends[0].response.result.run_id);
+  // The fixture provider bills 100 prompt and 12 output tokens for this turn.
+  const occupancy = page.getByText(/^112 \/ [\d,]+ tokens$/, { exact: true });
+  await occupancy.waitFor();
   await page.screenshot({ path: shot('chat-model-narrow') });
   step('chat_model', { narrowWidth: 390, model: choice.model, provider: choice.provider });
 
+  const historyStart = chat.length;
+  const sessionKey = sends[0].response.result.session_key;
+  const sessions = recordRpcFrames(page, 'sessions.');
+  await page.reload();
+  await page.getByLabel('Open Sessions', { exact: true }).click();
+  await page.getByRole('button', { name: /^Open chat / }).filter({ visible: true }).first().waitFor();
+  const saved = sessions.flatMap(({ response }) => response.result?.sessions ?? []).find((row) => row.key === sessionKey);
+  assert.ok(saved, 'Sessions did not list the original conversation');
+  await page.getByRole('button', { name: `Open chat ${saved.topic || saved.label || saved.key}`, exact: true }).click();
+  await occupancy.waitFor();
+  assert.ok(chat.slice(historyStart).some(({ request, response }) => request.method === 'chat.history' &&
+    request.params?.session_key === sessionKey && response.result?.messages?.some((row) =>
+      row.role === 'assistant' && row.context_tokens === 112 && row.context_window > 0)),
+  'Expected the original session and persisted measurement after reopening');
   assert.equal(context.length, 0, 'Context must be read on demand');
   await page.getByRole('button', { name: 'Context', exact: true }).click();
   await page.getByText(/^Last measured request · turn \d+$/).waitFor();
@@ -1609,7 +1672,6 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
     const schemaBytes = measured.tools.reduce((bytes, tool) => bytes + tool.schema_bytes + tool.description_bytes, 0);
     return { turn: measured.turn, promptBytes, schemaBytes };
   }
-  const sessionKey = sends[0].response.result.session_key;
   const counts = verifyCounts(0, sessionKey);
   await page.getByText(`System Prompt · ${counts.promptBytes} bytes sent`, { exact: true }).waitFor();
   await page.getByText(`Tool schemas · ${counts.schemaBytes} bytes`, { exact: true }).waitFor();
@@ -1620,6 +1682,7 @@ async function verifyChatModel(page, chat, context, step, shot, reply) {
   await newConversation.click();
   await page.getByText('New conversation', { exact: true }).waitFor();
   assert.equal(await page.getByText(/^Last measured request/).count(), 0);
+  assert.equal(await occupancy.count(), 0);
   assert.equal(await page.getByRole('button', { name: 'Refresh Context', exact: true }).count(), 0);
   assert.equal(context.length, 2);
   step('chat_context', { narrowWidth: 390, sessionKey, ...counts, reads: context.length, removedOnNewConversation: true });
@@ -2210,6 +2273,9 @@ async function run(fixturePath) {
       teams: recordRpcFrames(page, 'teams.'),
     } : null;
     const modelChatFrames = fixture.chat_model_reply ? recordRpcFrames(page, 'chat.') : null;
+    const traceFrames = fixture.settled_thoughts_reply ? recordRpcFrames(page, 'trace.by_runs') : null;
+    const translationFrames = fixture.settled_thoughts_reply ? recordRpcFrames(page, 'thought.translation.') : [];
+    const rawThoughtFrames = fixture.settled_thoughts_reply ? recordTopicFrames(page, 'stream.reasoning') : [];
     const contextFrames = fixture.chat_model_reply ? recordRpcFrames(page, 'context.breakdown') : null;
     const approvalChatFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'chat.') : null;
     const approvalFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'exec.approval') : [];
@@ -2409,6 +2475,7 @@ async function run(fixturePath) {
       : undefined;
     if (reasoningChatFrames) await verifyChatReasoning(page, reasoningChatFrames, reasoningPresetFrames,
       reasoningSessionFrames, step, shot, fixture.chat_reasoning_reply);
+    if (traceFrames) await verifySettledThoughts(page, traceFrames, translationFrames, rawThoughtFrames, fixture.settled_thoughts_reply, step);
     if (modelChatFrames) await verifyChatModel(page, modelChatFrames, contextFrames, step, shot, fixture.chat_model_reply);
     if (fixture.project_chat_reply) {
       await page.setViewportSize({ width: 390, height: 844 });

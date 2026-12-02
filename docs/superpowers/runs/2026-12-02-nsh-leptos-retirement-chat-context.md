@@ -1,0 +1,20 @@
+# NSH Chat 上下文与思考块 / NSH Chat context and settled thoughts
+
+在原生 TLS 和受信反向代理下以 390 px 验证。Chat 显示夹具报告的 112 个 token。刷新后由 Sessions 重开相同 Core 会话，校验 `chat.history` 的原始 token 与窗口字段，再检查新会话清除旧测量值。
+
+At 390 px on native TLS and a trusted reverse proxy, Chat displayed the fixture's 112 tokens. After reload, Sessions reopened the same Core conversation. The probe checked token and window values in `chat.history` and confirmed that a new conversation cleared the previous reading.
+
+同一个真实 Core 驱动本地确定性模型夹具生成已完成思考块。只有点击 Thought blocks 才发出 `trace.by_runs`，响应仅含一个已授权运行的持久化引用与原文。中文翻译使用 Core 公布的模型目的地与修订，关闭阅读器后原文退出可见视图，两条路径都未收到实时 `stream.reasoning`。
+
+The real Core and a deterministic local provider produced a settled thought block. Opening Thought blocks issued one `trace.by_runs` request and returned the persisted reference and text for one authorized run. Chinese translation used the destination and revision advertised by Core. Closing the reader hid the source, and neither transport delivered live `stream.reasoning`.
+
+| 输入或报告 / Input or report | SHA-256 |
+| --- | --- |
+| Core with settled thought RPCs | `acf8367cbe9c16eb900de0289fee5ba9738f800abcff385a9f56cdc5dcad9e6a` |
+| NSH engine for thoughts | `6ea0717bf5438fb7bc26b8fc7ff9540acf18898553bd7bc8194e910564efba75` |
+| Thoughts, native TLS | `ac4bf2a4ab045c1de8ce20df4a7cada3a2340c7af1dda8904b77c18dbeabc87e` |
+| Thoughts, trusted proxy | `ff9e7143d4303a454f53764d04ec17e94c75c8a3fabf22b5108937c0f08d917c` |
+| Occupancy, native TLS | `ec1869bde0cb22043e85f1823e404caabe277fa085af54dd24b72989d7158aae` |
+| Occupancy, trusted proxy | `d8bf9d0b373ce013bb8fa93da1929378929760c9bab090abf8c19835113d7e12` |
+
+`qa/nsh_s2_shell/run.py --web-only --viewport-width 390`，分别加 `--chat-model` 或 `--settled-thoughts`。代理场景另加 `--reverse-proxy`。四组实际浏览器与 Core 均退出 0。尚需在最终发行整包复验。 / Run `qa/nsh_s2_shell/run.py --web-only --viewport-width 390` with `--chat-model` or `--settled-thoughts` and add `--reverse-proxy` for the proxy cases. The browser and Core exited 0 for all four runs. The final release packages require another run.

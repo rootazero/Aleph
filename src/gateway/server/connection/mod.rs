@@ -330,6 +330,10 @@ pub(super) const V1_METHODS: &[&str] = &[
     aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_CANCEL_METHOD,
     aleph_protocol::chat_transcript::CHAT_TRANSCRIPT_DETAILS_METHOD,
+    "trace.by_runs",
+    "thought.translation.engines",
+    "thought.translation.start",
+    "thought.translation.cancel",
     "trace.tool_output",
     "context.breakdown",
 ];
@@ -342,6 +346,12 @@ fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> boo
     use serde_json::Value;
 
     match request.method.as_str() {
+        "trace.by_runs" => request.params.as_ref().is_some_and(|params| {
+            params.get("thoughts_only").and_then(Value::as_bool) == Some(true)
+                && params.get("run_ids").and_then(Value::as_array).is_some_and(|runs| {
+                    matches!(runs.as_slice(), [Value::String(id)] if !id.is_empty())
+                })
+        }),
         "config.get" => request.params.as_ref().is_some_and(|params| {
             matches!(params.get("section").and_then(Value::as_str), Some("acp" | "channels"))
         }),
@@ -381,6 +391,20 @@ fn v1_config_requests_are_scoped_to_panel_settings() {
     assert!(!mounted("config.patch", Some(json!({"path": "channels.fixture", "patch": {"type": "telegram"}}))));
 }
 
+#[cfg(test)]
+#[test]
+fn v1_trace_reads_are_limited_to_one_settled_thought_run() {
+    use crate::gateway::protocol::JsonRpcRequest;
+    use serde_json::json;
+
+    let mounted = |params| v1_request_mounted(&JsonRpcRequest::notification("trace.by_runs", params));
+    assert!(mounted(Some(json!({"session_key": "last", "run_ids": ["run-1"], "thoughts_only": true}))));
+    assert!(!mounted(Some(json!({"run_ids": ["run-1"]}))));
+    assert!(!mounted(Some(json!({"run_ids": ["run-1"], "thoughts_only": false}))));
+    assert!(!mounted(Some(json!({"run_ids": ["run-1", "run-2"], "thoughts_only": true}))));
+    assert!(!mounted(Some(json!({"run_ids": [""], "thoughts_only": true}))));
+}
+
 /// The optional `system.hello` features both v1 entries implement. Granted
 /// only when the client also requests them; see
 /// [`event_admission::V1EventFeed`] for what `live_events` delivers.
@@ -397,8 +421,10 @@ pub(super) const V1_FEATURES: &[aleph_protocol::system_hello::Feature] = &[
 /// Only [`event_admission::V1EventFeed`] can produce the tool presentation
 /// topic after negotiation. Its raw source topics remain excluded.
 pub(super) const V1_EVENT_TOPICS: &[&str] = &[
+    aleph_protocol::thought::THOUGHT_TRANSLATION_TOPIC,
     "stream.run_accepted",
     "stream.response_chunk",
+    "stream.context_gauge",
     "stream.run_complete",
     "stream.run_error",
     // The only frame a send's id ever gets when the message was folded into

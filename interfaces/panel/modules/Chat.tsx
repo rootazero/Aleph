@@ -5,12 +5,13 @@ import { Button, Input } from "nsh/base";
 import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
+import { ThoughtReader } from "./chat/ThoughtReader";
 import { Sessions } from "./Sessions";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
 import { ContextSheet } from "./chat/ContextSheet";
 import { CanvasLibrary } from "./chat/CanvasLibrary";
-import { ConversationFiles } from "./chat/ConversationFiles";
 import type { CanvasAttachment, CanvasSendResult } from "./chat/CanvasEditor";
+import { ConversationFiles } from "./chat/ConversationFiles";
 import { ModelPicker, type ChatModelChoice } from "./chat/ModelPicker";
 import { ReasoningPicker } from "./chat/ReasoningPicker";
 import { ExecutionApprovals } from "./chat/ExecutionApprovals";
@@ -27,7 +28,7 @@ const DETAIL_RUN_LIMIT = 12;
 
 type History = {
   session_key: string;
-  messages?: { role: string; run_id?: string }[];
+  messages?: { role: string; run_id?: string; context_tokens?: number; context_window?: number }[];
   active_run?: string | null;
   session?: { think_level?: string | null };
   run_observation?:
@@ -35,7 +36,9 @@ type History = {
     | { status: "resync_required" | "unavailable" };
 };
 
-type TextRow = { kind: "text"; key: string; role: string; text: string; streaming: boolean };
+type Occupancy = { used?: number; window: number };
+
+type TextRow = { kind: "text"; key: string; role: string; text: string; streaming: boolean; settled_run_id?: string };
 export type ToolRow = {
   kind: "tool";
   key: string;
@@ -76,7 +79,9 @@ type Snapshot = RunState & Scrollback & { rows: ChatRow[]; limited: boolean; unc
 export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) => void }) {
   const { sdk } = props;
   const fullscreen = signal<string | null>(null);
+  const thoughtTarget = signal<{ session: string; run: string } | null>(null);
   const showContext = signal(false);
+  const occupancy = signal<Occupancy | null>(null);
   const showFiles = signal(false);
   const showCanvas = signal(false);
   const canvasOpen = () => horizontalSizeClass() !== "compact" && showCanvas();
@@ -170,6 +175,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     hasSessionRecord = false;
     batch(() => {
       reasoning.set(null);
+      occupancy.set(null);
       waitingForAdmission.set(true);
       historyReady.set(false);
       resetWindowRequests();
@@ -181,6 +187,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       showContext.set(false);
       showFiles.set(false);
       showCanvas.set(false);
+      thoughtTarget.set(null);
       setFullscreen(null);
     });
   };
@@ -235,6 +242,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
         if (!current()) return;
       }
       if (history?.session_key !== key || !Array.isArray(history.messages)) throw new Error("Unable to read conversation history.");
+      const messages = history.messages;
       const observation = history.run_observation;
       const observed = observation?.status === "snapshot" || observation?.status === "changes" ? observation : undefined;
       const snapshot = model.replaceHistory({ ...history, live_status_stale: liveRevision !== revision }, null) as Snapshot | null;
@@ -246,13 +254,18 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
         reasoning.set(history.session.think_level ?? null);
       }
       batch(() => {
+        if (liveRevision === revision) {
+          const measured = messages.findLast((row) =>
+            row.role === "assistant" && row.context_window !== undefined && row.context_window > 0);
+          if (measured) occupancy.set(model.contextOccupancy(measured, true) as Occupancy | null);
+        }
         historyReady.set(true);
         waitingForAdmission.set(false);
         historyFailed.set(false);
         recovering.set(false);
         replace(snapshot);
       });
-      void loadDetails(key, history.messages, true);
+      void loadDetails(key, messages, true);
       // A live terminal or a committed finish marker can arrive before the projected row.
       if ((terminalRun && snapshot.unconfirmedRuns.includes(terminalRun)) ||
           (observed?.status === "changes" && Array.isArray(observed.markers) && observed.markers.some((marker) =>
@@ -324,9 +337,17 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   };
 
   const onStream = (event: PanelEvent) => {
-    const data = event.data as { run_id?: string } | undefined;
+    const data = event.data as { run_id?: string; summary?: object } | undefined;
     const run = activeRun();
-    if (run && data?.run_id === run) ++liveRevision;
+    if (run && data?.run_id === run) {
+      ++liveRevision;
+      const terminal = event.topic === "stream.run_complete";
+      const measurement = terminal ? data.summary : event.topic === "stream.context_gauge" ? data : undefined;
+      if (measurement) {
+        const next = model.contextOccupancy(measurement, terminal) as Occupancy | null;
+        if (next) occupancy.set(next);
+      }
+    }
     apply(model.accept({ ...event, nowMs: Date.now() }) as Patch);
   };
   sdk.on("stream.", onStream);
@@ -353,6 +374,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       resetWindowRequests();
       scrolling.set(NO_SCROLLBACK);
       sessionKey.set(key);
+      occupancy.set(null);
       roomProjectId.set(null);
       rows.clear();
       keys.set([]);
@@ -368,6 +390,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       selectedModel.set(null);
       reasoning.set(null);
       showContext.set(false);
+      thoughtTarget.set(null);
       setFullscreen(null);
     });
     if (key !== null) void load();
@@ -498,7 +521,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
             selected: sessionKey,
             disabled: () => !canChangeConversation(),
             select: switchConversation,
-            openTeam: (selected) => { showCanvas.set(false); team.set(selected); },
+            openTeam: (selected) => { showCanvas.set(false); thoughtTarget.set(null); team.set(selected); },
           }} />
         </View>
       </If>
@@ -506,7 +529,10 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       <If when={canvasOpen() && !team()}>
         <CanvasLibrary sdk={sdk} canSend={canSend} send={sendMessage} close={() => showCanvas.set(false)} />
       </If>
-      <View class={canvasOpen() || team() ? "hidden" : "flex-1 min-w-0 gap-2 p-4"}>
+      <If when={thoughtTarget()}>
+        {(target) => <ThoughtReader sdk={sdk} target={target()} close={() => thoughtTarget.set(null)} />}
+      </If>
+      <View class={canvasOpen() || team() || thoughtTarget() ? "hidden" : "flex-1 min-w-0 gap-2 p-4"}>
         <If when={!fullscreen()}>
           <View class="gap-1">
             <View class="flex-row flex-wrap items-center gap-2">
@@ -522,8 +548,17 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
                   <Text>New conversation</Text>
                 </Button>
                 <If when={historyReady() && !waitingForAdmission() && !showContext() && !showFiles()}>
-                  <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showContext.set(true)}>
+                  <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" accessibilityLabel="Context"
+                    onPress={() => showContext.set(true)}>
                     <Text>Context</Text>
+                    <If when={occupancy()}>{(measure) => <Text class="text-muted-foreground">
+                      {() => {
+                        const { used, window } = measure();
+                        return used === undefined ?
+                          `${window.toLocaleString()} token window` :
+                          `${used.toLocaleString()} / ${window.toLocaleString()} tokens`;
+                      }}
+                    </Text>}</If>
                   </Button>
                   <Button class="rounded px-2 py-1 hover:bg-muted focus-visible:bg-muted" onPress={() => showFiles.set(true)}
                     accessibilityLabel="Open conversation files">
@@ -544,6 +579,10 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
         <If when={!loading() && historyReady() && !showFiles()}>
           <TranscriptList keys={keys} row={(key) => rows.get(key)!} sdk={sdk} session={sessionKey}
             fullscreen={fullscreen} setFullscreen={setFullscreen}
+            onThoughts={(run) => {
+              const session = sessionKey();
+              if (session && sdk.active()) thoughtTarget.set({ session, run });
+            }}
             scrollback={scrolling} loadingOlder={loadingOlder} olderFailed={olderFailed}
             loadOlder={() => void loadOlder()} reloadLatest={() => void load()}
             canLoadOlder={() => !waitingForAdmission()}

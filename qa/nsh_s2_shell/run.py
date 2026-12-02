@@ -574,15 +574,19 @@ def receipt(args):
         if args.conversation_files and not args.chat_attachments:
             raise RuntimeError('Conversation files verification requires --chat-attachments')
         fixture_chat = (args.project_chat or args.project_board or args.chat_model or args.chat_reasoning
-                        or args.chat_approval or args.chat_attachments)
+                        or args.chat_approval or args.chat_attachments or args.settled_thoughts)
         if fixture_chat or preview_usage:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
             provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
                                                 root / 'web-release', out / 'provider.log',
-                                                alternate_model='qa-s5-alternate' if args.chat_model else None)
+                                                alternate_model='qa-s5-alternate' if args.chat_model else None,
+                                                settled_thoughts=args.settled_thoughts)
             resources.callback(provider.server_close)
             resources.callback(provider.shutdown)
+        if args.settled_thoughts:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('\n[thought_translation]\nai_model = "qa-s3/qa-s3-model"\n')
         if args.chat_approval:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('\n[policies]\nexec_tier = "ask"\n')
@@ -820,6 +824,7 @@ verified = true'''), encoding='utf-8')
                     'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
                     'chat_model_reply': fixture_provider.REPLY if args.chat_model else None,
                     'chat_reasoning_reply': fixture_provider.REPLY if args.chat_reasoning else None,
+                    'settled_thoughts_reply': fixture_provider.REPLY if args.settled_thoughts else None,
                     'chat_approval_file': fixture_provider.APPROVAL_FILE if args.chat_approval else None,
                     'phone_alerts': args.phone_alerts,
                     'chat_attachment': {'name': fixture_provider.ATTACHMENT_FILE, 'text': fixture_provider.ATTACHMENT_CONTENT,
@@ -1172,6 +1177,7 @@ def main():
     parser.add_argument('--chat-reasoning', action='store_true', help='verify first-turn and saved Chat reasoning depth')
     parser.add_argument('--chat-approval', action='store_true', help='verify an isolated execution approval and its file effect')
     parser.add_argument('--phone-alerts', action='store_true', help='resolve the isolated approval from Phone More → Alerts')
+    parser.add_argument('--settled-thoughts', action='store_true', help='verify persisted thought blocks and their scoped translation')
     parser.add_argument('--chat-attachments', action='store_true', help='verify the selected Chat files reach the Gateway and image provider')
     parser.add_argument('--conversation-files', action='store_true', help='verify the scoped file list and text, Markdown, PNG and JPEG previews')
     parser.add_argument('--memory-settings', action='store_true', help='verify persisted Gateway memory enablement')

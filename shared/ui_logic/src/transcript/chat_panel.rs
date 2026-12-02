@@ -117,6 +117,8 @@ enum Row {
         role: String,
         text: String,
         streaming: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        settled_run_id: Option<String>,
     },
     Tool {
         key: String,
@@ -657,6 +659,8 @@ impl ChatState {
                 role: message.role.clone(),
                 text: message.content.clone(),
                 streaming: false,
+                settled_run_id: (message.role == "assistant" && group && !run.is_empty() && !provisional.contains(run))
+                    .then(|| run.to_owned()),
             });
             if message.role != "assistant" {
                 append_replay(replay, &mut rows, &mut self.committed_diffs);
@@ -863,6 +867,7 @@ impl Prompt {
             role: "user".into(),
             text: self.text.clone(),
             streaming: false,
+            settled_run_id: None,
         }
     }
 }
@@ -894,6 +899,7 @@ impl LiveRun {
             role: "notice".into(),
             text: "Unconfirmed turn".into(),
             streaming: false,
+            settled_run_id: None,
         }
     }
 
@@ -961,6 +967,7 @@ impl LiveRun {
                 role: "assistant".into(),
                 text: step.text.clone()?,
                 streaming: step.status == StepStatus::Live,
+                settled_run_id: None,
             }),
             _ => None,
         }
