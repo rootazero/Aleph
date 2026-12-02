@@ -2,6 +2,7 @@ import { cleanup, signal, Text, View } from "nsh";
 import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { newIdempotencyKey } from "../modules/chatIdempotency";
+import { DiscordChannelSettings } from "./DiscordChannelSettings";
 import { HOST_UNAVAILABLE, RpcError, type PanelSdk } from "./sdk";
 
 type Field = {
@@ -42,6 +43,11 @@ export function GatewayChannels(props: { sdk: PanelSdk; initialPlatform: string 
   const rows = signal<Channel[] | null>(null);
   const byId = signal<Record<string, Config>>({});
   const current = signal<Channel | null>(null);
+  const discordChannel = () => {
+    const channel = current();
+    if (channel?.channel_type === "discord") return [channel.id];
+    return platformId() === "discord" ? ["discord"] : [];
+  };
   const values = signal<Record<string, string>>({});
   const pending = signal<Pending[] | null>(null);
   const approved = signal<Approved[] | null>(null);
@@ -193,6 +199,9 @@ export function GatewayChannels(props: { sdk: PanelSdk; initialPlatform: string 
             <Button disabled={disabled()} onPress={create}><Text>Create channel</Text></Button>
           </View>
         )}</If>
+        <Each of={discordChannel()} key={channelId => channelId}>
+          {channelId => <DiscordChannelSettings sdk={props.sdk} channelId={channelId()} />}
+        </Each>
         <Each of={(rows() ?? []).filter(row => !platformId() || row.channel_type === platformId())} key={row => row.id}>
           {row => <Button disabled={disabled()} onPress={() => void select(row())}><Text>{`${row().id} · ${row().status}`}</Text></Button>}
         </Each>

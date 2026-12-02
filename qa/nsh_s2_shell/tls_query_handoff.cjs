@@ -791,6 +791,26 @@ async function verifyChannels(page, browser, options) {
   return { route, created: true, updated: true, deleted: true, pairingRoster: true, legacyAssets: legacyAssets.length };
 }
 
+async function verifyDiscord(page) {
+  const route = '/settings/channels/discord/';
+  const legacyAssets = [];
+  page.on('request', request => {
+    if (/aleph_panel(?:_bg)?\.(?:wasm|js)|panel_loader\.js/.test(request.url())) legacyAssets.push(request.url());
+  });
+  await page.goto(`${fixture.origin}${route}`);
+  await page.waitForURL(`${fixture.origin}/v1/panel/#/settings/channels/discord`);
+  await expect(page.getByRole('heading', { name: 'Discord bot', exact: true })).toBeVisible();
+  const token = page.getByLabel('Discord bot token', { exact: true });
+  await token.fill('short-fixture-token');
+  await page.getByRole('button', { name: 'Validate Discord bot', exact: true }).click();
+  await expect(page.getByText(/Token too short/)).toBeVisible();
+  await expect(token).toHaveValue('');
+  await page.getByRole('button', { name: 'Load Discord servers', exact: true }).click();
+  await expect(page.getByText(/Channel 'discord' not found in registry/)).toBeVisible();
+  assert.deepEqual(legacyAssets, []);
+  return { route, invalidTokenRefused: true, unconfiguredChannelRefused: true, legacyAssets: 0 };
+}
+
 async function verifySecurity(page, browser, options) {
   const route = '/settings/security/';
   const canonical = `${fixture.origin}/v1/panel/#/settings/security`;
@@ -934,7 +954,7 @@ async function verifyPhoneAlerts(page) {
       }, null, 2));
       return;
     }
-    if (fixture.primaryBookmark || fixture.phoneAlerts || fixture.generalSettings || fixture.networkSettings || fixture.browserSettings || fixture.workspaceSettings || fixture.mcpSettings || fixture.acpSettings || fixture.searchSettings || fixture.rerankingUrl || fixture.generationUrl || fixture.policies || fixture.security || fixture.channels || fixture.bookmarkInventory) {
+    if (fixture.primaryBookmark || fixture.phoneAlerts || fixture.generalSettings || fixture.networkSettings || fixture.browserSettings || fixture.workspaceSettings || fixture.mcpSettings || fixture.acpSettings || fixture.searchSettings || fixture.rerankingUrl || fixture.generationUrl || fixture.policies || fixture.security || fixture.channels || fixture.discord || fixture.bookmarkInventory) {
       try {
         let report;
         if (fixture.bookmarkInventory) report = { inventory: await verifyBookmarkInventory(paired) };
@@ -951,6 +971,7 @@ async function verifyPhoneAlerts(page) {
         else if (fixture.policies) report = { policies: await verifyPolicies(first.page, browser, options) };
         else if (fixture.security) report = { security: await verifySecurity(first.page, browser, options) };
         else if (fixture.channels) report = { channels: await verifyChannels(first.page, browser, options) };
+        else if (fixture.discord) report = { discord: await verifyDiscord(first.page) };
         else report = { general: await verifyGeneralSettings(first.page) };
         fs.writeFileSync(path.join(fixture.out, 'report.json'), JSON.stringify({
           width: fixture.width, transport: fixture.transport, ...report,
