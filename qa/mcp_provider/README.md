@@ -38,7 +38,7 @@ uv run --no-project --with 'websockets>=15' python -B -m unittest discover -s qa
 
 ## Outbound HTTP and OAuth / 出站 HTTP 与 OAuth
 
-Run the HTTP fixture separately with a fresh work directory. It requires `ip` and unprivileged Bubblewrap network and user namespaces. Within a private namespace with no default route, the runner verifies a rejected bearer, Core OAuth refresh and credential persistence, an SSE-framed outbound tool reply, and Provider stop. The OAuth store uses synthetic fixtures. / 使用新的目录独立运行 HTTP 夹具。需要 `ip` 和 Bubblewrap 的非特权网络及用户命名空间。Runner 在无默认路由的独立网络内验证 Bearer 拒绝、Core 刷新与凭据持久化、通过 SSE 帧返回的出站工具结果，以及 Provider 停止。OAuth 存储使用合成夹具。
+Run the HTTP fixture separately with a fresh work directory. It requires `ip`, `setpriv` and unprivileged Bubblewrap network and user namespaces. Within a private namespace with no default route, the runner verifies a rejected bearer, Core OAuth refresh and credential persistence, an SSE-framed outbound tool reply, and Provider stop. The OAuth store uses synthetic fixtures. / 使用新的目录独立运行 HTTP 夹具。需要 `ip`、`setpriv` 和 Bubblewrap 的非特权网络及用户命名空间。Runner 在无默认路由的独立网络内验证 Bearer 拒绝、Core 刷新与凭据持久化、通过 SSE 帧返回的出站工具结果，以及 Provider 停止。OAuth 存储使用合成夹具。
 
 ```sh
 uv run --no-project --with 'websockets>=15' python -B qa/mcp_provider/remote.py \
