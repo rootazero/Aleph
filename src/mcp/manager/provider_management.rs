@@ -137,7 +137,13 @@ impl ProviderManager {
     }
 
     async fn stop_server_locked(&self, id: &str) -> Result<(), String> {
-        let attempt = self.definitions().stop(id);
+        let attempt = {
+            let mut definitions = self.definitions();
+            if definitions.get(id).is_none() {
+                return Err("MCP server is unavailable".into());
+            }
+            definitions.stop(id)
+        };
         if let Some(attempt) = attempt {
             self.disconnect(id, &attempt).await?;
         }
