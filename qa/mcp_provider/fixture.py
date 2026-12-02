@@ -15,6 +15,7 @@ RESOURCE_URI = 'qa://mcp-provider/resource'
 RESOURCE_TEXT = 'qa-provider-resource-content'
 PROMPT_NAME = 'provider_prompt'
 PROMPT_PREFIX = 'qa-provider-prompt-content:'
+SAMPLING_MARKER = 'qa-provider-sampling-roundtrip'
 
 
 def answer(request):
@@ -47,17 +48,43 @@ def answer(request):
     return response
 
 
+def sampling_request(call_id):
+    return {'jsonrpc': '2.0', 'id': f'sampling:{call_id}', 'method': 'sampling/createMessage',
+            'params': {'messages': [{'role': 'user', 'content': {'type': 'text', 'text': SAMPLING_MARKER}}],
+                       'maxTokens': 16000}}
+
+
+def sampling_result(call_id, reply):
+    content = (reply.get('result') or {}).get('content') or {}
+    return {'jsonrpc': '2.0', 'id': call_id, 'result': {
+        'isError': content.get('type') != 'text' or not content.get('text'),
+        'content': [content] if content.get('text') else [{'type': 'text', 'text': 'Sampling failed'}],
+    }}
+
+
 def stdio(traffic, hold):
     # Atomic append keeps the dispatch receipt readable across abrupt provider exit.
+    pending_sampling = {}
     with traffic.open('ab', buffering=0) as stream:
         for line in sys.stdin:
             request = json.loads(line)
+            method = request.get('method')
             params = request.get('params') or {}
             arguments = params.get('arguments') or {}
             marker = arguments.get('marker')
-            record = {'pid': os.getpid(), 'method': request['method'], 'marker': marker}
+            if method is None:
+                call_id = pending_sampling.pop(request.get('id'), None)
+                if call_id is not None:
+                    print(json.dumps(sampling_result(call_id, request)), flush=True)
+                continue
+            record = {'pid': os.getpid(), 'method': method, 'marker': marker}
             stream.write((json.dumps(record) + '\n').encode())
-            if request['method'] == 'tools/call' and marker == 'hold-for-provider-exit':
+            if method == 'tools/call' and marker == SAMPLING_MARKER:
+                callback = sampling_request(request['id'])
+                pending_sampling[callback['id']] = request['id']
+                print(json.dumps(callback), flush=True)
+                continue
+            if method == 'tools/call' and marker == 'hold-for-provider-exit':
                 deadline = time.monotonic() + 15
                 while hold.exists() and time.monotonic() < deadline:
                     time.sleep(0.02)

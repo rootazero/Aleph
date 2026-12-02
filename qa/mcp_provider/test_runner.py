@@ -34,7 +34,15 @@ from drive import (
     verify_model_tools,
     wait_list_changed,
 )
-from fixture import LABEL, PROMPT_NAME, PROMPT_PREFIX, RESOURCE_TEXT, RESOURCE_URI, mock
+from fixture import (
+    LABEL,
+    PROMPT_NAME,
+    PROMPT_PREFIX,
+    RESOURCE_TEXT,
+    RESOURCE_URI,
+    SAMPLING_MARKER,
+    mock,
+)
 
 
 def request(method, params=None):
@@ -132,6 +140,15 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(read()['prompts'][0]['name'], PROMPT_NAME)
         send('prompts/get', {'name': PROMPT_NAME, 'arguments': {'message': 'test'}})
         self.assertEqual(read()['messages'][0]['content']['text'], PROMPT_PREFIX + 'test')
+        send('tools/call', {'name': 'qa_echo', 'arguments': {'marker': SAMPLING_MARKER}})
+        self.assertTrue(select.select([child.stdout], [], [], 5)[0], 'fixture did not request Sampling')
+        callback = json.loads(child.stdout.readline())
+        self.assertEqual(callback['method'], 'sampling/createMessage')
+        self.assertEqual(callback['params']['messages'][0]['content']['text'], SAMPLING_MARKER)
+        content = {'type': 'text', 'text': 'sampled answer'}
+        print(json.dumps({'jsonrpc': '2.0', 'id': callback['id'], 'result': {'content': content}}),
+              file=child.stdin, flush=True)
+        self.assertEqual(read(), {'content': [content], 'isError': False})
         hold = self.root / 'hold'
         hold.touch()
         send('tools/call', {'name': 'qa_echo', 'arguments': {'marker': 'hold-for-provider-exit'}})
