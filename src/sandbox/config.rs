@@ -17,6 +17,13 @@ use crate::sandbox::rate_limit::{SandboxRateLimitConfig, ToolCategory, WindowCon
 
 pub use aleph_sandbox_provider_ipc::config::{LinuxSandboxConfig, WindowsSandboxConfig};
 
+pub(crate) const LIVE_SELECTION_KEYS: [&str; 2] = ["enabled", "provider_revision"];
+pub(crate) const DEFAULT_PROVIDER_SELECTOR: &str = "bundled";
+
+pub(crate) fn explicit_provider_revision(revision: Option<&str>) -> Option<&str> {
+    revision.filter(|revision| *revision != DEFAULT_PROVIDER_SELECTOR)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, Default)]
 pub struct WindowConfigSchema {
     #[serde(default = "default_max_requests")]
@@ -201,9 +208,13 @@ pub struct SandboxConfig {
     #[serde(default = "default_workspace_root")]
     pub workspace_root: PathBuf,
 
-    /// When `false`, the app boots with `NoopSandbox` (tests / CI).
+    /// Allow Sandbox execution through the selected provider.
     #[serde(default = "default_enabled")]
     pub enabled: bool,
+
+    /// Installed Sandbox provider revision. `bundled` and omission use `default-revision`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_revision: Option<String>,
 
     /// Default per-command timeout in seconds.
     #[serde(default = "default_timeout_seconds")]
@@ -309,6 +320,7 @@ impl Default for SandboxConfig {
         Self {
             workspace_root: default_workspace_root(),
             enabled: default_enabled(),
+            provider_revision: None,
             default_timeout_seconds: default_timeout_seconds(),
             max_output_bytes: default_max_output_bytes(),
             deny_read_globs: Vec::new(),

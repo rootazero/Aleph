@@ -21,6 +21,7 @@ use crate::capability::provider::{
     ProviderHandle, ProviderId, ProviderLifecycle, ProviderState, ProviderTransport,
 };
 
+use super::config::{explicit_provider_revision, DEFAULT_PROVIDER_SELECTOR};
 use super::driver::{ExecutionPolicy, OsSandboxDriverTrait};
 use super::managed::{ManagedChild, ManagedExit, ManagedProcess, ManagedStdio};
 use super::shell_lifecycle::ShellLifecycle;
@@ -39,15 +40,51 @@ pub struct SandboxProvider {
 
 struct Owner {
     handle: ProviderHandle,
-    launch: Mutex<Option<Launch>>,
-    stop: CancellationToken,
+    state: Mutex<OwnerState>,
+    apply: tokio::sync::Mutex<()>,
+    shutdown: CancellationToken,
     launcher: transport::Launcher,
 }
 
+struct OwnerState {
+    selected_revision: Option<String>,
+    selected_enabled: bool,
+    prepared: Option<transport::LaunchTarget>,
+    launch: Option<Launch>,
+    residual: Option<String>,
+    last_error: Option<String>,
+    pending_apply: Option<watch::Receiver<bool>>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, schemars::JsonSchema)]
+pub struct SandboxProviderStatus {
+    pub state: ProviderState,
+    pub generation: u64,
+    /// Applied selector. An omitted revision is displayed as `bundled`.
+    pub selected_revision: String,
+    pub selected_enabled: bool,
+    /// Resolved installed revision retained while the connection serves or awaits cleanup.
+    pub active_revision: Option<String>,
+    pub residual: Option<String>,
+    pub last_error: Option<String>,
+}
+
 struct Launch {
+    stop: CancellationToken,
     ready: watch::Receiver<Option<ConnectionResult>>,
     cleanup: watch::Receiver<Option<CleanupResult>>,
     retryable_startup: bool,
+}
+
+pub(crate) fn capability_id() -> crate::capability::descriptor::CapabilityId {
+    crate::capability::descriptor::CapabilityId {
+        namespace: "aleph/resources".into(),
+        name: "sandbox".into(),
+    }
+}
+
+pub(crate) fn status_schema() -> serde_json::Value {
+    serde_json::json!(schemars::schema_for!(SandboxProviderStatus))
 }
 
 impl SandboxProvider {
@@ -76,37 +113,254 @@ impl SandboxProvider {
             },
             owner: Arc::new(Owner {
                 handle,
-                launch: Default::default(),
-                stop: CancellationToken::new(),
+                state: Mutex::new(OwnerState {
+                    selected_revision: explicit_provider_revision(
+                        config.provider_revision.as_deref(),
+                    )
+                    .map(str::to_owned),
+                    selected_enabled: config.enabled,
+                    prepared: None,
+                    launch: None,
+                    residual: None,
+                    last_error: None,
+                    pending_apply: None,
+                }),
+                apply: tokio::sync::Mutex::new(()),
+                shutdown: CancellationToken::new(),
                 launcher,
             }),
         })
+    }
+
+    pub(crate) fn registration(
+        &self,
+    ) -> crate::capability::provider_registry::ProviderRegistration {
+        use crate::capability::descriptor::{
+            CapabilityDescriptor, CapabilityFacet, CapabilityFacets, CapabilityKind,
+            CapabilityRevision, ProjectionMetadata, SchemaRef,
+        };
+        use crate::capability::ownership::{LifetimeScope, OwnerRef};
+        use crate::capability::provider_registry::ProviderRegistration;
+        use sha2::{Digest, Sha256};
+
+        let schema = serde_json::to_vec(&status_schema()).expect("static Sandbox status schema");
+        ProviderRegistration::new(
+            CapabilityDescriptor {
+                id: capability_id(),
+                kind: CapabilityKind::Resource,
+                schema: SchemaRef {
+                    version: 1,
+                    fingerprint: Sha256::digest(schema).into(),
+                },
+                revision: CapabilityRevision(1),
+                lifetime: LifetimeScope::Runtime,
+                visibility: Default::default(),
+                owner: OwnerRef::Runtime,
+                services: Vec::new(),
+                metadata: ProjectionMetadata::default(),
+                facets: CapabilityFacets::new().with(CapabilityFacet::ProviderLifecycle),
+            },
+            self.handle().clone(),
+        )
     }
 
     pub fn handle(&self) -> &ProviderHandle {
         &self.owner.handle
     }
 
-    pub async fn close(&self) -> Result<(), SandboxError> {
-        let mut cleanup = {
-            let launch = self
-                .owner
+    pub fn status(&self) -> SandboxProviderStatus {
+        let owner = self.owner.state();
+        let (state, generation) = self.handle().snapshot();
+        SandboxProviderStatus {
+            state,
+            generation,
+            selected_revision: owner
+                .selected_revision
+                .as_deref()
+                .unwrap_or(DEFAULT_PROVIDER_SELECTOR)
+                .into(),
+            selected_enabled: owner.selected_enabled,
+            active_revision: owner
                 .launch
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            match self.handle().state() {
-                ProviderState::Cold => {
-                    let _ = self.handle().transition(ProviderState::Disabled);
-                }
-                ProviderState::Starting | ProviderState::Ready => {
-                    let _ = self.handle().transition(ProviderState::Stopping);
-                }
-                _ => {}
+                .as_ref()
+                .and_then(|launch| {
+                    launch
+                        .ready
+                        .borrow()
+                        .as_ref()
+                        .and_then(|result| result.as_ref().ok())
+                        .map(|connection| connection.revision.clone())
+                })
+                .filter(|_| {
+                    matches!(state, ProviderState::Ready | ProviderState::Stopping)
+                        || owner.residual.is_some()
+                }),
+            residual: owner.residual.clone(),
+            last_error: owner.last_error.clone(),
+        }
+    }
+
+    pub(crate) fn selection_pending(&self, config: &SandboxConfig) -> bool {
+        let owner = self.owner.state();
+        owner.selected_enabled != config.enabled
+            || owner.selected_revision.as_deref()
+                != explicit_provider_revision(config.provider_revision.as_deref())
+            || self.handle().state() == ProviderState::Failed
+    }
+
+    pub fn seal_admission(&self) {
+        let _owner = self.owner.state();
+        self.owner.shutdown.cancel();
+        let next = match self.handle().state() {
+            ProviderState::Cold => ProviderState::Disabled,
+            ProviderState::Starting | ProviderState::Ready => ProviderState::Stopping,
+            _ => return,
+        };
+        let _ = self.handle().transition(next);
+    }
+
+    pub async fn close(&self) -> Result<(), SandboxError> {
+        self.seal_admission();
+        let _apply = self.owner.apply.lock().await;
+        self.stop_generation().await?;
+        let mut owner = self.owner.state();
+        owner.prepared = None;
+        owner.launch = None;
+        Ok(())
+    }
+
+    /// Enqueue before releasing the Core config lock that supplied the selection.
+    /// The operation remains owned if the caller awaiting its receipt disconnects.
+    pub(crate) fn submit_selection(
+        self: &Arc<Self>,
+        enabled: bool,
+        revision: Option<String>,
+    ) -> tokio::task::JoinHandle<Result<(), SandboxError>> {
+        let (done, completed) = watch::channel(false);
+        let prior = self.owner.state().pending_apply.replace(completed);
+        let provider = self.clone();
+        tokio::spawn(async move {
+            if let Some(mut prior) = prior {
+                let _ = prior.wait_for(|done| *done).await;
             }
-            self.owner.stop.cancel();
-            let Some(launch) = launch.as_ref() else {
+            let result = provider.apply_selection(enabled, revision.as_deref()).await;
+            let _ = done.send(true);
+            result
+        })
+    }
+
+    pub(crate) async fn apply_selection(
+        &self,
+        enabled: bool,
+        revision: Option<&str>,
+    ) -> Result<(), SandboxError> {
+        let _apply = self.owner.apply.lock().await;
+        let revision = explicit_provider_revision(revision);
+        let result = self.apply_selection_locked(enabled, revision).await;
+        if let Err(error) = &result {
+            let mut owner = self.owner.state();
+            if owner.residual.is_none() {
+                owner.last_error = Some(error.to_string());
+            }
+        }
+        result
+    }
+
+    async fn apply_selection_locked(
+        &self,
+        enabled: bool,
+        revision: Option<&str>,
+    ) -> Result<(), SandboxError> {
+        use crate::gateway::pty::provider_install::valid_revision;
+
+        let needs_probe = {
+            let mut owner = self.owner.state();
+            owner.check_residual()?;
+            if self.owner.shutdown.is_cancelled() {
+                return Err(SandboxError::Disabled);
+            }
+            if revision.is_some_and(|revision| !valid_revision(revision)) {
+                return Err(execution_error("invalid sandbox provider revision"));
+            }
+            let state = self.handle().state();
+            let revision_changed = owner.selected_revision.as_deref() != revision;
+            let serving = matches!(state, ProviderState::Starting | ProviderState::Ready);
+            if enabled && serving && !revision_changed {
+                return Ok(());
+            }
+            if !serving && state != ProviderState::Stopping {
+                if revision_changed {
+                    owner.prepared = None;
+                }
+                owner.selected_revision = revision.map(str::to_owned);
+                owner.last_error = None;
+                return self.set_idle(&mut owner, enabled);
+            }
+            enabled && serving
+        };
+        let prepared = if needs_probe {
+            Some(
+                transport::probe(
+                    self.owner.launcher.clone(),
+                    revision.map(str::to_owned),
+                    self.config.clone(),
+                    &self.owner.shutdown,
+                )
+                .await
+                .map_err(execution_error)?,
+            )
+        } else {
+            None
+        };
+        self.stop_generation().await?;
+        let mut owner = self.owner.state();
+        if enabled && self.owner.shutdown.is_cancelled() {
+            return Err(SandboxError::Disabled);
+        }
+        owner.selected_revision = revision.map(str::to_owned);
+        owner.prepared = prepared;
+        owner.last_error = None;
+        self.set_idle(&mut owner, enabled)
+    }
+
+    fn set_idle(&self, owner: &mut OwnerState, enabled: bool) -> Result<(), SandboxError> {
+        owner.check_residual()?;
+        let target = if enabled {
+            ProviderState::Cold
+        } else {
+            ProviderState::Disabled
+        };
+        let mut state = self.handle().state();
+        if state == ProviderState::Failed && enabled {
+            self.handle()
+                .transition(ProviderState::Stopped)
+                .map_err(execution_error)?;
+            state = ProviderState::Stopped;
+        }
+        if state != target {
+            self.handle().transition(target).map_err(execution_error)?;
+        }
+        owner.selected_enabled = enabled;
+        owner.launch = None;
+        Ok(())
+    }
+
+    async fn stop_generation(&self) -> Result<(), SandboxError> {
+        let mut cleanup = {
+            let owner = self.owner.state();
+            owner.check_residual()?;
+            if matches!(
+                self.handle().state(),
+                ProviderState::Starting | ProviderState::Ready
+            ) {
+                self.handle()
+                    .transition(ProviderState::Stopping)
+                    .map_err(execution_error)?;
+            }
+            let Some(launch) = &owner.launch else {
                 return Ok(());
             };
+            launch.stop.cancel();
             launch.cleanup.clone()
         };
         wait_value(&mut cleanup)
@@ -115,126 +369,82 @@ impl SandboxProvider {
             .map_err(execution_error)
     }
 
-    async fn ensure_ready(&self) -> Result<(), SandboxError> {
-        let mut ready = {
-            let mut launch = self
-                .owner
-                .launch
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            match self.handle().state() {
-                ProviderState::Ready => return Ok(()),
-                state
-                    if !self.owner.stop.is_cancelled()
-                        && (state == ProviderState::Cold
-                            || state == ProviderState::Failed
-                                && launch
-                                    .as_ref()
-                                    .is_some_and(|attempt| attempt.retryable_startup)) =>
-                {
-                    let generation = self
-                        .handle()
-                        .transition(ProviderState::Starting)
-                        .map_err(execution_error)?
-                        .generation;
-                    let (startup, ready) = watch::channel(None);
-                    let (finished, cleanup) = watch::channel(None);
-                    *launch = Some(Launch {
-                        ready,
-                        cleanup,
-                        retryable_startup: false,
-                    });
-                    let owner = self.owner.clone();
-                    let config = self.config.clone();
-                    tokio::spawn(async move {
-                        let (connected, rx) = oneshot::channel();
-                        let process = tokio::spawn(transport::serve(
-                            generation,
-                            config,
-                            owner.stop.clone(),
-                            connected,
-                            owner.launcher.clone(),
-                        ));
-                        let connected = rx
-                            .await
-                            .unwrap_or_else(|_| Err("sandbox provider startup task ended".into()));
-                        let startup_error = match connected {
-                            Ok(connection) => {
-                                let _launch = owner
-                                    .launch
-                                    .lock()
-                                    .unwrap_or_else(|error| error.into_inner());
-                                let connected = if owner.handle.state() == ProviderState::Starting {
-                                    owner
-                                        .handle
-                                        .transition(ProviderState::Ready)
-                                        .map(|_| connection)
-                                        .map_err(|error| error.to_string())
-                                } else {
-                                    Err("sandbox provider admission closed during startup".into())
-                                };
-                                let _ = startup.send(Some(connected));
-                                None
-                            }
-                            Err(error) => Some(error),
-                        };
-                        let result = process.await.unwrap_or_else(|error| {
-                            Err(transport::TransportFailure {
-                                message: error.to_string(),
-                                retryable_startup: false,
-                            })
-                        });
-                        let mut launch = owner
-                            .launch
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner());
-                        let retryable = result.as_ref().is_err_and(|error| error.retryable_startup);
-                        let cleanup = match result {
-                            Ok(()) => Ok(()),
-                            Err(_) if retryable => Ok(()),
-                            Err(error) => Err(error.message),
-                        };
-                        let state = owner.handle.state();
-                        let target = if state == ProviderState::Stopping && cleanup.is_ok() {
-                            ProviderState::Stopped
-                        } else {
-                            ProviderState::Failed
-                        };
-                        launch
-                            .as_mut()
-                            .expect("owner holds launch")
-                            .retryable_startup = retryable;
-                        let _ = owner.handle.transition(target);
-                        if let Some(error) = startup_error {
-                            let _ = startup.send(Some(Err(error)));
-                        }
-                        let _ = finished.send(Some(cleanup));
-                    });
-                }
-                ProviderState::Starting => {}
-                ProviderState::Disabled => return Err(SandboxError::Disabled),
-                _ => return Err(execution_error("sandbox provider admission is closed")),
+    fn admitted(&self, owner: &OwnerState) -> Result<(), SandboxError> {
+        owner.check_residual()?;
+        if self.owner.shutdown.is_cancelled() || self.handle().state() == ProviderState::Disabled {
+            return Err(SandboxError::Disabled);
+        }
+        match self.handle().state() {
+            ProviderState::Cold | ProviderState::Starting | ProviderState::Ready => Ok(()),
+            ProviderState::Failed
+                if owner
+                    .launch
+                    .as_ref()
+                    .is_some_and(|launch| launch.retryable_startup) =>
+            {
+                Ok(())
             }
-            launch
+            _ => Err(execution_error("sandbox provider admission is closed")),
+        }
+    }
+
+    async fn ensure_ready(&self) -> Result<u64, SandboxError> {
+        let mut ready = {
+            let mut owner = self.owner.state();
+            self.admitted(&owner)?;
+            if matches!(
+                self.handle().state(),
+                ProviderState::Cold | ProviderState::Failed
+            ) {
+                let generation = self
+                    .handle()
+                    .transition(ProviderState::Starting)
+                    .map_err(execution_error)?
+                    .generation;
+                let (startup, ready) = watch::channel(None);
+                let (finished, cleanup) = watch::channel(None);
+                let stop = CancellationToken::new();
+                owner.launch = Some(Launch {
+                    ready,
+                    cleanup,
+                    stop: stop.clone(),
+                    retryable_startup: false,
+                });
+                owner.last_error = None;
+                let revision = owner.selected_revision.clone();
+                let prepared = owner.prepared.take();
+                let owner = self.owner.clone();
+                let config = self.config.clone();
+                tokio::spawn(async move {
+                    owner
+                        .serve(
+                            generation, config, stop, revision, prepared, startup, finished,
+                        )
+                        .await;
+                });
+            }
+            owner
+                .launch
                 .as_ref()
-                .expect("starting provider has an owner task")
+                .expect("admitted provider has a launch")
                 .ready
                 .clone()
         };
-        wait_value(&mut ready)
+        let connection = wait_value(&mut ready)
             .await
             .and_then(|result| result)
-            .map(|_| ())
-            .map_err(execution_error)
+            .map_err(execution_error)?;
+        self.handle()
+            .acquire_call(connection.generation)
+            .map_err(execution_error)?;
+        Ok(connection.generation)
     }
 
     fn connection(&self) -> Result<Arc<Connection>, SandboxError> {
-        let launch = self
-            .owner
+        let owner = self.owner.state();
+        self.admitted(&owner)?;
+        let connection = owner
             .launch
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let connection = launch
             .as_ref()
             .and_then(|launch| launch.ready.borrow().clone())
             .and_then(Result::ok)
@@ -253,6 +463,11 @@ impl SandboxProvider {
         lifecycle: Option<&ShellLifecycle>,
     ) -> Result<Job, SandboxError> {
         let connection = self.connection()?;
+        if policy.provider_generation != Some(connection.generation) {
+            return Err(execution_error(
+                "sandbox provider generation changed before dispatch",
+            ));
+        }
         let started = Instant::now();
         let timeout = plan.timeout;
         let deadline = started
@@ -293,11 +508,8 @@ impl SandboxProvider {
                                     reason: format!("pinned sandbox workspace changed: {error}"),
                                 })?;
                         }
-                        let launch = self
-                            .owner
-                            .launch
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner());
+                        let owner = self.owner.state();
+                        self.admitted(&owner)?;
                         self.handle()
                             .acquire_call(connection.generation)
                             .map_err(execution_error)?;
@@ -306,7 +518,7 @@ impl SandboxProvider {
                                 return Err(control.cancel_before_spawn());
                             }
                         }
-                        Ok(launch)
+                        Ok(owner)
                     },
                 )
                 .await
@@ -443,9 +655,108 @@ impl SandboxProvider {
     }
 }
 
+impl OwnerState {
+    fn check_residual(&self) -> Result<(), SandboxError> {
+        match &self.residual {
+            Some(error) => Err(execution_error(error)),
+            None => Ok(()),
+        }
+    }
+}
+
+impl Owner {
+    fn state(&self) -> std::sync::MutexGuard<'_, OwnerState> {
+        self.state.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    async fn serve(
+        &self,
+        generation: u64,
+        config: NativeSandboxConfig,
+        stop: CancellationToken,
+        revision: Option<String>,
+        prepared: Option<transport::LaunchTarget>,
+        startup: watch::Sender<Option<ConnectionResult>>,
+        finished: watch::Sender<Option<CleanupResult>>,
+    ) {
+        let (connected, rx) = oneshot::channel();
+        let process = tokio::spawn(transport::serve(
+            generation,
+            config,
+            stop,
+            connected,
+            self.launcher.clone(),
+            revision,
+            prepared,
+        ));
+        let connected = rx
+            .await
+            .unwrap_or_else(|_| Err("sandbox provider startup task ended".into()));
+        let startup_error = match connected {
+            Ok(connection) => {
+                let _owner = self.state();
+                let connected = if self.handle.state() == ProviderState::Starting {
+                    self.handle
+                        .transition(ProviderState::Ready)
+                        .map(|_| connection)
+                        .map_err(|error| error.to_string())
+                } else {
+                    Err("sandbox provider admission closed during startup".into())
+                };
+                let _ = startup.send(Some(connected));
+                None
+            }
+            Err(error) => Some(error),
+        };
+        let result = process.await.unwrap_or_else(|error| {
+            Err(transport::TransportFailure {
+                message: error.to_string(),
+                retryable_startup: false,
+            })
+        });
+        self.finish_generation(result, startup_error, &startup, &finished);
+    }
+
+    fn finish_generation(
+        &self,
+        result: Result<(), transport::TransportFailure>,
+        startup_error: Option<String>,
+        startup: &watch::Sender<Option<ConnectionResult>>,
+        finished: &watch::Sender<Option<CleanupResult>>,
+    ) {
+        let mut owner = self.state();
+        let retryable = result.as_ref().is_err_and(|error| error.retryable_startup);
+        let cleanup = match result {
+            Ok(()) => Ok(()),
+            Err(_) if retryable => Ok(()),
+            Err(error) => Err(error.message),
+        };
+        let target = if self.handle.state() == ProviderState::Stopping && cleanup.is_ok() {
+            ProviderState::Stopped
+        } else {
+            ProviderState::Failed
+        };
+        owner
+            .launch
+            .as_mut()
+            .expect("owner holds launch")
+            .retryable_startup = retryable;
+        owner.residual = cleanup.as_ref().err().cloned();
+        owner.last_error = owner.residual.clone().or_else(|| startup_error.clone());
+        let _ = self.handle.transition(target);
+        if let Some(error) = startup_error {
+            let _ = startup.send(Some(Err(error)));
+        }
+        let _ = finished.send(Some(cleanup));
+    }
+}
+
 impl Drop for SandboxProvider {
     fn drop(&mut self) {
-        self.owner.stop.cancel();
+        self.seal_admission();
+        if let Some(launch) = &self.owner.state().launch {
+            launch.stop.cancel();
+        }
     }
 }
 
@@ -467,11 +778,16 @@ impl OsSandboxDriverTrait for SandboxProvider {
         self.is_supported()
     }
 
-    async fn prepare_execution(&self) -> Result<(), SandboxError> {
-        self.ensure_ready().await
+    fn check_admission(&self) -> Result<(), SandboxError> {
+        self.admitted(&self.owner.state())
+    }
+
+    async fn prepare_execution(&self) -> Result<Option<u64>, SandboxError> {
+        self.ensure_ready().await.map(Some)
     }
 
     fn managed_spawn_preflight(&self) -> Result<(), SandboxError> {
+        self.execution_preflight()?;
         if aleph_sandbox_provider_ipc::execution_modes().contains(&ExecutionMode::Managed)
             && self.is_supported()
         {
@@ -491,6 +807,13 @@ impl OsSandboxDriverTrait for SandboxProvider {
         use aleph_sandbox_provider_ipc::linux_preflight::{
             can_delegate, check_immutable_system_executable, BWRAP, JSONL_PROGRAM,
         };
+        let revision = {
+            let owner = self.owner.state();
+            if self.admitted(&owner).is_err() {
+                return false;
+            }
+            owner.selected_revision.clone()
+        };
         let linux = &self.config.linux;
         linux.no_new_privs
             && linux.cgroup_enabled
@@ -501,7 +824,8 @@ impl OsSandboxDriverTrait for SandboxProvider {
             && can_delegate()
             && check_immutable_system_executable(BWRAP).is_ok()
             && check_immutable_system_executable(JSONL_PROGRAM).is_ok()
-            && std::env::current_exe().is_ok_and(|server| resolve_sandbox_provider(&server).is_ok())
+            && std::env::current_exe()
+                .is_ok_and(|server| resolve_sandbox_provider(&server, revision.as_deref()).is_ok())
     }
 
     async fn run(
@@ -933,6 +1257,141 @@ mod tests {
         assert_eq!(disabled.handle().generation(), 0);
     }
 
+    fn pending_test_launch(
+        provider: &Arc<SandboxProvider>,
+        state: ProviderState,
+    ) -> (
+        CancellationToken,
+        oneshot::Sender<Result<(), transport::TransportFailure>>,
+        u64,
+    ) {
+        let generation = provider
+            .handle()
+            .transition(ProviderState::Starting)
+            .unwrap()
+            .generation;
+        let ready = if state == ProviderState::Ready {
+            provider.handle().transition(state).unwrap();
+            Some(Ok(transport::test_connection(generation).0))
+        } else {
+            None
+        };
+        let (startup, ready) = watch::channel(ready);
+        let (finished, cleanup) = watch::channel(None);
+        let stop = CancellationToken::new();
+        provider.owner.state().launch = Some(Launch {
+            stop: stop.clone(),
+            ready,
+            cleanup,
+            retryable_startup: false,
+        });
+        let (finish, result) = oneshot::channel();
+        let owner = provider.owner.clone();
+        tokio::spawn(async move {
+            if let Ok(result) = result.await {
+                owner.finish_generation(result, None, &startup, &finished);
+            }
+        });
+        (stop, finish, generation)
+    }
+
+    #[tokio::test]
+    async fn sandbox_stop_timeout_blocks_reenable() {
+        let provider = SandboxProvider::new(SandboxConfig::default());
+        let (stop, finish, generation) = pending_test_launch(&provider, ProviderState::Starting);
+        let mut first_disable = std::pin::pin!(provider.apply_selection(false, None));
+        assert!(futures::poll!(&mut first_disable).is_pending());
+        assert!(stop.is_cancelled());
+        assert_eq!(
+            provider.handle().snapshot(),
+            (ProviderState::Stopping, generation)
+        );
+        assert!(provider.ensure_ready().await.is_err());
+        let mut second_disable = std::pin::pin!(provider.apply_selection(false, None));
+        let mut reenable = std::pin::pin!(provider.apply_selection(true, None));
+        let mut replacement = std::pin::pin!(provider.apply_selection(true, Some("revision-2")));
+        assert!(futures::poll!(&mut second_disable).is_pending());
+        assert!(futures::poll!(&mut reenable).is_pending());
+        assert!(futures::poll!(&mut replacement).is_pending());
+        finish
+            .send(Err(transport::TransportFailure {
+                message: "sandbox provider did not confirm scope cleanup".into(),
+                retryable_startup: false,
+            }))
+            .unwrap();
+        let residual = first_disable.await.unwrap_err().to_string();
+        assert!(residual.contains("did not confirm scope cleanup"));
+        for result in [
+            second_disable.await,
+            reenable.await,
+            replacement.await,
+            provider.close().await,
+        ] {
+            assert_eq!(result.unwrap_err().to_string(), residual);
+        }
+        assert_eq!(
+            provider.handle().snapshot(),
+            (ProviderState::Failed, generation)
+        );
+        assert_eq!(
+            provider.status().residual.as_deref(),
+            Some("sandbox provider did not confirm scope cleanup")
+        );
+        assert!(provider.ensure_ready().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn sandbox_incompatible_candidate_keeps_active_generation() {
+        let provider = SandboxProvider::with_launcher(
+            SandboxConfig::default(),
+            transport::Launcher::ProbeFixture {
+                protocol: aleph_sandbox_provider_ipc::PROTOCOL_VERSION + 1,
+            },
+        );
+        let (stop, _finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
+        let error = provider
+            .apply_selection(true, Some("revision-2"))
+            .await
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("identity, protocol, generation or modes mismatch"));
+        assert!(!stop.is_cancelled());
+        assert_eq!(
+            provider.handle().snapshot(),
+            (ProviderState::Ready, generation)
+        );
+        let status = provider.status();
+        assert_eq!(status.selected_revision, "bundled");
+        assert_eq!(status.active_revision.as_deref(), Some("bundled"));
+        assert!(provider.handle().acquire_call(generation).is_ok());
+        assert_eq!(provider.connection().unwrap().generation, generation);
+    }
+
+    #[tokio::test]
+    async fn sandbox_shutdown_seal_prevents_pending_config_from_reopening_admission() {
+        let provider = SandboxProvider::new(SandboxConfig::default());
+        let (stop, finish, generation) = pending_test_launch(&provider, ProviderState::Ready);
+        let mut disable = std::pin::pin!(provider.apply_selection(false, None));
+        assert!(futures::poll!(&mut disable).is_pending());
+        assert!(stop.is_cancelled());
+        let mut reenable = std::pin::pin!(provider.apply_selection(true, None));
+        assert!(futures::poll!(&mut reenable).is_pending());
+        provider.seal_admission();
+        finish.send(Ok(())).unwrap();
+        disable.await.unwrap();
+        assert!(reenable.await.is_err());
+        provider.close().await.unwrap();
+        assert_eq!(
+            provider.handle().snapshot(),
+            (ProviderState::Disabled, generation)
+        );
+        assert!(matches!(
+            provider.ensure_ready().await,
+            Err(SandboxError::Disabled)
+        ));
+    }
+
     #[tokio::test]
     async fn managed_wait_uses_receipt_before_both_output_pipes_are_drained() {
         let (job, requests) = transport::connected_test_job().await;
@@ -1079,7 +1538,7 @@ mod tests {
             SandboxConfig::default(),
             transport::Launcher::Test(Arc::new({
                 let starts = starts.clone();
-                move |_| {
+                move |_, _| {
                     starts.fetch_add(1, Ordering::Relaxed);
                     test_provider_path()
                 }
@@ -1102,13 +1561,53 @@ mod tests {
         assert_eq!(provider.handle().state(), ProviderState::Stopped);
     }
 
+    #[tokio::test]
+    #[ignore = "requires the locally built provider via ALEPH_TEST_SANDBOX_PROVIDER"]
+    async fn sandbox_compatible_replacement_retires_the_serving_generation() {
+        let provider = SandboxProvider::with_launcher(
+            SandboxConfig::default(),
+            transport::Launcher::Test(Arc::new(|_, _| test_provider_path())),
+        );
+        let original = provider.ensure_ready().await.unwrap();
+        let old_connection = provider.connection().unwrap();
+        provider
+            .apply_selection(true, Some("bundled"))
+            .await
+            .unwrap();
+        assert_eq!(provider.status().generation, original);
+        assert!(Arc::ptr_eq(
+            &provider.connection().unwrap(),
+            &old_connection
+        ));
+
+        provider
+            .apply_selection(true, Some("revision-2"))
+            .await
+            .unwrap();
+        let status = provider.status();
+        assert_eq!(status.state, ProviderState::Cold);
+        assert_eq!(status.generation, original);
+        assert_eq!(status.selected_revision, "revision-2");
+        assert!(status.active_revision.is_none());
+        assert!(old_connection.closed.is_cancelled());
+        assert!(provider.handle().acquire_call(original).is_err());
+
+        let replacement = provider.ensure_ready().await.unwrap();
+        assert_eq!(replacement, original + 1);
+        let status = provider.status();
+        assert_eq!(status.state, ProviderState::Ready);
+        assert_eq!(status.active_revision.as_deref(), Some("revision-2"));
+        assert!(provider.handle().acquire_call(original).is_err());
+        provider.close().await.unwrap();
+    }
+
     #[cfg(windows)]
     #[tokio::test]
     #[ignore = "requires the locally built provider via ALEPH_TEST_SANDBOX_PROVIDER"]
     async fn real_provider_returns_output_and_terminal_result_to_core() {
         let provider = SandboxProvider::with_launcher(
             SandboxConfig::default(),
-            transport::Launcher::Test(Arc::new(|_| test_provider_path())),
+            transport::Launcher::Test(Arc::new(|_, _| test_provider_path())),
         );
         provider.ensure_ready().await.unwrap();
         let root = tempfile::tempdir().unwrap();
@@ -1120,6 +1619,7 @@ mod tests {
             },
             root: root.path().to_owned(),
             dispatch_paths: None,
+            provider_generation: Some(provider.handle().generation()),
         };
         let command = std::env::var("COMSPEC").expect("Windows command interpreter");
         let generation = provider.handle().generation();
@@ -1170,7 +1670,7 @@ mod tests {
     async fn confirmed_startup_failure_retries_but_serving_disconnect_seals_admission() {
         let provider = SandboxProvider::with_launcher(
             SandboxConfig::default(),
-            transport::Launcher::Test(Arc::new(|generation| {
+            transport::Launcher::Test(Arc::new(|generation, _| {
                 if generation == 1 {
                     return Err(io::Error::other("test launch failure"));
                 }
@@ -1198,6 +1698,7 @@ mod tests {
                 },
                 root: root.path().to_owned(),
                 dispatch_paths: None,
+                provider_generation: Some(provider.handle().generation()),
             };
             let mut job = provider
                 .start_job(

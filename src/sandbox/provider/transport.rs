@@ -26,6 +26,7 @@ const CHILD_WAIT: Duration = Duration::from_secs(2);
 
 pub(super) struct Connection {
     pub generation: u64,
+    pub revision: String,
     #[cfg(test)]
     pub pid: u32,
     pub out: Outbound<SandboxRequest>,
@@ -315,9 +316,14 @@ impl Connection {
 pub(super) enum Launcher {
     Installed,
     #[cfg(test)]
-    Test(Arc<dyn Fn(u64) -> io::Result<std::path::PathBuf> + Send + Sync>),
+    Test(Arc<dyn Fn(u64, &str) -> io::Result<std::path::PathBuf> + Send + Sync>),
+    #[cfg(test)]
+    ProbeFixture {
+        protocol: u16,
+    },
 }
 
+#[derive(Debug)]
 pub(super) struct TransportFailure {
     pub message: String,
     pub retryable_startup: bool,
@@ -329,75 +335,41 @@ pub(super) async fn serve(
     stop: CancellationToken,
     ready: oneshot::Sender<Result<Arc<Connection>, String>>,
     launcher: Launcher,
+    revision: Option<String>,
+    prepared: Option<LaunchTarget>,
 ) -> Result<(), TransportFailure> {
-    let prepare = tokio::task::spawn_blocking(move || LaunchTarget::prepare(generation, launcher));
-    let target = tokio::select! {
-        biased;
-        _ = stop.cancelled() => {
-            let _ = ready.send(Err("sandbox provider closed during artifact verification".into()));
-            return Ok(());
-        }
-        result = prepare => result.map_err(io::Error::other).and_then(|result| result),
+    let target = match prepared {
+        Some(target) => Ok(target),
+        None => prepare(generation, launcher, revision.clone(), &stop).await,
     };
-    let mut child = match target.and_then(|target| spawn(generation, target)) {
-        Ok(child) => child,
-        Err(error) => {
-            let message = error.to_string();
-            let _ = ready.send(Err(message.clone()));
-            return Err(TransportFailure {
-                message,
-                retryable_startup: true,
-            });
-        }
-    };
+    if stop.is_cancelled() {
+        let _ = ready.send(Err(
+            "sandbox provider closed during artifact verification".into()
+        ));
+        return Ok(());
+    }
+    let (target, mut child) =
+        match target.and_then(|target| spawn(generation, &target).map(|child| (target, child))) {
+            Ok(spawned) => spawned,
+            Err(error) => {
+                let message = error.to_string();
+                let _ = ready.send(Err(message.clone()));
+                return Err(TransportFailure {
+                    message,
+                    retryable_startup: true,
+                });
+            }
+        };
     tokio::spawn(drain_stderr(
         generation,
         child.process.stderr.take().expect("piped sandbox stderr"),
     ));
     let mut reader = child.process.stdout.take().expect("piped sandbox stdout");
     let mut writer = child.process.stdin.take().expect("piped sandbox stdin");
-    let handshake = async {
-        let hello = time::timeout(HELLO_WAIT, read_frame::<_, SandboxEvent>(&mut reader))
-            .await
-            .map_err(io::Error::other)??;
-        match hello {
-            Some(SandboxEvent::Hello {
-                provider,
-                protocol,
-                generation: reported,
-                modes,
-            }) if provider == PROVIDER_ID
-                && protocol == PROTOCOL_VERSION
-                && reported == generation
-                && modes == execution_modes() => {}
-            _ => {
-                return Err(io::Error::other(
-                    "sandbox provider identity, protocol, generation or modes mismatch",
-                ))
-            }
-        }
-        time::timeout(CONFIG_WAIT, async {
-            write_frame(
-                &mut writer,
-                &SandboxRequest::Configure { generation, config },
-            )
-            .await?;
-            match read_frame::<_, SandboxEvent>(&mut reader).await? {
-                Some(SandboxEvent::Configured {
-                    generation: reported,
-                }) if reported == generation => Ok(()),
-                _ => Err(io::Error::other(
-                    "sandbox provider configuration receipt mismatch",
-                )),
-            }
-        })
-        .await
-        .map_err(io::Error::other)?
-    };
     let handshake = tokio::select! {
         biased;
         _ = stop.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "sandbox provider closed during startup")),
-        result = handshake => result,
+        result = handshake(&mut reader, &mut writer, generation, config) => result,
     };
     if let Err(error) = handshake {
         drop(writer);
@@ -420,6 +392,11 @@ pub(super) async fn serve(
     let (out, frames) = outbound();
     let connection = Arc::new(Connection {
         generation,
+        revision: match &target {
+            LaunchTarget::Installed(installed) => installed.revision.clone(),
+            #[cfg(test)]
+            LaunchTarget::Test(_) => revision.unwrap_or_else(|| "bundled".into()),
+        },
         #[cfg(test)]
         pid: child.process.id().expect("spawned provider PID"),
         out,
@@ -475,35 +452,160 @@ pub(super) async fn serve(
     })
 }
 
+async fn prepare(
+    generation: u64,
+    launcher: Launcher,
+    revision: Option<String>,
+    stop: &CancellationToken,
+) -> io::Result<LaunchTarget> {
+    tokio::select! {
+        biased;
+        _ = stop.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "sandbox provider admission closed")),
+        result = tokio::task::spawn_blocking(move || LaunchTarget::prepare(generation, launcher, revision.as_deref())) => {
+            result.map_err(io::Error::other)?
+        }
+    }
+}
+
+async fn handshake(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    writer: &mut (impl tokio::io::AsyncWrite + Unpin),
+    generation: u64,
+    config: aleph_sandbox_provider_ipc::config::NativeSandboxConfig,
+) -> io::Result<()> {
+    let hello = time::timeout(HELLO_WAIT, read_frame::<_, SandboxEvent>(reader))
+        .await
+        .map_err(io::Error::other)??;
+    match hello {
+        Some(SandboxEvent::Hello {
+            provider,
+            protocol,
+            generation: reported,
+            modes,
+        }) if provider == PROVIDER_ID
+            && protocol == PROTOCOL_VERSION
+            && reported == generation
+            && modes == execution_modes() => {}
+        _ => {
+            return Err(io::Error::other(
+                "sandbox provider identity, protocol, generation or modes mismatch",
+            ))
+        }
+    }
+    time::timeout(CONFIG_WAIT, async {
+        write_frame(writer, &SandboxRequest::Configure { generation, config }).await?;
+        match read_frame::<_, SandboxEvent>(reader).await? {
+            Some(SandboxEvent::Configured {
+                generation: reported,
+            }) if reported == generation => Ok(()),
+            _ => Err(io::Error::other(
+                "sandbox provider configuration receipt mismatch",
+            )),
+        }
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+pub(super) async fn probe(
+    launcher: Launcher,
+    revision: Option<String>,
+    config: aleph_sandbox_provider_ipc::config::NativeSandboxConfig,
+    shutdown: &CancellationToken,
+) -> Result<LaunchTarget, String> {
+    // Generation zero belongs to the probe connection only. It has no job
+    // routes or lifecycle handle and cannot obtain a serving generation.
+    let generation = 0;
+    #[cfg(test)]
+    if let Launcher::ProbeFixture { protocol } = launcher {
+        let (mut fixture, mut reader) = tokio::io::duplex(1024);
+        write_frame(
+            &mut fixture,
+            &SandboxEvent::Hello {
+                provider: PROVIDER_ID.to_owned(),
+                protocol,
+                generation,
+                modes: execution_modes().to_vec(),
+            },
+        )
+        .await
+        .unwrap();
+        drop(fixture);
+        handshake(&mut reader, &mut tokio::io::sink(), generation, config)
+            .await
+            .map_err(|error| error.to_string())?;
+        unreachable!("the fixture sends only an incompatible hello");
+    }
+    let target = prepare(generation, launcher, revision, shutdown)
+        .await
+        .map_err(|error| error.to_string())?;
+    if shutdown.is_cancelled() {
+        return Err("sandbox provider admission closed".into());
+    }
+    let mut child = spawn(generation, &target).map_err(|error| error.to_string())?;
+    tokio::spawn(drain_stderr(
+        generation,
+        child.process.stderr.take().expect("piped sandbox stderr"),
+    ));
+    let mut reader = child.process.stdout.take().expect("piped sandbox stdout");
+    let mut writer = child.process.stdin.take().expect("piped sandbox stdin");
+    let result = tokio::select! {
+        biased;
+        _ = shutdown.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "sandbox provider admission closed")),
+        result = async {
+            handshake(&mut reader, &mut writer, generation, config).await?;
+            time::timeout(STOP_WAIT, async {
+                write_frame(&mut writer, &SandboxRequest::Stop { generation }).await?;
+                match read_frame::<_, SandboxEvent>(&mut reader).await? {
+                    Some(SandboxEvent::Stopped { generation: reported }) if reported == generation => Ok(()),
+                    _ => Err(io::Error::other("sandbox provider probe did not confirm stop")),
+                }
+            }).await.map_err(io::Error::other)?
+        } => result,
+    };
+    drop(writer);
+    let reaped = reap(&mut child.process, result.is_err()).await;
+    match (result, reaped) {
+        (Ok(()), Ok(())) => Ok(target),
+        (Ok(()), Err(cleanup)) => Err(cleanup),
+        (Err(error), Ok(())) => Err(error.to_string()),
+        (Err(error), Err(cleanup)) => Err(format!("{error}; provider probe cleanup: {cleanup}")),
+    }
+}
+
 struct Spawned {
     process: Child,
     #[cfg(target_os = "linux")]
     descriptors: aleph_sandbox_provider_ipc::workspace_fd::DescriptorSocket,
 }
 
-enum LaunchTarget {
+pub(super) enum LaunchTarget {
     Installed(InstalledTerminalProvider),
     #[cfg(test)]
     Test(std::path::PathBuf),
 }
 
 impl LaunchTarget {
-    fn prepare(_generation: u64, launcher: Launcher) -> io::Result<Self> {
+    fn prepare(_generation: u64, launcher: Launcher, revision: Option<&str>) -> io::Result<Self> {
         match launcher {
             Launcher::Installed => {
                 let server = std::env::current_exe()?;
-                resolve_sandbox_provider(&server)
+                resolve_sandbox_provider(&server, revision)
                     .map(Self::Installed)
                     .map_err(io::Error::other)
             }
             #[cfg(test)]
-            Launcher::Test(path) => path(_generation).map(Self::Test),
+            Launcher::Test(path) => {
+                path(_generation, revision.unwrap_or("bundled")).map(Self::Test)
+            }
+            #[cfg(test)]
+            Launcher::ProbeFixture { .. } => unreachable!("probe fixture cannot serve execution"),
         }
     }
 }
 
-fn spawn(generation: u64, target: LaunchTarget) -> io::Result<Spawned> {
-    let path = match &target {
+fn spawn(generation: u64, target: &LaunchTarget) -> io::Result<Spawned> {
+    let path = match target {
         LaunchTarget::Installed(installed) => &installed.executable,
         #[cfg(test)]
         LaunchTarget::Test(path) => path,
@@ -535,7 +637,7 @@ fn spawn(generation: u64, target: LaunchTarget) -> io::Result<Spawned> {
         }
         (parent, child)
     };
-    match &target {
+    match target {
         LaunchTarget::Installed(installed) => installed.revalidate().map_err(io::Error::other)?,
         #[cfg(test)]
         LaunchTarget::Test(_) => {}
@@ -609,7 +711,7 @@ fn admission_timeout(started: Instant) -> SandboxError {
 }
 
 #[cfg(test)]
-fn test_connection(
+pub(super) fn test_connection(
     generation: u64,
 ) -> (
     Arc<Connection>,
@@ -618,6 +720,7 @@ fn test_connection(
     let (out, frames) = outbound();
     let connection = Arc::new(Connection {
         generation,
+        revision: "bundled".into(),
         pid: 0,
         out,
         sequence: Default::default(),

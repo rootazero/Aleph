@@ -55,7 +55,7 @@ mod helpers;
 use helpers::{
     build_http_provider, build_sqlite_session_service, initialize_extension_manager,
     initialize_session_store, initialize_tracing, install_mask_patterns, load_gateway_config,
-    print_boot_marker, print_startup_banner, validate_bind_address, ORDERLY_BROWSER_STOP_BUDGET,
+    print_boot_marker, print_startup_banner, validate_bind_address,
 };
 
 mod runtime_warmup;
@@ -449,6 +449,10 @@ async fn start_server_body(
         capability_events.clone(),
         capability_event_bridge,
     );
+    let sandbox_provider =
+        alephcore::sandbox::provider::SandboxProvider::new(loaded_app_config.sandbox.clone());
+    startup_resources.install_sandbox_provider(sandbox_provider.clone());
+    server.install_sandbox_provider(sandbox_provider.clone());
     let projection_host = ProjectionHost::mount_with_runtime_and_events(
         (*tool_registry_phase2).clone(),
         Arc::clone(&ownership_tree),
@@ -457,6 +461,7 @@ async fn start_server_body(
         Arc::clone(&capability_policy),
         capability_events,
         diagnostics_enabled,
+        Some(sandbox_provider.clone()),
     );
     startup_resources.install_projection_host(projection_host.clone());
     alephcore::capability::projection_host::set_projection_host(Arc::clone(&projection_host));
@@ -569,13 +574,11 @@ async fn start_server_body(
         Arc::new(ApprovalGate::new(None))
     };
 
-    let sandbox_provider =
-        alephcore::sandbox::provider::SandboxProvider::new(loaded_app_config.sandbox.clone());
     let sandbox: Arc<dyn alephcore::sandbox::Sandbox> = {
-        use alephcore::sandbox::build_sandbox;
+        use alephcore::sandbox::build_workspace_sandbox;
         use alephcore::sandbox::rate_limit::SandboxRateLimitConfig;
 
-        build_sandbox(
+        build_workspace_sandbox(
             &loaded_app_config.sandbox,
             sandbox_provider.clone(),
             approval_gate.clone(),
@@ -590,7 +593,7 @@ async fn start_server_body(
                 loaded_app_config.sandbox.workspace_root.display()
             );
         } else {
-            println!("Sandbox: disabled (NoopSandbox) — exec-class tools will refuse execution");
+            println!("Sandbox: disabled — exec-class tools will refuse execution");
         }
     }
 
@@ -1384,8 +1387,8 @@ async fn start_server_body(
     let acp_manager = {
         let app_cfg = app_config.read().await;
         if app_cfg.acp.enabled {
-            use alephcore::AcpAdapterEntry;
             use alephcore::acp::manager::AcpAdapterManager;
+            use alephcore::AcpAdapterEntry;
 
             // Start with preset defaults, then overlay user config
             let mut entries: std::collections::HashMap<String, AcpAdapterEntry> =
@@ -1857,8 +1860,8 @@ async fn start_server_body(
     ) {
         {
             use alephcore::event::{EventContext, EventFilter, EventHandler, GlobalBus};
-            use alephcore::teams::TeamNotifier;
             use alephcore::teams::messages::{Aggregator, AggregatorConfig};
+            use alephcore::teams::TeamNotifier;
 
             // Wrap the router so concurrent task-completion / failure-storm
             // notifications coalesce into a single leader delivery (see
@@ -2240,6 +2243,7 @@ async fn start_server_body(
                 .with_vault(auth_bundle.auth_ctx.shared_token_mgr.clone())
                 .with_event_bus(event_bus.clone())
                 .with_terminal_capability_source(terminal_source.clone())
+                .with_sandbox_provider(sandbox_provider.clone())
                 .with_memory_runtime(memory_runtime.clone()),
         )
     };
@@ -3194,10 +3198,10 @@ async fn start_server_body(
             &agent_result.agent_registry,
             &agent_result.tool_registry,
         ) {
-            use alephcore::tasks::heartbeat::dedup::{DedupEngine, init_dedup_schema};
+            use alephcore::tasks::heartbeat::dedup::{init_dedup_schema, DedupEngine};
             use alephcore::tasks::heartbeat::executor::DefaultHeartbeatAdapter;
             use alephcore::tasks::heartbeat::probe::DefaultProbeExecutor;
-            use alephcore::tasks::heartbeat::service::timer::{TickContext, run_heartbeat_loop};
+            use alephcore::tasks::heartbeat::service::timer::{run_heartbeat_loop, TickContext};
 
             let (hb_state, hb_wake, hb_change_emitter) = {
                 let guard = hb_svc.lock().await;
@@ -4196,6 +4200,7 @@ async fn start_server_body(
         args.daemon,
         Some(app_config_for_reload),
         channel_registry.clone(),
+        sandbox_provider.clone(),
     )
     .await
     .map(|(_, handle)| handle);
@@ -4385,47 +4390,6 @@ async fn start_server_body(
             "failed to dispose markdown skill registry scope"
         );
     }
-    // Both signal exits and listener errors reach this funnel.
-    // Seal new shell jobs before awaiting their native cleanup, not merely
-    // the drop of their task, and report any remaining unconfirmed jobs.
-    let unconfirmed = alephcore::builtin_tools::bash_exec::shutdown_background_jobs().await;
-    if unconfirmed > 0 {
-        tracing::warn!(unconfirmed, "shell cleanup was not confirmed on shutdown");
-    }
-    // Browser companions own their own close/revoke/reap protocol.
-    // Unconfirmed exits here are distinct from the Memory completion barrier.
-    match tokio::time::timeout(
-        std::time::Duration::from_secs(15),
-        alephcore::builtin_tools::browser_tools::companion::shutdown_all_companions(),
-    )
-    .await
-    {
-        Ok(0) => {}
-        Ok(unconfirmed) => tracing::warn!(
-            unconfirmed,
-            "managed companion exit was not confirmed on shutdown"
-        ),
-        Err(_) => tracing::warn!("managed companion shutdown timed out"),
-    }
-    if let Err(error) = sandbox_provider.close().await {
-        tracing::warn!(%error, "sandbox provider cleanup was not confirmed on shutdown");
-    }
-    // PTY kill/journal/driver join is owned by StartupResources above, before
-    // final capability events, event-hub close, bridge join and scope disposal.
-    // Same shape and the same reason as the background-bash reap above: the
-    // browsers are OUR child processes, `Child` does not kill on drop, and
-    // under `attach --cdp` playwright-cli was never their parent. Reached by
-    // both signal paths and by a fatal listener error. Without it
-    // every restart leaves a Chromium behind for the next boot's sweep to
-    // find — and on a host where argv is unreadable that sweep declines to
-    // act, by design, so the leak would be permanent.
-    // Browser reaping retains its own bounded child-exit policy; it does not
-    // impose a deadline on the source-owned Memory drain above.
-    let browsers =
-        alephcore::browser::manager::shutdown_browsers_global(ORDERLY_BROWSER_STOP_BUDGET).await;
-    if browsers > 0 {
-        tracing::info!(count = browsers, "stopped managed browsers on shutdown");
-    }
     // The projection barrier. Everything that could append an event has stopped
     // by now, but the drain is asynchronous: without this the process can exit
     // (and drop the store) with rows still queued — a projection gap
@@ -4480,7 +4444,7 @@ mod panel_overflow_fixture;
 #[cfg(test)]
 mod tests {
     use super::{
-        OwnershipTree, ProjectionHost, diagnostics_enabled_from_env, startup_diagnostics_control,
+        diagnostics_enabled_from_env, startup_diagnostics_control, OwnershipTree, ProjectionHost,
     };
     use alephcore::cli::endpoint::{read_endpoint, remove_endpoint};
     use std::sync::Arc;
@@ -4505,7 +4469,7 @@ mod tests {
         let config = FullGatewayConfig::default();
         let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
         let (stop, control, ready) = GatewayRunControl::channel();
-        let request = Arc::new(ShutdownRequest::new(stop, None));
+        let request = Arc::new(ShutdownRequest::new(stop, None, None));
         let (notify, received) = oneshot::channel();
         let shutdown =
             wait_for_graceful_shutdown(&args, Arc::new(Notify::new()), &request, Some(received));
@@ -4566,7 +4530,7 @@ mod tests {
             let serving = if cancel {
                 // Desktop stdin must invalidate a delivered receipt synchronously,
                 // before the serving future can poll shutdown and clear readiness.
-                let request = Arc::new(helpers::ShutdownRequest::new(stop, None));
+                let request = Arc::new(helpers::ShutdownRequest::new(stop, None, None));
                 let (notify, received) = tokio::sync::oneshot::channel();
                 helpers::ShutdownRequest::read_desktop_request(
                     &[aleph_protocol::panel_shell::DESKTOP_SHUTDOWN_BYTE][..],
