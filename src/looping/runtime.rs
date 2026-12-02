@@ -24,7 +24,9 @@ fn continuation_policy(
     policy
 }
 
-use super::wakeups::{authority, LoopWakeOrigin, RunSettlement, WakeIntent, WAKE_ORIGIN};
+use super::wakeups::{
+    authority, LoopWakeOrigin, RunSettlement, WakeIntent, WakeUsage, WAKE_ORIGIN,
+};
 use super::{task_events::TaskEvents, LoopRegistry, LoopState, LoopStatus};
 use crate::event::{AlephEvent, GlobalBus};
 use crate::gateway::agent_instance::AgentRegistry;
@@ -35,12 +37,63 @@ use crate::gateway::execution_engine::{continuation_request, ExecutionError};
 use crate::gateway::session_store::SessionStore;
 use crate::routing::session_key::SessionKey;
 use crate::scope::authority::FireAuthority;
-use crate::session::events::{now_ms, RunOutcome, SessionEvent};
+use crate::session::events::{now_ms, RunOutcome, SessionEvent, SessionEventRecord};
 use crate::session::service::SessionService;
+use crate::session::usage_fold::run_usage_totals;
 use crate::sync_primitives::Arc;
 use aleph_protocol::loop_wakeups::LoopKey;
 
 const MAX_DELIVERIES: usize = 8;
+
+fn fold_wake_run(
+    events: &[SessionEventRecord],
+    wake_run_id: &str,
+) -> (Option<RunSettlement>, WakeUsage) {
+    let mut final_outcome = None;
+    let mut usage = WakeUsage::default();
+    let mut all_attempts_measured = true;
+    for (start, record) in events.iter().enumerate() {
+        if !matches!(&record.event, SessionEvent::RunStarted { run_id, .. } if run_id == wake_run_id)
+        {
+            continue;
+        }
+        // The engine can retry with the same ID. Each journal bracket accounts
+        // for one attempt, and any subsequent opener closes an incomplete span.
+        let boundary = events[start + 1..].iter().position(|record| {
+            matches!(
+                record.event,
+                SessionEvent::RunStarted { .. } | SessionEvent::RunFinished { .. }
+            )
+        });
+        let end = boundary.map_or(events.len(), |offset| start + 1 + offset);
+        final_outcome = match events.get(end).map(|record| &record.event) {
+            Some(SessionEvent::RunFinished {
+                run_id, outcome, ..
+            }) if run_id == wake_run_id => Some(match outcome {
+                RunOutcome::Completed => RunSettlement::Completed,
+                RunOutcome::Cancelled => RunSettlement::Cancelled,
+                RunOutcome::Errored => RunSettlement::Failed,
+                RunOutcome::Abandoned => RunSettlement::Interrupted,
+            }),
+            _ => None,
+        };
+        if let Some((_, totals)) = run_usage_totals(&events[start..end]) {
+            usage.measured_tokens = usage
+                .measured_tokens
+                .saturating_add(totals.input)
+                .saturating_add(totals.output);
+            all_attempts_measured &= totals.with_usage > 0 && totals.without_usage == 0;
+        }
+        let last_in_span = end.min(events.len() - 1);
+        all_attempts_measured &= events[start..=last_in_span]
+            .windows(2)
+            .all(|pair| pair[0].seq.checked_add(1) == Some(pair[1].seq));
+        all_attempts_measured &=
+            final_outcome.is_some_and(|result| result != RunSettlement::Interrupted);
+    }
+    usage.complete = final_outcome.is_some() && all_attempts_measured;
+    (final_outcome, usage)
+}
 const CLOCK_INTERVAL: Duration = Duration::from_secs(1);
 
 enum ActiveDispatch {
@@ -155,9 +208,13 @@ impl WakeupRuntime {
                 .as_ref()
                 .filter(|wake| wake.admitted_at_ms.is_some())
             {
-                let (outcome, tokens) = self.recover_outcome(&wake.origin).await;
-                self.registry
-                    .settle_wakeup(&wake.origin, outcome, now, tokens)?;
+                let (outcome, usage) = self.journal_settlement(&wake.origin).await;
+                self.registry.settle_wakeup(
+                    &wake.origin,
+                    outcome.unwrap_or(RunSettlement::Interrupted),
+                    now,
+                    usage,
+                )?;
             }
             self.registry
                 .repair_clock(&state.session_id, state.instance, now)?;
@@ -165,33 +222,20 @@ impl WakeupRuntime {
         Ok(())
     }
 
-    async fn recover_outcome(&self, origin: &LoopWakeOrigin) -> (RunSettlement, Option<u64>) {
+    async fn journal_settlement(
+        &self,
+        origin: &LoopWakeOrigin,
+    ) -> (Option<RunSettlement>, WakeUsage) {
         let Some(key) = SessionKey::from_key_string(&origin.key.session_id) else {
-            return (RunSettlement::Interrupted, None);
+            return (None, WakeUsage::default());
         };
-        let Ok(events) = self.journal.get_events(&key, None, None).await else {
-            return (RunSettlement::Interrupted, None);
-        };
-        let outcome = events
-            .iter()
-            .rev()
-            .find_map(|record| match &record.event {
-                SessionEvent::RunFinished {
-                    run_id, outcome, ..
-                } if *run_id == origin.run_id => Some(match outcome {
-                    RunOutcome::Completed => RunSettlement::Completed,
-                    RunOutcome::Cancelled => RunSettlement::Cancelled,
-                    RunOutcome::Errored => RunSettlement::Failed,
-                    RunOutcome::Abandoned => RunSettlement::Interrupted,
-                }),
-                _ => None,
-            })
-            .unwrap_or(RunSettlement::Interrupted);
-        let tokens = match outcome {
-            RunSettlement::Interrupted => None,
-            _ => self.sessions.get_total_tokens(&key).await.ok().flatten(),
-        };
-        (outcome, tokens)
+        match self.journal.get_events(&key, None, None).await {
+            Ok(events) => fold_wake_run(&events, &origin.run_id),
+            Err(error) => {
+                tracing::warn!(%error, run_id = origin.run_id, "Could not read wakeup run evidence");
+                (None, WakeUsage::default())
+            }
+        }
     }
 
     async fn reconcile_tasks(&self, task_id: Option<&str>) {
@@ -515,11 +559,12 @@ impl WakeupRuntime {
                         *cancel_requested = self.adapter.cancel(&wake.origin.run_id).await.is_ok();
                     }
                     None => {
+                        let (outcome, usage) = self.journal_settlement(&wake.origin).await;
                         self.registry.settle_wakeup(
                             &wake.origin,
-                            RunSettlement::Interrupted,
+                            outcome.unwrap_or(RunSettlement::Interrupted),
                             now,
-                            None,
+                            usage,
                         )?;
                     }
                     _ => {}
@@ -620,14 +665,13 @@ impl WakeupRuntime {
                 RunSettlement::Failed
             }
         };
-        let tokens = if state.token_budget.is_some() {
-            self.sessions.get_total_tokens(&key).await.ok().flatten()
-        } else {
-            None
-        };
-        let settled =
-            self.registry
-                .settle_wakeup(&wake.origin, outcome, now_ms() as u64, tokens)?;
+        let (recorded_outcome, usage) = self.journal_settlement(&wake.origin).await;
+        let settled = self.registry.settle_wakeup(
+            &wake.origin,
+            recorded_outcome.unwrap_or(outcome),
+            now_ms() as u64,
+            usage,
+        )?;
         if !settled && outcome != RunSettlement::Completed {
             self.registry.pause_pending(
                 &wake.origin,
@@ -635,5 +679,101 @@ impl WakeupRuntime {
             )?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gateway::telecom::persisted_marker::PersistedTelecomMarker;
+    use crate::orchestrator::dispatch::TokenBreakdown;
+    use crate::session::events::MessageContent;
+
+    #[test]
+    fn usage_counts_only_matching_brackets_and_marks_incomplete_attempts() {
+        let started = |run_id: &str| SessionEvent::RunStarted {
+            run_id: run_id.into(),
+            project_root: None,
+            envelope: None,
+            telecom_provenance: PersistedTelecomMarker::Legacy,
+            at: 0,
+        };
+        let finished = |run_id: &str, outcome| SessionEvent::RunFinished {
+            run_id: run_id.into(),
+            outcome,
+            at: 0,
+        };
+        let reply = |input| SessionEvent::AssistantMessage {
+            turn_id: uuid::Uuid::new_v4(),
+            content: MessageContent {
+                text: String::new(),
+                blocks: vec![],
+                thinking: None,
+                thinking_signature: None,
+            },
+            usage: Some(TokenBreakdown {
+                input,
+                output: 1,
+                ..TokenBreakdown::default()
+            }),
+            model: None,
+            model_provider: None,
+            model_generation: None,
+            at: 0,
+        };
+        let mut journal: Vec<_> = [
+            started("manual-before"),
+            reply(500),
+            finished("manual-before", RunOutcome::Completed),
+            started("wake"),
+            reply(10),
+            finished("wake", RunOutcome::Errored),
+            started("wake"),
+            reply(20),
+            finished("wake", RunOutcome::Completed),
+            started("manual-after"),
+            reply(900),
+            finished("manual-after", RunOutcome::Completed),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(index, event)| SessionEventRecord {
+            seq: index as u64 + 1,
+            event,
+            created_at_ms: 0,
+        })
+        .collect();
+        assert_eq!(
+            fold_wake_run(&journal, "wake"),
+            (
+                Some(RunSettlement::Completed),
+                WakeUsage {
+                    measured_tokens: 32,
+                    complete: true,
+                }
+            )
+        );
+        journal.remove(7);
+        assert_eq!(
+            fold_wake_run(&journal, "wake"),
+            (
+                Some(RunSettlement::Completed),
+                WakeUsage {
+                    measured_tokens: 11,
+                    complete: false,
+                }
+            )
+        );
+        journal.remove(7);
+        assert_eq!(
+            fold_wake_run(&journal, "wake"),
+            (
+                None,
+                WakeUsage {
+                    measured_tokens: 11,
+                    complete: false,
+                }
+            )
+        );
     }
 }

@@ -207,12 +207,11 @@ pub struct LoopState {
     pub max_iterations: Option<u32>,
     /// Optional safety cap: absolute epoch-ms wall-clock deadline.
     pub deadline_ms: Option<u64>,
-    /// Optional soft token budget: stop the loop once it has consumed more than
-    /// this many session tokens since the baseline was captured. Enforced by the
-    /// continuation hook via [`Self::over_budget`] (codex `tokenStartFresh`
-    /// parity, mirroring `goal::Goal`).
+    /// Soft token cap enforced against measured use from this loop's admitted wakes.
     pub token_budget: Option<u64>,
-    /// Session cumulative-token baseline at the moment budget enforcement began.
+    #[serde(default)]
+    pub(crate) settled_tokens: u64,
+    /// Legacy scheduler baseline, used by compatibility tests.
     /// Seeded lazily by the continuation hook on the first tick that sees a
     /// budget set (the `loop` tool has no live token counter at creation). Until
     /// `baseline_captured`, the token budget is not enforced.
@@ -322,6 +321,7 @@ impl LoopState {
             max_iterations: None,
             deadline_ms: None,
             token_budget: None,
+            settled_tokens: 0,
             tokens_at_start: 0,
             baseline_captured: false,
             status: LoopStatus::Active,
@@ -537,7 +537,9 @@ impl LoopState {
             }
         }
         if let Some(budget) = self.token_budget {
-            if self.baseline_captured {
+            if self.creator_principal.is_some() {
+                parts.push(self.wakeup_budget_summary(budget));
+            } else if self.baseline_captured {
                 parts.push(format!("token budget: {budget}"));
             } else {
                 // A budget was declared but the session token counter never
@@ -584,7 +586,9 @@ impl LoopState {
             parts.push("deadline: set".to_string());
         }
         if let Some(budget) = self.token_budget {
-            if self.baseline_captured {
+            if self.creator_principal.is_some() {
+                parts.push(self.wakeup_budget_summary(budget));
+            } else if self.baseline_captured {
                 parts.push(format!("token budget: {budget}"));
             } else {
                 parts.push(format!(
@@ -593,6 +597,14 @@ impl LoopState {
             }
         }
         parts.join(", ")
+    }
+
+    fn wakeup_budget_summary(&self, budget: u64) -> String {
+        let mut summary = format!("token budget: {budget}, measured: {}", self.settled_tokens);
+        if self.token_budget_needs_confirmation {
+            summary.push_str(" (confirmation required)");
+        }
+        summary
     }
 
     /// The half that DOES move with the wall clock — the live countdowns.
