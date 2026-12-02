@@ -201,6 +201,24 @@ pub(crate) fn resolve_browser_provider(
     )
 }
 
+pub(crate) fn resolve_mcp_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-mcp-provider.exe"
+    } else {
+        aleph_mcp_provider_ipc::PROVIDER_ID
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "mcp",
+        executable,
+        aleph_mcp_provider_ipc::PROTOCOL_VERSION,
+    )
+}
+
 pub(crate) fn resolve_skills_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,

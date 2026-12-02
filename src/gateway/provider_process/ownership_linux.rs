@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-pub(super) const TOKEN_ENV: &str = "ALEPH_BROWSER_PROVIDER_OWNER_TOKEN";
+use super::OwnerIdentity;
 const BOOT_ID: &str = "/proc/sys/kernel/random/boot_id";
 const POLL: Duration = Duration::from_millis(30);
 
@@ -15,6 +15,7 @@ const POLL: Duration = Duration::from_millis(30);
 pub(super) struct Evidence {
     path: PathBuf,
     record: Record,
+    owner: OwnerIdentity,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -30,11 +31,12 @@ struct Record {
 pub(super) struct StateLock {
     dir: PathBuf,
     _file: File,
+    owner: OwnerIdentity,
 }
 
 impl StateLock {
-    pub(super) fn acquire(dir: &Path) -> io::Result<Self> {
-        prepare_dir(dir)?;
+    pub(super) fn acquire(dir: &Path, owner: OwnerIdentity) -> io::Result<Self> {
+        prepare_dir(dir, owner)?;
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -45,7 +47,10 @@ impl StateLock {
         let metadata = file.metadata()?;
         if !metadata.is_file() || metadata.uid() != effective_uid() || metadata.mode() & 0o077 != 0
         {
-            return Err(io::Error::other("untrusted browser process ownership lock"));
+            return Err(io::Error::other(format!(
+                "untrusted {} process ownership lock",
+                owner.name
+            )));
         }
         // flock serializes recovery and holds ownership until worker cleanup settles.
         if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
@@ -54,11 +59,12 @@ impl StateLock {
         Ok(Self {
             dir: dir.to_owned(),
             _file: file,
+            owner,
         })
     }
 
     pub(super) fn recover(&self, deadline: Instant) -> io::Result<()> {
-        recover(&self.dir, deadline)
+        recover(&self.dir, self.owner, deadline)
     }
 }
 
@@ -80,7 +86,11 @@ impl Evidence {
         temp.as_file().sync_all()?;
         temp.persist_noclobber(&path)?;
         File::open(dir)?.sync_all()?;
-        Ok(Self { path, record })
+        Ok(Self {
+            path,
+            record,
+            owner: lock.owner,
+        })
     }
 
     pub(super) fn token(&self) -> &str {
@@ -88,13 +98,14 @@ impl Evidence {
     }
 
     pub(super) fn settle(&self, deadline: Instant) -> io::Result<()> {
-        let entry = format!("{TOKEN_ENV}={}", self.record.token);
+        let entry = format!("{}={}", self.owner.token_env, self.record.token);
         let mut empty_scan = false;
         loop {
             if Instant::now() >= deadline {
-                return Err(io::Error::other(
-                    "browser process ownership cleanup is unconfirmed",
-                ));
+                return Err(io::Error::other(format!(
+                    "{} process ownership cleanup is unconfirmed",
+                    self.owner.name
+                )));
             }
             let mut found = false;
             for process in fs::read_dir("/proc")? {
@@ -131,7 +142,7 @@ impl Evidence {
     }
 }
 
-fn recover(dir: &Path, deadline: Instant) -> io::Result<()> {
+fn recover(dir: &Path, owner: OwnerIdentity, deadline: Instant) -> io::Result<()> {
     let boot_id = fs::read_to_string(BOOT_ID)?;
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
@@ -145,9 +156,10 @@ fn recover(dir: &Path, deadline: Instant) -> io::Result<()> {
             || metadata.mode() & 0o077 != 0
             || metadata.len() > 4096
         {
-            return Err(io::Error::other(
-                "untrusted browser process ownership evidence",
-            ));
+            return Err(io::Error::other(format!(
+                "untrusted {} process ownership evidence",
+                owner.name
+            )));
         }
         let record: Record = serde_json::from_reader(File::open(&path)?)?;
         let token_is_valid =
@@ -156,11 +168,16 @@ fn recover(dir: &Path, deadline: Instant) -> io::Result<()> {
             || !token_is_valid
             || path.file_stem().and_then(|stem| stem.to_str()) != Some(record.token.as_str())
         {
-            return Err(io::Error::other(
-                "invalid browser process ownership evidence",
-            ));
+            return Err(io::Error::other(format!(
+                "invalid {} process ownership evidence",
+                owner.name
+            )));
         }
-        let evidence = Evidence { path, record };
+        let evidence = Evidence {
+            path,
+            record,
+            owner,
+        };
         if evidence.record.boot_id != boot_id {
             evidence.remove()?;
             continue;
@@ -169,7 +186,10 @@ fn recover(dir: &Path, deadline: Instant) -> io::Result<()> {
             Ok(identity)
                 if identity.birth == evidence.record.supervisor_birth && identity.state != b'Z' =>
             {
-                return Err(io::Error::other("browser process owner is still running"));
+                return Err(io::Error::other(format!(
+                    "{} process owner is still running",
+                    owner.name
+                )));
             }
             Ok(_) => {}
             Err(error) if process_vanished(&error) => {}
@@ -180,7 +200,7 @@ fn recover(dir: &Path, deadline: Instant) -> io::Result<()> {
     Ok(())
 }
 
-fn prepare_dir(dir: &Path) -> io::Result<()> {
+fn prepare_dir(dir: &Path, owner: OwnerIdentity) -> io::Result<()> {
     fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
@@ -189,9 +209,10 @@ fn prepare_dir(dir: &Path) -> io::Result<()> {
     if metadata.is_dir() && metadata.uid() == effective_uid() && metadata.mode() & 0o077 == 0 {
         return Ok(());
     }
-    Err(io::Error::other(
-        "browser process ownership directory must be private",
-    ))
+    Err(io::Error::other(format!(
+        "{} process ownership directory must be private",
+        owner.name
+    )))
 }
 
 fn effective_uid() -> u32 {
