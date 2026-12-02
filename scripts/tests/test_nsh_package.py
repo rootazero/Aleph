@@ -25,6 +25,14 @@ MANIFEST_SCRIPT = ROOT / "scripts" / "nsh_update_manifest.sh"
 VERSION = (ROOT / "VERSION").read_text().strip()
 
 
+def openssl_pkeyutl_supports_rawin():
+    openssl = shutil.which("openssl")
+    if not openssl:
+        return False
+    help_result = subprocess.run([openssl, "pkeyutl", "-help"], capture_output=True, text=True)
+    return "-rawin" in help_result.stdout + help_result.stderr
+
+
 def tiny_executable(path: Path) -> None:
     """Build a native stand-in for a release executable."""
     subprocess.run(
@@ -97,6 +105,18 @@ class StandaloneStaging(unittest.TestCase):
 set -eu
 if [[ "$*" == *"/releases/latest"* ]]; then
     printf 'https://github.com/rootazero/Aleph/releases/tag/v%s' "$ALEPH_TEST_REVISION"
+elif [[ "$*" == *api.github.com* ]]; then
+    if [[ "${ALEPH_TEST_TAG_ERROR:-0}" == 1 ]]; then exit 22; fi
+    output=""
+    while (($#)); do
+        if [[ "$1" == -o ]]; then output="$2"; break; fi
+        shift
+    done
+    status="${ALEPH_TEST_TAG_STATUS:-200}"
+    if [[ "$status" == 200 ]]; then
+        printf '{"ref": "%s"}\\n' "${ALEPH_TEST_TAG_REF:-refs/tags/$ALEPH_VERSION}" > "$output"
+    fi
+    printf '%s' "$status"
 elif [[ "$*" == *raw.githubusercontent.com* ]]; then
     if [[ "${ALEPH_TEST_SOURCE_ERROR:-0}" == 1 ]]; then exit 22; fi
     output=""
@@ -131,7 +151,7 @@ fi
                 (assets / filename).write_bytes(payload)
                 helper_entry = [f"{hashlib.sha256(payload).hexdigest()} {filename}"]
 
-            def install(dest, protocols, checksums, expected, revision=VERSION, source_status="200", source_error="0", tag=None, message=None):
+            def install(dest, protocols, checksums, expected, revision=VERSION, source_status="200", source_error="0", tag=None, message=None, tag_status="200", tag_error="0", tag_ref=None):
                 checksums = [*checksums, *helper_entry]
                 checksum.write_text(f"{revision}{' 4' * protocols}\n" + "\n".join(checksums) + "\n")
                 release_tag = tag if tag is not None else f"v{revision}"
@@ -140,7 +160,8 @@ fi
                     env={**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
                          "ALEPH_TEST_ASSETS": str(assets), "ALEPH_TEST_REVISION": revision,
                          "ALEPH_TEST_SOURCE_STATUS": source_status, "ALEPH_TEST_SOURCE_ERROR": source_error,
-                         "ALEPH_VERSION": release_tag, "ALEPH_INSTALL_DIR": str(dest),
+                         "ALEPH_TEST_TAG_STATUS": tag_status, "ALEPH_TEST_TAG_ERROR": tag_error,
+                         "ALEPH_TEST_TAG_REF": tag_ref or "", "ALEPH_VERSION": release_tag, "ALEPH_INSTALL_DIR": str(dest),
                          "ALEPH_AUTOSTART": "0"},
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
@@ -163,6 +184,15 @@ fi
             legacy_dest = root / "legacy"
             install(legacy_dest, 8, entries[:-1], 0, revision=legacy_revision, source_status="404")
             self.assertFalse((legacy_dest / "aleph-providers" / "mcp" / "default-revision").exists())
+            # A nonexistent or unverifiable pin cannot be inferred to be legacy from a source 404.
+            install(root / "unknown-tag", 8, entries[:-1], 1, revision="0.2.0", source_status="404",
+                    tag_status="404", message="could not verify exact GitHub tag")
+            install(root / "unverifiable-tag", 8, entries[:-1], 1, revision="0.2.0", source_status="404",
+                    tag_status="503", message="could not verify exact GitHub tag")
+            install(root / "wrong-tag-ref", 8, entries[:-1], 1, revision="0.2.0", source_status="404",
+                    tag_ref="refs/tags/v0.3.0", message="did not confirm exact tag refs/tags/v0.2.0")
+            install(root / "tag-network-error", 8, entries[:-1], 1, revision="0.2.0", source_status="404",
+                    tag_error="1", message="could not verify exact GitHub tag")
             # Transport errors cannot be mistaken for evidence that the pin predates MCP.
             install(root / "source-error", 8, entries[:-1], 1, revision=legacy_revision, source_error="1",
                     message="could not inspect MCP IPC source at pinned release")
@@ -235,7 +265,8 @@ class ReleaseInstallVerification(unittest.TestCase):
                 verify(installation, assets, self.triple)
 
 
-@unittest.skipUnless(shutil.which("nsh") and shutil.which("openssl"), "requires NSH and OpenSSL for fixture signature verification")
+@unittest.skipUnless(shutil.which("nsh") and openssl_pkeyutl_supports_rawin(),
+                     "requires NSH and OpenSSL pkeyutl with -rawin for fixture signature verification")
 class ReleaseManifestSelection(unittest.TestCase):
     def test_signed_manifest_selects_the_mcp_bundle_by_exact_archive_digest(self):
         with tempfile.TemporaryDirectory(prefix="aleph-mcp-manifest-") as work:
