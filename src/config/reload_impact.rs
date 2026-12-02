@@ -126,6 +126,7 @@ pub(crate) const LIVE_SUBSECTIONS: &[&str] = &[
     super::live_apply::GRAPH_RECOMPUTE_TARGET,
     super::live_apply::SKILLS_PROVIDER_TARGET,
     super::live_apply::MCP_PROVIDER_TARGET,
+    super::live_apply::MCP_EXPOSE_TARGET,
 ];
 
 /// Legacy top-level sections that are parsed but inert (no runtime consumer).
@@ -328,6 +329,18 @@ mod tests {
         ] {
             assert_eq!(ReloadImpact::classify(path), ReloadImpact::Live, "{path}");
         }
+    }
+
+    #[test]
+    fn mcp_expose_is_live_and_mount_enablement_requires_restart() {
+        assert_eq!(
+            ReloadImpact::classify("mcp_server.expose"),
+            ReloadImpact::Live
+        );
+        assert_eq!(
+            ReloadImpact::classify("mcp_server.enabled"),
+            ReloadImpact::Restart
+        );
     }
 
     /// The retired `[route]` table is not a live section.
