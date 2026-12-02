@@ -94,7 +94,7 @@ stage_provider() {
   local staging_dir="$work/stage-$kind" installed="$provider_dir/$revision"
   local staged="$staging_dir/$revision"
   [[ $platform =~ ^(macos|linux|windows)-(aarch64|x86_64)$ ]] || install_fail "invalid provider platform"
-  if [[ ${9:-} == development && ( $kind == graph || $kind == feishu || $kind == browser || $kind == skills ) ]]; then
+  if [[ ${9:-} == development && ( $kind == graph || $kind == feishu || $kind == browser || $kind == skills || $kind == mcp ) ]]; then
     [[ $revision == "dev-$checksum" ]] || install_fail "invalid development revision"
   else
     [[ $revision =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && ${#revision} -le 128 ]] || install_fail "invalid release revision"
@@ -162,8 +162,8 @@ install_main() {
   local repo="${ALEPH_REPO:-rootazero/Aleph}" tag="${ALEPH_VERSION:-latest}"
   local platform triple base resolved dest work server revision
   local manifest_revision server_hash helper helper_hash file extra os arch ancestor
-  local kind protocol checksum last_kind=-1 computer_use=0 webhook=0 index position
-  local -a fields kinds hashes ordered_kinds=(terminal computer-use webhook graph a2a feishu browser skills)
+  local kind protocol checksum last_kind=-1 computer_use=0 webhook=0 mcp=0 index position
+  local -a fields kinds hashes ordered_kinds=(terminal computer-use webhook graph a2a feishu browser skills mcp)
   os="$(uname -s)"
   arch="$(uname -m)"
   case "$os-$arch" in
@@ -206,7 +206,7 @@ install_main() {
   trap 'exit 143' TERM
   curl -fsSL "$base/aleph-checksums-$triple.txt" -o "$work/checksums"
   {
-    read -r -a fields && [[ ${fields[0]:-} == "$revision" && ${#fields[@]} -ge 3 && ${#fields[@]} -le 9 ]] ||
+    read -r -a fields && [[ ${fields[0]:-} == "$revision" && ${#fields[@]} -ge 3 && ${#fields[@]} -le 10 ]] ||
       install_fail "release metadata does not match $tag"
     read -r server_hash file extra && [[ $file == "$server" && -z $extra && $server_hash =~ ^[0-9a-f]{64}$ ]] ||
       install_fail "invalid server checksum entry"
@@ -227,9 +227,10 @@ install_main() {
       case "$kind" in
         computer-use) computer_use=1 ;;
         webhook) webhook=1 ;;
+        mcp) mcp=1 ;;
       esac
     done
-    [[ ${kinds[1]} == terminal && $webhook == 1 ]] || install_fail "missing terminal or webhook checksum entry"
+    [[ ${kinds[1]} == terminal && $webhook == 1 && $mcp == 1 ]] || install_fail "missing terminal, webhook, or MCP checksum entry"
     if [[ $computer_use == 1 && $platform == macos-aarch64 ]]; then
       read -r helper_hash file extra && [[ $file == "$helper" && -z $extra && $helper_hash =~ ^[0-9a-f]{64}$ ]] ||
         install_fail "invalid bridge checksum entry"
