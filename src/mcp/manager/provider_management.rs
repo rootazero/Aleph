@@ -23,12 +23,18 @@ impl ProviderManager {
         config.validate()?;
         let _mutation = self.mutation.lock().await;
         let id = &config.id;
-        if self
-            .definitions()
-            .get(id)
-            .is_some_and(|row| row.owner != DefinitionOwner::Persisted)
-        {
-            return Err("MCP server ID is owned by a transient definition".into());
+        let replacing = {
+            let definitions = self.definitions();
+            match definitions.get(id) {
+                Some(row) if row.owner != DefinitionOwner::Persisted => {
+                    return Err("MCP server ID is owned by a transient definition".into());
+                }
+                Some(_) => true,
+                None => false,
+            }
+        };
+        if replacing {
+            self.stop_server_locked(id).await?;
         }
         let mut stored = self.config.lock().await;
         let mut candidate = stored.clone();
@@ -39,7 +45,6 @@ impl ProviderManager {
             .map_err(|error| error.to_string())?;
         *stored = candidate;
         drop(stored);
-        self.stop_server_locked(id).await?;
         let event = McpManagerEvent::ServerAdded {
             server_id: id.clone(),
             server_name: config.name.clone(),

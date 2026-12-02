@@ -211,6 +211,26 @@ async fn provider_handle_clones_share_shutdown_and_event_subscription() {
 }
 
 #[tokio::test]
+async fn persisted_definition_can_be_added_and_replaced_while_cold() {
+    let manager = ManagerFixture::new([]);
+    let config = server_config("new").with_auto_start(true);
+    manager.handle.add_server(config.clone()).await.unwrap();
+    assert_eq!(manager.handle.list_servers().await.unwrap()[0].id, "new");
+    assert!(manager.handle.get_binding("new").await.unwrap().is_none());
+
+    let replacement = config.with_auto_start(false);
+    manager.handle.add_server(replacement).await.unwrap();
+    let live = manager.handle.list_server_configs().await.unwrap();
+    assert_eq!(live.len(), 1);
+    assert!(!live[0].auto_start);
+    let persisted = McpPersistentConfig::load(&manager.handle.provider.config_path)
+        .await
+        .unwrap();
+    assert!(!persisted.servers["new"].auto_start);
+    assert!(manager.handle.get_binding("new").await.unwrap().is_none());
+}
+
+#[tokio::test]
 async fn stop_distinguishes_a_cold_definition_from_a_missing_server() {
     let manager = ManagerFixture::new([server_config("configured").with_auto_start(true)]);
 
