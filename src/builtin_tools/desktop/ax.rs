@@ -404,6 +404,8 @@ fn render_reference_snapshot(
     use super::element_ref::{self, ElementRecord};
 
     let mut records = Vec::new();
+    let provider_generation =
+        crate::capability::computer_use::current_call().map(|call| call.generation());
     let mut elements = Vec::with_capacity(snapshot.elements.len());
     for (index, row) in snapshot.elements.into_iter().enumerate() {
         let projected = element_to_json(index, &row.element);
@@ -412,6 +414,7 @@ fn render_reference_snapshot(
             records.push(ElementRecord {
                 pid: snapshot.app_pid,
                 window_id: snapshot.window_id,
+                provider_generation,
                 reference,
             });
             token_index
@@ -419,9 +422,10 @@ fn render_reference_snapshot(
         elements.push((projected, token_index));
     }
     let generation = if snapshot.app_pid > 0 {
+        let has_native_references = !records.is_empty();
         let publish = || read.publish(session, snapshot.app_pid, records);
         let result = match crate::gateway::desktop_capability::current_desktop_invocation() {
-            Some(invocation) => match invocation.publish(publish) {
+            Some(invocation) => match invocation.publish_snapshot(has_native_references, publish) {
                 Ok(result) => result,
                 Err(_) => {
                     return element_ref::reference_error_output(
@@ -522,12 +526,15 @@ impl AlephTool for DesktopAxSnapshot {
         let Some(ax) = platform.ax() else {
             return Ok(no_ax_capability_output());
         };
-        let read = match SnapshotRead::begin(args.pid) {
+        if let Some(pid) = args.pid {
+            element_ref::verify_unsettled_process(platform.as_ref(), pid).await;
+        }
+        let mut read = match SnapshotRead::begin(args.pid) {
             Ok(read) => read,
             Err(error) => return Ok(element_ref::token_error_output(&error)),
         };
         let session = super::held_inputs::current_session_id();
-        let request = AxSnapshotRequest {
+        let mut request = AxSnapshotRequest {
             pid: args.pid,
             window_id: args.window_id,
             max_depth: args
@@ -540,12 +547,29 @@ impl AlephTool for DesktopAxSnapshot {
                 .unwrap_or(SNAPSHOT_DEFAULT_ELEMENTS)
                 .min(MAX_AX_REFERENCE_ROWS),
         };
-        let snapshot = match ax.snapshot_references(request).await {
+        let mut snapshot = match ax.snapshot_references(request.clone()).await {
             Ok(snapshot) => snapshot,
             Err(error) => return Ok(element_ref::driver_error_output(error)),
         };
-        if args.pid.is_some_and(|pid| pid != snapshot.app_pid)
-            || args
+        if request.pid.is_none()
+            && element_ref::verify_unsettled_process(platform.as_ref(), snapshot.app_pid).await
+        {
+            // Resolve the implicit target first, then take a fresh reading once its
+            // old process fence is verified clear. The first read overlapped it.
+            let pid = snapshot.app_pid;
+            read = match SnapshotRead::begin(Some(pid)) {
+                Ok(read) => read,
+                Err(error) => return Ok(element_ref::token_error_output(&error)),
+            };
+            request.pid = Some(pid);
+            request.window_id = request.window_id.or(snapshot.window_id);
+            snapshot = match ax.snapshot_references(request.clone()).await {
+                Ok(snapshot) => snapshot,
+                Err(error) => return Ok(element_ref::driver_error_output(error)),
+            };
+        }
+        if request.pid.is_some_and(|pid| pid != snapshot.app_pid)
+            || request
                 .window_id
                 .is_some_and(|id| Some(id) != snapshot.window_id)
             || snapshot

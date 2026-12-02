@@ -9,10 +9,12 @@ build_release_binaries() {
             --config 'profile.release.package.alephcore.codegen-units=64' "$@"
     fi
     cargo build --locked --release \
-        -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider \
-        -p aleph-browser-provider -p aleph-skills-provider \
-        --bin aleph-server --bin aleph-terminal-provider --bin aleph-webhook-provider \
-        --bin aleph-graph-provider --bin aleph-browser-provider --bin aleph-skills-provider "$@"
+        -p alephcore -p aleph-terminal-provider -p aleph-computer-use-provider \
+        -p aleph-webhook-provider -p aleph-graph-provider -p aleph-a2a-provider \
+        -p aleph-feishu-provider -p aleph-browser-provider -p aleph-skills-provider \
+        --bin aleph-server --bin aleph-terminal-provider --bin aleph-computer-use-provider \
+        --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-a2a-provider \
+        --bin aleph-feishu-provider --bin aleph-browser-provider --bin aleph-skills-provider "$@"
 }
 
 release_server_path() {

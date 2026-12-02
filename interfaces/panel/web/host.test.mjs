@@ -87,6 +87,55 @@ test("rejects_oversized_frame", () => {
   assert.throws(() => encodeFrame("", golden.max_payload), /empty/);
 });
 
+test("initial refusal exchanges a legacy device once and waits for verified hello", async () => {
+  const calls = [];
+  const { player, env, socket } = harness({ fetch: async (path, request) => {
+    calls.push({ path, request });
+    return { status: 204 };
+  } });
+  env.localStorage = { getItem: (key) => key === "aleph_device_token" ? "legacy-fixture" : null };
+  const host = await createHost(player, env);
+  const refused = socket();
+  refused.drop();
+  await tick();
+  assert.notEqual(socket(), refused);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].path, "/v1/session");
+  assert.equal(calls[0].request.credentials, "same-origin");
+  assert.equal(calls[0].request.redirect, "error");
+  assert.deepEqual(JSON.parse(calls[0].request.body), { legacy_device_token: "legacy-fixture" });
+  assert.equal((await host.call("aleph.connection")).subject, null);
+  socket().open();
+  socket().reply(hello());
+  assert.equal((await host.call("aleph.connection")).subject, "0123abcd");
+  socket().drop();
+  await host.call("aleph.connect");
+  socket().drop();
+  await tick();
+  assert.equal(calls.length, 1);
+  assert.equal((await host.call("aleph.connection")).pairing, true);
+});
+
+test("legacy handoff rejection reaches pairing; a live cookie conflict retries the socket", async () => {
+  for (const status of [401, 409]) {
+    let exchanges = 0;
+    const { player, env, socket } = harness({ fetch: async () => {
+      exchanges++;
+      return { status };
+    } });
+    env.localStorage = { getItem: () => "legacy-fixture" };
+    const host = await createHost(player, env);
+    socket().drop();
+    await tick();
+    if (status === 409) {
+      assert.equal((await host.call("aleph.connection")).state, "connecting");
+      socket().drop();
+    }
+    assert.equal(exchanges, 1);
+    assert.equal((await host.call("aleph.connection")).pairing, true);
+  }
+});
+
 test("first_frame_is_hello", async () => {
   const { player, env, events, socket } = harness();
   await createHost(player, env);
@@ -318,17 +367,29 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   assert.equal(env.location.hash, "#/dashboard/runtimes");
   assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "runtimes" });
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "runtimes" } });
-  for (const hash of ["#/dashboard/cron", "#/dashboard/tasks"]) {
+  for (const [hash, section] of [["#/dashboard/cron", "jobs"], ["#/dashboard/tasks", "tasks"]]) {
     env.location.hash = hash;
     listeners.get("popstate")();
-    assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "jobs" });
-    assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "jobs" } });
+    assert.deepEqual(await host.call("aleph.initialRoute", null), { section });
+    assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section } });
   }
+  assert.deepEqual(await host.call("aleph.navigate", { section: "tasks" }), { result: null });
+  assert.equal(env.location.hash, "#/dashboard/tasks");
   assert.deepEqual(await host.call("aleph.navigate", { section: "jobs" }), { result: null });
   assert.equal(env.location.hash, "#/dashboard/cron");
   env.location.hash = "#/dashboard/subagents";
   listeners.get("popstate")();
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "subagents" } });
+  assert.deepEqual(await host.call("aleph.navigate", { section: "trace" }), { result: null });
+  assert.equal(env.location.hash, "#/dashboard/trace");
+  listeners.get("popstate")();
+  assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "trace" });
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "trace" } });
+  assert.deepEqual(await host.call("aleph.navigate", { section: "extensions" }), { result: null });
+  assert.equal(env.location.hash, "#/extensions");
+  listeners.get("popstate")();
+  assert.deepEqual(await host.call("aleph.initialRoute", null), { section: "extensions" });
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { section: "extensions" } });
   assert.deepEqual(await host.call("aleph.navigate", { section: "overview", replace: true }), { result: null });
   assert.equal(env.location.hash, "#/dashboard/overview");
   assert.deepEqual(await host.call("aleph.navigate", { section: null, replace: true }), { result: null });
@@ -358,6 +419,14 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: {
     module: "aleph:projects",
   } });
+  env.location.hash = "#/chat/history";
+  listeners.get("popstate")();
+  assert.deepEqual(await host.call("aleph.initialRoute", null), { module: "aleph:sessions" });
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { module: "aleph:sessions" } });
+  assert.deepEqual(await host.call("aleph.navigate", { module: "aleph:chat" }), { result: null });
+  assert.equal(env.location.hash, "#/chat");
+  assert.deepEqual(await host.call("aleph.initialRoute", null), { module: "aleph:chat" });
+  assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { module: "aleph:chat" } });
   for (const settings of ["all", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory"]) {
     const hash = settings === "all" ? "#/settings" : `#/settings/${settings}`;
     assert.deepEqual(await host.call("aleph.navigate", { settings }), { result: null });
@@ -371,7 +440,7 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   env.location.hash = "";
   const ordinary = await createHost(player, env);
   assert.equal(await ordinary.call("aleph.initialRoute", null), null);
-  for (const hash of ["#/unknown", "#/settings/security", "#/settings/appearance/", "#/dashboard/trace", "#/dashboard/logs?lines=500", "#/dashboard/logs/", "#/dashboard/%6cogs", "#%2Fdashboard%2Flogs"]) {
+  for (const hash of ["#/unknown", "#/settings/security", "#/settings/appearance/", "#/dashboard/logs?lines=500", "#/dashboard/logs/", "#/dashboard/%6cogs", "#%2Fdashboard%2Flogs"]) {
     env.location.hash = hash;
     const other = await createHost(player, env);
     assert.deepEqual(await other.call("aleph.initialRoute", null), { section: "overview" }, hash);

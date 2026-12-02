@@ -8,8 +8,8 @@ use crate::gateway::router::SessionKey;
 use crate::providers::adapter::RequestPayload;
 use crate::providers::message::UnifiedMessage;
 
-use super::types::RoutingError;
 use super::InboundMessageRouter;
+use super::types::RoutingError;
 
 /// Outcome of a `/stop` cancellation attempt.
 ///
@@ -273,7 +273,7 @@ impl InboundMessageRouter {
             suggestions.join(", ")
         );
         let reply = OutboundMessage::text(msg.conversation_id.as_str(), &text);
-        if let Err(e) = self.channel_registry.send(&msg.channel_id, reply).await {
+        if let Err(e) = self.send_inbound_reply(&msg.channel_id, reply).await {
             error!("[Router] Failed to send unknown-command help: {}", e);
             return false;
         }
@@ -312,7 +312,7 @@ impl InboundMessageRouter {
                 msg.conversation_id.as_str(),
                 SessionKey::NEW_SESSION_UNSUPPORTED,
             );
-            if let Err(e) = self.channel_registry.send(&msg.channel_id, reply).await {
+            if let Err(e) = self.send_inbound_reply(&msg.channel_id, reply).await {
                 error!("[Router] Failed to send /new refusal: {}", e);
             }
             return Ok(());
@@ -405,7 +405,7 @@ impl InboundMessageRouter {
             locale,
         );
         let reply = OutboundMessage::text(msg.conversation_id.as_str(), &reply_text);
-        if let Err(e) = self.channel_registry.send(&msg.channel_id, reply).await {
+        if let Err(e) = self.send_inbound_reply(&msg.channel_id, reply).await {
             error!("[Router] Failed to send /new reply: {}", e);
         }
 
@@ -504,7 +504,7 @@ impl InboundMessageRouter {
             ));
         }
         let reply = OutboundMessage::text(msg.conversation_id.as_str(), &reply_text);
-        if let Err(e) = self.channel_registry.send(&msg.channel_id, reply).await {
+        if let Err(e) = self.send_inbound_reply(&msg.channel_id, reply).await {
             error!("[Router] Failed to send /stop reply: {}", e);
         }
         Ok(())
@@ -546,7 +546,7 @@ impl InboundMessageRouter {
         text.push_str(ROUTER_OWNED_HELP_LINES);
 
         let reply = OutboundMessage::text(msg.conversation_id.as_str(), &text);
-        if let Err(e) = self.channel_registry.send(&msg.channel_id, reply).await {
+        if let Err(e) = self.send_inbound_reply(&msg.channel_id, reply).await {
             error!("[Router] Failed to send /help reply: {}", e);
         }
         Ok(())
@@ -604,8 +604,8 @@ async fn generate_topic_background(
 #[cfg(test)]
 mod tests {
     use super::{
-        classify_clarification_command, classify_special_slash, ClarificationCommand, SpecialSlash,
-        ROUTER_OWNED_HELP_LINES,
+        ClarificationCommand, ROUTER_OWNED_HELP_LINES, SpecialSlash,
+        classify_clarification_command, classify_special_slash,
     };
 
     mod topic_generation_regression {

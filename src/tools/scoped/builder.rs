@@ -46,6 +46,7 @@ impl ScopedToolService {
             canonical_registry: inner.canonical_registry(),
             capability_policy: inner.canonical_facade().map(|facade| facade.policy()),
             canonical_facade: inner.canonical_facade(),
+            live_builtin_allowlist: &[],
             visible_mcp_servers: inner.visible_mcp_servers(),
             inner,
             allowed,
@@ -115,6 +116,12 @@ impl ScopedToolService {
         permissions: crate::config::types::policies::ToolPermissionsConfig,
     ) -> Self {
         self.tool_permissions = Some(permissions);
+        self
+    }
+
+    /// Resolve these Builtins from the live canonical registry when invoked by RPC.
+    pub(crate) fn with_live_builtin_allowlist(mut self, names: &'static [&'static str]) -> Self {
+        self.live_builtin_allowlist = names;
         self
     }
 

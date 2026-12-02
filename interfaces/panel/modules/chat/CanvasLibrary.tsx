@@ -1,0 +1,132 @@
+import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { Button, Input } from "nsh/base";
+import { RpcError, type PanelSdk } from "../../shell/sdk";
+import { newIdempotencyKey } from "../chatIdempotency";
+
+type CanvasRow = {
+  id: string;
+  title: string;
+  revision: number;
+  shape_count: number;
+};
+
+export function CanvasLibrary(props: { sdk: PanelSdk; close(): void }) {
+  const rows = signal<CanvasRow[]>([]);
+  const editor = signal<{ row: CanvasRow | null } | null>(null);
+  const title = signal("");
+  const busy = signal(false);
+  const loaded = signal(false);
+  const notice = signal<string | null>(null);
+  let mounted = true;
+  const active = () => mounted && props.sdk.active();
+  cleanup(() => { mounted = false; });
+
+  async function refresh() {
+    const reply = await props.sdk.invoke("canvas.list") as { canvases?: CanvasRow[] } | null;
+    if (!active()) return;
+    if (!Array.isArray(reply?.canvases)) throw new Error("Invalid canvas list");
+    rows.set(reply.canvases);
+    loaded.set(true);
+  }
+
+  async function reload() {
+    if (!active() || busy()) return;
+    busy.set(true);
+    notice.set(null);
+    try {
+      await refresh();
+    } catch {
+      if (active()) notice.set("Could not load the Canvas library.");
+    } finally {
+      if (active()) busy.set(false);
+    }
+  }
+
+  function edit(row: CanvasRow | null) {
+    editor.set({ row });
+    title.set(row?.title ?? "");
+    notice.set(null);
+  }
+
+  async function save() {
+    const draft = editor();
+    const value = title().trim();
+    if (!active() || busy() || !draft || !value) return;
+    busy.set(true);
+    notice.set(null);
+    const idempotency_key = newIdempotencyKey();
+    try {
+      if (draft.row) {
+        await props.sdk.invoke("canvas.apply", {
+          canvas_id: draft.row.id,
+          base_revision: draft.row.revision,
+          ops: [{ op: "set_doc_meta", title: value }],
+          idempotency_key,
+        });
+      } else {
+        await props.sdk.invoke("canvas.create", { title: value, idempotency_key });
+      }
+    } catch (failure) {
+      if (!active()) return;
+      editor.set(null);
+      loaded.set(false);
+      if (failure instanceof RpcError && failure.code === -32031) {
+        notice.set("This canvas changed. Refresh the library and open the current title to rename it.");
+      } else {
+        notice.set("The change could not be confirmed. Refresh the library before retrying.");
+      }
+      busy.set(false);
+      return;
+    }
+    if (!active()) return;
+    editor.set(null);
+    try {
+      await refresh();
+    } catch {
+      if (active()) {
+        loaded.set(false);
+        notice.set("The change was saved. Refresh to load the updated library.");
+      }
+    } finally {
+      if (active()) busy.set(false);
+    }
+  }
+
+  void reload();
+
+  return (
+    <View class="flex-1 min-w-0 gap-2 p-4">
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Text class="text-lg font-semibold">Canvas library</Text>
+        <Button disabled={busy() || !!editor()} onPress={() => void reload()}><Text>Refresh canvases</Text></Button>
+        <Button disabled={busy() || !loaded() || !!editor()} onPress={() => edit(null)}><Text>New canvas</Text></Button>
+        <Button disabled={busy()} onPress={props.close}><Text>Close Canvas library</Text></Button>
+      </View>
+      <If when={notice()}><Text>{notice()}</Text></If>
+      <If when={editor()}>
+        <View class="gap-2 rounded-lg border border-border p-3">
+          <Input accessibilityLabel="Canvas title" value={title()} onChange={({ value }) => title.set(value)} />
+          <View class="flex-row gap-2">
+            <Button disabled={busy() || !title().trim()} onPress={() => void save()}><Text>Save canvas title</Text></Button>
+            <Button disabled={busy()} onPress={() => editor.set(null)}><Text>Cancel</Text></Button>
+          </View>
+        </View>
+      </If>
+      <If when={loaded() && rows().length === 0}><Text class="text-muted-foreground">No canvases</Text></If>
+      <Scroll class="flex-1" scrollbar>
+        <View class="gap-2">
+          <Each of={rows()} key={(row) => row.id}>
+            {(row) => (
+              <View class="flex-row flex-wrap items-center gap-2 rounded border border-border p-2">
+                <Text>{row().title}</Text>
+                <Text class="text-muted-foreground">{row().shape_count} shapes</Text>
+                <Button accessibilityLabel={`Rename canvas ${row().title}`} disabled={busy() || !loaded() || !!editor()}
+                  onPress={() => edit(row())}><Text>Rename</Text></Button>
+              </View>
+            )}
+          </Each>
+        </View>
+      </Scroll>
+    </View>
+  );
+}

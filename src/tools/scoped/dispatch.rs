@@ -717,7 +717,12 @@ impl ScopedToolService {
         // gates match the literal name and miss, then routing resolves the
         // alias to the real tool and runs it. Evaluate every gate against the
         // canonical name the registry will actually execute.
-        let resolved = self.inner.resolve(name);
+        let live_builtin = self.live_builtin_allowlist.contains(&name);
+        let resolved = if live_builtin {
+            None
+        } else {
+            self.inner.resolve(name)
+        };
         let canonical = resolved.map(|t| t.name().to_string());
         let name: &str = canonical.as_deref().unwrap_or(name);
 
@@ -730,21 +735,28 @@ impl ScopedToolService {
         let mut captured_lease = None;
         let mut captured_backend_lease = None;
         let captured = if let Some(registry) = &self.canonical_registry {
-            if is_subagent || self.inner.is_request_local(name) {
+            if !live_builtin && (is_subagent || self.inner.is_request_local(name)) {
                 None
-            } else if let Some(projection) = resolved {
-                let projected = projection.capability_descriptor().ok_or_else(|| {
-                    ToolError::PermissionDenied {
-                        name: name.into(),
-                        reason: "noncanonical production projection cannot dispatch".into(),
-                    }
-                })?;
+            } else {
+                let (projected_name, expected_source) = if live_builtin {
+                    (name, &crate::tools::service::ToolSource::Builtin)
+                } else if let Some(projection) = resolved {
+                    let projected = projection.capability_descriptor().ok_or_else(|| {
+                        ToolError::PermissionDenied {
+                            name: name.into(),
+                            reason: "noncanonical production projection cannot dispatch".into(),
+                        }
+                    })?;
+                    (projected.name.as_str(), &projected.source)
+                } else {
+                    return Err(ToolError::NotFound { name: name.into() });
+                };
                 let lease = registry
-                    .capture_entry(&projected.name)
+                    .capture_entry(projected_name)
                     .ok_or_else(|| ToolError::NotFound { name: name.into() })?;
                 let mut entry = lease.entry().clone();
                 captured_lease = Some(lease.clone());
-                if projected.source != entry.descriptor.source {
+                if expected_source != &entry.descriptor.source {
                     return Err(ToolError::PermissionDenied {
                         name: name.into(),
                         reason:
@@ -772,12 +784,12 @@ impl ScopedToolService {
                         reason: "canonical MCP visibility is not bound".into(),
                     });
                 }
-                let backend_lease = self.resolve_canonical_tool(&projected.name, lease)?;
+                let backend_lease = self.resolve_canonical_tool(projected_name, lease)?;
                 captured_backend_lease = Some(backend_lease);
                 Some(entry)
-            } else {
-                return Err(ToolError::NotFound { name: name.into() });
             }
+        } else if live_builtin {
+            return Err(ToolError::NotFound { name: name.into() });
         } else {
             // Projection-only fixture construction has no live store. Production
             // run_loop refuses a missing store before either service is built.
@@ -1557,7 +1569,7 @@ impl ScopedToolService {
         let journal = ExecutionJournal::current();
         let journaled = journal.is_some();
         if let RoutingTarget::Canonical(entry, lease, backend_lease, policy_attachment) = &target {
-            self.validate_plugin_lease(lease)?;
+            Self::validate_execution_capture(self.canonical_registry.as_deref(), lease)?;
             let call_id = crate::approval::current_tool_call_id().ok_or_else(|| {
                 ToolError::PermissionDenied {
                     name: name.clone(),
@@ -1652,7 +1664,7 @@ impl ScopedToolService {
                             .await;
                             let result = result?;
                             let release = (|| {
-                                Self::validate_plugin_capture(registry.as_deref(), &lease)?;
+                                Self::validate_execution_capture(registry.as_deref(), &lease)?;
                                 Self::validate_output_authority(
                                     registry.as_deref(),
                                     &lease,
@@ -1811,6 +1823,20 @@ impl ScopedToolService {
                             ToolExecutionInputEvidence::PublicJson(input.clone())
                         };
                         let entry_cancel = settlement_cancel.clone();
+                        let computer_use = entry.computer_use.as_ref().map(|provider| {
+                            let registry = registry.clone();
+                            let lease = lease.clone();
+                            let facade = facade.clone();
+                            let backend_lease = backend_lease.clone();
+                            let cancel = entry_cancel.clone();
+                            Arc::new(crate::capability::computer_use::ComputerUseInvocation::new(
+                                entry.descriptor.name.clone(),
+                                provider.clone(),
+                                entry_cancel.clone(),
+                                tokio::time::Instant::from_std(deadline),
+                                move || Self::validate_entry_after_journal(registry.as_deref(), &lease, &facade, &backend_lease, &cancel),
+                            ))
+                        });
                         let invocation = crate::gateway::desktop_capability::scope_desktop_invocation(
                             desktop_invocation,
                             desktop_capture,
@@ -1843,6 +1869,16 @@ impl ScopedToolService {
                                 None => invocation.await,
                             }
                         };
+                        let defer_provider_to_action = matches!(entry.descriptor.name.as_str(), "desktop" | "system");
+                        let invocation = crate::capability::computer_use::scope_invocation(
+                            computer_use,
+                            async {
+                                if !defer_provider_to_action {
+                                    crate::capability::computer_use::ensure_current_call(false).await?;
+                                }
+                                invocation.await
+                            },
+                        );
                         let result = ExecutionJournal::invoke(
                             journal,
                             target,
@@ -1990,7 +2026,7 @@ impl ScopedToolService {
         } else {
             (lease.clone(), backend.clone())
         };
-        Self::validate_plugin_capture(registry, &lease)?;
+        Self::validate_execution_capture(registry, &lease)?;
         let authorized = if memory {
             facade.validate_completion(&backend)
         } else {
@@ -2031,19 +2067,13 @@ impl ScopedToolService {
                 name: backend.descriptor.id.name.clone(),
             });
         }
-        Self::validate_plugin_capture(registry, lease)?;
+        Self::validate_execution_capture(registry, lease)?;
         facade
             .validate_lease(backend)
             .map_err(|error| ToolError::PermissionDenied {
                 name: backend.descriptor.id.name.clone(),
                 reason: format!("canonical capability lease is stale: {error:?}"),
             })
-    }
-
-    /// Legacy builtin/MCP/static captures keep their cached-call semantics.
-    /// A Ready plugin publication must still be the exact producer lease.
-    fn validate_plugin_lease(&self, lease: &CanonicalEntryLease) -> Result<(), ToolError> {
-        Self::validate_plugin_capture(self.canonical_registry.as_deref(), lease)
     }
 
     fn observe_tool_completion(
@@ -2100,16 +2130,22 @@ impl ScopedToolService {
         }
     }
 
-    fn validate_plugin_capture(
+    /// Provider-bound calls keep their exact publication through activation and settlement.
+    fn validate_execution_capture(
         registry: Option<&ToolHandlerRegistry>,
         lease: &CanonicalEntryLease,
     ) -> Result<(), ToolError> {
-        if lease.is_plugin_publication()
+        if (lease.is_plugin_publication() || lease.entry().computer_use.is_some())
             && !registry.is_some_and(|registry| lease.validate(&registry.canonical_publication()))
         {
             return Err(ToolError::PermissionDenied {
                 name: lease.entry().descriptor.name.clone(),
-                reason: "canonical plugin lease is stale or withdrawn".into(),
+                reason: if lease.is_plugin_publication() {
+                    "canonical plugin lease is stale or withdrawn"
+                } else {
+                    "canonical Computer Use lease is stale or withdrawn"
+                }
+                .into(),
             });
         }
         Ok(())

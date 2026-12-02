@@ -16,6 +16,10 @@ use std::task::{Context, Poll};
 use axum::http::{Request, Uri};
 use tower::{Layer, Service};
 
+/// Records that a request originally had a query, without retaining its contents.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RedactedQuery;
+
 /// Tower layer that installs [`RedactQueryService`].
 #[derive(Clone, Debug, Default)]
 pub struct RedactQueryLayer;
@@ -58,6 +62,7 @@ where
     fn call(&mut self, mut req: Request<B>) -> Self::Future {
         if let Some(redacted) = redact_uri(req.uri()) {
             *req.uri_mut() = redacted;
+            req.extensions_mut().insert(RedactedQuery);
         }
         self.inner.call(req)
     }

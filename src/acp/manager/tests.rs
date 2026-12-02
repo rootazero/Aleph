@@ -434,7 +434,8 @@ async fn disabled_harness_never_starts_native_or_oneshot() {
     manager
         .set_persistence_hook(Arc::new(move |event| captured.lock().unwrap().push(event)))
         .await;
-    assert!(manager.restore_sessions(vec![record]).await.is_empty());
+    assert_eq!(manager.index_saved_sessions(vec![record]), 1);
+    assert!(manager.ensure_session("blocked", cwd).await.is_err());
     assert!(
         events.lock().unwrap().is_empty(),
         "restore denial must retain the persisted record"

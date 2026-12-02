@@ -93,7 +93,6 @@ def main():
     login_keychain = Path.home() / 'Library/Keychains/login.keychain-db'
     s2.require(security('find-certificate', '-c', common_name, str(login_keychain), check=False).returncode != 0,
                'unique QA certificate name already exists')
-    certificate_added = False
     env = os.environ | {
         'HOME': str(home), 'ALEPH_HOME': str(aleph), 'RUST_LOG': 'info',
         'NO_PROXY': f'127.0.0.1,localhost,{host}', 'SSL_CERT_FILE': str(cert),
@@ -110,7 +109,6 @@ def main():
     report = {'origin': origin, 'loopback_origin': loopback_origin, 'phases': []}
     try:
         security('add-trusted-cert', '-k', str(login_keychain), str(cert))
-        certificate_added = True
         with (out / 'gateway.log').open('w', encoding='utf-8') as gateway_log:
             gateway = s2.Gateway(server, root, env, port, gateway_log, bind='0.0.0.0')
             try:
@@ -186,7 +184,8 @@ def main():
     finally:
         provider.shutdown()
         provider.server_close()
-        if certificate_added:
+        # macOS can import the certificate before asking for trust approval.
+        if security('find-certificate', '-c', common_name, str(login_keychain), check=False).returncode == 0:
             security('delete-certificate', '-c', common_name, str(login_keychain))
         s2.require(security('find-certificate', '-c', common_name, str(login_keychain), check=False).returncode != 0,
                    'temporary QA certificate was not removed')

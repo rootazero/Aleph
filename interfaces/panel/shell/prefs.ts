@@ -1,7 +1,7 @@
 // Personal preferences: read and write them, and apply appearance to the
 // running app. The rules (defaults, repair, the theme tokens) live in Rust
 // (`PanelModel.prefs`, `shared_ui_logic::prefs`); this file only wires them.
-import { host, setColorScheme, setTheme, Storage, type Theme } from "nsh";
+import { host, platform, setColorScheme, setTheme, Storage, type Theme } from "nsh";
 import { PanelModel } from "aleph/panel";
 
 // One per device, not per Gateway: same as `shared_ui_logic::prefs::PREFS_STORAGE_KEY`.
@@ -45,7 +45,18 @@ export const DENSITY_CLASSES: Record<Density, { row: string; gap: string }> = {
 /** The stored preferences text, or `null` when there is none or it cannot be read. */
 export async function loadStored(): Promise<string | null> {
   try {
-    return await Storage.getItem(PREFS_KEY);
+    const stored = await Storage.getItem(PREFS_KEY);
+    if (stored != null || platform.os !== "web" || !host.available()) return stored ?? null;
+    const legacy = await host.call("aleph.legacyBrowserPrefs", null);
+    if (!legacy || typeof legacy !== "object" || !Object.values(legacy).some((value) => typeof value === "string")) {
+      return null;
+    }
+    // Prefer an existing NSH preference if another tab created it meanwhile.
+    const current = await Storage.getItem(PREFS_KEY);
+    if (current != null) return current;
+    const imported = PanelModel.legacyBrowserPrefs(legacy);
+    await persistPrefs(imported);
+    return imported;
   } catch {
     return null;
   }

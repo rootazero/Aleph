@@ -1,9 +1,8 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use url::Url;
 use uuid::Uuid;
 
-use crate::a2a::domain::{A2AError, AgentCard, TrustLevel};
+use crate::a2a::domain::{AgentCard, TrustLevel};
 
 use super::task_manager::A2AResult;
 
@@ -16,73 +15,8 @@ pub enum AgentHealth {
     Unreachable,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RpcProtocol {
-    Legacy,
-    V03,
-    V1,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ResolvedEndpoint {
-    url: Url,
-    protocol: RpcProtocol,
-    streaming: bool,
-}
-
-impl ResolvedEndpoint {
-    pub fn url(&self) -> &Url {
-        &self.url
-    }
-
-    pub fn protocol(&self) -> RpcProtocol {
-        self.protocol
-    }
-
-    pub fn streaming(&self) -> bool {
-        self.streaming
-    }
-
-    pub(crate) fn new(url: Url, protocol: RpcProtocol, streaming: bool) -> Self {
-        Self {
-            url,
-            protocol,
-            streaming,
-        }
-    }
-}
-
-pub(crate) fn legacy_endpoint(base: &str, streaming: bool) -> A2AResult<ResolvedEndpoint> {
-    let base = http_url(base)?;
-    let suffix = if streaming { "a2a/stream" } else { "a2a" };
-    Ok(ResolvedEndpoint::new(
-        append_path(&base, suffix),
-        RpcProtocol::Legacy,
-        streaming,
-    ))
-}
-
-pub(crate) fn http_url(raw: &str) -> A2AResult<Url> {
-    let url = Url::parse(raw).map_err(|e| A2AError::InvalidParams(e.to_string()))?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(A2AError::InvalidParams(
-            "A2A URLs require HTTP(S) and a host, with no credentials or fragment".into(),
-        ));
-    }
-    Ok(url)
-}
-
-pub(crate) fn append_path(base: &Url, suffix: &str) -> Url {
-    let mut url = base.clone();
-    url.set_path(&format!("{}/{}", base.path().trim_end_matches('/'), suffix));
-    url.set_query(None);
-    url
-}
+pub(crate) use aleph_a2a_wire::legacy_endpoint;
+pub use aleph_a2a_wire::{ResolvedEndpoint, RpcProtocol};
 
 /// A registered remote agent with metadata
 #[derive(Clone, Serialize, Deserialize)]

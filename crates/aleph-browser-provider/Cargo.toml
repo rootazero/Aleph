@@ -12,6 +12,7 @@ aleph-cdp = { path = "../aleph-cdp" }
 aleph-protocol = { path = "../../shared/protocol" }
 aleph-skills-parser = { path = "../aleph-skills-parser" }
 aleph-slot-api = { path = "../aleph-slot-api" }
+aleph-ssrf-connect = { path = "../aleph-ssrf-connect" }
 arc-swap = "1.8"
 async-trait.workspace = true
 base64.workspace = true
@@ -49,3 +50,4 @@ proptest = "1.12"
 serial_test = "4"
 toml.workspace = true
 aleph-cdp = { path = "../aleph-cdp", features = ["testkit"] }
+aleph-ssrf-connect = { path = "../aleph-ssrf-connect", features = ["test-support"] }

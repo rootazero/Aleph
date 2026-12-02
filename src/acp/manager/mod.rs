@@ -106,6 +106,7 @@ struct HarnessRegistration {
 #[derive(Default)]
 struct ManagerState {
     registrations: HashMap<String, HarnessRegistration>,
+    registration_changes: tokio::sync::watch::Sender<u64>,
     slots: HashMap<SessionKey, SessionSlot>,
     stopped: bool,
     persistence_hook: Option<PersistenceHook>,
@@ -113,6 +114,10 @@ struct ManagerState {
 }
 
 impl ManagerState {
+    fn publish_registrations(&self) {
+        self.registration_changes.send_modify(|revision| *revision += 1);
+    }
+
     // These hooks only enqueue a persistence event and invalidate a projection.
     // Their order is the order of the associated in-memory transitions.
     fn publish(&self, event: Option<AcpSessionEvent>) {

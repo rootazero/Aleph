@@ -176,10 +176,7 @@ D-A 选择 `ensure_loaded` 两段式入口；D-B 是用户确认的 per-plugin f
 覆盖单次与并发 boot ensure 的效果，既有 B5 lifecycle 测试覆盖 publication、revoke、
 drain/join/dispose、replacement、stale handle 与 observer。B6 只覆盖 Tool/Plugin slice；
 B6 的历史范围把 channel、terminal、memory、MCP、replay、scheduler、EffectClaim、external exactly-once
-与其他 Capability kinds 留在 deferred。下方 B7 是一条 Feishu provider slice 的带日期历史记录，
-并不表示 Feishu 已接入 Zahir；当前 B8.2 仍将 Feishu → Zahir 与其他 provider/kind 接入标为
-**NO-GO / deferred**。当前验证见 `docs/reference/FEATURE_LOCATOR.md`
-§3.5f。
+与其他 Capability kinds 留在 deferred。下方 B7 与 B8.2 记录迁移前的生命周期边界。飞书当前运行路径见 [Gateway](GATEWAY.md#feishu-provider--飞书-provider)。
 
 ### Stage H declaration-only plugin reads / Stage H 插件只读声明发现
 
@@ -231,15 +228,21 @@ The Core owns the public HTTP listener, route and sender authorization. A truste
 
 Core 持有公网 HTTP listener、路由和发送者授权。每个运行实例通过私有、有界、带版本的 stdio 与受信的 `aleph-webhook-provider` 进程通信，由子进程解析载荷并发送签名回调。替换时先预检新制品，关闭旧 generation 的准入并确认回收，再按新 generation 启用候选版本。若候选版本启动失败，可在同一份已授权生效配置下，以新 generation 恢复保留的受信版本。
 
-### B8.2 current Feishu lifecycle re-gate / B8.2 当前 Feishu 生命周期复闸（2026-10-25）
+### Feishu Channel Capability / 飞书 Channel Capability
 
-The current worktree closes the Feishu **provider lifecycle slice** around Gateway authority; it does not mount Feishu into Zahir. `ChannelRegistry` owns channel instances, desired intent, lifecycle serialization, replacement preflight, and webhook mounts (`src/gateway/channel_registry.rs`). Disabled boot records `Stopped` and is excluded from `start_all`; `create_channel` derives intent from `ChannelConfig.enabled`; restart publishes `Running` only after a complete stop/start/mount refresh.
+生产入口由 Gateway `ChannelRegistry` 持有。它用已有 Channel Capability 发布入口公开停用状态与可用操作，启用后通过校验过的制品启动独立 Provider。Core 持有配置、授权、路由、代次与准入事实。Provider 启动后持有 WebSocket、Webhook 监听、平台 API 和 CardKit 状态，双方经私有管道使用共享 IPC 契约。Zahir 的 Tool/Memory ProjectionHost 范围仍由其自身挂载定义。 [运行和管理入口](GATEWAY.md#feishu-provider--飞书-provider)
+
+The production entry is Gateway `ChannelRegistry`. The existing Channel Capability surface exposes stopped state and available operations. Enablement launches the verified companion. Core owns configuration, authorization, routing, generations, and admission. The companion owns the WebSocket, Webhook listener, platform API, and CardKit state. Private pipes carry the shared IPC contract. The Zahir ProjectionHost mount retains its Tool/Memory scope. [Runtime and operator paths](GATEWAY.md#feishu-provider--飞书-provider)
+
+### B8.2 historical Feishu lifecycle re-gate / B8.2 历史 Feishu 生命周期复闸（2026-10-25）
+
+The October 25 checkpoint closed the in-process Feishu provider lifecycle slice around Gateway authority. At that checkpoint `ChannelRegistry` owned channel instances, desired intent, lifecycle serialization, replacement preflight, and webhook mounts.
 
 `FeishuChannel` owns an in-process `ProviderHandle` for state/generation admission, while `api_handle` is a derived, instance/generation-fenced cache (`src/gateway/interfaces/feishu/mod.rs`; `src/gateway/interfaces/feishu/api_handle.rs`). Start commits Ready and derived publication together. Stop revokes first, cleans up refresh/WS/webhook tasks, drains admitted API work, and retains serve/join residuals. `FeishuApi::drain` proves admitted-call and inbound enqueue quiescence; Axum accepted-handler ownership is not independently held, so `HandlersUnjoined` remains a real residual (`src/gateway/interfaces/feishu/feishu_inbound/webhook_server.rs`).
 
 Source-backed path: boot builder → `ChannelRegistry::register_for_boot` → `start_all` → `start_channel_inner` → `FeishuChannel::start` → runtime → `api_handle::publish` → `ProviderHandle::with_ready_commit`; outbound calls pass `admit_call` → `ProviderHandle::acquire_call` → `FeishuApi::admit`; inbound webhook/WS forwarding uses the same admission boundary. Stop/replacement follows registry serialization → revoke/withdraw → cleanup → API drain → mount removal after successful stop.
 
-B8.2-A descriptor/kind, B8.2-B lease/generation/replacement, B8.2-C callable/effect, and B8.2-D observer/recovery are all **NO-GO / deferred**. The Generic Webhook production mount covers that channel type. Feishu still lacks a descriptor adapter, Feishu `BackendLease` route, Feishu callable resolve path, Feishu Capability subscription, or durable provider lifecycle producer. The Feishu webhook remains a Gateway-owned external effect; no Feishu `EffectClaim` producer, Safe Replay, scheduler, or external exactly-once path exists. Production Feishu → Zahir mount is prohibited until the first unclosed gate is closed. See `docs/research/aleph_modularization_phase2b_b8_2_closeout.md` for the current failure matrix, authority mapping, and focused evidence.
+At that checkpoint B8.2-A descriptor/kind, B8.2-B lease/generation/replacement, B8.2-C callable/effect, and B8.2-D observer/recovery remained open for Feishu → Zahir. See `docs/research/aleph_modularization_phase2b_b8_2_closeout.md` for the historical failure matrix, authority mapping, and focused evidence.
 
 ### B7 Historical Feishu provider vertical slice / B7 历史 Feishu provider 垂直切片
 
@@ -685,7 +688,7 @@ test-helpers = []          # 集成测试工具
 
 ### Desktop host / 桌面宿主
 
-The NSH 0.6.0 host (`desktop/nsh-shell`, crate `aleph-nsh-shell`) opens the Leptos/WASM Panel served by `aleph-server`. Local mode manages the packaged server on loopback, while Remote mode connects to an existing Gateway. The browser opens the same Panel. / 桌面与浏览器共用同一份 Panel，Core 持有业务事实和授权。
+The NSH 0.7.2 host (`desktop/nsh-shell`) and bundled HTTPS Web entry share `interfaces/panel`. Local mode manages the packaged server on loopback, and Remote connects to a selected Gateway. Windows Local and the compatibility routes use the retained Leptos/WASM assets. / 默认桌面和 HTTPS 浏览器入口共用 NSH Panel。Windows Local 与兼容路径使用 Leptos/WASM。Core 持有业务事实和授权。
 
 `shared/protocol/src/panel_shell.rs` defines the typed `ShellRequest` and `PanelReply` envelopes. `desktop/nsh-shell/src/panel_bridge.rs` and `interfaces/webchat/src/app/shell_bridge.rs` connect the two ends. The host owns window, tray, OS integration and the bundled-server lifecycle. [Desktop shell](DESKTOP_SHELL.md) · [Release](RELEASE.md)
 
@@ -727,7 +730,8 @@ method reference, error envelope, and debugging procedures.
 ### Web Chat Interface
 
 ```
-interfaces/webchat/          # Web-based chat interface (Leptos/WASM panel)
+interfaces/panel/            # Shared NSH desktop and Web Panel
+interfaces/webchat/          # Leptos/WASM compatibility Panel
 ```
 
 ### Terminal Interface (TUI)

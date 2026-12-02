@@ -702,7 +702,6 @@ async fn act_on_target(
     let ifaces = cache::Interfaces::from_set(set, &target.proxy);
     let dispatch = ReferenceDispatch {
         owner: target.proxy.inner().destination().as_str(),
-        pid,
         validation_deadline,
         lease,
     };
@@ -801,8 +800,7 @@ async fn write_value(
                 editable.set_text_contents(wanted).await,
                 "set_text_contents",
                 dispatch,
-            )
-            .await?;
+            )?;
             // Read back rather than trust the return value: a toolkit can
             // accept the call and clamp, reformat or reject the content.
             let actual = optional_readback(dispatch, async {
@@ -861,7 +859,7 @@ async fn write_value(
             } else {
                 value.set_current_value(wanted).await
             };
-            mutation_reply(written, "set_current_value", dispatch).await?;
+            mutation_reply(written, "set_current_value", dispatch)?;
             let actual =
                 optional_readback(dispatch, async { value.current_value().await.ok() }).await;
             (true, verify_number(wanted, actual))
@@ -946,8 +944,7 @@ async fn invoke_action(
         action.do_action(i32::try_from(index).unwrap_or(0)).await,
         "do_action",
         dispatch,
-    )
-    .await?;
+    )?;
 
     Ok(AxActionResult {
         performed,
@@ -973,7 +970,6 @@ async fn optional_readback<T>(
 
 struct ReferenceDispatch<'a> {
     owner: &'a str,
-    pid: i32,
     validation_deadline: Instant,
     lease: Weak<Instant>,
 }
@@ -1004,7 +1000,7 @@ fn check_dispatch_lease(dispatch: Option<&ReferenceDispatch<'_>>) -> Result<()> 
     Ok(())
 }
 
-async fn mutation_reply<T>(
+fn mutation_reply<T>(
     result: zbus::Result<T>,
     method: &str,
     dispatch: Option<&ReferenceDispatch<'_>>,
@@ -1019,8 +1015,8 @@ async fn mutation_reply<T>(
         )));
     };
     // A matching provider error is still a reply. A bus-side transport error
-    // may leave a delivered invocation running. Even closing our connection
-    // cannot cancel it, so keep Core's pending scope until the process exits.
+    // may leave a delivered invocation running. Transfer that target fence to
+    // Core so other targets can proceed and the provider can retire.
     let settled = match &error {
         zbus::Error::MethodError(name, _, reply) => {
             reply
@@ -1038,7 +1034,10 @@ async fn mutation_reply<T>(
         _ => false,
     };
     if !settled {
-        bus::wait_for_process_exit(dispatch.pid).await;
+        return Err(reference_error(
+            AxReferenceError::NativeActionUnsettled,
+            "AT-SPI lost the action reply. The target may still be processing the mutation.",
+        ));
     }
     Err(reference_error(
         AxReferenceError::ActionOutcomeUnknown,
@@ -1144,6 +1143,29 @@ fn pick_action(available: &[String], wanted: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transport_loss_returns_unsettled_reference_receipt() {
+        let dispatch = ReferenceDispatch {
+            owner: ":1.42",
+            validation_deadline: Instant::now(),
+            lease: Weak::new(),
+        };
+        let result = mutation_reply::<()>(
+            Err(zbus::Error::InputOutput(Arc::new(std::io::Error::from(
+                std::io::ErrorKind::ConnectionReset,
+            )))),
+            "do_action",
+            Some(&dispatch),
+        );
+        assert!(matches!(
+            result,
+            Err(DesktopError::AxReference {
+                code: AxReferenceError::NativeActionUnsettled,
+                ..
+            })
+        ));
+    }
 
     fn names(list: &[&str]) -> Vec<String> {
         list.iter().map(ToString::to_string).collect()

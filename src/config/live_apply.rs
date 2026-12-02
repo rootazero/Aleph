@@ -32,15 +32,95 @@
 //! produced the bug.
 
 use super::reload_impact::{
-    dotted_prefix_matches, live_target_for, ReloadImpact, LIVE_SECTIONS, LIVE_SUBSECTIONS,
+    LIVE_SECTIONS, LIVE_SUBSECTIONS, ReloadImpact, dotted_prefix_matches, live_target_for,
 };
 use super::{Config, TerminalConfig};
 use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::gateway::browser_provider::{BrowserProviderApply, BrowserProviderDesired};
 use crate::gateway::event_bus::GatewayEventBus;
-use crate::gateway::pty::provider::TerminalConfigReceipt;
 use crate::gateway::pty::TerminalResidual;
+use crate::gateway::pty::provider::TerminalConfigReceipt;
 use crate::sync_primitives::Arc;
+
+pub(crate) const COMPUTER_USE_TARGET: &str = "policies.computer_use";
+
+use crate::gateway::desktop_capability::provider::{ComputerUseProvider, ComputerUseStatus};
+use std::sync::{OnceLock, RwLock, Weak};
+
+static COMPUTER_USE_PROVIDER: OnceLock<RwLock<Weak<ComputerUseProvider>>> = OnceLock::new();
+
+/// Register the canonical provider. Startup resources retain its strong owner.
+pub fn install_computer_use_provider(provider: Arc<ComputerUseProvider>) {
+    install_computer_use_provider_weak(Arc::downgrade(&provider));
+}
+
+/// Install without extending the lifetime of the startup-owned provider.
+pub fn install_computer_use_provider_weak(provider: Weak<ComputerUseProvider>) {
+    *COMPUTER_USE_PROVIDER
+        .get_or_init(|| RwLock::new(Weak::new()))
+        .write()
+        .unwrap() = provider;
+}
+
+fn computer_use_provider() -> Option<Arc<ComputerUseProvider>> {
+    COMPUTER_USE_PROVIDER.get()?.read().unwrap().upgrade()
+}
+
+pub fn computer_use_status() -> Option<ComputerUseStatus> {
+    computer_use_provider().map(|provider| provider.snapshot())
+}
+
+/// Project only canonical state; desired and active revision may intentionally differ.
+pub fn computer_use_runtime_projection() -> serde_json::Value {
+    computer_use_status().map_or(serde_json::Value::Null, |status| {
+        serde_json::json!({
+            "intent": { "enabled": status.intent.enabled, "revision": status.intent.revision },
+            "active_revision": status.active_revision,
+            "generation": status.generation,
+            "ready": status.ready,
+            "residual": status.residual.map(|residual| residual.to_string()),
+            "unsettled_targets": crate::builtin_tools::desktop::unsettled_target_count(),
+        })
+    })
+}
+
+pub(crate) async fn reconcile_computer_use(
+    config: &super::types::policies::ComputerUseConfig,
+) -> Result<bool, String> {
+    reconcile_computer_use_with_provider(config, computer_use_provider()).await
+}
+
+async fn reconcile_computer_use_with_provider(
+    config: &super::types::policies::ComputerUseConfig,
+    provider: Option<Arc<ComputerUseProvider>>,
+) -> Result<bool, String> {
+    match provider {
+        Some(provider) => {
+            provider
+                .reconcile(config.into())
+                .await
+                .map_err(|error| error.to_string())?;
+            // A newer reconciliation may have superseded this request.
+            let status = provider.snapshot();
+            Ok(status.intent == config.into()
+                && status.residual.is_none()
+                && (config.enabled || status.generation.is_none()))
+        }
+        None => Ok(false),
+    }
+}
+
+pub(crate) async fn computer_use_landed(
+    config: &super::types::policies::ComputerUseConfig,
+) -> bool {
+    match reconcile_computer_use(config).await {
+        Ok(applied) => applied,
+        Err(error) => {
+            tracing::warn!(%error, "Computer Use live application did not complete");
+            false
+        }
+    }
+}
 
 pub(crate) const TERMINAL_TARGET: &str = "policies.terminal";
 pub(crate) const BROWSER_POLICY_TARGET: &str = "policies.browser";
@@ -151,6 +231,13 @@ pub async fn apply_live_sections(
     {
         applied.push(TERMINAL_TARGET);
     }
+    if top_sections
+        .iter()
+        .any(|section| dotted_prefix_matches(section, COMPUTER_USE_TARGET))
+        && computer_use_landed(&cfg.policies.computer_use).await
+    {
+        applied.push(COMPUTER_USE_TARGET);
+    }
     applied
 }
 
@@ -236,7 +323,8 @@ pub(crate) fn apply_live_sections_without_terminal(
             // this function's return value (see `reload_impact::classify`'s
             // doc on the bare "policies" path).
             "policies.spend" => crate::spend::update_policy(cfg.policies.spend.clone()),
-            TERMINAL_TARGET
+            COMPUTER_USE_TARGET
+            | TERMINAL_TARGET
             | BROWSER_POLICY_TARGET
             | BROWSER_SETTINGS_TARGET
             | SKILLS_PROVIDER_TARGET
@@ -322,6 +410,7 @@ mod tests {
             "thought_translation",
             "policies.spend",
             "policies.terminal",
+            COMPUTER_USE_TARGET,
             "search",
             BROWSER_POLICY_TARGET,
             BROWSER_SETTINGS_TARGET,
@@ -549,9 +638,11 @@ mod tests {
     async fn policies_spend_arm_fires_from_the_coarse_top_level_name() {
         crate::spend::install_policy(crate::config::types::policies::SpendPolicy::default());
         let cfg = Config::default();
-        assert!(apply_live_sections(&cfg, &["policies"], None, None)
-            .await
-            .contains(&"policies.spend"));
+        assert!(
+            apply_live_sections(&cfg, &["policies"], None, None)
+                .await
+                .contains(&"policies.spend")
+        );
     }
 
     /// A sibling subsection under the same top-level parent (e.g. a patch to
@@ -829,5 +920,165 @@ mod tests {
         config.policies.terminal.enabled = false;
         let applied = apply_live_sections(&config, &["policies.terminal"], None, None).await;
         assert!(applied.contains(&"policies.terminal"));
+    }
+}
+
+#[cfg(test)]
+mod computer_use_live_apply_tests {
+    use super::*;
+    use crate::capability::computer_use::{
+        ComputerUseAdmission, ComputerUseError, ComputerUseResidual, ComputerUseRuntime,
+    };
+    use crate::config::ComputerUseConfig;
+    use crate::gateway::desktop_capability::provider::{ComputerUseDriver, ComputerUseIntent};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::time::{Duration, Instant};
+    use tokio_util::sync::CancellationToken;
+
+    struct Driver {
+        starts: AtomicUsize,
+        stops: Arc<AtomicUsize>,
+    }
+    struct Runtime {
+        revision: String,
+        stops: Arc<AtomicUsize>,
+    }
+    #[async_trait::async_trait]
+    impl ComputerUseRuntime for Runtime {
+        fn revision(&self) -> &str {
+            &self.revision
+        }
+        async fn retire(&self, _: Instant) -> Result<(), ComputerUseResidual> {
+            self.stops.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+    #[async_trait::async_trait]
+    impl ComputerUseDriver for Driver {
+        async fn start(
+            &self,
+            _: u64,
+            revision: Option<&str>,
+            _: CancellationToken,
+        ) -> Result<Arc<dyn ComputerUseRuntime>, ComputerUseError> {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            if matches!(
+                revision,
+                Some("missing" | "digest-mismatch" | "protocol-mismatch")
+            ) {
+                return Err(ComputerUseError::Unavailable(revision.unwrap().into()));
+            }
+            Ok(Arc::new(Runtime {
+                revision: revision.unwrap_or("one").into(),
+                stops: self.stops.clone(),
+            }))
+        }
+    }
+
+    #[tokio::test]
+    async fn computer_use_live_apply_cold_disable_replacement_and_probe_failures() {
+        let driver = Arc::new(Driver {
+            starts: AtomicUsize::new(0),
+            stops: Arc::new(AtomicUsize::new(0)),
+        });
+        let provider = Arc::new(ComputerUseProvider::new(
+            driver.clone(),
+            ComputerUseIntent::default(),
+        ));
+        let mut config = ComputerUseConfig::default();
+        assert!(
+            reconcile_computer_use_with_provider(&config, Some(provider.clone()))
+                .await
+                .unwrap()
+        );
+        assert!(!provider.snapshot().ready);
+        assert_eq!(driver.starts.load(Ordering::SeqCst), 0);
+        config.enabled = false;
+        assert!(
+            reconcile_computer_use_with_provider(&config, Some(provider.clone()))
+                .await
+                .unwrap()
+        );
+        assert!(
+            provider
+                .clone()
+                .acquire(
+                    CancellationToken::new(),
+                    Instant::now() + Duration::from_secs(1)
+                )
+                .await
+                .is_err()
+        );
+        assert_eq!(driver.starts.load(Ordering::SeqCst), 0);
+        config.enabled = true;
+        assert!(
+            reconcile_computer_use_with_provider(&config, Some(provider.clone()))
+                .await
+                .unwrap()
+        );
+        let call = provider
+            .clone()
+            .acquire(
+                CancellationToken::new(),
+                Instant::now() + Duration::from_secs(1),
+            )
+            .await
+            .unwrap();
+        drop(call);
+        for revision in ["missing", "digest-mismatch", "protocol-mismatch"] {
+            let incumbent = provider.snapshot();
+            config.provider_revision = Some(revision.into());
+            assert!(
+                reconcile_computer_use_with_provider(&config, Some(provider.clone()))
+                    .await
+                    .is_err()
+            );
+            let status = provider.snapshot();
+            assert_eq!(status.intent.revision.as_deref(), Some(revision));
+            assert_eq!(status.generation, incumbent.generation);
+            assert_eq!(status.active_revision, incumbent.active_revision);
+            assert!(status.ready);
+        }
+        config.provider_revision = Some("two".into());
+        assert!(
+            reconcile_computer_use_with_provider(&config, Some(provider.clone()))
+                .await
+                .unwrap()
+        );
+        assert_eq!(provider.snapshot().active_revision.as_deref(), Some("two"));
+        assert_eq!(driver.stops.load(Ordering::SeqCst), 1);
+        config.enabled = false;
+        assert!(
+            reconcile_computer_use_with_provider(&config, Some(provider.clone()))
+                .await
+                .unwrap()
+        );
+        assert!(!provider.snapshot().ready);
+        assert_eq!(driver.stops.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn computer_use_live_apply_missing_handle_never_claims_applied() {
+        for enabled in [true, false] {
+            assert!(
+                !reconcile_computer_use_with_provider(
+                    &ComputerUseConfig {
+                        enabled,
+                        provider_revision: None
+                    },
+                    None
+                )
+                .await
+                .unwrap()
+            );
+        }
+        assert_eq!(
+            ReloadImpact::classify("policies.computer_use.provider_revision"),
+            ReloadImpact::Live
+        );
+        assert_eq!(
+            classify_verified("policies.computer_use.enabled", &[]),
+            ReloadImpact::Restart
+        );
     }
 }

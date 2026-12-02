@@ -12,24 +12,19 @@
 //! - `dns` — Async DNS resolution with address pinning
 //! - `fetch` — Full `safe_fetch` with redirect chain validation
 
-pub(crate) mod dns;
+#[cfg(test)]
+pub(crate) use aleph_ssrf_connect::dns;
 pub mod fetch;
-pub(crate) mod hostname;
-pub(crate) mod ip;
-pub mod policy;
+pub(crate) use aleph_ssrf_connect::hostname;
+pub(crate) use aleph_ssrf_connect::ip;
+pub use aleph_ssrf_connect::policy;
 
 // Re-export public API for backward compatibility
-pub use fetch::{safe_fetch, SafeFetchRequest, SafeFetchResponse};
+pub use fetch::{SafeFetchRequest, SafeFetchResponse, safe_fetch};
 pub use policy::SsrfPolicy;
 
+pub use aleph_ssrf_connect::{SsrfError, validate_scheme};
 use url::Url;
-
-mod validation;
-use self::validation::validate_url_with_pinned_inner;
-
-pub use self::validation::SsrfError;
-pub(crate) use self::validation::validate_scheme;
-
 /// Validates a URL with DNS resolution and returns the pinned `SocketAddr`.
 ///
 /// Performs full SSRF validation including DNS resolution to check IP addresses
@@ -49,17 +44,12 @@ pub async fn validate_url_with_pinned(
     url_str: &str,
     policy: &SsrfPolicy,
 ) -> Result<(Url, Option<std::net::SocketAddr>), SsrfError> {
-    let result = validate_url_with_pinned_inner(url_str, policy).await;
-    // Audit chokepoint (audit I-3): every BlockedAddress this public entry
-    // can return is funnelled through here, so the trail sees the refusal
-    // regardless of which caller asked. See the sibling chokepoint on
-    // `safe_fetch`'s `validate_url_full`.
+    let result = aleph_ssrf_connect::validate_url_with_pinned(url_str, policy).await;
     if let Err(SsrfError::BlockedAddress(reason)) = &result {
         crate::security::audit::emit_ssrf_blocked(url_str, reason).await;
     }
     result
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;

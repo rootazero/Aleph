@@ -11,9 +11,9 @@
 use crate::capability::browser_source::BrowserCapabilitySource;
 use crate::config::backup::ConfigBackup;
 use crate::config::live_apply::{
+    BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET, TERMINAL_TARGET, TerminalLiveApply,
     apply_live_sections_without_terminal, browser_changed_targets, browser_landed,
-    submit_terminal_live, terminal_landed, TerminalLiveApply, BROWSER_POLICY_TARGET,
-    BROWSER_SETTINGS_TARGET, TERMINAL_TARGET,
+    submit_terminal_live, terminal_landed,
 };
 use crate::config::reload_impact::dotted_prefix_matches;
 use crate::config::schema::generate_config_schema;
@@ -278,7 +278,7 @@ impl ConfigPatcher {
         applied: &mut Vec<&'static str>,
         warnings: &mut Vec<String>,
     ) {
-        use crate::config::live_apply::{reconcile_skills_provider, SKILLS_PROVIDER_TARGET};
+        use crate::config::live_apply::{SKILLS_PROVIDER_TARGET, reconcile_skills_provider};
         if !dotted_prefix_matches(path, SKILLS_PROVIDER_TARGET)
             && !dotted_prefix_matches(SKILLS_PROVIDER_TARGET, path)
         {
@@ -344,6 +344,17 @@ impl ConfigPatcher {
     /// 14. Run post-patch provider health check when `health_check` is set
     /// 15. Return `PatchResult`
     pub async fn apply(&self, request: PatchRequest) -> Result<PatchResult> {
+        self.apply_with_channel_secrets(request, None).await
+    }
+
+    pub(crate) async fn apply_with_channel_secrets(
+        &self,
+        request: PatchRequest,
+        secrets: Option<(
+            &crate::gateway::security::SharedTokenManager,
+            &[crate::gateway::handlers::channel::ChannelSecret],
+        )>,
+    ) -> Result<PatchResult> {
         let mut warnings: Vec<String> = Vec::new();
         let terminal_patch = match request.path.as_str() {
             "policies.terminal.enabled" | "policies.terminal.provider_revision" => true,
@@ -427,7 +438,7 @@ impl ConfigPatcher {
         // changed (the agent asked "is it reachable", not "did I change it").
         // Mirrors openclaw's `respondConfigPatchNoop`, which skips the file
         // write + restart when the merged config diffs to nothing.
-        if diff.is_empty() {
+        if diff.is_empty() && secrets.is_none() {
             let health_check = if request.health_check {
                 Some(self.run_provider_health_check(&request.path).await)
             } else {
@@ -485,6 +496,12 @@ impl ConfigPatcher {
                 )
                 .await;
             }
+            self.reconcile_computer_use(
+                &request.path,
+                &mut result.live_applied,
+                &mut result.warnings,
+            )
+            .await;
             self.reconcile_graph_recompute(&request.path, &mut result)
                 .await;
             self.apply_skills_provider(
@@ -500,7 +517,7 @@ impl ConfigPatcher {
         self.check_conflict().await?;
 
         // 11. Backup snapshot
-        if self.config_path.exists() {
+        if !diff.is_empty() && self.config_path.exists() {
             if let Err(e) = self.backup.create_snapshot(&self.config_path) {
                 warnings.push(format!("Backup warning: {e}"));
             }
@@ -514,7 +531,7 @@ impl ConfigPatcher {
         // latest config, we only mutate the targeted section and preserve
         // concurrent changes to other sections.
         let (terminal, browser, browser_targets) = self
-            .commit_patch(&request, &top_section, terminal_patch)
+            .commit_patch(&request, &top_section, terminal_patch, secrets)
             .await?;
         self.record_mtime().await;
 
@@ -537,6 +554,8 @@ impl ConfigPatcher {
         }
 
         browser_landed(browser, browser_targets, &mut live_applied, &mut warnings).await;
+        self.reconcile_computer_use(&request.path, &mut live_applied, &mut warnings)
+            .await;
 
         // 14. Optional post-patch verification — probe the affected provider(s)
         // so a credential/endpoint change can be confirmed reachable in the same
@@ -597,6 +616,10 @@ impl ConfigPatcher {
         request: &PatchRequest,
         top_section: &str,
         terminal_patch: bool,
+        secrets: Option<(
+            &crate::gateway::security::SharedTokenManager,
+            &[crate::gateway::handlers::channel::ChannelSecret],
+        )>,
     ) -> Result<(
         Option<TerminalLiveApply>,
         Option<BrowserProviderApply>,
@@ -610,14 +633,14 @@ impl ConfigPatcher {
         self.check_conflict().await?;
 
         let latest_json = config_to_json(&config)?;
-        let mut re_patched = latest_json;
+        let mut re_patched = latest_json.clone();
         set_nested_value(&mut re_patched, &request.path, &request.patch)?;
         // Re-validate the value actually being committed. A concurrent
         // writer may have changed the base between the preview snapshot and
         // now, so `re_patched` can be a different document than the one
         // already validated. Without this, an invalid config could be
         // persisted and installed live under concurrency.
-        let final_config = self.validate_candidate(re_patched)?;
+        let final_config = self.validate_candidate(re_patched.clone())?;
         ensure_offline_stt_unchanged(&config.desktop, &final_config.desktop)?;
         let browser_targets = browser_changed_targets(&config, &final_config);
         let browser = if browser_targets.is_empty() {
@@ -628,13 +651,19 @@ impl ConfigPatcher {
         // Commit to disk first; only swap in-memory on success. If the
         // save fails, restore the previous live config so the in-memory
         // state never diverges from what is on disk.
+        if latest_json == re_patched && secrets.is_some() {
+            Self::install_channel_patch_secrets(&mut config, &request.path, secrets)?;
+            return Ok((None, None, browser_targets));
+        }
         let previous = config.clone();
         *config = final_config;
         if let Err(e) = config.save_incremental_to_file(&self.config_path, &[top_section]) {
             *config = previous;
             return Err(e);
         }
+        config.inherit_feishu_intent(&previous);
         discovery_authority::config_replaced(&previous, &config);
+        Self::install_channel_patch_secrets(&mut config, &request.path, secrets)?;
         // Publish terminal intent before readers can observe the committed settings.
         let current = &config.policies.terminal;
         let pending = terminal_patch
@@ -668,6 +697,63 @@ impl ConfigPatcher {
             .expect("prepared Browser intent has a source")
             .runtime()
             .submit_reconcile(desired)
+    }
+
+    fn install_channel_patch_secrets(
+        config: &mut Config,
+        path: &str,
+        secrets: Option<(
+            &crate::gateway::security::SharedTokenManager,
+            &[crate::gateway::handlers::channel::ChannelSecret],
+        )>,
+    ) -> Result<()> {
+        let Some((vault, secrets)) = secrets else {
+            return Ok(());
+        };
+        vault
+            .store_secret_batch(
+                secrets
+                    .iter()
+                    .map(|secret| (secret.key.as_str(), secret.value.as_str())),
+            )
+            .map_err(|_| {
+                AlephError::invalid_config("Config applied, but channel credential storage failed")
+            })?;
+        if let Some(id) = path.strip_prefix("channels.") {
+            if config
+                .channels
+                .get(id)
+                .and_then(|value| crate::ChannelInstanceConfig::declared_type(id, value))
+                == Some("feishu")
+            {
+                config.advance_feishu_activation(id);
+            }
+        }
+        Ok(())
+    }
+
+    async fn reconcile_computer_use(
+        &self,
+        path: &str,
+        applied: &mut Vec<&'static str>,
+        warnings: &mut Vec<String>,
+    ) {
+        use crate::config::live_apply::{COMPUTER_USE_TARGET, reconcile_computer_use};
+        if !dotted_prefix_matches(path, COMPUTER_USE_TARGET)
+            && !dotted_prefix_matches(COMPUTER_USE_TARGET, path)
+        {
+            return;
+        }
+        let desired = self.config.read().await.policies.computer_use.clone();
+        match reconcile_computer_use(&desired).await {
+            Ok(true) => applied.push(COMPUTER_USE_TARGET),
+            Ok(false) => warnings.push(
+                "Computer Use intent persisted but was not applied to the running provider".into(),
+            ),
+            Err(error) => warnings.push(format!(
+                "Computer Use intent persisted but live reconciliation failed: {error}"
+            )),
+        }
     }
 
     fn submit_terminal_intent(&self, terminal: &TerminalConfig) -> TerminalLiveApply {
@@ -900,6 +986,7 @@ impl ConfigPatcher {
                 *config = previous;
                 return Err(e);
             }
+            config.inherit_feishu_intent(&previous);
             discovery_authority::config_replaced(&previous, &config);
             let before = &previous.policies.terminal;
             let after = &config.policies.terminal;
@@ -947,6 +1034,8 @@ impl ConfigPatcher {
             });
             browser_landed(browser, browser_targets, &mut live_applied, &mut warnings).await;
             self.apply_skills_provider("skills", &mut live_applied, &mut warnings)
+                .await;
+            self.reconcile_computer_use("policies.computer_use", &mut live_applied, &mut warnings)
                 .await;
             let complete = live_targets
                 .iter()
@@ -1459,8 +1548,8 @@ mod tests {
     // Integration tests — full ConfigPatcher pipeline
     // =========================================================================
 
-    use crate::config::backup::ConfigBackup;
     use crate::config::Config;
+    use crate::config::backup::ConfigBackup;
     use crate::sync_primitives::Arc;
     use tempfile::TempDir;
 
@@ -1595,10 +1684,12 @@ mod tests {
             dry_run: false,
         };
         let before = std::fs::read(&config_path).unwrap();
-        assert!(patcher
-            .apply(patch(json!({"provider_revision": "missing"})))
-            .await
-            .is_err());
+        assert!(
+            patcher
+                .apply(patch(json!({"provider_revision": "missing"})))
+                .await
+                .is_err()
+        );
         assert_eq!(std::fs::read(&config_path).unwrap(), before);
         assert_eq!(runtime.snapshot().state, ProviderState::Cold);
         assert_eq!(runtime.snapshot().generation, 0);
@@ -1610,15 +1701,19 @@ mod tests {
         assert_eq!(result.live_applied, vec![BROWSER_POLICY_TARGET]);
         assert_eq!(runtime.snapshot().state, ProviderState::Disabled);
         assert_eq!(runtime.snapshot().generation, 0);
-        assert!(std::fs::read_to_string(&config_path)
-            .unwrap()
-            .contains("enabled = false"));
-        assert!(patcher
-            .apply(patch(json!({"enabled": false})))
-            .await
-            .unwrap()
-            .live_applied
-            .is_empty());
+        assert!(
+            std::fs::read_to_string(&config_path)
+                .unwrap()
+                .contains("enabled = false")
+        );
+        assert!(
+            patcher
+                .apply(patch(json!({"enabled": false})))
+                .await
+                .unwrap()
+                .live_applied
+                .is_empty()
+        );
 
         let result = patcher.rollback(None, false).await.unwrap();
         assert!(result.live_applied.contains(&BROWSER_POLICY_TARGET));
@@ -1678,6 +1773,46 @@ mod tests {
         // But the file on disk must NOT have changed
         let after = tokio::fs::read_to_string(&config_path).await.unwrap();
         assert_eq!(before, after, "File should be unchanged after dry_run");
+    }
+
+    #[tokio::test]
+    async fn computer_use_live_apply_patch_preserves_unavailable_desired_intent() {
+        let tmp = TempDir::new().unwrap();
+        let (patcher, path, _) = setup_patcher(&tmp);
+        patcher.record_mtime().await;
+        let request = || PatchRequest {
+            path: "policies.computer_use".into(),
+            patch: json!({"enabled": true, "provider_revision": "missing"}),
+            health_check: false,
+            dry_run: false,
+        };
+        let result = patcher.apply(request()).await.unwrap();
+        assert!(result.success);
+        assert!(!result.live_applied.contains(&"policies.computer_use"));
+        assert!(
+            result
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("Computer Use"))
+        );
+        assert_eq!(
+            Config::load_from_file(&path)
+                .unwrap()
+                .policies
+                .computer_use
+                .provider_revision
+                .as_deref(),
+            Some("missing")
+        );
+        let retry = patcher.apply(request()).await.unwrap();
+        assert!(retry.diff.is_empty());
+        assert!(!retry.live_applied.contains(&"policies.computer_use"));
+        assert!(
+            retry
+                .warnings
+                .iter()
+                .any(|warning| warning.contains("Computer Use"))
+        );
     }
 
     #[tokio::test]
@@ -1766,14 +1901,18 @@ mod tests {
         patcher.backup.create_snapshot(&previous_file).unwrap();
 
         let preview = patcher.rollback(None, true).await.unwrap();
-        assert!(preview
-            .diff
-            .iter()
-            .any(|entry| entry.path == "desktop.allow_global_pointer"));
-        assert!(preview
-            .diff
-            .iter()
-            .all(|entry| !entry.path.starts_with("desktop.offline_stt")));
+        assert!(
+            preview
+                .diff
+                .iter()
+                .any(|entry| entry.path == "desktop.allow_global_pointer")
+        );
+        assert!(
+            preview
+                .diff
+                .iter()
+                .all(|entry| !entry.path.starts_with("desktop.offline_stt"))
+        );
         patcher.rollback(None, false).await.unwrap();
         let desktop = Config::load_from_file(&config_path).unwrap().desktop;
         assert!(desktop.allow_global_pointer);
@@ -1796,14 +1935,18 @@ mod tests {
         *patcher.config.write().await = running;
 
         let preview = patcher.rollback(None, true).await.unwrap();
-        assert!(preview
-            .diff
-            .iter()
-            .any(|entry| entry.path == "desktop.allow_global_pointer"));
-        assert!(preview
-            .diff
-            .iter()
-            .all(|entry| !entry.path.starts_with("desktop.offline_stt")));
+        assert!(
+            preview
+                .diff
+                .iter()
+                .any(|entry| entry.path == "desktop.allow_global_pointer")
+        );
+        assert!(
+            preview
+                .diff
+                .iter()
+                .all(|entry| !entry.path.starts_with("desktop.offline_stt"))
+        );
         patcher.rollback(None, false).await.unwrap();
         let desktop = Config::load_from_file(&config_path).unwrap().desktop;
         assert!(desktop.allow_global_pointer);
@@ -1826,14 +1969,18 @@ mod tests {
         let snapshot = patcher.backup.create_snapshot(&previous_file).unwrap();
 
         let preview = patcher.rollback(None, true).await.unwrap();
-        assert!(preview
-            .diff
-            .iter()
-            .any(|entry| entry.path == "desktop.allow_global_pointer"));
-        assert!(preview
-            .diff
-            .iter()
-            .all(|entry| !entry.path.starts_with("desktop.offline_stt")));
+        assert!(
+            preview
+                .diff
+                .iter()
+                .any(|entry| entry.path == "desktop.allow_global_pointer")
+        );
+        assert!(
+            preview
+                .diff
+                .iter()
+                .all(|entry| !entry.path.starts_with("desktop.offline_stt"))
+        );
         patcher.rollback(None, false).await.unwrap();
         let desktop = Config::load_from_file(&config_path).unwrap().desktop;
         assert!(desktop.allow_global_pointer);

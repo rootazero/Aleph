@@ -173,6 +173,7 @@ pub use crate::config::{
     agent_resolver::{agents_root_for, workspace_root_for, AgentDefinitionResolver, ResolvedAgent},
     backup::ConfigBackup,
     guides::deploy_guides,
+    live_apply::install_computer_use_provider,
     patcher::ConfigPatcher,
     policies::CompressionPolicy,
     types::acp::{AcpAdapterEntry, AcpConfig, AdapterModeSerde, OutputFormatSerde},

@@ -120,6 +120,22 @@ impl SecurityStore {
         .optional()
     }
 
+    /// Serialize a synchronous admission with a linked principal's status update.
+    pub(crate) fn active_user_permit(
+        &self,
+        user_id: &str,
+    ) -> Option<std::sync::MutexGuard<'_, rusqlite::Connection>> {
+        let conn = self.conn.lock().ok()?;
+        let active: bool = conn
+            .query_row(
+                "SELECT status = ?2 FROM users WHERE user_id = ?1",
+                params![user_id, UserStatus::Active.as_str()],
+                |row| row.get(0),
+            )
+            .ok()?;
+        active.then_some(conn)
+    }
+
     pub fn list_users(&self) -> SqliteResult<Vec<UserRecord>> {
         let conn = self.conn.lock().unwrap_or_else(|e| e.into_inner());
         let mut stmt = conn.prepare(

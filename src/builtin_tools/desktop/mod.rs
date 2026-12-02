@@ -9,6 +9,10 @@ mod element_ref;
 mod focus_gate;
 mod gui_locate;
 mod held_inputs;
+
+pub(crate) fn computer_use_session() -> Option<String> {
+    held_inputs::scoped_session_id()
+}
 mod interactable;
 mod native;
 mod native_ref;
@@ -35,7 +39,9 @@ pub use ax::{
     DesktopAxQueryFocusedArgs, DesktopAxQueryTree, DesktopAxQueryTreeArgs, DesktopAxSnapshot,
     DesktopAxSnapshotArgs,
 };
-pub(crate) use element_ref::invalidate_session as invalidate_reference_session;
+pub(crate) use element_ref::{
+    invalidate_session as invalidate_reference_session, unsettled_target_count,
+};
 pub use gui_locate::{DesktopGuiLocate, DesktopGuiLocateArgs};
 pub use perm::{DesktopCheckPermissions, DesktopCheckPermissionsArgs};
 pub use set_of_marks::{DesktopSom, DesktopSomArgs};
@@ -791,6 +797,17 @@ Pythonic action script — UI-TARS-finetuned models can emit `script` containing
         //     host honors the signal, it does not drive a loop.
         if let Some(out) = loop_control_output(&args) {
             return Ok(out);
+        }
+
+        // Target binding and approval cards may read the native desktop. Only
+        // a successful observation may have started this generation already.
+        if args.action != "batch" {
+            let needs_native_target = classify_approval(&args).is_some();
+            if let Err(error) =
+                crate::capability::computer_use::ensure_current_call(needs_native_target).await
+            {
+                return Ok(DesktopOutput::failed(error.to_string()));
+            }
         }
 
         // 1.6 Blocked-app guard: never drive a credential vault. Leaf mutating

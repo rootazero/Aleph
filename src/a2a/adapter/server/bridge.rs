@@ -11,6 +11,8 @@ use std::pin::Pin;
 
 use async_trait::async_trait;
 use futures::{FutureExt, Stream};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::{TaskTracker, task_tracker::TaskTrackerToken};
 use tracing::info;
 
 use crate::a2a::domain::{
@@ -42,6 +44,33 @@ pub struct AgentLoopBridge {
     pub(crate) execution_adapter: Arc<dyn ExecutionAdapter>,
     pub(crate) task_manager: Arc<TaskStore>,
     pub(crate) streaming: Arc<dyn A2AStreamingHandler>,
+    runs: Arc<InboundRuns>,
+}
+
+#[derive(Default)]
+struct InboundRuns {
+    admission: Mutex<()>,
+    tasks: TaskTracker,
+    shutdown: CancellationToken,
+}
+
+impl InboundRuns {
+    fn admit(&self) -> Option<TaskTrackerToken> {
+        let _admission = self
+            .admission
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        (!self.tasks.is_closed()).then(|| self.tasks.token())
+    }
+
+    fn close(&self) {
+        let _admission = self
+            .admission
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        self.tasks.close();
+        self.shutdown.cancel();
+    }
 }
 
 /// Captures the assistant's final text from a run's terminal `RunComplete` event.
@@ -104,7 +133,14 @@ impl AgentLoopBridge {
             execution_adapter,
             task_manager,
             streaming,
+            runs: Arc::new(InboundRuns::default()),
         }
+    }
+
+    /// Withdraw admission, request cancellation, and wait for task and stream cleanup.
+    pub async fn close_and_await(&self) {
+        self.runs.close();
+        self.runs.tasks.wait().await;
     }
 
     /// Build a `RunRequest` for the given task and input text.
@@ -172,9 +208,17 @@ impl AgentLoopBridge {
                 "Message contains no text content".into(),
             ));
         }
+        let Some(tracked) = self.runs.admit() else {
+            let _ = self
+                .finish(&claim, TaskState::Canceled, "A2A is shutting down".into())
+                .await;
+            self.task_manager.release_run(&claim).await;
+            return Err(A2AError::InternalError("A2A is shutting down".into()));
+        };
         let (stream_tx, stream_rx) = tokio::sync::oneshot::channel();
         let bridge = self.clone();
         let handle = tokio::spawn(async move {
+            let _tracked = tracked;
             if subscribe {
                 let stream = bridge.streaming.subscribe_all(&claim.instance_id).await;
                 let _ = stream_tx.send(stream);
@@ -194,6 +238,7 @@ impl AgentLoopBridge {
             }
             let emitter = Arc::new(FinalResponseEmitter::default());
             let execution = async {
+                claim.cancellation.check()?;
                 let agent = bridge.agent_registry.get_default().await.ok_or_else(|| {
                     crate::gateway::execution_engine::ExecutionError::Failed(
                         "No default agent registered".into(),
@@ -218,7 +263,19 @@ impl AgentLoopBridge {
                     )
                     .await
             };
-            let outcome = AssertUnwindSafe(execution).catch_unwind().await;
+            let stop = async {
+                bridge.runs.shutdown.cancelled().await;
+                if claim.cancellation.request().await.is_err() {
+                    tracing::warn!(run_id = %claim.run_id, "A2A shutdown is waiting for run settlement");
+                }
+            };
+            let execution = AssertUnwindSafe(execution).catch_unwind();
+            tokio::pin!(execution);
+            let outcome = tokio::select! {
+                biased;
+                () = stop => execution.await,
+                outcome = &mut execution => outcome,
+            };
             let clarification = claim.cancellation.clarification();
             let (state, text) = match (outcome, clarification) {
                 (Ok(_), Some(question)) => (TaskState::InputRequired, question),
@@ -343,6 +400,7 @@ mod tests {
     struct MockExecutionAdapter {
         should_fail: bool,
         calls: tokio::sync::Mutex<Vec<String>>,
+        wait_for_stop: Option<Arc<tokio::sync::Notify>>,
     }
 
     impl MockExecutionAdapter {
@@ -350,6 +408,7 @@ mod tests {
             Self {
                 should_fail: false,
                 calls: tokio::sync::Mutex::new(Vec::new()),
+                wait_for_stop: None,
             }
         }
 
@@ -357,6 +416,7 @@ mod tests {
             Self {
                 should_fail: true,
                 calls: tokio::sync::Mutex::new(Vec::new()),
+                wait_for_stop: None,
             }
         }
 
@@ -389,6 +449,11 @@ mod tests {
             cancellation: crate::gateway::execution_adapter::ChatRunCancellation,
         ) -> Result<(), ExecutionError> {
             cancellation.check()?;
+            if let Some(entered) = &self.wait_for_stop {
+                entered.notify_one();
+                cancellation.token().cancelled().await;
+                return Err(ExecutionError::Cancelled);
+            }
             self.execute(request, agent, emitter).await
         }
 
@@ -450,6 +515,32 @@ mod tests {
             .claim_legacy(TaskOwner::Loopback, alias, context, None)
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn shutdown_joins_inbound_a2a_runs() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let (_temp, bridge) = make_bridge(MockExecutionAdapter {
+            wait_for_stop: Some(entered.clone()),
+            ..MockExecutionAdapter::succeeding()
+        })
+        .await;
+        let active = claim(&bridge, "active", None).await;
+        let message = A2AMessage::text(A2ARole::User, "execute");
+        let (run, stream) = bridge.start(active, message.clone(), true).await.unwrap();
+        drop(stream);
+        tokio::time::timeout(std::time::Duration::from_secs(5), entered.notified())
+            .await
+            .unwrap();
+        assert!(!run.is_finished());
+        tokio::time::timeout(std::time::Duration::from_secs(5), bridge.close_and_await())
+            .await
+            .unwrap();
+        let terminal = run.await.unwrap().unwrap();
+        assert_eq!(terminal.status.state, TaskState::Canceled);
+        let late = claim(&bridge, "late", None).await;
+        assert!(bridge.handle_message(late, message).await.is_err());
+        assert!(bridge.runs.tasks.is_empty());
     }
 
     #[tokio::test]
