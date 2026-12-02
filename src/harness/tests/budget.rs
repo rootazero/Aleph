@@ -809,7 +809,14 @@ const BUDGETED: [&str; 12] = [
 /// branches return one value, and a halt or veto close-out is one batch. The
 /// surface measures 5359 across the same 12 files. Ratchet down to the
 /// measured value.
-const CEILING: usize = 5359;
+/// 2026-12-03 — Loop core stage 4 and the merge of origin/main 9f6495199.
+/// The stall-watchdog feed becomes `AgentHarness::record_activity`, and
+/// upstream moved the run loop into `crates/aleph-harness-runtime`, driven
+/// through `agent/control.rs`. That file, `agent/phases.rs` and
+/// `agent/remote.rs` sit outside the 12 budgeted files (627 lines); the
+/// 12-file guard reports them. The 12 files measure 5086. Ratchet down to the
+/// measured value.
+const CEILING: usize = 5086;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
