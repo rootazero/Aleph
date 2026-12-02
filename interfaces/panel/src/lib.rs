@@ -454,6 +454,32 @@ pub struct PanelModel;
 
 #[module]
 impl PanelModel {
+    /// Configurable reranking providers published by the shared UI.
+    pub fn reranking_presets() -> JsonValue {
+        json!(shared_ui_logic::reranking::RERANK_PRESETS
+            .iter()
+            .map(|preset| json!({
+                "key": preset.key,
+                "name": preset.name,
+                "endpoint": preset.default_api_base,
+                "model": preset.default_model,
+            }))
+            .collect::<Vec<_>>())
+    }
+
+    /// Configurable Search providers published by the shared protocol.
+    pub fn search_presets() -> JsonValue {
+        let rows: Vec<_> = aleph_protocol::search::CONFIGURABLE_SEARCH_PROVIDERS
+            .iter()
+            .map(|preset| json!({
+                "name": preset.name,
+                "label": preset.display_name,
+                "defaultBaseUrl": preset.default_base_url,
+            }))
+            .collect();
+        json!(rows)
+    }
+
     /// Driver spellings accepted by the Gateway Browser settings handler.
     pub fn browser_drivers() -> Vec<String> {
         aleph_protocol::browser::BROWSER_DRIVER_WIRE.map(str::to_owned).to_vec()

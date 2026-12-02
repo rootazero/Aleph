@@ -329,6 +329,71 @@ async function verifyMcpSettings(page, browser, options) {
   return { route, created: true, updated: true, removed: true, memberDenied: true, legacyAssets: 0 };
 }
 
+async function verifyAcpSettings(page, browser, options) {
+  const route = '/settings/acp/';
+  const canonical = fixture.origin + '/v1/panel/#/settings/acp';
+  const paths = [];
+  page.on('request', request => paths.push(new URL(request.url()).pathname));
+  await page.goto(fixture.origin + route);
+  await page.waitForURL(canonical);
+  const button = name => page.getByRole('button', { name, exact: true });
+  const field = name => page.getByLabel(name, { exact: true });
+  const id = 'nsh-acp-fixture';
+  const row = button('Open ACP harness ' + id);
+  await button('New ACP harness').click();
+  await field('Harness ID').fill(id);
+  await field('Display name').fill('ACP fixture');
+  await field('Executable').fill('/usr/bin/true');
+  await button('Save ACP harness').click();
+  await row.click();
+  await expect(field('Display name')).toHaveValue('ACP fixture');
+  await button('Test saved harness').click();
+  await expect(page.getByText(/Harness 'nsh-acp-fixture' is available/)).toBeVisible();
+  await field('Timeout in seconds').fill('43');
+  await button('Save ACP harness').click();
+  await expect(button('New ACP harness')).toBeEnabled();
+  await page.reload();
+  await row.click();
+  await expect(field('Timeout in seconds')).toHaveValue('43');
+  await button('Remove ACP harness').click();
+  await button('Cancel removal').click();
+  await expect(row).toBeVisible();
+  await button('Remove ACP harness').click();
+  await button('Confirm removal').click();
+  await expect(row).toHaveCount(0);
+  await page.reload();
+  await expect(button('New ACP harness')).toBeEnabled();
+  await expect(row).toHaveCount(0);
+  assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+  assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
+  const memberContext = await browser.newContext(options);
+  try {
+    const member = await openBookmark(memberContext, fixture.legacy);
+    assert.equal(member.status, 204);
+    const denialCodes = [];
+    member.page.on('websocket', socket => {
+      const requests = new Set();
+      socket.on('framesent', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const request = JSON.parse(payload.subarray(4));
+        if (request.method === 'config.get' && request.params?.section === 'acp') requests.add(request.id);
+      });
+      socket.on('framereceived', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const reply = JSON.parse(payload.subarray(4));
+        if (requests.delete(reply.id) && reply.error) denialCodes.push(reply.error.code);
+      });
+    });
+    await member.page.goto(fixture.origin + route);
+    await member.page.waitForURL(canonical);
+    await expect.poll(() => denialCodes.length).toBe(1);
+    await expect(member.page.getByRole('button', { name: 'New ACP harness' })).toHaveCount(0);
+  } finally {
+    await memberContext.close();
+  }
+  return { route, created: true, probe: true, updated: true, removed: true, memberDenied: true, legacyAssets: 0 };
+}
+
 async function verifyNetworkSettings(page) {
   const route = '/settings/network/';
   const calls = [];
@@ -445,6 +510,138 @@ async function verifyGeneralSettings(page) {
   return { savedLocale: 'zh', reload, visibleAfterRefresh: true, legacyAssets: 0 };
 }
 
+async function verifySearchSettings(page) {
+  const legacyAssets = [];
+  page.on('request', request => {
+    if (/aleph_panel(?:_bg)?\.(js|wasm)/.test(new URL(request.url()).pathname)) legacyAssets.push(request.url());
+  });
+  await page.goto(new URL('/settings/search/', page.url()).href);
+  await page.waitForURL(url => url.pathname === '/v1/panel/' && url.hash === '#/settings/search');
+  const button = name => page.getByRole('button', { name, exact: true });
+  await expect(page.getByText('Search providers', { exact: true })).toBeVisible();
+  await expect(page.getByText('URL Fetch providers', { exact: true })).toBeVisible();
+  const timeout = page.getByRole('textbox', { name: 'Search timeout (seconds)' });
+  await expect(timeout).not.toHaveValue('');
+  await timeout.fill('23');
+  await button('Save search configuration').click();
+  await expect(page.getByText(/Search configuration saved/)).toBeVisible();
+  await button('Add Crawl4AI').click();
+  await page.getByRole('textbox', { name: 'Fetch base URL' }).fill('http://127.0.0.1:65534');
+  await button('Save Fetch provider').click();
+  await expect(page.getByText('Fetch provider saved.', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(timeout).toHaveValue('23');
+  await button('Edit Fetch provider crawl4ai').click();
+  await expect(page.getByRole('textbox', { name: 'Fetch base URL' })).toHaveValue('http://127.0.0.1:65534');
+  assert.deepEqual(legacyAssets, []);
+  return { searchTimeout: 23, fetchProvider: 'crawl4ai', visibleAfterRefresh: true, legacyAssets: 0 };
+}
+
+async function verifyRerankingSettings(page, endpoint) {
+  const paths = [];
+  page.on('request', request => paths.push(new URL(request.url()).pathname));
+  await page.goto(new URL('/settings/reranking-providers/', page.url()).href);
+  await page.waitForURL(url => url.pathname === '/v1/panel/' && url.hash === '#/settings/reranking-providers');
+  const button = name => page.getByRole('button', { name, exact: true });
+  const field = name => page.getByRole('textbox', { name, exact: true });
+  await button('vLLM').click();
+  await field('Reranking endpoint').fill(endpoint);
+  await field('Reranking models').fill('fixture-ranker');
+  await field('Reranking timeout').fill('1234');
+  await expect(button('Test reranking connection')).toBeDisabled();
+  await button('Save reranking settings').click();
+  await expect(page.getByText('Reranking settings saved.', { exact: true })).toBeVisible();
+  await button('Test reranking connection').click();
+  await expect(page.getByText('Reranking connection verified.', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Verified', { exact: true })).toBeVisible();
+  await expect(field('Reranking endpoint')).toHaveValue(endpoint);
+  await expect(field('Reranking models')).toHaveValue('fixture-ranker');
+  await expect(field('Reranking timeout')).toHaveValue('1234');
+  assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+  assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
+  return { provider: 'vllm', timeout: 1234, verified: true, visibleAfterRefresh: true, legacyAssets: 0 };
+}
+
+async function verifyGenerationSettings(page, endpoint) {
+  const paths = [];
+  page.on('request', request => paths.push(new URL(request.url()).pathname));
+  await page.goto(new URL('/settings/generation-providers/', page.url()).href);
+  await page.waitForURL(url => url.pathname === '/v1/panel/' && url.hash === '#/settings/generation-providers');
+  const button = name => page.getByRole('button', { name, exact: true });
+  const field = name => page.getByRole('textbox', { name, exact: true });
+  await expect(page.getByText('Provider catalogue', { exact: true })).toBeVisible();
+  await field('Generation background threshold').fill('73');
+  await button('Save generated media settings').click();
+  await expect(page.getByText('Generated media settings saved.', { exact: true })).toBeVisible();
+  await button('Add custom generation provider').click();
+  await field('Generation provider name').fill('retirement-generation');
+  await field('Generation provider type').fill('openai');
+  await field('Generation API base URL').fill(endpoint);
+  await field('Generation models').fill('fixture-image');
+  await field('Generation timeout').fill('15');
+  await page.getByLabel('Generation API key', { exact: true }).fill('fixture-generation-key');
+  await button('Save generation provider').click();
+  await expect(page.getByText('Generation provider saved.', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(field('Generation background threshold')).toHaveValue('73');
+  await button('Edit generation provider retirement-generation').click();
+  await expect(field('Generation models')).toHaveValue('fixture-image');
+  await expect(page.getByLabel('Generation API key', { exact: true })).toHaveValue('');
+  await button('Test generation connection').click();
+  await expect(page.getByText('Verified', { exact: true })).toBeVisible();
+  await button('Remove generation provider').click();
+  await button('Cancel removal').click();
+  await expect(button('Edit generation provider retirement-generation')).toBeVisible();
+  await button('Remove generation provider').click();
+  await button('Confirm generation provider removal').click();
+  await expect(page.getByText('Generation provider removed.', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Provider catalogue', { exact: true })).toBeVisible();
+  await expect(button('Edit generation provider retirement-generation')).toHaveCount(0);
+  assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+  assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
+  return { backgroundThreshold: 73, credentialsVerified: true, persistedThenRemoved: true, legacyAssets: 0 };
+}
+
+async function verifyPolicies(page, browser, options) {
+  const route = '/settings/policies/';
+  const canonical = `${fixture.origin}/v1/panel/#/settings/policies`;
+  const legacy = [];
+  page.on('request', request => {
+    const pathname = new URL(request.url()).pathname;
+    if (/aleph_panel|leptos|trunk/i.test(pathname)) legacy.push(pathname);
+  });
+  await page.goto(`${fixture.origin}${route}`);
+  await page.waitForURL(canonical);
+  const button = name => page.getByRole('button', { name, exact: true });
+  await button('Tier full').click();
+  await expect(button('Confirm Full tier')).toBeVisible();
+  await button('Cancel tier change').click();
+  await expect(button('Confirm Full tier')).toHaveCount(0);
+  await button('Mode chat').click();
+  await expect(page.getByText('Usage mode: chat', { exact: true })).toBeVisible();
+  await button('Default ask').click();
+  await button('Save tool permissions').click();
+  await expect(page.getByText('Policies saved.', { exact: true })).toBeVisible();
+  await page.reload();
+  await expect(page.getByText('Default tool permission: ask', { exact: true })).toBeVisible();
+  await expect(page.getByText('Usage mode: chat', { exact: true })).toBeVisible();
+  assert.deepEqual(legacy, []);
+  const memberContext = await browser.newContext(options);
+  try {
+    const member = await openBookmark(memberContext, fixture.legacy);
+    assert.equal(member.status, 204);
+    await member.page.goto(`${fixture.origin}${route}`);
+    await member.page.waitForURL(canonical);
+    await expect(member.page.getByText('Only administrators can change policies.', { exact: true })).toBeVisible();
+    await expect(member.page.getByRole('button', { name: 'Save tool permissions' })).toHaveCount(0);
+  } finally {
+    await memberContext.close();
+  }
+  return { route, defaultPermission: 'ask', mode: 'chat', fullCancelled: true, memberReadOnly: true, legacyAssets: 0 };
+}
+
 async function verifyPhoneAlerts(page) {
   const legacy = [];
   const pending = [];
@@ -523,16 +720,21 @@ async function verifyPhoneAlerts(page) {
       }, null, 2));
       return;
     }
-    if (fixture.primaryBookmark || fixture.phoneAlerts || fixture.generalSettings || fixture.networkSettings || fixture.browserSettings || fixture.workspaceSettings || fixture.mcpSettings) {
+    if (fixture.primaryBookmark || fixture.phoneAlerts || fixture.generalSettings || fixture.networkSettings || fixture.browserSettings || fixture.workspaceSettings || fixture.mcpSettings || fixture.acpSettings || fixture.searchSettings || fixture.rerankingUrl || fixture.generationUrl || fixture.policies) {
       try {
         let report;
         if (fixture.primaryBookmark) report = { bookmark: await verifyPrimaryBookmark(first.page, fixture.primaryBookmark) };
-        else if (fixture.generalSettings) report = { general: await verifyGeneralSettings(first.page) };
+        else if (fixture.phoneAlerts) report = { alerts: await verifyPhoneAlerts(first.page) };
         else if (fixture.networkSettings) report = { network: await verifyNetworkSettings(first.page) };
         else if (fixture.browserSettings) report = { browser: await verifyBrowserSettings(first.page) };
         else if (fixture.workspaceSettings) report = { workspaces: await verifyWorkspaceSettings(first.page, browser, options) };
         else if (fixture.mcpSettings) report = { mcp: await verifyMcpSettings(first.page, browser, options) };
-        else report = { alerts: await verifyPhoneAlerts(first.page) };
+        else if (fixture.acpSettings) report = { acp: await verifyAcpSettings(first.page, browser, options) };
+        else if (fixture.searchSettings) report = { search: await verifySearchSettings(first.page) };
+        else if (fixture.rerankingUrl) report = { reranking: await verifyRerankingSettings(first.page, fixture.rerankingUrl) };
+        else if (fixture.generationUrl) report = { generation: await verifyGenerationSettings(first.page, fixture.generationUrl) };
+        else if (fixture.policies) report = { policies: await verifyPolicies(first.page, browser, options) };
+        else report = { general: await verifyGeneralSettings(first.page) };
         fs.writeFileSync(path.join(fixture.out, 'report.json'), JSON.stringify({
           width: fixture.width, transport: fixture.transport, ...report,
         }, null, 2));

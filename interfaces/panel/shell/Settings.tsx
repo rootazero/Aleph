@@ -10,6 +10,11 @@ import { GatewayExecution } from "./GatewayExecution";
 import { GatewayGeneral } from "./GatewayGeneral";
 import { GatewayNetwork } from "./GatewayNetwork";
 import { GatewayMcp } from "./GatewayMcp";
+import { GatewayAcp } from "./GatewayAcp";
+import { GatewaySearch } from "./GatewaySearch";
+import { GatewayReranking } from "./GatewayReranking";
+import { GatewayGeneration } from "./GatewayGeneration";
+import { GatewayPolicies } from "./GatewayPolicies";
 import { GatewayWorkspaces } from "./GatewayWorkspaces";
 import { GatewayPlugins } from "./GatewayPlugins";
 import { GatewaySkills } from "./GatewaySkills";
@@ -91,7 +96,7 @@ const AXES: Axis[] = [
   },
 ];
 
-const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "plugins"] as const;
+const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "plugins"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export function isSettingsSection(value: unknown): value is SettingsSection {
@@ -117,6 +122,11 @@ export function Settings(props: {
   const workspacesOpen = signal(false);
   const mcpOpen = signal(false);
   const pluginsOpen = signal(false);
+  const acpOpen = signal(false);
+  const searchOpen = signal(false);
+  const rerankingOpen = signal(false);
+  const generationOpen = signal(false);
+  const policiesOpen = signal(false);
   cleanup(() => sdk?.dispose());
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const shows = (section: SettingsSection) => props.section() === "all" || props.section() === section;
@@ -148,6 +158,42 @@ export function Settings(props: {
         </If>
         <If when={sdk && (props.section() === "mcp" || (props.section() === "all" && mcpOpen()))}>
           {() => sdk && <GatewayMcp sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => acpOpen.set(!acpOpen())}><Text>{acpOpen() ? "Close ACP settings" : "Open ACP settings"}</Text></Button>
+        </If>
+        <If when={sdk && (props.section() === "acp" || (props.section() === "all" && acpOpen()))}>
+          {() => sdk && <GatewayAcp sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => searchOpen.set(!searchOpen())}><Text>{searchOpen() ? "Close Search settings" : "Open Search settings"}</Text></Button>
+        </If>
+        <If when={sdk && (props.section() === "search" || (props.section() === "all" && searchOpen()))}>
+          {() => sdk && <GatewaySearch sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => rerankingOpen.set(!rerankingOpen())}>
+            <Text>{rerankingOpen() ? "Close reranking settings" : "Open reranking settings"}</Text>
+          </Button>
+        </If>
+        <If when={sdk && (props.section() === "reranking-providers" || (props.section() === "all" && rerankingOpen()))}>
+          {() => sdk && <GatewayReranking sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => generationOpen.set(!generationOpen())}>
+            <Text>{generationOpen() ? "Close generation settings" : "Open generation settings"}</Text>
+          </Button>
+        </If>
+        <If when={sdk && (props.section() === "generation-providers" || (props.section() === "all" && generationOpen()))}>
+          {() => sdk && <GatewayGeneration sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => policiesOpen.set(!policiesOpen())}>
+            <Text>{policiesOpen() ? "Close policies" : "Open policies"}</Text>
+          </Button>
+        </If>
+        <If when={sdk && (props.section() === "policies" || (props.section() === "all" && policiesOpen()))}>
+          {() => sdk && <GatewayPolicies sdk={sdk} />}
         </If>
         <If when={shows("appearance")}>
           <Text class="text-lg text-foreground">Appearance</Text>

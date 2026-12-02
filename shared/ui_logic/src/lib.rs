@@ -4,6 +4,7 @@ pub mod canvas_ops;
 pub mod connection;
 pub mod markdown_stream;
 pub mod nebula;
+pub mod reranking;
 #[cfg(feature = "panel")]
 pub mod panel;
 pub mod prefs;

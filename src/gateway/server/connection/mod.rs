@@ -262,6 +262,35 @@ pub(super) const V1_METHODS: &[&str] = &[
     "canvas.apply",
     "chat.models.list",
     "config.get_tool_permissions",
+    "generation_config.get",
+    "generation_config.update",
+    "generation_providers.list",
+    "generation_providers.list_presets",
+    "generation_providers.get",
+    "generation_providers.create",
+    "generation_providers.update",
+    "generation_providers.delete",
+    "generation_providers.setDefault",
+    "generation_providers.test",
+    "generation_providers.voices",
+    "rerank_config.get",
+    "rerank_config.update",
+    "rerank_config.test",
+    "search_config.get",
+    "search_config.update",
+    "search_config.test",
+    "search_config.deleteBackend",
+    "fetch_config.get",
+    "fetch_config.update",
+    "fetch_config.test",
+    "acp.list",
+    "acp.get",
+    "acp.create",
+    "acp.update",
+    "acp.delete",
+    "acp.test",
+    "agents.tools_schema",
+    "config.update_tool_permissions",
     "sessions.patch",
     "chat.send",
     "chat.abort",
@@ -286,6 +315,39 @@ pub(super) const V1_METHODS: &[&str] = &[
 
 pub(super) fn v1_mounted(method: &str) -> bool {
     V1_METHODS.contains(&method)
+}
+
+fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> bool {
+    use serde_json::Value;
+
+    match request.method.as_str() {
+        "config.get" => request.params.as_ref().is_some_and(|params| {
+            params.get("section").and_then(Value::as_str) == Some("acp")
+        }),
+        "config.patch" => request.params.as_ref().is_some_and(|params| {
+            let Some(path) = params.get("path").and_then(Value::as_str) else { return false };
+            let Some(patch) = params.get("patch").and_then(Value::as_object) else { return false };
+            path == "acp" && patch.len() == 1 && patch.get("enabled").is_some_and(Value::is_boolean)
+        }),
+        method => v1_mounted(method),
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn v1_config_requests_are_scoped_to_panel_settings() {
+    use crate::gateway::protocol::JsonRpcRequest;
+    use serde_json::json;
+
+    let mounted = |method, params| v1_request_mounted(&JsonRpcRequest::notification(method, params));
+    assert!(mounted("config.get", Some(json!({"section": "acp"}))));
+    assert!(!mounted("config.get", None));
+    assert!(!mounted("config.get", Some(json!({"section": "providers"}))));
+    assert!(mounted("config.patch", Some(json!({"path": "acp", "patch": {"enabled": false}}))));
+    assert!(!mounted("config.patch", Some(json!({"path": "acp.adapters", "patch": {"enabled": false}}))));
+    assert!(!mounted("config.patch", Some(json!({"path": "acp", "patch": {"enabled": false, "adapters": {}}}))));
+    assert!(!mounted("config.patch", Some(json!({"path": "acp", "patch": {"enabled": "false"}}))));
+    assert!(!mounted("config.get", Some(json!({"section": "channels"}))));
 }
 
 /// The optional `system.hello` features both v1 entries implement. Granted

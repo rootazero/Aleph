@@ -1,17 +1,53 @@
 import argparse
 import base64
-from contextlib import closing
+from contextlib import closing, contextmanager, nullcontext
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
 import json
 import os
 from pathlib import Path
 import signal
-import tomllib
 import sqlite3
 import subprocess
 import tempfile
+from threading import Thread
+import tomllib
 
 from run import Gateway, fixture_port, pairing_ticket, start_reverse_proxy, stop, write_config
+
+
+@contextmanager
+def provider_fixture():
+    requests = []
+
+    class Endpoint(BaseHTTPRequestHandler):
+        def log_message(self, *_args):
+            pass
+
+        def reply_json(self, encoded):
+            self.send_response(200)
+            self.send_header('Content-Type', 'application/json')
+            self.send_header('Content-Length', str(len(encoded)))
+            self.end_headers()
+            self.wfile.write(encoded)
+
+        def do_POST(self):
+            payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            requests.append((self.path, payload.get('model'), len(payload.get('documents', []))))
+            self.reply_json(b'{"results":[{"index":0,"relevance_score":0.8}]}')
+
+        def do_GET(self):
+            requests.append((self.path, self.headers.get('Authorization') == 'Bearer fixture-generation-key'))
+            self.reply_json(b'{"data":[]}')
+
+    with HTTPServer(('127.0.0.1', 0), Endpoint) as server:
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            yield (f'http://127.0.0.1:{server.server_port}/v1', requests)
+        finally:
+            server.shutdown()
+            worker.join()
 
 
 def main():
@@ -31,13 +67,19 @@ def main():
     scenarios.add_argument('--browser-settings', action='store_true')
     scenarios.add_argument('--workspace-settings', action='store_true')
     scenarios.add_argument('--mcp-settings', action='store_true')
+    scenarios.add_argument('--acp-settings', action='store_true')
+    scenarios.add_argument('--search-settings', action='store_true')
+    scenarios.add_argument('--reranking-settings', action='store_true')
+    scenarios.add_argument('--generation-settings', action='store_true')
+    scenarios.add_argument('--policies', action='store_true')
     scenarios.add_argument('--primary-bookmark',
                            choices=('/agents/', '/chat/', '/dashboard/', '/projects/', '/settings/', '/teams/'))
     args = parser.parse_args()
     server, web, out = (path.resolve() for path in (args.server, args.web, args.out))
     out.mkdir(parents=True)
     proxy_exit = 0
-    with tempfile.TemporaryDirectory(prefix='aleph-bookmark-handoff-') as temporary:
+    external = provider_fixture() if args.reranking_settings or args.generation_settings else nullcontext((None, []))
+    with tempfile.TemporaryDirectory(prefix='aleph-bookmark-handoff-') as temporary, external as (provider_url, provider_requests):
         root = Path(temporary)
         home, aleph = root / 'home', root / 'aleph'
         for path in (home, aleph):
@@ -48,13 +90,18 @@ def main():
                      preview_bookmarks=bool(args.dashboard_bookmarks or args.phone_alerts
                                             or args.primary_bookmark or args.general_settings
                                             or args.network_settings or args.browser_settings
-                                            or args.workspace_settings or args.mcp_settings))
+                                            or args.workspace_settings or args.mcp_settings
+                                            or args.acp_settings or args.search_settings
+                                            or args.reranking_settings or args.generation_settings or args.policies))
         config = aleph / 'config.toml'
         if not args.external_assets:
             config.write_text(''.join(line for line in config.read_text().splitlines(keepends=True)
                                       if not line.startswith('panel_web_dir =')))
         if args.general_settings:
             config.write_text(config.read_text() + '\n[general]\nlanguage = "en"\n')
+        if args.acp_settings:
+            config.write_text(config.read_text().replace('[acp]\nenabled = false',
+                                                         '[acp]\nenabled = true', 1))
         with (out / 'gateway.log').open('w') as log:
             gateway = Gateway(server, root, env, port, log)
             proxy = None
@@ -88,6 +135,11 @@ def main():
                     'browserSettings': args.browser_settings,
                     'workspaceSettings': args.workspace_settings,
                     'mcpSettings': args.mcp_settings,
+                    'acpSettings': args.acp_settings,
+                    'searchSettings': args.search_settings,
+                    'rerankingUrl': provider_url if args.reranking_settings else None,
+                    'generationUrl': provider_url if args.generation_settings else None,
+                    'policies': args.policies,
                     'primaryBookmark': args.primary_bookmark,
                 }
                 subprocess.run(['node', str(Path(__file__).with_suffix('.cjs'))], input=json.dumps(fixture),
@@ -99,6 +151,30 @@ def main():
                         assert general['language'] == 'zh'
                     else:
                         assert general['browser']['playwright_cli']['nav_timeout_secs'] == 43
+                if args.search_settings:
+                    with config.open('rb') as saved:
+                        persisted = tomllib.load(saved)
+                    assert persisted['search']['timeout_seconds'] == 23
+                    assert persisted['fetch']['backends']['crawl4ai']['base_url'] == 'http://127.0.0.1:65534'
+                if args.reranking_settings:
+                    with config.open('rb') as saved:
+                        persisted_reranking = tomllib.load(saved)['memory']['rerank']
+                    assert persisted_reranking['provider'] == 'vllm'
+                    assert persisted_reranking['api_base'] == provider_url
+                    assert persisted_reranking['timeout_ms'] == 1234
+                    assert persisted_reranking['verified'] is True
+                    assert provider_requests == [('/v1/rerank', 'fixture-ranker', 3)]
+                if args.generation_settings:
+                    with config.open('rb') as saved:
+                        persisted_generation = tomllib.load(saved)['generation']
+                    assert persisted_generation['background_task_threshold_seconds'] == 73
+                    assert 'retirement-generation' not in persisted_generation.get('image_providers', {})
+                    assert provider_requests == [('/v1/models', True)]
+                if args.policies:
+                    with config.open('rb') as saved:
+                        persisted_policies = tomllib.load(saved)['policies']
+                    assert persisted_policies['tool_permissions']['default'] == 'ask'
+                    assert persisted_policies['mode'] == 'chat'
             finally:
                 if proxy is not None:
                     proxy_exit = stop(proxy)
