@@ -8,9 +8,7 @@
 use crate::extension::effects::async_disposer;
 use crate::sync_primitives::Arc;
 
-#[cfg(test)]
-use crate::mcp::McpClient;
-use crate::mcp::{manager::McpConnection, McpTool};
+use crate::mcp::{manager::McpBinding, McpTool};
 use crate::tool_metadata::ToolCatalog;
 use crate::tools::descriptor::ToolCapabilityDescriptor;
 use crate::tools::handlers::mcp::McpHandler;
@@ -59,8 +57,7 @@ fn unusable_tool_schema_reason(schema: &Value) -> Option<&'static str> {
 /// [`McpServerProbe`] per qualified name so the `<tool_runtime_state>` block
 /// can surface a "server transport down" hint to the LLM.
 ///
-/// Should be invoked *after* a successful `McpClient::start_external_server`
-/// or `start_remote_server` for the matching `server_id`. Safe to call
+/// Uses a catalog from the ready binding for the matching `server_id`. Safe to call
 /// repeatedly — collisions log a warning and are skipped. Returns the list of
 /// qualified names that were newly registered.
 ///
@@ -75,32 +72,10 @@ fn unusable_tool_schema_reason(schema: &Value) -> Option<&'static str> {
 /// `timeout_seconds` is the server config's request timeout (`None` = the
 /// client's own default). Each handler declares it as its wall-clock budget so
 /// the harness cannot preempt a call the MCP client would have returned.
-#[cfg(test)]
-pub async fn register_mcp_tools(
-    registry: &ToolHandlerRegistry,
-    tool_catalog: Option<&Arc<ToolCatalog>>,
-    client: Arc<McpClient>,
-    server_id: &str,
-    tools: &[McpTool],
-    timeout_seconds: Option<u64>,
-    scope: &mut ToolRegistrationScope,
-) -> Vec<String> {
-    register_mcp_binding_tools(
-        registry,
-        tool_catalog,
-        McpConnection::Legacy(client),
-        server_id,
-        tools,
-        timeout_seconds,
-        scope,
-    )
-    .await
-}
-
 pub(crate) async fn register_mcp_binding_tools(
     registry: &ToolHandlerRegistry,
     tool_catalog: Option<&Arc<ToolCatalog>>,
-    binding: McpConnection,
+    binding: McpBinding,
     server_id: &str,
     tools: &[McpTool],
     timeout_seconds: Option<u64>,
@@ -262,6 +237,7 @@ pub async fn unregister_mcp_tools(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mcp::manager::test_support::unready_binding;
     use crate::tool_metadata::{ToolSource as CatalogToolSource, UnifiedTool};
     use serde_json::json;
 
@@ -288,11 +264,10 @@ mod tests {
         // the registry key must be the provider-safe `server__tool`, not
         // the colon-bearing double prefix `server__server:tool`.
         let reg = ToolHandlerRegistry::new();
-        let client = Arc::new(McpClient::new());
-        let names = register_mcp_tools(
+        let names = register_mcp_binding_tools(
             &reg,
             None,
-            client,
+            unready_binding("github"),
             "github",
             &[tool("github:create_issue", "d")],
             None,
@@ -306,13 +281,21 @@ mod tests {
     #[tokio::test]
     async fn register_mcp_tools_carries_annotation_flags_into_definition() {
         let reg = ToolHandlerRegistry::new();
-        let client = Arc::new(McpClient::new());
         let mut ro = tool("list_items", "d");
         ro.read_only = true;
         ro.idempotent = true;
         let mut boom = tool("delete_item", "d");
         boom.requires_confirmation = true;
-        register_mcp_tools(&reg, None, client, "srv", &[ro, boom], None, &mut scope()).await;
+        register_mcp_binding_tools(
+            &reg,
+            None,
+            unready_binding("srv"),
+            "srv",
+            &[ro, boom],
+            None,
+            &mut scope(),
+        )
+        .await;
         let snap = reg.snapshot();
         let ro_def = snap.get("srv__list_items").unwrap().definition();
         assert!(ro_def.metadata.concurrent_safe);
@@ -330,11 +313,10 @@ mod tests {
         // fallback — long before the MCP client's own timeout could return a
         // recoverable error. The declared budget must outlive that timeout.
         let reg = ToolHandlerRegistry::new();
-        let client = Arc::new(McpClient::new());
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &reg,
             None,
-            client,
+            unready_binding("srv"),
             "srv",
             &[tool("slow", "d")],
             Some(600),
@@ -354,11 +336,10 @@ mod tests {
         // No `timeout_seconds` in config → the client's own remote default
         // (300s) applies; the definition must still carry a budget above it.
         let reg = ToolHandlerRegistry::new();
-        let client = Arc::new(McpClient::new());
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &reg,
             None,
-            client,
+            unready_binding("srv"),
             "srv",
             &[tool("slow", "d")],
             None,
@@ -389,16 +370,15 @@ mod tests {
     #[tokio::test]
     async fn register_mcp_tools_quarantines_unusable_schema() {
         let reg = ToolHandlerRegistry::new();
-        let client = Arc::new(McpClient::new());
         let mut bad = tool("broken", "d");
         bad.input_schema = json!({"type": "string"});
         let mut bad2 = tool("scalar", "d");
         bad2.input_schema = json!("nope");
         let good = tool("ok", "d");
-        let names = register_mcp_tools(
+        let names = register_mcp_binding_tools(
             &reg,
             None,
-            client,
+            unready_binding("srv"),
             "srv",
             &[bad, bad2, good],
             None,
@@ -416,10 +396,17 @@ mod tests {
     #[tokio::test]
     async fn register_mcp_tools_applies_double_underscore_naming() {
         let reg = ToolHandlerRegistry::new();
-        let client = Arc::new(McpClient::new());
         let tools = [tool("get_time", "a"), tool("set_tz", "b")];
-        let names =
-            register_mcp_tools(&reg, None, client, "clock", &tools, None, &mut scope()).await;
+        let names = register_mcp_binding_tools(
+            &reg,
+            None,
+            unready_binding("clock"),
+            "clock",
+            &tools,
+            None,
+            &mut scope(),
+        )
+        .await;
         assert_eq!(names, vec!["clock__get_time", "clock__set_tz"]);
         let snap = reg.snapshot();
         assert!(snap.contains_key("clock__get_time"));
@@ -429,21 +416,20 @@ mod tests {
     #[tokio::test]
     async fn unregister_mcp_tools_removes_only_matching_server() {
         let reg = ToolHandlerRegistry::new();
-        let client = Arc::new(McpClient::new());
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &reg,
             None,
-            Arc::clone(&client),
+            unready_binding("alpha"),
             "alpha",
             &[tool("x", "d")],
             None,
             &mut scope(),
         )
         .await;
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &reg,
             None,
-            Arc::clone(&client),
+            unready_binding("beta"),
             "beta",
             &[tool("y", "d")],
             None,
@@ -460,11 +446,27 @@ mod tests {
     #[tokio::test]
     async fn register_mcp_tools_duplicate_is_skipped_with_warning() {
         let reg = ToolHandlerRegistry::new();
-        let client = Arc::new(McpClient::new());
         let t = [tool("dup", "d")];
-        let first =
-            register_mcp_tools(&reg, None, Arc::clone(&client), "s", &t, None, &mut scope()).await;
-        let second = register_mcp_tools(&reg, None, client, "s", &t, None, &mut scope()).await;
+        let first = register_mcp_binding_tools(
+            &reg,
+            None,
+            unready_binding("s"),
+            "s",
+            &t,
+            None,
+            &mut scope(),
+        )
+        .await;
+        let second = register_mcp_binding_tools(
+            &reg,
+            None,
+            unready_binding("s"),
+            "s",
+            &t,
+            None,
+            &mut scope(),
+        )
+        .await;
         assert_eq!(first, vec!["s__dup"]);
         assert!(second.is_empty());
         assert_eq!(reg.snapshot().len(), 1);
@@ -474,11 +476,10 @@ mod tests {
     async fn register_with_tool_catalog_attaches_probe() {
         let reg = ToolHandlerRegistry::new();
         let disp = Arc::new(ToolCatalog::new());
-        let client = Arc::new(McpClient::new());
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &reg,
             Some(&disp),
-            client,
+            unready_binding("srv"),
             "srv",
             &[tool("a", "d"), tool("b", "d")],
             None,
@@ -487,7 +488,7 @@ mod tests {
         .await;
         // No public introspection of registered probes; instead, force a
         // refresh and observe that an entry materialises (since fresh
-        // McpClient reports no live servers, the probe returns Unhealthy).
+        // the fixture binding has no committed ready catalog, so the probe is unhealthy).
         let cache = disp.health();
         let _ = cache.refresh("srv__a").await;
         let snap = cache.snapshot();
@@ -500,11 +501,10 @@ mod tests {
     async fn unregister_with_tool_catalog_drops_probe() {
         let reg = ToolHandlerRegistry::new();
         let disp = Arc::new(ToolCatalog::new());
-        let client = Arc::new(McpClient::new());
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &reg,
             Some(&disp),
-            client,
+            unready_binding("srv"),
             "srv",
             &[tool("a", "d")],
             None,
@@ -525,13 +525,12 @@ mod tests {
         use crate::tool_metadata::ToolCatalog;
         let reg = ToolHandlerRegistry::new();
         let catalog = Arc::new(ToolCatalog::new());
-        let client = Arc::new(McpClient::new());
         let mut t = tool("do_thing", "does a thing");
         t.requires_confirmation = true;
-        let names = register_mcp_tools(
+        let names = register_mcp_binding_tools(
             &reg,
             Some(&catalog),
-            client,
+            unready_binding("srv"),
             "srv",
             &[t],
             None,
@@ -558,11 +557,10 @@ mod tests {
         use crate::tool_metadata::ToolCatalog;
         let reg = ToolHandlerRegistry::new();
         let catalog = Arc::new(ToolCatalog::new());
-        let client = Arc::new(McpClient::new());
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &reg,
             Some(&catalog),
-            Arc::clone(&client),
+            unready_binding("srv"),
             "srv",
             &[tool("t", "d")],
             None,
@@ -579,12 +577,11 @@ mod tests {
         use crate::tool_metadata::ToolCatalog;
         let reg = ToolHandlerRegistry::new();
         let catalog = Arc::new(ToolCatalog::new());
-        let client = Arc::new(McpClient::new());
         let mut owned = ToolRegistrationScope::new("mcp:srv");
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &reg,
             Some(&catalog),
-            client,
+            unready_binding("srv"),
             "srv",
             &[tool("t", "d")],
             None,
@@ -610,13 +607,12 @@ mod tests {
     #[tokio::test]
     async fn resync_disposes_old_scope_and_drops_removed_tool() {
         let reg = ToolHandlerRegistry::new();
-        let client = Arc::new(McpClient::new());
 
         let mut first = ToolRegistrationScope::new("mcp:srv@1");
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &reg,
             None,
-            Arc::clone(&client),
+            unready_binding("srv"),
             "srv",
             &[tool("a", "d"), tool("b", "d")],
             None,
@@ -628,10 +624,10 @@ mod tests {
         assert!(first.dispose().await.all_ok());
 
         let mut second = ToolRegistrationScope::new("mcp:srv@2");
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &reg,
             None,
-            client,
+            unready_binding("srv"),
             "srv",
             &[tool("a", "d")],
             None,
@@ -652,12 +648,11 @@ mod tests {
     async fn stale_scope_dispose_does_not_remove_replacement() {
         let reg = ToolHandlerRegistry::new();
         let catalog = Arc::new(ToolCatalog::new());
-        let client = Arc::new(McpClient::new());
         let mut stale = ToolRegistrationScope::new("mcp:srv@old");
-        register_mcp_tools(
+        register_mcp_binding_tools(
             &reg,
             Some(&catalog),
-            Arc::clone(&client),
+            unready_binding("srv"),
             "srv",
             &[tool("t", "d")],
             None,
@@ -666,8 +661,8 @@ mod tests {
         .await;
 
         // A newer registration takes over the same qualified name.
-        let replacement = McpHandler::new(
-            Arc::clone(&client),
+        let replacement = McpHandler::from_binding(
+            unready_binding("srv"),
             "srv".to_string(),
             "t".to_string(),
             "replacement".to_string(),

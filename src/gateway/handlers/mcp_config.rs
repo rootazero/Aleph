@@ -1,7 +1,7 @@
 //! MCP Configuration RPC Handlers (`mcp_config.*`)
 //!
 //! The Settings → MCP page's CRUD surface. These handlers operate on the live
-//! `McpManagerActor` store (`~/.aleph/mcp_config.json`) — the same store the Hub
+//! MCP manager store (`~/.aleph/mcp_config.json`) — the same store the Hub
 //! and the runtime use — so servers added here actually run and stay in sync
 //! with the Hub. Secret-looking env vars are stored in the vault as
 //! `{{secret:NAME}}` references (never plaintext on disk), mirroring the Hub
@@ -30,7 +30,7 @@ use crate::mcp::manager::{McpManagerConfig, McpManagerHandle};
 /// MCP server info for JSON serialization (panel read DTO).
 #[derive(Debug, Clone, Serialize)]
 pub struct McpServerInfo {
-    /// Stable server id (actor key). Hub-installed servers carry derived ids
+    /// Stable server id (definition key). Hub-installed servers carry derived ids
     /// like `aleph-hub_github`; Settings-created servers derive theirs from the
     /// name. The panel keys/edits/deletes by this.
     pub id: String,
@@ -145,7 +145,7 @@ pub(crate) fn plan_secret_env(
     (env, writes)
 }
 
-/// Build the panel read DTO from an actor config. Secret env values are blanked
+/// Build the panel read DTO from an persisted config. Secret env values are blanked
 /// for display (the stored `{{secret:..}}` ref never leaves the host); the keys
 /// stay so the panel shows the var is configured.
 fn info_from_config(cfg: &McpManagerConfig) -> McpServerInfo {
@@ -180,7 +180,7 @@ async fn attach_usage(servers: &mut [McpServerInfo], mcp: &McpManagerHandle) {
     if servers.is_empty() {
         return;
     }
-    // The handle is passed through (costing one extra actor round-trip on top
+    // The handle is passed through (costing one extra status lookup on top
     // of the list we already have) rather than joining the sidecar here by
     // hand: re-deriving the join would be a second definition of what a row
     // means, and the `—`-vs-`0` distinction is exactly the thing that must have
@@ -201,7 +201,7 @@ async fn attach_usage(servers: &mut [McpServerInfo], mcp: &McpManagerHandle) {
 // List
 // ============================================================================
 
-/// List all MCP servers (persisted actor configs).
+/// List all MCP servers (persisted persisted configs).
 pub async fn handle_provider_status(
     request: JsonRpcRequest,
     mcp: McpManagerHandle,
@@ -344,7 +344,7 @@ fn publish_mcp_change(event_bus: &GatewayEventBus, action: &str, server: &str) {
     }
 }
 
-/// Create a new MCP server in the actor store.
+/// Create a new MCP server in the manager store.
 pub async fn handle_create(
     request: JsonRpcRequest,
     mcp: McpManagerHandle,
@@ -423,7 +423,7 @@ pub struct UpdateParams {
     pub config: McpServerConfigJson,
 }
 
-/// Update an MCP server in the actor store (restart with new config).
+/// Update an MCP server in the manager store (restart with new config).
 pub async fn handle_update(
     request: JsonRpcRequest,
     mcp: McpManagerHandle,
@@ -554,7 +554,7 @@ pub struct DeleteParams {
     pub id: String,
 }
 
-/// Delete an MCP server from the actor store.
+/// Delete an MCP server from the manager store.
 pub async fn handle_delete(
     request: JsonRpcRequest,
     mcp: McpManagerHandle,

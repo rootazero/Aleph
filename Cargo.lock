@@ -136,6 +136,7 @@ version = "26.9.1"
 dependencies = [
  "aleph-browser-provider-ipc",
  "aleph-cdp",
+ "aleph-mcp-provider-ipc",
  "aleph-protocol",
  "aleph-skills-parser",
  "aleph-slot-api",

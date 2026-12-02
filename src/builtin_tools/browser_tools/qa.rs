@@ -262,8 +262,6 @@ fn driver_label(backend: &dyn BrowserBackend) -> &'static str {
         "cdp"
     } else if any.is::<crate::browser::playwright_cli_backend::PlaywrightCliBackend>() {
         "managed (playwright-cli)"
-    } else if any.is::<crate::browser::chrome_mcp_backend::ChromeMcpBackend>() {
-        "existing_session (chrome-mcp)"
     } else {
         "unknown"
     }
