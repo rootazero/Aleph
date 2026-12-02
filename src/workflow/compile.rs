@@ -14,6 +14,8 @@
 //! Tasks are created in topological order so each `blocked_by` references an
 //! already-minted task id.
 
+use std::collections::HashMap;
+
 use futures::future::join_all;
 use serde_json::json;
 use tracing::warn;
@@ -21,12 +23,12 @@ use tracing::warn;
 use crate::agents::swarm::tasks::{
     CoordTaskId, CoordTaskStatus, CoordTaskStore, CoordTaskUpdate, NewCoordTask, Priority,
 };
-use crate::error::Result;
+use crate::error::{AlephError, Result};
 use crate::json_canvas_io::sanitise_name;
 use crate::strategy::{render_workflow_global_frame, Strategy};
 use crate::teams::dispatcher::{MANAGED_BY_DISPATCHER, MANAGED_BY_KEY};
 use crate::workflow::clarify::{ClarifyContext, ClarifyTaskMeta, CLARIFY_META_KEY, CLARIFY_OWNER};
-use crate::workflow::def::{render_prompt, RunInputs, WorkflowDef};
+use crate::workflow::def::{render_prompt, RunInputs, WorkflowDef, WorkflowStepDef};
 
 /// Metadata key carrying the workflow template name on every materialised task.
 pub const WORKFLOW_NAME_KEY: &str = "workflow";
@@ -36,6 +38,8 @@ pub const WORKFLOW_STEP_KEY: &str = "workflow_step";
 /// Two runs of the same template on the same team are only distinguishable by
 /// this id — it is what `workflow(action='status'|'cancel')` groups on.
 pub const WORKFLOW_RUN_ID_KEY: &str = "workflow_run_id";
+/// Immutable definition revision bound at ordered workflow creation.
+pub const WORKFLOW_DEFINITION_REVISION_KEY: &str = "workflow_definition_revision";
 /// Metadata key carrying a step's per-step model override (when the template's
 /// AWI manifest set one). The dispatcher reads it via [`workflow_model_override`]
 /// and turns it into a `RunRequest.model_override` so the member run executes on
@@ -478,24 +482,24 @@ pub async fn materialize(
     strategy: Option<&Strategy>,
     origin_session: Option<&str>,
 ) -> Result<MaterializedWorkflow> {
-    def.validate()?;
-    let order = def.topo_order()?;
+    let order = def.validated_order()?;
 
     // One identity per materialisation: stamped into every task so the run
     // can be observed and cancelled as a unit after the launching turn ends.
     let run_id = uuid::Uuid::new_v4().to_string();
 
-    // Run-wide welded strategy frame, rendered once and stamped onto every
-    // agent step's metadata. `None` (no planned strategy) leaves rows
-    // byte-identical to the legacy materialisation.
-    let strategy_frame: Option<String> = strategy.map(render_workflow_global_frame);
-
-    // Pre-compute the parallel-group assignment for this run. Computed ONCE
-    // before the create loop so every member of a group sees the same size
-    // and a stable zero-based index — without this, two stampers could
-    // disagree on the group's size if a step gets added between passes.
-    // `None` for steps outside any group → byte-identical legacy rows.
-    let parallel_assignments = compute_parallel_assignments(def);
+    let lowering = WorkflowLowering {
+        name: &def.name,
+        inputs,
+        team_id,
+        run_id: &run_id,
+        clarify_ctx,
+        notification_origin: clarify_ctx,
+        pins,
+        strategy_frame: strategy.map(render_workflow_global_frame),
+        origin_session,
+        parallel_assignments: compute_parallel_assignments(def),
+    };
 
     // step-local id → freshly-minted coord_task id.
     let mut id_map: std::collections::HashMap<&str, CoordTaskId> =
@@ -525,8 +529,111 @@ pub async fn materialize(
             }
         }
 
+        let created = match store.create_task(lowering.task(step, blocked_by)).await {
+            Ok(created) => created,
+            Err(e) => {
+                // A mid-loop failure leaves the steps created so far as live,
+                // dispatcher-managed tasks. Cancel them best-effort so a failed
+                // run does not execute a half-materialised workflow.
+                cancel_partial(store, &task_ids).await;
+                return Err(e);
+            }
+        };
+
+        id_map.insert(step.id.as_str(), created.id.clone());
+        task_ids.push(created.id);
+    }
+
+    Ok(MaterializedWorkflow { run_id, task_ids })
+}
+
+/// Stable launch identity and routing information for an ordered workflow.
+#[derive(Debug, Clone, Copy)]
+pub struct OrderedWorkflowTarget<'a> {
+    pub run_id: &'a str,
+    pub definition_revision: &'a str,
+    pub team_id: &'a str,
+    pub origin_session: &'a str,
+    /// Required for definitions containing a clarify step.
+    pub clarify_ctx: Option<&'a ClarifyContext>,
+    /// Per-step overrides from a registered manifest, if present.
+    pub pins: Option<&'a HashMap<String, StepPins>>,
+}
+
+/// Atomically materialize an ordered workflow with a caller-reserved run ID.
+/// An exact replay returns the existing task IDs in the original chain order.
+/// Callers authorize the team, session and principal before creation or replay.
+pub async fn materialize_ordered(
+    def: &WorkflowDef,
+    inputs: &RunInputs,
+    target: &OrderedWorkflowTarget<'_>,
+    store: &dyn CoordTaskStore,
+) -> Result<MaterializedWorkflow> {
+    let order = def.ordered_steps()?;
+    let origin_session = target.origin_session.trim();
+    if origin_session.is_empty() {
+        return Err(AlephError::invalid_input(
+            "ordered workflow requires an origin session",
+        ));
+    }
+    if def.steps.iter().any(WorkflowStepDef::is_clarify)
+        && !target.clarify_ctx.is_some_and(|ctx| {
+            !ctx.channel_id.trim().is_empty()
+                && !ctx.conversation_id.trim().is_empty()
+                && ctx.session_key == origin_session
+        })
+    {
+        return Err(AlephError::invalid_input(
+            "ordered workflow clarification requires a channel and conversation for its origin session",
+        ));
+    }
+    let lowering = WorkflowLowering {
+        name: &def.name,
+        inputs,
+        team_id: target.team_id,
+        run_id: target.run_id,
+        clarify_ctx: target.clarify_ctx,
+        notification_origin: None,
+        pins: target.pins,
+        strategy_frame: None,
+        origin_session: Some(origin_session),
+        parallel_assignments: HashMap::new(),
+    };
+    let inputs = order
+        .into_iter()
+        .map(|index| {
+            let step = &def.steps[index];
+            let mut task = lowering.task(step, step.depends_on.clone());
+            task.metadata[WORKFLOW_DEFINITION_REVISION_KEY] = json!(target.definition_revision);
+            task
+        })
+        .collect();
+    let tasks = store.create_workflow_tasks(target.run_id, inputs).await?;
+    Ok(MaterializedWorkflow {
+        run_id: target.run_id.to_string(),
+        task_ids: tasks.into_iter().map(|task| task.id).collect(),
+    })
+}
+
+struct WorkflowLowering<'a> {
+    name: &'a str,
+    inputs: &'a RunInputs,
+    team_id: &'a str,
+    run_id: &'a str,
+    clarify_ctx: Option<&'a ClarifyContext>,
+    // Ordered runs use Loop for terminal delivery and keep the existing
+    // embedded clarification route for the dispatcher's human gate.
+    notification_origin: Option<&'a ClarifyContext>,
+    pins: Option<&'a HashMap<String, StepPins>>,
+    strategy_frame: Option<String>,
+    origin_session: Option<&'a str>,
+    parallel_assignments: HashMap<String, (String, usize, usize)>,
+}
+
+impl WorkflowLowering<'_> {
+    fn task(&self, step: &WorkflowStepDef, blocked_by: Vec<CoordTaskId>) -> NewCoordTask {
         // The rendered prompt doubles as the clarify question.
-        let rendered = render_prompt(&step.prompt, inputs);
+        let rendered = render_prompt(&step.prompt, self.inputs);
 
         // A clarify step is owned by the sentinel and carries its awaiting
         // record in metadata; an agent step is owned by its agent. A collect
@@ -535,7 +642,7 @@ pub async fn materialize(
         // user question, just the runtime's own fold of upstream outputs.
         // All three keep the dispatcher-managed + workflow provenance tags.
         let (owner, metadata) = if step.is_clarify() {
-            let ctx = clarify_ctx.cloned().unwrap_or_default();
+            let ctx = self.clarify_ctx.cloned().unwrap_or_default();
             let clarify_meta = ClarifyTaskMeta {
                 question: rendered.clone(),
                 choices: step.choices.clone(),
@@ -547,9 +654,9 @@ pub async fn materialize(
                 CLARIFY_OWNER.to_string(),
                 json!({
                     MANAGED_BY_KEY: MANAGED_BY_DISPATCHER,
-                    WORKFLOW_NAME_KEY: def.name,
+                    WORKFLOW_NAME_KEY: self.name,
                     WORKFLOW_STEP_KEY: step.id,
-                    WORKFLOW_RUN_ID_KEY: run_id,
+                    WORKFLOW_RUN_ID_KEY: self.run_id,
                     CLARIFY_META_KEY: clarify_meta.to_value(),
                 }),
             )
@@ -560,23 +667,23 @@ pub async fn materialize(
             };
             let mut meta = json!({
                 MANAGED_BY_KEY: MANAGED_BY_DISPATCHER,
-                WORKFLOW_NAME_KEY: def.name,
+                WORKFLOW_NAME_KEY: self.name,
                 WORKFLOW_STEP_KEY: step.id,
-                WORKFLOW_RUN_ID_KEY: run_id,
+                WORKFLOW_RUN_ID_KEY: self.run_id,
                 crate::workflow::collect::COLLECT_META_KEY: collect_meta.to_value(),
             });
             // Parallel-group stamp: a collect step can still be a member of
             // a parallel group (a synth over a labelled fan-out is a real
             // shape), so the same labelling applies. `None` for an
             // ungrouped collect → byte-identical row.
-            stamp_parallel_group(&mut meta, parallel_assignments.get(step.id.as_str()));
+            stamp_parallel_group(&mut meta, self.parallel_assignments.get(step.id.as_str()));
             (crate::workflow::collect::COLLECT_OWNER.to_string(), meta)
         } else {
             let mut meta = json!({
                 MANAGED_BY_KEY: MANAGED_BY_DISPATCHER,
-                WORKFLOW_NAME_KEY: def.name,
+                WORKFLOW_NAME_KEY: self.name,
                 WORKFLOW_STEP_KEY: step.id,
-                WORKFLOW_RUN_ID_KEY: run_id,
+                WORKFLOW_RUN_ID_KEY: self.run_id,
             });
             // Review-gated step: stamp the flag the dispatcher reads at
             // completion time to park the run in WaitingReview instead of
@@ -607,13 +714,13 @@ pub async fn materialize(
             // reaches metadata by adding a field rather than by remembering to
             // add a fourth block here. Pins the step does not set write
             // nothing → byte-identical rows.
-            if let Some(step_pins) = pins.and_then(|m| m.get(step.id.as_str())) {
+            if let Some(step_pins) = self.pins.and_then(|m| m.get(step.id.as_str())) {
                 step_pins.stamp(&mut meta);
             }
             // Run-global strategy frame: the same welded objective + cross-cutting
             // guardrails on every agent step (the DAG itself is the phase
             // structure, so no phase list). Absent when no strategy was planned.
-            if let Some(frame) = strategy_frame.as_deref() {
+            if let Some(frame) = self.strategy_frame.as_deref() {
                 if let Some(obj) = meta.as_object_mut() {
                     obj.insert(WORKFLOW_STRATEGY_KEY.to_string(), json!(frame));
                 }
@@ -627,7 +734,7 @@ pub async fn materialize(
             // their row shape is different (clarify has CLARIFY_META_KEY,
             // collect is handled in the collect branch below), and parallel
             // grouping is meaningless on a step that does not run an agent.
-            stamp_parallel_group(&mut meta, parallel_assignments.get(step.id.as_str()));
+            stamp_parallel_group(&mut meta, self.parallel_assignments.get(step.id.as_str()));
             // Per-step execution-budget overrides: stamped through the SAME
             // metadata helpers `task_create` uses, so the dispatcher's
             // existing consumers (`effective_timeout_secs` at launch,
@@ -655,7 +762,7 @@ pub async fn materialize(
         // rows) — the sweep then stays silent for this run.
         let metadata = {
             let mut metadata = metadata;
-            if let Some(ctx) = clarify_ctx {
+            if let Some(ctx) = self.notification_origin {
                 if !ctx.channel_id.is_empty() && !ctx.conversation_id.is_empty() {
                     if let Some(obj) = metadata.as_object_mut() {
                         obj.insert(
@@ -674,7 +781,7 @@ pub async fn materialize(
             // `task_create` / the workflow canvas). Absent when the run has no
             // session context (byte-identical legacy rows) — the children then
             // run unaccounted, exactly as before this anchor existed.
-            if let Some(session) = origin_session.map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(session) = self.origin_session.map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(obj) = metadata.as_object_mut() {
                     obj.insert(
                         crate::gateway::goal_budget::ORIGIN_SESSION_METADATA_KEY.to_string(),
@@ -685,44 +792,23 @@ pub async fn materialize(
             metadata
         };
 
-        let created = match store
-            .create_task(NewCoordTask {
-                team_id: Some(team_id.to_string()),
-                // Sanitise both parts so a `my:workflow` name or `step:1` id
-                // can't produce a subject with multiple colons (downstream
-                // tooling treats the FIRST `:` as the name/step boundary). The
-                // raw name/id live in the persisted manifest unchanged — this
-                // is a display-subject invariant only.
-                subject: format!("{}:{}", sanitise_name(&def.name), sanitise_name(&step.id)),
-                description: rendered,
-                owner: Some(owner),
-                priority: Priority::Normal,
-                blocked_by,
-                metadata,
-            })
-            .await
-        {
-            Ok(created) => created,
-            Err(e) => {
-                // A mid-loop failure leaves the steps created so far as live,
-                // dispatcher-managed tasks. Cancel them best-effort so a failed
-                // run does not execute a half-materialised workflow.
-                cancel_partial(store, &task_ids).await;
-                return Err(e);
-            }
-        };
-
-        id_map.insert(step.id.as_str(), created.id.clone());
-        task_ids.push(created.id);
+        NewCoordTask {
+            team_id: Some(self.team_id.to_string()),
+            // Keep the first colon as the downstream name/step boundary.
+            subject: format!("{}:{}", sanitise_name(self.name), sanitise_name(&step.id)),
+            description: rendered,
+            owner: Some(owner),
+            priority: Priority::Normal,
+            blocked_by,
+            metadata,
+        }
     }
-
-    Ok(MaterializedWorkflow { run_id, task_ids })
 }
 
 /// Best-effort rollback: mark already-created tasks `Cancelled` so a failed
 /// partial materialisation leaves no live dispatcher-managed orphans. Errors
 /// are swallowed — we are already on an error path and a terminal status is the
-/// most we can guarantee without a batch/transaction API on the store.
+/// most we can guarantee when creating tasks one at a time.
 async fn cancel_partial(store: &dyn CoordTaskStore, ids: &[CoordTaskId]) {
     // Stamp the once-only marker FIRST, on the same anchor rule the other two
     // stampers use (smallest id). Cancelled is a settled status, and these rows
@@ -879,6 +965,226 @@ mod tests {
                 step("write", "writer", &["gather"]),
             ],
         }
+    }
+
+    #[tokio::test]
+    async fn ordered_workflow_gates_failure_and_human_review() {
+        use crate::agents::swarm::tasks::acceptance::lead_review_required;
+        use crate::gateway::goal_budget::ORIGIN_SESSION_METADATA_KEY;
+
+        let store = setup_store().await;
+        let mut def = linear_def();
+        def.steps[1].depends_on = vec!["review".into()];
+        let mut review = step("review", "lead", &["clarify"]);
+        review.review = true;
+        def.steps.push(review);
+        def.steps.push(clarify_step(
+            "clarify",
+            "Which {input}?",
+            &["blue"],
+            &["gather"],
+        ));
+        let route = ClarifyContext {
+            channel_id: "channel".into(),
+            conversation_id: "conversation".into(),
+            session_key: "session".into(),
+        };
+        let pins = HashMap::from([(
+            "review".into(),
+            StepPins {
+                model: Some("provider/model".into()),
+                ..Default::default()
+            },
+        )]);
+        let mut target = OrderedWorkflowTarget {
+            run_id: "human-gates",
+            definition_revision: "rev-1",
+            team_id: "team-1",
+            origin_session: "session",
+            clarify_ctx: Some(&route),
+            pins: Some(&pins),
+        };
+        let inputs = RunInputs::from_input("colour");
+        let mat = materialize_ordered(&def, &inputs, &target, &store)
+            .await
+            .unwrap();
+        let [gather, clarify, review, write] = mat.task_ids.as_slice() else {
+            panic!("expected all four stages in chain order")
+        };
+        for (id, predecessor, step_id) in [
+            (gather, None, "gather"),
+            (clarify, Some(gather), "clarify"),
+            (review, Some(clarify), "review"),
+            (write, Some(review), "write"),
+        ] {
+            let task = store.get_task(id).await.unwrap().unwrap();
+            assert_eq!(task.metadata[WORKFLOW_STEP_KEY], step_id);
+            assert_eq!(task.metadata[WORKFLOW_RUN_ID_KEY], target.run_id);
+            assert_eq!(
+                task.metadata[WORKFLOW_DEFINITION_REVISION_KEY],
+                target.definition_revision
+            );
+            assert_eq!(
+                task.metadata[ORIGIN_SESSION_METADATA_KEY],
+                target.origin_session
+            );
+            assert_eq!(task.metadata[MANAGED_BY_KEY], MANAGED_BY_DISPATCHER);
+            assert_eq!(
+                task.dependencies,
+                predecessor.cloned().into_iter().collect::<Vec<_>>()
+            );
+            assert_eq!(
+                task.status,
+                if predecessor.is_some() {
+                    CoordTaskStatus::Blocked
+                } else {
+                    CoordTaskStatus::Pending
+                }
+            );
+            assert!(workflow_origin(&task.metadata).is_none());
+        }
+        let clarify_row = store.get_task(clarify).await.unwrap().unwrap();
+        let meta = ClarifyTaskMeta::from_metadata(&clarify_row.metadata).unwrap();
+        assert_eq!(meta.question, "Which colour?");
+        assert_eq!(meta.choices, ["blue"]);
+        assert_eq!(meta.channel_id, route.channel_id);
+        assert_eq!(meta.conversation_id, route.conversation_id);
+        assert_eq!(meta.session_key, route.session_key);
+        let review_row = store.get_task(review).await.unwrap().unwrap();
+        assert!(lead_review_required(&review_row.metadata));
+        assert_eq!(review_row.metadata[WORKFLOW_MODEL_KEY], "provider/model");
+        def.steps.reverse();
+        assert_eq!(
+            materialize_ordered(&def, &inputs, &target, &store)
+                .await
+                .unwrap(),
+            mat
+        );
+
+        for (current, status, next, next_status) in [
+            (
+                gather,
+                CoordTaskStatus::Completed,
+                clarify,
+                CoordTaskStatus::Pending,
+            ),
+            (
+                clarify,
+                CoordTaskStatus::Paused,
+                review,
+                CoordTaskStatus::Blocked,
+            ),
+            (
+                clarify,
+                CoordTaskStatus::Completed,
+                review,
+                CoordTaskStatus::Pending,
+            ),
+            (
+                review,
+                CoordTaskStatus::WaitingReview,
+                write,
+                CoordTaskStatus::Blocked,
+            ),
+            (
+                review,
+                CoordTaskStatus::Completed,
+                write,
+                CoordTaskStatus::Pending,
+            ),
+        ] {
+            store
+                .update_task(
+                    current,
+                    CoordTaskUpdate {
+                        status: Some(status),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                store.get_task(next).await.unwrap().unwrap().status,
+                next_status
+            );
+        }
+
+        for (run_id, status) in [
+            ("failed", CoordTaskStatus::Failed),
+            ("cancelled", CoordTaskStatus::Cancelled),
+        ] {
+            target.run_id = run_id;
+            let mat = materialize_ordered(&def, &inputs, &target, &store)
+                .await
+                .unwrap();
+            store
+                .update_task(
+                    &mat.task_ids[0],
+                    CoordTaskUpdate {
+                        status: Some(status),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                store
+                    .get_task(&mat.task_ids[1])
+                    .await
+                    .unwrap()
+                    .unwrap()
+                    .status,
+                CoordTaskStatus::Unsatisfiable
+            );
+            assert!(store
+                .get_newly_unblocked(&mat.task_ids[0])
+                .await
+                .unwrap()
+                .is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn materialize_ordered_rejects_missing_or_mismatched_clarification_route() {
+        use crate::agents::swarm::tasks::CoordTaskFilter;
+
+        let store = setup_store().await;
+        let def = WorkflowDef {
+            name: "clarification".into(),
+            description: String::new(),
+            steps: vec![clarify_step("clarify", "Which colour?", &[], &[])],
+        };
+        let bad_session = ClarifyContext {
+            channel_id: "channel".into(),
+            conversation_id: "conversation".into(),
+            session_key: "another-session".into(),
+        };
+        let blank_channel = ClarifyContext {
+            channel_id: " ".into(),
+            conversation_id: "conversation".into(),
+            session_key: "session".into(),
+        };
+        for clarify_ctx in [None, Some(&bad_session), Some(&blank_channel)] {
+            let target = OrderedWorkflowTarget {
+                run_id: "routed",
+                definition_revision: "rev-1",
+                team_id: "team-1",
+                origin_session: "session",
+                clarify_ctx,
+                pins: None,
+            };
+            let error = materialize_ordered(&def, &RunInputs::default(), &target, &store)
+                .await
+                .unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("clarification requires a channel and conversation"));
+        }
+        assert!(store
+            .list_tasks(CoordTaskFilter::default())
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     #[tokio::test]
