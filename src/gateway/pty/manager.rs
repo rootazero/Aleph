@@ -410,7 +410,7 @@ impl PtyManager {
         let unavailable = || TerminalProviderError::Unavailable(generation);
         let source = self.source.upgrade();
         let terminal_policy = match &source {
-            Some(source) => Some(source.terminal_config().await),
+            Some(source) => Some(source.admission_config().await),
             None => None,
         };
         let (publication, notice, needs_close) = {
@@ -420,7 +420,7 @@ impl PtyManager {
             session.spawn_pending = false;
             let cleanup = session.cleanup.take();
             let publication = if let (Some(source), Some(policy)) = (&source, &terminal_policy) {
-                if policy.enabled && !session.revoked && cleanup.is_none() {
+                if policy.effective_terminal().enabled && !session.revoked && cleanup.is_none() {
                     source
                         .register_session_for_call(
                             &id,

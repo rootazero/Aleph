@@ -574,7 +574,7 @@ pub(in crate::commands::start) fn register_config_handlers(
         server,
         "memory_config.update",
         memory_config::handle_update,
-        config,
+        config_patcher,
         event_bus
     );
 

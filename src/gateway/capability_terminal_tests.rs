@@ -78,6 +78,8 @@ fn canonical_terminal_operation_is_not_a_three_stream_adapter() {
     assert_eq!(encoded, json!({"operation": "attach"}));
 }
 
+mod capability_group;
+
 struct AlwaysApprove;
 
 #[async_trait::async_trait]

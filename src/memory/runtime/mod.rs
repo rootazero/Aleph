@@ -8,6 +8,7 @@ mod search;
 mod services;
 mod session_end;
 mod state;
+mod stop;
 mod tasks;
 
 #[cfg(test)]
@@ -43,6 +44,7 @@ pub use operation::{MemoryHandle, MemoryOperation};
 pub(crate) use search::MemorySearchSettings;
 pub use services::MemoryServicesConfig;
 pub use state::{MemoryState, MemoryStatus};
+pub use stop::MemoryStopReceipt;
 
 pub struct MemoryRuntimeConfig {
     pub metadata_path: PathBuf,
@@ -61,6 +63,7 @@ pub struct MemoryRuntime {
     tasks: tasks::MemoryTasks,
     pub(crate) search_settings: search::MemorySearchSettings,
     changed: Notify,
+    status_tx: tokio::sync::watch::Sender<MemoryStatus>,
     provider: ProviderHandle,
     observations: std::sync::OnceLock<Arc<crate::capability::events::SourceEventFactory>>,
     #[cfg(test)]
@@ -73,6 +76,8 @@ struct MemoryInner {
     driver: Option<JoinHandle<()>>,
     admitted: usize,
     rotation_failed: bool,
+    stop_completion: Option<stop::StopCompletion>,
+    start_seq: u64,
     source_observation: Option<(
         CapturedBinding,
         Arc<crate::capability::events::SourceObservation>,
@@ -181,11 +186,17 @@ impl MemoryRuntime {
                 driver: None,
                 admitted: 0,
                 rotation_failed: false,
+                stop_completion: None,
+                start_seq: 0,
                 source_observation: None,
             }),
             tasks: tasks::MemoryTasks::default(),
             search_settings: search::MemorySearchSettings::default(),
             changed: Notify::new(),
+            status_tx: tokio::sync::watch::Sender::new(MemoryStatus {
+                state: MemoryState::Off,
+                first_error: None,
+            }),
             provider,
             observations: std::sync::OnceLock::new(),
             #[cfg(test)]
@@ -273,38 +284,36 @@ impl MemoryRuntime {
             .clone()
     }
 
-    pub async fn start(self: &Arc<Self>) -> Result<MemoryStatus, AlephError> {
-        let mut requested = false;
-        loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            {
-                let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-                match inner.status.state {
-                    MemoryState::Off if requested => return Err(Self::failure(&inner)),
-                    MemoryState::Off if inner.driver.is_none() => {
-                        self.services_config.get_or_init(|| None);
-                        inner.status.state = MemoryState::Starting;
-                        inner.rotation_failed = false;
-                        let _ = self.provider.transition(ProviderState::Starting);
-                        self.spawn_driver(&mut inner, true);
-                        requested = true;
-                    }
-                    MemoryState::Running => return Ok(inner.status.clone()),
-                    MemoryState::Starting => requested = true,
-                    MemoryState::Draining => {
-                        return Err(AlephError::other("memory runtime is draining"));
-                    }
-                    MemoryState::Failed => return Err(Self::failure(&inner)),
-                    MemoryState::Off => {}
+    pub fn submit_start(self: &Arc<Self>) -> MemoryStartReceipt {
+        let submitted = {
+            let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+            match inner.status.state {
+                MemoryState::Off => {
+                    self.services_config.get_or_init(|| None);
+                    inner.start_seq = inner
+                        .start_seq
+                        .checked_add(1)
+                        .expect("memory start sequence exhausted");
+                    inner.status.state = MemoryState::Starting;
+                    inner.rotation_failed = false;
+                    self.publish_status(&inner);
+                    let _ = self.provider.transition(ProviderState::Starting);
+                    self.spawn_driver(&mut inner, true);
+                    Ok(inner.start_seq)
                 }
+                MemoryState::Starting | MemoryState::Running => Ok(inner.start_seq),
+                MemoryState::Draining => Err(AlephError::other("memory runtime is draining")),
+                MemoryState::Failed => Err(Self::failure(&inner)),
             }
-            tokio::select! {
-                _ = &mut changed => {},
-                _ = futures::future::poll_fn(|cx| self.poll_driver(cx)) => {},
-            }
+        };
+        MemoryStartReceipt {
+            runtime: self.clone(),
+            submitted,
         }
+    }
+
+    pub async fn start(self: &Arc<Self>) -> Result<MemoryStatus, AlephError> {
+        self.submit_start().wait().await
     }
 
     fn graph_recompute_owner(
@@ -358,39 +367,42 @@ impl MemoryRuntime {
         Some((descriptor, status))
     }
 
+    /// Submit a source-owned stop.
+    ///
+    /// The admission fence closes synchronously: when this call returns, the
+    /// runtime is already `Draining` and new operations are refused. The
+    /// returned receipt settles the drain and may be awaited later, after any
+    /// outer lock has been released.
+    pub fn submit_stop(self: &Arc<Self>) -> MemoryStopReceipt {
+        let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
+        let completion = if let Some(completion) = &inner.stop_completion {
+            completion.subscribe()
+        } else if inner.status.state == MemoryState::Off {
+            tokio::sync::watch::channel(Some(inner.status.clone())).1
+        } else {
+            let (sender, receiver) = tokio::sync::watch::channel(None);
+            inner.stop_completion = Some(sender);
+            let restart_driver = inner.status.state == MemoryState::Failed;
+            self.begin_drain(&mut inner);
+            if restart_driver {
+                self.spawn_driver(&mut inner, false);
+            }
+            receiver
+        };
+        MemoryStopReceipt::new(self.clone(), completion)
+    }
+
     pub async fn stop(self: &Arc<Self>) -> Result<MemoryStatus, AlephError> {
-        let mut requested = false;
-        loop {
-            let changed = self.changed.notified();
-            tokio::pin!(changed);
-            changed.as_mut().enable();
-            {
-                let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-                match inner.status.state {
-                    MemoryState::Off => {
-                        return match &inner.status.first_error {
-                            Some(error) => Err(AlephError::other(error.clone())),
-                            None => Ok(inner.status.clone()),
-                        };
-                    }
-                    MemoryState::Starting | MemoryState::Running => {
-                        self.begin_drain(&mut inner);
-                        requested = true;
-                    }
-                    MemoryState::Draining => requested = true,
-                    MemoryState::Failed if requested => return Err(Self::failure(&inner)),
-                    MemoryState::Failed if inner.driver.is_none() => {
-                        self.begin_drain(&mut inner);
-                        self.spawn_driver(&mut inner, false);
-                        requested = true;
-                    }
-                    MemoryState::Failed => {}
-                }
-            }
-            tokio::select! {
-                _ = &mut changed => {},
-                _ = futures::future::poll_fn(|cx| self.poll_driver(cx)) => {},
-            }
+        self.submit_stop().wait().await
+    }
+
+    pub fn subscribe_status(&self) -> tokio::sync::watch::Receiver<MemoryStatus> {
+        self.status_tx.subscribe()
+    }
+
+    fn settle_stop(inner: &mut MemoryInner) {
+        if let Some(completion) = inner.stop_completion.take() {
+            completion.send_replace(Some(inner.status.clone()));
         }
     }
 
@@ -510,8 +522,14 @@ impl MemoryRuntime {
 
     fn spawn_driver(self: &Arc<Self>, inner: &mut MemoryInner, initialize: bool) {
         let runtime = self.clone();
+        let previous = inner.driver.take();
         inner.driver = Some(tokio::spawn(async move {
             let completion = DriverCompletion(Arc::downgrade(&runtime));
+            if let Some(previous) = previous {
+                if let Err(error) = previous.await {
+                    tracing::error!(%error, "Previous memory lifecycle task failed");
+                }
+            }
             runtime.drive(initialize).await;
             drop(completion);
         }));
@@ -526,7 +544,7 @@ impl MemoryRuntime {
         inner.rotation_failed = match self.ownership.rotate_capability(&resource_id()) {
             Ok(()) => false,
             Err(error) => {
-                Self::record_error(
+                self.record_error(
                     inner,
                     format!("memory ownership rotation failed: {error:?}"),
                 );
@@ -536,7 +554,12 @@ impl MemoryRuntime {
         if let Some(bundle) = &inner.bundle {
             bundle.request_stop();
         }
+        self.publish_status(inner);
         self.changed.notify_waiters();
+    }
+
+    fn publish_status(&self, inner: &MemoryInner) {
+        self.status_tx.send_replace(inner.status.clone());
     }
 
     async fn drive(self: &Arc<Self>, initialize: bool) {
@@ -547,7 +570,7 @@ impl MemoryRuntime {
                 match opened {
                     Ok(bundle) => inner.bundle = Some(bundle),
                     Err(error) => {
-                        Self::record_error(&mut inner, error.to_string());
+                        self.record_error(&mut inner, error.to_string());
                         self.begin_drain(&mut inner);
                     }
                 }
@@ -578,7 +601,7 @@ impl MemoryRuntime {
                     .await
                 {
                     let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-                    Self::record_error(&mut inner, error.to_string());
+                    self.record_error(&mut inner, error.to_string());
                     self.begin_drain(&mut inner);
                 }
             }
@@ -599,6 +622,7 @@ impl MemoryRuntime {
                     match mounted {
                         Ok(binding) => {
                             inner.status.state = MemoryState::Running;
+                            self.publish_status(&inner);
                             let _ = self.provider.transition(ProviderState::Ready);
                             inner.source_observation =
                                 self.observations.get().and_then(|factory| {
@@ -611,7 +635,7 @@ impl MemoryRuntime {
                             }
                         }
                         Err(error) => {
-                            Self::record_error(&mut inner, error.to_string());
+                            self.record_error(&mut inner, error.to_string());
                             self.begin_drain(&mut inner);
                         }
                     }
@@ -633,7 +657,7 @@ impl MemoryRuntime {
                     Err(_) => {
                         let mut inner =
                             self.inner.lock().unwrap_or_else(|error| error.into_inner());
-                        Self::record_error(&mut inner, "memory source publication stopped".into());
+                        self.record_error(&mut inner, "memory source publication stopped".into());
                         self.begin_drain(&mut inner);
                         (None, None)
                     }
@@ -667,15 +691,14 @@ impl MemoryRuntime {
                     .then(|| inner.bundle.clone())
                     .flatten()
             };
+            let mut producer_cleanup = Ok(());
             if let Some(bundle) = draining {
-                if let Err(error) = bundle.graph_recompute.stop().await {
+                let graph = bundle.graph_recompute.stop().await;
+                let watcher = bundle.drain_watcher().await;
+                producer_cleanup = graph.and(watcher);
+                if let Err(error) = &producer_cleanup {
                     let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-                    Self::record_error(&mut inner, error.to_string());
-                    inner.rotation_failed = true;
-                }
-                if let Err(error) = bundle.drain_watcher().await {
-                    let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-                    Self::record_error(&mut inner, error.to_string());
+                    self.record_error(&mut inner, error.to_string());
                 }
             }
             let ready_to_close = {
@@ -689,7 +712,8 @@ impl MemoryRuntime {
                     .unwrap_or_else(|error| error.into_inner())
                     .bundle
                     .clone();
-                let result = bundle.as_ref().map_or(Ok(()), |bundle| bundle.close());
+                let result = producer_cleanup
+                    .and_then(|()| bundle.as_ref().map_or(Ok(()), |bundle| bundle.close()));
                 let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
                 match result {
                     Ok(()) => {
@@ -706,11 +730,13 @@ impl MemoryRuntime {
                         };
                     }
                     Err(error) => {
-                        Self::record_error(&mut inner, error.to_string());
+                        self.record_error(&mut inner, error.to_string());
                         inner.status.state = MemoryState::Failed;
                         let _ = self.provider.transition(ProviderState::Failed);
                     }
                 }
+                Self::settle_stop(&mut inner);
+                self.publish_status(&inner);
                 let observation = inner
                     .source_observation
                     .take()
@@ -729,7 +755,7 @@ impl MemoryRuntime {
                 observation = futures::future::poll_fn(|cx| self.tasks.poll_completed(cx)) => {
                     if let Err(error) = observation {
                         let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
-                        Self::record_error(&mut inner, format!("memory task failed: {error}"));
+                        self.record_error(&mut inner, format!("memory task failed: {error}"));
                         self.begin_drain(&mut inner);
                     }
                     self.changed.notify_waiters();
@@ -749,15 +775,19 @@ impl MemoryRuntime {
         };
         inner.driver = None;
         if let Err(error) = result {
-            Self::record_error(&mut inner, format!("memory lifecycle task failed: {error}"));
+            self.record_error(&mut inner, format!("memory lifecycle task failed: {error}"));
             inner.status.state = MemoryState::Failed;
+            let _ = self.provider.transition(ProviderState::Failed);
+            Self::settle_stop(&mut inner);
+            self.publish_status(&inner);
         }
         self.changed.notify_waiters();
         Poll::Ready(())
     }
 
-    fn record_error(inner: &mut MemoryInner, error: String) {
+    fn record_error(&self, inner: &mut MemoryInner, error: String) {
         inner.status.first_error.get_or_insert(error);
+        self.publish_status(inner);
     }
 
     fn failure(inner: &MemoryInner) -> AlephError {
@@ -768,6 +798,43 @@ impl MemoryRuntime {
                 .clone()
                 .unwrap_or_else(|| "memory startup did not reach Running".into()),
         )
+    }
+}
+
+pub struct MemoryStartReceipt {
+    runtime: Arc<MemoryRuntime>,
+    submitted: Result<u64, AlephError>,
+}
+
+impl MemoryStartReceipt {
+    pub async fn wait(self) -> Result<MemoryStatus, AlephError> {
+        let sequence = self.submitted?;
+        let runtime = &self.runtime;
+        loop {
+            let changed = runtime.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            {
+                let inner = runtime
+                    .inner
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if sequence != inner.start_seq {
+                    return Err(AlephError::other("Memory start was superseded"));
+                }
+                match inner.status.state {
+                    MemoryState::Running => return Ok(inner.status.clone()),
+                    MemoryState::Starting => {}
+                    MemoryState::Draining | MemoryState::Off | MemoryState::Failed => {
+                        return Err(MemoryRuntime::failure(&inner));
+                    }
+                }
+            }
+            tokio::select! {
+                _ = &mut changed => {},
+                _ = futures::future::poll_fn(|cx| runtime.poll_driver(cx)) => {},
+            }
+        }
     }
 }
 

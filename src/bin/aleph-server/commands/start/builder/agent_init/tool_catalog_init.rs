@@ -31,6 +31,7 @@ pub(super) async fn init_tool_catalog(
     daemon: bool,
     tool_catalog: Arc<alephcore::tool_metadata::ToolCatalog>,
     canonical_tools: Arc<alephcore::tools::ToolHandlerRegistry>,
+    facade: Option<Arc<alephcore::capability::zahir_facade::ZahirFacade>>,
     capability_policy: Arc<alephcore::capability::policy::PolicyEngine>,
 ) -> Arc<alephcore::tool_metadata::ToolCatalog> {
     use alephcore::executor::BUILTIN_TOOL_DEFINITIONS;
@@ -271,13 +272,23 @@ pub(super) async fn init_tool_catalog(
             }
             r
         };
+        let group_tool = facade.map(|facade| {
+            alephcore::gateway::handlers::tools_invoke::group_tool_ingress(
+                canonical_tools, facade, capability_policy.clone(),
+            )
+        });
         server.handlers_mut().register("tools.invoke", move |req| {
             let registry = reg.clone();
             let agents = Some(agents_for_invoke.clone());
             let policy = Arc::clone(&capability_policy);
+            let group_tool = group_tool.clone();
             async move {
-                alephcore::gateway::handlers::tools_invoke::handle_invoke(
-                    req, registry, agents, policy,
+                alephcore::gateway::handlers::tools_invoke::handle_invoke_with_group(
+                    req,
+                    registry,
+                    agents,
+                    policy,
+                    group_tool,
                 )
                 .await
             }

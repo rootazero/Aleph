@@ -53,7 +53,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
     /// choice onto the session so it sticks across turns and restarts.
     pub(super) async fn resolve_turn_memory_mode(&self, request: &RunRequest) -> MemoryMode {
         let global_enabled = match self.app_config.as_ref() {
-            Some(cfg) => cfg.read().await.memory.enabled,
+            Some(cfg) => cfg.read().await.effective_memory_enabled(),
             // No config handle (tests, embedded): the shipped default is on,
             // matching every release before this knob existed. Defaulting to
             // off here would silently strip memory from deployments that never

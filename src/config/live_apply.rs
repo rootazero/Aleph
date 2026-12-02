@@ -230,7 +230,7 @@ pub async fn apply_live_sections(
         .any(|section| dotted_prefix_matches(section, TERMINAL_TARGET));
     if requested
         && terminal_landed(submit_terminal_live(
-            &cfg.policies.terminal,
+            &cfg.effective_terminal(),
             event_bus,
             terminal_source,
             false,

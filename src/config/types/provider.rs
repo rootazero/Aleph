@@ -712,7 +712,7 @@ cache_retentionn = "long"
             path.clone(),
             ConfigBackup::new(dir.join("backups"), 10),
         );
-        patcher.record_mtime().await;
+        patcher.record_mtime();
 
         let patch = |value: serde_json::Value| PatchRequest {
             path: "providers.claude".to_string(),

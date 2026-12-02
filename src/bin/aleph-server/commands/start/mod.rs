@@ -1348,6 +1348,32 @@ async fn start_server_body(
         .bind_handler()
         .map_err(|error| format!("failed to bind terminal capability handler: {error:?}"))?;
     startup_resources.install_terminal_source(terminal_source.clone());
+    let group_runtime = alephcore::capability::group::GroupRuntime::new(
+        app_config.clone(),
+        terminal_source.clone(),
+        memory_runtime.clone(),
+        event_bus.clone(),
+    );
+    startup_resources.install_group_runtime(group_runtime.clone());
+    let config_patcher = {
+        let config_path = alephcore::Config::effective_path();
+        let backup = alephcore::ConfigBackup::new(alephcore::ConfigBackup::default_dir()?, 10);
+        // Share live config commits and provider health probes across Gateway and tools.
+        Arc::new(
+            alephcore::ConfigPatcher::new(app_config.clone(), config_path, backup)
+                .with_vault(auth_bundle.auth_ctx.shared_token_mgr.clone())
+                .with_event_bus(event_bus.clone())
+                .with_terminal_capability_source(terminal_source.clone())
+                .with_browser_capability_source(browser_source.clone())
+                .with_memory_runtime(memory_runtime.clone())
+                .with_group_runtime(group_runtime.clone()),
+        )
+    };
+    let _group_tool = alephcore::capability::group::register_tool(
+        &tool_registry_phase2,
+        group_runtime.clone(),
+        config_patcher.clone(),
+    )?;
     projection_host
         .register_special_tool_adapters_with_terminal_source(
             tool_registry_phase2.as_ref(),
@@ -1753,9 +1779,7 @@ async fn start_server_body(
         browser_provider.clone(),
     )
     .await?;
-    if app_config.read().await.memory.enabled {
-        memory_runtime.start().await?;
-    }
+    group_runtime.start_memory_at_boot().await?;
 
     // MCP tool bridge — now that `agent_result.tool_catalog` exists,
     // spawn the bridge with the tool-catalog handle so each registered MCP
@@ -2270,21 +2294,6 @@ async fn start_server_body(
         server.set_admin_router(alephcore::gateway::admin_api::router(admin_state));
     }
 
-    let config_patcher = {
-        let config_path = alephcore::Config::effective_path();
-        let backup = alephcore::ConfigBackup::new(alephcore::ConfigBackup::default_dir()?, 10);
-        // Wire the vault so a `health_check` provider patch (self_config
-        // verify / Panel config.patch) can probe live reachability with the
-        // same `ai:<name>` key resolution the connectivity doctor uses.
-        Arc::new(
-            alephcore::ConfigPatcher::new(app_config.clone(), config_path, backup)
-                .with_vault(auth_bundle.auth_ctx.shared_token_mgr.clone())
-                .with_event_bus(event_bus.clone())
-                .with_terminal_capability_source(terminal_source.clone())
-                .with_browser_capability_source(browser_source.clone())
-                .with_memory_runtime(memory_runtime.clone()),
-        )
-    };
     let app_config_for_channels = app_config.clone();
     let app_config_for_reload = app_config.clone();
     let app_config_for_oauth = app_config.clone();
@@ -2305,8 +2314,7 @@ async fn start_server_body(
         browser_provider,
     );
     let mut builtin_registration_scope: Option<alephcore::tools::ToolRegistrationScope> = None;
-    // Config-patching tools use the same `ConfigPatcher`; it is built after
-    // the registry, so we late-bind it now. Both `Arc`s are cheap clones.
+    // Both config-patching ingress paths share the same configured writer.
     if let Some(tool_registry) = agent_result.tool_registry.as_ref() {
         BuiltinToolRegistry::set_config_patcher(tool_registry.as_ref(), config_patcher.clone());
 
@@ -2502,6 +2510,7 @@ async fn start_server_body(
     // origin composition root is supplied. No bind-address origin inference.
     register_browser_viewer_handlers(&mut server);
     server.register_terminal_handlers(terminal_source.clone());
+    server.observe_terminal_for_groups(&group_runtime);
 
     // OAuth state: restore from vault if chatgpt provider exists
     let oauth_vault = auth_bundle.auth_ctx.shared_token_mgr.clone();
@@ -4198,6 +4207,7 @@ async fn start_server_body(
         Some(app_config_for_reload),
         channel_registry.clone(),
         browser_source,
+        config_patcher,
     )
     .await
     .map(|(_, handle)| handle);
