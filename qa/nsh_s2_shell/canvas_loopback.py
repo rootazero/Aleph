@@ -31,7 +31,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ('server', 'assets', 'evidence'):
         parser.add_argument(name, type=Path)
-    parser.add_argument('--image', action='store_true')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--image', action='store_true')
+    scenario.add_argument('--image-upload', action='store_true')
     args = parser.parse_args()
     server, assets, evidence = (path.resolve() for path in (args.server, args.assets, args.evidence))
     evidence.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -50,8 +52,9 @@ def main():
             try:
                 gateway.start()
                 fixture = {'origin': f'http://127.0.0.1:{port}'}
-                if args.image:
+                if args.image or args.image_upload:
                     fixture['image'] = base64.b64encode(sample_png()).decode('ascii')
+                    fixture['upload'] = args.image_upload
                 subprocess.run(['node', str(scratch / 'canvas_loopback.cjs')], check=True, text=True,
                                input=json.dumps(fixture), timeout=90)
             finally:

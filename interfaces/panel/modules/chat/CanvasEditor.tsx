@@ -1,19 +1,24 @@
-import { Canvas, cleanup, Path2D, signal, Text, View, type CanvasRenderingContext2D, type GestureResponderEvent } from "nsh";
+import { Canvas, cleanup, Image, Path2D, Picker, signal, Text, View, type CanvasRenderingContext2D, type GestureResponderEvent } from "nsh";
 import { Button, Input } from "nsh/base";
 import { CanvasModel } from "aleph/panel";
 import { RpcError, type PanelSdk } from "../../shell/sdk";
 import { newIdempotencyKey } from "../chatIdempotency";
+import { encodeBase64 } from "./draftAttachments";
 
 type Shape = {
   id: string; type: string; x: number; y: number; w: number; h: number; z: string;
   text?: string; title?: string; form?: string; d?: string; closed?: boolean; asset_id?: string;
+  natural_w?: number; natural_h?: number;
   points?: [number, number, number][];
 };
 type Document = { canvas: { id: string; title: string; revision: number; shapes: Shape[] } };
 type AssetChunk = { mime_type: string; data: string; offset: number; next_offset: number; size: number };
+type UploadResult = { next_offset: number; asset_id: string | null };
+type AssetLimits = { chunk: number; uploadChunk: number; max: number; images: [string, string][] };
 type Batch = { canvas_id: string; base_revision: number; ops: unknown[] };
 
 type Drag = { shape: Shape; x: number; y: number };
+
 
 function drawShape(cx: CanvasRenderingContext2D, shape: Shape, selected: boolean, image?: string) {
   const { x, y, w, h } = shape;
@@ -65,7 +70,8 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
   const document = signal<Document | null>(null);
   const images = signal(new Map<string, string>());
   const failedImages = signal(new Set<string>());
-  const assetLimits = model.assetLimits() as { chunk: number; max: number };
+  const assetLimits = model.assetLimits() as AssetLimits;
+  const uploading = signal(false);
   const selection = signal<string | null>(null);
   const preview = signal<Shape | null>(null);
   const notice = signal<string | null>(null);
@@ -225,6 +231,63 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
     upsert(shape);
   }
 
+  async function addImage() {
+    if (!ready() || uploading() || !active()) return;
+    uploading.set(true);
+    notice.set(null);
+    try {
+      const extensions = assetLimits.images.flatMap(([mime, extension]) => mime === "image/jpeg" ? [extension, "jpeg"] : [extension]);
+      const [picked] = await Picker.pickFiles({ filters: [{ name: "Images", extensions }], maxSize: assetLimits.max });
+      if (!active() || !picked) return;
+      const { file } = picked;
+      if (!file) throw new Error("The selected image could not be read or exceeds the Canvas limit.");
+      const extension = file.name.split(".").at(-1)?.toLowerCase().replace(/^jpeg$/, "jpg");
+      const mime = assetLimits.images.find(([mime, suffix]) => mime === file.type || (!file.type && suffix === extension))?.[0];
+      if (!mime || file.size <= 0 || file.size > assetLimits.max) throw new Error("Unsupported Canvas image.");
+      const uploadId = newIdempotencyKey();
+      const parts: string[] = [];
+      let assetId: string | null = null;
+      for (let offset = 0; offset < file.size; offset += assetLimits.uploadChunk) {
+        const next = Math.min(offset + assetLimits.uploadChunk, file.size);
+        const data = encodeBase64(new Uint8Array(await file.slice(offset, next).arrayBuffer()));
+        if (!active()) return;
+        const result = await props.sdk.invoke("canvas.asset.put_chunk", {
+          ...params(), upload_id: uploadId, mime_type: mime, size: file.size, offset, data,
+          idempotency_key: newIdempotencyKey(),
+        }) as UploadResult;
+        if (result.next_offset !== next || Boolean(result.asset_id) !== (next === file.size)) {
+          throw new Error("Invalid Canvas upload acknowledgement.");
+        }
+        parts.push(data);
+        assetId = result.asset_id;
+      }
+      if (!active() || !assetId) return;
+      const source = `data:${mime};base64,${parts.join("")}`;
+      const { width, height } = await Image.getSize(source);
+      if (!active() || !ready()) return;
+      if (!(width > 0 && height > 0 && Number.isFinite(width) && Number.isFinite(height))) {
+        throw new Error("Invalid Canvas image dimensions.");
+      }
+      const z = model.nextZ();
+      if (typeof z !== "string") return;
+      const scale = Math.min(1, 320 / Math.max(width, height));
+      const w = Math.max(1, width * scale);
+      const h = Math.max(1, height * scale);
+      const { x, y } = offset();
+      const shape: Shape = {
+        id: newIdempotencyKey(), type: "image", asset_id: assetId, natural_w: width, natural_h: height,
+        x: Math.max(0, (frame.width - w) / 2 - x), y: Math.max(0, (frame.height - h) / 2 - y), w, h, z,
+      };
+      images.set(new Map(images()).set(assetId, source));
+      selection.set(shape.id);
+      upsert(shape);
+    } catch (failure) {
+      if (active()) notice.set((failure as Error).message);
+    } finally {
+      if (active()) uploading.set(false);
+    }
+  }
+
   function grant(event: GestureResponderEvent) {
     if (!ready()) return;
     const { x, y } = offset();
@@ -260,6 +323,7 @@ export function CanvasEditor(props: { canvasId: string; sdk: PanelSdk; close(): 
         <Button disabled={!ready()} onPress={() => add("geo")}><Text>Add rectangle</Text></Button>
         <Button disabled={!ready()} onPress={() => add("note")}><Text>Add note</Text></Button>
         <Button disabled={!ready()} onPress={() => add("text")}><Text>Add text</Text></Button>
+        <Button disabled={!ready() || uploading()} onPress={() => void addImage()}><Text>{uploading() ? "Uploading image…" : "Add image"}</Text></Button>
         <Button disabled={!ready()} onPress={() => dispatch(model.undo())}><Text>Undo</Text></Button>
         <Button disabled={!ready()} onPress={() => dispatch(model.redo())}><Text>Redo</Text></Button>
         <Button disabled={!ready() || !selected()} onPress={() => {

@@ -42,7 +42,11 @@ impl CanvasModel {
     pub fn asset_limits(&self) -> JsonValue {
         json!({
             "chunk": aleph_protocol::canvas::ASSET_READ_CHUNK_BYTES,
+            "uploadChunk": aleph_protocol::canvas::ASSET_PUT_CHUNK_BYTES,
             "max": aleph_protocol::canvas::MAX_ASSET_BYTES,
+            "images": aleph_protocol::canvas::ASSET_MIME_TABLE.iter()
+                .filter(|(mime, _)| mime.starts_with("image/"))
+                .collect::<Vec<_>>(),
         })
     }
 

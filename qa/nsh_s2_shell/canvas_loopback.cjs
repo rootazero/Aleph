@@ -44,9 +44,9 @@ async function seedImage(origin, data, title) {
   }
 }
 
-async function readCenterPixel(drawing) {
+async function readPixel(drawing, x = 48, y = 48) {
   const png = await drawing.screenshot({ scale: 'css' });
-  return drawing.page().evaluate(async base64 => {
+  return drawing.page().evaluate(async ({ base64, x, y }) => {
     const image = new Image();
     image.src = `data:image/png;base64,${base64}`;
     await image.decode();
@@ -55,12 +55,12 @@ async function readCenterPixel(drawing) {
     surface.height = image.height;
     const context = surface.getContext('2d');
     context.drawImage(image, 0, 0);
-    return [...context.getImageData(48, 48, 1, 1).data];
-  }, png.toString('base64'));
+    return [...context.getImageData(x, y, 1, 1).data];
+  }, { base64: png.toString('base64'), x, y });
 }
 
 async function main() {
-  const { origin, image } = JSON.parse(readFileSync(0, 'utf8'));
+  const { origin, image, upload } = JSON.parse(readFileSync(0, 'utf8'));
   const browser = await chromium.launch({ channel: 'chrome' });
   const context = await browser.newContext({ viewport: { width: 1100, height: 800 } });
   const page = await context.newPage();
@@ -99,7 +99,7 @@ async function main() {
     await expect(view.getByLabel('Canvas drawing')).toBeVisible();
   };
   try {
-    if (image) {
+    if (image && !upload) {
       const assetId = await seedImage(origin, image, title);
       await page.goto(`${origin}/v1/panel/#/chat`);
       await mountedCanvas();
@@ -109,7 +109,7 @@ async function main() {
       assert(chunks().every(call => call.params.asset_id === assetId));
       assert.equal(chunks().map(call => call.reply.result.data).join(''), image);
       const drawing = page.getByLabel('Canvas drawing');
-      await expect.poll(() => readCenterPixel(drawing)).toEqual([7, 185, 74, 255]);
+      await expect.poll(() => readPixel(drawing)).toEqual([7, 185, 74, 255]);
       assert(assets.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
       assert(!assets.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
       assert.deepEqual(errors, []);
@@ -125,6 +125,30 @@ async function main() {
     await button(`Open canvas ${title}`).click();
     await expect(button('Add rectangle')).toBeEnabled();
     await expect(page.getByLabel('Canvas drawing')).toBeVisible();
+    if (upload) {
+      const chooser = page.waitForEvent('filechooser');
+      await button('Add image').click();
+      await (await chooser).setFiles({ name: 'canvas-fixture.png', mimeType: 'image/png', buffer: Buffer.from(image, 'base64') });
+      await expect.poll(() => mutations().length).toBe(1);
+      const chunks = calls.filter(call => call.method === 'canvas.asset.put_chunk' && call.reply?.result);
+      assert.deepEqual(chunks.map(call => call.params.offset), [0, 48 * 1024]);
+      assert.equal(chunks[0].reply.result.asset_id, null);
+      assert.equal(chunks.map(call => call.params.data).join(''), image);
+      const assetId = chunks[1].reply.result.asset_id;
+      assert(assetId);
+      await page.reload();
+      await mountedCanvas();
+      const last = calls.filter(call => call.method === 'canvas.get' && call.reply?.result).at(-1);
+      const [shape] = last.reply.result.canvas.shapes;
+      assert.deepEqual([shape?.type, shape?.asset_id, shape?.natural_w, shape?.natural_h], ['image', assetId, 4, 4]);
+      const drawing = page.getByLabel('Canvas drawing');
+      await expect.poll(() => readPixel(drawing, Math.floor(shape.x + 2), Math.floor(shape.y + 2))).toEqual([7, 185, 74, 255]);
+      assert(assets.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+      assert(!assets.some(path => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path)));
+      assert.deepEqual(errors, []);
+      console.log(JSON.stringify({ uploaded: true, persisted: true, chunks: chunks.length, assetId, legacyAssets: 0 }));
+      return;
+    }
     await button('Add rectangle').click();
     await expect.poll(() => mutations().length).toBe(1);
     await button('Undo').click();
