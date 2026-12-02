@@ -172,15 +172,18 @@ async def local_model(root):
                 await process.wait()
 
 
-async def agent_demand(port, marker):
+async def agent_demand(port, marker, exec_tier=None):
     async with websockets.connect(f'ws://{HOST}:{port}/ws', proxy=None) as ws:
         conn = Conn(ws)
         hello = await conn.call('connect', {'client_type': 'cli'})
         check('result' in hello, ('agent client connection', hello))
-        sent = await conn.call('chat.send', {'message': marker, 'session_key': marker, 'stream': True})
-        check('result' in sent and 'run_id' in sent['result'], ('eligible run admission', sent))
+        turn = {'message': marker, 'session_key': marker, 'stream': True}
+        if exec_tier:
+            turn['exec_tier'] = exec_tier
+        sent = await conn.call('chat.send', turn)
+        check('result' in sent and 'run_id' in sent['result'], ('run admission', sent))
         method, params = await conn.terminal(sent['result']['run_id'], seconds=45)
-        check(method == 'stream.run_complete', ('eligible run completion', method, params))
+        check(method == 'stream.run_complete', ('run completion', method, params))
 
 
 def verify_model_tools(requests, markers):
@@ -631,6 +634,9 @@ async def run_feature(root, server, provider, replacement, measure, model_port, 
 
             with client.events() as events:
                 check(tree.cold() and not read_traffic(root), 'passive SSE subscription activated MCP')
+                await agent_demand(port, 'qa-mcp-plan-remains-cold', exec_tier='plan')
+                check(tree.cold() and not read_traffic(root), 'Plan turn activated an unclassified MCP server')
+                report('plan_remains_cold', gateway_pid=pid, provider_pids=[], stdio_pids=[])
                 snapshots = await model_demand(port, requests)
                 await asyncio.to_thread(wait_list_changed, events)
             published = await client.tools()
@@ -724,6 +730,7 @@ async def run_base(root, server, model_port, requests):
             identities = await eventually(lambda: tree.owned(None), 'base boot did not launch the same stdio fixture')
             await wait_publication(client)
             configured_boot = await sample(tree, identities)
+            await agent_demand(port, 'qa-mcp-plan-remains-cold', exec_tier='plan')
             await model_demand(port, requests)
             await verify_echo(client, 'tool-consumer')
             await verify_consumers(client, root)
