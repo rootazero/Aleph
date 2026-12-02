@@ -8,7 +8,7 @@ async function main() {
   const [origin, session, out] = process.argv.slice(2);
   let ticket = '';
   for await (const chunk of process.stdin) ticket += chunk.toString('utf8');
-  const executablePath = process.env.ALEPH_QA_CHROME || undefined;
+  const executablePath = process.env.ALEPH_BROWSER_LIVE_CHROME_PATH || undefined;
   const browser = await chromium.launch({ executablePath });
   const page = await browser.newPage({ ignoreHTTPSErrors: true });
   page.setDefaultTimeout(15000);

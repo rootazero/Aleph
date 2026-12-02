@@ -39,6 +39,24 @@ For the TLS-terminating reverse proxy path, add `--web-only --reverse-proxy` and
 
 验证 TLS 终止反代时加 `--web-only --reverse-proxy`，使用新的输出目录。本地夹具依赖 Go 和 OpenSSL，同一组 Chromium 断言覆盖配对、模块、布局及 Cookie 丢失。
 
+## Session Wakeups / 会话唤醒
+
+`verify_loop_wakeups.py --extended` exercises the real Gateway with an isolated model fixture. Its receipt covers same-session wakeups, scoped controls, independent Cron delivery, restart and interrupted-run settlement, typed task events, workflow, process monitoring, native batches, and Panel's Desktop IPC route. A separate invocation pairs the packaged Web Panel and exercises create, pause, resume, and stop over V1 with scope and commit notifications checked on the wire.
+
+`verify_loop_wakeups.py --extended` 使用隔离模型和真实 Gateway，验证原会话唤醒、权限、独立 Cron 派发、重启与中断结算、类型化任务事件、工作流、进程监视、原生批次以及 Panel 的 Desktop IPC 路由。单独运行 Web 夹具可通过真实配对验证创建、暂停、恢复、停止，并检查 V1 的权限与提交通知。
+
+```bash
+cargo build -p alephcore --bin aleph-server --features test-helpers
+uv run --with websockets python qa/nsh_s2_shell/verify_loop_wakeups.py \
+  --server target/debug/aleph-server --out /tmp/session-wakeup-qa --extended
+just panel-tsx-web
+uv run --with websockets python qa/nsh_s2_shell/verify_loop_wakeups.py \
+  --server target/debug/aleph-server --out /tmp/session-wakeup-qa \
+  --panel-dir "interfaces/panel/out-web/Aleph Panel" --node-modules ./node_modules
+```
+
+Use a `node_modules` directory containing Playwright and its installed Chromium, or set `ALEPH_BROWSER_LIVE_CHROME_PATH` to a local Chrome executable. / `--node-modules` 指向含 Playwright 的目录并安装 Chromium，也可用 `ALEPH_BROWSER_LIVE_CHROME_PATH` 指定本机 Chrome。
+
 ## Gateway Logs bookmark / Gateway 日志书签
 
 Add `--web-only --gateway-logs` to open `/v1/panel/#/dashboard/logs` in a fresh 390 px viewport. The driver checks zero log requests before pairing, the administrator's `daemon.logs` responses and rendered lines, level and line-count filters, reload, and fallback for an unknown fragment. It then pairs the same browser profile as an isolated Gateway member, checks the changed subject and Core error `-32000`, and confirms that the old log lines are absent. Repeat with `--reverse-proxy` in a fresh output directory.
