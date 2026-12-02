@@ -545,6 +545,7 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -612,6 +613,17 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "aleph-subagents-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
