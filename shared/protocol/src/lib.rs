@@ -64,6 +64,7 @@ pub mod session_thread;
 pub mod sessions;
 pub mod spend;
 pub mod subagent_tree;
+pub mod subagents_provider;
 pub mod subscription;
 pub mod system_hello;
 pub mod team_topic;
