@@ -168,6 +168,167 @@ async function verifyBrowserSettings(page) {
   return { route, navigationTimeout: 43, runtimeRead: true, reloadImpact: 'restart', policyPreserved: true, legacyAssets: 0 };
 }
 
+async function verifyWorkspaceSettings(page, browser, options) {
+  const route = '/settings/workspaces/';
+  const track = current => {
+    const requests = [];
+    const calls = [];
+    current.on('request', request => requests.push(new URL(request.url()).pathname));
+    current.on('websocket', socket => {
+      if (new URL(socket.url()).pathname !== '/v1/ws') return;
+      const pending = new Map();
+      socket.on('framesent', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const { id, method, params } = JSON.parse(payload.subarray(4));
+        if (!method?.startsWith('workspace.')) return;
+        const call = { method, params };
+        pending.set(id, call);
+        calls.push(call);
+      });
+      socket.on('framereceived', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const reply = JSON.parse(payload.subarray(4));
+        const call = pending.get(reply.id);
+        if (call) {
+          call.reply = reply;
+          pending.delete(reply.id);
+        }
+      });
+    });
+    return { requests, calls };
+  };
+  const { requests, calls } = track(page);
+  const open = async current => {
+    await current.goto(`${fixture.origin}${route}`);
+    await current.waitForURL(`${fixture.origin}/v1/panel/#/settings/workspaces`);
+  };
+  await open(page);
+  const button = name => page.getByRole('button', { name, exact: true });
+  const input = name => page.getByRole('textbox', { name, exact: true });
+  const id = 'nsh-workspace-fixture';
+  const row = button(`Open workspace ${id}`);
+  await button('New workspace').click();
+  await input('Workspace ID').fill(id);
+  await input('Workspace name').fill('NSH workspace');
+  await input('Workspace description').fill('Original description');
+  await input('Workspace icon').fill('W');
+  await button('Save workspace').click();
+  await expect(row).toBeVisible();
+  await expect(input('Workspace name')).toHaveValue('NSH workspace');
+  await input('Workspace description').fill('Updated description');
+  await button('Save workspace').click();
+  await expect.poll(() => calls.find(call => call.method === 'workspace.update')?.reply?.result?.workspace?.description).toBe('Updated description');
+  const patch = calls.find(call => call.method === 'workspace.update').params;
+  assert.equal(patch.id, id);
+  assert.equal(patch.name, undefined);
+  assert.equal(patch.icon, undefined);
+  await button('Archive workspace').click();
+  await button('Cancel archive').click();
+  assert(!calls.some(call => call.method === 'workspace.archive'));
+  await button('Archive workspace').click();
+  await button('Confirm archive').click();
+  await expect(row).toHaveCount(0);
+  assert.equal(calls.find(call => call.method === 'workspace.archive').reply.result.ok, true);
+  await page.reload();
+  await button('Show archived workspaces').click();
+  await row.click();
+  await expect(input('Workspace description')).toHaveValue('Updated description');
+  await expect(input('Workspace icon')).toHaveValue('W');
+  await button('Restore workspace').click();
+  await expect.poll(() => calls.find(call => call.method === 'workspace.unarchive')?.reply?.result?.workspace?.is_archived).toBe(false);
+  await button('Hide archived workspaces').click();
+  await expect(row).toBeVisible();
+  assert(requests.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+  assert(!requests.some(path => /aleph_panel|leptos|trunk/i.test(path)));
+
+  const memberContext = await browser.newContext(options);
+  try {
+    const member = await openBookmark(memberContext, fixture.legacy);
+    assert.equal(member.status, 204);
+    const observed = track(member.page);
+    await open(member.page);
+    await expect.poll(() => observed.calls.find(call => call.method === 'workspace.list')?.reply?.error?.code).toBeTruthy();
+    await expect(member.page.getByRole('button', { name: 'New workspace' })).toBeDisabled();
+    await expect(member.page.getByRole('button', { name: `Open workspace ${id}` })).toHaveCount(0);
+    assert(!observed.requests.some(path => /aleph_panel|leptos|trunk/i.test(path)));
+  } finally {
+    await memberContext.close();
+  }
+  return { route, id, created: true, updated: true, archived: true, restored: true, memberDenied: true, legacyAssets: 0 };
+}
+
+async function verifyMcpSettings(page, browser, options) {
+  const route = '/settings/mcp/';
+  const canonical = `${fixture.origin}/v1/panel/#/settings/mcp`;
+  const paths = [];
+  page.on('request', request => paths.push(new URL(request.url()).pathname));
+  await page.goto(`${fixture.origin}${route}`);
+  await page.waitForURL(canonical);
+  const button = name => page.getByRole('button', { name, exact: true });
+  const field = name => page.getByLabel(name, { exact: true });
+  const id = 'nsh-mcp-fixture';
+  const row = button(`Open MCP server ${id}`);
+  await button('New MCP server').click();
+  await field('Server name').fill(id);
+  await field('Command').fill('/usr/bin/true');
+  await field('Arguments').fill('--initial');
+  await button('Start automatically').click();
+  await button('Add environment variable').click();
+  await field('Environment key 1').fill('FIXTURE_TOKEN');
+  await field('Environment value 1').fill('synthetic-fixture-value');
+  await button('Save MCP server').click();
+  await expect(row).toBeVisible();
+  await row.click();
+  await expect(field('Arguments')).toHaveValue('--initial');
+  await expect(field('Environment key 1')).toHaveValue('FIXTURE_TOKEN');
+  await expect(field('Environment value 1')).toHaveValue('');
+  await field('Arguments').fill('--updated');
+  await button('Save MCP server').click();
+  await expect(button('New MCP server')).toBeEnabled();
+  await page.reload();
+  await row.click();
+  await expect(field('Arguments')).toHaveValue('--updated');
+  await expect(field('Environment key 1')).toHaveValue('FIXTURE_TOKEN');
+  await expect(field('Environment value 1')).toHaveValue('');
+  await button('Remove MCP server').click();
+  await button('Cancel removal').click();
+  await expect(row).toBeVisible();
+  await button('Remove MCP server').click();
+  await button('Confirm removal').click();
+  await expect(row).toHaveCount(0);
+  await page.reload();
+  await expect(page.getByText('No MCP servers.', { exact: true })).toBeVisible();
+  assert(paths.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+  assert(!paths.some(path => /aleph_panel|leptos|trunk/i.test(path)));
+  const memberContext = await browser.newContext(options);
+  try {
+    const member = await openBookmark(memberContext, fixture.legacy);
+    assert.equal(member.status, 204);
+    const denialCodes = [];
+    member.page.on('websocket', socket => {
+      if (new URL(socket.url()).pathname !== '/v1/ws') return;
+      let listId;
+      socket.on('framesent', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const request = JSON.parse(payload.subarray(4));
+        if (request.method === 'mcp_config.list') listId = request.id;
+      });
+      socket.on('framereceived', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const reply = JSON.parse(payload.subarray(4));
+        if (listId !== undefined && listId === reply.id && reply.error) denialCodes.push(reply.error.code);
+      });
+    });
+    await member.page.goto(`${fixture.origin}${route}`);
+    await member.page.waitForURL(canonical);
+    await expect.poll(() => denialCodes.length).toBe(1);
+    await expect(member.page.getByRole('button', { name: 'New MCP server' })).toBeDisabled();
+  } finally {
+    await memberContext.close();
+  }
+  return { route, created: true, updated: true, removed: true, memberDenied: true, legacyAssets: 0 };
+}
+
 async function verifyNetworkSettings(page) {
   const route = '/settings/network/';
   const calls = [];
@@ -362,13 +523,15 @@ async function verifyPhoneAlerts(page) {
       }, null, 2));
       return;
     }
-    if (fixture.primaryBookmark || fixture.phoneAlerts || fixture.generalSettings || fixture.networkSettings || fixture.browserSettings) {
+    if (fixture.primaryBookmark || fixture.phoneAlerts || fixture.generalSettings || fixture.networkSettings || fixture.browserSettings || fixture.workspaceSettings || fixture.mcpSettings) {
       try {
         let report;
         if (fixture.primaryBookmark) report = { bookmark: await verifyPrimaryBookmark(first.page, fixture.primaryBookmark) };
         else if (fixture.generalSettings) report = { general: await verifyGeneralSettings(first.page) };
         else if (fixture.networkSettings) report = { network: await verifyNetworkSettings(first.page) };
         else if (fixture.browserSettings) report = { browser: await verifyBrowserSettings(first.page) };
+        else if (fixture.workspaceSettings) report = { workspaces: await verifyWorkspaceSettings(first.page, browser, options) };
+        else if (fixture.mcpSettings) report = { mcp: await verifyMcpSettings(first.page, browser, options) };
         else report = { alerts: await verifyPhoneAlerts(first.page) };
         fs.writeFileSync(path.join(fixture.out, 'report.json'), JSON.stringify({
           width: fixture.width, transport: fixture.transport, ...report,

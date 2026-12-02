@@ -778,6 +778,10 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
         ("/settings/browser/", "/v1/panel/#/settings/browser"),
         ("/settings/network", "/v1/panel/#/settings/network"),
         ("/settings/network/", "/v1/panel/#/settings/network"),
+        ("/settings/workspaces", "/v1/panel/#/settings/workspaces"),
+        ("/settings/workspaces/", "/v1/panel/#/settings/workspaces"),
+        ("/settings/mcp", "/v1/panel/#/settings/mcp"),
+        ("/settings/mcp/", "/v1/panel/#/settings/mcp"),
         ("/settings/providers", "/v1/panel/#/settings/providers"),
         (
             "/settings/embedding-providers",
