@@ -100,7 +100,7 @@ def fixture_config(root):
             'timeout_seconds': 12}
 
 
-def configure(root, port, provider, *, model_port=1, outbound_fixture=None):
+def configure(root, port, provider, *, model_port=1, outbound_fixture=None, memory=False):
     if outbound_fixture is None:
         outbound_fixture = bool(provider)
     home = root / 'home'
@@ -136,8 +136,18 @@ enabled = false
 [policies.browser]
 enabled = false
 '''
-    for section in ('cron', 'heartbeat', 'acp', 'evolution', 'memory', 'skills.provider'):
+    for section in ('cron', 'heartbeat', 'acp', 'evolution', 'skills.provider'):
         config += f'\n[{section}]\nenabled = false\n'
+    config += f'\n[memory]\nenabled = {str(memory).lower()}\n'
+    if memory:
+        config += '''[memory.dreaming]
+enabled = false
+[memory.profile]
+enabled = false
+[memory.embedding]
+providers = []
+active_provider_id = ""
+'''
     if provider:
         config += '\n[mcp_provider]\nenabled = true\n'
     if outbound_fixture:
@@ -395,7 +405,8 @@ def is_stdio_guardian(row):
 
 def fixture_processes(table, root):
     args = tuple(fixture_config(root)['args'])
-    return {pid: row for pid, row in table.items() if tuple(row[3].split('\0')[1:-1]) == args}
+    accepted = (args, (*args, '--memory'))
+    return {pid: row for pid, row in table.items() if tuple(row[3].split('\0')[1:-1]) in accepted}
 
 
 def exited(identities, table):
@@ -780,6 +791,39 @@ async def run_plugin(root, server, provider):
     report('plugin_scope', initializations=len(initializations), reaped_pids=sorted(identities))
 
 
+async def run_memory(root, server, provider):
+    marker = 'qa-memory-mcp-retrieve'
+    port = free_port()
+    root.mkdir()
+    async with local_model(root) as (model_port, _):
+        configure(root, port, provider, model_port=model_port, outbound_fixture=False, memory=True)
+        plugin = root / 'home/.aleph/plugins/installed/qa-memory-mcp'
+        plugin.mkdir(parents=True)
+        (plugin / 'aleph.plugin.toml').write_text('''[plugin]
+id = "qa-memory-mcp"
+name = "qa-memory-mcp"
+kind = "mcp"
+
+[memory]
+hooks = ["on_retrieve"]
+priority = 50
+''')
+        definition = fixture_config(root)
+        (plugin / '.mcp.json').write_text(json.dumps({'mcpServers': {'mock': {
+            'command': definition['command'], 'args': [*definition['args'], '--memory'],
+        }}}))
+        async with gateway(root, server, port, 'gateway.log') as pid:
+            tree = Tree(root, pid, [provider] if provider else [])
+            await agent_demand(port, marker)
+            binding = [row for row in read_traffic(root) if row['method'] == 'tools/call'
+                       and marker in (row['marker'] or '')]
+            check(len(binding) == 1, ('Memory retrieval did not dispatch through its MCP binding', binding))
+            identities = await eventually(lambda: tree.owned(provider), 'Memory binding process was not owned')
+            check(binding[0]['pid'] in identities, ('Memory hook used an unexpected process', binding))
+        await eventually(lambda: tree.settled(identities), 'Memory hook processes survived Gateway shutdown')
+    report('memory_extension_consumer', calls=len(binding), reaped_pids=sorted(identities))
+
+
 async def clean_orphans(trees):
     async with asyncio.timeout(5):
         while True:
@@ -831,6 +875,9 @@ async def run(args, root):
         plugin = root / 'plugin'
         trees.append((plugin, {str(provider)}))
         await run_plugin(plugin, server, provider)
+        memory = root / 'memory'
+        trees.append((memory, {str(provider)}))
+        await run_memory(memory, server, provider)
     finally:
         await clean_orphans(trees)
 
