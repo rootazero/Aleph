@@ -6,6 +6,7 @@ import { ChatModel } from "aleph/panel";
 import { HOST_UNAVAILABLE, RESOURCE_NOT_FOUND, type PanelEvent, type PanelSdk, RpcError } from "../shell/sdk";
 import { TranscriptList } from "./chat/TranscriptList";
 import { ThoughtReader } from "./chat/ThoughtReader";
+import { PixelCompanion } from "./chat/PixelCompanion";
 import { Sessions } from "./Sessions";
 import { TeamConversationView, type TeamConversation } from "./chat/TeamConversation";
 import { ContextSheet } from "./chat/ContextSheet";
@@ -76,7 +77,11 @@ const NO_SCROLLBACK: Scrollback = {
 };
 type Snapshot = RunState & Scrollback & { rows: ChatRow[]; limited: boolean; unconfirmedRuns: string[] };
 
-export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) => void }) {
+export function Chat(props: {
+  sdk: PanelSdk;
+  setReaderMode: (active: boolean) => void;
+  showPixelCompanion: () => boolean;
+}) {
   const { sdk } = props;
   const fullscreen = signal<string | null>(null);
   const thoughtTarget = signal<{ session: string; run: string } | null>(null);
@@ -104,6 +109,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const loading = signal(sessionKey() !== null);
   const historyReady = signal(sessionKey() === null);
   const waitingForAdmission = signal(sessionKey() !== null);
+  const companionComplete = signal(false);
   const historyFailed = signal(false);
   const recovering = signal(false);
   const activeRun = signal<string | null>(null);
@@ -342,6 +348,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
     if (run && data?.run_id === run) {
       ++liveRevision;
       const terminal = event.topic === "stream.run_complete";
+      if (terminal) companionComplete.set(true);
       const measurement = terminal ? data.summary : event.topic === "stream.context_gauge" ? data : undefined;
       if (measurement) {
         const next = model.contextOccupancy(measurement, terminal) as Occupancy | null;
@@ -364,6 +371,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
   const switchConversation = (key: string | null) => {
     if (!canChangeConversation() || (key !== null && key === sessionKey()) || !sdk.rememberChat(key)) return;
     attachments.clear();
+    companionComplete.set(false);
     composing = false;
     showFiles.set(false);
     showCanvas.set(false);
@@ -664,6 +672,9 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           </View>
         </If>
         <View class={fullscreen() || showFiles() ? "hidden" : "flex-row items-end gap-2"}>
+          <If when={props.showPixelCompanion()}>
+            <PixelCompanion working={sending() || !!activeRun()} complete={companionComplete() && !activeRun()} />
+          </If>
           <Input
             value={draft()}
             onChange={({ value }) => draft.set(value)}

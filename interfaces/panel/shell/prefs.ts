@@ -19,6 +19,7 @@ export type Appearance = {
   fontScale: FontScale;
   roundness: Roundness;
   density: Density;
+  pixelCompanion: "on" | "off";
 };
 
 export type Binding = { key: string } | "cleared";

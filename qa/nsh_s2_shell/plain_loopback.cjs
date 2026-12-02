@@ -38,7 +38,9 @@ async function main() {
     const wasm = await wasmPromise;
     assert.equal(wasm.status(), 200);
     assert.match(wasm.headers()['content-type'], /^application\/wasm\b/);
-    assert.equal(createHash('sha256').update(await wasm.body()).digest('hex'), fixture.wasmSha);
+    const wasmBytes = await context.request.get(wasm.url());
+    assert.equal(wasmBytes.status(), 200);
+    assert.equal(createHash('sha256').update(await wasmBytes.body()).digest('hex'), fixture.wasmSha);
     try {
       await page.getByPlaceholder('Message Aleph').waitFor();
     } catch (error) {
@@ -76,10 +78,31 @@ async function main() {
       return response.status;
     });
     assert.equal(exchangeStatus, 403);
+    if (fixture.appearance) {
+      await page.getByTestId('chat-pixel-companion').waitFor({ state: 'visible' });
+      const imported = await browser.newContext();
+      try {
+        await imported.addInitScript(() => localStorage.setItem('aleph-pixel-companion', 'off'));
+        const preferred = await imported.newPage();
+        await preferred.goto(target);
+        await preferred.getByPlaceholder('Message Aleph').waitFor();
+        assert.equal(await preferred.getByTestId('chat-pixel-companion').count(), 0);
+        await preferred.goto(fixture.origin + '/v1/panel/#/settings/appearance');
+        await preferred.getByText('Pixel companion', { exact: true }).waitFor();
+        await preferred.getByRole('button', { name: 'Pixel companion on', exact: true }).click();
+        await preferred.getByText('Show ✓', { exact: true }).waitFor();
+        await preferred.goto(target);
+        await preferred.getByTestId('chat-pixel-companion').waitFor({ state: 'visible' });
+        await preferred.reload();
+        await preferred.getByTestId('chat-pixel-companion').waitFor({ state: 'visible' });
+      } finally {
+        await imported.close();
+      }
+    }
     console.log(JSON.stringify({
       redirectStatus: redirect.status(), wasmSha: fixture.wasmSha, chatVisibleAfterReload: true,
       stableSubjectAcrossReload: true, legacyAliasReachesChat: true,
-      pairedCookieIssued: false, exchangeStatus,
+      pairedCookieIssued: false, exchangeStatus, appearanceVerified: fixture.appearance,
     }, null, 2));
   } finally {
     await browser.close();

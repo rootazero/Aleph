@@ -18,3 +18,11 @@ The real Core and a deterministic local provider produced a settled thought bloc
 | Occupancy, trusted proxy | `d8bf9d0b373ce013bb8fa93da1929378929760c9bab090abf8c19835113d7e12` |
 
 `qa/nsh_s2_shell/run.py --web-only --viewport-width 390`，分别加 `--chat-model` 或 `--settled-thoughts`。代理场景另加 `--reverse-proxy`。四组实际浏览器与 Core 均退出 0。尚需在最终发行整包复验。 / Run `qa/nsh_s2_shell/run.py --web-only --viewport-width 390` with `--chat-model` or `--settled-thoughts` and add `--reverse-proxy` for the proxy cases. The browser and Core exited 0 for all four runs. The final release packages require another run.
+
+## 像素伙伴 / Pixel companion
+
+Chromium 在隔离的明文回环入口显示原像素图案。新浏览器存储组导入 `aleph-pixel-companion=off` 后隐藏图案，通过 Appearance 恢复显示，再次加载仍保留偏好。`qa/nsh_s2_shell/plain_loopback.py <core> <web> <out> --appearance` 的浏览器和 Core 均退出 0。共享偏好 24 项及 Web host 50 项测试通过。
+
+Chromium rendered the original sprite on private loopback. A fresh browser context imported `aleph-pixel-companion=off`, hid the sprite, enabled it from Appearance and retained the change after reload. The browser and Core exited 0 for `qa/nsh_s2_shell/plain_loopback.py <core> <web> <out> --appearance`. The 24 shared preference tests and 50 Web host tests passed.
+
+The report SHA-256 is `33cf49e63a327a9b325c0e7bf94acc84b5c99e4f933278742206279e86d9f243`. The served NSH engine SHA-256 is `e4b657b3a2f79aebadeb90a2a8f4c2d617ef8354d29adb9b102868406eab4da6`.
