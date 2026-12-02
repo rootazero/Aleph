@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::error::Result;
 use crate::extension::plugin_target::PluginAccess;
-use crate::mcp::manager::{McpConnection, McpManagerHandle, McpServerInfo, McpServerStatusDetail};
+use crate::mcp::manager::{McpBinding, McpManagerHandle, McpServerInfo, McpServerStatusDetail};
 use crate::mcp::ResourceContent;
 use crate::tool_metadata::{ToolCategory, ToolDefinition};
 use crate::tools::handlers::McpServerFilter;
@@ -25,7 +25,7 @@ use crate::tools::AlephToolDyn;
 /// and `mcp_login` — reaches servers only through this, so the run's
 /// predicate is applied here, once, for all six. A server the predicate
 /// refuses is indistinguishable from one the manager never had: it is
-/// missing from [`Self::list_servers`], and [`Self::get_client`] /
+/// missing from [`Self::list_servers`], and [`Self::get_binding`] /
 /// [`Self::get_status`] answer `None` for it, so every "no such server"
 /// message a tool prints is the one it prints for a typo — never "exists but
 /// hidden", which would name another project's plugin.
@@ -47,25 +47,16 @@ impl VisibleServers {
         Ok(servers)
     }
 
-    /// The client for `server_id`; `None` when it is absent OR invisible.
-    pub(crate) async fn get_client(&self, server_id: &str) -> Result<Option<McpConnection>> {
+    /// The binding for `server_id`; `None` when it is absent OR invisible.
+    pub(crate) async fn get_binding(&self, server_id: &str) -> Result<Option<McpBinding>> {
         if !(self.visible)(server_id) {
             return Ok(None);
-        }
-        #[cfg(test)]
-        if self.handle.provider_runtime().is_none() {
-            return Ok(self
-                .handle
-                .get_client(server_id)
-                .await?
-                .map(McpConnection::Legacy));
         }
         Ok(self
             .handle
             .get_binding(server_id)
             .await?
-            .filter(|binding| binding.allows(&PluginAccess::for_run()))
-            .map(McpConnection::Provider))
+            .filter(|binding| binding.allows(&PluginAccess::for_run())))
     }
 
     /// The status of `server_id`; `None` when it is absent OR invisible.
@@ -190,7 +181,10 @@ impl AlephToolDyn for McpReadResourceTool {
                 )));
             };
 
-            let content = client.read_resource(resource_uri).await?;
+            let content = client
+                .read_resource(&PluginAccess::for_run(), resource_uri)
+                .await
+                .map_err(|failure| crate::error::AlephError::other(failure.to_string()))?;
 
             let output = match content {
                 ResourceContent::Text(text) => {
@@ -263,18 +257,18 @@ fn server_prefix_candidates(qualified: &str) -> Vec<(&str, &str)> {
 /// resolution. Shortest/first match — the previous inline loop duplicated in
 /// both `mcp_read_resource` and `mcp_get_prompt` — mis-routed when one server id
 /// was a colon-prefix of another: a resource on a server literally named
-/// `gh:sub` also satisfies `get_client("gh")`, so it resolved to server `gh` and
+/// `gh:sub` also satisfies `get_binding("gh")`, so it resolved to server `gh` and
 /// stripped the wrong layer. Iterating colon positions right-to-left tries the
-/// longest candidate first; `get_client` returns `None` for any non-server
+/// longest candidate first; `get_binding` returns `None` for any non-server
 /// prefix (e.g. the `file://` inside a `file:///…` uri), so the first hit is the
 /// longest *registered* server id. Shared by both MCP read tools; resolves
 /// through [`VisibleServers`], so an invisible server is never a candidate.
 pub(crate) async fn resolve_server_qualified<'a>(
     servers: &VisibleServers,
     qualified: &'a str,
-) -> Option<(McpConnection, &'a str)> {
+) -> Option<(McpBinding, &'a str)> {
     for (candidate, remainder) in server_prefix_candidates(qualified) {
-        if let Ok(Some(client)) = servers.get_client(candidate).await {
+        if let Ok(Some(client)) = servers.get_binding(candidate).await {
             return Some((client, remainder));
         }
     }
@@ -415,10 +409,10 @@ impl AlephToolDyn for McpListResourcesTool {
                         continue;
                     }
                 }
-                let Some(client) = self.servers.get_client(&info.id).await? else {
+                let Some(client) = self.servers.get_binding(&info.id).await? else {
                     continue;
                 };
-                for r in client.list_resources().await {
+                for r in client.list_resources() {
                     if entries.len() >= MAX_RESOURCE_ENTRIES {
                         truncated = true;
                         break 'servers;
@@ -579,10 +573,10 @@ impl AlephToolDyn for McpListResourceTemplatesTool {
                         continue;
                     }
                 }
-                let Some(client) = self.servers.get_client(&info.id).await? else {
+                let Some(client) = self.servers.get_binding(&info.id).await? else {
                     continue;
                 };
-                for t in client.list_resource_templates().await {
+                for t in client.list_resource_templates() {
                     if entries.len() >= MAX_RESOURCE_ENTRIES {
                         truncated = true;
                         break 'servers;
@@ -697,13 +691,12 @@ mod tests {
 
     /// The ONE place the capability builtins' visibility is applied. An
     /// invisible server is missing from the list and answers `None` for a
-    /// client and a status — the unknown-server answer — and the manager is
-    /// never even asked about it, so nothing downstream can tell it exists.
+    /// binding and a status. Refusing restart leaves the hidden binding ready.
     #[tokio::test]
     async fn visible_servers_answer_for_an_invisible_server_as_for_an_absent_one() {
-        use crate::mcp::tool_bridge::test_support::{capable_server, fake_manager};
+        use crate::mcp::manager::test_support::ManagerFixture;
         const HIDDEN: &str = "plugin:proj/srv";
-        let fake = fake_manager(vec![capable_server(HIDDEN), capable_server("github")]);
+        let fake = ManagerFixture::capable(&[HIDDEN, "github"]);
         let servers = VisibleServers::new(fake.handle.clone(), Arc::new(|id| id != HIDDEN));
 
         let listed: Vec<String> = servers
@@ -714,15 +707,20 @@ mod tests {
             .map(|s| s.id)
             .collect();
         assert_eq!(listed, ["github"]);
-        assert!(servers.get_client(HIDDEN).await.unwrap().is_none());
+        assert!(servers.get_binding(HIDDEN).await.unwrap().is_none());
         assert!(servers.get_status(HIDDEN).await.unwrap().is_none());
         assert!(servers.restart_server(HIDDEN).await.is_err());
-        assert!(fake.asked().is_empty(), "asked about: {:?}", fake.asked());
+        assert!(fake
+            .handle
+            .get_binding(HIDDEN)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_ready());
 
         // The positive arm: a visible server is resolved as before.
-        assert!(servers.get_client("github").await.unwrap().is_some());
+        assert!(servers.get_binding("github").await.unwrap().is_some());
         assert!(servers.get_status("github").await.unwrap().is_some());
-        assert_eq!(fake.asked(), ["github", "github"]);
     }
 
     #[test]

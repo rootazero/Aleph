@@ -109,12 +109,6 @@ impl McpScope {
 use crate::extension::effects::{async_disposer, Disposer};
 use crate::mcp::{McpManagerConfig, McpManagerHandle};
 use std::collections::HashMap;
-#[cfg(test)]
-use tokio::sync::oneshot;
-
-#[cfg(test)]
-pub(crate) type ServerStartReceiver = oneshot::Receiver<Result<(), String>>;
-
 /// Defines plugin connections without dialing them during mount. The disposer
 /// retains each exact definition owner so a late unmount cannot remove a replacement.
 pub(crate) async fn register_scoped_servers(
@@ -158,54 +152,6 @@ async fn dispose_scoped_servers(
     } else {
         Err(failures.join("; "))
     }
-}
-
-#[cfg(test)]
-pub(crate) async fn register_transient_servers(
-    handle: McpManagerHandle,
-    configs: HashMap<String, McpManagerConfig>,
-) -> Result<(Disposer, Vec<(String, ServerStartReceiver)>), String> {
-    let mut server_ids: Vec<String> = configs.keys().cloned().collect();
-    server_ids.sort();
-    let mut enqueued: Vec<String> = Vec::with_capacity(server_ids.len());
-    let mut receivers: Vec<(String, ServerStartReceiver)> = Vec::with_capacity(server_ids.len());
-    for server_id in &server_ids {
-        let config = configs
-            .get(server_id)
-            .cloned()
-            .expect("id came from this map");
-        match handle.add_transient_server_detached(config).await {
-            Ok(rx) => {
-                enqueued.push(server_id.clone());
-                receivers.push((server_id.clone(), rx));
-            }
-            Err(e) => {
-                for already in &enqueued {
-                    if let Err(re) = handle.remove_transient_server(already.clone()).await {
-                        tracing::warn!(server_id = %already, error = %re, "rollback remove failed");
-                    }
-                }
-                return Err(format!("cannot enqueue MCP server '{server_id}': {e}"));
-            }
-        }
-    }
-    let disposer = async_disposer(move || async move {
-        let mut failures = Vec::new();
-        for server_id in enqueued {
-            if let Err(e) = handle.remove_transient_server(server_id.clone()).await {
-                failures.push(format!("{server_id}: {e}"));
-            }
-        }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "remove_transient_server failed for {}",
-                failures.join("; ")
-            ))
-        }
-    });
-    Ok((disposer, receivers))
 }
 
 #[cfg(test)]
@@ -348,99 +294,72 @@ mod tests {
         );
     }
 
-    /// Drives a real actor. The server command does not exist, so the add
-    /// FAILS inside the actor — that is the point: the producer must return
-    /// before the actor answers, the failure must be observable on the
-    /// receiver, and the disposer must still send the remove (a no-op for a
-    /// server that never started, `actor.rs:624-641`).
     #[tokio::test]
-    async fn register_transient_servers_enqueues_without_waiting_and_disposer_removes() {
-        use crate::mcp::manager::{McpManagerActor, McpManagerConfig, McpManagerEvent};
-        let dir = tempfile::tempdir().unwrap();
-        let (actor, handle) = McpManagerActor::new(Some(dir.path().join("mcp.json")))
+    async fn register_scoped_servers_stays_passive_and_disposer_removes_exact_definition() {
+        use crate::extension::visibility::ScopeKey;
+        use crate::mcp::manager::test_support::{server_config, ManagerFixture};
+        let fixture = ManagerFixture::new([]);
+        const ID: &str = "plugin:qa/never";
+        let config = server_config(ID).with_auto_start(true);
+        let mut events = fixture.handle.subscribe();
+        let (dispose, server) = register_scoped_servers(
+            &fixture.handle,
+            HashMap::from([(ID.to_string(), config)]),
+            &ScopeKey::Global,
+        )
+        .await
+        .unwrap();
+        let server = server.unwrap();
+        assert_eq!(server.id(), ID);
+        assert!(fixture.handle.get_status(ID).await.unwrap().is_some());
+        assert!(fixture.handle.get_binding(ID).await.unwrap().is_none());
+        assert!(fixture
+            .handle
+            .list_server_configs()
+            .await
+            .unwrap()
+            .is_empty());
+        let mut added = false;
+        while let Ok(event) = events.try_recv() {
+            match event {
+                crate::mcp::McpManagerEvent::ManagerReady => {}
+                crate::mcp::McpManagerEvent::ServerAdded { server_id, .. } => {
+                    assert_eq!(server_id, ID);
+                    added = true;
+                }
+                event => panic!("passive registration emitted {event:?}"),
+            }
+        }
+        assert!(added);
+        dispose().await.unwrap();
+        assert!(fixture.handle.get_status(ID).await.unwrap().is_none());
+
+        let replacement = fixture
+            .handle
+            .add_scoped_server(server_config(ID), ScopeKey::Global)
             .await
             .unwrap();
-        tokio::spawn(actor.run());
-        let mut events = handle.subscribe();
-
-        let mut configs = std::collections::HashMap::new();
-        configs.insert(
-            "plugin:qa/never".to_string(),
-            McpManagerConfig::stdio(
-                "plugin:qa/never",
-                "never (qa)",
-                "qa-nonexistent-mcp-binary-9f3a",
-            ),
-        );
-
-        let started = std::time::Instant::now();
-        let (disposer, receivers) = register_transient_servers(handle.clone(), configs)
-            .await
-            .expect("enqueue succeeds while the actor is alive");
-        assert!(
-            started.elapsed() < std::time::Duration::from_millis(500),
-            "producer must not wait for the handshake ({:?})",
-            started.elapsed()
-        );
-        assert_eq!(receivers.len(), 1);
-        assert_eq!(
-            receivers[0].0, "plugin:qa/never",
-            "one receiver per server, keyed by id"
-        );
-
-        // The disposer is a remove for the same id; it must be accepted even
-        // though the add is still in flight / has failed.
-        disposer()
-            .await
-            .expect("remove_transient_server is a no-op for an unknown id");
-
-        // The actor's verdict arrives on the receiver the caller was handed.
-        let (_, rx) = receivers.into_iter().next().unwrap();
-        let verdict = tokio::time::timeout(std::time::Duration::from_secs(30), rx)
-            .await
-            .expect("actor answers")
-            .expect("sender not dropped");
-        assert!(
-            verdict.is_err(),
-            "a nonexistent binary fails to start: {verdict:?}"
-        );
-
-        // No ServerStarted for a binary that does not exist; and nothing panicked.
-        let got_started = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                match events.recv().await {
-                    Ok(McpManagerEvent::ServerStarted { server_id, .. })
-                        if server_id == "plugin:qa/never" =>
-                    {
-                        break true;
-                    }
-                    Ok(_) => continue,
-                    Err(_) => break false,
-                }
-            }
-        })
-        .await
-        .unwrap_or(false);
-        assert!(!got_started, "a nonexistent binary cannot have started");
+        server.remove().await.unwrap();
+        assert!(fixture.handle.get_status(ID).await.unwrap().is_some());
+        replacement.remove().await.unwrap();
     }
 
     #[tokio::test]
-    async fn register_transient_servers_fails_when_the_actor_is_gone() {
-        use crate::mcp::manager::{McpManagerActor, McpManagerConfig};
-        let dir = tempfile::tempdir().unwrap();
-        let (actor, handle) = McpManagerActor::new(Some(dir.path().join("mcp.json")))
-            .await
-            .unwrap();
-        drop(actor); // never run: the command channel's receiver is dropped
-        let mut configs = std::collections::HashMap::new();
-        configs.insert(
-            "plugin:qa/x".to_string(),
-            McpManagerConfig::stdio("plugin:qa/x", "x", "true"),
-        );
-        let err = register_transient_servers(handle, configs)
-            .await
-            .err()
-            .expect("a closed channel is a step failure, not a silent skip");
-        assert!(err.contains("plugin:qa/x"), "names the server: {err}");
+    async fn register_scoped_servers_rolls_back_earlier_definitions_on_collision() {
+        use crate::extension::visibility::ScopeKey;
+        use crate::mcp::manager::test_support::{server_config, ManagerFixture};
+        let existing = server_config("z");
+        let fixture = ManagerFixture::new([existing.clone()]);
+        let error = register_scoped_servers(
+            &fixture.handle,
+            HashMap::from([("a".into(), server_config("a")), ("z".into(), existing)]),
+            &ScopeKey::Global,
+        )
+        .await
+        .err()
+        .expect("a colliding definition must fail the mount");
+        assert!(error.contains("'z'"), "{error}");
+        assert!(fixture.handle.get_status("a").await.unwrap().is_none());
+        assert!(fixture.handle.get_status("z").await.unwrap().is_some());
     }
 }

@@ -1,12 +1,7 @@
-pub mod backend;
 pub(crate) mod artifact_paths;
+pub mod backend;
 #[cfg(test)]
 pub(crate) mod cdp_backend;
-#[cfg(test)]
-pub(crate) mod chrome_mcp;
-#[cfg(test)]
-#[path = "../../crates/aleph-browser-provider/src/browser/chrome_mcp_backend.rs"]
-pub(crate) mod chrome_mcp_backend;
 pub(crate) mod chromium_resolve;
 mod discovery;
 pub mod engine;
@@ -19,7 +14,7 @@ pub mod network_policy;
 pub mod page_state;
 #[cfg(not(test))]
 pub mod page_state {
-    pub use aleph_slot_api::browser::{StaleReason, text::quote};
+    pub use aleph_slot_api::browser::{text::quote, StaleReason};
 }
 #[cfg(test)]
 pub mod playwright_cli;

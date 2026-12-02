@@ -562,17 +562,10 @@ impl ExpectedResponse {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::capability::provider::ProviderState;
-    use std::io;
-    use std::pin::Pin;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::task::{Context, Wake, Waker};
-
-    fn session() -> (ProviderSession, mpsc::Receiver<CoreFrame>) {
+impl ProviderSession {
+    pub(crate) fn for_test() -> (Self, mpsc::Receiver<CoreFrame>) {
         let (status, _) = watch::channel(ProviderSnapshot {
-            state: ProviderState::Ready,
+            state: crate::capability::provider::ProviderState::Ready,
             generation: 1,
             accepting: true,
             enabled: true,
@@ -581,8 +574,23 @@ mod tests {
             cleanup_unconfirmed: false,
             detail: None,
         });
-        ProviderSession::new(1, status)
+        Self::new(1, status)
     }
+
+    pub(crate) fn reply_for_test(&self, id: u64, result: Result<Response, WireFailure>) {
+        let (control, _intake) = mpsc::channel(1);
+        self.handle_frame(ProviderFrame::Response { id, result }, &control)
+            .expect("fixture response accepted");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Wake, Waker};
 
     fn key() -> ConnectionKey {
         ConnectionKey {
@@ -674,7 +682,7 @@ mod tests {
 
     #[test]
     fn callback_and_catalog_enqueue_under_the_admission_gate() {
-        let (session, _outgoing) = session();
+        let (session, _outgoing) = ProviderSession::for_test();
         for frame in [
             ProviderFrame::CatalogChanged {
                 key: key(),
@@ -759,7 +767,7 @@ mod tests {
 
     #[tokio::test]
     async fn retirement_abandons_a_partially_written_old_frame() {
-        let (session, _outgoing) = session();
+        let (session, _outgoing) = ProviderSession::for_test();
         let frame = CoreFrame::CallbackResponse {
             id: 1,
             key: key(),

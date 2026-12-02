@@ -248,7 +248,16 @@ class HttpFixture(BaseHTTPRequestHandler):
         response = peer.handle(message, events.append)
         if method == 'tools/call' and peer is self.server.http:
             combined = events + [response]
-            body = ''.join(f'data: {json.dumps(frame)}\r\n\r\n' for frame in combined).encode()
+            if mode == 'multiline-sse':
+                unrelated = {'jsonrpc': '2.0', 'id': response['id'] + 100,
+                             'result': {'content': [{'type': 'text', 'text': 'wrong ID'}]}}
+                combined.insert(0, unrelated)
+                body = ''.join(
+                    ''.join(f'data: {line}\r\n' for line in json.dumps(frame, indent=2).splitlines())
+                    + '\r\n' for frame in combined
+                ).encode()
+            else:
+                body = ''.join(f'data: {json.dumps(frame)}\r\n\r\n' for frame in combined).encode()
             self.send_response(200)
             self.send_header('Content-Type', 'text/event-stream')
             self.send_header('Content-Length', str(len(body)))
