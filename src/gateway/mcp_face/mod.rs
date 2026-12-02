@@ -338,11 +338,7 @@ impl McpFace {
         ) else {
             return;
         };
-        if !self.enabled
-            || !manager
-                .provider_runtime()
-                .is_some_and(|runtime| runtime.snapshot().enabled)
-        {
+        if !self.enabled || !manager.provider_runtime().snapshot().enabled {
             return;
         }
 

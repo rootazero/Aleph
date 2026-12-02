@@ -201,24 +201,19 @@ async fn attach_usage(servers: &mut [McpServerInfo], mcp: &McpManagerHandle) {
 // List
 // ============================================================================
 
-/// List all MCP servers (persisted persisted configs).
+/// Read the passive status of the outbound MCP provider.
 pub async fn handle_provider_status(
     request: JsonRpcRequest,
     mcp: McpManagerHandle,
 ) -> JsonRpcResponse {
-    let Some(runtime) = mcp.provider_runtime() else {
-        return provider_unavailable(request);
-    };
-    provider_response(request, runtime.snapshot(), None)
+    provider_response(request, mcp.provider_runtime().snapshot(), None)
 }
 
 pub async fn handle_provider_start(
     request: JsonRpcRequest,
     mcp: McpManagerHandle,
 ) -> JsonRpcResponse {
-    let Some(runtime) = mcp.provider_runtime() else {
-        return provider_unavailable(request);
-    };
+    let runtime = mcp.provider_runtime();
     let error = match runtime.start().await {
         Ok(_) => {
             let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
@@ -241,19 +236,9 @@ pub async fn handle_provider_stop(
     request: JsonRpcRequest,
     mcp: McpManagerHandle,
 ) -> JsonRpcResponse {
-    let Some(runtime) = mcp.provider_runtime() else {
-        return provider_unavailable(request);
-    };
+    let runtime = mcp.provider_runtime();
     let error = runtime.stop().await.err().map(|error| error.to_string());
     provider_response(request, runtime.snapshot(), error)
-}
-
-fn provider_unavailable(request: JsonRpcRequest) -> JsonRpcResponse {
-    JsonRpcResponse::error(
-        request.id,
-        INTERNAL_ERROR,
-        "MCP provider supervisor is unavailable",
-    )
 }
 
 fn provider_response(
