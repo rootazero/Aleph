@@ -1722,9 +1722,27 @@ async fn start_server_body(
     );
     alephcore::install_computer_use_provider(computer_use_provider.clone());
     startup_resources.install_computer_use(computer_use_provider.clone());
+    let subagents = Arc::new(alephcore::gateway::subagents::SubagentsCapability::default());
+    projection_host
+        .facade()
+        .register_subagents_provider(&subagents)
+        .map_err(std::io::Error::other)?;
+    server.set_subagents(subagents.clone());
+    {
+        let config = app_config.read().await;
+        subagents
+            .configure_provider(
+                std::env::current_exe()?,
+                config.execution.subagents_enabled,
+                config.execution.subagents_provider_revision.clone(),
+                config.execution.max_concurrent_subagents,
+            )
+            .await;
+    }
     let agent_result = register_agent_handlers(
         &mut server,
         session_store.clone(),
+        subagents.clone(),
         event_bus.clone(),
         router.clone(),
         &full_config,
@@ -1940,25 +1958,18 @@ async fn start_server_body(
         };
     }
 
-    // Register the subagent completion announcer — background subagent
-    // results proactively drive one turn on the parent session instead of
-    // waiting for the LLM to poll the tracker (R5; see
-    // gateway::subagent_announce module docs).
+    // Supply Core-owned targets for lazy Subagents recovery and delivery.
+    subagents.configure_delivery(
+        alephcore::utils::paths::get_background_subagents_dir().ok(),
+        agent_result.execution_adapter.as_ref(),
+        agent_result.agent_registry.clone(),
+        server.event_bus().clone(),
+    );
+    startup_resources.install_subagents(subagents.clone());
     if let (Some(announce_adapter), Some(announce_registry)) = (
         agent_result.execution_adapter.clone(),
         agent_result.agent_registry.clone(),
     ) {
-        alephcore::gateway::subagent_announce::spawn_subagent_announce(
-            announce_adapter.clone(),
-            announce_registry.clone(),
-            server.event_bus().clone(),
-        )
-        .await;
-        // The same proactive arrival for the other kind of work that outlives
-        // the run which started it: a finished background `bash` job. Both
-        // announcers share one delivery ladder
-        // (`gateway::announce_delivery`); what differs is the event and the
-        // notice.
         alephcore::gateway::process_announce::spawn_process_announce(
             announce_adapter,
             announce_registry,
@@ -1967,35 +1978,7 @@ async fn start_server_body(
         .await;
     }
 
-    // Reconcile background sub-agents orphaned by the previous daemon and tell
-    // each affected parent session once. MUST stay after the announcer above:
-    // the grouped `SubAgentCompleted` broadcast has no subscriber before that
-    // (§9 — reconcile *after* subscribing). Fail-soft either way: the
-    // tombstones land on disk regardless and `subagent check_status` answers
-    // from them, so a missing data dir costs the notice, not the record.
-    match alephcore::utils::paths::get_background_subagents_dir() {
-        Ok(dir) => {
-            let orphans =
-                alephcore::agents::background_persistence::init_and_announce_orphans(dir).await;
-            if orphans > 0 {
-                tracing::info!(
-                    orphans,
-                    "Reconciled background sub-agents orphaned by a previous process"
-                );
-            }
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "Background sub-agent persistence disabled (no data dir)");
-        }
-    }
-
-    // Same reconcile for background `bash` jobs, whose registry is likewise
-    // pure process memory. MUST stay after the process announcer above, for the
-    // reason the sub-agent block gives: it hands back completions the previous
-    // daemon finished but never announced, and a broadcast with no subscriber
-    // is a promise withdrawn in silence (§9 — reconcile *after* subscribing).
-    // The tombstone half has no such requirement and never did. Fail-soft the
-    // same way: a missing data dir costs the durability, not the boot.
+    // Subscribe to bash completions before replaying their persistent notices.
     match alephcore::utils::paths::get_background_processes_dir() {
         Ok(dir) => {
             let interrupted =
@@ -2023,11 +2006,6 @@ async fn start_server_body(
             tracing::warn!(error = %e, "Busy-queue journal disabled (no data dir)");
         }
     }
-
-    // Register the subagent tree relay — live spawn/progress/settle events are
-    // republished to panels under `run.subagent_tree` for the background
-    // sub-agent tree view (pure observability; no parent turn driven).
-    alephcore::gateway::subagent_tree_relay::spawn_subagent_tree_relay(server.event_bus().clone());
 
     // Wire OpenAI-compatible API dependencies into GatewayServer
     server.execution_adapter = agent_result.execution_adapter.clone();
@@ -2282,6 +2260,7 @@ async fn start_server_body(
                 .with_event_bus(event_bus.clone())
                 .with_terminal_capability_source(terminal_source.clone())
                 .with_browser_capability_source(browser_source.clone())
+                .with_subagents(subagents.clone())
                 .with_memory_runtime(memory_runtime.clone()),
         )
     };
@@ -2464,9 +2443,14 @@ async fn start_server_body(
     // `HandlerRegistry::new()` now that the store exists.
     {
         let sessions = session_store.clone();
+        let subagents = subagents.clone();
         server.handlers_mut().register("subagent.tree", move |req| {
             let sessions = sessions.clone();
-            async move { alephcore::gateway::handlers::subagent::handle_tree(req, sessions).await }
+            let subagents = subagents.clone();
+            async move {
+                alephcore::gateway::handlers::subagent::handle_tree(req, sessions, subagents.view())
+                    .await
+            }
         });
     }
     register_memory_handlers(

@@ -421,7 +421,10 @@ pub fn tool_usage_path() -> Option<PathBuf> {
 /// scratchpad bindings above (see
 /// [`crate::agents::background_persistence`]).
 pub fn get_background_subagents_dir() -> Result<PathBuf> {
-    Ok(get_data_dir()?.join("background_subagents"))
+    let data_dir = aleph_protocol::paths::data_dir().ok_or_else(|| {
+        AlephError::config("Failed to determine the background subagents directory")
+    })?;
+    Ok(data_dir.join("background_subagents"))
 }
 
 /// Get the directory for cross-process background `bash` job records.

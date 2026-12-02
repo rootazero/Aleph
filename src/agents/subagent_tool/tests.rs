@@ -3028,26 +3028,25 @@ fn assert_rejects_main(result: &ToolResult, surface: &str) {
 /// not-found arm is the wire.
 #[tokio::test]
 async fn check_status_reports_a_restart_orphan_instead_of_an_unknown_id() {
-    use crate::agents::background_persistence as bp;
-
-    // The sidecar root is process-global, so hold the same gate the module's
-    // own tests take before pointing it anywhere.
-    let _gate = bp::test_gate();
     let tmp = tempfile::tempdir().unwrap();
-    // A previous daemon incarnation registered a background child and got some
-    // way into it before dying.
-    bp::enable_for_test(tmp.path().to_path_buf());
-    bp::record_start("req-restart", "s-mine", "audit the crate", "explore");
-    bp::record_activity("req-restart", "grepped 41 files, three suspects left");
-    bp::disable_for_test();
-    // ...and this process boots against the same store.
-    bp::init_and_reconcile(tmp.path().to_path_buf());
+    let previous = make_tracker();
+    previous.store().enable_for_test(tmp.path().to_path_buf());
+    previous
+        .store()
+        .record_start("req-restart", "s-mine", "audit the crate", "explore");
+    previous
+        .store()
+        .record_activity("req-restart", "grepped 41 files, three suspects left");
+    drop(previous);
+
+    let tracker = make_tracker();
+    tracker.store().init_and_reconcile(tmp.path().to_path_buf());
 
     let tool = SubagentTool::new(
         Arc::new(MockAiProvider) as Arc<dyn AiProvider>,
         crate::harness::chain_context::ChainContext::new(),
         make_registry(),
-        make_tracker(),
+        tracker.clone(),
         in_mem_session(),
         Arc::new(NoopTestToolService),
     )
@@ -3061,7 +3060,6 @@ async fn check_status_reports_a_restart_orphan_instead_of_an_unknown_id() {
         .await;
 
     let ToolResult::Success { output } = result else {
-        bp::disable_for_test();
         unreachable!("a restart orphan is not a failure of this call: {result:?}");
     };
     assert_eq!(output["status"], "interrupted_by_restart");
@@ -3092,7 +3090,7 @@ async fn check_status_reports_a_restart_orphan_instead_of_an_unknown_id() {
         Arc::new(MockAiProvider) as Arc<dyn AiProvider>,
         crate::harness::chain_context::ChainContext::new(),
         make_registry(),
-        make_tracker(),
+        tracker,
         in_mem_session(),
         Arc::new(NoopTestToolService),
     )
@@ -3102,7 +3100,6 @@ async fn check_status_reports_a_restart_orphan_instead_of_an_unknown_id() {
         CancellationToken::new(),
     )
     .await;
-    bp::disable_for_test();
     assert!(
         matches!(stranger, ToolResult::Error { .. }),
         "the sidecar must be scoped like the tracker: {stranger:?}"
@@ -3142,32 +3139,13 @@ async fn spawn_background_child(tool: &SubagentTool, cancel: CancellationToken) 
 /// announces exactly what this suppresses.
 #[tokio::test]
 async fn a_cancelled_background_child_is_not_announced_and_is_stamped_on_disk() {
-    use crate::agents::background_persistence as bp;
-    use crate::event::{AlephEvent, EventFilter, EventType, GlobalBus};
+    use crate::event::AlephEvent;
 
-    // The sidecar root is process-global, so hold the same gate the module's
-    // own tests take before pointing it anywhere.
-    let _gate = bp::test_gate();
     let tmp = tempfile::tempdir().unwrap();
-    bp::enable_for_test(tmp.path().to_path_buf());
-
-    // The bus is process-global too: record only the ids this test spawns.
-    let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let sink = seen.clone();
-    let _subscription = GlobalBus::global()
-        .subscribe_async(
-            EventFilter::new(vec![EventType::SubAgentCompleted]),
-            move |event| {
-                if let AlephEvent::SubAgentCompleted(result) = &event.event {
-                    if let Some(rid) = result.request_id.clone() {
-                        sink.lock().unwrap_or_else(|e| e.into_inner()).push(rid);
-                    }
-                }
-            },
-        )
-        .await;
-
     let tracker = make_tracker();
+    tracker.store().enable_for_test(tmp.path().to_path_buf());
+    let (sender, mut notices) = tokio::sync::mpsc::channel(8);
+    assert!(tracker.events.completions.set(sender).is_ok());
     let tool = SubagentTool::new(
         Arc::new(MockAiProvider) as Arc<dyn AiProvider>,
         crate::harness::chain_context::ChainContext::new(),
@@ -3198,24 +3176,24 @@ async fn a_cancelled_background_child_is_not_announced_and_is_stamped_on_disk() 
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-    // Subscriber callbacks are dispatched on spawned tasks, so give the control
-    // arm's announce a bounded window to arrive.
-    for _ in 0..500 {
-        let arrived = seen
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&completed_rid);
-        if arrived {
-            break;
+    let event = tokio::time::timeout(std::time::Duration::from_secs(10), notices.recv())
+        .await
+        .expect("control child must announce")
+        .expect("completion queue open");
+    let mut announced_ids = Vec::new();
+    for event in std::iter::once(event).chain(std::iter::from_fn(|| notices.try_recv().ok())) {
+        if let AlephEvent::SubAgentCompleted(result) = event.event {
+            announced_ids.extend(result.request_id);
         }
-        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
-
-    // Read everything, then disable the sidecar before asserting.
-    let announced_ids = seen.lock().unwrap_or_else(|e| e.into_inner()).clone();
-    let cancelled_record = bp::lookup(&cancelled_rid, None).map(|r| r.record);
-    let completed_record = bp::lookup(&completed_rid, None).map(|r| r.record);
-    bp::disable_for_test();
+    let cancelled_record = tracker
+        .store()
+        .lookup(&cancelled_rid, None)
+        .map(|r| r.record);
+    let completed_record = tracker
+        .store()
+        .lookup(&completed_rid, None)
+        .map(|r| r.record);
 
     assert!(
         announced_ids.contains(&completed_rid),

@@ -1672,6 +1672,16 @@ impl ZahirFacade {
         }
     }
 
+    /// Mount the passive lifecycle descriptor for the authorized Subagents ingress.
+    pub fn register_subagents_provider(
+        &self,
+        capability: &crate::gateway::subagents::SubagentsCapability,
+    ) -> Result<(), crate::capability::provider_registry::ProviderRegistryError> {
+        self.provider_adapter
+            .registry
+            .register(capability.provider_registration())
+    }
+
     /// Register the lifecycle handle once in the mounted provider registry.
     /// Diagnostic and discovery calls remain passive while the handle is cold.
     pub fn register_skills_provider(

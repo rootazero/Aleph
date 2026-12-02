@@ -247,6 +247,8 @@ pub async fn handle_chat_send(
     // `teams.chat.cancel` can never race the registration into NOT_FOUND.
     let run_id = uuid::Uuid::new_v4().to_string();
     let fanout = crate::teams::broadcast::GroupChatBroadcaster::register_fanout(
+        context.fanout_teams(),
+        context.subagents().tracker().clone(),
         run_id.clone(),
         &params.team_id,
     );
@@ -313,10 +315,8 @@ fn fanout_not_cancellable(id: Option<serde_json::Value>, run_id: &str) -> JsonRp
 /// `run_id` is the id `teams.chat.send` returned (the tree's tracker node,
 /// registered by `register_fanout`).
 ///
-/// **Ownership gate (2026-08-07).** The tracker is process-global and keyed by
-/// run id, so the run → team mapping this needs comes from
-/// [`broadcast::team_of_fanout_run`](crate::teams::broadcast::team_of_fanout_run),
-/// recorded at the single point a tree run id is minted. The team is then run
+/// The Core records the run-to-team mapping when it mints the tree run ID.
+/// The team is then run
 /// through the same [`gate_team`](super::visibility::gate_team) every other
 /// addressed `teams.*` method uses, so this handler is enforced by the one
 /// ownership predicate rather than a second derivation of it. A team deleted
@@ -363,7 +363,7 @@ pub async fn handle_chat_cancel(
     // 0. Ownership. An id this process never minted is unattributable and is
     //    refused for the same reason a foreign team is: fail closed, and say
     //    the same thing either way.
-    let Some(team_id) = crate::teams::broadcast::team_of_fanout_run(&params.run_id) else {
+    let Some(team_id) = context.fanout_teams().team_of(&params.run_id) else {
         return fanout_not_cancellable(request.id, &params.run_id);
     };
     if crate::gateway::handlers::teams::visibility::gate_team(request.id.clone(), &store, &team_id)
@@ -376,7 +376,7 @@ pub async fn handle_chat_cancel(
         return fanout_not_cancellable(request.id, &params.run_id);
     }
 
-    let tracker = crate::agents::background_tracker::BackgroundAgentTracker::global();
+    let tracker = context.subagents().tracker();
     // 1. Poison the tree: fires the tree-level token stored at registration,
     //    so dispatch/run_member spawn no further members.
     let tree_found = tracker.cancel(&params.run_id);

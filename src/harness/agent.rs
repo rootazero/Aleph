@@ -42,7 +42,9 @@ use crate::session::service::SessionId;
 mod act;
 mod control;
 mod guardrails;
+mod phases;
 pub(crate) mod prompt;
+pub(crate) mod remote;
 pub(crate) mod think;
 
 /// Dedicated short budget for the timeout-salvage grace turn. A per-turn /
@@ -525,19 +527,27 @@ impl AgentHarness {
             consecutive_failure_cap: self.deps.consecutive_failure_cap,
             verifier_veto_cap: self.deps.robustness_profile.steer_max,
         };
-        let HarnessOutcome {
-            session: current_session,
-            reply_boundary,
-            iterations,
-            tool_calls: tool_calls_made,
-            result,
-        } = HarnessLoop
+        let outcome = HarnessLoop
             .run(
                 request,
                 &mut control::NativeControl::new(self, callback),
                 cancel,
             )
             .await?;
+        self.finish_run(outcome).await.0
+    }
+
+    async fn finish_run(
+        &self,
+        outcome: HarnessOutcome<SessionId, HarnessError>,
+    ) -> (Result<(), HarnessError>, Option<String>) {
+        let HarnessOutcome {
+            session: current_session,
+            reply_boundary,
+            iterations,
+            tool_calls: tool_calls_made,
+            result,
+        } = outcome;
 
         // P2: read the last AssistantMessage text once at exit so the
         // SessionCompleted trace event is self-sufficient. Trace consumers
@@ -601,14 +611,14 @@ impl AgentHarness {
             total_tokens: usize::try_from(self.total_tokens.load(Ordering::Relaxed))
                 .unwrap_or(usize::MAX),
             hit_limit,
-            final_text,
+            final_text: final_text.clone(),
             terminate_reason,
             duration_ms,
             token_breakdown,
             tool_timeline,
         });
 
-        result.map(|_| ())
+        (result.map(|_| ()), final_text)
     }
 }
 

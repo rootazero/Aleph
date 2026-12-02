@@ -94,14 +94,8 @@ pub struct ExecutionEngine<P: ThinkerProviderRegistry + 'static, R: ToolRegistry
     pub(super) message_router: Option<Arc<crate::teams::messages::router::MessageRouter>>,
     /// Inbox for sub-agent `read_inbox` actions.
     pub(super) inbox: Option<Arc<crate::teams::messages::inbox::Inbox>>,
-    /// Process-lifetime registry of background sub-agent runs. Shared across
-    /// every run this engine executes so `check_status` / `list` / `cancel`
-    /// keep working on later turns — a background sub-agent's whole point is
-    /// to outlive the turn that spawned it. (Previously constructed fresh per
-    /// request inside `run_agent_loop_inner`, which silently dropped results
-    /// and cancel tokens the moment the spawning turn ended.) Completed
-    /// entries are TTL-pruned by the tracker itself, bounding growth.
-    pub(super) background_tracker: Arc<crate::agents::background_tracker::BackgroundAgentTracker>,
+    /// Core-owned subagent state outlives the turn that spawned the child.
+    pub(super) subagents: Arc<crate::gateway::subagents::SubagentsCapability>,
     /// Orchestrator handle injected after boot assembly. Populated by boot code
     /// via `orchestrator_cell()`'s `.set(...)` once `initialize_orchestrator`
     /// completes.
@@ -181,9 +175,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             teammate_manager: None,
             message_router: None,
             inbox: None,
-            // Share the process-global tracker so the `subagent.tree` RPC reads
-            // the same live state this engine's spawn path writes.
-            background_tracker: crate::agents::background_tracker::BackgroundAgentTracker::global(),
+            subagents: Arc::new(crate::gateway::subagents::SubagentsCapability::default()),
             orchestrator: Arc::new(std::sync::OnceLock::new()),
             continuation_deps: Arc::new(std::sync::OnceLock::new()),
             channel_registry: Arc::new(tokio::sync::OnceCell::new()),
@@ -205,6 +197,15 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         consent: Arc<crate::extension::hooks::ShellHookConsent>,
     ) -> Self {
         self.inline_consent = consent;
+        self
+    }
+
+    /// Share the gateway's Subagents Capability across tool calls and observations.
+    pub fn with_subagents(
+        mut self,
+        subagents: Arc<crate::gateway::subagents::SubagentsCapability>,
+    ) -> Self {
+        self.subagents = subagents;
         self
     }
 
@@ -673,7 +674,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         };
         // Also cancel any in-flight delegated child runs owned by this
         // session, regardless of whether the leader had its own run.
-        let children = crate::agents::background_tracker::BackgroundAgentTracker::global()
+        let children = self
+            .subagents
+            .tracker()
             .running_runs_of_session(&session_key.to_key_string());
         for child in children {
             let _ = self.cancel(&child).await;

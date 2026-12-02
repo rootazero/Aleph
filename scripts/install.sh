@@ -163,7 +163,7 @@ install_main() {
   local platform triple base resolved dest work server revision
   local manifest_revision server_hash helper helper_hash file extra os arch ancestor
   local kind protocol checksum last_kind=-1 computer_use=0 webhook=0 index position
-  local -a fields kinds hashes ordered_kinds=(terminal computer-use webhook graph a2a feishu browser skills)
+  local -a fields kinds hashes ordered_kinds=(terminal computer-use webhook graph a2a feishu browser skills subagents)
   os="$(uname -s)"
   arch="$(uname -m)"
   case "$os-$arch" in
@@ -206,7 +206,7 @@ install_main() {
   trap 'exit 143' TERM
   curl -fsSL "$base/aleph-checksums-$triple.txt" -o "$work/checksums"
   {
-    read -r -a fields && [[ ${fields[0]:-} == "$revision" && ${#fields[@]} -ge 3 && ${#fields[@]} -le 9 ]] ||
+    read -r -a fields && [[ ${fields[0]:-} == "$revision" && ${#fields[@]} -ge 3 && ${#fields[@]} -le 10 ]] ||
       install_fail "release metadata does not match $tag"
     read -r server_hash file extra && [[ $file == "$server" && -z $extra && $server_hash =~ ^[0-9a-f]{64}$ ]] ||
       install_fail "invalid server checksum entry"

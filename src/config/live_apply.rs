@@ -31,6 +31,8 @@
 //! (every write surface re-implementing the poke) is the arrangement that
 //! produced the bug.
 
+pub(crate) const SUBAGENTS_TARGET: &str = "execution.subagents_enabled";
+
 use super::reload_impact::{
     LIVE_SECTIONS, LIVE_SUBSECTIONS, ReloadImpact, dotted_prefix_matches, live_target_for,
 };

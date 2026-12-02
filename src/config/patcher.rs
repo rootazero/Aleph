@@ -191,6 +191,7 @@ pub struct ConfigPatcher {
     /// Existing terminal source; wiring this context does not initialize it.
     terminal_source: Option<Arc<crate::capability::tool_adapters::TerminalCapabilitySource>>,
     browser_source: Option<Arc<BrowserCapabilitySource>>,
+    subagents: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
 }
 
@@ -206,6 +207,7 @@ impl ConfigPatcher {
             event_bus: None,
             terminal_source: None,
             browser_source: None,
+            subagents: None,
             memory_runtime: None,
         }
     }
@@ -242,6 +244,27 @@ impl ConfigPatcher {
     pub fn with_browser_capability_source(mut self, source: Arc<BrowserCapabilitySource>) -> Self {
         self.browser_source = Some(source);
         self
+    }
+
+    #[must_use]
+    pub fn with_subagents(
+        mut self,
+        capability: Arc<crate::gateway::subagents::SubagentsCapability>,
+    ) -> Self {
+        self.subagents = Some(capability);
+        self
+    }
+
+    async fn apply_subagents(&self, applied: &mut Vec<&'static str>, warnings: &mut Vec<String>) {
+        use crate::config::live_apply::SUBAGENTS_TARGET;
+        if let Some(capability) = &self.subagents {
+            match capability.sync_provider_config(&self.config).await {
+                Ok(()) => applied.push(SUBAGENTS_TARGET),
+                Err(error) => {
+                    warnings.push(format!("Subagents lifecycle was not confirmed: {error:?}"))
+                }
+            }
+        }
     }
 
     #[must_use]
@@ -446,6 +469,10 @@ impl ConfigPatcher {
             };
             debug!(path = %request.path, "Config patch is a no-op (empty diff); skipping write");
             let mut result = early_patch_result(top_section, diff, health_check, warnings);
+            if dotted_prefix_matches(&request.path, crate::config::live_apply::SUBAGENTS_TARGET) {
+                self.apply_subagents(&mut result.live_applied, &mut result.warnings)
+                    .await;
+            }
             // Retry an unapplied terminal lifecycle intent without rewriting disk.
             if retry_terminal_intent {
                 let apply = {
@@ -554,6 +581,9 @@ impl ConfigPatcher {
         }
 
         browser_landed(browser, browser_targets, &mut live_applied, &mut warnings).await;
+        if top_section == "execution" {
+            self.apply_subagents(&mut live_applied, &mut warnings).await;
+        }
         self.reconcile_computer_use(&request.path, &mut live_applied, &mut warnings)
             .await;
 
@@ -642,6 +672,12 @@ impl ConfigPatcher {
         // persisted and installed live under concurrency.
         let final_config = self.validate_candidate(re_patched.clone())?;
         ensure_offline_stt_unchanged(&config.desktop, &final_config.desktop)?;
+        if let Some(capability) = &self.subagents {
+            capability
+                .preflight_settings(&config.execution, &final_config.execution)
+                .await
+                .map_err(|error| AlephError::invalid_config(error.to_string()))?;
+        }
         let browser_targets = browser_changed_targets(&config, &final_config);
         let browser = if browser_targets.is_empty() {
             None
@@ -995,6 +1031,12 @@ impl ConfigPatcher {
             let mut config = self.config.write().await;
             self.check_conflict().await?;
             restored.desktop.offline_stt = config.desktop.offline_stt.clone();
+            if let Some(capability) = &self.subagents {
+                capability
+                    .preflight_settings(&config.execution, &restored.execution)
+                    .await
+                    .map_err(|error| AlephError::invalid_config(error.to_string()))?;
+            }
             let browser_targets = browser_changed_targets(&config, &restored);
             let browser = if browser_targets.is_empty() {
                 None
@@ -1053,6 +1095,7 @@ impl ConfigPatcher {
                     || browser_targets.contains(target)
             });
             browser_landed(browser, browser_targets, &mut live_applied, &mut warnings).await;
+            self.apply_subagents(&mut live_applied, &mut warnings).await;
             self.apply_skills_provider("skills", &mut live_applied, &mut warnings)
                 .await;
             self.reconcile_computer_use("policies.computer_use", &mut live_applied, &mut warnings)

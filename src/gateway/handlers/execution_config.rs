@@ -50,6 +50,15 @@ pub async fn handle_update(
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
 ) -> JsonRpcResponse {
+    handle_update_with_subagents(request, config, event_bus, None).await
+}
+
+pub async fn handle_update_with_subagents(
+    request: JsonRpcRequest,
+    config: Arc<RwLock<Config>>,
+    event_bus: Arc<GatewayEventBus>,
+    subagents: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
+) -> JsonRpcResponse {
     let incoming = match request.params {
         Some(p) => p,
         None => {
@@ -115,6 +124,12 @@ pub async fn handle_update(
             );
         }
 
+        if let Some(capability) = &subagents {
+            if let Err(error) = capability.preflight_settings(&cfg.execution, &update).await {
+                return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string());
+            }
+        }
+
         // Keep the previous section so a failed save can put it back: the
         // running daemon must not serve a config that was never persisted.
         let previous = cfg.execution.clone();
@@ -143,6 +158,20 @@ pub async fn handle_update(
         )
     };
 
+    let subagents_applied = match subagents {
+        Some(capability) => match capability.sync_provider_config(&config).await {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
+                    ?error,
+                    "Subagents configuration persisted without confirmed lifecycle"
+                );
+                false
+            }
+        },
+        None => false,
+    };
+
     // Broadcast change event — carrying what landed, not what was asked for.
     let event = GatewayEvent::ConfigChanged(ConfigChangedEvent {
         section: Some("execution".to_string()),
@@ -153,7 +182,11 @@ pub async fn handle_update(
 
     JsonRpcResponse::success(
         request.id,
-        serde_json::json!({ "success": true, "reload_impact": impact.wire(impact.user_hint_zh()) }),
+        serde_json::json!({
+            "success": true,
+            "reload_impact": impact.wire(impact.user_hint_zh()),
+            "subagents_applied": subagents_applied,
+        }),
     )
 }
 
