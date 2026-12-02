@@ -595,6 +595,22 @@ async def deny_dispatch(mcp, root, phase):
     check(not tool_dispatches(root, marker), ('unexpected dispatch', phase))
 
 
+async def verify_live_expose(owner, mcp, root):
+    with mcp.events() as events:
+        result = await owner.result('config.patch', {
+            'path': 'mcp_server', 'patch': {'expose': [name for name in EXPOSE if name != ECHO]},
+        })
+        check('mcp_server.expose' in result['live_applied'], ('live whitelist receipt', result))
+        await asyncio.to_thread(wait_list_changed, events)
+    await deny_dispatch(mcp, root, 'live-expose')
+    with mcp.events() as events:
+        result = await owner.result('config.patch', {'path': 'mcp_server', 'patch': {'expose': EXPOSE}})
+        check('mcp_server.expose' in result['live_applied'], ('live whitelist restoration', result))
+        await asyncio.to_thread(wait_list_changed, events)
+    await verify_echo(mcp, 'live-expose-restored')
+    report('live_expose', denied_without_dispatch=True, restored=True, sse_list_changed=True)
+
+
 async def deny_controls(owner, port):
     principal = await owner.result('users.create', {'display_name': 'QA MCP Member', 'role': 'member'})
     ticket = await owner.result('gateway.ticket.create', {'user_id': principal['user']['user_id']})
@@ -705,6 +721,7 @@ async def run_feature(root, server, provider, replacement, measure, model_port, 
             report('explicit_start', owned_pids=sorted(running), revision=provider.parent.name)
             await verify_sampling(client, requests)
             await verify_catalog_update(client)
+            await verify_live_expose(owner, client, root)
             await crash_while_inflight(tree, client, running)
 
             await start(owner, provider)
