@@ -28,7 +28,6 @@ use axum::routing::get;
 use axum::{Json, Router};
 use futures::StreamExt;
 use serde_json::Value;
-use tokio_stream::wrappers::ReceiverStream;
 
 use super::auth::{authorize, AuthRefusal, McpCaller, SharedTokenValidator};
 use super::protocol::{handle_message, requires_session, Outcome};
@@ -326,14 +325,19 @@ async fn handle_get(
         Ok(s) => s,
         Err(refused) => return refused,
     };
-    let Some(rx) = state.face.sessions().attach_stream(&caller, &session.id) else {
+    let Some(stream) = state.face.sessions().attach_stream(&caller, &session.id) else {
         return (StatusCode::NOT_FOUND, "session vanished").into_response();
     };
-    let stream =
-        ReceiverStream::new(rx).map(|note| Event::default().event("message").json_data(note));
-    let response = Sse::new(stream)
-        .keep_alive(KeepAlive::new())
-        .into_response();
+    let response = Sse::new(
+        state
+            .face
+            .clone()
+            .tools_list_changes(caller, session.clone(), stream)
+            .await
+            .map(|note| Event::default().event("message").json_data(note)),
+    )
+    .keep_alive(KeepAlive::new())
+    .into_response();
     with_session_header(response, &session.id)
 }
 
@@ -362,6 +366,7 @@ mod tests {
     use super::super::test_support::*;
     use super::*;
     use crate::gateway::origin_policy::OriginPolicy;
+    use crate::gateway::protocol::INVALID_PARAMS;
     use crate::gateway::security::{DeviceTokenManager, SecurityStore};
     use axum::body::Body;
     use axum::http::{Method, Request};
@@ -378,7 +383,11 @@ mod tests {
     }
 
     fn fixture_with(expose: &[&str], allow_insecure_remote: bool) -> Fixture {
-        let face = Arc::new(face(expose, true));
+        fixture_with_face(face(expose, true), allow_insecure_remote)
+    }
+
+    fn fixture_with_face(face: McpFace, allow_insecure_remote: bool) -> Fixture {
+        let face = Arc::new(face);
         let store = Arc::new(SecurityStore::in_memory().unwrap());
         let state = Arc::new(McpRouteState::new(
             face.clone(),
@@ -479,7 +488,7 @@ mod tests {
             },
             "2025-03-26",
         );
-        let mut stream = fx
+        let stream = fx
             .face
             .sessions()
             .attach_stream(&owner, &session.id)
@@ -501,10 +510,9 @@ mod tests {
             assert_eq!(response.status(), StatusCode::NOT_FOUND);
         }
         assert!(fx.face.sessions().touch(&owner, &session.id).is_some());
-        fx.face.notify_tools_list_changed();
         assert!(
-            stream.try_recv().is_ok(),
-            "denied GET did not replace the owner's notifier"
+            !stream.is_cancelled(),
+            "denied GET did not replace the owner's stream"
         );
     }
 
@@ -623,6 +631,104 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(r.status(), StatusCode::FORBIDDEN);
+    }
+
+    #[tokio::test]
+    async fn cold_provider_demand_requires_an_authorized_exposed_eligible_tool() {
+        use super::super::tests::canonical_mcp_fixture;
+        use crate::capability::ownership::OwnershipTree;
+        use crate::capability::provider::ProviderState;
+        use crate::gateway::mcp_provider::{McpProviderPolicy, McpProviderRuntime};
+        use crate::mcp::manager::McpManagerConfig;
+        use crate::mcp::{spawn_tool_bridge, McpManagerHandle};
+
+        let (face, host, registry, _, root) = canonical_mcp_fixture(false).await;
+        let runtime = McpProviderRuntime::new(
+            root.path().join("aleph-server"),
+            root.path().join("state"),
+            McpProviderPolicy::default(),
+        );
+        let (manager, worker) = McpManagerHandle::new_provider(
+            runtime.clone(),
+            Some(root.path().join("mcp.json")),
+            Arc::new(OwnershipTree::new()),
+        )
+        .await
+        .unwrap();
+        for (id, auto_start) in [("inbound", true), ("manual", false)] {
+            manager
+                .add_server(McpManagerConfig::stdio(id, id, "unused").with_auto_start(auto_start))
+                .await
+                .unwrap();
+        }
+        let bridge = spawn_tool_bridge(manager.clone(), registry, None);
+        let fx = fixture_with_face(face.with_mcp_manager(manager.clone()), true);
+        fx.face
+            .apply_expose(&["mcp_policy_fixture".into(), "inbound__lookup".into()]);
+        let list = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/list"});
+        let denied = fx
+            .app
+            .clone()
+            .oneshot(request(Method::POST, REMOTE, &[], Some(list.clone())))
+            .await
+            .unwrap();
+        assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+        let (status, sid, _) = initialize(&fx, LOCAL, &[]).await;
+        assert_eq!(status, StatusCode::OK);
+        let sid = sid.unwrap();
+        let headers = [(SESSION_HEADER, sid.as_str())];
+        let stream = fx
+            .app
+            .clone()
+            .oneshot(request(Method::GET, LOCAL, &headers, None))
+            .await
+            .unwrap();
+        assert_eq!(stream.status(), StatusCode::OK);
+        assert_eq!(runtime.snapshot().state, ProviderState::Cold);
+
+        fx.face
+            .apply_expose(&["mcp_policy_fixture".into(), "manual__lookup".into()]);
+        let unexposed = fx
+            .app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                LOCAL,
+                &headers,
+                Some(json!({"jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                    "params": {"name": "inbound__lookup"}})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(json_of(unexposed).await["error"]["code"], INVALID_PARAMS);
+        let local = fx
+            .app
+            .clone()
+            .oneshot(request(Method::POST, LOCAL, &headers, Some(list.clone())))
+            .await
+            .unwrap();
+        assert_eq!(
+            json_of(local).await["result"]["tools"][0]["name"],
+            "mcp_policy_fixture"
+        );
+        assert_eq!(runtime.snapshot().state, ProviderState::Cold);
+
+        fx.face.apply_expose(&["inbound__lookup".into()]);
+        let authorized = fx
+            .app
+            .clone()
+            .oneshot(request(Method::POST, LOCAL, &headers, Some(list)))
+            .await
+            .unwrap();
+        assert_eq!(json_of(authorized).await["result"]["tools"], json!([]));
+        // The isolated install has no receipt. Only eligible demand reaches installation.
+        assert_eq!(runtime.snapshot().state, ProviderState::Failed);
+
+        drop(stream);
+        manager.shutdown().await.unwrap();
+        worker.await.unwrap();
+        bridge.await.unwrap();
+        host.close_and_await().await;
     }
 
     #[tokio::test]
@@ -830,7 +936,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn get_opens_an_sse_stream_that_carries_list_changed() {
+    async fn live_expose_only_notifies_on_a_changed_sse_view_and_blocks_old_calls() {
         let fx = fixture();
         let (_, sid, _) = initialize(&fx, LOCAL, &[]).await;
         let sid = sid.unwrap();
@@ -852,7 +958,14 @@ mod tests {
         assert_eq!(header_of(&r, SESSION_HEADER).as_deref(), Some(sid.as_str()));
 
         let mut frames = r.into_body().into_data_stream();
-        fx.face.notify_tools_list_changed();
+        fx.face.apply_expose(&["echo".into(), "unknown".into()]);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(30), frames.next())
+                .await
+                .is_err(),
+            "changing an unknown name leaves the visible list alone"
+        );
+        fx.face.apply_expose(&[]);
         let first = tokio::time::timeout(std::time::Duration::from_secs(2), frames.next())
             .await
             .expect("a frame arrives within 2s")
@@ -861,6 +974,20 @@ mod tests {
         let text = String::from_utf8(first.to_vec()).unwrap();
         assert!(text.contains("event: message"), "{text}");
         assert!(text.contains("notifications/tools/list_changed"), "{text}");
+
+        let call = fx
+            .app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                LOCAL,
+                &[(SESSION_HEADER, &sid)],
+                Some(json!({"jsonrpc":"2.0","id":2,"method":"tools/call",
+                    "params":{"name":"echo","arguments":{}}})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(json_of(call).await["error"]["code"], INVALID_PARAMS);
 
         // An unknown session cannot open a stream.
         let r = fx
