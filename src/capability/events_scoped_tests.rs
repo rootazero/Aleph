@@ -660,6 +660,7 @@ async fn mounted_host_facade_and_audited_zahir_share_one_1024_record_hub() {
         policy,
         stream.clone(),
         false,
+        None,
     );
     assert!(host.wait_until_ready().await);
     assert!(Arc::ptr_eq(&host.event_stream(), &stream));

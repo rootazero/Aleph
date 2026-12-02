@@ -1718,6 +1718,7 @@ mod response_frame_tests {
             policy,
             Arc::new(crate::capability::events::InMemoryEventStream::default()),
             false,
+            None,
         );
         assert!(host.wait_until_ready().await);
         // Never install a process-global host: both the production gate and this

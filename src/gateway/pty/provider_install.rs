@@ -130,6 +130,7 @@ pub(crate) fn resolve_graph_provider(
 
 pub(crate) fn resolve_sandbox_provider(
     server_exe: &Path,
+    selected_revision: Option<&str>,
 ) -> Result<InstalledTerminalProvider, ProviderInstallError> {
     let executable = if cfg!(windows) {
         "aleph-sandbox-provider.exe"
@@ -138,7 +139,7 @@ pub(crate) fn resolve_sandbox_provider(
     };
     resolve_provider(
         server_exe,
-        Some("bundled"),
+        crate::sandbox::config::explicit_provider_revision(selected_revision),
         "sandbox",
         executable,
         aleph_sandbox_provider_ipc::PROTOCOL_VERSION,
@@ -284,7 +285,7 @@ pub(super) fn platform_id() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
-fn valid_revision(revision: &str) -> bool {
+pub(crate) fn valid_revision(revision: &str) -> bool {
     !revision.is_empty()
         && revision.len() <= REVISION_LIMIT
         && !revision.ends_with('.')

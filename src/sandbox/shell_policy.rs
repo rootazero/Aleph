@@ -40,8 +40,13 @@ impl ShellPolicy {
     }
 
     fn config_view(sandbox: &SandboxConfig, security: &ShellSecurityConfig) -> Option<Value> {
+        let mut sandbox = serde_json::to_value(sandbox).ok()?;
+        let selectors = sandbox.as_object_mut()?;
+        for key in super::config::LIVE_SELECTION_KEYS {
+            selectors.remove(key);
+        }
         Some(Value::Array(vec![
-            serde_json::to_value(sandbox).ok()?,
+            sandbox,
             serde_json::to_value(security).ok()?,
         ]))
     }
@@ -98,6 +103,27 @@ mod tests {
     use crate::sandbox::shell_input::{JSONL_ARGS, JSONL_PROGRAM};
     use crate::sandbox::SandboxCapabilities;
     use serde_json::json;
+
+    #[test]
+    fn sandbox_live_selection_preserves_compiled_linux_policy() {
+        let mut config = crate::Config::default();
+        let policy = ShellPolicy::new(
+            &config.sandbox,
+            &config.security,
+            Arc::new(CommandPolicyHook::new(CommandPolicy::hardline_only())),
+            None,
+        )
+        .unwrap();
+        config.sandbox.enabled = !config.sandbox.enabled;
+        assert!(policy.matches_config(&config));
+        config.sandbox.provider_revision = Some("revision-2".into());
+        assert!(policy.matches_config(&config));
+        config.sandbox.linux.cgroup_enabled = !config.sandbox.linux.cgroup_enabled;
+        assert!(!policy.matches_config(&config));
+        config.sandbox.linux.cgroup_enabled = !config.sandbox.linux.cgroup_enabled;
+        config.security.enable_custom_patterns = !config.security.enable_custom_patterns;
+        assert!(!policy.matches_config(&config));
+    }
 
     fn test_policy_and_launch() -> (ShellPolicy, SandboxCommand) {
         let config: ShellSecurityConfig = serde_json::from_value(json!({
