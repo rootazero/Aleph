@@ -1614,6 +1614,39 @@ async function verifySettledThoughts(page, trace, translation, raw, reply, step)
   step('settled_thoughts', { singleRun: true, translation: true, noLiveReasoning: true });
 }
 
+async function verifyConversationExports(page, reply, exports, step) {
+  await page.getByLabel('Open Chat', { exact: true }).click();
+  const composer = page.getByRole('textbox', { name: 'Message', exact: true });
+  const prompt = 'Export this complete fixture transcript';
+  await composer.fill(prompt);
+  await composer.press('Enter');
+  await page.getByText(reply, { exact: true }).filter({ visible: true }).first().waitFor();
+  await page.getByRole('button', { name: 'Open conversation files', exact: true }).click();
+  for (const [label, extension, content] of [
+    ['HTML', 'html', /<!DOCTYPE html>/i],
+    ['Markdown', 'md', /^# .+\n\n## 🧑 User\n\n/m],
+  ]) {
+    const filename = 'aleph-session-\\d{8}-\\d{6}\\.' + extension;
+    await page.getByRole('button', { name: 'Export ' + label, exact: true }).click();
+    await page.getByText(new RegExp('^Exported ' + filename + '$')).waitFor();
+    const exportButton = page.getByRole('button', { name: new RegExp('^Download ' + filename + '$') });
+    const [download] = await Promise.all([page.waitForEvent('download'), exportButton.click()]);
+    assert.match(download.suggestedFilename(), new RegExp('^' + filename + '$'));
+    const chunks = [];
+    for await (const chunk of await download.createReadStream()) chunks.push(chunk);
+    const document = Buffer.concat(chunks).toString('utf8');
+    assert.match(document, content);
+    assert.ok(document.includes(prompt));
+    assert.ok(document.includes(reply));
+    if (extension === 'md') assert.match(document, /^## 🤖 Aleph$/m);
+    await download.delete();
+    step('chat_conversation_export', { filename: download.suggestedFilename(), bytes: Buffer.byteLength(document) });
+  }
+  assert.deepEqual(exports.map(({ request }) => request.params.format), ['html', 'markdown']);
+  assert.equal(new Set(exports.map(({ request }) => request.params.session_key)).size, 1);
+  assert.ok(exports.every(({ request, response }) => request.params.idempotency_key && response.result?.filename));
+}
+
 async function verifyChatHalt(page, prompt, completed, step) {
   await page.getByLabel('Open Chat', { exact: true }).click();
   const composer = page.getByRole('textbox', { name: 'Message', exact: true });
@@ -2304,6 +2337,7 @@ async function run(fixturePath) {
     const translationFrames = fixture.settled_thoughts_reply ? recordRpcFrames(page, 'thought.translation.') : [];
     const rawThoughtFrames = fixture.settled_thoughts_reply ? recordTopicFrames(page, 'stream.reasoning') : [];
     const haltFrames = fixture.chat_halt_prompt ? recordTopicFrames(page, 'stream.run_complete') : [];
+    const exportFrames = fixture.conversation_exports_reply ? recordRpcFrames(page, 'session.export_html') : [];
     const contextFrames = fixture.chat_model_reply ? recordRpcFrames(page, 'context.breakdown') : null;
     const approvalChatFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'chat.') : null;
     const approvalFrames = fixture.chat_approval_file ? recordRpcFrames(page, 'exec.approval') : [];
@@ -2507,6 +2541,7 @@ async function run(fixturePath) {
     if (modelChatFrames) await verifyChatModel(page, modelChatFrames, contextFrames, step, shot, fixture.chat_model_reply);
     if (fixture.chat_cache_reply) await verifyChatCache(page, fixture.chat_cache_reply, step);
     if (fixture.chat_halt_prompt) await verifyChatHalt(page, fixture.chat_halt_prompt, haltFrames, step);
+    if (fixture.conversation_exports_reply) await verifyConversationExports(page, fixture.conversation_exports_reply, exportFrames, step);
     if (fixture.project_chat_reply) {
       await page.setViewportSize({ width: 390, height: 844 });
       await verifyProjectChat(page, projectFrames, roomChatFrames, step, shot, fixture.project_chat_reply);

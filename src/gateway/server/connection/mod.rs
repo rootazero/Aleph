@@ -323,6 +323,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "telecom.approval.review",
     "telecom.approval.resolve",
     "artifacts.summary",
+    "session.export_html",
     "artifacts.read_text",
     "artifacts.read_image",
     aleph_protocol::artifact::READ_CHUNK_METHOD,

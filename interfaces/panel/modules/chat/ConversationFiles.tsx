@@ -2,6 +2,7 @@ import { cleanup, host, Image, platform, Scroll, signal, Text, View } from "nsh"
 import { Button, TextView } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { RESOURCE_NOT_FOUND, RpcError, type PanelSdk } from "../../shell/sdk";
+import { newIdempotencyKey } from "../chatIdempotency";
 
 type Artifact = {
   id: string;
@@ -31,6 +32,8 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
   const selected = signal<Artifact | null>(null);
   const failure = signal<string | null>(null);
   const downloading = signal(false);
+  const exporting = signal(false);
+  const exportStatus = signal<string | null>(null);
   let disposed = false;
   let loading = false;
   let pending = false;
@@ -115,6 +118,28 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
     }
   }
 
+  async function exportConversation(format: "html" | "markdown") {
+    if (!active() || exporting()) return;
+    exporting.set(true);
+    exportStatus.set(null);
+    try {
+      const result = await props.sdk.invoke("session.export_html", {
+        session_key: props.sessionKey, format, idempotency_key: newIdempotencyKey(),
+      }) as { filename?: string } | null;
+      if (!active()) return;
+      if (typeof result?.filename !== "string" || !result.filename) throw new Error();
+      exportStatus.set(`Exported ${result.filename}`);
+    } catch (error) {
+      if (active()) exportStatus.set(error instanceof RpcError
+        ? error.message : "The export could not be confirmed. Check the file list before trying again.");
+    } finally {
+      if (active()) {
+        await refresh();
+        if (active()) exporting.set(false);
+      }
+    }
+  }
+
   const nativeSave = PanelModel.nativeArtifactSaveAvailable();
 
   async function download(row: Artifact) {
@@ -154,9 +179,12 @@ export function ConversationFiles(props: { sessionKey: string; sdk: PanelSdk; cl
       <View class="flex-row flex-wrap items-center gap-2">
         <Text class="font-medium">Conversation files</Text>
         <Button accessibilityLabel="Refresh conversation files" onPress={() => void refresh()}><Text>Refresh</Text></Button>
+        <Button disabled={exporting()} onPress={() => void exportConversation("html")}><Text>Export HTML</Text></Button>
+        <Button disabled={exporting()} onPress={() => void exportConversation("markdown")}><Text>Export Markdown</Text></Button>
         <Button accessibilityLabel="Close conversation files" onPress={props.close}><Text>Close</Text></Button>
       </View>
       <If when={failure()}><Text class="text-destructive">{failure()}</Text></If>
+      <If when={exportStatus()}><Text accessibilityLiveRegion="polite">{exportStatus()}</Text></If>
       <If when={selected()} else={
         <Scroll class="flex-1" scrollbar>
           <If when={!failure() && rows() === null}><Text>Loading files…</Text></If>

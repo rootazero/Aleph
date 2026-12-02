@@ -574,7 +574,8 @@ def receipt(args):
         if args.conversation_files and not args.chat_attachments:
             raise RuntimeError('Conversation files verification requires --chat-attachments')
         fixture_chat = (args.project_chat or args.project_board or args.chat_model or args.chat_reasoning
-                        or args.chat_approval or args.chat_attachments or args.settled_thoughts or args.chat_cache or args.chat_halt)
+                        or args.chat_approval or args.chat_attachments or args.settled_thoughts or args.chat_cache
+                        or args.conversation_exports or args.chat_halt)
         halt_prompt = 'Exercise the fixture iteration cap'
         if args.chat_halt:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
@@ -840,6 +841,7 @@ verified = true'''), encoding='utf-8')
                     'chat_reasoning_reply': fixture_provider.REPLY if args.chat_reasoning else None,
                     'settled_thoughts_reply': fixture_provider.REPLY if args.settled_thoughts else None,
                     'chat_cache_reply': fixture_provider.REPLY if args.chat_cache else None,
+                    'conversation_exports_reply': fixture_provider.REPLY if args.conversation_exports else None,
                     'chat_halt_prompt': halt_prompt if args.chat_halt else None,
                     'chat_approval_file': fixture_provider.APPROVAL_FILE if args.chat_approval else None,
                     'phone_alerts': args.phone_alerts,
@@ -1197,6 +1199,7 @@ def main():
     parser.add_argument('--phone-alerts', action='store_true', help='resolve the isolated approval from Phone More → Alerts')
     parser.add_argument('--settled-thoughts', action='store_true', help='verify persisted thought blocks and their scoped translation')
     parser.add_argument('--chat-attachments', action='store_true', help='verify the selected Chat files reach the Gateway and image provider')
+    parser.add_argument('--conversation-exports', action='store_true', help='download the complete fixture session as HTML and Markdown')
     parser.add_argument('--conversation-files', action='store_true', help='verify the scoped file list and text, Markdown, PNG and JPEG previews')
     parser.add_argument('--memory-settings', action='store_true', help='verify persisted Gateway memory enablement')
     parser.add_argument('--session-history', action='store_true', help='verify scoped archived session summary pagination')

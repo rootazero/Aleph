@@ -51,3 +51,16 @@ Chromium reached the three-iteration Core cap through native TLS and a trusted p
 | NSH engine | `27aa41556e13ea8296e3ec529b8cd6982fedc15828ad628ad7b754f35cb575cc` |
 | Native TLS browser report | `9f999e068425514d42d8271277835b39cb321e0ae2c55a2b8401a75075a113be` |
 | Proxy TLS browser report | `a25ba10cc5f53c58bc3fd65307b01fca95c5cadfaf1ff7a6a302c3aa3d169658` |
+
+## 会话导出 / Conversation export
+
+同一会话通过现有授权和下载路径导出完整 HTML 与 Markdown。390 px 的 Chromium 在原生 TLS 与受信代理下实际下载两种文件，读回原始提问和回复。两种请求带相同的会话身份及各自幂等键。旧 Core 能导出 HTML，Markdown 检查失败。候选浏览器和 Core 两端退出 0。
+
+The session exported complete HTML and Markdown through the existing authorized artifact path. At 390 px Chromium downloaded and read both formats through native TLS and a trusted proxy, including the original prompt and reply. The requests used the same session and separate idempotency keys. The preceding Core exported HTML and failed the Markdown check. Both candidate browser runs and Core processes exited 0. Reproduce with `qa/nsh_s2_shell/run.py --web-only --viewport-width 390 --conversation-exports`, adding `--reverse-proxy` for the second transport.
+
+| 证据 / Evidence | SHA-256 |
+| --- | --- |
+| Core | `f1dbffc8d13f8c6eddec2cfe867e2467d60b3a78beaed51f8c97b78a6b3b3f75` |
+| NSH app | `1c688c099b96b3f14b93d956f4d2e6dd52424c58467d2c4eea8ecda0ab95d804` |
+| Native TLS browser report | `d547ab5111c7abf25d5bee9ad2085d919732a5e5549be2984747502331fa7c46` |
+| Proxy TLS browser report | `a294929d15163eeadd0b96042d14e025955192f4889405e85658a66dcccd646d` |
