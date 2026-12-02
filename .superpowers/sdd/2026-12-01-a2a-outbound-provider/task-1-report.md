@@ -22,7 +22,7 @@ Implemented Task 1 only, building on the uncommitted partial extraction in the e
 - Ported fixtures retain definitive streaming rejection without resend, streaming idle timeout, terminal/truncated stream behavior, UTF-8 chunk boundaries, shared codecs and SSRF defenses.
 - Added registration-free Legacy/V03/V1 fixture verifies selected paths, methods, successful responses, bearer token and scoped API-key header. Added explicit endpoint DNS-pinning fixture and IPC oversize/handshake/credential-redaction assertions.
 - `cargo clippy -p aleph-a2a-wire -p aleph-ssrf-connect -p aleph-a2a-outbound -p aleph-protocol --lib -- -D warnings`: passed.
-- `cargo check -p alephcore --lib` on separate target: validation in progress at report preparation; final result recorded in task handoff.
+- `CARGO_TARGET_DIR=/tmp/aleph-a2a-core-check cargo check -p alephcore --lib`: passed in 3m35s. Four existing dead-code warnings concern `src/goal/store.rs` and Gateway paired-shell/busy-queue code; no extraction errors or warnings.
 - Manual dependency/source scan: no `alephcore`, `CardRegistry`, `RegisteredAgent`, `crate::a2a`, or `crate::security` references in standalone crate sources. Cargo.lock adds only the three extracted workspace crates and their Core dependency entries.
 
 ## Residual risks
