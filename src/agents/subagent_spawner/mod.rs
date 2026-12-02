@@ -407,6 +407,10 @@ pub async fn spawn(base: &SpawnerBase, req: SpawnRequest<'_>) -> Result<LoopRunR
         .mcp_servers
         .is_empty()
     {
+        use crate::extension::registrar::mcp_registrar::McpScope;
+
+        McpScope::check_inline_authority(req.agent_def)
+            .map_err(|e| format!("sub-agent failed: mcp scope: {e}"))?;
         let registry = base.plugin_registry.as_ref().ok_or_else(|| {
                 "sub-agent failed: mcp scope: SpawnerBase.plugin_registry is None but agent_def.mcp_servers is non-empty".to_string()
             })?;
