@@ -235,21 +235,6 @@ async fn serve_asset(
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Response {
-    // Built-in modules already belong to the public build asset owner. Preserve
-    // that delivery without turning a missing community entry into an SPA page.
-    // Authenticated requests always take the Core publication path below.
-    let public_path = uri.path().trim_start_matches('/');
-    if !headers.contains_key(header::AUTHORIZATION)
-        && uri.query().is_none()
-        && aleph_protocol::panel::valid_relative_entry(&format!("./{public_path}"))
-        && crate::gateway::control_plane::assets::ControlPlaneAssets::get(public_path).is_some()
-    {
-        return crate::gateway::control_plane::server::serve_static_asset(
-            headers,
-            axum::extract::Path(public_path.to_owned()),
-        )
-        .await;
-    }
     let Some(state) = state else {
         return denied();
     };

@@ -225,12 +225,6 @@ pub enum Commands {
         action: ChatControlAction,
     },
 
-    /// MCP tool approval workflow
-    Mcp {
-        #[command(subcommand)]
-        action: McpAction,
-    },
-
     /// Run a command under Aleph's sandbox (forwards to aleph-server sandbox-debug)
     Sandbox {
         #[command(subcommand)]
@@ -1299,33 +1293,6 @@ pub enum SandboxAction {
         /// Command and arguments to execute. Use `--` to separate from flags.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
-    },
-}
-
-#[derive(Subcommand)]
-pub enum McpAction {
-    /// List pending tool approval requests
-    Pending,
-    /// Approve a tool execution request
-    Approve {
-        /// Request ID
-        request_id: String,
-        /// Reason for approval
-        #[arg(long)]
-        reason: Option<String>,
-    },
-    /// Reject a tool execution request
-    Reject {
-        /// Request ID
-        request_id: String,
-        /// Reason for rejection
-        #[arg(long)]
-        reason: Option<String>,
-    },
-    /// Cancel a pending approval
-    Cancel {
-        /// Request ID
-        request_id: String,
     },
 }
 

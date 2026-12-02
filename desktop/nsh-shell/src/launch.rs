@@ -14,9 +14,6 @@ use std::sync::OnceLock;
 pub(crate) struct QaLaunch {
     pub(crate) run_id: String,
     pub(crate) message: String,
-    /// Inject the status and pairing drivers instead of the chat driver.
-    pub(crate) status: bool,
-    pub(crate) status_labels: String,
     /// Isolated placement storage, so a QA run keeps its window bounds
     /// without touching the user's.
     pub(crate) window_data_dir: Option<PathBuf>,

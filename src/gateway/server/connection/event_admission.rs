@@ -620,6 +620,26 @@ mod tests {
             let frame = stream(topic, json!({"session_key": "session"}));
             assert!(v1_event_admitted(&frame.to_string(), true), "{topic}");
         }
+        for topic in [
+            aleph_protocol::pty::PTY_SCREEN_TOPIC,
+            aleph_protocol::pty::PTY_EXIT_TOPIC,
+        ] {
+            let frame = json!({"jsonrpc": "2.0", "method": "event", "params": {"topic": topic, "data": {}}});
+            assert!(v1_event_admitted(&frame.to_string(), true), "{topic}");
+        }
+        for scope in [Some("skills"), Some("mcp"), None] {
+            let frame = json!({"jsonrpc": "2.0", "method": "event", "params": {
+                "topic": "tools.changed", "data": {"scope": scope}
+            }});
+            assert_eq!(
+                v1_event_admitted(&frame.to_string(), true),
+                scope == Some("skills")
+            );
+        }
+        let workers = json!({"jsonrpc": "2.0", "method": "event", "params": {
+            "topic": "acp.sessions.changed", "data": null
+        }});
+        assert!(v1_event_admitted(&workers.to_string(), true));
         let reasoning = stream("stream.reasoning", json!({"run_id": "r"}));
         assert!(!v1_event_admitted(&reasoning.to_string(), true));
         let wrapped = json!({"jsonrpc": "2.0", "method": "event", "params": {"topic": "session.created", "data": {}}});

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { expectLiveFrame } from './frame';
 
 const viewerUrl = (name: string): string => {
   const value = name === 'managed-companion'
@@ -24,12 +25,6 @@ async function openViewer(page: Page, name: string) {
     throw new Error(`navigation to the ${name} viewer URL failed (details withheld: URL carries a credential)`);
   }
   await expect(page.getByTestId('browser-live-viewer')).toBeVisible();
-}
-
-async function expectLiveFrame(page: Page) {
-  await expect(page.getByTestId('browser-live-frame')).toBeVisible({ timeout: 30_000 });
-  const source = await page.getByTestId('browser-live-frame').getAttribute('src');
-  expect(source).toMatch(/^data:image\/jpeg;base64,/);
 }
 
 test('stream: authenticated viewer receives a real JPEG frame', async ({ page }) => {
@@ -176,8 +171,18 @@ test('target-destroy: closing the bound browser target removes the frame', async
   // The external driver proves browser_tabs.list id === resource target_id, then
   // closes exactly that tab; the Gateway must publish browser.live.closed
   // (target_closed), which the driver asserts on its own event stream.
+  const requests: string[] = [];
+  page.on('request', (request) => requests.push(new URL(request.url()).pathname));
   await openViewer(page, 'target-destroy');
   await expectLiveFrame(page);
+  if (process.env.ALEPH_BROWSER_LIVE_EXPECT_NSH === '1') {
+    const location = new URL(page.url());
+    expect(location.pathname).toBe('/viewer/browser');
+    expect(location.hash === '' && location.search === '', 'viewer location excludes the grant').toBe(true);
+    await expect(page.getByRole('heading', { name: 'Browser Viewer' })).toBeFocused();
+    expect(requests.some((path) => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path))).toBe(true);
+    expect(requests.some((path) => /aleph_panel_bg\.wasm|panel_loader\.js/.test(path))).toBe(false);
+  }
   await signalReady('target-destroy');
   await expectInterrupted(page);
 });

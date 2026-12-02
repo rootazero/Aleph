@@ -1,0 +1,172 @@
+[
+  {
+    "revision": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
+    "removal_slice": "active-chain-retirement",
+    "disposition": "deleted",
+    "replacement": "interfaces/panel",
+    "paths": [
+      "interfaces/webchat"
+    ]
+  },
+  {
+    "revision": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
+    "removal_slice": "active-chain-retirement",
+    "disposition": "deleted",
+    "replacement": "qa/nsh_s2_shell",
+    "paths": [
+      "playwright.config.ts",
+      "qa/canvas/README.md",
+      "qa/canvas/latency_proxy.py",
+      "qa/canvas/member_seed.py",
+      "qa/canvas/run.sh",
+      "qa/canvas/title_gate_probe.py",
+      "qa/memory_curated/patch_config.py",
+      "qa/memory_curated/probe.py",
+      "qa/memory_curated/run.sh",
+      "qa/memory_curated/seed.py",
+      "qa/panel_ws_overflow/README.md",
+      "qa/panel_ws_overflow/edge_process.cjs",
+      "qa/panel_ws_overflow/edge_recovery.cjs",
+      "qa/panel_ws_overflow/held_provider.py",
+      "qa/panel_ws_overflow/run.py",
+      "qa/panel_ws_overflow/subscription_replay.cjs",
+      "qa/panel_ws_overflow/subscription_replay.test.cjs",
+      "qa/panel_ws_overflow/tcp_tap.cjs",
+      "qa/phase11_nsh_pairing.py",
+      "qa/phase11_nsh_panel_status.js",
+      "qa/phase11_nsh_panel_status.py",
+      "qa/picker_nav/member_seed.py",
+      "qa/picker_nav/mock_provider.py",
+      "qa/picker_nav/patch_config.py",
+      "qa/picker_nav/run.sh",
+      "qa/terminal/panel_live.mjs",
+      "qa/terminal/panel_live.py",
+      "qa/test_phase11_nsh_pairing.py",
+      "qa/test_phase11_nsh_panel_status.py",
+      "qa/webview_compat/foreign_origin_gateway.py",
+      "qa/webview_compat/run.sh",
+      "tests/e2e/global-setup.ts",
+      "tests/e2e/global-teardown.ts",
+      "tests/e2e/helpers/rpc-client.ts",
+      "tests/e2e/helpers/test-fixtures.ts",
+      "tests/e2e/tests/embedding-providers.spec.ts",
+      "tests/e2e/tests/generation-providers.spec.ts",
+      "tests/e2e/tests/providers.spec.ts",
+      "tests/e2e/tests/reranking-providers.spec.ts",
+      "tests/e2e/tests/setup-wizard.spec.ts",
+      "tests/e2e/tsconfig.json"
+    ]
+  },
+  {
+    "revision": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
+    "removal_slice": "active-chain-retirement",
+    "disposition": "deleted",
+    "replacement": "scripts/nsh_web_package.sh",
+    "paths": [
+      "scripts/check_panel_dist.mjs",
+      "scripts/check_webview_baseline.mjs",
+      "scripts/precompress_dist.mjs"
+    ]
+  },
+  {
+    "revision": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
+    "removal_slice": "active-chain-retirement",
+    "disposition": "deleted",
+    "replacement": "src/gateway/server/connection/web_v1.rs",
+    "paths": [
+      "src/bin/aleph-server/commands/start/panel_overflow_fixture.rs",
+      "src/gateway/control_plane/assets.rs",
+      "src/gateway/control_plane/mod.rs",
+      "src/gateway/control_plane/server.rs",
+      "tests/panel_http/live.rs"
+    ]
+  },
+  {
+    "revision": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
+    "removal_slice": "active-chain-retirement",
+    "disposition": "preimage",
+    "replacement": "docs/reference/DESKTOP_SHELL.md",
+    "paths": [
+      "AGENTS.md",
+      "CLAUDE.md",
+      "docs/reference/ARCHITECTURE.md",
+      "docs/reference/DESKTOP_SHELL.md",
+      "docs/reference/PRODUCT_TOPOLOGY.md",
+      "docs/reference/RELEASE.md",
+      "docs/superpowers/plans/2026-11-28-nsh-panel-production-entry-ledger.md",
+      "mobile/ios/README.md"
+    ]
+  },
+  {
+    "revision": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
+    "removal_slice": "active-chain-retirement",
+    "disposition": "preimage",
+    "replacement": "qa/nsh_s2_shell",
+    "paths": [
+      "qa/README.md",
+      "qa/capability_i3/probe.py",
+      "qa/generation_timeout/run.sh",
+      "qa/nsh_panel_gateway.py",
+      "qa/nsh_panel_launcher.py",
+      "qa/phase9_runtime.md",
+      "qa/plugins/run.sh",
+      "qa/run_halt/run.sh",
+      "qa/test_nsh_panel_gateway.py",
+      "qa/test_nsh_panel_gateway_exit.py",
+      "qa/test_nsh_panel_launcher.py"
+    ]
+  },
+  {
+    "revision": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
+    "removal_slice": "active-chain-retirement",
+    "disposition": "preimage",
+    "replacement": "scripts/nsh_web_package.sh",
+    "paths": [
+      ".github/workflows/aleph-app-release.yml",
+      ".github/workflows/aleph-core-ci.yml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "build.rs",
+      "justfile",
+      "scripts/config_context_diagnostics_wire_audit.py",
+      "scripts/export_wire_audit.py",
+      "scripts/gateway_wire_audit.py",
+      "scripts/nsh_package.sh",
+      "scripts/nsh_web_package.sh",
+      "scripts/rpc_wiring_audit.py"
+    ]
+  },
+  {
+    "revision": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
+    "removal_slice": "active-chain-retirement",
+    "disposition": "preimage",
+    "replacement": "src/gateway/server/connection/web_v1.rs",
+    "paths": [
+      "src/bin/aleph-server/cli.rs",
+      "src/bin/aleph-server/commands/start/builder/handlers/config.rs",
+      "src/bin/aleph-server/commands/start/builder/handlers/mod.rs",
+      "src/bin/aleph-server/commands/start/mod.rs",
+      "src/bin/aleph-server/server_init.rs",
+      "src/gateway/config.rs",
+      "src/gateway/handlers/config.rs",
+      "src/gateway/handlers/cron/real.rs",
+      "src/gateway/mod.rs",
+      "src/gateway/server/connection/web_v1/tests.rs",
+      "src/gateway/server/mod.rs",
+      "src/gateway/server/panel_asset_http_tests.rs",
+      "src/gateway/server/panel_asset_route.rs",
+      "src/orchestrator/dispatch.rs",
+      "tests/panel_http_publication.rs"
+    ]
+  },
+  {
+    "revision": "66b31a85dc7669df86a7c8d919d83ad3629c83ec",
+    "removal_slice": "bundled-terminal-release-probe",
+    "disposition": "preimage",
+    "replacement": "qa/terminal/nsh_terminal.py",
+    "paths": [
+      "qa/terminal/nsh_terminal.cjs",
+      "qa/terminal/nsh_terminal.py"
+    ]
+  }
+]

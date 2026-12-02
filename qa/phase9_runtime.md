@@ -1,19 +1,16 @@
 # Phase9 runtime QA / 运行时 QA
 
+当前 Gateway 夹具从 `/v1/panel/index.html` 读取 NSH 清单，保留实际引擎和应用资源字节，退出前复验它们的摘要。下方旧 receipt 注入步骤记录早期比较实验。可从[退役归档](../archive/removed-leptos-panel/README.md)恢复对应源码。
+
+The current Gateway fixture reads the NSH manifest at `/v1/panel/index.html`, saves the served engine and app bytes, and verifies their digests again at exit. The old-receipt injection below records the historical comparison. The [retirement archive](../archive/removed-leptos-panel/README.md) contains the corresponding sources.
+
 This suite opens real macOS native windows hosting the production Panel. The deterministic model endpoint replaces only the model protocol; it does not supply Gateway RPC replies, artifact values, or UI projections. / 本套件实际打开 macOS 原生窗口并托管生产 Panel；模型夹具只替代模型协议，Gateway、存储与 UI 仍走生产实现。
 
 ## Inputs and ownership / 输入与所有权
 
 Build the NSH host and `aleph-server` into the same task target on macOS. Use the memory gate before each Cargo command, and use `--offline --locked --jobs 1` with the task-specific `CARGO_TARGET_DIR`. / 在 macOS 上把 NSH 宿主和 `aleph-server` 构建到同一任务目录。每次 Cargo 调用先过内存门禁，并使用任务专用目录离线串行构建。
 
-The old-receipt challenge requires an explicitly separate Panel bundle: build it with `ALEPH_PANEL_RUNTIME_QA=1 just wasm` before building the Gateway used by this suite. The optional `runtime-qa` feature retains the current and previous connection receipts and calls the production notification ingress. Normal `just wasm` keeps this feature off. Record both bundles' sources and digests separately. / 先单独构建带旧 receipt 探针的 QA Panel，再构建 Gateway。默认生产构建关闭该注入入口，两种产物分别记录来源与摘要。
-
-```sh
-ALEPH_PANEL_RUNTIME_QA=1 just wasm
-python3 qa/browser_live/check_memory.py --required-bytes 4294967296 &&
-  CARGO_TARGET_DIR="$PWD/.phase9-target" cargo build --offline --locked --jobs 1 \
-    -p alephcore --bin aleph-server -p aleph-nsh-shell --bin aleph-nsh-shell
-```
+The commands and inputs for the historical old-receipt injection are preserved in the [retirement archive](../archive/removed-leptos-panel/README.md). Use `just panel-tsx-stage` before building a Core with `bundled-web-panel`, then use the [NSH desktop and browser probes](nsh_s2_shell/) for current runtime acceptance. The collector invocation below documents the historical Phase 9 evidence format. / 旧 receipt 注入的命令和输入保存在退役归档。当前构建用 `just panel-tsx-stage` 暂存资源后构建 `bundled-web-panel`，运行 NSH 桌面与浏览器探针验收。下方采集命令记录 Phase 9 的历史证据格式。
 
 The Python schema dependency is `jsonschema==4.25.1`. Once explicitly fetched, use the offline environment:
 
@@ -34,9 +31,9 @@ NSH receives debug-only `ALEPH_NSH_QA_URL` and `ALEPH_NSH_QA_NONCE`. The collect
 
 The shared driver submits through the existing composer. It observes actual `connect`, `sessions.list`, `chat.history`, `chat.send`, `artifacts.list` and wire stream events. `session.artifact` remains an invalidation; refreshed data must arrive through `artifacts.list`. Queued is never counted as accepted. / 共用脚本只观察并操作真实输入框，不编造 RPC 成功。
 
-After a real disconnect/reconnect and fresh snapshots, the old-epoch challenge invokes the retained stale receipt through the same Panel notification ingress used by production. It also invokes a current-receipt positive control. Foreign-session, malformed-topic and duplicate frames reach the actual current WebSocket event handlers. Rendered Chat/artifact values are compared across two animation frames. A changed projection records `projection-violation`; neither a closed socket with no handler nor the observer's own filtering can satisfy this gate. / 旧 epoch 必须实际调用持有旧 receipt 的入口，并通过当前 receipt 的正向控制；不能用无接收器的 socket no-op 冒充拒绝证据。
+In the historical Phase 9 comparison, after a real disconnect/reconnect and fresh snapshots, the old-epoch challenge invoked the retained stale receipt through the same Panel notification ingress used by production. It also invoked a current-receipt positive control. Foreign-session, malformed-topic and duplicate frames reached the actual current WebSocket event handlers. Rendered Chat/artifact values were compared across two animation frames. A changed projection recorded `projection-violation`. / 旧 epoch 必须实际调用持有旧 receipt 的入口，并通过当前 receipt 的正向控制；不能用无接收器的 socket no-op 冒充拒绝证据。
 
-The Gateway fixture also retains the actual identity-encoded HTTP bytes for `index.html`, `aleph_panel.js`, `aleph_panel_bg.wasm` and `tailwind.css`, then verifies the same digests after the native runs. This is required because a debug RustEmbed Gateway serves worktree assets rather than binding them exclusively into the executable. The live verifier checks those retained payload hashes in addition to binary/log hashes. Raw served payloads are local evidence, not a downloadable release bundle. / debug Gateway 的二进制摘要不能替代实际 HTTP 产物摘要；运行前后资源变化必须失败。
+The current Gateway fixture retains the identity-encoded HTTP bytes for the NSH index with its app descriptor, the engine and the app code, then rechecks the same digests at exit. This is required because a debug RustEmbed Gateway serves worktree assets rather than binding them exclusively into the executable. The live verifier checks those retained payload hashes in addition to binary/log hashes. Raw served payloads are local evidence, not a downloadable release bundle. / debug Gateway 的二进制摘要不能替代实际 HTTP 产物摘要；运行前后资源变化必须失败。
 
 The collector launches the NSH host through public NSWorkspace in its own application coalition, saves each raw LaunchServices listing and the exact per-PID RSS/thread measurements, and verifies aggregate sums. Bare coalition IDs denote singleton membership; a controlled fork/join experiment must precede accepting that output shape. Host identity is published through a nonce-bound QA PID rendezvous and independently matched to the NSWorkspace result. A first real resource sample releases the debug-only startup gate; native events and samples use public `CLOCK_MONOTONIC` nanoseconds so startup and terminal coverage share one time axis. Samples remain subject to the unchanged 50–175ms interval/coverage checks. / NSH 宿主通过公开 NSWorkspace 独立启动；coalition 决定归属，名称只检查角色完整性。保留原始成员、逐 PID 数值和统一单调时间轴，不以全机差值或父进程树替代 WebKit 归属。
 

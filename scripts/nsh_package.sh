@@ -3,7 +3,7 @@
 # aleph-server and its managed providers.
 #
 #   scripts/nsh_package.sh --target <macos|windows|linux> --out <dir>
-#                          [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path> --browser-provider <path> --skills-provider <path> --subagents-provider <path> --sandbox-provider <path> --voice-provider <path>] [--bridge <path>] [--native-panel]
+#                          [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path> --browser-provider <path> --skills-provider <path> --subagents-provider <path> --sandbox-provider <path> --voice-provider <path> --mcp-provider <path>] [--bridge <path>] [--native-panel]
 #
 # Output: `nsh package`'s app (<dir>/Aleph.app on macOS, <dir>/Aleph/ on
 # Windows and Linux) with aleph-server beside the app's executable (on macOS
@@ -16,7 +16,7 @@
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path> --browser-provider <path> --skills-provider <path> --subagents-provider <path> --sandbox-provider <path> --voice-provider <path>] [--bridge <path>] [--native-panel]" >&2
+    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path> --browser-provider <path> --skills-provider <path> --subagents-provider <path> --sandbox-provider <path> --voice-provider <path> --mcp-provider <path>] [--bridge <path>] [--native-panel]" >&2
     exit 2
 }
 
@@ -39,6 +39,7 @@ skills_provider=""
 subagents_provider=""
 sandbox_provider=""
 voice_provider=""
+mcp_provider=""
 bridge=""
 native_panel=false
 while [ $# -gt 0 ]; do
@@ -55,6 +56,7 @@ while [ $# -gt 0 ]; do
         --skills-provider) skills_provider="${2:-}"; shift 2 || usage ;;
         --subagents-provider) subagents_provider="${2:-}"; shift 2 || usage ;;
         --sandbox-provider) sandbox_provider="${2:-}"; shift 2 || usage ;;
+        --mcp-provider) mcp_provider="${2:-}"; shift 2 || usage ;;
         --provider) provider="${2:-}"; shift 2 || usage ;;
         --computer-use-provider) computer_use_provider="${2:-}"; shift 2 || usage ;;
         --bridge) bridge="${2:-}"; shift 2 || usage ;;
@@ -67,8 +69,8 @@ case "$target" in
     *) usage ;;
 esac
 [ -n "$out" ] || usage
-if [[ -n "$server" || -n "$provider" || -n "$computer_use_provider" || -n "$webhook_provider" || -n "$graph_provider" || -n "$a2a_provider" || -n "$feishu_provider" || -n "$browser_provider" || -n "$skills_provider" || -n "$subagents_provider" || -n "$sandbox_provider" || -n "$voice_provider" ]]; then
-    [[ -n "$server" && -n "$provider" && -n "$computer_use_provider" && -n "$webhook_provider" && -n "$graph_provider" && -n "$a2a_provider" && -n "$feishu_provider" && -n "$browser_provider" && -n "$skills_provider" && -n "$subagents_provider" && -n "$voice_provider" ]] || usage
+if [[ -n "$server" || -n "$provider" || -n "$computer_use_provider" || -n "$webhook_provider" || -n "$graph_provider" || -n "$a2a_provider" || -n "$feishu_provider" || -n "$browser_provider" || -n "$skills_provider" || -n "$subagents_provider" || -n "$sandbox_provider" || -n "$voice_provider" || -n "$mcp_provider" ]]; then
+    [[ -n "$server" && -n "$provider" && -n "$computer_use_provider" && -n "$webhook_provider" && -n "$graph_provider" && -n "$a2a_provider" && -n "$feishu_provider" && -n "$browser_provider" && -n "$skills_provider" && -n "$subagents_provider" && -n "$voice_provider" && -n "$mcp_provider" ]] || usage
     [ -n "$sandbox_provider" ] || fail 'aleph-sandbox-provider path is required with explicit artifacts'
 fi
 
@@ -105,9 +107,11 @@ browser_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\)
 skills_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-skills-provider-ipc/src/lib.rs")"
 subagents_protocol="$(sed -n 's/^pub const SUBAGENTS_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' "$root/shared/protocol/src/subagents_provider.rs")"
 sandbox_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-sandbox-provider-ipc/src/lib.rs")"
+mcp_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-mcp-provider-ipc/src/lib.rs")"
 if [ -z "$server" ]; then
+    bash "$root/scripts/nsh_web_package.sh" --stage-core
     ALEPH_TERMINAL_PROVIDER_REVISION="$version" ALEPH_BROWSER_PROVIDER_REVISION="$version" \
-        build_release_binaries "$target" --manifest-path "$root/Cargo.toml"
+        build_release_binaries "$target" --features alephcore/bundled-web-panel --manifest-path "$root/Cargo.toml"
     # The workspace may build into a shared target directory; ask cargo
     # where. JSON escapes Windows backslashes, which Git Bash reads as `/`.
     target_dir="$(cargo metadata --format-version 1 --no-deps --manifest-path "$root/Cargo.toml" |
@@ -124,6 +128,7 @@ if [ -z "$server" ]; then
     subagents_provider="$target_dir/release/aleph-subagents-provider$exe_suffix"
     sandbox_provider="$target_dir/release/aleph-sandbox-provider$exe_suffix"
     voice_provider="$target_dir/release/aleph-voice-provider$exe_suffix"
+    mcp_provider="$target_dir/release/aleph-mcp-provider$exe_suffix"
 fi
 [ -f "$server" ] || fail "aleph-server not found at $server"
 [ -f "$provider" ] || fail "aleph-terminal-provider not found at $provider"
@@ -137,6 +142,7 @@ fi
 [ -f "$subagents_provider" ] || fail "aleph-subagents-provider not found at $subagents_provider"
 [ -f "$sandbox_provider" ] || fail "aleph-sandbox-provider not found at $sandbox_provider"
 [ -f "$voice_provider" ] || fail "aleph-voice-provider not found at $voice_provider"
+[ -f "$mcp_provider" ] || fail "aleph-mcp-provider not found at $mcp_provider"
 if [ "$target" = "macos" ]; then
     if [ -z "$bridge" ]; then
         (cd "$root/desktop/macos/bridge" && swift build -c release --product AlephBridge)
@@ -223,6 +229,9 @@ if [ "$target" = macos ]; then
     install -m 755 "$voice_provider" "$work/aleph-voice-provider"
     voice_provider="$work/aleph-voice-provider"
     codesign --force --sign - --identifier ai.aleph.voice-provider "$voice_provider"
+    install -m 755 "$mcp_provider" "$work/aleph-mcp-provider"
+    mcp_provider="$work/aleph-mcp-provider"
+    codesign --force --sign - --identifier ai.aleph.mcp-provider "$mcp_provider"
 fi
 provider_hash="$(sha256_file "$provider")"
 computer_use_hash="$(sha256_file "$computer_use_provider")"
@@ -235,6 +244,7 @@ skills_hash="$(sha256_file "$skills_provider")"
 subagents_hash="$(sha256_file "$subagents_provider")"
 sandbox_hash="$(sha256_file "$sandbox_provider")"
 voice_hash="$(sha256_file "$voice_provider")"
+mcp_hash="$(sha256_file "$mcp_provider")"
 stage_provider "$provider_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash" terminal
 if [ "$target" = macos ]; then
     install -m 755 "$bridge" "$work/AlephBridge"
@@ -253,6 +263,7 @@ stage_provider "$provider_dir" "$work" "$subagents_provider" "$target-$arch" "$v
 stage_provider "$provider_dir" "$work" "$sandbox_provider" "$target-$arch" "$version" "$sandbox_protocol" "$sandbox_hash" sandbox
 voice_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-voice-provider-ipc/src/lib.rs")"
 stage_provider "$provider_dir" "$work" "$voice_provider" "$target-$arch" "$version" "$voice_protocol" "$voice_hash" voice
+stage_provider "$provider_dir" "$work" "$mcp_provider" "$target-$arch" "$version" "$mcp_protocol" "$mcp_hash" mcp
 select_provider "$provider_dir" "$work" terminal
 select_provider "$provider_dir" "$work" computer-use
 select_provider "$provider_dir" "$work" webhook
@@ -263,6 +274,7 @@ select_provider "$provider_dir" "$work" skills
 select_provider "$provider_dir" "$work" subagents
 select_provider "$provider_dir" "$work" sandbox
 select_provider "$provider_dir" "$work" voice
+select_provider "$provider_dir" "$work" mcp
 
 case "$target" in
     macos)
@@ -270,7 +282,7 @@ case "$target" in
         install -m 755 "$bridge" "$server_dir/AlephBridge"
         codesign --force --sign - --identifier ai.aleph.server "$server_dir/aleph-server"
         codesign --force --sign - --identifier ai.aleph.bridge "$server_dir/AlephBridge"
-        for kind in terminal computer-use webhook graph a2a feishu browser skills subagents sandbox voice; do
+        for kind in terminal computer-use webhook graph a2a feishu browser skills subagents sandbox voice mcp; do
             codesign --verify --strict "$provider_dir/aleph-providers/$kind/$version/aleph-$kind-provider"
         done
         codesign --verify --strict "$provider_dir/aleph-providers/computer-use/$version/AlephBridge"

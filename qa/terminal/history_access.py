@@ -9,7 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import websockets
-from panel_live import disposable_gateway, file_path
+from gateway_fixture import disposable_gateway, file_path
 from provider_lifecycle import gateway
 
 

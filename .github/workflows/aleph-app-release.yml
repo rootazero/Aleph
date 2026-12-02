@@ -20,8 +20,8 @@ env:
   NSH_VERSION: v0.7.2
 
 jobs:
-  panel-dist-check:
-    name: Panel dist pairing, WebView baseline and NSH Web package
+  nsh-web-panel:
+    name: Build the NSH Web Panel
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -29,8 +29,6 @@ jobs:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: node scripts/check_panel_dist.mjs
-      - run: node scripts/check_webview_baseline.mjs
       - name: Build the shared NSH Web package
         shell: bash
         run: |
@@ -54,7 +52,7 @@ jobs:
 
   desktop-app:
     name: Desktop App (${{ matrix.platform }})
-    needs: panel-dist-check
+    needs: nsh-web-panel
     strategy:
       fail-fast: false
       matrix:
@@ -162,6 +160,7 @@ jobs:
           skills_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-skills-provider-ipc/src/lib.rs")"
           subagents_protocol="$(sed -n 's/^pub const SUBAGENTS_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' "shared/protocol/src/subagents_provider.rs")"
           voice_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-voice-provider-ipc/src/lib.rs")"
+          mcp_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-mcp-provider-ipc/src/lib.rs")"
           browser_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-browser-provider-ipc/src/lib.rs")"
           export ALEPH_TERMINAL_PROVIDER_REVISION="$version" ALEPH_BROWSER_PROVIDER_REVISION="$version"
           build_release_binaries "$package_platform" --features alephcore/bundled-web-panel
@@ -175,10 +174,11 @@ jobs:
           skills_provider="target/release/aleph-skills-provider$SUFFIX"
           subagents_provider="target/release/aleph-subagents-provider$SUFFIX"
           voice_provider="target/release/aleph-voice-provider$SUFFIX"
+          mcp_provider="target/release/aleph-mcp-provider$SUFFIX"
           a2a_provider="target/release/aleph-a2a-provider$SUFFIX"
           feishu_provider="target/release/aleph-feishu-provider$SUFFIX"
           scripts/nsh_package.sh --target "$package_platform" --out target/nsh-out --server "$server" --provider "$provider" \
-            --computer-use-provider "$computer_use_provider" --webhook-provider "$webhook_provider" --graph-provider "$graph_provider" --a2a-provider "$a2a_provider" --feishu-provider "$feishu_provider" --browser-provider "$browser_provider" --skills-provider "$skills_provider" --subagents-provider "$subagents_provider" --sandbox-provider "$sandbox_provider" --voice-provider "$voice_provider" --native-panel
+            --computer-use-provider "$computer_use_provider" --webhook-provider "$webhook_provider" --graph-provider "$graph_provider" --a2a-provider "$a2a_provider" --feishu-provider "$feishu_provider" --browser-provider "$browser_provider" --skills-provider "$skills_provider" --subagents-provider "$subagents_provider" --sandbox-provider "$sandbox_provider" --voice-provider "$voice_provider" --mcp-provider "$mcp_provider" --native-panel
           shopt -s nullglob
           archives=(target/nsh-out/Aleph-*-"$package_platform"-*)
           if [ "${#archives[@]}" -ne 1 ]; then
@@ -205,6 +205,7 @@ jobs:
             subagents_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/subagents/$version/aleph-subagents-provider"
             sandbox_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/sandbox/$version/aleph-sandbox-provider"
             voice_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/voice/$version/aleph-voice-provider"
+            mcp_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/mcp/$version/aleph-mcp-provider"
           fi
           server_asset="aleph-server-$package_triple$SUFFIX"
           provider_asset="aleph-terminal-provider-$package_triple$SUFFIX"
@@ -219,6 +220,7 @@ jobs:
           subagents_asset="aleph-subagents-provider-$package_triple$SUFFIX"
           sandbox_asset="aleph-sandbox-provider-$package_triple$SUFFIX"
           voice_asset="aleph-voice-provider-$package_triple$SUFFIX"
+          mcp_asset="aleph-mcp-provider-$package_triple$SUFFIX"
           cp "$server" "target/release-assets/$server_asset"
           cp "$provider" "target/release-assets/$provider_asset"
           cp "$computer_use_provider" "target/release-assets/$computer_use_asset"
@@ -234,8 +236,9 @@ jobs:
           cp "$subagents_provider" "target/release-assets/$subagents_asset"
           cp "$sandbox_provider" "target/release-assets/$sandbox_asset"
           cp "$voice_provider" "target/release-assets/$voice_asset"
+          cp "$mcp_provider" "target/release-assets/$mcp_asset"
           {
-            printf '%s %s %s %s %s %s %s %s %s %s %s %s\n' "$version" "$protocol" "$computer_use_protocol" "$webhook_protocol" "$graph_protocol" "$a2a_protocol" "$feishu_protocol" "$browser_protocol" "$skills_protocol" "$subagents_protocol" "$sandbox_protocol" "$voice_protocol"
+            printf '%s %s %s %s %s %s %s %s %s %s %s %s %s\n' "$version" "$protocol" "$computer_use_protocol" "$webhook_protocol" "$graph_protocol" "$a2a_protocol" "$feishu_protocol" "$browser_protocol" "$skills_protocol" "$subagents_protocol" "$sandbox_protocol" "$voice_protocol" "$mcp_protocol"
             printf '%s %s\n' "$(sha256_file "$server")" "$server_asset" \
               "$(sha256_file "$provider")" "$provider_asset" \
               "$(sha256_file "$computer_use_provider")" "$computer_use_asset" \
@@ -247,7 +250,8 @@ jobs:
               "$(sha256_file "$skills_provider")" "$skills_asset" \
               "$(sha256_file "$subagents_provider")" "$subagents_asset" \
               "$(sha256_file "$sandbox_provider")" "$sandbox_asset" \
-              "$(sha256_file "$voice_provider")" "$voice_asset"
+              "$(sha256_file "$voice_provider")" "$voice_asset" \
+              "$(sha256_file "$mcp_provider")" "$mcp_asset"
             if [ "$package_platform" = macos ]; then
               printf '%s %s\n' "$(sha256_file "target/release-assets/$helper_asset")" "$helper_asset"
             fi
@@ -417,10 +421,11 @@ jobs:
                 exec sudo -u "$1" -- "$2" qa/terminal/history_access.py --server "$3"
               ' bash "$USER" "$(command -v python)" "$install/aleph-server"
               browser="$RUNNER_TEMP/aleph-panel-browser"
-              npm install --prefix "$browser" --no-audit --no-fund playwright@1.65.1
-              python qa/terminal/panel_live.py --server "$install/aleph-server" \
-                --dist interfaces/webchat/dist --playwright "$browser/node_modules/playwright/index.mjs" \
-                --chromium "$(command -v google-chrome)"
+              npm install --prefix "$browser" --no-audit --no-fund @playwright/test@1.65.1 ws@8
+              NODE_PATH="$browser/node_modules" python qa/terminal/nsh_terminal.py \
+                "$install/aleph-server" target/nsh-web-panel \
+                "$install/aleph-providers/terminal/$(<VERSION)/aleph-terminal-provider" \
+                "$RUNNER_TEMP/aleph-nsh-terminal" --bundled --bookmark
             fi
           fi
 
@@ -482,6 +487,10 @@ jobs:
             test -s "artifacts/aleph-sandbox-provider-$triple$suffix"
             test -s "artifacts/aleph-voice-provider-$triple$suffix"
             test -s "artifacts/aleph-checksums-$triple.txt"
+            mcp_asset="aleph-mcp-provider-$triple$suffix"
+            test -s "artifacts/$mcp_asset"
+            mcp_digest="$(sha256sum "artifacts/$mcp_asset" | cut -d ' ' -f 1)"
+            grep -Fqx "$mcp_digest $mcp_asset" "artifacts/aleph-checksums-$triple.txt"
           done
           if [ -n "$NSH_UPDATE_SECRET_KEY" ]; then
             scripts/nsh_update_manifest.sh --out artifacts "${archives[@]}"

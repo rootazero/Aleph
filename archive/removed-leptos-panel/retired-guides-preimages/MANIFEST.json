@@ -1,0 +1,44 @@
+{
+  "manifest_version": 1,
+  "files": [
+    {
+      "path": "docs/reference/SERVER_DEVELOPMENT.md",
+      "source_commit": "538042191b032c634cf59a35885f678c14a93b3e",
+      "source_tree": "d96b9fa36a88dab67abba576d35701d6fa74023f",
+      "git_mode": "100644",
+      "git_blob": "205aeb857653cb7667ef23ff1177e4c11f5bb2f7",
+      "size": 10852,
+      "removal_slice": "retired-panel-instructions",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "docs/reference/DESKTOP_SHELL.md",
+      "sha256": "6addeffe764c9107198f36c3544e22c1d012116e882c605d3d70d1dc7211ead6"
+    },
+    {
+      "path": "qa/capability_i3/README.md",
+      "source_commit": "538042191b032c634cf59a35885f678c14a93b3e",
+      "source_tree": "d96b9fa36a88dab67abba576d35701d6fa74023f",
+      "git_mode": "100644",
+      "git_blob": "f04d3ac2c19e1e2410895e5ff6029506cf4cca4c",
+      "size": 9399,
+      "removal_slice": "retired-panel-instructions",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/capability_i3/probe.py",
+      "sha256": "0dd0005cfb1861423408bb1161353f8c13e2f4f2a2388c7780338593fd545821"
+    },
+    {
+      "path": "qa/phase9_runtime.md",
+      "source_commit": "538042191b032c634cf59a35885f678c14a93b3e",
+      "source_tree": "d96b9fa36a88dab67abba576d35701d6fa74023f",
+      "git_mode": "100644",
+      "git_blob": "f1da2342eddd4e36be934e9020db073c97add1f1",
+      "size": 7989,
+      "removal_slice": "retired-panel-instructions",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/nsh_s2_shell/run.py",
+      "sha256": "efa431c4f0b13e1ad71d275a489d22e90ac2d188feac88f9912df286aeca6eba"
+    }
+  ]
+}

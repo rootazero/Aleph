@@ -5,7 +5,7 @@
 //! outright: a `required` entry that references a property the schema never
 //! declares, an object schema with no `type`, a pre-2020-12 `definitions` block
 //! instead of `$defs`. Aleph previously forwarded these schemas verbatim from
-//! [`refresh_tools`](crate::mcp::external::McpServerConnection), so a single
+//! the provider catalog projection, so a single
 //! malformed tool could make an entire provider request fail — and the failure
 //! surfaced far downstream, with no hint that an MCP server was the culprit.
 //!

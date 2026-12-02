@@ -104,6 +104,7 @@ pub(crate) async fn reload_with_terminal_source(
         None,
         None,
         None,
+        None,
     )
     .await
 }
@@ -115,6 +116,7 @@ pub(crate) async fn reload_with_sources(
     event_bus: Arc<GatewayEventBus>,
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
     browser_source: Option<Arc<BrowserCapabilitySource>>,
+    mcp_provider: Option<crate::gateway::mcp_provider::McpProviderRuntime>,
     _channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
     subagents: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
@@ -149,11 +151,12 @@ pub(crate) async fn reload_with_sources(
             let has_profiles = !new_app_config.profiles.is_empty();
             let has_providers = !new_app_config.generation.providers.is_empty();
 
-            let (mut live_applied, terminal, browser, sandbox) = {
+            let (mut live_applied, terminal, browser, sandbox, mcp) = {
                 use crate::capability::group::{assignment, TerminalRefresh};
                 use crate::config::live_apply::{
                     apply_live_sections_without_terminal, sandbox_selection_changed,
                     submit_sandbox_live, submit_terminal_live, BROWSER_POLICY_TARGET,
+                    MCP_PROVIDER_TARGET,
                 };
                 use crate::config::GroupMember;
                 use crate::gateway::browser_provider::BrowserProviderDesired;
@@ -173,19 +176,33 @@ pub(crate) async fn reload_with_sources(
                         ));
                     }
                 }
+                if let Some(group) = group_runtime {
+                    if let Err(error) = group.preflight(&config_guard, &new_app_config) {
+                        failed.push(("app_config".into(), error.to_string()));
+                        drop(config_guard);
+                        break 'app;
+                    }
+                }
+                let desired_mcp = new_app_config.effective_mcp_provider_policy();
+                let mut mcp = None;
+                if let Some(runtime) = &mcp_provider {
+                    if desired_mcp != config_guard.effective_mcp_provider_policy() {
+                        match runtime.reserve_policy(desired_mcp).await {
+                            Ok(pending) => mcp = Some(pending),
+                            Err(error) => {
+                                new_app_config.mcp_provider = config_guard.mcp_provider.clone();
+                                new_app_config.mcp.enabled = config_guard.mcp.enabled;
+                                failed.push((MCP_PROVIDER_TARGET.into(), error.to_string()));
+                            }
+                        }
+                    }
+                }
                 if let Some(patcher) = &patcher {
                     if mtime.is_some() && mtime != patcher.disk_mtime() {
                         failed.push((
                             "app_config".into(),
                             "Configuration changed while reloading; retry".into(),
                         ));
-                        drop(config_guard);
-                        break 'app;
-                    }
-                }
-                if let Some(group) = group_runtime {
-                    if let Err(error) = group.preflight(&config_guard, &new_app_config) {
-                        failed.push(("app_config".into(), error.to_string()));
                         drop(config_guard);
                         break 'app;
                     }
@@ -216,6 +233,7 @@ pub(crate) async fn reload_with_sources(
                         || assignment(&new_app_config, GroupMember::Terminal).is_some()
                 });
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
+                let mcp = mcp.map(crate::gateway::mcp_provider::PendingProviderPolicy::submit);
                 if let Some(patcher) = &patcher {
                     patcher.accept_mtime(mtime.or_else(|| patcher.disk_mtime()));
                 }
@@ -238,6 +256,7 @@ pub(crate) async fn reload_with_sources(
                     terminal,
                     browser,
                     sandbox,
+                    mcp,
                 )
             };
             drop(config_guard);
@@ -258,6 +277,25 @@ pub(crate) async fn reload_with_sources(
                     None => failed.push((
                         BROWSER_POLICY_TARGET.into(),
                         "Browser Provider did not return a configuration receipt".into(),
+                    )),
+                }
+            }
+            if let Some(mcp) = mcp {
+                use crate::config::live_apply::MCP_PROVIDER_TARGET;
+                match mcp.await {
+                    Ok(receipt) if receipt.applied && receipt.error.is_none() => {
+                        live_applied.push(MCP_PROVIDER_TARGET);
+                    }
+                    Ok(receipt) => failed.push((
+                        MCP_PROVIDER_TARGET.into(),
+                        receipt.error.map_or_else(
+                            || "MCP supervisor rejected the policy".into(),
+                            |error| error.to_string(),
+                        ),
+                    )),
+                    Err(_) => failed.push((
+                        MCP_PROVIDER_TARGET.into(),
+                        "MCP supervisor receipt was lost".into(),
                     )),
                 }
             }
@@ -1239,59 +1277,6 @@ mod tests {
         owner.close().await.unwrap();
     }
 
-    /// The crossing test for a wire contract whose two halves live in two
-    /// crates. `aleph-panel` cannot depend on `alephcore`, so the only place
-    /// this can be checked is here, against the Panel's SOURCE — a runtime
-    /// check would need the very decoder it is checking.
-    ///
-    /// Withholding a key from a member and leaving it required in the sole
-    /// decoder does not degrade that key; it fails the whole response, taking
-    /// every field beside it. Both composer pills read this one DTO, so the
-    /// blast radius of `default` alone was both of them.
-    #[test]
-    fn every_key_withheld_from_a_member_is_optional_in_the_panel_decoder() {
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("interfaces/webchat/src/api/tool_permissions.rs");
-        let src = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("cannot read the Panel decoder at {}: {e}", path.display()));
-
-        let body = src
-            .split_once("pub struct ToolPermissionsResponse {")
-            .expect("the Panel decoder must still declare ToolPermissionsResponse")
-            .1
-            .split_once("\n}")
-            .expect("ToolPermissionsResponse must be a closed struct body")
-            .0;
-
-        for key in aleph_protocol::tool_permissions::OPERATOR_ONLY_KEYS {
-            let mut defaulted = false;
-            let mut found = false;
-            for line in body.lines().map(str::trim) {
-                if line.starts_with("#[serde(") && line.contains("default") {
-                    defaulted = true;
-                } else if let Some(decl) = line.strip_prefix("pub ") {
-                    if decl.starts_with(&format!("{key}:")) {
-                        found = true;
-                        break;
-                    }
-                    // A different field consumed whatever annotation preceded it.
-                    defaulted = false;
-                }
-            }
-            assert!(
-                found,
-                "`{key}` is withheld from members but the Panel decoder no longer declares it — \
-                 either the withholding list or the DTO moved without the other"
-            );
-            assert!(
-                defaulted,
-                "`{key}` is stripped from a member's `config.get_tool_permissions` response, so \
-                 the Panel decoder must mark it `#[serde(default)]` — without it a member decodes \
-                 nothing at all, losing every sibling field too"
-            );
-        }
-    }
-
     /// The two tier catalogues answer two different questions, and the pill
     /// that reads the wrong one either loses `plan` or offers an install
     /// setting that cannot be honoured. Every id in both must parse.
@@ -1742,8 +1727,7 @@ model = "claude-opus-4-5"
     /// carve-out shipped inert for a round while both this file's tests and the
     /// Panel's stayed green, each reading only its own literal. The key set now
     /// lives in `aleph_protocol`, the crate both sides depend on, and this
-    /// asserts the server emits exactly it. Its twin lives in
-    /// `interfaces/webchat/src/api/tool_permissions.rs`.
+    /// asserts the server emits exactly it. The NSH reasoning picker reads `think_levels` from the partial reply.
     #[tokio::test]
     async fn the_emitted_key_sets_are_exactly_the_declared_wire_contract() {
         use aleph_protocol::tool_permissions::{all_keys, MEMBER_VISIBLE_KEYS};

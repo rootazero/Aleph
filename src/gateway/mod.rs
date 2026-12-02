@@ -42,6 +42,7 @@ pub mod events;
 pub(crate) mod fire_gate;
 pub mod formatter;
 pub mod handlers;
+pub mod mcp_provider;
 pub mod mdns_broadcaster;
 pub mod memory_monitor;
 pub mod middleware;
@@ -50,6 +51,7 @@ pub mod origin_policy;
 pub(crate) mod panel_project_context;
 pub mod process_announce;
 pub mod protocol;
+mod provider_process;
 pub mod pty;
 pub mod router;
 pub mod runtime_footer;
@@ -62,9 +64,6 @@ pub mod subagents;
 pub mod surface;
 pub mod tls;
 pub mod tool_display;
-
-// ControlPlane: Embedded web UI
-pub mod control_plane;
 
 // Phase 4: Multi-Agent & Dispatcher
 pub mod agent_binding;

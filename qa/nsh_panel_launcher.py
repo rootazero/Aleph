@@ -435,7 +435,12 @@ def verified_capture(document):
         paths += [(capture.get("bundle_provenance"), capture.get("bundle_provenance_sha256")),
                   (capture.get("source_binary"), capture.get("source_binary_sha256"))]
     assets = gateway.get("panel_assets", {})
-    if set(assets) != {"index.html", "aleph_panel.js", "aleph_panel_bg.wasm", "tailwind.css"}:
+    from nsh_panel_gateway import panel_asset_names
+    try:
+        index = Path(assets["index.html"]["capture"]).read_bytes()
+        if set(assets) != set(panel_asset_names(index)):
+            return False
+    except (KeyError, OSError, TypeError, ValueError):
         return False
     paths += [(item.get("capture"), item.get("sha256")) for item in assets.values()]
     if not all(path and digest and Path(path).is_file()
