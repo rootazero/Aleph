@@ -1,6 +1,6 @@
 //! Gateway clock and delivery for durable session wakeups.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use tokio::task::JoinSet;
@@ -32,6 +32,7 @@ use crate::event::{AlephEvent, GlobalBus};
 use crate::gateway::agent_instance::AgentRegistry;
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::event_emitter::{origin_fanout, EventEmitter, GatewayEventEmitter};
+use crate::gateway::events::GatewayEventFrame;
 use crate::gateway::execution_adapter::ExecutionAdapter;
 use crate::gateway::execution_engine::{continuation_request, ExecutionError};
 use crate::gateway::session_store::SessionStore;
@@ -97,7 +98,10 @@ fn fold_wake_run(
 const CLOCK_INTERVAL: Duration = Duration::from_secs(1);
 
 enum ActiveDispatch {
-    Wake { cancel_requested: bool },
+    Wake {
+        session: String,
+        cancel_requested: bool,
+    },
     Batch(CancellationToken),
 }
 
@@ -148,6 +152,9 @@ impl WakeupRuntime {
         let mut in_flight = HashMap::new();
         let mut task_runs = HashMap::new();
         let mut events = GlobalBus::global().subscribe_broadcast();
+        let mut run_changes = runtime.bus.subscribe_typed();
+        let mut running_sessions: HashSet<String> = HashSet::new();
+        let mut running_revision = 0;
         loop {
             tokio::select! {
                 _ = shutdown.cancelled() => break,
@@ -171,6 +178,26 @@ impl WakeupRuntime {
                         },
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => runtime.reconcile_tasks(None).await,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                event = run_changes.recv() => {
+                    if let Ok(GatewayEventFrame::RunningSetChanged { seq, running }) = event {
+                        if seq > running_revision {
+                            let next: HashSet<_> = running.into_iter().collect();
+                            for session in running_sessions.difference(&next) {
+                                let result = runtime.registry.read(session).and_then(|row| {
+                                    if let Some(row) = row {
+                                        runtime.dispatch_due(row.state, now_ms() as u64, &mut deliveries, &mut in_flight, &mut task_runs)?;
+                                    }
+                                    Ok(())
+                                });
+                                if let Err(error) = result {
+                                    tracing::warn!(%error, %session, "Session wakeup could not retry after slot release");
+                                }
+                            }
+                            running_sessions = next;
+                            running_revision = seq;
+                        }
                     }
                 }
                 _ = interval.tick() => {
@@ -541,63 +568,99 @@ impl WakeupRuntime {
         in_flight: &mut HashMap<String, ActiveDispatch>,
         task_runs: &mut HashMap<tokio::task::Id, String>,
     ) -> crate::error::Result<()> {
+        self.cancel_withdrawn_wakes(in_flight).await?;
         let now = now_ms() as u64;
         for row in self.registry.list_rows()? {
             let state = row.state;
             if state.creator_principal.is_none() {
                 continue;
             }
-            if let Some(wake) = state
-                .wakeup
-                .as_ref()
-                .filter(|wake| wake.admitted_at_ms.is_some())
-            {
-                match in_flight.get_mut(&wake.origin.run_id) {
-                    Some(ActiveDispatch::Wake { cancel_requested })
-                        if state.status == LoopStatus::Stopped && !*cancel_requested =>
-                    {
-                        *cancel_requested = self.adapter.cancel(&wake.origin.run_id).await.is_ok();
-                    }
-                    None => {
-                        let (outcome, usage) = self.journal_settlement(&wake.origin).await;
-                        self.registry.settle_wakeup(
-                            &wake.origin,
-                            outcome.unwrap_or(RunSettlement::Interrupted),
-                            now,
-                            usage,
-                        )?;
-                    }
-                    _ => {}
-                }
+            if let Some(wake) = state.wakeup.as_ref().filter(|wake| {
+                wake.admitted_at_ms.is_some() && !in_flight.contains_key(&wake.origin.run_id)
+            }) {
+                let (outcome, usage) = self.journal_settlement(&wake.origin).await;
+                self.registry.settle_wakeup(
+                    &wake.origin,
+                    outcome.unwrap_or(RunSettlement::Interrupted),
+                    now,
+                    usage,
+                )?;
             }
             self.observe_workflow(&state).await;
             self.observe_process(&state).await;
             self.reconcile_batch(&state, deliveries, in_flight, task_runs)
                 .await?;
-            let Some(wake) = self
-                .registry
-                .clock_due(&state.session_id, state.instance, now)?
+            self.dispatch_due(state, now, deliveries, in_flight, task_runs)?;
+        }
+        Ok(())
+    }
+
+    async fn cancel_withdrawn_wakes(
+        &self,
+        in_flight: &mut HashMap<String, ActiveDispatch>,
+    ) -> crate::error::Result<()> {
+        for (run_id, dispatch) in in_flight {
+            let ActiveDispatch::Wake {
+                session,
+                cancel_requested,
+            } = dispatch
             else {
                 continue;
             };
-            if deliveries.len() >= MAX_DELIVERIES || in_flight.contains_key(&wake.origin.run_id) {
+            if *cancel_requested {
                 continue;
             }
-            let runtime = self.clone();
-            let run_id = wake.origin.run_id.clone();
-            let task = deliveries.spawn(async move {
-                if let Err(error) = runtime.deliver(state, wake).await {
-                    tracing::warn!(%error, "Session wakeup could not settle");
-                }
+            let permitted = self.registry.read(session)?.is_some_and(|row| {
+                row.state.status != LoopStatus::Stopped
+                    && row
+                        .state
+                        .wakeup
+                        .is_some_and(|wake| wake.origin.run_id == *run_id)
             });
-            in_flight.insert(
-                run_id.clone(),
-                ActiveDispatch::Wake {
-                    cancel_requested: false,
-                },
-            );
-            task_runs.insert(task.id(), run_id);
+            if !permitted {
+                // A withdrawn wake may still hold the run slot while waiting for concurrency.
+                *cancel_requested = self.adapter.cancel(run_id).await.is_ok();
+            }
         }
+        Ok(())
+    }
+
+    fn dispatch_due(
+        self: &Arc<Self>,
+        state: LoopState,
+        now: u64,
+        deliveries: &mut JoinSet<()>,
+        in_flight: &mut HashMap<String, ActiveDispatch>,
+        task_runs: &mut HashMap<tokio::task::Id, String>,
+    ) -> crate::error::Result<()> {
+        if state.creator_principal.is_none() {
+            return Ok(());
+        }
+        let Some(wake) = self
+            .registry
+            .clock_due(&state.session_id, state.instance, now)?
+        else {
+            return Ok(());
+        };
+        if deliveries.len() >= MAX_DELIVERIES || in_flight.contains_key(&wake.origin.run_id) {
+            return Ok(());
+        }
+        let runtime = self.clone();
+        let run_id = wake.origin.run_id.clone();
+        let session = state.session_id.clone();
+        let task = deliveries.spawn(async move {
+            if let Err(error) = runtime.deliver(state, wake).await {
+                tracing::warn!(%error, "Session wakeup could not settle");
+            }
+        });
+        in_flight.insert(
+            run_id.clone(),
+            ActiveDispatch::Wake {
+                session,
+                cancel_requested: false,
+            },
+        );
+        task_runs.insert(task.id(), run_id);
         Ok(())
     }
 

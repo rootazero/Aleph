@@ -22,6 +22,8 @@ class WakeupModel(Model):
         super().__init__()
         self.requests = []
         self.adaptive_updated = False
+        self.held_turn_entered = asyncio.Event()
+        self.release_held_turn = asyncio.Event()
 
     async def respond_model(self, writer, request, text):
         messages = request["messages"]
@@ -30,6 +32,9 @@ class WakeupModel(Model):
                            and isinstance(messages[index]["content"], str)
                            and not messages[index]["content"].startswith("<system-reminder>")), None)
         prompt = messages[user_index]["content"] if user_index is not None else ""
+        if prompt == "QA hold the manual turn":
+            self.held_turn_entered.set()
+            await self.release_held_turn.wait()
         tools = {tool["name"] for tool in request.get("tools", [])}
         if prompt in {"QA launch quiet command", "QA launch failing command"} and "bash" in tools:
             has_result = any(isinstance(message["content"], list) and any(
@@ -364,6 +369,22 @@ async def extended_scenario(rpc, model, root, session, team_id, row, receipt):
                              "Measured wake usage did not stop the token-bounded loop")
     assert spent["iterations_used"] == 2 and "token budget" in spent["stop_reason"], spent
     receipt["adaptive_budget"] = spent
+
+    await manage("start", prompt="QA coalesced clock wake", max_iterations=1,
+                 trigger={"kind": "fixed", "interval_ms": 2000})
+    try:
+        await rpc.result("chat.send", {"message": "QA hold the manual turn", "session_key": session})
+        await asyncio.wait_for(model.held_turn_entered.wait(), timeout=10)
+        await asyncio.sleep(5)
+        held = await row()
+        assert held["iterations_used"] == 0 and held["status"] == "active", held
+    finally:
+        model.release_held_turn.set()
+    coalesced = await wait_until(row, lambda current: current["status"] == "stopped"
+                                 and not current["cleanup_pending"],
+                                 "The pending clock wake did not run after the manual turn released its slot")
+    assert coalesced["iterations_used"] == 1, coalesced
+    receipt["busy_coalesced_wake"] = coalesced["key"]
 
 
 def read_model(model):
