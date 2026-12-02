@@ -17,24 +17,33 @@ PROMPT_NAME = 'provider_prompt'
 PROMPT_PREFIX = 'qa-provider-prompt-content:'
 SAMPLING_MARKER = 'qa-provider-sampling-roundtrip'
 MEMORY_HOOK = 'memory.on_retrieve'
+CATALOG_MARKER = 'qa-provider-catalog-change'
+CATALOG_TOOL = 'qa_catalog_new'
+CATALOG_RESOURCE = RESOURCE_URI + '/new'
+CATALOG_PROMPT = PROMPT_NAME + '_new'
 
 
-def answer(request, *, memory=False):
+def answer(request, *, memory=False, changed=False):
     method = request.get('method')
     params = request.get('params', {})
     if 'id' not in request:
         return None
     response = {'jsonrpc': '2.0', 'id': request['id']}
     if method == 'resources/list':
-        response['result'] = {'resources': [{'uri': RESOURCE_URI, 'name': 'QA provider resource'}]}
+        resources = [{'uri': RESOURCE_URI, 'name': 'QA provider resource'}]
+        if changed:
+            resources.append({'uri': CATALOG_RESOURCE, 'name': 'QA changed resource'})
+        response['result'] = {'resources': resources}
     elif method == 'resources/templates/list':
         response['result'] = {'resourceTemplates': []}
     elif method == 'resources/read' and params.get('uri') == RESOURCE_URI:
         response['result'] = {'contents': [{'uri': RESOURCE_URI, 'text': RESOURCE_TEXT}]}
     elif method == 'prompts/list':
-        response['result'] = {'prompts': [{'name': PROMPT_NAME, 'arguments': [
-            {'name': 'message', 'required': True},
-        ]}]}
+        arguments = [{'name': 'message', 'required': True}]
+        prompts = [{'name': PROMPT_NAME, 'arguments': arguments}]
+        if changed:
+            prompts.append({'name': CATALOG_PROMPT, 'arguments': arguments})
+        response['result'] = {'prompts': prompts}
     elif method == 'prompts/get' and params.get('name') == PROMPT_NAME:
         message = params.get('arguments', {}).get('message', '')
         response['result'] = {'messages': [{'role': 'user', 'content': {
@@ -48,6 +57,11 @@ def answer(request, *, memory=False):
             response['result']['capabilities'].update(resources={}, prompts={})
         elif method == 'tools/list':
             response['result']['tools'][0]['annotations'] = {'readOnlyHint': True}
+            if changed:
+                response['result']['tools'].append({
+                    'name': CATALOG_TOOL, 'inputSchema': {'type': 'object'},
+                    'annotations': {'readOnlyHint': True},
+                })
             if memory:
                 response['result']['tools'].append({
                     'name': MEMORY_HOOK, 'inputSchema': {'type': 'object'},
@@ -72,6 +86,7 @@ def sampling_result(call_id, reply):
 def stdio(traffic, hold, *, memory=False):
     # Atomic append keeps the dispatch receipt readable across abrupt provider exit.
     pending_sampling = {}
+    changed = False
     with traffic.open('ab', buffering=0) as stream:
         for line in sys.stdin:
             request = json.loads(line)
@@ -95,7 +110,10 @@ def stdio(traffic, hold, *, memory=False):
                 deadline = time.monotonic() + 15
                 while hold.exists() and time.monotonic() < deadline:
                     time.sleep(0.02)
-            if (response := answer(request, memory=memory)) is not None:
+            if method == 'tools/call' and marker == CATALOG_MARKER:
+                changed = True
+                print(json.dumps({'jsonrpc': '2.0', 'method': 'notifications/resources/list_changed'}), flush=True)
+            if (response := answer(request, memory=memory, changed=changed)) is not None:
                 print(json.dumps(response), flush=True)
 
 

@@ -36,6 +36,10 @@ from drive import (
     wait_list_changed,
 )
 from fixture import (
+    CATALOG_MARKER,
+    CATALOG_PROMPT,
+    CATALOG_RESOURCE,
+    CATALOG_TOOL,
     LABEL,
     PROMPT_NAME,
     PROMPT_PREFIX,
@@ -171,6 +175,16 @@ class RunnerTests(unittest.TestCase):
         self.assertEqual(read_traffic(self.root)[-1]['marker'], 'hold-for-provider-exit')
         hold.unlink()
         self.assertEqual(json.loads(read()['content'][0]['text'])['label'], LABEL)
+        send('tools/call', {'name': 'qa_echo', 'arguments': {'marker': CATALOG_MARKER}})
+        self.assertTrue(select.select([child.stdout], [], [], 5)[0], 'fixture did not publish its revision')
+        self.assertEqual(json.loads(child.stdout.readline())['method'], 'notifications/resources/list_changed')
+        self.assertIn('result', json.loads(child.stdout.readline()))
+        send('tools/list')
+        self.assertIn(CATALOG_TOOL, {tool['name'] for tool in read()['tools']})
+        send('resources/list')
+        self.assertIn(CATALOG_RESOURCE, {resource['uri'] for resource in read()['resources']})
+        send('prompts/list')
+        self.assertIn(CATALOG_PROMPT, {prompt['name'] for prompt in read()['prompts']})
         child.stdin.close()
         self.assertEqual(child.wait(5), 0)
         self.assertTrue(exited(owned, process_table()))
