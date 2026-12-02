@@ -94,21 +94,21 @@ try {
     $checksums = Join-Path $stage.FullName 'checksums'
     Invoke-WebRequest -UseBasicParsing -Uri "$base/aleph-checksums-$triple.txt" -OutFile $checksums
     $entries = [IO.File]::ReadAllLines($checksums)
-    if ($entries.Length -lt 4 -or $entries.Length -gt 10 -or
-        $entries[0] -cnotmatch "\A$([regex]::Escape($revision))(?: [1-9][0-9]{0,4}){2,8}\z") {
+    if ($entries.Length -lt 4 -or $entries.Length -gt 11 -or
+        $entries[0] -cnotmatch "\A$([regex]::Escape($revision))(?: [1-9][0-9]{0,4}){2,9}\z") {
         throw "Invalid release metadata for $tag"
     }
     $fields = $entries[0] -split ' '
     if ($entries.Length -ne ($fields.Length + 1)) { throw "Invalid release metadata for $tag" }
     if ($entries[1] -cnotmatch "\A([0-9a-f]{64}) $([regex]::Escape($serverAsset))\z") { throw 'Invalid server checksum entry' }
     $serverHash = $Matches[1]
-    $orderedKinds = @('terminal', 'computer-use', 'webhook', 'graph', 'a2a', 'feishu', 'browser', 'skills')
+    $orderedKinds = @('terminal', 'computer-use', 'webhook', 'graph', 'a2a', 'feishu', 'browser', 'skills', 'mcp')
     $companions = @()
     $lastKind = -1
     for ($i = 1; $i -lt $fields.Length; $i++) {
         $protocol = [int]$fields[$i]
         $entry = $entries[$i + 1]
-        if ($protocol -gt 65535 -or $entry -cnotmatch "\A[0-9a-f]{64} aleph-(terminal|computer-use|webhook|graph|a2a|feishu|browser|skills)-provider-$([regex]::Escape($triple))\.exe\z") {
+        if ($protocol -gt 65535 -or $entry -cnotmatch "\A[0-9a-f]{64} aleph-(terminal|computer-use|webhook|graph|a2a|feishu|browser|skills|mcp)-provider-$([regex]::Escape($triple))\.exe\z") {
             throw "Invalid provider checksum entry for $tag"
         }
         $kind = $Matches[1]
@@ -117,8 +117,8 @@ try {
         $lastKind = $position
         $companions += @{ Kind = $kind; Protocol = $protocol; Entry = $entry }
     }
-    if ($companions[0].Kind -cne 'terminal' -or 'webhook' -cnotin $companions.Kind) {
-        throw "Missing terminal or webhook checksum entry for $tag"
+    if ($companions[0].Kind -cne 'terminal' -or 'webhook' -cnotin $companions.Kind -or $companions[-1].Kind -cne 'mcp') {
+        throw "Missing terminal, webhook, or MCP checksum entry for $tag"
     }
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$serverAsset" -OutFile $stageServer
     Assert-Digest $stageServer $serverHash

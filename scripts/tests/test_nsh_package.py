@@ -55,7 +55,7 @@ class StandaloneStaging(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="aleph-install-") as work:
             dest = Path(work) / "installed"
             dest.mkdir()
-            for kind in ("webhook", "graph", "feishu", "browser", "skills"):
+            for kind in ("webhook", "graph", "feishu", "browser", "skills", "mcp"):
                 downloaded = Path(work) / kind
                 downloaded.write_text(kind)
                 subprocess.run(
@@ -71,6 +71,10 @@ class StandaloneStaging(unittest.TestCase):
                 provider = dest / "aleph-providers" / kind
                 self.assertEqual((provider / "default-revision").read_text().strip(), VERSION)
                 self.assertEqual((provider / VERSION / f"aleph-{kind}-provider").read_text(), kind)
+                if kind == "mcp":
+                    manifest = json.loads((provider / VERSION / "manifest.json").read_text())
+                    self.assertEqual(manifest["protocol"], 1)
+                    self.assertEqual(manifest["sha256"], hashlib.sha256(kind.encode()).hexdigest())
 
 
     def test_feishu_metadata_is_required_when_declared(self):
@@ -92,7 +96,7 @@ class StandaloneStaging(unittest.TestCase):
             entries = []
             for name in ("aleph-server", "aleph-terminal-provider", "aleph-computer-use-provider",
                          "aleph-webhook-provider", "aleph-graph-provider", "aleph-a2a-provider",
-                         "aleph-feishu-provider"):
+                         "aleph-feishu-provider", "aleph-browser-provider", "aleph-skills-provider", "aleph-mcp-provider"):
                 filename = f"{name}-{triple}"
                 contents = name.encode()
                 (assets / filename).write_bytes(contents)
@@ -116,16 +120,13 @@ class StandaloneStaging(unittest.TestCase):
                 )
                 self.assertEqual(result.returncode, expected, result.stderr)
 
-            install(root / "legacy", 3, entries[:4], 0)
-            install(root / "graph", 4, entries[:5], 0)
-            install(root / "a2a", 5, entries[:6], 0)
             dest = root / "current"
-            install(dest, 6, entries, 0)
+            install(dest, 9, entries, 0)
             self.assertFalse((dest / "aleph-providers" / "a2a" / "default-revision").exists())
-            install(dest, 6, entries[:-1], 1)
-            install(dest, 5, entries, 1)
-            (assets / f"aleph-feishu-provider-{triple}").write_text("tampered")
+            install(dest, 9, entries[:-1], 1)
             install(dest, 6, entries, 1)
+            (assets / f"aleph-feishu-provider-{triple}").write_text("tampered")
+            install(dest, 9, entries, 1)
             provider = dest / "aleph-providers" / "feishu"
             self.assertEqual((provider / "default-revision").read_text().strip(), VERSION)
             self.assertEqual((provider / VERSION / "aleph-feishu-provider").read_text(),
@@ -134,6 +135,16 @@ class StandaloneStaging(unittest.TestCase):
 
 @unittest.skipIf(sys.platform == "win32", "the fixture supplies Unix executable stubs")
 class WindowsInstaller(unittest.TestCase):
+    def test_missing_mcp_input_is_rejected_before_packaging(self):
+        with tempfile.TemporaryDirectory(prefix="aleph-mcp-missing-") as work:
+            result = subprocess.run(
+                ["bash", str(SCRIPT), "--target", "windows", "--out", str(Path(work) / "out"),
+                 "--server", "server", "--provider", "terminal"],
+                capture_output=True, text=True, check=False,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("usage:", result.stderr)
+
     def test_only_rebuilt_installer_is_left_at_the_release_path(self):
         with tempfile.TemporaryDirectory(prefix="aleph-inno-") as work:
             root = Path(work)
@@ -144,7 +155,7 @@ class WindowsInstaller(unittest.TestCase):
             out = root / "release output"
             server = root / "aleph-server.exe"
             server.write_text("server")
-            for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills"):
+            for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills", "mcp"):
                 (root / f"aleph-{kind}-provider.exe").write_text(kind)
             stubs = {
                 tools / "nsh": 'out=${@: -1}\nmkdir -p "$out/Aleph"\ntouch "$out/Aleph.iss"\necho stale > "$out/Aleph-setup.exe"',
@@ -171,7 +182,8 @@ class WindowsInstaller(unittest.TestCase):
                  "--a2a-provider", str(root / "aleph-a2a-provider.exe"),
                  "--feishu-provider", str(root / "aleph-feishu-provider.exe"),
                  "--browser-provider", str(root / "aleph-browser-provider.exe"),
-                 "--skills-provider", str(root / "aleph-skills-provider.exe")],
+                 "--skills-provider", str(root / "aleph-skills-provider.exe"),
+                 "--mcp-provider", str(root / "aleph-mcp-provider.exe")],
                 env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
                      "SYSTEMROOT": str(root)},
                 capture_output=True, text=True, check=False,
@@ -180,10 +192,16 @@ class WindowsInstaller(unittest.TestCase):
             self.assertEqual((out / "Aleph-setup.exe").read_bytes(), server.read_bytes())
             bundled = out / "Aleph" / "aleph-providers" / "a2a" / VERSION
             self.assertEqual((bundled / "aleph-a2a-provider.exe").read_bytes(), b"a2a")
-            for kind in ("browser", "skills"):
+            for kind in ("browser", "skills", "mcp"):
                 provider = out / "Aleph" / "aleph-providers" / kind
                 self.assertEqual((provider / "default-revision").read_text().strip(), VERSION)
-                self.assertEqual((provider / VERSION / f"aleph-{kind}-provider.exe").read_text(), kind)
+                executable = provider / VERSION / f"aleph-{kind}-provider.exe"
+                self.assertEqual(executable.read_text(), kind)
+                manifest = json.loads((executable.parent / "manifest.json").read_text())
+                self.assertEqual(manifest["revision"], VERSION)
+                self.assertEqual(manifest["sha256"], hashlib.sha256(executable.read_bytes()).hexdigest())
+                if kind == "mcp":
+                    self.assertEqual(manifest["protocol"], 1)
 
 
 @unittest.skipUnless(sys.platform == "darwin", "the macOS package is checked on macOS")
@@ -197,7 +215,7 @@ class MacosPackage(unittest.TestCase):
         bridge = work / "AlephBridge"
         tiny_executable(server)
         tiny_executable(bridge)
-        for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills"):
+        for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills", "mcp"):
             tiny_executable(work / f"aleph-{kind}-provider")
         cls.result = subprocess.run(
             [
@@ -211,6 +229,7 @@ class MacosPackage(unittest.TestCase):
                 "--feishu-provider", str(work / "aleph-feishu-provider"),
                 "--browser-provider", str(work / "aleph-browser-provider"),
                 "--skills-provider", str(work / "aleph-skills-provider"),
+                "--mcp-provider", str(work / "aleph-mcp-provider"),
             ],
             cwd=ROOT,
             capture_output=True,
@@ -234,10 +253,14 @@ class MacosPackage(unittest.TestCase):
 
     def test_bundle_carries_the_signed_companions(self):
         with tarfile.open(self.archive()) as archive:
-            for kind in ("graph", "browser", "skills"):
+            for kind in ("graph", "browser", "skills", "mcp"):
                 root = self.app / "Contents" / "Resources" / "aleph-providers" / kind
                 self.assertEqual((root / "default-revision").read_text().strip(), VERSION)
                 executable = root / VERSION / f"aleph-{kind}-provider"
+                manifest = json.loads((executable.parent / "manifest.json").read_text())
+                self.assertEqual(manifest["sha256"], hashlib.sha256(executable.read_bytes()).hexdigest())
+                if kind == "mcp":
+                    self.assertEqual(manifest["protocol"], 1)
                 subprocess.run(["codesign", "--verify", "--strict", str(executable)], check=True)
                 self.assertIn(executable.relative_to(self.app.parent).as_posix(), archive.getnames())
 
