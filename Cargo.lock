@@ -446,6 +446,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-harness-runtime"
+version = "26.9.1"
+dependencies = [
+ "async-trait",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "aleph-logging"
 version = "26.9.1"
 dependencies = [
@@ -616,6 +625,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-subagents-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-harness-runtime",
+ "aleph-protocol",
+ "aleph-subagents-provider-ipc",
+ "async-trait",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "aleph-subagents-provider-ipc"
 version = "26.9.1"
 dependencies = [
@@ -744,6 +766,7 @@ dependencies = [
  "aleph-desktop-windows",
  "aleph-feishu-provider-ipc",
  "aleph-graph-provider-ipc",
+ "aleph-harness-runtime",
  "aleph-logging",
  "aleph-protocol",
  "aleph-skills-parser",
