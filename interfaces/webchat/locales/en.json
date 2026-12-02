@@ -2211,6 +2211,8 @@
     }
   },
   "skills_page": {
+    "provider_disabled": "The Skills provider is disabled.",
+    "provider_unavailable": "The Skills provider is unavailable. Check the selected provider revision and try refreshing.",
     "header_desc": "Manage AI skills and their requirements",
     "refresh": "Refresh",
     "add_skill": "Add Skill",

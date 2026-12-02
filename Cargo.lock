@@ -88,6 +88,7 @@ dependencies = [
  "aleph-browser-provider-ipc",
  "aleph-cdp",
  "aleph-protocol",
+ "aleph-skills-parser",
  "aleph-slot-api",
  "arc-swap",
  "async-trait",
@@ -441,6 +442,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-skills-parser"
+version = "26.9.1"
+dependencies = [
+ "aleph-skills-provider-ipc",
+ "once_cell",
+ "regex",
+ "serde",
+ "tempfile",
+ "tracing",
+ "yaml_serde",
+]
+
+[[package]]
+name = "aleph-skills-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-skills-parser",
+ "aleph-skills-provider-ipc",
+ "cap-std",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
+name = "aleph-skills-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aleph-slot-api"
 version = "26.9.1"
 dependencies = [
@@ -578,6 +613,8 @@ dependencies = [
  "aleph-graph-provider-ipc",
  "aleph-logging",
  "aleph-protocol",
+ "aleph-skills-parser",
+ "aleph-skills-provider-ipc",
  "aleph-slot-api",
  "aleph-terminal-provider-ipc",
  "aleph-webhook-provider-ipc",

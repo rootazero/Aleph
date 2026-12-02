@@ -210,6 +210,17 @@ pub(crate) async fn reload_with_sources(
                     Err(error) => failed.push((GRAPH_RECOMPUTE_TARGET.into(), error.to_string())),
                 }
             }
+            {
+                use crate::config::live_apply::{
+                    reconcile_skills_provider, SKILLS_PROVIDER_TARGET,
+                };
+                let config = app_config.read().await;
+                match reconcile_skills_provider(&config).await {
+                    Ok(true) => live_applied.push(SKILLS_PROVIDER_TARGET),
+                    Ok(false) => {}
+                    Err(error) => failed.push((SKILLS_PROVIDER_TARGET.into(), error.to_string())),
+                }
+            }
             reloaded.push("app_config".to_string());
             reloaded.extend(live_applied.iter().map(|s| format!("live:{s}")));
 
@@ -285,6 +296,7 @@ pub(crate) async fn reload_with_sources(
                 "applied": receipt.applied,
                 "snapshot": receipt.snapshot,
             })),
+            "skills_provider": crate::skill::provider::current().map(|provider| provider.status()),
         }),
     )
 }

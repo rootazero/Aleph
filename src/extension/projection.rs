@@ -68,7 +68,6 @@
 //! stated once, in [`Views::project_plugins`].
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 
 use tokio::sync::RwLock;
 
@@ -180,10 +179,11 @@ impl Views {
                 .filter(|skill| skill.skill_type == super::types::SkillType::Skill)
                 .filter_map(|skill| {
                     let owner = registry.active_plugin(&skill.plugin_id)?;
-                    owner.selected_skill_files.then(|| {
+                    let directory = skill.source_path.is_dir();
+                    (owner.selected_skill_files || directory).then(|| {
                         crate::utils::paths::PublishedPluginSkillDir {
                             dir: skill.source_path.clone(),
-                            exact_file: true,
+                            exact_file: !directory,
                             plugin_id: owner.id.clone(),
                             scope_key: owner.scope_key.clone(),
                             plugin_root: owner.root_dir.clone(),
@@ -203,10 +203,11 @@ impl Views {
         // "which key" cannot come from two derivations (D-4: the directory
         // name is not the id).
         let mut plugin_skill_dirs = selected_skills;
-        for record in records
-            .iter()
-            .filter(|record| record.status.is_active() && !record.selected_skill_files)
-        {
+        for record in records.iter().filter(|record| {
+            record.status.is_active()
+                && !record.selected_skill_files
+                && crate::skill::provider::current().is_none()
+        }) {
             let dir = record.root_dir.join("skills");
             if dir.is_dir() && !plugin_skill_dirs.iter().any(|d| d.dir == dir) {
                 plugin_skill_dirs.push(crate::utils::paths::PublishedPluginSkillDir {
@@ -254,33 +255,23 @@ impl Views {
     ///
     /// Returns the projection that was installed, for logging and tests.
     pub(crate) async fn republish_plugin_projections(&self) -> PluginProjection {
-        // The BASE skill dirs only. Plugin dirs are deliberately not folded
-        // in: `SkillSystem::init` merges (nothing ever leaves that set), so a
-        // plugin dir pushed once would be rescanned after the plugin was
-        // disabled, and its skills would stay in `<available_skills>` until
-        // restart (D-5). The scan reads the plugin dirs from the published
-        // list below instead — one source for both the index and the
-        // `skill_read` search set.
-        let skill_dirs: Vec<PathBuf> = self
-            .discovery
-            .discover_skill_dirs()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|d| d.path)
-            .collect();
-
         let projection = self.project_plugins().await;
-        // The plugin roots are published as one process-global with two
-        // readers: `get_all_skills_dirs` (the `skill_read` / `skill_list`
-        // search set) and `SkillSystem::scan_roots` (the scan that feeds the
-        // prompt index). Replace-semantics, so a plugin that is no longer
-        // active is absent from both on the next read.
-        // This publish must precede `skill_system.init` below: the rescan it
-        // triggers reads the plugin dirs from the published list and
-        // classifies each plugin skill's owner through `skill::guess_source`,
-        // which reads the id published here — publish after and the scan
-        // would neither see the dirs nor name their owner.
-        crate::utils::paths::publish_plugin_skill_dirs(projection.plugin_skill_dirs.clone());
+        let publish_roots = || {
+            crate::utils::paths::publish_plugin_skill_dirs(projection.plugin_skill_dirs.clone());
+        };
+        if let Some(provider) = crate::skill::provider::current() {
+            provider.replace_plugin_roots(publish_roots);
+        } else {
+            publish_roots();
+            let skill_dirs = self
+                .discovery
+                .discover_skill_dirs()
+                .unwrap_or_default()
+                .into_iter()
+                .map(|root| root.path)
+                .collect();
+            self.skill_system.init(skill_dirs).await;
+        }
         crate::agents::publish_plugin_subagents(projection.subagents.clone());
         for diagnostic in &projection.panel_diagnostics {
             tracing::warn!(
@@ -290,7 +281,6 @@ impl Views {
             );
         }
 
-        self.skill_system.init(skill_dirs).await;
         self.refresh_active_plugin_tools().await;
 
         projection

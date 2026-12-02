@@ -58,6 +58,9 @@ pub struct Config {
     /// Memory module configuration
     #[serde(default)]
     pub memory: MemoryConfig,
+    /// Lifecycle settings for the on-demand Skills companion.
+    #[serde(default)]
+    pub skills: crate::skill::provider::SkillsConfig,
     /// AI provider configurations (Phase 5)
     /// Note: Not exposed through `UniFFI` dictionary, managed via separate methods
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -406,6 +409,7 @@ impl Default for Config {
         Self {
             general: GeneralConfig::default(),
             memory: MemoryConfig::default(),
+            skills: crate::skill::provider::SkillsConfig::default(),
             providers: HashMap::new(),
             // AI-first: no builtin rules, user defines custom rules in config.toml
             rules: vec![],

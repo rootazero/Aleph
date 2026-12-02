@@ -46,6 +46,16 @@ pub(crate) const TERMINAL_TARGET: &str = "policies.terminal";
 pub(crate) const BROWSER_POLICY_TARGET: &str = "policies.browser";
 pub(crate) const BROWSER_SETTINGS_TARGET: &str = "general.browser";
 pub(crate) const GRAPH_RECOMPUTE_TARGET: &str = "memory.dreaming.graph_recompute";
+pub(crate) const SKILLS_PROVIDER_TARGET: &str = "skills.provider";
+
+pub(crate) async fn reconcile_skills_provider(
+    config: &Config,
+) -> Result<bool, crate::skill::provider::SkillProviderError> {
+    let Some(provider) = crate::skill::provider::current() else {
+        return Ok(false);
+    };
+    provider.reconcile(config.skills.provider.clone()).await
+}
 
 pub(crate) fn browser_changed_targets(before: &Config, after: &Config) -> Vec<&'static str> {
     let mut targets = Vec::new();
@@ -229,6 +239,7 @@ pub(crate) fn apply_live_sections_without_terminal(
             TERMINAL_TARGET
             | BROWSER_POLICY_TARGET
             | BROWSER_SETTINGS_TARGET
+            | SKILLS_PROVIDER_TARGET
             | GRAPH_RECOMPUTE_TARGET => continue,
             // `[search]`'s handle is a boot-installed `SearchHandle`: an
             // `ArcSwap` over the whole `SearchRegistry` plus the vault handle
@@ -315,6 +326,7 @@ mod tests {
             BROWSER_POLICY_TARGET,
             BROWSER_SETTINGS_TARGET,
             GRAPH_RECOMPUTE_TARGET,
+            SKILLS_PROVIDER_TARGET,
         ];
         for target in LIVE_SECTIONS.iter().chain(LIVE_SUBSECTIONS.iter()) {
             assert!(

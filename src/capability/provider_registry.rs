@@ -4,11 +4,52 @@
 //! never performs activation effects; owners implement `ProviderActivator` and
 //! decide how to start their resources.
 
-use crate::capability::descriptor::{CapabilityDescriptor, CapabilityId};
-use crate::capability::ownership::{OwnerRef, VisibilityScope};
-use crate::capability::provider::{ProviderHandle, ProviderId};
+use crate::capability::descriptor::{
+    CapabilityDescriptor, CapabilityFacet, CapabilityFacets, CapabilityId, CapabilityKind,
+    CapabilityRevision, SchemaRef,
+};
+use crate::capability::facade::{ResolveError, Scope};
+use crate::capability::ownership::{
+    LifetimeScope, OwnerRef, OwnershipTree, RegisterError, RegistrationToken, VisibilityScope,
+};
+use crate::capability::provider::{ProviderCallError, ProviderHandle, ProviderId};
 use crate::sync_primitives::{Arc, PoisonError, RwLock};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use tokio::sync::broadcast;
+
+pub(crate) const SKILL_NAMESPACE: &str = "skill";
+
+pub fn skill_catalog_id() -> CapabilityId {
+    CapabilityId {
+        namespace: SKILL_NAMESPACE.into(),
+        name: "catalog".into(),
+    }
+}
+
+/// A skill's stable source identity. The length prefix disambiguates root
+/// identities that themselves contain the separator.
+pub fn skill_source_id(root_identity: &str, skill_id: &str) -> CapabilityId {
+    CapabilityId {
+        namespace: SKILL_NAMESPACE.into(),
+        name: format!("{}:{root_identity}:{skill_id}", root_identity.len()),
+    }
+}
+
+fn is_skill_source_id(id: &CapabilityId) -> bool {
+    let Some((length, identity)) = id.name.split_once(':') else {
+        return false;
+    };
+    let Ok(root_length) = length.parse::<usize>() else {
+        return false;
+    };
+    let Some((root, suffix)) = identity.split_at_checked(root_length) else {
+        return false;
+    };
+    let Some(skill) = suffix.strip_prefix(':') else {
+        return false;
+    };
+    !root.is_empty() && !skill.is_empty() && *id == skill_source_id(root, skill)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ActivationError {
@@ -60,6 +101,36 @@ impl ProviderRegistration {
 pub enum ProviderRegistryError {
     #[error("provider capability is already registered: {0:?}")]
     Duplicate(CapabilityId),
+    #[error("Skill registration requires the scoped catalog API")]
+    SkillCatalogRequired,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum SkillCatalogError {
+    #[error("Skills provider is unavailable")]
+    Unavailable,
+    #[error("Skills provider is already registered")]
+    DuplicateProvider,
+    #[error("invalid Skill descriptor: {0:?}")]
+    InvalidDescriptor(CapabilityId),
+    #[error("Skill catalog contains a duplicate descriptor: {0:?}")]
+    DuplicateDescriptor(CapabilityId),
+    #[error("Skill catalog cannot replace an independently owned binding")]
+    OwnershipConflict,
+    #[error("Skill catalog ownership rejected: {0:?}")]
+    Ownership(RegisterError),
+    #[error("provider registry revision exhausted")]
+    RevisionExhausted,
+    #[error(transparent)]
+    Provider(#[from] ProviderCallError),
+}
+
+#[derive(Clone)]
+pub(crate) struct SkillBinding {
+    pub(crate) registration: RegistrationToken,
+    // Catalog descriptors track the lifecycle itself. Item descriptors belong
+    // to the generation that produced their observation.
+    pub(crate) provider_generation: Option<u64>,
 }
 
 #[derive(Clone)]
@@ -70,18 +141,86 @@ pub(crate) struct ProviderEntry {
     pub(crate) visibility: VisibilityScope,
     pub(crate) provider_id: ProviderId,
     pub(crate) activator: Option<Arc<dyn ProviderActivator>>,
+    pub(crate) skill_binding: Option<SkillBinding>,
+}
+
+impl ProviderEntry {
+    fn new(registration: ProviderRegistration, provider_id: ProviderId) -> Self {
+        Self {
+            descriptor: registration.descriptor,
+            provider: registration.provider,
+            owner: registration.owner,
+            visibility: registration.visibility,
+            provider_id,
+            activator: registration.activator,
+            skill_binding: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct ProviderKey {
+    id: CapabilityId,
+    skill_scope: Option<VisibilityScope>,
+}
+
+impl ProviderKey {
+    fn global(id: &CapabilityId) -> Self {
+        Self {
+            id: id.clone(),
+            skill_scope: None,
+        }
+    }
+
+    fn skill(id: &CapabilityId, visibility: &VisibilityScope) -> Self {
+        Self {
+            id: id.clone(),
+            skill_scope: Some(visibility.clone()),
+        }
+    }
 }
 
 #[derive(Default)]
 struct ProviderRegistryState {
-    entries: HashMap<CapabilityId, ProviderEntry>,
+    entries: HashMap<ProviderKey, ProviderEntry>,
     revision: u64,
 }
 
+/// A live notification for complete catalog publication or withdrawal.
+#[derive(Clone)]
+pub(crate) struct SkillPublication {
+    scopes: HashSet<VisibilityScope>,
+}
+
+impl SkillPublication {
+    pub(crate) fn scope_includes_skills(scope: &Scope) -> bool {
+        scope.kind.is_none_or(|kind| kind == CapabilityKind::Skill)
+            && scope
+                .namespace
+                .as_deref()
+                .is_none_or(|name| name == SKILL_NAMESPACE)
+    }
+
+    pub(crate) fn affects(&self, scope: &Scope) -> bool {
+        Self::scope_includes_skills(scope) && self.scopes.contains(&scope.visibility)
+    }
+}
+
 /// The one Core authority for provider-shaped capability registrations.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct ProviderRegistry {
     state: Arc<RwLock<ProviderRegistryState>>,
+    skill_changes: broadcast::Sender<SkillPublication>,
+}
+
+impl Default for ProviderRegistry {
+    fn default() -> Self {
+        let (skill_changes, _) = broadcast::channel(16);
+        Self {
+            state: Arc::default(),
+            skill_changes,
+        }
+    }
 }
 
 impl ProviderRegistry {
@@ -94,22 +233,20 @@ impl ProviderRegistry {
         &self,
         registration: ProviderRegistration,
     ) -> Result<(), ProviderRegistryError> {
+        if registration.descriptor.kind == CapabilityKind::Skill
+            || registration.descriptor.id.namespace == SKILL_NAMESPACE
+        {
+            return Err(ProviderRegistryError::SkillCatalogRequired);
+        }
+        let key = ProviderKey::global(&registration.descriptor.id);
+        let provider_id = registration.provider.provider_id();
         let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
-        if state.entries.contains_key(&registration.descriptor.id) {
+        if state.entries.contains_key(&key) {
             return Err(ProviderRegistryError::Duplicate(registration.descriptor.id));
         }
-        let provider_id = registration.provider.provider_id();
-        state.entries.insert(
-            registration.descriptor.id.clone(),
-            ProviderEntry {
-                descriptor: registration.descriptor,
-                provider: registration.provider,
-                owner: registration.owner,
-                visibility: registration.visibility,
-                provider_id,
-                activator: registration.activator,
-            },
-        );
+        state
+            .entries
+            .insert(key, ProviderEntry::new(registration, provider_id));
         state.revision = state.revision.saturating_add(1);
         Ok(())
     }
@@ -119,8 +256,28 @@ impl ProviderRegistry {
             .read()
             .unwrap_or_else(PoisonError::into_inner)
             .entries
-            .get(id)
+            .get(&ProviderKey::global(id))
             .cloned()
+    }
+
+    pub(crate) fn skill_entry(
+        &self,
+        id: &CapabilityId,
+        visibility: &VisibilityScope,
+    ) -> Result<ProviderEntry, ResolveError> {
+        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+        let key = if *id == skill_catalog_id() && *visibility == VisibilityScope::default() {
+            ProviderKey::global(id)
+        } else {
+            ProviderKey::skill(id, visibility)
+        };
+        state.entries.get(&key).cloned().ok_or_else(|| {
+            if state.entries.keys().any(|entry| entry.id == *id) {
+                ResolveError::NotVisible
+            } else {
+                ResolveError::Unknown
+            }
+        })
     }
 
     pub(crate) fn entries(&self) -> Vec<ProviderEntry> {
@@ -129,8 +286,244 @@ impl ProviderRegistry {
             .unwrap_or_else(PoisonError::into_inner)
             .entries
             .values()
+            .filter(|entry| entry.skill_binding.is_none())
             .cloned()
             .collect()
+    }
+
+    pub(crate) fn map_skill_entries<T>(
+        &self,
+        visibility: &VisibilityScope,
+        map: impl FnMut(&ProviderEntry) -> Option<T>,
+    ) -> Vec<T> {
+        let state = self.state.read().unwrap_or_else(PoisonError::into_inner);
+        state
+            .entries
+            .values()
+            .filter(|entry| entry.skill_binding.is_some() && &entry.visibility == visibility)
+            .filter_map(map)
+            .collect()
+    }
+
+    pub(crate) fn subscribe_skill_changes(&self) -> broadcast::Receiver<SkillPublication> {
+        self.skill_changes.subscribe()
+    }
+
+    pub(crate) fn register_skills_provider(
+        &self,
+        tree: &OwnershipTree,
+        provider: ProviderHandle,
+    ) -> Result<(), SkillCatalogError> {
+        let provider_id = provider.provider_id();
+        let id = skill_catalog_id();
+        let key = ProviderKey::global(&id);
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        if state.entries.contains_key(&key) {
+            return Err(SkillCatalogError::DuplicateProvider);
+        }
+        let revision = Self::next_revision(&state)?;
+        let mut tokens = tree
+            .replace_source_bindings(
+                &[],
+                None,
+                [(
+                    id.clone(),
+                    OwnerRef::Runtime,
+                    LifetimeScope::Runtime,
+                    VisibilityScope::default(),
+                )],
+            )
+            .map_err(SkillCatalogError::Ownership)?
+            .ok_or(SkillCatalogError::OwnershipConflict)?;
+        let registration = tokens
+            .pop()
+            .expect("catalog registration returns one binding");
+        let descriptor = CapabilityDescriptor {
+            id,
+            kind: CapabilityKind::Skill,
+            schema: SchemaRef {
+                version: 1,
+                fingerprint: [0; 32],
+            },
+            revision: CapabilityRevision(revision),
+            lifetime: LifetimeScope::Runtime,
+            visibility: VisibilityScope::default(),
+            owner: OwnerRef::Runtime,
+            services: Vec::new(),
+            metadata: Default::default(),
+            facets: CapabilityFacets::new().with(CapabilityFacet::ProviderLifecycle),
+        };
+        let mut entry =
+            ProviderEntry::new(ProviderRegistration::new(descriptor, provider), provider_id);
+        entry.skill_binding = Some(SkillBinding {
+            registration,
+            provider_generation: None,
+        });
+        state.entries.insert(key, entry);
+        self.commit_revision(&mut state, revision, [VisibilityScope::default()].into());
+        Ok(())
+    }
+
+    pub(crate) fn publish_skill_catalog(
+        &self,
+        tree: &OwnershipTree,
+        visibility: &VisibilityScope,
+        provider_generation: u64,
+        descriptors: Vec<CapabilityDescriptor>,
+    ) -> Result<u64, SkillCatalogError> {
+        let catalog_id = skill_catalog_id();
+        let mut seen = HashSet::new();
+        for descriptor in &descriptors {
+            if descriptor.kind != CapabilityKind::Skill
+                || !is_skill_source_id(&descriptor.id)
+                || &descriptor.visibility != visibility
+                || descriptor.supports(CapabilityFacet::ProviderLifecycle)
+            {
+                return Err(SkillCatalogError::InvalidDescriptor(descriptor.id.clone()));
+            }
+            if !seen.insert(&descriptor.id) {
+                return Err(SkillCatalogError::DuplicateDescriptor(
+                    descriptor.id.clone(),
+                ));
+            }
+        }
+        let catalog = self
+            .entry(&catalog_id)
+            .ok_or(SkillCatalogError::Unavailable)?;
+        let binding = catalog
+            .skill_binding
+            .as_ref()
+            .expect("registered Skills catalog binding");
+        // Order: provider lifecycle -> provider registry -> ownership tree.
+        catalog.provider.with_snapshot(|lifecycle| {
+            lifecycle.acquire_call(provider_generation)?;
+            let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+            let previous = Self::skill_keys(&state, Some(visibility), None);
+            let changed = !previous.is_empty() || !descriptors.is_empty();
+            let revision = if changed {
+                Self::next_revision(&state)?
+            } else {
+                state.revision
+            };
+            let mut tokens = tree
+                .replace_source_bindings(
+                    &Self::registrations(&state, &previous),
+                    Some(&binding.registration),
+                    descriptors.iter().map(|descriptor| {
+                        (
+                            descriptor.id.clone(),
+                            descriptor.owner.clone(),
+                            descriptor.lifetime,
+                            visibility.clone(),
+                        )
+                    }),
+                )
+                .map_err(SkillCatalogError::Ownership)?
+                .ok_or(SkillCatalogError::OwnershipConflict)?
+                .into_iter()
+                .map(|token| (token.capability().clone(), token))
+                .collect::<HashMap<_, _>>();
+            for key in previous {
+                state.entries.remove(&key);
+            }
+            for mut descriptor in descriptors {
+                let key = ProviderKey::skill(&descriptor.id, visibility);
+                let registration = tokens
+                    .remove(&descriptor.id)
+                    .expect("one binding per Skill");
+                descriptor.revision = CapabilityRevision(revision);
+                let mut entry = ProviderEntry::new(
+                    ProviderRegistration::new(descriptor, catalog.provider.clone()),
+                    catalog.provider_id.clone(),
+                );
+                entry.skill_binding = Some(SkillBinding {
+                    registration,
+                    provider_generation: Some(provider_generation),
+                });
+                state.entries.insert(key, entry);
+            }
+            if changed {
+                self.commit_revision(&mut state, revision, [visibility.clone()].into());
+            }
+            Ok(revision)
+        })
+    }
+
+    pub(crate) fn withdraw_skill_catalogs(
+        &self,
+        tree: &OwnershipTree,
+        provider_generation: u64,
+        visibility: Option<&VisibilityScope>,
+    ) -> Result<u64, SkillCatalogError> {
+        let mut state = self.state.write().unwrap_or_else(PoisonError::into_inner);
+        let previous = Self::skill_keys(&state, visibility, Some(provider_generation));
+        if previous.is_empty() {
+            return Ok(state.revision);
+        }
+        let revision = Self::next_revision(&state)?;
+        tree.replace_source_bindings(&Self::registrations(&state, &previous), None, [])
+            .expect("withdrawal allocates no binding generations")
+            .expect("withdrawal claims no new bindings");
+        let scopes = previous
+            .into_iter()
+            .filter_map(|key| {
+                state.entries.remove(&key);
+                key.skill_scope
+            })
+            .collect();
+        self.commit_revision(&mut state, revision, scopes);
+        Ok(revision)
+    }
+
+    fn skill_keys(
+        state: &ProviderRegistryState,
+        visibility: Option<&VisibilityScope>,
+        provider_generation: Option<u64>,
+    ) -> Vec<ProviderKey> {
+        state
+            .entries
+            .iter()
+            .filter_map(|(key, entry)| {
+                let scope = key.skill_scope.as_ref()?;
+                let generation = entry.skill_binding.as_ref()?.provider_generation?;
+                (visibility.is_none_or(|requested| requested == scope)
+                    && provider_generation.is_none_or(|requested| requested == generation))
+                .then(|| key.clone())
+            })
+            .collect()
+    }
+
+    fn registrations(
+        state: &ProviderRegistryState,
+        keys: &[ProviderKey],
+    ) -> Vec<RegistrationToken> {
+        keys.iter()
+            .map(|key| {
+                state.entries[key]
+                    .skill_binding
+                    .as_ref()
+                    .expect("Skill binding")
+                    .registration
+                    .clone()
+            })
+            .collect()
+    }
+
+    fn next_revision(state: &ProviderRegistryState) -> Result<u64, SkillCatalogError> {
+        state
+            .revision
+            .checked_add(1)
+            .ok_or(SkillCatalogError::RevisionExhausted)
+    }
+
+    fn commit_revision(
+        &self,
+        state: &mut ProviderRegistryState,
+        revision: u64,
+        scopes: HashSet<VisibilityScope>,
+    ) {
+        state.revision = revision;
+        let _ = self.skill_changes.send(SkillPublication { scopes });
     }
 
     #[must_use]

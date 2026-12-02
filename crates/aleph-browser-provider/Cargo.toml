@@ -10,6 +10,7 @@ description = "Managed execution process for the Aleph browser capability"
 aleph-browser-provider-ipc = { path = "../aleph-browser-provider-ipc" }
 aleph-cdp = { path = "../aleph-cdp" }
 aleph-protocol = { path = "../../shared/protocol" }
+aleph-skills-parser = { path = "../aleph-skills-parser" }
 aleph-slot-api = { path = "../aleph-slot-api" }
 arc-swap = "1.8"
 async-trait.workspace = true

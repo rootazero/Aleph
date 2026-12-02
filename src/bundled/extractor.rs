@@ -36,12 +36,16 @@ pub struct SyncReport {
 
 /// Explicit refresh (the `bundled.sync` RPC / CLI) against the official repos.
 pub fn sync_official_now(aleph_home: &Path, kind: SyncKind) -> Result<SyncReport, String> {
-    sync_official_with_urls(
+    let report = sync_official_with_urls(
         aleph_home,
         kind,
         crate::bundled::OFFICIAL_SKILLS_REPO,
         crate::bundled::OFFICIAL_PLUGINS_REPO,
-    )
+    )?;
+    if let (true, Some(provider)) = (report.skills, crate::skill::provider::current()) {
+        provider.invalidate(crate::skill::provider::SkillCatalogChange::All);
+    }
+    Ok(report)
 }
 
 /// URL-injectable core of the explicit refresh. Clones each requested repo's
@@ -112,7 +116,8 @@ pub(crate) fn sync_official_with_urls(
                 // function), so a partial sync is retried on next
                 // startup.
                 if let Err(e) = manifest.save(&skills_dir) {
-                    warn!("save failed: {e}");
+                    report.skills = false;
+                    last_err = Some(format!("save official Skills manifest: {e}"));
                 }
             }
             Err(e) => last_err = Some(e),
@@ -324,6 +329,48 @@ pub fn extract_bundled_content(
 }
 
 /// True if `dir` exists and holds at least one entry.
+/// Materialize the embedded plugin marketplace independently of Skills.
+pub fn extract_bundled_plugins(aleph_home: &Path) -> Result<(), String> {
+    let cache = aleph_home.join("plugins/cache/aleph-official");
+    if dir_has_content(&cache) {
+        return Ok(());
+    }
+    std::fs::create_dir_all(cache.parent().expect("plugin cache parent"))
+        .map_err(|error| error.to_string())?;
+    extract_plugins(&BUNDLED_PLUGINS, &cache)
+        .then_some(())
+        .ok_or_else(|| "embedded plugin marketplace could not be extracted".into())
+}
+
+/// Materialize the offline Skills snapshot before the first catalog observation.
+pub(crate) fn extract_bundled_skills(aleph_home: &Path) -> Result<bool, String> {
+    prepare_skills_snapshot(aleph_home, &BUNDLED_SKILLS)
+}
+
+fn prepare_skills_snapshot(aleph_home: &Path, bundled: &Dir<'_>) -> Result<bool, String> {
+    let directory = aleph_home.join("skills");
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let mut manifest =
+        InstallRegistry::load(&directory).unwrap_or_else(|| InstallRegistry::new(""));
+    let needs_online_sync = manifest.bundled_version.is_empty();
+    manifest
+        .reconcile(&directory)
+        .map_err(|error| error.to_string())?;
+    if bundled.dirs().next().is_none() {
+        debug!("No embedded Skills assets; using installed Skills");
+    } else {
+        if !extract_skills(bundled, &directory, &mut manifest) {
+            return Err("embedded Skills snapshot could not be extracted".into());
+        }
+        manifest.bundled_version = BUNDLED_VERSION.to_string();
+    }
+    manifest
+        .save(&directory)
+        .map_err(|error| error.to_string())?;
+    cleanup_legacy_dir(aleph_home);
+    Ok(needs_online_sync)
+}
+
 fn dir_has_content(dir: &Path) -> bool {
     std::fs::read_dir(dir)
         .map(|rd| rd.filter_map(|e| e.ok()).next().is_some())
@@ -930,6 +977,22 @@ fn cleanup_legacy_dir(aleph_home: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn absent_embedded_assets_preserve_the_installed_skills_snapshot() {
+        let home = tempfile::tempdir().unwrap();
+        let directory = home.path().join("skills");
+        let installed = directory.join("local").join("SKILL.md");
+        std::fs::create_dir_all(installed.parent().unwrap()).unwrap();
+        std::fs::write(&installed, b"# Local instructions").unwrap();
+
+        assert!(prepare_skills_snapshot(home.path(), &Dir::new("skills", &[])).unwrap());
+
+        let manifest = InstallRegistry::load(&directory).unwrap();
+        assert!(manifest.bundled_version.is_empty());
+        assert!(manifest.skills.contains_key("local"));
+        assert_eq!(std::fs::read(installed).unwrap(), b"# Local instructions");
+    }
 
     /// Regression: an upgrade swaps the staged cache over a *non-empty* existing
     /// cache. On Unix this rename fails with ENOTEMPTY; the swap must fall back

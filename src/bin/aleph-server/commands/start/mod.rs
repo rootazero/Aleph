@@ -381,6 +381,14 @@ async fn start_server_body(
     let aleph_home = alephcore::utils::paths::get_config_dir().map_err(|e| {
         format!("Error: Failed to resolve config directory for metadata database: {e}")
     })?;
+    let skills_provider = alephcore::skill::provider::SkillsProvider::boot(
+        loaded_app_config.skills.provider.clone(),
+        aleph_home.clone(),
+        args.bundled_content_only,
+    )
+    .await;
+    startup_resources.install_skills(skills_provider.clone());
+    alephcore::skill::provider::install(&skills_provider)?;
     let memory_runtime = alephcore::memory::runtime::MemoryRuntime::new(
         alephcore::memory::runtime::MemoryRuntimeConfig {
             metadata_path: aleph_home.join("metadata.db"),
@@ -395,12 +403,7 @@ async fn start_server_body(
         ownership_tree.clone(),
     );
     startup_resources.install_memory(memory_runtime.clone());
-    initialize_extension_manager(
-        args.daemon,
-        args.bundled_content_only,
-        Arc::clone(&ownership_tree),
-    )
-    .await?;
+    initialize_extension_manager(args.daemon, Arc::clone(&ownership_tree)).await?;
 
     // Shared MCP-target ToolHandlerRegistry. The Phase 2 facade chain
     // (`build_tool_service`, `PermissionLayer`, `TimeoutLayer`, etc.) was
@@ -472,6 +475,9 @@ async fn start_server_body(
         Some(&browser_source),
     );
     startup_resources.install_projection_host(projection_host.clone());
+    skills_provider
+        .mount(projection_host.facade())
+        .map_err(|error| error.to_string())?;
     alephcore::capability::projection_host::set_projection_host(Arc::clone(&projection_host));
     if !projection_host.wait_until_ready().await {
         return Err("projection host closed before startup readiness".into());
@@ -1396,8 +1402,8 @@ async fn start_server_body(
     let acp_manager = {
         let app_cfg = app_config.read().await;
         if app_cfg.acp.enabled {
-            use alephcore::AcpAdapterEntry;
             use alephcore::acp::manager::AcpAdapterManager;
+            use alephcore::AcpAdapterEntry;
 
             // Start with preset defaults, then overlay user config
             let mut entries: std::collections::HashMap<String, AcpAdapterEntry> =
@@ -1870,8 +1876,8 @@ async fn start_server_body(
     ) {
         {
             use alephcore::event::{EventContext, EventFilter, EventHandler, GlobalBus};
-            use alephcore::teams::TeamNotifier;
             use alephcore::teams::messages::{Aggregator, AggregatorConfig};
+            use alephcore::teams::TeamNotifier;
 
             // Wrap the router so concurrent task-completion / failure-storm
             // notifications coalesce into a single leader delivery (see
@@ -2955,81 +2961,40 @@ async fn start_server_body(
         }
     }
 
-    // Phase 3b Task 13: spawn SkillWatcher for markdown-skill hot reload.
-    //
-    // On every SKILL.md change under ~/.aleph/skills/, the watcher reloads
-    // the affected tools and registers them into the shared markdown-skill
-    // server. The per-request registry build in `run_loop/inner.rs` snapshots
-    // that server, so the next turn simply has the reloaded tool — there is no
-    // revision counter to poll (the source that polled one never delivered its
-    // tools to anybody).
+    // Forward provider lifecycle and catalog changes without exposing scope data.
     {
-        if let Ok(skills_dir) = alephcore::utils::paths::get_skills_dir() {
-            if skills_dir.exists() {
-                use alephcore::tools::markdown_skill::{
-                    ReloadCallback, SkillWatcher, SkillWatcherConfig,
-                };
-                match SkillWatcher::new(&skills_dir, SkillWatcherConfig::default()) {
-                    Ok(watcher) => {
-                        let callback: ReloadCallback = std::sync::Arc::new(
-                            |tools: Vec<alephcore::tools::markdown_skill::MarkdownCliTool>| {
-                                // Spawn an async task to avoid blocking the sync callback thread.
-                                tokio::spawn(async move {
-                                    let server = alephcore::gateway::handlers::markdown_skills::markdown_skills_server();
-                                    for tool in tools {
-                                        // Publish into the markdown-skill owner first
-                                        // so the canonical `ToolHandlerRegistry` reflects
-                                        // the reload. The owner lock is a std Mutex —
-                                        // acquire + install + drop must complete before
-                                        // any `.await` so no lock is held across await.
-                                        let tool_for_owner: Arc<
-                                            dyn alephcore::tools::AlephToolDyn,
-                                        > = Arc::new(tool.clone());
-                                        if let Err(e) =
-                                            alephcore::tools::markdown_skill::markdown_skill_registry_owner()
-                                                .lock()
-                                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                                .install_or_replace(tool_for_owner)
-                                        {
-                                            tracing::warn!(
-                                                error = %e,
-                                                "markdown_skill registry owner install_or_replace failed (skill watcher reload)"
-                                            );
-                                        }
-                                        server.replace_tool(tool).await;
-                                    }
-                                });
-                                Ok(())
-                            },
-                        );
-                        tokio::spawn(watcher.run(skills_dir.clone(), callback));
-                        if !args.daemon {
-                            println!(
-                                "Skill watcher: hot-reload active ({})",
-                                skills_dir.display()
-                            );
-                        }
-                    }
-                    Err(e) => {
-                        tracing::warn!(error = %e, "skill watcher disabled: could not watch skills dir");
-                    }
-                }
+        let mut skills_status = skills_provider.subscribe();
+        let sink = tools_changed_sink.clone();
+        tokio::spawn(async move {
+            while skills_status.changed().await.is_ok() {
+                let status = skills_status.borrow_and_update().clone();
+                sink.publish(
+                    "skills",
+                    serde_json::json!({
+                        "state": status.state,
+                        "catalog_revision": status.catalog_revision,
+                    }),
+                );
             }
-        }
+        });
     }
 
     // Watcher Wiring Cycle: connect the previously-dead `ExtensionWatcher`
     // (notify-debouncer-full over ~/.claude/ and ~/.aleph/) into the running
     // server. Detects edits to commands/agents/plugins/hooks.json files and
     // hot-reloads via the cheapest correct path (sync_user_hooks for hooks,
-    // full reload for everything else). SKILL.md changes are deferred to the
-    // SkillWatcher above so we don't double-fire.
+    // full reload for other extension changes). Skill changes invalidate
+    // the catalog and bindings. An authorized request observes them next.
     if let Some(em) = alephcore::extension::try_extension_manager() {
         use alephcore::extension::watcher::{ExtensionChangeEvent, ExtensionChangeType};
         let bus = event_bus.clone();
         let sink = tools_changed_sink.clone();
+        let skills = skills_provider.clone();
         let cb: Box<dyn Fn(ExtensionChangeEvent) + Send + Sync> =
             Box::new(move |ev: ExtensionChangeEvent| {
+                if matches!(ev.change_type, ExtensionChangeType::Skill) {
+                    skills.invalidate(alephcore::skill::provider::SkillCatalogChange::All);
+                }
                 let kind = match ev.change_type {
                     ExtensionChangeType::Skill => "skill",
                     ExtensionChangeType::Command => "command",
@@ -3209,10 +3174,10 @@ async fn start_server_body(
             &agent_result.agent_registry,
             &agent_result.tool_registry,
         ) {
-            use alephcore::tasks::heartbeat::dedup::{DedupEngine, init_dedup_schema};
+            use alephcore::tasks::heartbeat::dedup::{init_dedup_schema, DedupEngine};
             use alephcore::tasks::heartbeat::executor::DefaultHeartbeatAdapter;
             use alephcore::tasks::heartbeat::probe::DefaultProbeExecutor;
-            use alephcore::tasks::heartbeat::service::timer::{TickContext, run_heartbeat_loop};
+            use alephcore::tasks::heartbeat::service::timer::{run_heartbeat_loop, TickContext};
 
             let (hb_state, hb_wake, hb_change_emitter) = {
                 let guard = hb_svc.lock().await;
@@ -4462,7 +4427,7 @@ mod panel_overflow_fixture;
 #[cfg(test)]
 mod tests {
     use super::{
-        OwnershipTree, ProjectionHost, diagnostics_enabled_from_env, startup_diagnostics_control,
+        diagnostics_enabled_from_env, startup_diagnostics_control, OwnershipTree, ProjectionHost,
     };
     use alephcore::cli::endpoint::{read_endpoint, remove_endpoint};
     use std::sync::Arc;
