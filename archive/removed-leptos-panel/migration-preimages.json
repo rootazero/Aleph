@@ -42,5 +42,12 @@
       "interfaces/webchat/src/context.rs",
       "interfaces/webchat/src/state/notifications.rs"
     ]
+  },
+  {
+    "revision": "f4c1ebb936e999ffec60843166111d67f056d74d",
+    "removal_slice": "browser-settings-runtime",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/browser_settings.rs",
+    "paths": ["interfaces/webchat/src/platform/wide/views/settings/browser_runtime_banner.rs"]
   }
 ]

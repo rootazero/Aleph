@@ -80,6 +80,19 @@
       "sha256": "c6ce8b5b9af022152c59ded24cd72077317533fa2506cc8c1fc7076d781dbfef"
     },
     {
+      "path": "interfaces/webchat/src/platform/wide/views/settings/browser_runtime_banner.rs",
+      "source_commit": "f4c1ebb936e999ffec60843166111d67f056d74d",
+      "source_tree": "0e28b28d73a7650869e7df08d4bbd538b02c392d",
+      "git_mode": "100644",
+      "git_blob": "12303823e05379e22428571530f0b851a9b77742",
+      "size": 16150,
+      "removal_slice": "browser-settings-runtime",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "shared/ui_logic/src/browser_settings.rs",
+      "sha256": "6f1c7a04d4ef293ed4d268dd4b4a8c150f830981939fc8099d6a3bbceb887676"
+    },
+    {
       "path": "interfaces/webchat/src/state/notifications.rs",
       "source_commit": "055747e46260d371093276dd75c8cb14d23f09a8",
       "source_tree": "09c86bf871e0dae7bc909fafa6ba4cb2840e0011",
