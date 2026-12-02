@@ -161,6 +161,10 @@ Slash 快速路径以原子批处理开启和关闭运行。独立 `tools.invoke
 
 Native team task controls commit their state transitions through `CoordTaskStore` before returning. The dispatcher reads that persisted task state, and any tool a scheduled run invokes gets the session journal described above. Paired shell input records a child receipt from the pipe effect owner, with an unknown outcome when complete delivery cannot be established. / 团队任务控制通过 `CoordTaskStore` 提交状态转移后返回。调度器以已提交的任务状态为准，后续运行调用工具时走上述会话日志。配对 Shell 的输入由管道执行方提交子调用回执，无法确认完整交付时记录未知结果。 [Team task control](../../src/gateway/handlers/teams/workflow.rs) · [Paired shell effect](../../src/gateway/execution_engine/shell_effect.rs)
 
+## Session wakeup controls / 会话唤醒控制
+
+`/loop` 和 Agent 的 `loop` 工具调用已挂载的会话唤醒 Task Capability。Panel 的 `loop.wakeup.manage` 进入同一处理器。Gateway 核对会话归属、创建者权限与实例后提交。协调任务触发器通过专用 EventSource 获取授权快照。 / The slash command, Agent tool and Panel control share the mounted session wakeup Task Capability. Gateway checks the conversation owner, creator authority and loop instance before committing. A dedicated EventSource provides the authorized task snapshot. [Session wakeups / 会话唤醒](SESSION_WAKEUPS.md)
+
 ## `tools.invoke` compatibility boundary / 兼容调用边界
 
 Ordinary `tools.invoke` calls still dispatch through raw `ToolRegistry`, even
