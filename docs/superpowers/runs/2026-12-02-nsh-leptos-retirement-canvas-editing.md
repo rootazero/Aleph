@@ -34,4 +34,20 @@ In a separate loopback fixture, Core persisted a 51,293-byte PNG. Chromium read 
 python3 qa/nsh_s2_shell/canvas_loopback.py "$CORE" "$NSH_WEB_ROOT" "$FRESH_EVIDENCE_DIR" --image
 ```
 
-剩余 Canvas 门禁包含 NSH 上传、隔离 HTML 呈现、旧 `/canvas` 入口、两个 TLS 路径和最终整包。 / The remaining Canvas gates cover NSH uploads, isolated HTML rendering, the old `/canvas` entry, both TLS paths and the final packages.
+## 图像上传 / Image upload
+
+在实际 NSH 图片选择器选择一个 51,293 字节的 PNG。Core 通过两次 `canvas.asset.put_chunk` 接收内容。第一块仅返回继续上传的偏移，完整文件通过现有素材库写入后才返回素材 ID。Chromium 将图片加入画布，刷新后重新加载并检查像素。旧 Core 对相同探针返回 `-32601`。候选 Core 和浏览器均以 0 退出，没有旧 Panel 资源请求。
+
+The NSH picker selected a 51,293-byte PNG. Core accepted two `canvas.asset.put_chunk` calls. The first chunk returned the next offset, and Core issued an asset ID after committing the complete file through the existing store. Chromium inserted the image, reloaded the canvas and checked its pixels. The earlier Core returned `-32601` under the same probe. The candidate Core and browser both exited 0 and requested zero legacy Panel assets.
+
+| 输入 / Input | SHA-256 |
+| --- | --- |
+| Core | `87a587814b72f4677bdcbf340867917a72f8bdc7dc935cc8c41d8aad4baf98a9` |
+| NSH Web engine | `b94df8b9cc2e8512a7e86f98b7cc2446c041856f87214766e98a5b53994a68cb` |
+| Chromium report | `51e9daa28acd91b97bfe68008f30529cf5934ee1026bb4908deba9ad6bb7f63c` |
+
+```sh
+python3 qa/nsh_s2_shell/canvas_loopback.py "$CORE" "$NSH_WEB_ROOT" "$FRESH_EVIDENCE_DIR" --image-upload
+```
+
+剩余 Canvas 门禁包含隔离 HTML 呈现、旧 `/canvas` 入口、两个 TLS 路径和最终整包。 / The remaining Canvas gates cover isolated HTML rendering, the old `/canvas` entry, both TLS paths and the final packages.

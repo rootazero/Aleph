@@ -8,7 +8,7 @@ type DraftFile = {
   file: File;
 };
 
-function encodeBase64(bytes: Uint8Array) {
+export function encodeBase64(bytes: Uint8Array) {
   const chunks: string[] = [];
   for (let offset = 0; offset < bytes.length; offset += 8192) {
     chunks.push(String.fromCharCode(...bytes.subarray(offset, offset + 8192)));
