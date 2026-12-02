@@ -2336,13 +2336,8 @@ async fn start_server_body(
         }
     }
 
-    // MCP server face (`/mcp`, spec §3.7). Built over the SAME
-    // `BuiltinToolRegistry` the run loop dispatches through, mounted on the
-    // gateway router, and installed process-wide so
-    // `extension::lifecycle::after_transition` can broadcast
-    // `notifications/tools/list_changed`. Declined — with the reason on the
-    // capability roster — when the operator turned it off or there is no
-    // registry to serve (simulated mode).
+    // The inbound MCP face uses the same canonical tool registry and mounts
+    // only when enabled and a tool registry exists.
     {
         let mcp_server_cfg = app_config.read().await.mcp_server.clone();
         match (mcp_server_cfg.enabled, agent_result.tool_registry.as_ref()) {
@@ -2356,19 +2351,21 @@ async fn start_server_body(
             }
             (true, Some(tool_registry)) => {
                 let registry: Arc<dyn alephcore::executor::ToolRegistry> = tool_registry.clone();
-                let face = Arc::new(
-                    alephcore::gateway::mcp_face::McpFace::new_with_canonical_source(
-                        &mcp_server_cfg,
-                        registry,
-                        tool_registry.unified_tools().cloned().collect(),
-                        Some(app_config.clone()),
-                        agent_result.tool_catalog.as_ref().map(|c| c.health()),
-                        server.operator_presence_probe(),
-                        Arc::clone(&tool_registry_phase2),
-                        projection_host.clone(),
-                        Arc::clone(&capability_policy),
-                    ),
+                let mut face = alephcore::gateway::mcp_face::McpFace::new_with_canonical_source(
+                    &mcp_server_cfg,
+                    registry,
+                    tool_registry.unified_tools().cloned().collect(),
+                    Some(app_config.clone()),
+                    agent_result.tool_catalog.as_ref().map(|c| c.health()),
+                    server.operator_presence_probe(),
+                    Arc::clone(&tool_registry_phase2),
+                    projection_host.clone(),
+                    Arc::clone(&capability_policy),
                 );
+                if let Some(manager) = &mcp_handle {
+                    face = face.with_mcp_manager(manager.clone());
+                }
+                let face = Arc::new(face);
                 // G5, runtime half: every configured name the catalogue does
                 // not know at boot. A warning, not a refusal — bridged MCP
                 // tools register asynchronously and a name that belongs to

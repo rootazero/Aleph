@@ -10,11 +10,11 @@
 
 use crate::capability::browser_source::BrowserCapabilitySource;
 use crate::config::backup::ConfigBackup;
-use crate::config::live_apply::MCP_PROVIDER_TARGET;
 use crate::config::live_apply::{
     apply_live_sections_without_terminal, browser_changed_targets, browser_landed,
-    submit_terminal_live, terminal_landed, TerminalLiveApply, BROWSER_POLICY_TARGET,
-    BROWSER_SETTINGS_TARGET, TERMINAL_TARGET,
+    reconcile_mcp_expose, submit_terminal_live, terminal_landed, TerminalLiveApply,
+    BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET, MCP_EXPOSE_TARGET, MCP_PROVIDER_TARGET,
+    TERMINAL_TARGET,
 };
 use crate::config::reload_impact::dotted_prefix_matches;
 use crate::config::schema::generate_config_schema;
@@ -540,7 +540,7 @@ impl ConfigPatcher {
         // sections (e.g. embedding providers). By re-applying the patch on the
         // latest config, we only mutate the targeted section and preserve
         // concurrent changes to other sections.
-        let (terminal, browser, browser_targets, mcp) = self
+        let (terminal, browser, browser_targets, mcp, expose_applied) = self
             .commit_patch(&request, &top_section, terminal_patch, secrets)
             .await?;
         self.record_mtime().await;
@@ -549,7 +549,11 @@ impl ConfigPatcher {
         let mut live_applied = {
             let cfg = self.config.read().await;
             let current = &cfg.policies.terminal;
-            let mut applied = apply_live_sections_without_terminal(&cfg, &[top_section.as_str()]);
+            let mut applied = if top_section == "mcp_server" {
+                Vec::new()
+            } else {
+                apply_live_sections_without_terminal(&cfg, &[top_section.as_str()])
+            };
             // Other terminal settings are read from the committed config. They
             // do not request a new process or resolution of the on-disk selector.
             if terminal.is_none() && terminal_path && self.terminal_settings_available(current) {
@@ -565,6 +569,9 @@ impl ConfigPatcher {
 
         browser_landed(browser, browser_targets, &mut live_applied, &mut warnings).await;
         mcp_provider_landed(mcp, &mut live_applied, &mut warnings).await;
+        if expose_applied {
+            live_applied.push(MCP_EXPOSE_TARGET);
+        }
         self.reconcile_computer_use(&request.path, &mut live_applied, &mut warnings)
             .await;
 
@@ -636,6 +643,7 @@ impl ConfigPatcher {
         Option<BrowserProviderApply>,
         Vec<&'static str>,
         Option<tokio::sync::oneshot::Receiver<ProviderReceipt>>,
+        bool,
     )> {
         let mut config = self.config.write().await;
 
@@ -666,7 +674,7 @@ impl ConfigPatcher {
         // state never diverges from what is on disk.
         if latest_json == re_patched && secrets.is_some() {
             Self::install_channel_patch_secrets(&mut config, &request.path, secrets)?;
-            return Ok((None, None, browser_targets, None));
+            return Ok((None, None, browser_targets, None, false));
         }
         let previous = config.clone();
         *config = final_config;
@@ -676,6 +684,9 @@ impl ConfigPatcher {
         }
         config.inherit_feishu_intent(&previous);
         discovery_authority::config_replaced(&previous, &config);
+        let expose_applied = (dotted_prefix_matches(&request.path, MCP_EXPOSE_TARGET)
+            || dotted_prefix_matches(MCP_EXPOSE_TARGET, &request.path))
+            && reconcile_mcp_expose(&config);
         let mcp = mcp.map(PendingProviderPolicy::submit);
         Self::install_channel_patch_secrets(&mut config, &request.path, secrets)?;
         // Publish terminal intent before readers can observe the committed settings.
@@ -688,7 +699,7 @@ impl ConfigPatcher {
         let terminal = (pending || terminal_intent_changed(&previous.policies.terminal, current))
             .then(|| self.submit_terminal_intent(current));
         let browser = browser.map(|desired| self.submit_browser_intent(desired));
-        Ok((terminal, browser, browser_targets, mcp))
+        Ok((terminal, browser, browser_targets, mcp, expose_applied))
     }
 
     async fn prepare_mcp_policy(
@@ -1000,7 +1011,16 @@ impl ConfigPatcher {
         // 7. Commit to disk first; swap in-memory only on success. The
         //    boot-only offline installation remains disk-owned at save; an
         //    operator's edit does not change the running adapter.
-        let (terminal, terminal_settings_changed, browser, browser_targets, mcp_changed, mcp) = {
+        let (
+            terminal,
+            terminal_settings_changed,
+            browser,
+            browser_targets,
+            mcp_changed,
+            mcp,
+            expose_changed,
+            expose_applied,
+        ) = {
             let mut config = self.config.write().await;
             self.check_conflict().await?;
             restored.desktop.offline_stt = config.desktop.offline_stt.clone();
@@ -1021,6 +1041,8 @@ impl ConfigPatcher {
             }
             config.inherit_feishu_intent(&previous);
             discovery_authority::config_replaced(&previous, &config);
+            let expose_changed = previous.mcp_server.expose != config.mcp_server.expose;
+            let expose_applied = expose_changed && reconcile_mcp_expose(&config);
             let before = &previous.policies.terminal;
             let after = &config.policies.terminal;
             let terminal =
@@ -1034,6 +1056,8 @@ impl ConfigPatcher {
                 browser_targets,
                 mcp_changed,
                 mcp,
+                expose_changed,
+                expose_applied,
             )
         };
 
@@ -1053,6 +1077,7 @@ impl ConfigPatcher {
             if !terminal_settings_changed {
                 live_targets.retain(|target| *target != TERMINAL_TARGET);
             }
+            live_targets.retain(|target| *target != MCP_EXPOSE_TARGET);
             let mut live_applied = {
                 let cfg = self.config.read().await;
                 let mut applied = apply_live_sections_without_terminal(&cfg, &live_targets);
@@ -1078,6 +1103,12 @@ impl ConfigPatcher {
                 live_targets.retain(|target| *target != MCP_PROVIDER_TARGET);
             }
             mcp_provider_landed(mcp, &mut live_applied, &mut warnings).await;
+            if expose_changed {
+                live_targets.push(MCP_EXPOSE_TARGET);
+                if expose_applied {
+                    live_applied.push(MCP_EXPOSE_TARGET);
+                }
+            }
             self.apply_skills_provider("skills", &mut live_applied, &mut warnings)
                 .await;
             self.reconcile_computer_use("policies.computer_use", &mut live_applied, &mut warnings)

@@ -195,13 +195,18 @@ impl McpFace {
     /// Replace the live whitelist for requests and existing subscribers.
     pub fn apply_expose(&self, expose: &[String]) {
         let next = expose.iter().cloned().collect::<BTreeSet<_>>();
-        self.expose.send_if_modified(|current| {
+        let changed = self.expose.send_if_modified(|current| {
             if **current == next {
                 return false;
             }
             *current = Arc::new(next);
             true
         });
+        if changed {
+            for name in self.unknown_expose() {
+                tracing::warn!(tool = %name, "MCP exposure names a tool that is not registered yet");
+            }
+        }
     }
 
     /// G5, runtime half: every exposed name the face cannot serve right now.
