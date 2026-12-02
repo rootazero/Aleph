@@ -76,6 +76,16 @@ class Peer:
                     {'type': 'text', 'text': 'echo: ' + os.getenv('FIXTURE_LICENSE', 'current')},
                     {'type': 'text', 'text': 'é' * 1500},
                 ]})
+            if mode == 'argv-error':
+                texts = ['runtime rejected operation']
+                for arg in sys.argv[3:]:
+                    value = arg.split('=', 1)[-1] if '=' in arg else arg.split(':', 1)[-1]
+                    if arg.startswith('-p') and '=' not in arg:
+                        value = arg[2:]
+                    texts.append('argument echo: ' + value.rsplit(' ', 1)[-1])
+                return reply(ident, {'isError': True, 'content': [
+                    {'type': 'text', 'text': text} for text in texts
+                ]})
             if mode == 'remote-error':
                 return {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32000, 'message': 'raw-fixture-secret'}}
             if mode == 'leader-exit':
@@ -280,5 +290,7 @@ def http():
 
 if sys.argv[1] == 'http':
     http()
+elif sys.argv[2] == 'argv':
+    stdio('argv')
 else:
     stdio(*sys.argv[2:])
