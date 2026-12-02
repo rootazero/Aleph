@@ -29,7 +29,16 @@ const MAX_BINDINGS: usize = 128;
 const MAX_REQUESTS: usize = 128;
 const PREFLIGHT_TIMEOUT: Duration = Duration::from_secs(10);
 
-type Operation = (u64, Option<(ConnectionKey, bool)>);
+struct Operation {
+    id: u64,
+    result: Reply,
+    binding: Option<(ConnectionKey, BindingOperation)>,
+}
+
+enum BindingOperation {
+    Connect(Arc<Binding>),
+    Retire { cleanup_failed: bool },
+}
 
 /// Drive the private stdio protocol. Outbound requests use the shared SSRF policy.
 pub async fn serve<R, W>(input: R, output: W) -> Result<(), WireError>
@@ -100,6 +109,7 @@ where
         callbacks,
         policy: Arc::new(policy),
         bindings: HashMap::new(),
+        admitted: HashSet::new(),
         active: HashMap::new(),
         closing: HashSet::new(),
         operations: JoinSet::new(),
@@ -142,6 +152,7 @@ struct Engine {
     callbacks: Arc<Callbacks>,
     policy: Arc<SsrfPolicy>,
     bindings: HashMap<ConnectionKey, Arc<Binding>>,
+    admitted: HashSet<ConnectionKey>,
     active: HashMap<u64, Option<CancellationToken>>,
     closing: HashSet<ConnectionKey>,
     operations: JoinSet<Operation>,
@@ -161,13 +172,8 @@ impl Engine {
                 tokio::select! {
                     biased;
                     operation = self.operations.join_next(), if !self.operations.is_empty() => {
-                        let (id, disconnected) = operation.unwrap().map_err(|_| WireError::Io(io::ErrorKind::Other))?;
-                        self.active.remove(&id);
-                        if let Some((key, failed)) = disconnected {
-                            self.cleanup_failed |= failed;
-                            self.bindings.remove(&key);
-                            self.closing.remove(&key);
-                        }
+                        let operation = operation.unwrap().map_err(|_| WireError::Io(io::ErrorKind::Other))?;
+                        self.complete(operation).await;
                     }
                     frame = &mut read => break frame?,
                 }
@@ -225,23 +231,15 @@ impl Engine {
             } => Ok(Response::Preflight),
             Request::Disconnect { key } => match self.lookup(&key) {
                 Ok(binding) => {
-                    self.closing.insert(key.clone());
-                    binding.stop.cancel();
-                    let frames = self.frames.clone();
                     self.active.insert(id, None);
-                    self.operations.spawn(async move {
-                        let result = binding.join().await.map(|()| Response::Disconnect);
-                        let failed = result.is_err();
-                        let _ = frames.send(ProviderFrame::Response { id, result }).await;
-                        (id, Some((key, failed)))
-                    });
+                    self.retire(id, key, binding, Ok(Response::Disconnect));
                     return;
                 }
                 Err(failure) => Err(failure),
             },
             _ if self.active.len() >= MAX_REQUESTS => rejected(Diagnosis::Capacity),
             Request::Connect { spec } => {
-                if !self.valid(&spec.key) || self.bindings.contains_key(&spec.key) {
+                if !self.valid(&spec.key) || self.admitted.contains(&spec.key) {
                     rejected(Diagnosis::InvalidRequest)
                 } else if self.bindings.len() >= MAX_BINDINGS {
                     rejected(Diagnosis::Capacity)
@@ -253,17 +251,17 @@ impl Engine {
                         self.callbacks.clone(),
                         self.policy.clone(),
                     );
-                    self.bindings.insert(key, binding.clone());
-                    self.spawn(id, move |cancel| async move {
-                        tokio::select! {
+                    self.admitted.insert(key.clone());
+                    self.bindings.insert(key.clone(), binding.clone());
+                    let cancel = CancellationToken::new();
+                    self.active.insert(id, Some(cancel.clone()));
+                    self.operations.spawn(async move {
+                        let result = tokio::select! {
                             biased;
+                            _ = cancel.cancelled() => rejected(Diagnosis::Cancelled),
                             result = &mut initial => result.unwrap_or_else(|_| rejected(Diagnosis::Internal)),
-                            _ = cancel.cancelled() => {
-                                binding.stop.cancel();
-                                binding.join().await?;
-                                rejected(Diagnosis::Cancelled)
-                            }
-                        }
+                        };
+                        Operation { id, result, binding: Some((key, BindingOperation::Connect(binding))) }
                     });
                     return;
                 }
@@ -355,12 +353,52 @@ impl Engine {
     {
         let cancel = CancellationToken::new();
         self.active.insert(id, Some(cancel.clone()));
-        let frames = self.frames.clone();
         self.operations.spawn(async move {
-            let result = work(cancel).await;
-            let _ = frames.send(ProviderFrame::Response { id, result }).await;
-            (id, None)
+            Operation {
+                id,
+                result: work(cancel).await,
+                binding: None,
+            }
         });
+    }
+
+    fn retire(&mut self, id: u64, key: ConnectionKey, binding: Arc<Binding>, reply: Reply) {
+        self.closing.insert(key.clone());
+        binding.stop.cancel();
+        self.operations.spawn(async move {
+            let cleanup = binding.join().await;
+            let cleanup_failed = cleanup.is_err();
+            Operation {
+                id,
+                result: cleanup.and(reply),
+                binding: Some((key, BindingOperation::Retire { cleanup_failed })),
+            }
+        });
+    }
+
+    async fn complete(&mut self, operation: Operation) {
+        let Operation {
+            id,
+            result,
+            binding,
+        } = operation;
+        let cancel = self.active.remove(&id).flatten();
+        match binding {
+            Some((key, BindingOperation::Connect(binding)))
+                if cancel.is_some_and(|cancel| cancel.is_cancelled()) =>
+            {
+                self.active.insert(id, None);
+                self.retire(id, key, binding, rejected(Diagnosis::Cancelled));
+                return;
+            }
+            Some((key, BindingOperation::Retire { cleanup_failed })) => {
+                self.cleanup_failed |= cleanup_failed;
+                self.bindings.remove(&key);
+                self.closing.remove(&key);
+            }
+            _ => {}
+        }
+        self.respond(id, result).await;
     }
 
     async fn respond(&self, id: u64, result: Reply) {
@@ -378,9 +416,10 @@ impl Engine {
             cancel.cancel();
         }
         while let Some(result) = self.operations.join_next().await {
-            self.cleanup_failed |= result.map_or(true, |(_, disconnected)| {
-                disconnected.is_some_and(|(_, failed)| failed)
-            });
+            match result {
+                Ok(operation) => self.complete(operation).await,
+                Err(_) => self.cleanup_failed = true,
+            }
         }
         for (_, binding) in self.bindings.drain() {
             self.cleanup_failed |= binding.join().await.is_err();

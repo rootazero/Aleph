@@ -2,36 +2,73 @@ use std::time::Duration;
 
 use tokio::process::{Child, Command};
 
+use aleph_mcp_provider_ipc::Diagnosis;
+use tokio_util::sync::CancellationToken;
+
 use crate::error::{EngineError, Result};
+
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "linux")]
+pub(super) use linux::ChildTree;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::supervisor_main;
+
+pub(super) async fn spawn(
+    command: &str,
+    args: &[String],
+    configure: impl FnOnce(&mut Command),
+    _stop: &CancellationToken,
+    _timeout: Duration,
+) -> Result<(Child, ChildTree)> {
+    #[cfg(target_os = "linux")]
+    let (mut process, mut tree) = ChildTree::command(command, args, configure)?;
+    #[cfg(not(target_os = "linux"))]
+    let mut process = {
+        let mut process = Command::new(command);
+        process.args(args).kill_on_drop(true);
+        ChildTree::configure(&mut process);
+        configure(&mut process);
+        process
+    };
+    let mut child = process
+        .spawn()
+        .map_err(|_| EngineError::Local(Diagnosis::ConnectionUnavailable))?;
+    drop(process);
+    #[cfg(target_os = "linux")]
+    if let Err(error) = tree.wait_started(_stop, _timeout).await {
+        tree.close(&mut child).await?;
+        return Err(error);
+    }
+    #[cfg(not(target_os = "linux"))]
+    let tree = match ChildTree::attach(&child) {
+        Ok(tree) => tree,
+        Err(error) => {
+            let _ = child.kill().await;
+            return Err(error);
+        }
+    };
+    Ok((child, tree))
+}
 
 const CLEANUP_WAIT: Duration = Duration::from_secs(3);
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 pub(super) struct ChildTree {
     root: Identity,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Identity {
     pid: sysinfo::Pid,
     started: u64,
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 impl Identity {
     fn of(process: &sysinfo::Process) -> Option<Self> {
         let pid = process.pid();
-        #[cfg(target_os = "linux")]
-        let started = std::fs::read_to_string(format!("/proc/{pid}/stat"))
-            .ok()?
-            .rsplit_once(')')?
-            .1
-            .split_whitespace()
-            .nth(19)?
-            .parse()
-            .ok()?;
-        #[cfg(not(target_os = "linux"))]
         let started = process.start_time();
         Some(Self { pid, started })
     }
@@ -42,13 +79,13 @@ impl Identity {
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn processes() -> sysinfo::System {
     use sysinfo::{ProcessRefreshKind, RefreshKind, System};
     System::new_with_specifics(RefreshKind::nothing().with_processes(ProcessRefreshKind::nothing()))
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn exited(process: &sysinfo::Process) -> bool {
     matches!(
         process.status(),
@@ -56,7 +93,7 @@ fn exited(process: &sysinfo::Process) -> bool {
     )
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 impl ChildTree {
     pub(super) fn configure(_command: &mut Command) {}
 
@@ -79,18 +116,16 @@ impl ChildTree {
 
     pub(super) async fn close(&self, child: &mut Child) -> Result<()> {
         let root = self.root;
-        let stopped = tokio::task::spawn_blocking(move || stop_tree(root)).await;
+        let _ = tokio::task::spawn_blocking(move || stop_tree(root)).await;
         let _ = child.start_kill();
-        let leader = tokio::time::timeout(CLEANUP_WAIT, child.wait()).await;
-        if matches!(leader, Ok(Ok(_))) && matches!(stopped, Ok(Ok(()))) {
-            Ok(())
-        } else {
-            Err(EngineError::Cleanup)
-        }
+        let _ = tokio::time::timeout(CLEANUP_WAIT, child.wait()).await;
+        // A census cannot establish ownership of an already-reparented descendant.
+        // The outer managed process group must be retired to confirm cleanup.
+        Err(EngineError::Cleanup)
     }
 }
 
-#[cfg(unix)]
+#[cfg(all(unix, not(target_os = "linux")))]
 fn stop_tree(root: Identity) -> Result<()> {
     use std::{collections::HashSet, thread, time::Instant};
     use sysinfo::{ProcessStatus, Signal};
