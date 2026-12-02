@@ -3,11 +3,9 @@
 use super::http::WithRequestTimeout;
 use super::url_normalize::resolve_base_url;
 use super::{
-    AzureSpeechProvider, BflProvider, CartesiaProvider, DeepgramSttProvider, DeepgramTtsProvider,
-    ElevenLabsProvider, FalProvider, GoogleImagenProvider, GoogleVeoProvider, MidjourneyMode,
-    MidjourneyProvider, MinimaxTtsProvider, OpenAiCompatProvider, OpenAiImageProvider,
-    OpenAiTtsProvider, OpenAiWhisperProvider, ReplicateProvider, StabilityImageProvider,
-    SunoProvider, VolcengineTtsProvider,
+    BflProvider, FalProvider, GoogleImagenProvider, GoogleVeoProvider, MidjourneyMode,
+    MidjourneyProvider, OpenAiCompatProvider, OpenAiImageProvider, ReplicateProvider,
+    StabilityImageProvider, SunoProvider,
 };
 use crate::config::GenerationProviderConfig;
 use crate::generation::{
@@ -205,26 +203,58 @@ pub fn create_provider(
         .resolve_model(config.default_model())
         .map(str::to_string);
 
-    // BYO local voice endpoint (OpenAI-compatible server the user runs).
-    // Handled before the api_key gate: BYO endpoints are commonly
-    // unauthenticated, so no key is required for this provider type.
-    if canonical_provider_type(&config.provider_type).as_ref() == "local" {
-        let provider: Arc<dyn GenerationProvider> = Arc::new(
-            crate::gateway::voice::local_provider::LocalVoiceProvider::from_config(
-                gen_type, config,
-            ),
-        );
-        if !provider.supports(gen_type) {
-            return Err(GenerationError::unsupported_generation_type(
-                gen_type.to_string(),
-                name,
+    let provider_type = canonical_provider_type(&config.provider_type);
+    let dedicated = crate::gateway::voice::provider::batch::dedicated_type(&provider_type);
+    let voice_only = dedicated.is_some() || provider_type == "local";
+    let voice_types = match provider_type.as_ref() {
+        "replicate" | "fal" | "openai_compat" => config
+            .capabilities
+            .iter()
+            .copied()
+            .filter(|kind| is_voice(*kind))
+            .collect(),
+        _ if voice_only
+            && (dedicated == Some(gen_type)
+                || provider_type == "local" && gen_type == GenerationType::Speech) =>
+        {
+            vec![gen_type]
+        }
+        _ => Vec::new(),
+    };
+    let voice = if voice_types.is_empty() {
+        None
+    } else {
+        if provider_type == "openai_compat" && config.base_url.is_none() {
+            return Err(GenerationError::invalid_parameters(
+                "base_url is required for openai_compat provider",
+                Some("base_url".to_string()),
             ));
         }
+        Some(
+            crate::gateway::voice::provider::batch::VoiceGeneration::new(
+                name,
+                config,
+                &provider_type,
+                voice_types,
+                default_model.clone(),
+            )?,
+        )
+    };
+    let supports_requested_voice = voice
+        .as_ref()
+        .is_some_and(|provider| provider.supports(gen_type));
+    let only_voice =
+        voice_only || voice.is_some() && config.capabilities.iter().all(|kind| is_voice(*kind));
+    if only_voice {
+        let provider = voice.filter(|_| supports_requested_voice).ok_or_else(|| {
+            GenerationError::unsupported_generation_type(gen_type.to_string(), name)
+        })?;
         return Ok(DefaultsOverlay::wrap(
-            provider,
+            Arc::new(provider),
             config.defaults.to_params(),
             &config.model_aliases,
             configured_color(config),
+            None,
         ));
     }
 
@@ -266,105 +296,15 @@ pub fn create_provider(
             // Honor the `timeout_seconds` config knob.
             .with_timeout(config.request_timeout_secs())?,
         ),
-        "openai_tts" => Arc::new(
-            OpenAiTtsProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-                config.defaults.voice.clone(),
-                resolved_url,
-            )?
-            // Honor the (previously dead) `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
-        ),
-        "openai_whisper" => Arc::new(
-            OpenAiWhisperProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-                resolved_url,
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
-        ),
-        "deepgram_stt" => Arc::new(
-            DeepgramSttProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
-        ),
-        "deepgram_tts" => Arc::new(
-            DeepgramTtsProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
-        ),
-        "azure_speech" => Arc::new(
-            AzureSpeechProvider::new(
-                api_key,
-                config.base_url.clone(),
-                config
-                    .defaults
-                    .voice
-                    .clone()
-                    .or_else(|| default_model.clone()),
-            )?
-            // Honor the (previously dead) `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
-        ),
         "suno" => Arc::new(
-            SunoProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
+            SunoProvider::new(api_key, config.base_url.clone(), default_model.clone())?
+                // Honor the `timeout_seconds` config knob.
+                .with_timeout(config.request_timeout_secs())?,
         ),
         "bfl" => Arc::new(
-            BflProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
-        ),
-        "cartesia" => Arc::new(
-            CartesiaProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-                config.defaults.voice.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
-        ),
-        "minimax_tts" => Arc::new(
-            MinimaxTtsProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-                config.defaults.voice.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
-        ),
-        "volcengine_tts" => Arc::new(
-            VolcengineTtsProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-                config.defaults.voice.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
+            BflProvider::new(api_key, config.base_url.clone(), default_model.clone())?
+                // Honor the `timeout_seconds` config knob.
+                .with_timeout(config.request_timeout_secs())?,
         ),
         "openai_compat" => {
             let base_url = config.base_url.clone().ok_or_else(|| {
@@ -391,37 +331,34 @@ pub fn create_provider(
 
             // Use capabilities directly (already Vec<GenerationType>)
             if !config.capabilities.is_empty() {
-                builder = builder.supported_types(config.capabilities.clone());
+                builder = builder.supported_types(
+                    config
+                        .capabilities
+                        .iter()
+                        .copied()
+                        .filter(|kind| {
+                            !matches!(kind, GenerationType::Speech | GenerationType::Transcription)
+                        })
+                        .collect(),
+                );
             }
 
             Arc::new(builder.build()?)
         }
         "stability" => Arc::new(
-            StabilityImageProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
+            StabilityImageProvider::new(api_key, config.base_url.clone(), default_model.clone())?
+                // Honor the `timeout_seconds` config knob.
+                .with_timeout(config.request_timeout_secs())?,
         ),
         "google" => Arc::new(
-            GoogleImagenProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
+            GoogleImagenProvider::new(api_key, config.base_url.clone(), default_model.clone())?
+                // Honor the `timeout_seconds` config knob.
+                .with_timeout(config.request_timeout_secs())?,
         ),
         "google_veo" => Arc::new(
-            GoogleVeoProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
+            GoogleVeoProvider::new(api_key, config.base_url.clone(), default_model.clone())?
+                // Honor the `timeout_seconds` config knob.
+                .with_timeout(config.request_timeout_secs())?,
         ),
         "replicate" => {
             let mut builder = ReplicateProvider::builder(&api_key);
@@ -445,7 +382,16 @@ pub fn create_provider(
             // Guarded on non-empty so a config that never mentions capabilities
             // keeps the builder's own [Image, Audio] default.
             if !config.capabilities.is_empty() {
-                builder = builder.supported_types(config.capabilities.clone());
+                builder = builder.supported_types(
+                    config
+                        .capabilities
+                        .iter()
+                        .copied()
+                        .filter(|kind| {
+                            !matches!(kind, GenerationType::Speech | GenerationType::Transcription)
+                        })
+                        .collect(),
+                );
             }
 
             // Honor the `timeout_seconds` config knob.
@@ -458,16 +404,6 @@ pub fn create_provider(
             // reason.
             Arc::new(builder.try_build()?)
         }
-        "elevenlabs" => Arc::new(
-            ElevenLabsProvider::new(
-                api_key,
-                config.base_url.clone(),
-                default_model.clone(),
-                config.defaults.voice.clone(),
-            )?
-            // Honor the `timeout_seconds` config knob.
-            .with_timeout(config.request_timeout_secs())?,
-        ),
         "fal" => {
             // Fal serves image/video/music behind a single queue API.
             // `capabilities` from config determines which modalities this
@@ -483,7 +419,16 @@ pub fn create_provider(
                 builder = builder.color(&config.color);
             }
             if !config.capabilities.is_empty() {
-                builder = builder.supported_types(config.capabilities.clone());
+                builder = builder.supported_types(
+                    config
+                        .capabilities
+                        .iter()
+                        .copied()
+                        .filter(|kind| {
+                            !matches!(kind, GenerationType::Speech | GenerationType::Transcription)
+                        })
+                        .collect(),
+                );
             } else {
                 // Default Fal preset is image-only; video/music presets must
                 // opt in via config.capabilities.
@@ -546,7 +491,7 @@ pub fn create_provider(
         }
     };
 
-    if !provider.supports(gen_type) {
+    if !supports_requested_voice && !provider.supports(gen_type) {
         return Err(GenerationError::unsupported_generation_type(
             gen_type.to_string(),
             name,
@@ -558,7 +503,12 @@ pub fn create_provider(
         config.defaults.to_params(),
         &config.model_aliases,
         configured_color(config),
+        voice,
     ))
+}
+
+fn is_voice(kind: GenerationType) -> bool {
+    matches!(kind, GenerationType::Speech | GenerationType::Transcription)
 }
 
 /// Applies the configured `[generation.providers.<name>.defaults]` to every
@@ -582,6 +532,7 @@ pub fn create_provider(
 /// the alias map is the only place that mapping exists.
 struct DefaultsOverlay {
     inner: Arc<dyn GenerationProvider>,
+    voice: Option<crate::gateway::voice::provider::batch::VoiceGeneration>,
     defaults: GenerationParams,
     model_aliases: HashMap<String, String>,
     /// The operator's colour, when they expressed one.
@@ -603,12 +554,18 @@ impl DefaultsOverlay {
         defaults: GenerationParams,
         model_aliases: &HashMap<String, String>,
         color: Option<String>,
+        voice: Option<crate::gateway::voice::provider::batch::VoiceGeneration>,
     ) -> Arc<dyn GenerationProvider> {
-        if !defaults.configure_any_field() && model_aliases.is_empty() && color.is_none() {
+        if voice.is_none()
+            && !defaults.configure_any_field()
+            && model_aliases.is_empty()
+            && color.is_none()
+        {
             return inner;
         }
         Arc::new(Self {
             inner,
+            voice,
             defaults,
             model_aliases: model_aliases.clone(),
             color,
@@ -621,15 +578,20 @@ impl GenerationProvider for DefaultsOverlay {
         &self,
         mut request: GenerationRequest,
     ) -> std::pin::Pin<
-        Box<
-            dyn std::future::Future<Output = GenerationResult<GenerationOutput>> + Send + '_,
-        >,
+        Box<dyn std::future::Future<Output = GenerationResult<GenerationOutput>> + Send + '_>,
     > {
         request.params = self.defaults.merged_with(request.params);
         if let Some(model) = request.params.model.as_deref() {
             if let Some(real_model) = self.model_aliases.get(model) {
                 request.params.model = Some(real_model.clone());
             }
+        }
+        if let Some(voice) = self
+            .voice
+            .as_ref()
+            .filter(|voice| voice.supports(request.generation_type))
+        {
+            return voice.generate(request);
         }
         self.inner.generate(request)
     }
@@ -639,7 +601,11 @@ impl GenerationProvider for DefaultsOverlay {
     }
 
     fn supported_types(&self) -> Vec<GenerationType> {
-        self.inner.supported_types()
+        let mut types = self.inner.supported_types();
+        if let Some(voice) = &self.voice {
+            types.extend(voice.supported_types());
+        }
+        types
     }
 
     fn color(&self) -> &str {
@@ -662,9 +628,8 @@ impl GenerationProvider for DefaultsOverlay {
     fn cancel(
         &self,
         job_id: &str,
-    ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = GenerationResult<()>> + Send + '_>,
-    > {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = GenerationResult<()>> + Send + '_>>
+    {
         self.inner.cancel(job_id)
     }
 
@@ -738,14 +703,9 @@ mod tests {
         canonicals.dedup();
 
         for canonical in canonicals {
-            if canonical == "local" {
-                // `local` is answered BEFORE the match: it is a BYO endpoint
-                // the user runs, and it needs no API key.
-                assert!(
-                    src.contains("== \"local\" {"),
-                    "the alias table promises the provider type 'local', but \
-                     the early local branch is gone"
-                );
+            if canonical == "local"
+                || crate::gateway::voice::provider::batch::dedicated_type(canonical).is_some()
+            {
                 continue;
             }
             assert!(
@@ -763,7 +723,10 @@ mod tests {
     /// the table exists to remove.
     #[test]
     fn the_alias_table_has_no_duplicate_spelling() {
-        let mut seen: Vec<&str> = PROVIDER_TYPE_ALIASES.iter().map(|(alias, _)| *alias).collect();
+        let mut seen: Vec<&str> = PROVIDER_TYPE_ALIASES
+            .iter()
+            .map(|(alias, _)| *alias)
+            .collect();
         seen.sort_unstable();
         let before = seen.len();
         seen.dedup();
@@ -786,7 +749,10 @@ mod tests {
         assert_eq!(canonical_provider_type("veo"), "google_veo");
         // An unknown spelling is passed through, lower-cased, so the
         // catch-all arm can name it.
-        assert_eq!(canonical_provider_type("Some_New_Provider"), "some_new_provider");
+        assert_eq!(
+            canonical_provider_type("Some_New_Provider"),
+            "some_new_provider"
+        );
     }
 
     /// EVERY arm of `create_provider`'s match applies `timeout_seconds`.
@@ -811,7 +777,9 @@ mod tests {
     fn every_provider_arm_applies_the_timeout_knob() {
         let src = include_str!("factory.rs");
         let after = src
-            .split_once("match config.provider_type.as_str() {")
+            .split_once(
+                "let provider: Arc<dyn GenerationProvider> = match provider_type.as_ref() {",
+            )
             .expect("create_provider still dispatches on provider_type")
             .1;
         // Bounded at the catch-all so this test's OWN source, which mentions
@@ -828,7 +796,7 @@ mod tests {
         let applied = body.matches("(config.request_timeout_secs())").count();
 
         assert!(
-            arms.len() > 15,
+            arms.len() >= 10,
             "the arm scanner found only {} arms -- it stopped matching the \
              source's shape, which makes this guard green for the wrong reason \
              (判据 §3)",

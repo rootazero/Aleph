@@ -9,28 +9,28 @@ use std::sync::Arc;
 use crate::cli::Args;
 
 use aleph_protocol::gateway_probe::DesktopIpcEndpoint;
-use alephcore::ProviderRegistry as _;
 use alephcore::capability::diagnostic_control::{DiagnosticControl, DiagnosticError};
 use alephcore::capability::ownership::OwnershipTree;
 use alephcore::capability::projection_host::ProjectionHost;
 use alephcore::cli::endpoint::{
-    IpcEndpoint, build_endpoint_url, remove_endpoint_if_matches, write_endpoint,
+    build_endpoint_url, remove_endpoint_if_matches, write_endpoint, IpcEndpoint,
 };
 use alephcore::executor::BuiltinToolRegistry;
-use alephcore::extension::{HookEvent, hooks::fire_global_observer};
+use alephcore::extension::{hooks::fire_global_observer, HookEvent};
 use alephcore::gateway::pairing_store::SqlitePairingStore;
 use alephcore::gateway::router::AgentRouter;
 use alephcore::gateway::server::{GatewayReady, GatewayRunControl};
 use alephcore::gateway::session_store::SessionStore;
-use alephcore::gateway::{GatewayConfig as FullGatewayConfig, GatewayServer};
 use alephcore::gateway::{can_create_provider_from_env, create_provider_registry_from_env};
+use alephcore::gateway::{GatewayConfig as FullGatewayConfig, GatewayServer};
 use alephcore::group_chat::{GroupChatExecutor, GroupChatOrchestrator};
 use alephcore::tasks::cron::executor::build_cron_executor_fn;
 use alephcore::tasks::cron::service::catchup::run_startup_catchup;
 use alephcore::tasks::cron::service::timer::run_timer_loop;
 use alephcore::tasks::cron::{CronService, SharedCronService};
 use alephcore::tasks::heartbeat::store::HeartbeatStore;
-use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService}; // trait needed for .default_provider()
+use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService};
+use alephcore::ProviderRegistry as _; // trait needed for .default_provider()
 
 mod builder;
 mod capability_init;
@@ -470,6 +470,17 @@ async fn start_server_body(
             browser_provider.clone(),
         ),
     );
+    let voice_provider = Arc::new(
+        alephcore::gateway::voice::provider::VoiceProviderSupervisor::new(
+            loaded_app_config.voice_local.enabled,
+        ),
+    );
+    voice_provider.attach_event_bus(server.event_bus());
+    startup_resources.install_voice_provider(voice_provider.clone());
+    alephcore::install_voice_provider(&voice_provider);
+    server
+        .handlers_mut()
+        .install_voice_provider(voice_provider.clone());
     let projection_host = ProjectionHost::mount_with_runtime_sources(
         (*tool_registry_phase2).clone(),
         Arc::clone(&ownership_tree),
@@ -479,6 +490,7 @@ async fn start_server_body(
         capability_events,
         diagnostics_enabled,
         Some(&browser_source),
+        Some(&voice_provider),
     );
     startup_resources.install_projection_host(projection_host.clone());
     skills_provider
@@ -1434,8 +1446,8 @@ async fn start_server_body(
     let acp_manager = {
         let app_cfg = app_config.read().await;
         if app_cfg.acp.enabled {
-            use alephcore::AcpAdapterEntry;
             use alephcore::acp::manager::AcpAdapterManager;
+            use alephcore::AcpAdapterEntry;
 
             // Start with preset defaults, then overlay user config
             let mut entries: std::collections::HashMap<String, AcpAdapterEntry> =
@@ -1922,8 +1934,8 @@ async fn start_server_body(
     ) {
         {
             use alephcore::event::{EventContext, EventFilter, EventHandler, GlobalBus};
-            use alephcore::teams::TeamNotifier;
             use alephcore::teams::messages::{Aggregator, AggregatorConfig};
+            use alephcore::teams::TeamNotifier;
 
             // Wrap the router so concurrent task-completion / failure-storm
             // notifications coalesce into a single leader delivery (see
@@ -3204,10 +3216,10 @@ async fn start_server_body(
             &agent_result.agent_registry,
             &agent_result.tool_registry,
         ) {
-            use alephcore::tasks::heartbeat::dedup::{DedupEngine, init_dedup_schema};
+            use alephcore::tasks::heartbeat::dedup::{init_dedup_schema, DedupEngine};
             use alephcore::tasks::heartbeat::executor::DefaultHeartbeatAdapter;
             use alephcore::tasks::heartbeat::probe::DefaultProbeExecutor;
-            use alephcore::tasks::heartbeat::service::timer::{TickContext, run_heartbeat_loop};
+            use alephcore::tasks::heartbeat::service::timer::{run_heartbeat_loop, TickContext};
 
             let (hb_state, hb_wake, hb_change_emitter) = {
                 let guard = hb_svc.lock().await;
@@ -4458,7 +4470,7 @@ mod panel_overflow_fixture;
 #[cfg(test)]
 mod tests {
     use super::{
-        OwnershipTree, ProjectionHost, diagnostics_enabled_from_env, startup_diagnostics_control,
+        diagnostics_enabled_from_env, startup_diagnostics_control, OwnershipTree, ProjectionHost,
     };
     use alephcore::cli::endpoint::{read_endpoint, remove_endpoint};
     use std::sync::Arc;
@@ -4468,9 +4480,9 @@ mod tests {
         use super::*;
         use crate::cli::Args;
         use clap::Parser;
-        use helpers::{ShutdownRequest, wait_for_graceful_shutdown};
+        use helpers::{wait_for_graceful_shutdown, ShutdownRequest};
         use std::time::Duration;
-        use tokio::sync::{Notify, oneshot};
+        use tokio::sync::{oneshot, Notify};
 
         let dir = tempfile::tempdir().unwrap();
         let mut args = Args::parse_from(["aleph-server", "--desktop-shutdown-stdin"]);

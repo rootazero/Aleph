@@ -127,6 +127,7 @@ pub(crate) const LIVE_SUBSECTIONS: &[&str] = &[
     super::live_apply::BROWSER_SETTINGS_TARGET,
     super::live_apply::GRAPH_RECOMPUTE_TARGET,
     super::live_apply::SKILLS_PROVIDER_TARGET,
+    super::live_apply::VOICE_ENABLE_TARGET,
 ];
 
 /// Legacy top-level sections that are parsed but inert (no runtime consumer).

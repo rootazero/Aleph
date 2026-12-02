@@ -26,6 +26,9 @@ impl ReplyEmitter {
     /// mid-request `voice_mode_set` tool calls take effect immediately
     /// (e.g. the confirmation message itself is voiced).
     pub(crate) async fn should_voice(&self) -> bool {
+        if !crate::gateway::voice::provider::voice_enabled() {
+            return false;
+        }
         // Static hint: user sent an audio message. Deliberate product
         // behavior — voice input gets a voice reply even when the channel's
         // voice mode is off (send_as_voice still falls back to text when no
@@ -94,12 +97,14 @@ impl ReplyEmitter {
                 voice_state = self.channel_registry.get_voice_state("default").await;
                 state_channel_id = "default";
             }
-            if let Some(cfg) = self.generation_config.as_ref() {
-                let gen_config = cfg.read().await.clone();
+            if let Some(cfg) = self.voice_config.as_ref() {
+                let gen_config = cfg.read().await.generation.clone();
+                let registry =
+                    crate::gateway::handlers::voice::snapshot_generation_registry(registry);
                 match crate::gateway::voice::outbound::generate_tts_outcome(
                     text,
                     &voice_state,
-                    registry,
+                    &registry,
                     &gen_config,
                 )
                 .await

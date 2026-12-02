@@ -11,9 +11,9 @@
 use crate::capability::browser_source::BrowserCapabilitySource;
 use crate::config::backup::ConfigBackup;
 use crate::config::live_apply::{
-    BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET, TERMINAL_TARGET, TerminalLiveApply,
     apply_live_sections_without_terminal, browser_changed_targets, browser_landed,
-    submit_terminal_live, terminal_landed,
+    submit_terminal_live, submit_voice_live, terminal_landed, voice_landed, TerminalLiveApply,
+    BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET, TERMINAL_TARGET, VOICE_ENABLE_TARGET,
 };
 use crate::config::reload_impact::dotted_prefix_matches;
 use crate::config::schema::generate_config_schema;
@@ -323,7 +323,7 @@ impl ConfigPatcher {
         after: &Config,
         retry_terminal_intent: bool,
     ) -> Option<TerminalLiveApply> {
-        use crate::capability::group::{TerminalRefresh, assignment};
+        use crate::capability::group::{assignment, TerminalRefresh};
         use crate::config::GroupMember;
 
         if let Some(runtime) = &self.group_runtime {
@@ -370,7 +370,7 @@ impl ConfigPatcher {
         applied: &mut Vec<&'static str>,
         warnings: &mut Vec<String>,
     ) {
-        use crate::config::live_apply::{SKILLS_PROVIDER_TARGET, reconcile_skills_provider};
+        use crate::config::live_apply::{reconcile_skills_provider, SKILLS_PROVIDER_TARGET};
         if !dotted_prefix_matches(path, SKILLS_PROVIDER_TARGET)
             && !dotted_prefix_matches(SKILLS_PROVIDER_TARGET, path)
         {
@@ -623,7 +623,7 @@ impl ConfigPatcher {
             .await?;
 
         let terminal_path = dotted_prefix_matches(TERMINAL_TARGET, &request.path);
-        let mut live_applied = {
+        let (mut live_applied, voice) = {
             let cfg = self.config.read().await;
             let mut applied = apply_live_sections_without_terminal(&cfg, &[top_section.as_str()]);
             // Other terminal settings are read from the committed config. They
@@ -631,8 +631,11 @@ impl ConfigPatcher {
             if terminal.is_none() && terminal_path && self.terminal_settings_available(&cfg) {
                 applied.push(TERMINAL_TARGET);
             }
-            applied
+            (applied, submit_voice_live(&cfg, &[request.path.as_str()]))
         };
+        if voice_landed(voice).await {
+            live_applied.push(VOICE_ENABLE_TARGET);
+        }
         if let Some(apply) = terminal {
             if terminal_landed(apply).await {
                 live_applied.push(TERMINAL_TARGET);
@@ -846,7 +849,7 @@ impl ConfigPatcher {
         applied: &mut Vec<&'static str>,
         warnings: &mut Vec<String>,
     ) {
-        use crate::config::live_apply::{COMPUTER_USE_TARGET, reconcile_computer_use};
+        use crate::config::live_apply::{reconcile_computer_use, COMPUTER_USE_TARGET};
         if !dotted_prefix_matches(path, COMPUTER_USE_TARGET)
             && !dotted_prefix_matches(COMPUTER_USE_TARGET, path)
         {
@@ -1136,7 +1139,7 @@ impl ConfigPatcher {
             if !terminal_settings_changed {
                 live_targets.retain(|target| *target != TERMINAL_TARGET);
             }
-            let mut live_applied = {
+            let (mut live_applied, voice) = {
                 let cfg = self.config.read().await;
                 let mut applied = apply_live_sections_without_terminal(&cfg, &live_targets);
                 if terminal.is_none()
@@ -1145,8 +1148,11 @@ impl ConfigPatcher {
                 {
                     applied.push(TERMINAL_TARGET);
                 }
-                applied
+                (applied, submit_voice_live(&cfg, &live_targets))
             };
+            if voice_landed(voice).await {
+                live_applied.push(VOICE_ENABLE_TARGET);
+            }
             if let Some(apply) = terminal {
                 if terminal_landed(apply).await {
                     live_applied.push(TERMINAL_TARGET);
@@ -1672,8 +1678,8 @@ mod tests {
     // Integration tests — full ConfigPatcher pipeline
     // =========================================================================
 
-    use crate::config::Config;
     use crate::config::backup::ConfigBackup;
+    use crate::config::Config;
     use crate::sync_primitives::Arc;
     use tempfile::TempDir;
 
@@ -1808,12 +1814,10 @@ mod tests {
             dry_run: false,
         };
         let before = std::fs::read(&config_path).unwrap();
-        assert!(
-            patcher
-                .apply(patch(json!({"provider_revision": "missing"})))
-                .await
-                .is_err()
-        );
+        assert!(patcher
+            .apply(patch(json!({"provider_revision": "missing"})))
+            .await
+            .is_err());
         assert_eq!(std::fs::read(&config_path).unwrap(), before);
         assert_eq!(runtime.snapshot().state, ProviderState::Cold);
         assert_eq!(runtime.snapshot().generation, 0);
@@ -1825,19 +1829,15 @@ mod tests {
         assert_eq!(result.live_applied, vec![BROWSER_POLICY_TARGET]);
         assert_eq!(runtime.snapshot().state, ProviderState::Disabled);
         assert_eq!(runtime.snapshot().generation, 0);
-        assert!(
-            std::fs::read_to_string(&config_path)
-                .unwrap()
-                .contains("enabled = false")
-        );
-        assert!(
-            patcher
-                .apply(patch(json!({"enabled": false})))
-                .await
-                .unwrap()
-                .live_applied
-                .is_empty()
-        );
+        assert!(std::fs::read_to_string(&config_path)
+            .unwrap()
+            .contains("enabled = false"));
+        assert!(patcher
+            .apply(patch(json!({"enabled": false})))
+            .await
+            .unwrap()
+            .live_applied
+            .is_empty());
 
         let result = patcher.rollback(None, false).await.unwrap();
         assert!(result.live_applied.contains(&BROWSER_POLICY_TARGET));
@@ -1913,12 +1913,10 @@ mod tests {
         let result = patcher.apply(request()).await.unwrap();
         assert!(result.success);
         assert!(!result.live_applied.contains(&"policies.computer_use"));
-        assert!(
-            result
-                .warnings
-                .iter()
-                .any(|warning| warning.contains("Computer Use"))
-        );
+        assert!(result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Computer Use")));
         assert_eq!(
             Config::load_from_file(&path)
                 .unwrap()
@@ -1931,12 +1929,10 @@ mod tests {
         let retry = patcher.apply(request()).await.unwrap();
         assert!(retry.diff.is_empty());
         assert!(!retry.live_applied.contains(&"policies.computer_use"));
-        assert!(
-            retry
-                .warnings
-                .iter()
-                .any(|warning| warning.contains("Computer Use"))
-        );
+        assert!(retry
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Computer Use")));
     }
 
     #[tokio::test]
@@ -2025,18 +2021,14 @@ mod tests {
         patcher.backup.create_snapshot(&previous_file).unwrap();
 
         let preview = patcher.rollback(None, true).await.unwrap();
-        assert!(
-            preview
-                .diff
-                .iter()
-                .any(|entry| entry.path == "desktop.allow_global_pointer")
-        );
-        assert!(
-            preview
-                .diff
-                .iter()
-                .all(|entry| !entry.path.starts_with("desktop.offline_stt"))
-        );
+        assert!(preview
+            .diff
+            .iter()
+            .any(|entry| entry.path == "desktop.allow_global_pointer"));
+        assert!(preview
+            .diff
+            .iter()
+            .all(|entry| !entry.path.starts_with("desktop.offline_stt")));
         patcher.rollback(None, false).await.unwrap();
         let desktop = Config::load_from_file(&config_path).unwrap().desktop;
         assert!(desktop.allow_global_pointer);
@@ -2059,18 +2051,14 @@ mod tests {
         *patcher.config.write().await = running;
 
         let preview = patcher.rollback(None, true).await.unwrap();
-        assert!(
-            preview
-                .diff
-                .iter()
-                .any(|entry| entry.path == "desktop.allow_global_pointer")
-        );
-        assert!(
-            preview
-                .diff
-                .iter()
-                .all(|entry| !entry.path.starts_with("desktop.offline_stt"))
-        );
+        assert!(preview
+            .diff
+            .iter()
+            .any(|entry| entry.path == "desktop.allow_global_pointer"));
+        assert!(preview
+            .diff
+            .iter()
+            .all(|entry| !entry.path.starts_with("desktop.offline_stt")));
         patcher.rollback(None, false).await.unwrap();
         let desktop = Config::load_from_file(&config_path).unwrap().desktop;
         assert!(desktop.allow_global_pointer);
@@ -2093,18 +2081,14 @@ mod tests {
         let snapshot = patcher.backup.create_snapshot(&previous_file).unwrap();
 
         let preview = patcher.rollback(None, true).await.unwrap();
-        assert!(
-            preview
-                .diff
-                .iter()
-                .any(|entry| entry.path == "desktop.allow_global_pointer")
-        );
-        assert!(
-            preview
-                .diff
-                .iter()
-                .all(|entry| !entry.path.starts_with("desktop.offline_stt"))
-        );
+        assert!(preview
+            .diff
+            .iter()
+            .any(|entry| entry.path == "desktop.allow_global_pointer"));
+        assert!(preview
+            .diff
+            .iter()
+            .all(|entry| !entry.path.starts_with("desktop.offline_stt")));
         patcher.rollback(None, false).await.unwrap();
         let desktop = Config::load_from_file(&config_path).unwrap().desktop;
         assert!(desktop.allow_global_pointer);
