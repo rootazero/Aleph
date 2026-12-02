@@ -1907,8 +1907,10 @@ widened a narrowly-scoped change into that question. Tracked in
   `run.sh` 先 grep 启动横幅再驱动）、`expose` 真从 `config.toml` 读进来、真注册表的 schema 到达了
   `tools/list`、以及**出席探针读的是真连接表**。`deny` 阶段**刻意不开任何 WebSocket**——loopback 的 WS
   客户端本身就是一个 operator 面，开着它去断言「无人可批」等于断言一个没被武装的闸。`list_changed`
-  证的是 `lifecycle.rs::after_transition` 里那一行 `try_mcp_face()` 真的把通知送到了一条打开的 SSE 流上——
-  单测装的是 stub 面，只有真机能证明 boot 装的那个面就是 lifecycle 通知的那个。
+  验证插件切换经已安装的 `ProjectionHost` 改变同一条授权连接可见的工具目录，并触发入站 SSE。
+  `mcp_provider` 的首轮发现阶段另行验证出站目录经同一规范投影触发通知。
+  / `list_changed` verifies that the mounted projection publishes an authorized plugin catalog change to the live inbound SSE stream.
+  The provider journey exercises the same projection after outbound discovery.
 - **`browser_dual`** — 改 `src/browser/engine/`、`src/browser/cdp_backend/`、`src/browser/page_state/`
   或 `crates/aleph-cdp/` 前跑。阶段清单在本文件顶部的命令块与
   `qa/browser_dual/run.sh` 的头注释里（**不在这里再抄一份**）；每个阶段在证明什么、以及几条它**没有**
