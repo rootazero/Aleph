@@ -95,6 +95,32 @@ task_local! {
     /// [`with_verified_caller_identity`] scope (so every legacy
     /// [`with_caller_identity`] caller reads `None`).
     pub static CALLER_VERIFIED_USER: Option<String>;
+
+    static LOCAL_DESKTOP_OWNER: bool;
+}
+
+/// Scope the same-account Desktop IPC identity after checking the live Core owner.
+#[cfg(any(unix, windows))]
+pub(crate) async fn with_local_desktop_owner<F: std::future::Future>(request: F) -> F::Output {
+    LOCAL_DESKTOP_OWNER.scope(true, request).await
+}
+
+/// Account authorized to manage its own sessions, from a paired credential or local IPC.
+pub(crate) fn current_session_control_user() -> Option<String> {
+    current_caller_verified_user().or_else(|| {
+        use crate::gateway::security::store::OWNER_USER_ID;
+        let desktop = LOCAL_DESKTOP_OWNER
+            .try_with(|bound| *bound)
+            .unwrap_or(false);
+        let user = current_caller_user()?;
+        (desktop
+            && user == OWNER_USER_ID
+            && matches!(
+                current_caller_role().as_deref(),
+                Some("operator" | "member")
+            ))
+        .then_some(user)
+    })
 }
 
 /// The originating connection's role for the current task, or `None` outside a
@@ -530,6 +556,30 @@ mod tests {
             verified_in(Some("root"), Some("u-a"), Some("u-a")).await,
             None
         );
+    }
+
+    #[cfg(any(unix, windows))]
+    #[tokio::test]
+    async fn session_control_accepts_the_bound_desktop_owner() {
+        use crate::gateway::security::store::OWNER_USER_ID;
+        with_caller_identity(
+            Some("operator".into()),
+            Some(OWNER_USER_ID.into()),
+            true,
+            None,
+            async {
+                assert_eq!(current_session_control_user(), None);
+                with_local_desktop_owner(async {
+                    assert_eq!(
+                        current_session_control_user().as_deref(),
+                        Some(OWNER_USER_ID)
+                    );
+                    assert_eq!(current_caller_verified_user(), None);
+                })
+                .await;
+            },
+        )
+        .await;
     }
 
     /// The legacy helper must scope `None` explicitly: a nested legacy scope
