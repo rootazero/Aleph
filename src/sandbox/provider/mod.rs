@@ -1159,6 +1159,7 @@ mod tests {
             let stderr = String::from_utf8(output.stderr).unwrap();
             let child_stderr: Vec<_> = stderr
                 .lines()
+                .map(str::trim_end)
                 .filter(|line| {
                     !(line.starts_with("aleph sandbox-init-windows: AppContainer setup failed (")
                         && line.ends_with("); falling back to restricted-token path"))
