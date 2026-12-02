@@ -944,6 +944,11 @@ impl LoopTool {
         let cadence_changed = cadence.is_some();
         if let Some(cadence) = cadence {
             state = state.with_cadence(cadence);
+            if binding.is_some() {
+                let now = now_ms();
+                state.next_wake_ms =
+                    crate::looping::schedule::next_after(&state.cadence, state.created_at_ms, now);
+            }
             state.task_watch = binding.and_then(|binding| binding.task_watch.clone());
             state.process_watch = binding.and_then(|binding| binding.process_watch.clone());
             state.workflow_watch = binding.and_then(|binding| binding.workflow_watch.clone());

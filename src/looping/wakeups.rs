@@ -481,6 +481,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn pause_reissues_committed_event_without_reusing_a_pending_schedule_permit() {
+        let registry = LoopRegistry::default();
+        let mut state = LoopState::new("session", "check", Cadence::Fixed { interval_ms: 10 }, 100);
+        state.creator_principal = Some("creator".into());
+        state.next_wake_ms = Some(110);
+        let row = registry.try_put(state, None).unwrap().unwrap();
+        let instance = row.state.instance;
+        let before = registry
+            .clock_due("session", instance, 110)
+            .unwrap()
+            .unwrap();
+        let reason = WakeReason::TaskSettled {
+            task_id: "task-1".into(),
+            status: aleph_protocol::loop_wakeups::TaskOutcome::Completed,
+        };
+        registry
+            .store
+            .change("session", |row| {
+                record(row.as_mut().unwrap(), reason.clone());
+            })
+            .unwrap();
+        registry.transition_for("session", instance, LoopStatus::Paused, None);
+        assert!(!registry.admit_wakeup(&before.origin, 111, Some(0)).unwrap());
+        let paused = registry.get("session").unwrap();
+        let replacement = paused.wakeup.unwrap();
+        assert_ne!(before.origin, replacement.origin);
+        assert_eq!(replacement.reasons, vec![reason]);
+        assert_eq!(paused.iterations_used, 0);
+        registry.transition_for("session", instance, LoopStatus::Active, None);
+        assert!(registry
+            .admit_wakeup(&replacement.origin, 112, Some(0))
+            .unwrap());
+    }
+
+    #[test]
     fn one_pending_wake_survives_multiple_due_slots_and_consumes_an_iteration_on_admission() {
         let registry = LoopRegistry::default();
         let mut state = LoopState::new("session", "check", Cadence::Fixed { interval_ms: 10 }, 100);
