@@ -23,7 +23,8 @@
 | `src/browser/` `crates/aleph-cdp/` `src/builtin_tools/browser_tools/` | FL §3.12 | E.9 | `qa/browser_managed/run.sh` · `qa/browser_dual/run.sh`（两个真引擎）——**两套的阶段清单、`ALEPH_QA_DRIVER` 轴、以及每个阶段在证明什么，全见 [`qa/README.md`](../../qa/README.md)；数目和阶段名都不写在这里** —— ⚠️ 理由要说准：`qa/README.md` **同样**没有任何测试或脚本会让它变红，**搬过去买到的不是「可证伪」，是「一份而不是两份」**（判据 §1），而活下来的那一份就躺在脚本旁边。这张表曾因为自己抄了一个数而漂过一次 |
 | `src/mcp/` · `src/hub/` | FL §5.20 §5.24 · [ALEPH_HUB.md](ALEPH_HUB.md) FL §5.21 | E.9 | `qa/plugins/run.sh` |
 | `src/loop_graph/` `src/workflow/` · `src/identity/` | [GRAPH_LAYER.md](GRAPH_LAYER.md) FL §4.12 · [AGENT_IDENTITY.md](AGENT_IDENTITY.md) FL §5.17 | E.3 E.0 | — |
-| `src/config/` `src/diagnostics/` · `src/sandbox/` | FL §5.8 §5.9 §5.10 §5.24 · [SANDBOX.md](SANDBOX.md) · FL §3.15（进程隔离 / process isolation），§3.8（内容安全 / content safety） | E.8 E.3 | — |
+| `src/config/` `src/diagnostics/` | FL §5.8 §5.9 §5.10 §5.24 | E.8 E.3 | — |
+| `src/sandbox/` `crates/aleph-sandbox-provider/` `crates/aleph-sandbox-provider-ipc/` | [SANDBOX.md](SANDBOX.md) · FL §3.7 §3.8 §3.15 · [RELEASE.md](RELEASE.md) | E.7 E.13 E.14 E.15 | [Installed lifecycle](../../qa/sandbox/release_lifecycle.py) · [Gateway cold start and live config](../../qa/sandbox/gateway_startup.py) · [Managed browser](../../qa/browser_managed/run.sh) |
 | `src/orchestrator/` | [AGENT_SYSTEM.md](AGENT_SYSTEM.md) · FL §3.16 · run 的 flow 通道契约（`FlowRequest.event_tx` · `flow_event_channel` · `FlowStreamEvent::Trace`）→ FL §6.13 | E.0 E.4 | — |
 | `src/a2a/` | [A2A.md](A2A.md) · FL §4.15 | E.0 · E.4 · E.9 | `qa/a2a/run.sh gateway <sdk-version>` |
 | `src/agents/` `src/teams/` · `src/tasks/cron/` `src/tasks/heartbeat/` | [MULTI_AGENT_SYSTEM.md](MULTI_AGENT_SYSTEM.md) FL §4.4 §4.5 §4.13a–c（cron/heartbeat 是孪生，共用 `src/tasks/shared/{alert,delivery}.rs`） | E.0 | `qa/teamchat_rooms/run.sh` · `qa/agents_viz/run.sh {claims,panel}`（直播树 = **后台** tracker 的视图，同步 `run` 孩子不发树事件） |
