@@ -97,6 +97,7 @@ def main():
     parser.add_argument('web', type=Path, help='Web assets matching the Core build')
     parser.add_argument('out', type=Path)
     parser.add_argument('--bundled', action='store_true', help='Serve the Core embedded archive')
+    parser.add_argument('--appearance', action='store_true', help='Verify imported and saved Chat companion preferences')
     parser.add_argument('--entry-options', choices=('coexisting', 'retired'),
                         help='Check all four independent root and bookmark opt-out combinations')
     args = parser.parse_args()
@@ -129,7 +130,8 @@ def main():
                 check_local_policy(port)
                 report = subprocess.run(
                     ['node', str(Path(__file__).with_suffix('.cjs'))], check=True,
-                    input=json.dumps({'origin': f'http://127.0.0.1:{port}', 'wasmSha': digest}),
+                    input=json.dumps({'origin': f'http://127.0.0.1:{port}', 'wasmSha': digest,
+                                      'appearance': args.appearance}),
                     capture_output=True, text=True, timeout=90,
                 )
             except subprocess.CalledProcessError as error:

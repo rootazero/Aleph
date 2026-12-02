@@ -327,7 +327,15 @@ impl Density {
     }
 }
 
-/// All five appearance axes the TSX Panel stores.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PixelCompanion {
+    #[default]
+    On,
+    Off,
+}
+
+/// Appearance preferences stored by the Panel.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Appearance {
@@ -336,6 +344,7 @@ pub struct Appearance {
     pub font_scale: FontScale,
     pub roundness: Roundness,
     pub density: Density,
+    pub pixel_companion: PixelCompanion,
 }
 
 /// NSH default corner radius, in rem. Roundness multiplies it.
@@ -464,7 +473,7 @@ mod tests {
         let value = serde_json::to_value(Appearance::default()).unwrap();
         assert_eq!(
             value,
-            json!({"mode":"system","accent":"mauve","fontScale":"default","roundness":"default","density":"compact"})
+            json!({"mode":"system","accent":"mauve","fontScale":"default","roundness":"default","density":"compact","pixelCompanion":"on"})
         );
     }
 

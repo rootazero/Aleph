@@ -810,7 +810,7 @@ impl PanelModel {
         })
     }
 
-    /// Import the five appearance axes shared by the existing browser Panels.
+    /// Import the existing browser Panel's appearance preferences.
     pub fn legacy_browser_prefs(legacy: JsonValue) -> String {
         let read = |key: &str| legacy.get(key).and_then(JsonValue::as_str);
         PanelPrefs {
@@ -820,6 +820,10 @@ impl PanelModel {
                 font_scale: FontScale::from_storage(read("fontScale")),
                 roundness: Roundness::from_storage(read("roundness")),
                 density: Density::from_storage(read("density")),
+                pixel_companion: match read("pixelCompanion") {
+                    Some("off") => prefs::appearance::PixelCompanion::Off,
+                    _ => prefs::appearance::PixelCompanion::On,
+                },
             },
             ..PanelPrefs::default()
         }

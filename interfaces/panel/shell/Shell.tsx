@@ -646,7 +646,8 @@ function ModuleSlot(props: {
     case "aleph:sessions":
       return <Sessions sdk={sdk} />;
     case "aleph:chat":
-      return <Chat sdk={sdk} setReaderMode={props.setReaderMode} />;
+      return <Chat sdk={sdk} setReaderMode={props.setReaderMode}
+        showPixelCompanion={() => props.appearance()?.pixelCompanion !== "off"} />;
     case "aleph:agents":
       return <Agents sdk={sdk} />;
     case "aleph:teams":

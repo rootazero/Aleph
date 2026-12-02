@@ -88,6 +88,14 @@ const AXES: Axis[] = [
     ],
   },
   {
+    axis: "pixelCompanion",
+    title: "Pixel companion",
+    options: [
+      { value: "on", label: "Show" },
+      { value: "off", label: "Hide" },
+    ],
+  },
+  {
     axis: "density",
     title: "Density",
     options: [
