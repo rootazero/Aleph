@@ -11,6 +11,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 import tomllib
 from drive import (
@@ -81,6 +82,19 @@ class RunnerTests(unittest.TestCase):
         self.assertNotIn('mcp_provider', config)
         self.assertEqual(config['unified_tools']['mcp'][SERVER_ID], fixture_config(self.root))
         self.assertIn(ECHO, config['mcp_server']['expose'])
+
+    def test_provider_tree_requires_guardian_parent_of_stdio(self):
+        provider = self.root / 'release' / 'aleph-mcp-provider'
+        fixture_args = '\0'.join([fixture_config(self.root)['command'], *fixture_config(self.root)['args'], ''])
+        table = {11: (1, 'gateway', '/aleph-server', ''),
+                 12: (11, 'provider', str(provider), f'{provider}\0--stdio\0'),
+                 13: (12, 'guardian', str(provider), f'{provider}\0--internal-stdio-supervisor\0'),
+                 14: (13, 'stdio', '/usr/bin/python3', fixture_args)}
+        with patch('drive.process_table', return_value=table):
+            tree = Tree(self.root, 11, [provider])
+            self.assertEqual(set(tree.owned(provider)), {12, 13, 14})
+            table[14] = (12, 'stdio', '/usr/bin/python3', fixture_args)
+            self.assertIsNone(tree.owned(provider))
 
     def test_real_stdio_mock_with_resource_prompt_and_held_call(self):
         fixture = fixture_config(self.root)
