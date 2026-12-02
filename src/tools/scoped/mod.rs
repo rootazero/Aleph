@@ -687,16 +687,33 @@ impl ToolService for ScopedToolService {
         if !self.is_allowed(name) {
             return ConcurrencyClaim::global();
         }
-        if self.canonical_registry.is_some()
-            && !self.inner.is_request_local(name)
-            && !resolved.is_some_and(is_descriptorless_plugin_compat)
-        {
-            // Scheduling precedes dispatch's live generation capture. Neither a
-            // stale request projection nor a fresh lookup can pin that future
-            // invocation atomically here. Intentionally sacrifice canonical
-            // batch throughput (even reads) for hot-replacement safety; only
-            // dispatch's captured handler may supply per-input admission.
-            return ConcurrencyClaim::global();
+        if let Some(registry) = &self.canonical_registry {
+            if !self.inner.is_request_local(name)
+                && !resolved.is_some_and(is_descriptorless_plugin_compat)
+            {
+                // Scheduling cannot pin the generation dispatch will capture, so
+                // the live handler's claim here only groups the batch. Dispatch
+                // re-checks it against the captured handler and the final input
+                // (`concurrency::scheduled_claim`) and refuses a call whose claim
+                // changed, so neither a replacement nor a hook rewrite can widen
+                // a parallel call. MCP handlers are rebound to the request's
+                // servers at dispatch, so their claim is not known here.
+                let target = if self.live_builtin_allowlist.contains(&name) {
+                    Some((name, &crate::tools::service::ToolSource::Builtin))
+                } else {
+                    resolved
+                        .and_then(|projection| projection.capability_descriptor())
+                        .map(|descriptor| (descriptor.name.as_str(), &descriptor.source))
+                };
+                let claim = target.and_then(|(projected, source)| {
+                    let lease = registry.capture_entry(projected)?;
+                    let entry = lease.entry();
+                    (&entry.descriptor.source == source
+                        && !matches!(source, crate::tools::service::ToolSource::Mcp { .. }))
+                    .then(|| entry.handler.concurrency_claim(input))
+                });
+                return claim.unwrap_or_else(ConcurrencyClaim::global);
+            }
         }
         // Approval gates (confirm / permission-Ask / tier-argument / operator /
         // hook-Ask) no longer force `Global`. They used to, because the
