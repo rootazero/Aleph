@@ -17,6 +17,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "memory"))
 from graph_provider_lifecycle import (  # noqa: E402
     Gateway, HOST, Model, configure, connect, socket_port, websockets,
 )
+from run import pairing_ticket  # noqa: E402
 
 
 class WakeupModel(Model):
@@ -112,7 +113,11 @@ async def gateway(server, root, env, port, label, *, desktop_endpoint=None, abru
             connection = await connect_fixture_tls(process, root, port) if tls else await connect(process, port)
             async with connection as socket:
                 rpc = Gateway(socket)
-                await rpc.result("connect", {"client_type": "cli"})
+                ticket = await asyncio.to_thread(pairing_ticket, server, root, env)
+                await rpc.result("connect", {
+                    "client_type": "cli", "bootstrap_ticket": ticket,
+                    "device_id": f"qa-loop-{uuid.uuid4()}", "device_name": "Loop QA",
+                })
                 yield rpc
                 if not abrupt:
                     await rpc.result("daemon.shutdown")
