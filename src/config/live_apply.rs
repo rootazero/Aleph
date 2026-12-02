@@ -888,6 +888,14 @@ mod tests {
         let live_apply_src = strip_comment_lines(&production_prefix(
             &std::fs::read_to_string(root.join("src/config/live_apply.rs")).expect("live_apply.rs"),
         ));
+        let behavior_needs_no_handle = live_apply_src
+            .lines()
+            .filter_map(|line| line.trim().strip_suffix("=> true,"))
+            .any(|patterns| {
+                patterns
+                    .split('|')
+                    .any(|pattern| pattern.trim() == "\"behavior\"")
+            });
 
         let mut files: Vec<std::path::PathBuf> = Vec::new();
         let mut stack = vec![handlers.clone()];
@@ -954,7 +962,9 @@ mod tests {
                 // re-reads `output_mode` from the shared `Config`. Derived from
                 // that arm's source, so giving `behavior` a real handle turns
                 // this red and forces `behavior_config` to be wired.
-                if name == "behavior_config.rs" && live_apply_src.contains("\"behavior\" => true,")
+                if name == "behavior_config.rs"
+                    && *section == "behavior"
+                    && behavior_needs_no_handle
                 {
                     continue;
                 }

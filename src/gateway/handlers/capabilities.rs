@@ -559,7 +559,11 @@ mod tests {
                         "fingerprint": hex::encode(Sha256::digest(canonical_schema_bytes(reflected_schema))),
                     },
                     "lifetime": "Runtime",
-                    "facets": {"callable": true, "external_effect": false},
+                    "facets": {
+                        "callable": true,
+                        "external_effect": false,
+                        "provider_lifecycle": false,
+                    },
                 })
             );
             assert_eq!(body["cursor"], expected_cursor);
