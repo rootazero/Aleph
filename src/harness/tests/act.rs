@@ -4345,20 +4345,49 @@ async fn close_out(session: &FaultSession) -> Vec<String> {
         .collect()
 }
 
+/// Whether the closings carry the turn of the reply whose calls they close,
+/// while the verdict message has a turn of its own.
+async fn closings_keep_the_reply_turn(session: &FaultSession) -> bool {
+    let log = session.log().await;
+    let reply_turn = log.iter().find_map(|event| match event {
+        SessionEvent::AssistantMessage { turn_id, .. } => Some(*turn_id),
+        _ => None,
+    });
+    let message_turn = log.iter().find_map(|event| match event {
+        SessionEvent::UserMessage {
+            turn_id,
+            synthetic: true,
+            ..
+        } => Some(*turn_id),
+        _ => None,
+    });
+    let closing_turns: Vec<_> = log
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::ToolError { turn_id, .. } => Some(*turn_id),
+            _ => None,
+        })
+        .collect();
+    closing_turns.len() == 2
+        && closing_turns.iter().all(|turn| Some(*turn) == reply_turn)
+        && message_turn.is_some()
+        && message_turn != reply_turn
+}
+
 #[tokio::test]
 async fn halt_close_out_lands_in_one_batch() {
     let session = FaultSession::new(|_| false).await;
-    verdict_turn(&session, true)
-        .await
-        .0
-        .expect("a halted turn ends cleanly");
+    let (result, _) = verdict_turn(&session, true).await;
+    assert_eq!(result.expect("a halted turn ends cleanly"), TurnState::Done);
     assert_eq!(
         close_out(&session).await,
         ["[stop hook halt] policy stop", "c1", "c2"]
     );
+    assert!(closings_keep_the_reply_turn(&session).await);
 
     let session = FaultSession::new(closing_of_c2).await;
-    let _ = verdict_turn(&session, true).await;
+    let (result, _) = verdict_turn(&session, true).await;
+    assert!(result.is_err(), "a refused close-out is reported");
     assert_eq!(
         close_out(&session).await,
         Vec::<String>::new(),
@@ -4369,17 +4398,20 @@ async fn halt_close_out_lands_in_one_batch() {
 #[tokio::test]
 async fn veto_close_out_lands_in_one_batch() {
     let session = FaultSession::new(|_| false).await;
-    verdict_turn(&session, false)
-        .await
-        .0
-        .expect("a vetoed turn continues");
+    let (result, _) = verdict_turn(&session, false).await;
+    assert_eq!(
+        result.expect("a vetoed turn continues"),
+        TurnState::Continue
+    );
     assert_eq!(
         close_out(&session).await,
         ["[verifier veto] keep going", "c1", "c2"]
     );
+    assert!(closings_keep_the_reply_turn(&session).await);
 
     let session = FaultSession::new(closing_of_c2).await;
-    let _ = verdict_turn(&session, false).await;
+    let (result, _) = verdict_turn(&session, false).await;
+    assert!(result.is_err(), "a refused close-out is reported");
     assert_eq!(
         close_out(&session).await,
         Vec::<String>::new(),
