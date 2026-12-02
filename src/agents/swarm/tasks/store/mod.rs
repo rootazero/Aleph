@@ -216,6 +216,14 @@ impl CoordTaskStore for SqliteCoordTaskStore {
         crud::create_task(self, input).await
     }
 
+    async fn create_workflow_tasks(
+        &self,
+        run_id: &str,
+        tasks: Vec<NewCoordTask>,
+    ) -> crate::error::Result<Vec<CoordTask>> {
+        crud::create_workflow_tasks(self, run_id, tasks).await
+    }
+
     async fn get_task(&self, id: &str) -> crate::error::Result<Option<CoordTask>> {
         crud::get_task(self, id).await
     }
