@@ -37,7 +37,7 @@ const DASHBOARD_ROUTES = new Map([
   ["#/dashboard/usage", "usage"],
 ]);
 const SECTION_ROUTES = new Map([...DASHBOARD_ROUTES].map(([path, section]) => [section, path]));
-const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "plugins"];
+const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "security", "channels", "plugins"];
 const SETTINGS_ROUTES = new Map(SETTINGS_SECTIONS.map((section) => [
   section === "all" ? "#/settings" : `#/settings/${section}`, section,
 ]));
@@ -247,7 +247,7 @@ export async function createHost(player, env = globalThis) {
     }
     if (location.hash === "#/more" || location.hash === "#/more/") return { overlay: "more" };
     if (location.hash === "#/more/alerts") return { overlay: "alerts" };
-    const settings = SETTINGS_ROUTES.get(location.hash);
+    const settings = SETTINGS_ROUTES.get(location.hash) ?? /^#\/settings\/(channels\/[a-z0-9_]+)$/.exec(location.hash)?.[1];
     if (settings) return { settings };
     const section = DASHBOARD_ROUTES.get(location.hash);
     if (section) return { section };
@@ -713,7 +713,7 @@ export async function createHost(player, env = globalThis) {
             return Promise.resolve({ result: null });
           }
           if (data?.settings !== undefined) {
-            const path = SETTINGS_PATHS.get(data.settings);
+            const path = SETTINGS_PATHS.get(data.settings) ?? (/^channels\/[a-z0-9_]+$/.test(data.settings) ? `#/settings/${data.settings}` : null);
             if (!path) return Promise.resolve(failure(INVALID_PARAMS, "unknown Web Panel settings section"));
             env.history?.[data.replace === true ? "replaceState" : "pushState"]?.(null, "", path);
             player.hostEvent("aleph.route.changed", { settings: data.settings });

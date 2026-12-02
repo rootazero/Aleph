@@ -253,6 +253,26 @@ pub(in crate::gateway::server) fn routes(
             ("/chat/", "/v1/panel/#/chat"),
             ("/dashboard", "/v1/panel/#/dashboard/overview"),
             ("/dashboard/", "/v1/panel/#/dashboard/overview"),
+            ("/dashboard/overview", "/v1/panel/#/dashboard/overview"),
+            ("/dashboard/subagents", "/v1/panel/#/dashboard/subagents"),
+            ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
+            ("/dashboard/tasks", "/v1/panel/#/dashboard/tasks"),
+            ("/chat/history", "/v1/panel/#/chat/history"),
+            ("/terminal", "/v1/panel/#/terminal"),
+            ("/terminal/", "/v1/panel/#/terminal"),
+            ("/memory", "/v1/panel/#/memory"),
+            ("/memory/", "/v1/panel/#/memory"),
+            ("/extensions", "/v1/panel/#/extensions"),
+            ("/extensions/", "/v1/panel/#/extensions"),
+            ("/more", "/v1/panel/#/more"),
+            ("/more/", "/v1/panel/#/more"),
+            ("/more/alerts", "/v1/panel/#/more/alerts"),
+            ("/more/alerts/", "/v1/panel/#/more/alerts"),
+            ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
+            ("/dashboard/runtimes", "/v1/panel/#/dashboard/runtimes"),
+            ("/dashboard/trace", "/v1/panel/#/dashboard/trace"),
+            ("/dashboard/usage", "/v1/panel/#/dashboard/usage"),
+            ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
             ("/agents", "/v1/panel/#/agents"),
             ("/agents/", "/v1/panel/#/agents"),
             ("/teams", "/v1/panel/#/teams"),
@@ -261,36 +281,6 @@ pub(in crate::gateway::server) fn routes(
             ("/projects/", "/v1/panel/#/projects"),
             ("/settings", "/v1/panel/#/settings"),
             ("/settings/", "/v1/panel/#/settings"),
-            ("/dashboard/overview", "/v1/panel/#/dashboard/overview"),
-            ("/dashboard/subagents", "/v1/panel/#/dashboard/subagents"),
-            ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
-            ("/dashboard/tasks", "/v1/panel/#/dashboard/tasks"),
-            ("/chat/history", "/v1/panel/#/chat/history"),
-            ("/terminal", "/v1/panel/#/terminal"),
-            ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
-            ("/dashboard/runtimes", "/v1/panel/#/dashboard/runtimes"),
-            ("/dashboard/trace", "/v1/panel/#/dashboard/trace"),
-            ("/dashboard/usage", "/v1/panel/#/dashboard/usage"),
-            ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
-            ("/more", "/v1/panel/#/more"),
-            ("/more/", "/v1/panel/#/more"),
-            ("/more/alerts", "/v1/panel/#/more/alerts"),
-            ("/more/alerts/", "/v1/panel/#/more/alerts"),
-            ("/extensions", "/v1/panel/#/extensions"),
-            ("/extensions/", "/v1/panel/#/extensions"),
-            ("/settings/plugins", "/v1/panel/#/settings/plugins"),
-            ("/settings/plugins/", "/v1/panel/#/settings/plugins"),
-            ("/settings/appearance", "/v1/panel/#/settings/appearance"),
-            ("/settings/behavior", "/v1/panel/#/settings/behavior"),
-            ("/settings/providers", "/v1/panel/#/settings/providers"),
-            (
-                "/settings/embedding-providers",
-                "/v1/panel/#/settings/embedding-providers",
-            ),
-            ("/settings/execution", "/v1/panel/#/settings/execution"),
-            ("/settings/sessions", "/v1/panel/#/settings/sessions"),
-            ("/settings/skills", "/v1/panel/#/settings/skills"),
-            ("/settings/memory", "/v1/panel/#/settings/memory"),
             ("/settings/general", "/v1/panel/#/settings/general"),
             ("/settings/general/", "/v1/panel/#/settings/general"),
             ("/settings/browser", "/v1/panel/#/settings/browser"),
@@ -303,14 +293,31 @@ pub(in crate::gateway::server) fn routes(
             ("/settings/mcp/", "/v1/panel/#/settings/mcp"),
             ("/settings/acp", "/v1/panel/#/settings/acp"),
             ("/settings/acp/", "/v1/panel/#/settings/acp"),
-            ("/settings/search", "/v1/panel/#/settings/search"),
-            ("/settings/search/", "/v1/panel/#/settings/search"),
-            ("/settings/reranking-providers", "/v1/panel/#/settings/reranking-providers"),
-            ("/settings/reranking-providers/", "/v1/panel/#/settings/reranking-providers"),
-            ("/settings/generation-providers", "/v1/panel/#/settings/generation-providers"),
-            ("/settings/generation-providers/", "/v1/panel/#/settings/generation-providers"),
+            ("/settings/security", "/v1/panel/#/settings/security"),
+            ("/settings/security/", "/v1/panel/#/settings/security"),
+            ("/settings/channels", "/v1/panel/#/settings/channels"),
+            ("/settings/channels/", "/v1/panel/#/settings/channels"),
             ("/settings/policies", "/v1/panel/#/settings/policies"),
             ("/settings/policies/", "/v1/panel/#/settings/policies"),
+            ("/settings/generation-providers", "/v1/panel/#/settings/generation-providers"),
+            ("/settings/generation-providers/", "/v1/panel/#/settings/generation-providers"),
+            ("/settings/reranking-providers", "/v1/panel/#/settings/reranking-providers"),
+            ("/settings/reranking-providers/", "/v1/panel/#/settings/reranking-providers"),
+            ("/settings/search", "/v1/panel/#/settings/search"),
+            ("/settings/search/", "/v1/panel/#/settings/search"),
+            ("/settings/appearance", "/v1/panel/#/settings/appearance"),
+            ("/settings/behavior", "/v1/panel/#/settings/behavior"),
+            ("/settings/providers", "/v1/panel/#/settings/providers"),
+            (
+                "/settings/embedding-providers",
+                "/v1/panel/#/settings/embedding-providers",
+            ),
+            ("/settings/execution", "/v1/panel/#/settings/execution"),
+            ("/settings/sessions", "/v1/panel/#/settings/sessions"),
+            ("/settings/skills", "/v1/panel/#/settings/skills"),
+            ("/settings/memory", "/v1/panel/#/settings/memory"),
+            ("/settings/plugins", "/v1/panel/#/settings/plugins"),
+            ("/settings/plugins/", "/v1/panel/#/settings/plugins"),
         ] {
             bookmarks =
                 bookmarks.route(path, get(move |query| redirect_panel_entry(query, destination)));
@@ -318,6 +325,8 @@ pub(in crate::gateway::server) fn routes(
         router.merge(
             bookmarks
                 .route("/panel/{plugin}/{tab}", get(redirect_community_entry))
+                .route("/settings/channels/{platform}", get(redirect_channel_entry))
+                .route("/settings/channels/{platform}/", get(redirect_channel_entry))
                 .route_layer(crate::gateway::middleware::RedactQueryLayer::new()),
         )
     } else {
@@ -327,6 +336,16 @@ pub(in crate::gateway::server) fn routes(
         (gateway, native_tls, plaintext_loopback),
         require_web_transport,
     ))
+}
+
+async fn redirect_channel_entry(
+    axum::extract::Path(platform): axum::extract::Path<String>,
+    query: Option<Extension<crate::gateway::middleware::redact_query::RedactedQuery>>,
+) -> Response {
+    if shared_ui_logic::channels::ChannelDefinition::find(&platform).is_none() {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    redirect_panel_entry(query, &format!("/v1/panel/#/settings/channels/{platform}")).await
 }
 
 async fn redirect_community_entry(
@@ -524,7 +543,9 @@ async fn bundled_panel_file(path: &str) -> Response {
 
 /// Static TSX Panel package at the same HTTPS origin as Web v1.
 fn panel_routes(dir: Option<&Path>) -> Router {
-    let router = Router::new().route("/viewer/browser", get(viewer_panel_entry));
+    let router = Router::new()
+        .route("/viewer/browser", get(viewer_panel_entry))
+        .route_layer(crate::gateway::middleware::RedactQueryLayer::new());
     let router = if let Some(dir) = dir {
         router
             .route_service(

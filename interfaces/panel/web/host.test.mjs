@@ -501,6 +501,13 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: {
     module: "aleph:projects",
   } });
+  for (const module of ["agents", "teams"]) {
+    env.location.hash = `#/${module}`;
+    listeners.get("popstate")();
+    const route = { module: `aleph:${module}` };
+    assert.deepEqual(await host.call("aleph.initialRoute", null), route);
+    assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: route });
+  }
   env.location.hash = "#/terminal";
   listeners.get("popstate")();
   assert.deepEqual(await host.call("aleph.initialRoute", null), { module: "aleph:terminal" });
@@ -513,27 +520,20 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
   assert.equal(env.location.hash, "#/chat");
   assert.deepEqual(await host.call("aleph.initialRoute", null), { module: "aleph:chat" });
   assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { module: "aleph:chat" } });
-  for (const module of ["agents", "teams"]) {
-    env.location.hash = `#/${module}`;
-    listeners.get("popstate")();
-    const route = { module: `aleph:${module}` };
-    assert.deepEqual(await host.call("aleph.initialRoute", null), route);
-    assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: route });
-  }
-  for (const settings of ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "plugins"]) {
+  for (const settings of ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "security", "channels", "channels/voice_call", "plugins"]) {
     const hash = settings === "all" ? "#/settings" : `#/settings/${settings}`;
     assert.deepEqual(await host.call("aleph.navigate", { settings }), { result: null });
     assert.equal(env.location.hash, hash);
     listeners.get("popstate")();
     assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: { settings } });
   }
-  assert.deepEqual(await host.call("aleph.navigate", { settings: "security" }), {
+  assert.deepEqual(await host.call("aleph.navigate", { settings: "unknown" }), {
     error: { code: -32602, message: "unknown Web Panel settings section" },
   });
   env.location.hash = "";
   const ordinary = await createHost(player, env);
   assert.equal(await ordinary.call("aleph.initialRoute", null), null);
-  for (const hash of ["#/unknown", "#/settings/security", "#/settings/appearance/", "#/dashboard/logs?lines=500", "#/dashboard/logs/", "#/dashboard/%6cogs", "#%2Fdashboard%2Flogs"]) {
+  for (const hash of ["#/unknown", "#/settings/unknown", "#/settings/appearance/", "#/dashboard/logs?lines=500", "#/dashboard/logs/", "#/dashboard/%6cogs", "#%2Fdashboard%2Flogs"]) {
     env.location.hash = hash;
     const other = await createHost(player, env);
     assert.deepEqual(await other.call("aleph.initialRoute", null), { section: "overview" }, hash);
