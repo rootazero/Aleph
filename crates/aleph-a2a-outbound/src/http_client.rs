@@ -4,17 +4,17 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use futures::Stream;
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde::Deserialize;
+use serde_json::{Value, json};
 use url::Url;
 
 use crate::sse_stream::{parse_sse_frames, parse_sse_response};
 use aleph_a2a_wire::protocol::{decode_stream_result, decode_task, discover_urls, resolve_card};
-use aleph_a2a_wire::{
-    append_path, http_url, legacy_endpoint, A2AResult, ResolvedEndpoint, RpcProtocol,
-};
 use aleph_a2a_wire::{A2AError, A2AMessage, A2ATask, AgentCard, UpdateEvent};
-use aleph_ssrf_connect::{validate_url_with_pinned, SsrfPolicy};
+use aleph_a2a_wire::{
+    A2AResult, ResolvedEndpoint, RpcProtocol, append_path, http_url, legacy_endpoint,
+};
+use aleph_ssrf_connect::{SsrfPolicy, validate_url_with_pinned};
 
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
 const STREAM_IDLE_TIMEOUT: Duration = Duration::from_secs(90);
@@ -37,13 +37,7 @@ pub struct A2AClient {
     policy: SsrfPolicy,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DeliveryStatus {
-    NotSent,
-    Unknown,
-    ResponseReceived,
-}
+pub use aleph_a2a_wire::DeliveryStatus;
 
 #[derive(Debug, thiserror::Error)]
 #[error("{error}")]
@@ -336,6 +330,59 @@ impl A2AClient {
             endpoint,
             timeout: self.timeout,
         })
+    }
+
+    /// Retrieve an existing task on the exact endpoint used to submit it.
+    pub async fn get_task(&self, task_id: &str) -> A2AResult<A2ATask> {
+        self.task_rpc(task_id, false).await
+    }
+
+    /// Request remote cancellation using the original endpoint and credentials.
+    pub async fn cancel_task(&self, task_id: &str) -> A2AResult<A2ATask> {
+        self.task_rpc(task_id, true).await
+    }
+
+    async fn task_rpc(&self, task_id: &str, cancel: bool) -> A2AResult<A2ATask> {
+        let endpoint = self.endpoint.as_ref().ok_or_else(|| {
+            A2AError::AgentUnreachable("A2A registration has no resolved endpoint".into())
+        })?;
+        let url = endpoint.url();
+        let client = self.client_for_url(url).await?;
+        let protocol = endpoint.protocol();
+        let method = match (protocol, cancel) {
+            (RpcProtocol::V1, true) => "CancelTask",
+            (RpcProtocol::V1, false) => "GetTask",
+            (_, true) => "tasks/cancel",
+            (_, false) => "tasks/get",
+        };
+        let id = uuid::Uuid::new_v4().to_string();
+        let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": {"id": task_id}});
+        let mut request = self
+            .request_auth(client.post(url.clone()), url)?
+            .json(&body)
+            .timeout(self.timeout);
+        if protocol == RpcProtocol::V1 {
+            request = request.header("A2A-Version", "1.0");
+        }
+        let response = request.send().await.map_err(transport_error)?;
+        if !response.status().is_success() {
+            return Err(A2AError::AgentUnreachable(format!(
+                "A2A task RPC returned HTTP {}",
+                response.status()
+            )));
+        }
+        let bytes = read_stream_rejection(response)
+            .await
+            .map_err(|error| error.error)?;
+        let result =
+            rpc_result(protocol, &bytes, Some(&id), self.timeout).map_err(|error| error.error)?;
+        let task = decode_task(protocol, result)?;
+        if task.id != task_id {
+            return Err(A2AError::InvalidRequest(
+                "A2A task reply did not match the requested task".into(),
+            ));
+        }
+        Ok(task)
     }
 
     /// Send once using the explicitly chosen legacy unary API.

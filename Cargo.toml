@@ -11,6 +11,7 @@ members = [
     "desktop/windows",
     "desktop/nsh-shell",
     "crates/aleph-a2a-outbound",
+    "crates/aleph-a2a-provider",
     "crates/aleph-a2a-wire",
     "crates/aleph-computer-use-provider",
     "crates/aleph-ssrf-connect",
@@ -207,7 +208,6 @@ serde_ignored = "0.1"
 similar = { version = "3", default-features = false, features = ["std", "text"] }
 thiserror = "2.0"
 aleph-protocol = { path = "shared/protocol" }
-aleph-a2a-outbound = { path = "crates/aleph-a2a-outbound" }
 aleph-a2a-wire = { path = "crates/aleph-a2a-wire" }
 aleph-ssrf-connect = { path = "crates/aleph-ssrf-connect" }
 # Reuse the shared voice sample-clock controller and transcript presentation logic.

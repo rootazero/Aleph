@@ -102,10 +102,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-a2a-provider"
+version = "0.1.0"
+dependencies = [
+ "aleph-a2a-outbound",
+ "aleph-a2a-wire",
+ "aleph-protocol",
+ "aleph-ssrf-connect",
+ "futures",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "aleph-a2a-wire"
 version = "26.9.1"
 dependencies = [
  "chrono",
+ "futures",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
