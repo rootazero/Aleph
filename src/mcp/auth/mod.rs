@@ -73,18 +73,11 @@ async fn bearer_token(server: &str, server_url: &str, force_refresh: bool) -> Op
     }
 
     let refresh_token = tokens.refresh_token.as_deref()?;
-    let client_id = entry.client_info?.client_id;
     let provider = OAuthProvider::new(storage, server, server_url, "").ok()?;
     let metadata = provider.discover_metadata().await.ok()?;
-    if !force_refresh {
-        return provider
-            .ensure_valid_token(&metadata, &client_id)
-            .await
-            .ok()?
-            .map(|tokens| tokens.access_token);
-    }
+    let client = provider.check_client_issuer(entry.client_info, &metadata)?;
     match provider
-        .refresh_token_with(&metadata, &client_id, refresh_token)
+        .refresh_token_with(&metadata, &client.client_id, refresh_token)
         .await
     {
         Ok(tokens) => Some(tokens.access_token),

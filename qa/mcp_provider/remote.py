@@ -101,7 +101,7 @@ class RemoteFixture(BaseHTTPRequestHandler):
             self.json_reply(200, response)
 
 
-def plant(root, gateway_port, provider, origin):
+def plant(root, gateway_port, provider, origin, *, issuer=None):
     configure(root, gateway_port, provider, outbound_fixture=False, expose=[TOOL])
     definition = root / 'home/.aleph/mcp_config.json'
     definition.write_text(json.dumps({'version': 1, 'servers': {SERVER: {
@@ -113,19 +113,20 @@ def plant(root, gateway_port, provider, origin):
     credentials.parent.mkdir(parents=True)
     credentials.write_text(json.dumps({'entries': {SERVER: {
         'tokens': {'access_token': OLD_ACCESS, 'refresh_token': REFRESH},
-        'client_info': {'client_id': CLIENT, 'issuer': origin},
+        'client_info': {'client_id': CLIENT, 'issuer': issuer or origin},
     }}}))
     credentials.chmod(0o600)
     return credentials
 
 
-async def run(root, gateway_binary, provider_binary, fixture):
+async def run(root, gateway_binary, provider_binary, fixture, *, issuer_changed=False):
     server = stage_gateway(gateway_binary, root / 'install')
     provider_root = root / 'install/aleph-providers/mcp'
     provider = stage_provider(provider_binary, provider_root)
     (provider_root / 'default-revision').write_text(provider.parent.name + '\n')
     port = free_port()
-    row = plant(root, port, provider, fixture.origin)
+    issuer = fixture.origin + '/previous-issuer' if issuer_changed else None
+    row = plant(root, port, provider, fixture.origin, issuer=issuer)
     async with gateway(root, server, port, 'gateway.log') as pid:
         tree = Tree(root, pid, [provider])
         async with connected(HOST, port, {'client_type': 'cli'}) as owner:
@@ -133,24 +134,38 @@ async def run(root, gateway_binary, provider_binary, fixture):
             check(not fixture.receipts and tree.cold(), 'passive start contacted remote fixture')
             await start(owner, provider)
             client = await Mcp(port).open()
-            marker = 'qa-http-event-stream'
-            reply = await client.invoke(TOOL, {'marker': marker})
-            check(not reply.get('isError') and LABEL in tool_text(reply) and marker in tool_text(reply), reply)
-            await client.close()
+            try:
+                if issuer_changed:
+                    check(TOOL not in await client.tools(), 'connection with a different issuer was published')
+                else:
+                    marker = 'qa-http-event-stream'
+                    reply = await client.invoke(TOOL, {'marker': marker})
+                    check(not reply.get('isError') and LABEL in tool_text(reply) and marker in tool_text(reply), reply)
+            finally:
+                await client.close()
             receipts = fixture.receipts.copy()
-            required = ['rejected-old-bearer', 'oauth-metadata', 'oauth-refresh', 'initialize', 'tools/call']
-            check(all(receipts.count(step) == 1 for step in required), ('remote receipts', receipts))
-            check([receipts.index(step) for step in required] == sorted(receipts.index(step) for step in required),
-                  ('remote action order', receipts))
             tokens = json.loads(row.read_text())['entries'][SERVER]['tokens']
-            check(tokens['access_token'] == NEW_ACCESS and tokens['refresh_token'] == REFRESH,
-                  'rotated credentials did not persist in Core storage')
+            if issuer_changed:
+                check('rejected-old-bearer' in receipts and 'oauth-metadata' in receipts, receipts)
+                check('oauth-refresh' not in receipts and 'tools/call' not in receipts, receipts)
+                check(tokens['access_token'] == OLD_ACCESS and tokens['refresh_token'] == REFRESH,
+                      'credentials changed after rejecting issuer rotation')
+            else:
+                required = ['rejected-old-bearer', 'oauth-metadata', 'oauth-refresh', 'initialize', 'tools/call']
+                check(all(receipts.count(step) == 1 for step in required), ('remote receipts', receipts))
+                check([receipts.index(step) for step in required] == sorted(receipts.index(step) for step in required),
+                      ('remote action order', receipts))
+                check(tokens['access_token'] == NEW_ACCESS and tokens['refresh_token'] == REFRESH,
+                      'rotated credentials did not persist in Core storage')
             _, processes, stdio = tree.snapshot()
             check(len(processes) == 1 and not stdio, 'HTTP connection unexpectedly used stdio')
             stopped = await owner.result('mcp_config.provider_stop')
             check(stopped['state'] == 'stopped' and not stopped['error'], stopped)
             await eventually(lambda: tree.settled(processes), 'remote Provider process survived stop')
-    report('outbound_http_oauth', credential_refreshes=1, sse_tool_reply=True, reaped_pids=sorted(processes))
+    if issuer_changed:
+        report('outbound_oauth_issuer_changed', credential_refreshes=0, reaped_pids=sorted(processes))
+    else:
+        report('outbound_http_oauth', credential_refreshes=1, sse_tool_reply=True, reaped_pids=sorted(processes))
 
 
 def main():
@@ -189,11 +204,17 @@ def main():
         thread = threading.Thread(target=fixture.serve_forever, daemon=True)
         thread.start()
         try:
-            asyncio.run(run(root, args.gateway, args.provider, fixture))
+            for label, issuer_changed in (('same-issuer', False), ('changed-issuer', True)):
+                case = root / label
+                case.mkdir(mode=0o700)
+                fixture.receipts.clear()
+                try:
+                    asyncio.run(run(case, args.gateway, args.provider, fixture, issuer_changed=issuer_changed))
+                finally:
+                    (case / 'remote-receipts.json').write_text(json.dumps(fixture.receipts) + '\n')
         finally:
             fixture.shutdown()
             thread.join()
-            (root / 'remote-receipts.json').write_text(json.dumps(fixture.receipts) + '\n')
 
 
 if __name__ == '__main__':
