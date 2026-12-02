@@ -56,6 +56,7 @@ function Set-InstallFile($Stage, $Destination) {
 
 $repo = if ($env:ALEPH_REPO) { $env:ALEPH_REPO } else { 'rootazero/Aleph' }
 $tag = if ($env:ALEPH_VERSION) { $env:ALEPH_VERSION } else { 'latest' }
+$explicitTag = $tag -ne 'latest'
 if ($env:PROCESSOR_ARCHITECTURE -ne 'AMD64') {
     throw "Unsupported architecture: $env:PROCESSOR_ARCHITECTURE (the standalone release ships x86_64)"
 }
@@ -117,8 +118,29 @@ try {
         $lastKind = $position
         $companions += @{ Kind = $kind; Protocol = $protocol; Entry = $entry }
     }
-    if ($companions[0].Kind -cne 'terminal' -or 'webhook' -cnotin $companions.Kind -or $companions[-1].Kind -cne 'mcp') {
-        throw "Missing terminal, webhook, or MCP checksum entry for $tag"
+    if ($companions[0].Kind -cne 'terminal' -or 'webhook' -cnotin $companions.Kind) {
+        throw "Missing terminal or webhook checksum entry for $tag"
+    }
+    if ($companions[-1].Kind -cne 'mcp') {
+        if (-not $explicitTag) { throw 'Latest release metadata is missing the MCP checksum entry' }
+        $sourceUri = "https://raw.githubusercontent.com/$repo/$tag/crates/aleph-mcp-provider-ipc/src/lib.rs"
+        try {
+            $sourceText = (Invoke-WebRequest -UseBasicParsing -Uri $sourceUri).Content
+        } catch {
+            $statusCode = if ($_.Exception.Response) { [int]$_.Exception.Response.StatusCode } else { 0 }
+            if ($statusCode -eq 404) {
+                $sourceText = $null
+            } else {
+                throw "Could not inspect MCP IPC source at pinned release $tag (HTTP $statusCode): $($_.Exception.Message)"
+            }
+        }
+        if ($null -ne $sourceText) {
+            if ($sourceText -notmatch '(?m)^pub const PROTOCOL_VERSION: u16 = [1-9][0-9]*;$' -or
+                $sourceText -notmatch 'pub const PROVIDER_ID: &str = "aleph-mcp-provider";') {
+                throw "Unrecognized MCP IPC source at pinned release $tag"
+            }
+            throw "Pinned release $tag has MCP source but omits its checksum entry"
+        }
     }
     Invoke-WebRequest -UseBasicParsing -Uri "$base/$serverAsset" -OutFile $stageServer
     Assert-Digest $stageServer $serverHash
