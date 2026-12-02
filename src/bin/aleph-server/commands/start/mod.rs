@@ -470,6 +470,21 @@ async fn start_server_body(
             browser_provider.clone(),
         ),
     );
+    let voice_provider = Arc::new(
+        alephcore::gateway::voice::provider::VoiceProviderSupervisor::new(
+            loaded_app_config.voice_local.enabled,
+        ),
+    );
+    voice_provider.attach_event_bus(server.event_bus());
+    startup_resources.install_voice_provider(voice_provider.clone());
+    alephcore::install_voice_provider(&voice_provider);
+    server
+        .handlers_mut()
+        .install_voice_provider(voice_provider.clone());
+    let sandbox_provider =
+        alephcore::sandbox::provider::SandboxProvider::new(loaded_app_config.sandbox.clone());
+    startup_resources.install_sandbox_provider(sandbox_provider.clone());
+    server.install_sandbox_provider(sandbox_provider.clone());
     let projection_host = ProjectionHost::mount_with_runtime_sources(
         (*tool_registry_phase2).clone(),
         Arc::clone(&ownership_tree),
@@ -479,6 +494,8 @@ async fn start_server_body(
         capability_events,
         diagnostics_enabled,
         Some(&browser_source),
+        Some(&voice_provider),
+        Some(sandbox_provider.clone()),
     );
     startup_resources.install_projection_host(projection_host.clone());
     skills_provider
@@ -573,13 +590,12 @@ async fn start_server_body(
     };
 
     let sandbox: Arc<dyn alephcore::sandbox::Sandbox> = {
+        use alephcore::sandbox::build_workspace_sandbox;
         use alephcore::sandbox::rate_limit::SandboxRateLimitConfig;
-        use alephcore::sandbox::{build_sandbox, create_platform_driver_from_config};
 
-        let os_driver = create_platform_driver_from_config(&loaded_app_config.sandbox);
-        build_sandbox(
+        build_workspace_sandbox(
             &loaded_app_config.sandbox,
-            os_driver,
+            sandbox_provider.clone(),
             approval_gate.clone(),
             SandboxRateLimitConfig::from(loaded_app_config.sandbox.rate_limit.clone()),
             &loaded_app_config.security,
@@ -592,7 +608,7 @@ async fn start_server_body(
                 loaded_app_config.sandbox.workspace_root.display()
             );
         } else {
-            println!("Sandbox: disabled (NoopSandbox) — exec-class tools will refuse execution");
+            println!("Sandbox: disabled — exec-class tools will refuse execution");
         }
     }
 
@@ -1339,6 +1355,36 @@ async fn start_server_body(
         .bind_handler()
         .map_err(|error| format!("failed to bind terminal capability handler: {error:?}"))?;
     startup_resources.install_terminal_source(terminal_source.clone());
+    let group_runtime = alephcore::capability::group::GroupRuntime::new(
+        app_config.clone(),
+        terminal_source.clone(),
+        memory_runtime.clone(),
+        event_bus.clone(),
+    );
+    startup_resources.install_group_runtime(group_runtime.clone());
+    let subagents = Arc::new(alephcore::gateway::subagents::SubagentsCapability::default());
+    let config_patcher = {
+        let config_path = alephcore::Config::effective_path();
+        let backup = alephcore::ConfigBackup::new(alephcore::ConfigBackup::default_dir()?, 10);
+        // Share live config commits and provider health probes across Gateway and tools.
+        Arc::new(
+            alephcore::ConfigPatcher::new(app_config.clone(), config_path, backup)
+                .with_vault(auth_bundle.auth_ctx.shared_token_mgr.clone())
+                .with_event_bus(event_bus.clone())
+                .with_terminal_capability_source(terminal_source.clone())
+                .with_browser_capability_source(browser_source.clone())
+                .with_mcp_provider(mcp_runtime.clone())
+                .with_subagents(subagents.clone())
+                .with_sandbox_provider(sandbox_provider.clone())
+                .with_memory_runtime(memory_runtime.clone())
+                .with_group_runtime(group_runtime.clone()),
+        )
+    };
+    let _group_tool = alephcore::capability::group::register_tool(
+        &tool_registry_phase2,
+        group_runtime.clone(),
+        config_patcher.clone(),
+    )?;
     projection_host
         .register_special_tool_adapters_with_terminal_source(
             tool_registry_phase2.as_ref(),
@@ -1710,9 +1756,26 @@ async fn start_server_body(
     );
     alephcore::install_computer_use_provider(computer_use_provider.clone());
     startup_resources.install_computer_use(computer_use_provider.clone());
+    projection_host
+        .facade()
+        .register_subagents_provider(&subagents)
+        .map_err(std::io::Error::other)?;
+    server.set_subagents(subagents.clone());
+    {
+        let config = app_config.read().await;
+        subagents
+            .configure_provider(
+                std::env::current_exe()?,
+                config.execution.subagents_enabled,
+                config.execution.subagents_provider_revision.clone(),
+                config.execution.max_concurrent_subagents,
+            )
+            .await;
+    }
     let agent_result = register_agent_handlers(
         &mut server,
         session_store.clone(),
+        subagents.clone(),
         event_bus.clone(),
         router.clone(),
         &full_config,
@@ -1741,9 +1804,7 @@ async fn start_server_body(
         browser_provider.clone(),
     )
     .await?;
-    if app_config.read().await.memory.enabled {
-        memory_runtime.start().await?;
-    }
+    group_runtime.start_memory_at_boot().await?;
 
     // The ready catalog projects through the canonical Tool registry and its
     // shared health cache. The bridge reconciles admissions made during setup.
@@ -1923,25 +1984,18 @@ async fn start_server_body(
         };
     }
 
-    // Register the subagent completion announcer — background subagent
-    // results proactively drive one turn on the parent session instead of
-    // waiting for the LLM to poll the tracker (R5; see
-    // gateway::subagent_announce module docs).
+    // Supply Core-owned targets for lazy Subagents recovery and delivery.
+    subagents.configure_delivery(
+        alephcore::utils::paths::get_background_subagents_dir().ok(),
+        agent_result.execution_adapter.as_ref(),
+        agent_result.agent_registry.clone(),
+        server.event_bus().clone(),
+    );
+    startup_resources.install_subagents(subagents.clone());
     if let (Some(announce_adapter), Some(announce_registry)) = (
         agent_result.execution_adapter.clone(),
         agent_result.agent_registry.clone(),
     ) {
-        alephcore::gateway::subagent_announce::spawn_subagent_announce(
-            announce_adapter.clone(),
-            announce_registry.clone(),
-            server.event_bus().clone(),
-        )
-        .await;
-        // The same proactive arrival for the other kind of work that outlives
-        // the run which started it: a finished background `bash` job. Both
-        // announcers share one delivery ladder
-        // (`gateway::announce_delivery`); what differs is the event and the
-        // notice.
         alephcore::gateway::process_announce::spawn_process_announce(
             announce_adapter,
             announce_registry,
@@ -1950,35 +2004,7 @@ async fn start_server_body(
         .await;
     }
 
-    // Reconcile background sub-agents orphaned by the previous daemon and tell
-    // each affected parent session once. MUST stay after the announcer above:
-    // the grouped `SubAgentCompleted` broadcast has no subscriber before that
-    // (§9 — reconcile *after* subscribing). Fail-soft either way: the
-    // tombstones land on disk regardless and `subagent check_status` answers
-    // from them, so a missing data dir costs the notice, not the record.
-    match alephcore::utils::paths::get_background_subagents_dir() {
-        Ok(dir) => {
-            let orphans =
-                alephcore::agents::background_persistence::init_and_announce_orphans(dir).await;
-            if orphans > 0 {
-                tracing::info!(
-                    orphans,
-                    "Reconciled background sub-agents orphaned by a previous process"
-                );
-            }
-        }
-        Err(e) => {
-            tracing::warn!(error = %e, "Background sub-agent persistence disabled (no data dir)");
-        }
-    }
-
-    // Same reconcile for background `bash` jobs, whose registry is likewise
-    // pure process memory. MUST stay after the process announcer above, for the
-    // reason the sub-agent block gives: it hands back completions the previous
-    // daemon finished but never announced, and a broadcast with no subscriber
-    // is a promise withdrawn in silence (§9 — reconcile *after* subscribing).
-    // The tombstone half has no such requirement and never did. Fail-soft the
-    // same way: a missing data dir costs the durability, not the boot.
+    // Subscribe to bash completions before replaying their persistent notices.
     match alephcore::utils::paths::get_background_processes_dir() {
         Ok(dir) => {
             let interrupted =
@@ -2006,11 +2032,6 @@ async fn start_server_body(
             tracing::warn!(error = %e, "Busy-queue journal disabled (no data dir)");
         }
     }
-
-    // Register the subagent tree relay — live spawn/progress/settle events are
-    // republished to panels under `run.subagent_tree` for the background
-    // sub-agent tree view (pure observability; no parent turn driven).
-    alephcore::gateway::subagent_tree_relay::spawn_subagent_tree_relay(server.event_bus().clone());
 
     // Wire OpenAI-compatible API dependencies into GatewayServer
     server.execution_adapter = agent_result.execution_adapter.clone();
@@ -2253,22 +2274,6 @@ async fn start_server_body(
         server.set_admin_router(alephcore::gateway::admin_api::router(admin_state));
     }
 
-    let config_patcher = {
-        let config_path = alephcore::Config::effective_path();
-        let backup = alephcore::ConfigBackup::new(alephcore::ConfigBackup::default_dir()?, 10);
-        // Wire the vault so a `health_check` provider patch (self_config
-        // verify / Panel config.patch) can probe live reachability with the
-        // same `ai:<name>` key resolution the connectivity doctor uses.
-        Arc::new(
-            alephcore::ConfigPatcher::new(app_config.clone(), config_path, backup)
-                .with_vault(auth_bundle.auth_ctx.shared_token_mgr.clone())
-                .with_event_bus(event_bus.clone())
-                .with_terminal_capability_source(terminal_source.clone())
-                .with_browser_capability_source(browser_source.clone())
-                .with_mcp_provider(mcp_runtime.clone())
-                .with_memory_runtime(memory_runtime.clone()),
-        )
-    };
     let app_config_for_channels = app_config.clone();
     let app_config_for_reload = app_config.clone();
     let app_config_for_oauth = app_config.clone();
@@ -2280,6 +2285,7 @@ async fn start_server_body(
         &mut server,
         app_config.clone(),
         config_patcher,
+        terminal_source.clone(),
         event_bus.clone(),
         agent_result.multi_registry.clone(),
         auth_bundle.auth_ctx.shared_token_mgr.clone(),
@@ -2288,8 +2294,7 @@ async fn start_server_body(
         browser_provider,
     );
     let mut builtin_registration_scope: Option<alephcore::tools::ToolRegistrationScope> = None;
-    // Config-patching tools use the same `ConfigPatcher`; it is built after
-    // the registry, so we late-bind it now. Both `Arc`s are cheap clones.
+    // Both config-patching ingress paths share the same configured writer.
     if let Some(tool_registry) = agent_result.tool_registry.as_ref() {
         BuiltinToolRegistry::set_config_patcher(tool_registry.as_ref(), config_patcher.clone());
 
@@ -2444,9 +2449,14 @@ async fn start_server_body(
     // `HandlerRegistry::new()` now that the store exists.
     {
         let sessions = session_store.clone();
+        let subagents = subagents.clone();
         server.handlers_mut().register("subagent.tree", move |req| {
             let sessions = sessions.clone();
-            async move { alephcore::gateway::handlers::subagent::handle_tree(req, sessions).await }
+            let subagents = subagents.clone();
+            async move {
+                alephcore::gateway::handlers::subagent::handle_tree(req, sessions, subagents.view())
+                    .await
+            }
         });
     }
     register_memory_handlers(
@@ -2482,6 +2492,7 @@ async fn start_server_body(
     // origin composition root is supplied. No bind-address origin inference.
     register_browser_viewer_handlers(&mut server);
     server.register_terminal_handlers(terminal_source.clone());
+    server.observe_terminal_for_groups(&group_runtime);
 
     // OAuth state: restore from vault if chatgpt provider exists
     let oauth_vault = auth_bundle.auth_ctx.shared_token_mgr.clone();
@@ -4178,7 +4189,9 @@ async fn start_server_body(
         Some(app_config_for_reload),
         channel_registry.clone(),
         browser_source,
-        mcp_runtime,
+        mcp_runtime.clone(),
+        sandbox_provider.clone(),
+        config_patcher,
     )
     .await
     .map(|(_, handle)| handle);
@@ -4321,9 +4334,8 @@ async fn start_server_body(
     if let Err(error) = &startup_cleanup {
         tracing::warn!(%error, "Startup resource cleanup failed; continuing sibling teardown");
     }
-    // Dispose the builtin router scope first so it runs before the bash reaper
-    // and any other registry-touching teardown. Taking rather than borrowing
-    // moves ownership out of the `Option` so a second dispose is impossible.
+    // Dispose the builtin router scope before the remaining registry teardown.
+    // Take ownership of the scope so it can only be disposed once.
     if let Some(scope) = builtin_registration_scope.take() {
         // `dispose` returns a `ToolDisposeReport`, not a `Result`: every step
         // runs even when some fail, so the failure signal is the report's
@@ -4337,10 +4349,8 @@ async fn start_server_body(
             );
         }
     }
-    // Tear down the markdown-skill owner right after the builtin scope, still
-    // before the bash reaper and any later registry-touching teardown. The
-    // owner static is configured at boot (set_markdown_skill_registry), so the
-    // scope it holds must be disposed here rather than dropped earlier.
+    // Tear down the markdown-skill owner right after the builtin scope. The
+    // registry owner holds the scope created at startup.
     // `take_shutdown` runs inside the owner lock (std Mutex) so the take is
     // atomic with respect to any in-flight install/remove; the guard is
     // dropped at the semicolon, so no lock is held across the `dispose().await`
@@ -4357,21 +4367,13 @@ async fn start_server_body(
             "failed to dispose markdown skill registry scope"
         );
     }
-    // Both signal exits and listener errors reach this funnel.
-    // Seal new shell jobs before awaiting their native cleanup, not merely
-    // the drop of their task, and report any remaining unconfirmed jobs.
-    let unconfirmed = alephcore::builtin_tools::bash_exec::shutdown_background_jobs().await;
-    if unconfirmed > 0 {
-        tracing::warn!(unconfirmed, "shell cleanup was not confirmed on shutdown");
-    }
     // The projection barrier. Everything that could append an event has stopped
     // by now, but the drain is asynchronous: without this the process can exit
     // (and drop the store) with rows still queued — a projection gap
     // manufactured by the ORDERLY path, which the next boot's activity-window
-    // repair then has to clean up. Placed after the background reap for the
-    // same reason that reap is here: a background job's last tool result is an
-    // event too. Timeout rather than an unbounded wait, so a wedged drain
-    // cannot hold the shutdown open; a timeout is reported, never swallowed.
+    // repair then has to clean up. Flush after the background reap because a
+    // background job's last tool result can also append an event. Bound the
+    // wait and report any timeout.
     match message_projector
         .flush(std::time::Duration::from_secs(5))
         .await
@@ -4443,7 +4445,7 @@ mod tests {
         let config = FullGatewayConfig::default();
         let gateway = GatewayServer::new("127.0.0.1:0".parse().unwrap());
         let (stop, control, ready) = GatewayRunControl::channel();
-        let request = Arc::new(ShutdownRequest::new(stop, None));
+        let request = Arc::new(ShutdownRequest::new(stop, None, None));
         let (notify, received) = oneshot::channel();
         let shutdown =
             wait_for_graceful_shutdown(&args, Arc::new(Notify::new()), &request, Some(received));
@@ -4504,7 +4506,7 @@ mod tests {
             let serving = if cancel {
                 // Desktop stdin must invalidate a delivered receipt synchronously,
                 // before the serving future can poll shutdown and clear readiness.
-                let request = Arc::new(helpers::ShutdownRequest::new(stop, None));
+                let request = Arc::new(helpers::ShutdownRequest::new(stop, None, None));
                 let (notify, received) = tokio::sync::oneshot::channel();
                 helpers::ShutdownRequest::read_desktop_request(
                     &[aleph_protocol::panel_shell::DESKTOP_SHUTDOWN_BYTE][..],

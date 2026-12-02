@@ -270,6 +270,7 @@ pub struct ZahirFacade {
     adapter: ToolBackendAdapter,
     provider_adapter: ProviderBackendAdapter,
     browser: Option<crate::capability::browser_source::BrowserCapabilitySource>,
+    voice: Option<std::sync::Weak<crate::gateway::voice::provider::VoiceProviderSupervisor>>,
     tree: Arc<OwnershipTree>,
     memory: Option<Arc<MemoryRuntime>>,
     policy: Arc<crate::capability::policy::PolicyEngine>,
@@ -277,6 +278,7 @@ pub struct ZahirFacade {
     events: Arc<crate::capability::events::InMemoryEventStream>,
     terminal_source: OnceLock<Weak<crate::capability::tool_adapters::TerminalCapabilitySource>>,
     mcp_source: OnceLock<crate::mcp::McpManagerHandle>,
+    sandbox: OnceLock<Arc<crate::sandbox::provider::SandboxProvider>>,
 }
 
 impl ZahirFacade {
@@ -299,6 +301,7 @@ impl ZahirFacade {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: None,
+            voice: None,
             policy: Arc::new(
                 crate::capability::policy::PolicyEngine::with_shared_tree(
                     tree.clone(),
@@ -312,6 +315,7 @@ impl ZahirFacade {
             mcp_source: OnceLock::new(),
             events: Arc::new(crate::capability::events::InMemoryEventStream::default()),
             terminal_source: OnceLock::new(),
+            sandbox: OnceLock::new(),
         });
         facade.install_source_events();
         facade
@@ -344,6 +348,7 @@ impl ZahirFacade {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(ProviderRegistry::new()),
             browser: None,
+            voice: None,
             tree,
             memory: None,
             policy,
@@ -351,6 +356,7 @@ impl ZahirFacade {
             mcp_source: OnceLock::new(),
             events: Arc::new(crate::capability::events::InMemoryEventStream::default()),
             terminal_source: OnceLock::new(),
+            sandbox: OnceLock::new(),
         });
         facade.install_source_events();
         facade
@@ -383,7 +389,7 @@ impl ZahirFacade {
         specials: CapabilityHandlerRegistry,
         events: Arc<crate::capability::events::InMemoryEventStream>,
     ) -> Arc<Self> {
-        Self::new_with_runtime_sources(registry, tree, memory, policy, specials, events, None)
+        Self::new_with_runtime_sources(registry, tree, memory, policy, specials, events, None, None)
     }
 
     pub(crate) fn new_with_runtime_sources(
@@ -394,6 +400,7 @@ impl ZahirFacade {
         specials: CapabilityHandlerRegistry,
         events: Arc<crate::capability::events::InMemoryEventStream>,
         browser: Option<&crate::capability::browser_source::BrowserCapabilitySource>,
+        voice: Option<&Arc<crate::gateway::voice::provider::VoiceProviderSupervisor>>,
     ) -> Arc<Self> {
         let providers = ProviderRegistry::new();
         providers
@@ -404,18 +411,32 @@ impl ZahirFacade {
                 .register(browser.provider_registration())
                 .expect("browser provider must be registered once");
         }
+        if let Some(voice) = voice {
+            providers
+                .register(voice.provider_registration())
+                .expect("voice provider must be registered once");
+        }
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: browser.cloned(),
             mcp_source: OnceLock::new(),
+            voice: voice.map(Arc::downgrade),
             tree,
             memory: Some(memory),
             policy,
             specials,
             events,
             terminal_source: OnceLock::new(),
+            sandbox: OnceLock::new(),
         });
+        if let Some(voice) = voice {
+            let entry = facade
+                .provider_adapter
+                .entry(&voice.capability_id())
+                .expect("voice provider was registered at startup");
+            facade.reconcile_provider_entry(&entry);
+        }
         facade.install_source_events();
         facade
     }
@@ -436,6 +457,7 @@ impl ZahirFacade {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: None,
+            voice: None,
             tree,
             memory: Some(memory),
             policy,
@@ -443,6 +465,7 @@ impl ZahirFacade {
             specials: CapabilityHandlerRegistry::new(),
             events: Arc::new(crate::capability::events::InMemoryEventStream::default()),
             terminal_source: OnceLock::new(),
+            sandbox: OnceLock::new(),
         });
         facade.install_source_events();
         facade
@@ -1677,6 +1700,16 @@ impl ZahirFacade {
         }
     }
 
+    /// Mount the passive lifecycle descriptor for the authorized Subagents ingress.
+    pub fn register_subagents_provider(
+        &self,
+        capability: &crate::gateway::subagents::SubagentsCapability,
+    ) -> Result<(), crate::capability::provider_registry::ProviderRegistryError> {
+        self.provider_adapter
+            .registry
+            .register(capability.provider_registration())
+    }
+
     /// Register the lifecycle handle once in the mounted provider registry.
     /// Diagnostic and discovery calls remain passive while the handle is cold.
     pub fn register_mcp_source(
@@ -1938,9 +1971,72 @@ impl ZahirFacade {
             .then(|| (entry.descriptor, source.snapshot()))
     }
 
+    pub(crate) fn describe_voice_provider(
+        &self,
+        scope: &Scope,
+    ) -> Option<(
+        CapabilityDescriptor,
+        crate::gateway::voice::provider::VoiceProviderStatus,
+    )> {
+        if self.adapter.registry.is_closed() {
+            return None;
+        }
+        let source = self.voice.as_ref()?.upgrade()?;
+        let entry = self.provider_adapter.entry(&source.capability_id())?;
+        ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
+            .then(|| (entry.descriptor, source.status()))
+    }
+
+    pub(crate) fn mount_sandbox(&self, sandbox: Arc<crate::sandbox::provider::SandboxProvider>) {
+        let registration = sandbox.registration();
+        self.tree
+            .register_if_absent(
+                registration.descriptor.id.clone(),
+                registration.owner.clone(),
+                registration.descriptor.lifetime,
+                registration.visibility.clone(),
+            )
+            .expect("startup Sandbox owner binding");
+        self.provider_adapter
+            .registry
+            .register(registration)
+            .expect("startup Sandbox declaration");
+        assert!(self.sandbox.set(sandbox).is_ok(), "Sandbox must mount once");
+    }
+
+    pub(crate) fn describe_sandbox(
+        &self,
+        scope: &Scope,
+    ) -> Option<(
+        CapabilityDescriptor,
+        crate::sandbox::provider::SandboxProviderStatus,
+    )> {
+        if self.adapter.registry.is_closed() {
+            return None;
+        }
+        let owner = self.sandbox.get()?;
+        let entry = self
+            .provider_adapter
+            .entry(&crate::sandbox::provider::capability_id())?;
+        self.tree
+            .generation(&entry.descriptor.id, &scope.visibility)?;
+        if !entry.provider.same_instance(owner.handle())
+            || !ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
+        {
+            return None;
+        }
+        Some((entry.descriptor, owner.status()))
+    }
     fn resources_in_scope(&self, scope: &Scope) -> Vec<CapabilityDescriptor> {
         let mut capabilities = self.provider_adapter.enumerate(scope);
         capabilities.extend(self.provider_adapter.describe_skills(scope, &self.tree));
+        capabilities.retain(|descriptor| {
+            descriptor.id != crate::sandbox::provider::capability_id()
+                || self
+                    .tree
+                    .generation(&descriptor.id, &scope.visibility)
+                    .is_some()
+        });
         if self
             .provider_adapter
             .entry(&crate::memory::runtime::resource_id())
@@ -2385,6 +2481,9 @@ impl Zahir for ZahirFacade {
         let mut descriptor = if let Some(entry) = tool_entry {
             crate::capability::backend::to_descriptor(&entry.entry().descriptor)
         } else if let Some(entry) = self.provider_adapter.entry(&reference.id) {
+            if reference.id == crate::sandbox::provider::capability_id() {
+                self.tree.generation(&reference.id, &reference.visibility)?;
+            }
             // Preserve describe's metadata-only provider view. This does not
             // mint a lease or bypass resolve_provider's live binding checks.
             entry.descriptor
@@ -2577,6 +2676,12 @@ impl Zahir for ZahirFacade {
             .provider_adapter
             .entry(&reference.id)
             .ok_or(ActivationError::Unknown)?;
+        if reference.id == crate::sandbox::provider::capability_id() {
+            self.tree
+                .generation(&reference.id, &reference.visibility)
+                .ok_or(ActivationError::NotVisible)?;
+            return Err(ActivationError::Rejected);
+        }
         if let Some(activator) = &entry.activator {
             activator.activate()?;
         }

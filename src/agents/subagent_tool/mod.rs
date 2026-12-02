@@ -166,6 +166,8 @@ pub struct SubagentTool {
     pub(super) providers: ProviderRouting,
     pub(super) agent_resolution: AgentResolution,
     pub(super) background: BackgroundConfig,
+    capability: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
+    parent_run_id: Option<String>,
     pub(super) memory: MemoryCapture,
     pub(super) tools: ToolingContext,
     pub(super) sandbox_factory: Option<crate::orchestrator::SandboxFactory>,
@@ -175,6 +177,16 @@ pub struct SubagentTool {
 }
 
 impl SubagentTool {
+    pub(crate) fn with_capability(
+        mut self,
+        capability: Arc<crate::gateway::subagents::SubagentsCapability>,
+        run_id: &str,
+    ) -> Self {
+        self.capability = Some(capability);
+        self.parent_run_id = Some(run_id.to_owned());
+        self
+    }
+
     pub(crate) fn with_sandbox_factory(
         mut self,
         factory: crate::orchestrator::SandboxFactory,
@@ -211,6 +223,8 @@ impl SubagentTool {
                 parent_agent_id: "primary".to_string(),
                 plugin_registry: None,
             },
+            capability: None,
+            parent_run_id: None,
             background: BackgroundConfig {
                 background_tracker,
                 // W27 — the operator's `[execution] max_concurrent_subagents`,
@@ -438,7 +452,9 @@ impl SubagentTool {
         // there — and the cap has to be shared across a session's runs because
         // background children outlive the run that spawned them. See
         // `types::subagent_semaphore_for`.
-        self.background.subagent_semaphore = types::subagent_semaphore_for(Some(&sid));
+        if self.capability.is_none() {
+            self.background.subagent_semaphore = types::subagent_semaphore_for(Some(&sid));
+        }
         self.memory.parent_session_id = Some(sid);
         self
     }

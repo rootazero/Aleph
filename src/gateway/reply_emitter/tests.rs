@@ -107,7 +107,9 @@ mod tests {
             .await;
         let emitter = emitter.with_voice(
             state,
-            Arc::new(crate::generation::GenerationProviderRegistry::new()),
+            Arc::new(crate::sync_primitives::RwLock::new(
+                crate::generation::GenerationProviderRegistry::new(),
+            )),
             Arc::new(tokio::sync::RwLock::new(Default::default())),
         );
         let text = "```rust\nlet x = 1;\n```";

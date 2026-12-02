@@ -103,7 +103,12 @@ impl TerminalCapabilitySource {
             .try_read()
             .map_err(|error| residual(error.to_string()))?;
         let _ = self.manager.get_or_init(|| {
-            PtyManager::new(Arc::downgrade(self), &config.policies.terminal, server, bus)
+            PtyManager::new(
+                Arc::downgrade(self),
+                &config.effective_terminal(),
+                server,
+                bus,
+            )
         });
         Ok(())
     }
@@ -117,6 +122,12 @@ impl TerminalCapabilitySource {
             receipt.wait().await?;
         }
         Ok(())
+    }
+
+    pub(crate) fn update_idle_timeout(&self, seconds: u32) {
+        if let Some(manager) = self.manager.get() {
+            manager.update_idle_timeout(seconds);
+        }
     }
 
     pub(crate) fn terminal_config_pending(&self, terminal: &TerminalConfig) -> bool {
@@ -174,10 +185,8 @@ impl TerminalCapabilitySource {
         Ok(())
     }
 
-    pub(crate) async fn terminal_config(&self) -> tokio::sync::RwLockReadGuard<'_, TerminalConfig> {
-        tokio::sync::RwLockReadGuard::map(self.config.read().await, |config| {
-            &config.policies.terminal
-        })
+    pub(crate) async fn admission_config(&self) -> tokio::sync::RwLockReadGuard<'_, crate::Config> {
+        self.config.read().await
     }
 
     pub(crate) fn manager(&self) -> Option<&Arc<PtyManager>> {
@@ -352,7 +361,7 @@ impl TerminalCapabilitySource {
             return Err(CapabilityDispatchError::Cancelled);
         }
         // Disabling new terminal work must not strand an existing owned session.
-        if !self.config.read().await.policies.terminal.enabled
+        if !self.config.read().await.effective_terminal().enabled
             && !matches!(
                 &params.operation,
                 aleph_protocol::capability::PtyOperation::Close
@@ -462,7 +471,7 @@ impl TerminalCapabilitySource {
             }
         }
         if matches!(&params, PtyToolParams::Spawn { .. }) {
-            Self::check_spawn_enabled(&self.config.read().await.policies.terminal)?;
+            Self::check_spawn_enabled(&self.config.read().await.effective_terminal())?;
         }
         let facade = self
             .facade()
@@ -576,14 +585,9 @@ impl TerminalCapabilitySource {
     ) -> Result<Value, CapabilityDispatchError> {
         Self::validate_spawn(&params, &cancel)?;
         let cfg = self.config.read().await;
-        Self::check_spawn_enabled(&cfg.policies.terminal)?;
+        let terminal: TerminalConfig = cfg.effective_terminal();
+        Self::check_spawn_enabled(&terminal)?;
         let roots = crate::gateway::pty::workspace_roots(&cfg.agents.defaults);
-        // Named-type binding, not field inference: `TerminalConfig` is the
-        // handle by which the wiring audit
-        // (`scripts/config_wiring_audit.py`) can see that
-        // `[policies.terminal]` has a consumer outside src/config/.
-        let terminal: crate::config::types::policies::TerminalConfig =
-            cfg.policies.terminal.clone();
         let cwd = crate::gateway::pty::jail::resolve_spawn_cwd(params.cwd.as_deref(), &roots)
             .map_err(CapabilityDispatchError::InvalidInput)?;
         let actor = super::special_dispatch::DOMAIN_TOOL_CALL

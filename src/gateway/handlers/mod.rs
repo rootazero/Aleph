@@ -208,6 +208,7 @@ pub use identity::{IdentityHandlerContext, SharedIdentityCtx};
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::security::store::SecurityStore;
 use crate::gateway::security::SharedTokenManager;
+use crate::gateway::voice::provider::VoiceProviderSupervisor;
 use crate::sync_primitives::{Arc, AsyncRwLock};
 use std::collections::HashMap;
 use std::future::Future;
@@ -328,13 +329,38 @@ enum RegisteredHandler {
 /// asynchronously when a request with a matching method is received.
 pub struct HandlerRegistry {
     handlers: HashMap<String, RegisteredHandler>,
+    voice: Option<Arc<VoiceProviderSupervisor>>,
 }
 
 impl HandlerRegistry {
+    pub fn install_voice_provider(&mut self, voice: Arc<VoiceProviderSupervisor>) {
+        let status = voice.clone();
+        let registry = self;
+        registry.register("voice.status", move |req| {
+            let status = status.status();
+            async move { JsonRpcResponse::success(req.id, serde_json::json!(status)) }
+        });
+        let restart = voice.clone();
+        registry.register("voice.restart", move |req| {
+            let restart = restart.clone();
+            async move {
+                match restart.restart().await {
+                    Ok(()) => JsonRpcResponse::success(req.id, serde_json::json!(restart.status())),
+                    Err(error) => {
+                        tracing::warn!(%error, "Voice restart did not complete");
+                        service_unavailable(req, "voice_restart_unavailable")
+                    }
+                }
+            }
+        });
+        registry.voice = Some(voice);
+    }
+
     /// Create a new handler registry with built-in handlers
     pub fn new() -> Self {
         let mut registry = Self {
             handlers: HashMap::new(),
+            voice: None,
         };
 
         // Register built-in handlers
@@ -1226,6 +1252,7 @@ impl HandlerRegistry {
     pub fn empty() -> Self {
         Self {
             handlers: HashMap::new(),
+            voice: None,
         }
     }
 
@@ -1294,31 +1321,69 @@ impl HandlerRegistry {
         let voice_events_live = voice_context
             .as_ref()
             .is_some_and(voice_turn::VoiceRequestContext::is_live);
-        let response = match self.handlers.get(&request.method) {
-            Some(RegisteredHandler::Plain(handler)) => match panel_context {
-                Some(context) if panel_capabilities::is_context_method(&request.method) => {
-                    panel_capabilities::handle_with_context(request.clone(), context).await
+        let handler = self.handlers.get(&request.method);
+        let voice_use_error = |kind, message| {
+            voice_context.as_ref().map_or_else(
+                || service_unavailable(request.clone(), message),
+                |context| voice_turn::voice_error(request.id.clone(), kind, context),
+            )
+        };
+        let voice_work = match self.voice.as_ref() {
+            Some(voice) if handler.is_some() && is_voice_work_method(&request.method) => {
+                match voice.admit() {
+                    Ok(work) => Some(work),
+                    Err(_) => {
+                        return voice_use_error(
+                            aleph_protocol::panel_voice::VoiceErrorKind::NotConfigured,
+                            "voice_disabled",
+                        );
+                    }
                 }
-                _ if plugins::is_management_method(&request.method)
-                    || request.method == "commands.list" =>
-                {
-                    plugins::with_plugin_access(panel_context, handler(request.clone())).await
+            }
+            _ => None,
+        };
+        let dispatch = async {
+            match handler {
+                Some(RegisteredHandler::Plain(handler)) => match panel_context {
+                    Some(context) if panel_capabilities::is_context_method(&request.method) => {
+                        panel_capabilities::handle_with_context(request.clone(), context).await
+                    }
+                    _ if plugins::is_management_method(&request.method)
+                        || request.method == "commands.list" =>
+                    {
+                        plugins::with_plugin_access(panel_context, handler(request.clone())).await
+                    }
+                    _ => handler(request.clone()).await,
+                },
+                Some(RegisteredHandler::Voice(handler)) => {
+                    let context = voice_context
+                        .clone()
+                        .unwrap_or_default()
+                        .with_provider_work(voice_work.clone());
+                    handler(request.clone(), context).await
                 }
-                _ => handler(request.clone()).await,
-            },
-            Some(RegisteredHandler::Voice(handler)) => {
-                handler(request.clone(), voice_context.unwrap_or_default()).await
-            }
-            Some(RegisteredHandler::Fallback(message)) => {
-                JsonRpcResponse::error(request.id.clone(), INTERNAL_ERROR, *message)
-            }
-            None => {
-                return JsonRpcResponse::error(
+                Some(RegisteredHandler::Fallback(message)) => {
+                    JsonRpcResponse::error(request.id.clone(), INTERNAL_ERROR, *message)
+                }
+                None => JsonRpcResponse::error(
                     request.id.clone(),
                     METHOD_NOT_FOUND,
                     format!("Method not found: {}", request.method),
-                );
+                ),
             }
+        };
+        let response = match &voice_work {
+            Some(work) if !matches!(handler, Some(RegisteredHandler::Voice(_))) => tokio::select! {
+                biased;
+                _ = work.cancellation().cancelled() => {
+                    voice_use_error(
+                        aleph_protocol::panel_voice::VoiceErrorKind::Cancelled,
+                        "voice_cancelled",
+                    )
+                }
+                response = dispatch => response,
+            },
+            _ => dispatch.await,
         };
         self.project_panel_snapshot(request, response, voice_events_live)
     }
@@ -1382,6 +1447,10 @@ impl HandlerRegistry {
                 panel_capabilities::project_agents(result);
             }
             if voice_events_live
+                && self
+                    .voice
+                    .as_ref()
+                    .is_some_and(|voice| voice.status().enabled)
                 && [
                     VOICE_TURN_TRANSCRIBE_METHOD,
                     VOICE_TURN_SYNTHESIZE_METHOD,
@@ -1423,6 +1492,27 @@ impl HandlerRegistry {
     }
 }
 
+fn is_voice_work_method(method: &str) -> bool {
+    use aleph_protocol::panel_voice::*;
+
+    matches!(
+        method,
+        "voice.transcribe"
+            | "voice.synthesize"
+            | "generation_providers.voices"
+            | "voice.format"
+            | "voice.record_start"
+            | "voice.stream.start"
+            | "voice.stream.audio"
+            | VOICE_STREAM_FINISH_METHOD
+            | VOICE_TURN_CAPTURE_METHOD
+            | VOICE_TURN_CAPTURE_READY_METHOD
+            | VOICE_TURN_CAPTURE_FINISH_METHOD
+            | VOICE_TURN_TRANSCRIBE_METHOD
+            | VOICE_TURN_SYNTHESIZE_METHOD
+    )
+}
+
 impl Default for HandlerRegistry {
     fn default() -> Self {
         Self::new()
@@ -1442,6 +1532,36 @@ mod tests {
         assert!(registry.has_method("echo"));
         assert!(registry.has_method("version"));
         assert!(registry.has_method("panel.capabilities.snapshot"));
+    }
+
+    #[tokio::test]
+    async fn voice_disabled_rejects_existing_surfaces() {
+        let mut registry = HandlerRegistry::new();
+        let voice = Arc::new(VoiceProviderSupervisor::new(true));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        registry.register("voice.transcribe", move |req| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move { JsonRpcResponse::success(req.id, json!({"text": "hello"})) }
+        });
+        registry.install_voice_provider(voice.clone());
+        let request = |method| JsonRpcRequest::new(method, None, Some(json!(1)));
+        assert!(registry
+            .handle(&request("voice.transcribe"))
+            .await
+            .error
+            .is_none());
+        voice.set_enabled(false).unwrap();
+        let reply = registry.handle(&request("voice.transcribe")).await;
+        assert_eq!(reply.error.unwrap().message, "voice_disabled");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let status = registry
+            .handle(&request("voice.status"))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(status, json!({"enabled": false, "state": "Disabled"}));
+        assert!(registry.handle(&request("health")).await.error.is_none());
     }
 
     #[tokio::test]

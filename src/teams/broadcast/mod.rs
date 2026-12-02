@@ -86,7 +86,6 @@ impl Default for BroadcastConfig {
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::OnceLock;
 
 use tokio_util::sync::CancellationToken;
 
@@ -230,36 +229,31 @@ fn newly_waiting_review(pre: &[String], post: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Hard capacity for [`FANOUT_TEAMS`]. Same hygiene as the gateway's
-/// visibility caches (`event_visibility.rs`), through the same shared rule
-/// (`utils::fifo_cache::remember`): FIFO eviction past the cap, so a
-/// long-uptime process never grows the index unbounded.
+/// Upper bound on retained fan-out ownership records per Core.
 const MAX_TRACKED_FANOUTS: usize = 4096;
 
-/// `fan-out tree run_id → team_id`, written at the ONE place a tree run id is
-/// minted ([`GroupChatBroadcaster::register_fanout`], which already holds both
-/// halves) and read by `teams.chat.cancel` to answer "whose team does this run
-/// belong to".
-///
-/// Without it that RPC has nothing to gate on and must accept any run id from
-/// any caller — which it did until 2026-08-07, on the recorded reasoning that a
-/// tree run id is an unguessable capability nobody else could hold. That
-/// reasoning made a security property depend on another subsystem's
-/// event-classification table with no compile-time link between the two, and
-/// the link was in fact broken the whole time: `team.<id>.fanout` classified as
-/// `Global` and every connected user received every other user's tree run ids.
-/// The gate now stands on its own.
-///
-/// Entries are NOT removed when a tree settles. `RegisteredFanout` is
-/// destructured by `dispatch_user`, so it cannot carry a `Drop` impl, and a
-/// handle dropped without ever dispatching would leak the removal anyway — a
-/// cap is the honest bound, not a cleanup hook with two escape paths. Lingering
-/// is harmless: the TRACKER, not this map, decides whether a run is still
-/// cancellable, so a settled id yields the same refusal for its owner as for
-/// anyone else. Eviction (only reachable after `MAX_TRACKED_FANOUTS` further
-/// fan-outs within one tree's lifetime) denies even the rightful owner —
-/// fail-closed, the safe direction.
-static FANOUT_TEAMS: OnceLock<Mutex<FanoutTeamIndex>> = OnceLock::new();
+/// `teams.chat.cancel` uses this index to authorize the run ID minted by
+/// `teams.chat.send`. Registration records ownership before adding the
+/// cancellable run. FIFO eviction bounds retained entries after settlement.
+#[derive(Default)]
+pub(crate) struct FanoutTeams(Mutex<FanoutTeamIndex>);
+
+impl FanoutTeams {
+    pub(crate) fn team_of(&self, run_id: &str) -> Option<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .team_of(run_id)
+    }
+
+    fn record(&self, run_id: String, team_id: String) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).record(
+            run_id,
+            team_id,
+            MAX_TRACKED_FANOUTS,
+        );
+    }
+}
 
 #[derive(Default)]
 struct FanoutTeamIndex {
@@ -275,25 +269,6 @@ impl FanoutTeamIndex {
     fn team_of(&self, run_id: &str) -> Option<String> {
         self.map.get(run_id).cloned()
     }
-}
-
-fn fanout_teams() -> &'static Mutex<FanoutTeamIndex> {
-    FANOUT_TEAMS.get_or_init(|| Mutex::new(FanoutTeamIndex::default()))
-}
-
-/// The team a `teams.chat.send` fan-out tree belongs to, or `None` when this
-/// process never minted that run id (or has since evicted it).
-///
-/// The ownership handle `teams.chat.cancel` gates on. `None` must deny with the
-/// byte-identical refusal an unreachable team produces — a caller who guessed
-/// or passively collected a tree id must not be able to tell "not yours" from
-/// "never existed".
-#[must_use]
-pub fn team_of_fanout_run(run_id: &str) -> Option<String> {
-    fanout_teams()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .team_of(run_id)
 }
 
 /// Identity + kill switch for ONE user-triggered fan-out tree, cloned down the
@@ -430,26 +405,20 @@ impl GroupChatBroadcaster {
     /// (poisoning new member spawns), then walks `running_children_of(run_id)`
     /// to abort in-flight member runs.
     ///
-    /// Also records `run_id → team_id` in `FANOUT_TEAMS` — the ONLY write to
-    /// that index, and the reason `teams.chat.cancel` can be ownership-gated at
-    /// all. It happens BEFORE the tracker registration so the index is never
-    /// behind the running set: a run id that is cancellable is always
-    /// attributable.
-    pub fn register_fanout(tree_run_id: String, team_id: &str) -> RegisteredFanout {
-        fanout_teams()
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .record(
-                tree_run_id.clone(),
-                team_id.to_string(),
-                MAX_TRACKED_FANOUTS,
-            );
+    /// Record ownership before the tree becomes visible to cancellation.
+    pub(crate) fn register_fanout(
+        fanout_teams: &FanoutTeams,
+        tracker: Arc<BackgroundAgentTracker>,
+        tree_run_id: String,
+        team_id: &str,
+    ) -> RegisteredFanout {
+        fanout_teams.record(tree_run_id.clone(), team_id.to_string());
         let tree = FanoutTree {
             run_id: Arc::from(tree_run_id.as_str()),
             cancel: CancellationToken::new(),
         };
         let _tree_reg = RunningRegistration::register(
-            BackgroundAgentTracker::global(),
+            tracker,
             tree_run_id,
             tree.cancel.clone(),
             format!("team chat fan-out (team {team_id})"),
@@ -799,7 +768,7 @@ impl GroupChatBroadcaster {
         // tree token, so a tracker-level cancel of this entry never poisons
         // the whole tree.
         let _member_reg = RunningRegistration::register(
-            BackgroundAgentTracker::global(),
+            self.ctx.subagents().tracker().clone(),
             run_id.clone(),
             tree.cancel.child_token(),
             format!("team-chat member {agent_id} (team {team_id})"),
@@ -1048,20 +1017,17 @@ mod tests {
     /// its owner can no longer cancel their own fan-out.
     #[test]
     fn register_fanout_attributes_the_minted_run_to_its_team() {
+        let teams = FanoutTeams::default();
+        let other_core = FanoutTeams::default();
+        let tracker = Arc::new(BackgroundAgentTracker::new());
         let run_id = format!("test-fanout-{}", uuid::Uuid::new_v4());
-        assert_eq!(
-            team_of_fanout_run(&run_id),
-            None,
-            "the index must not know a run id nobody minted"
-        );
+        assert_eq!(teams.team_of(&run_id), None);
 
-        let _handle = GroupChatBroadcaster::register_fanout(run_id.clone(), "team-alpha");
+        let _handle =
+            GroupChatBroadcaster::register_fanout(&teams, tracker, run_id.clone(), "team-alpha");
 
-        assert_eq!(
-            team_of_fanout_run(&run_id).as_deref(),
-            Some("team-alpha"),
-            "register_fanout must record run -> team at mint time"
-        );
+        assert_eq!(teams.team_of(&run_id).as_deref(), Some("team-alpha"));
+        assert_eq!(other_core.team_of(&run_id), None);
     }
 
     /// An id this process never minted resolves to nothing, which is what makes
@@ -1070,7 +1036,7 @@ mod tests {
     #[test]
     fn an_unminted_run_id_attributes_to_no_team() {
         assert_eq!(
-            team_of_fanout_run(&format!("never-minted-{}", uuid::Uuid::new_v4())),
+            FanoutTeams::default().team_of(&format!("never-minted-{}", uuid::Uuid::new_v4())),
             None
         );
     }

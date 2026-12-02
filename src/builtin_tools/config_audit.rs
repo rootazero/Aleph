@@ -163,10 +163,8 @@ pub fn audit_ssrf(cfg: &Config, out: &mut Vec<Finding>) {
     }
 }
 
-/// Sandbox posture for exec-class tools. A disabled sandbox does not let
-/// exec-class tools run unsandboxed: `build_sandbox` returns a `NoopSandbox`
-/// whose `execute` refuses every command, so the consequence is that the tools
-/// are unavailable, not that they are unprotected.
+/// Sandbox posture for exec-class tools. The Sandbox admission gate refuses
+/// execution when disabled, so this is an availability finding.
 pub fn audit_sandbox(cfg: &Config, out: &mut Vec<Finding>) {
     let s = &cfg.sandbox;
     if !s.enabled {
@@ -366,9 +364,7 @@ mod tests {
 
     #[test]
     fn sandbox_disabled_is_a_warn_not_a_critical() {
-        // A disabled sandbox refuses every exec-class command
-        // (`NoopSandbox::execute` errors), so it is an availability
-        // finding, not an "unprotected execution" one.
+        // The Sandbox admission gate refuses execution when disabled.
         let mut cfg = Config::default();
         cfg.sandbox.enabled = false;
         let mut out = Vec::new();

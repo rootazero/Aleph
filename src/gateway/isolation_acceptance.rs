@@ -34,7 +34,7 @@ use serde_json::json;
 use tempfile::TempDir;
 use tokio_util::sync::CancellationToken;
 
-use crate::agents::background_tracker::{BackgroundAgentTracker, CompletedOutcome, SpawnMeta};
+use crate::agents::background_tracker::SpawnMeta;
 use crate::artifacts::{ArtifactOrigin, ArtifactStore};
 use crate::gateway::caller_identity::CALLER_USER;
 use crate::gateway::event_visibility::EventVisibilityIndex;
@@ -47,6 +47,7 @@ use crate::gateway::router::SessionKey;
 use crate::gateway::security::store::OWNER_USER_ID;
 use crate::gateway::session_manager::{SessionManager, SessionManagerConfig};
 use crate::gateway::session_store::SessionStore;
+use crate::gateway::subagents::SubagentsCapability;
 use crate::looping::types::{Cadence, LoopState};
 use crate::looping::LoopRegistry;
 use crate::memory::store::markdown::MarkdownSessionStore;
@@ -95,23 +96,8 @@ fn personal_partition(base: &str, user_id: &str) -> String {
     format!("{base}__{user_id}")
 }
 
-/// Register a background subagent under `root_session` on the
-/// process-global tracker, unregistering it on drop — mirrors
-/// `handlers::subagent::tests::RegisteredAgent` exactly, duplicated locally
-/// so this module doesn't reach into another module's `#[cfg(test)]` items.
-struct RegisteredAgent {
-    request_id: String,
-}
-
-impl Drop for RegisteredAgent {
-    fn drop(&mut self) {
-        BackgroundAgentTracker::global()
-            .mark_completed(&self.request_id, CompletedOutcome::ok_text("test cleanup"));
-    }
-}
-
-fn register_subagent(request_id: &str, root_session: &str) -> RegisteredAgent {
-    BackgroundAgentTracker::global().register_with_meta(
+fn register_subagent(capability: &SubagentsCapability, request_id: &str, root_session: &str) {
+    capability.tracker().register_with_meta(
         request_id.to_string(),
         CancellationToken::new(),
         "a delegated task".to_string(),
@@ -123,9 +109,6 @@ fn register_subagent(request_id: &str, root_session: &str) -> RegisteredAgent {
             child_session: None,
         },
     );
-    RegisteredAgent {
-        request_id: request_id.to_string(),
-    }
 }
 
 /// The acceptance test the branch is named for (spec §9-1).
@@ -217,7 +200,8 @@ async fn two_users_cannot_see_each_other_end_to_end() {
     })
     .await;
 
-    let _subagent = register_subagent(&alice_request_id, &alice_key_str);
+    let subagents = SubagentsCapability::default();
+    register_subagent(&subagents, &alice_request_id, &alice_key_str);
 
     // A legacy (pre-P1, unscoped) session — no `as_caller` wrapper, matching
     // an internal/cron creator: `owner_user_id` stays `None`, which reads as
@@ -306,7 +290,11 @@ async fn two_users_cannot_see_each_other_end_to_end() {
 
     let bob_tree = as_caller(
         "u-bob",
-        handle_tree(req("subagent.tree", None), sessions.clone()),
+        handle_tree(
+            req("subagent.tree", None),
+            sessions.clone(),
+            subagents.view(),
+        ),
     )
     .await;
     let bob_nodes = bob_tree.result.expect("success, not an error")["nodes"]

@@ -12,6 +12,8 @@ pub(in crate::commands::start) async fn setup_config_watcher(
     channels: Arc<alephcore::gateway::channel_registry::ChannelRegistry>,
     browser: Arc<alephcore::capability::browser_source::BrowserCapabilitySource>,
     mcp_provider: alephcore::gateway::mcp_provider::McpProviderRuntime,
+    sandbox_provider: Arc<alephcore::sandbox::provider::SandboxProvider>,
+    patcher: Arc<alephcore::ConfigPatcher>,
 ) -> Option<(Arc<ConfigWatcher>, tokio::task::JoinHandle<()>)> {
     let path = config_path?;
 
@@ -38,12 +40,13 @@ pub(in crate::commands::start) async fn setup_config_watcher(
 
             // Register config handlers
             if let Some(ref ac) = app_config {
-                server.register_config_reload_handler_with_sources(
+                server.register_config_reload_handler_with_patcher(
                     watcher.clone(),
                     ac.clone(),
                     Some(channels),
                     Some(browser),
                     Some(mcp_provider),
+                    Some(patcher),
                 );
             } else {
                 register_handler!(
@@ -96,6 +99,19 @@ pub(in crate::commands::start) async fn setup_config_watcher(
                                         "Configuration reloaded: {} agents",
                                         new_config.agents.len()
                                     );
+                                }
+
+                                if let Some(config) = &app_config {
+                                    if let Err(error) =
+                                        config_handlers::reload_sandbox_selection_from_watcher(
+                                            watcher_for_watch.config_path(),
+                                            config,
+                                            &sandbox_provider,
+                                        )
+                                        .await
+                                    {
+                                        tracing::warn!(%error, "Sandbox config watcher apply failed");
+                                    }
                                 }
 
                                 // Hot-reload PII filtering config if privacy settings changed

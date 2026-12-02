@@ -86,6 +86,15 @@ pub struct ExecutionConfig {
     #[serde(default = "default_max_concurrent_subagents")]
     pub max_concurrent_subagents: usize,
 
+    /// Allow authorized child runs to start the Subagents companion on demand.
+    #[serde(default = "default_subagents_enabled")]
+    pub subagents_enabled: bool,
+
+    /// Pin the companion to an installed revision. Omit to select the
+    /// installation's default revision on the next authorized activation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subagents_provider_revision: Option<String>,
+
     /// Messages that may wait in one session's busy FIFO lane (default: 32).
     ///
     /// Past this the newest arrival is refused up front (`REJECT_NEWEST`), so
@@ -153,6 +162,10 @@ const fn default_max_runs_per_agent() -> usize {
 /// Bound to the enforcement point's own default rather than a second literal
 /// `4`: the two must agree or a config-less deployment and a config-with-
 /// defaults deployment get different fan-out widths.
+const fn default_subagents_enabled() -> bool {
+    true
+}
+
 const fn default_max_concurrent_subagents() -> usize {
     crate::agents::subagent_tool::DEFAULT_MAX_CONCURRENT_SUBAGENTS
 }
@@ -184,6 +197,8 @@ impl Default for ExecutionConfig {
             max_runs_global: default_max_runs_global(),
             max_runs_per_agent: default_max_runs_per_agent(),
             max_concurrent_subagents: default_max_concurrent_subagents(),
+            subagents_enabled: default_subagents_enabled(),
+            subagents_provider_revision: None,
             busy_queue_max_per_session: default_busy_queue_max_per_session(),
             busy_queue_max_wait_secs: default_busy_queue_max_wait_secs(),
             busy_queue_wake_fallback_secs: default_busy_queue_wake_fallback_secs(),

@@ -53,6 +53,7 @@ pub(crate) struct VoiceRequestContext {
     cancellation: CancellationToken,
     turns: Arc<VoiceTurnScopes>,
     query_permit: Option<Arc<OwnedSemaphorePermit>>,
+    provider_work: Option<crate::gateway::voice::provider::VoiceWork>,
 }
 
 impl VoiceRequestContext {
@@ -70,6 +71,22 @@ impl VoiceRequestContext {
             cancellation,
             turns,
             query_permit: None,
+            provider_work: None,
+        }
+    }
+
+    pub(crate) fn with_provider_work(
+        mut self,
+        work: Option<crate::gateway::voice::provider::VoiceWork>,
+    ) -> Self {
+        self.provider_work = work;
+        self
+    }
+
+    async fn provider_retired(&self) {
+        match &self.provider_work {
+            Some(work) => work.cancellation().cancelled().await,
+            None => std::future::pending().await,
         }
     }
 
@@ -90,7 +107,12 @@ impl VoiceRequestContext {
         if self.ingress == VoiceIngress::Legacy || self.connection_id.is_empty() {
             return Err(VoiceErrorKind::PermissionDenied);
         }
-        if self.cancellation.is_cancelled() {
+        if self.cancellation.is_cancelled()
+            || self
+                .provider_work
+                .as_ref()
+                .is_some_and(|work| work.cancellation().is_cancelled())
+        {
             return Err(VoiceErrorKind::Cancelled);
         }
         Ok(())
@@ -241,13 +263,23 @@ impl OfflineSpeechAdapter {
         }
         let adapter = self.clone();
         let query_permit = context.query_permit.clone();
+        let linked_context = context.clone();
         let result = context
             .turns
             .offline
             .spawn(
                 async move {
                     let _query_permit = query_permit;
-                    adapter.recognize(&wav, language.as_deref(), cancel).await
+                    let recognize = adapter.recognize(&wav, language.as_deref(), cancel.clone());
+                    tokio::pin!(recognize);
+                    tokio::select! {
+                        result = &mut recognize => result,
+                        () = linked_context.provider_retired() => {
+                            cancel.cancel();
+                            let _ = recognize.await;
+                            Err(VoiceErrorKind::Cancelled)
+                        }
+                    }
                 }
                 .with_subscriber(tracing::Dispatch::none()),
             )
@@ -609,8 +641,8 @@ pub fn register_synthesis(
                 .data
                 .filter(|bytes| !bytes.is_empty())
                 .ok_or(VoiceErrorKind::UnsupportedOutput)?;
-            let mime = turn_audio_mime(&attachment.mime_type)
-                .ok_or(VoiceErrorKind::UnsupportedOutput)?;
+            let mime =
+                turn_audio_mime(&attachment.mime_type).ok_or(VoiceErrorKind::UnsupportedOutput)?;
             let base64_size =
                 base64::encoded_len(bytes.len(), true).ok_or(VoiceErrorKind::TooLarge)?;
             let mut response = JsonRpcResponse::success(
@@ -688,7 +720,7 @@ fn admit_turn(
         .map(Some)
 }
 
-fn voice_error(
+pub(crate) fn voice_error(
     id: Option<serde_json::Value>,
     kind: VoiceErrorKind,
     context: &VoiceRequestContext,

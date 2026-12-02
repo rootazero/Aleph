@@ -34,6 +34,11 @@ members = [
     "crates/aleph-browser-provider",
     "crates/aleph-slot-api",
     "crates/aleph-terminal-provider-ipc",
+    "crates/aleph-harness-runtime",
+    "crates/aleph-subagents-provider",
+    "crates/aleph-subagents-provider-ipc",
+    "crates/aleph-sandbox-provider-ipc",
+    "crates/aleph-sandbox-provider",
     "crates/aleph-terminal-provider",
     "crates/aleph-webhook-provider-ipc",
     "crates/aleph-webhook-provider",
@@ -41,6 +46,9 @@ members = [
     "crates/aleph-feishu-provider",
     "crates/aleph-graph-provider-ipc",
     "crates/aleph-skills-provider-ipc",
+    "crates/aleph-generation-api",
+    "crates/aleph-voice-provider-ipc",
+    "crates/aleph-voice-provider",
     "crates/aleph-mcp-provider-ipc",
     "crates/aleph-mcp-provider",
     "crates/aleph-skills-provider",
@@ -323,11 +331,16 @@ sha3 = "0.12"
 bincode = "1.3"
 rpassword = "7"
 aleph-terminal-provider-ipc = { path = "crates/aleph-terminal-provider-ipc" }
+aleph-harness-runtime = { path = "crates/aleph-harness-runtime" }
+aleph-subagents-provider-ipc = { path = "crates/aleph-subagents-provider-ipc" }
 aleph-browser-provider-ipc = { path = "crates/aleph-browser-provider-ipc" }
+aleph-sandbox-provider-ipc = { path = "crates/aleph-sandbox-provider-ipc" }
 aleph-webhook-provider-ipc = { path = "crates/aleph-webhook-provider-ipc" }
 aleph-feishu-provider-ipc = { path = "crates/aleph-feishu-provider-ipc" }
 aleph-graph-provider-ipc = { path = "crates/aleph-graph-provider-ipc" }
 aleph-skills-provider-ipc = { path = "crates/aleph-skills-provider-ipc" }
+aleph-generation-api = { path = "crates/aleph-generation-api" }
+aleph-voice-provider-ipc = { path = "crates/aleph-voice-provider-ipc" }
 aleph-mcp-provider-ipc = { path = "crates/aleph-mcp-provider-ipc" }
 aleph-skills-parser = { path = "crates/aleph-skills-parser", features = ["guard"] }
 strip-ansi-escapes = "0.2"
@@ -392,10 +405,6 @@ aleph-desktop-macos = { path = "desktop/macos" }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 aleph-desktop-linux = { path = "desktop/linux" }
-# SP-2: Landlock LSM (FS ACL) — kernel ≥ 5.13. Single small crate, official-ish.
-landlock = "0.4"
-# SP-2: seccomp-bpf syscall denylist. AWS Firecracker's own filter library.
-seccompiler = "0.5"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 aleph-desktop-windows = { path = "desktop/windows" }

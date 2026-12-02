@@ -17,15 +17,7 @@ use super::SandboxCommand;
 
 pub(crate) const MAX_FRAME: usize = 4096;
 pub(crate) const MAX_PREFIX: usize = 16 * 1024;
-pub(crate) const JSONL_PROGRAM: &str = "/usr/bin/jq";
-pub(crate) const JSONL_RECORDS_PATH: &str = "/records";
-pub(crate) const JSONL_ARGS: [&str; 5] = [
-    "-M",
-    "-c",
-    "--unbuffered",
-    r#"{kind:type, count:(if type == "array" or type == "object" then length else null end)}"#,
-    JSONL_RECORDS_PATH,
-];
+pub(crate) use aleph_sandbox_provider_ipc::linux_preflight::{JSONL_ARGS, JSONL_PROGRAM};
 
 pub(crate) enum ShellInputAction {
     Write(JsonlFrame),

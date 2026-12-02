@@ -230,6 +230,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "artifacts.read_text",
     "artifacts.read_image",
     aleph_protocol::artifact::READ_CHUNK_METHOD,
+    aleph_protocol::panel_voice::VOICE_STATUS_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_TRANSCRIBE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_CANCEL_METHOD,
@@ -276,6 +277,7 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "cron.job.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
+    aleph_protocol::panel_voice::VOICE_CAPABILITIES_CHANGED_TOPIC,
     "connection.warning",
 ];
 
@@ -1763,6 +1765,7 @@ mod response_frame_tests {
             policy,
             Arc::new(crate::capability::events::InMemoryEventStream::default()),
             false,
+            None,
         );
         assert!(host.wait_until_ready().await);
         // Never install a process-global host: both the production gate and this

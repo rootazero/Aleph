@@ -109,6 +109,8 @@ pub(crate) const LIVE_SECTIONS: &[&str] =
 ///     source cleanup and retained flush-driver join complete. Persistence
 ///     alone is not live evidence; identical patches remain no-ops, with
 ///     incomplete application recoverable through explicit `config.reload`.
+///   * `idle_timeout_seconds` — forwarded to the mounted provider runtime in
+///     config write order. A timeout-only edit leaves revision intent intact.
 ///   * `max_sessions` — read fresh at spawn time (deliberately NOT a
 ///     `const`; a bare constant would make the key inert while this list
 ///     advertised it as live).
@@ -127,6 +129,8 @@ pub(crate) const LIVE_SUBSECTIONS: &[&str] = &[
     super::live_apply::SKILLS_PROVIDER_TARGET,
     super::live_apply::MCP_PROVIDER_TARGET,
     super::live_apply::MCP_EXPOSE_TARGET,
+    super::live_apply::VOICE_ENABLE_TARGET,
+    super::live_apply::SANDBOX_TARGET,
 ];
 
 /// Legacy top-level sections that are parsed but inert (no runtime consumer).
@@ -182,14 +186,26 @@ pub(crate) fn dotted_prefix_matches(prefix: &str, path: &str) -> bool {
 pub(crate) fn live_target_for(config_path: &str) -> Option<&'static str> {
     // Keep the existing shared apply target without endorsing startup-captured
     // fields merely because the concurrency update succeeded.
+    if config_path == crate::config::live_apply::SUBAGENTS_TARGET {
+        return Some(crate::config::live_apply::SUBAGENTS_TARGET);
+    }
     if dotted_prefix_matches("execution", config_path) {
         return matches!(
             config_path,
             "execution.max_runs_global"
                 | "execution.max_runs_per_agent"
                 | "execution.max_concurrent_subagents"
+                | "execution.subagents_enabled"
+                | "execution.subagents_provider_revision"
         )
         .then_some("execution");
+    }
+    use super::live_apply::SANDBOX_TARGET;
+    if dotted_prefix_matches(SANDBOX_TARGET, config_path) {
+        return config_path
+            .strip_prefix("sandbox.")
+            .is_some_and(|key| crate::sandbox::config::LIVE_SELECTION_KEYS.contains(&key))
+            .then_some(SANDBOX_TARGET);
     }
     LIVE_SUBSECTIONS
         .iter()
@@ -299,6 +315,29 @@ impl ReloadImpact {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandbox_live_keys_are_exact() {
+        for path in ["sandbox.enabled", "sandbox.provider_revision"] {
+            assert_eq!(ReloadImpact::classify(path), ReloadImpact::Live, "{path}");
+        }
+        for path in [
+            "sandbox",
+            "sandbox.enabled.child",
+            "sandbox.provider_revision.child",
+            "sandbox.default_timeout_seconds",
+            "sandbox.command_policy.enabled",
+            "sandbox.linux.cgroup_enabled",
+            "sandbox.windows",
+            "security.enable_custom_patterns",
+        ] {
+            assert_eq!(
+                ReloadImpact::classify(path),
+                ReloadImpact::Restart,
+                "{path}"
+            );
+        }
+    }
 
     #[test]
     fn only_execution_concurrency_fields_are_live() {

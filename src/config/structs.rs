@@ -18,7 +18,7 @@ use crate::tasks::shared::reaper::ReaperConfig;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 // =============================================================================
 // PluginMarketplaceEntry
@@ -306,6 +306,22 @@ pub struct Config {
     /// Not serialized to config.toml — lives in its own file
     #[serde(skip)]
     pub presets_override: crate::config::presets_override::PresetsOverride,
+    /// Operator-managed capability groups (`[capability_groups.<id>]`).
+    ///
+    /// A group owns the *desired* state of a set of members: its own
+    /// `enabled` flag plus the members it holds. Effective enablement for a
+    /// grouped member is `native_enabled && group_enabled`; an ungrouped
+    /// member keeps following its native flag alone. See
+    /// `crate::config::capability_groups`.
+    ///
+    /// Defaults to empty, which preserves the established behaviour exactly:
+    /// no group, no constraint. Skipped when empty so an untouched config
+    /// file does not grow a table it never had.
+    #[serde(default)]
+    pub capability_groups: BTreeMap<
+        crate::config::capability_groups::GroupId,
+        crate::config::capability_groups::GroupDefinition,
+    >,
 }
 
 // =============================================================================
@@ -548,6 +564,7 @@ impl Default for Config {
             projects: crate::config::types::ProjectsConfig::default(),
             desktop: crate::config::types::desktop::DesktopDaemonConfig::default(),
             presets_override: crate::config::presets_override::PresetsOverride::default(),
+            capability_groups: BTreeMap::new(),
         }
     }
 }

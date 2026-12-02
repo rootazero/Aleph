@@ -142,7 +142,7 @@ pub fn reap_on_exit(pid: u32, dir: PathBuf) {
 /// at setup is the better outcome.
 #[cfg(windows)]
 pub fn reap_on_exit(pid: u32, _dir: PathBuf) {
-    if let Err(e) = crate::sandbox::platforms::windows::kill_on_this_process_exit(pid) {
+    if let Err(e) = super::windows_process_job::kill_on_this_process_exit(pid) {
         panic!("reap_on_exit: could not tie child {pid} to this process: {e}");
     }
 }

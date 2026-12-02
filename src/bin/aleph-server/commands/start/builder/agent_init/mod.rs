@@ -123,6 +123,7 @@ pub(in crate::commands::start) struct AgentHandlersResult {
 pub(in crate::commands::start) async fn register_agent_handlers(
     server: &mut GatewayServer,
     session_store: Arc<dyn alephcore::gateway::session_store::SessionStore>,
+    subagents: Arc<alephcore::gateway::subagents::SubagentsCapability>,
     event_bus: Arc<alephcore::gateway::event_bus::GatewayEventBus>,
     router: Arc<AgentRouter>,
     full_config: &FullGatewayConfig,
@@ -529,7 +530,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             agent_manager: Some(agent_manager.clone()),
             extension_manager: extension_manager.clone(),
             acp_manager: acp_manager.clone(),
-            acp_facade: Some(acp_facade),
+            acp_facade: Some(acp_facade.clone()),
             a2a_tool_handle: a2a_tool_handle.clone(),
             cron_service: cron_service.clone(),
             heartbeat_service: heartbeat_service.clone(),
@@ -847,6 +848,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         };
         let mut engine =
             ExecutionEngine::new(engine_config, provider_registry, tool_registry, tools)
+                .with_subagents(subagents.clone())
                 .with_raw_memory_writer(raw_store.clone())
                 .with_memory_runtime(memory_runtime.clone())
                 .with_mcp_manager(hub_mcp_handle)
@@ -1295,7 +1297,8 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                 agent_registry,
                 engine_arc,
                 a2a_policy,
-            );
+            )
+            .with_subagents(subagents.clone());
             // Wire the optional ACP adapter pool so the team dispatcher can
             // route tasks owned by AcpSession members through external CLIs.
             // Supports both structured `TeamMember.kind=AcpSession` (main) and
@@ -1648,12 +1651,15 @@ pub(in crate::commands::start) async fn register_agent_handlers(
                     return Err(e);
                 }
             };
-        let gateway_ctx = Arc::new(alephcore::gateway::context::GatewayContext::new(
-            session_store.clone(),
-            fallback_agent_registry.clone(),
-            simple_adapter.clone(),
-            Arc::new(alephcore::gateway::inter_agent_policy::AgentToAgentPolicy::default()),
-        ));
+        let gateway_ctx = Arc::new(
+            alephcore::gateway::context::GatewayContext::new(
+                session_store.clone(),
+                fallback_agent_registry.clone(),
+                simple_adapter.clone(),
+                Arc::new(alephcore::gateway::inter_agent_policy::AgentToAgentPolicy::default()),
+            )
+            .with_subagents(subagents.clone()),
+        );
         if tool_registry
             .gateway_context_cell()
             .set(gateway_ctx)
@@ -1738,6 +1744,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             daemon,
             tool_catalog.clone(),
             canonical_tools,
+            acp_facade.upgrade(),
             capability_policy,
         )
         .await,
@@ -1750,6 +1757,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
         server,
         &run_manager,
         session_store.clone(),
+        subagents,
         &router,
         &agent_reg,
         full_config,
