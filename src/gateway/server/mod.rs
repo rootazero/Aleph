@@ -430,6 +430,7 @@ pub struct GatewayServer {
     config: GatewayConfig,
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
     subagents: Option<Arc<super::subagents::SubagentsCapability>>,
+    sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
     handlers: Arc<HandlerRegistry>,
     event_bus: Arc<GatewayEventBus>,
     pub connections: Arc<RwLock<HashMap<String, ConnectionState>>>,
@@ -582,6 +583,7 @@ impl GatewayServer {
             panel_projects: None,
             terminal_source: None,
             subagents: None,
+            sandbox_owner: None,
             handlers: Arc::new(HandlerRegistry::new()),
             event_bus: Arc::new(GatewayEventBus::new()),
             connections: Arc::new(RwLock::new(HashMap::new())),
@@ -651,6 +653,7 @@ impl GatewayServer {
             panel_projects: None,
             terminal_source: None,
             subagents: None,
+            sandbox_owner: None,
             handlers: Arc::new(HandlerRegistry::new()),
             event_bus: Arc::new(GatewayEventBus::new()),
             connections: Arc::new(RwLock::new(HashMap::new())),
@@ -747,6 +750,13 @@ impl GatewayServer {
         self.terminal_source = Some(source);
     }
 
+    pub fn install_sandbox_provider(
+        &mut self,
+        owner: Arc<crate::sandbox::provider::SandboxProvider>,
+    ) {
+        self.sandbox_owner = Some(owner);
+    }
+
     /// Register the explicit application reload through the server's terminal source.
     pub fn register_config_reload_handler(
         &mut self,
@@ -784,6 +794,7 @@ impl GatewayServer {
         let source = self.terminal_source.clone();
         let memory_runtime = self.memory_runtime.clone();
         let subagents = self.subagents.clone();
+        let sandbox_owner = self.sandbox_owner.clone();
         self.handlers_mut()
             .register("config.reload", move |request| {
                 super::handlers::config::reload_with_sources(
@@ -796,6 +807,7 @@ impl GatewayServer {
                     channels.clone(),
                     memory_runtime.clone(),
                     subagents.clone(),
+                    sandbox_owner.clone(),
                 )
             });
     }
@@ -2016,7 +2028,11 @@ mod tests {
             .handlers()
             .handle(&JsonRpcRequest::new("pty.list", None, Some(json!(1))))
             .await;
-        assert!(result.error.is_none(), "registered list: {:?}", result.error);
+        assert!(
+            result.error.is_none(),
+            "registered list: {:?}",
+            result.error
+        );
         assert_eq!(result.result.unwrap()["sessions"], json!([]));
         let result = server
             .handlers()

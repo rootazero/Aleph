@@ -1,6 +1,6 @@
 //! Live tail of a still-running sandboxed child's output.
 //!
-//! [`run_child_with_drain`](crate::sandbox::platforms::common::run_child_with_drain)
+//! `run_child_with_drain`
 //! only materialises stdout/stderr when the child exits, so a backgrounded
 //! 20-minute `cargo build` is a black box until it finishes. `LiveTail` is the
 //! side channel that makes it observable: the drain loops tee every chunk they

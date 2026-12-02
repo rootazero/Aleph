@@ -94,8 +94,11 @@ pub(crate) trait CompanionProcess: Send + Sync {
     /// The PID the sandbox driver vouched for (never a wrapper PID).
     fn service_pid(&self) -> u32;
     fn is_alive(&self) -> bool;
-    /// Resolves once the OS process has really exited.
-    async fn exited(&self);
+    fn cleanup_unconfirmed(&self) -> bool {
+        false
+    }
+    /// Resolves when exit is observed or cleanup can no longer be confirmed.
+    async fn wait_for_exit(&self) -> bool;
     /// Terminate and wait. `Ok` only after the real exit was observed.
     async fn stop_and_reap(&self, budget: Duration) -> Result<(), String>;
 }
@@ -457,7 +460,7 @@ async fn finish(c: &Companion, reason: &'static str) -> Result<(), String> {
 fn spawn_watcher(c: Arc<Companion>, lifetime: Duration, cancel: Arc<Notify>) {
     tokio::spawn(async move {
         let reason = tokio::select! {
-            () = c.process.exited() => "exited",
+            reaped = c.process.wait_for_exit() => if reaped { "exited" } else { "cleanup_unconfirmed" },
             () = tokio::time::sleep(lifetime) => "lifetime",
             () = cancel.notified() => "start_cancelled",
         };
@@ -811,6 +814,7 @@ impl CompanionManager {
         let c = self.lookup(owner, id)?;
         let state = match c.phase() {
             Phase::Starting => "starting".to_owned(),
+            Phase::Running if c.process.cleanup_unconfirmed() => "cleanup_unconfirmed".to_owned(),
             Phase::Running if !c.process.is_alive() => "exited_closing".to_owned(),
             Phase::Running => "running".to_owned(),
             Phase::Stopping => "stopping".to_owned(),
@@ -955,9 +959,10 @@ mod tests {
         fn is_alive(&self) -> bool {
             !*self.exit.borrow()
         }
-        async fn exited(&self) {
+        async fn wait_for_exit(&self) -> bool {
             let mut rx = self.exit.subscribe();
-            let _ = rx.wait_for(|e| *e).await;
+            let exited = rx.wait_for(|e| *e).await.is_ok();
+            exited
         }
         async fn stop_and_reap(&self, _budget: Duration) -> Result<(), String> {
             if self.reap_ok.load(Ordering::SeqCst) {
@@ -971,7 +976,7 @@ mod tests {
 
     struct FakeLauncher {
         steps: Arc<StepLog>,
-        process: Arc<FakeProcess>,
+        process: Arc<dyn CompanionProcess>,
         unsupported: bool,
         launched: AtomicBool,
     }
@@ -1147,6 +1152,40 @@ mod tests {
 
     fn owner() -> CallerIdentity {
         CallerIdentity::for_test("session-a", "run-a")
+    }
+
+    #[tokio::test]
+    async fn stop_retains_failed_phase_when_the_provider_loses_process_wait() {
+        let process = super::super::process::tests::companion_with_lost_transport(
+            "manager-stop-transport-test",
+        );
+        let steps = Arc::new(StepLog::default());
+        let launcher = Arc::new(FakeLauncher {
+            steps: steps.clone(),
+            process,
+            unsupported: false,
+            launched: AtomicBool::new(false),
+        });
+        let producer =
+            BrowserLiveProducer::new(ResourceRegistry::default(), ViewerGrantStore::default())
+                .with_event_bus(Arc::new(GatewayEventBus::default()));
+        let manager = CompanionManager::with_steps(
+            Some(producer),
+            Some(launcher),
+            Arc::new(FakeProver { fail: None }),
+            steps.clone(),
+            Duration::from_secs(2),
+        );
+        let (id, _) = scoped(manager.start(owner(), request(), tabs(&steps, false).await))
+            .await
+            .unwrap();
+        let error = manager.stop(&owner(), &id).await.unwrap_err();
+        assert!(
+            error.to_string().contains("cleanup is unconfirmed"),
+            "{error}"
+        );
+        assert_eq!(manager.status(&owner(), &id).unwrap().0, "stop_failed");
+        assert!(!steps.snapshot().contains(&"process_reaped"));
     }
 
     /// Success path: record-derived managed resource, driver-reported PID.

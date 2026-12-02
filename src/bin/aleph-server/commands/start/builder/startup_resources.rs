@@ -31,6 +31,7 @@ pub(in crate::commands::start) struct StartupResources {
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
     browser_provider: Option<alephcore::gateway::browser_provider::BrowserProviderRuntime>,
     subagents: Option<Arc<alephcore::gateway::subagents::SubagentsCapability>>,
+    sandbox_provider: Option<Arc<alephcore::sandbox::provider::SandboxProvider>>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
     a2a_outbound: Option<Arc<alephcore::a2a::provider::A2AProviderRuntime>>,
     a2a_bridge: Option<Arc<alephcore::a2a::adapter::server::AgentLoopBridge>>,
@@ -62,6 +63,7 @@ impl StartupResources {
             terminal_source: None,
             browser_provider: None,
             subagents: None,
+            sandbox_provider: None,
             a2a_registry: None,
             a2a_outbound: None,
             a2a_bridge: None,
@@ -180,6 +182,13 @@ impl StartupResources {
         }
     }
 
+    pub(in crate::commands::start) fn install_sandbox_provider(
+        &mut self,
+        provider: Arc<alephcore::sandbox::provider::SandboxProvider>,
+    ) {
+        self.sandbox_provider = Some(provider);
+    }
+
     fn policy(&self) -> Option<Arc<alephcore::capability::policy::PolicyEngine>> {
         self.policy.clone().or_else(|| {
             self.projection_host
@@ -209,7 +218,11 @@ impl StartupResources {
         daemon_shutdown: Arc<Notify>,
     ) -> Result<(), GatewayError> {
         let gateway = server.run_with_desktop_ipc_ready(control, desktop_ipc);
-        let request = Arc::new(ShutdownRequest::new(shutdown, self.policy()));
+        let request = Arc::new(ShutdownRequest::new(
+            shutdown,
+            self.policy(),
+            self.sandbox_provider.clone(),
+        ));
         let desktop_rx = args
             .desktop_shutdown_stdin
             .then(|| request.spawn_desktop_reader());
@@ -323,6 +336,9 @@ impl StartupResources {
         if let Some(policy) = &policy {
             policy.stop_admission();
         }
+        if let Some(provider) = &self.sandbox_provider {
+            provider.seal_admission();
+        }
         let mut observation_failure = None;
         if let Some(skills) = &self.skills {
             if let Err(error) = skills.stop().await {
@@ -433,6 +449,27 @@ impl StartupResources {
         observation_failure = observation_failure.or(browser_failure);
         // Join the timers while Memory is available to their dispatch paths.
         quiesce_producers.await;
+        if let Some(provider) = &self.sandbox_provider {
+            let unconfirmed = alephcore::builtin_tools::bash_exec::shutdown_background_jobs().await;
+            if unconfirmed > 0 {
+                tracing::warn!(unconfirmed, "shell cleanup was not confirmed on shutdown");
+            }
+            let browsers = alephcore::browser::manager::shutdown_browsers_global(
+                super::super::helpers::ORDERLY_BROWSER_STOP_BUDGET,
+            )
+            .await;
+            if browsers > 0 {
+                tracing::info!(count = browsers, "stopped managed browsers on shutdown");
+            }
+            if let Err(error) = provider.close().await {
+                tracing::warn!(%error, "sandbox provider cleanup was not confirmed on shutdown");
+                observation_failure.get_or_insert_with(|| {
+                    AlephError::other(format!("sandbox provider cleanup failed: {error}"))
+                });
+            } else {
+                self.sandbox_provider = None;
+            }
+        }
         let failure = match &self.memory {
             Some(memory) => memory.stop().await.err(),
             None => None,
@@ -714,7 +751,7 @@ mod tests {
                 let mut forwarded = bus.subscribe();
                 let bridge = crate::commands::start::capability_init::start_capability_event_bridge(&events, bus);
                 let registry = ToolHandlerRegistry::new();
-                let host = ProjectionHost::mount_with_runtime_and_events(registry.clone(), tree.clone(), memory.clone(), alephcore::capability::special::CapabilityHandlerRegistry::new(), policy.clone(), events.clone(), false);
+                let host = ProjectionHost::mount_with_runtime_and_events(registry.clone(), tree.clone(), memory.clone(), alephcore::capability::special::CapabilityHandlerRegistry::new(), policy.clone(), events.clone(), false, None);
                 assert!(host.wait_until_ready().await);
                 let definition: alephcore::tools::service::ToolDefinition = serde_json::from_value(serde_json::json!({
                     "name": "retained_shutdown_tool", "description": "Actual retained scope", "input_schema": {"type": "object"}, "source": alephcore::tools::descriptor::ToolSource::Builtin
@@ -797,7 +834,7 @@ mod tests {
             owner.install_memory(runtime.clone());
             owner.install_ownership_tree(tree.clone());
             owner.install_capability_events(policy.clone(), events.clone(), bridge);
-            let host = alephcore::capability::projection_host::ProjectionHost::mount_with_runtime_and_events(alephcore::tools::registry::ToolHandlerRegistry::new(), tree, runtime.clone(), alephcore::capability::special::CapabilityHandlerRegistry::new(), policy.clone(), events.clone(), false);
+            let host = alephcore::capability::projection_host::ProjectionHost::mount_with_runtime_and_events(alephcore::tools::registry::ToolHandlerRegistry::new(), tree, runtime.clone(), alephcore::capability::special::CapabilityHandlerRegistry::new(), policy.clone(), events.clone(), false, None);
             assert!(host.wait_until_ready().await);
             owner.install_projection_host(host);
             runtime.start().await.unwrap();

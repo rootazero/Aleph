@@ -102,6 +102,7 @@ pub(crate) async fn reload_with_terminal_source(
         None,
         None,
         None,
+        None,
     )
     .await
 }
@@ -116,6 +117,7 @@ pub(crate) async fn reload_with_sources(
     _channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
     subagents: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
+    sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
 ) -> JsonRpcResponse {
     debug!("Handling config.reload with subsystem refresh");
 
@@ -136,19 +138,19 @@ pub(crate) async fn reload_with_sources(
     };
 
     // 2. Reload app config (config.toml) and update shared state
+    let mut config_guard = app_config.write().await;
     match Config::load() {
         Ok(mut new_app_config) => {
             let has_profiles = !new_app_config.profiles.is_empty();
             let has_providers = !new_app_config.generation.providers.is_empty();
 
-            let (mut live_applied, terminal, browser) = {
+            let (mut live_applied, terminal, browser, sandbox) = {
                 use crate::config::live_apply::{
-                    BROWSER_POLICY_TARGET, apply_live_sections_without_terminal,
-                    submit_terminal_live,
+                    apply_live_sections_without_terminal, sandbox_selection_changed,
+                    submit_sandbox_live, submit_terminal_live, BROWSER_POLICY_TARGET,
                 };
                 use crate::gateway::browser_provider::BrowserProviderDesired;
 
-                let mut config_guard = app_config.write().await;
                 if let Some(capability) = &subagents {
                     if let Err(error) = capability
                         .preflight_settings(&config_guard.execution, &new_app_config.execution)
@@ -177,6 +179,8 @@ pub(crate) async fn reload_with_sources(
                         }
                     }
                 });
+                let sandbox_changed =
+                    sandbox_selection_changed(&config_guard.sandbox, &new_app_config.sandbox);
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
                 let targets = crate::config::reload_impact::live_targets();
                 let terminal = submit_terminal_live(
@@ -185,11 +189,14 @@ pub(crate) async fn reload_with_sources(
                     terminal_source.as_ref(),
                     true,
                 );
-                (
-                    apply_live_sections_without_terminal(&config_guard, &targets),
-                    terminal,
-                    browser,
-                )
+                let sandbox = (sandbox_changed
+                    || sandbox_owner
+                        .as_ref()
+                        .is_some_and(|owner| owner.selection_pending(&config_guard.sandbox)))
+                .then(|| submit_sandbox_live(&config_guard.sandbox, sandbox_owner.as_ref()));
+                let live_applied = apply_live_sections_without_terminal(&config_guard, &targets);
+                drop(config_guard);
+                (live_applied, terminal, browser, sandbox)
             };
             if let Some(browser) = browser {
                 use crate::config::live_apply::{BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET};
@@ -235,6 +242,13 @@ pub(crate) async fn reload_with_sources(
                 )),
                 Err(error) => failed.push(("policies.computer_use".into(), error)),
             }
+            if let Some(apply) = sandbox {
+                use crate::config::live_apply::SANDBOX_TARGET;
+                match apply.wait().await {
+                    Ok(()) => live_applied.push(SANDBOX_TARGET),
+                    Err(error) => failed.push((SANDBOX_TARGET.into(), error)),
+                }
+            }
             if let Some(runtime) = &memory_runtime {
                 use crate::config::live_apply::GRAPH_RECOMPUTE_TARGET;
                 match runtime.reconcile_graph_recompute().await {
@@ -265,6 +279,7 @@ pub(crate) async fn reload_with_sources(
             }
         }
         Err(e) => {
+            drop(config_guard);
             failed.push(("app_config".to_string(), e.to_string()));
         }
     }
@@ -325,6 +340,7 @@ pub(crate) async fn reload_with_sources(
             })),
             "skills_provider": crate::skill::provider::current().map(|provider| provider.status()),
             "computer_use_provider": crate::config::live_apply::computer_use_runtime_projection(),
+            "sandbox_provider": sandbox_owner.as_ref().map(|owner| owner.status()),
         }),
     )
 }
@@ -339,6 +355,39 @@ fn terminal_provider_status(
         "desired_revision": snapshot.desired_revision,
         "active_revision": snapshot.active_revision,
     }))
+}
+
+/// Apply the current file's Sandbox selectors after a validated watcher event.
+pub async fn reload_sandbox_selection_from_watcher(
+    path: &std::path::Path,
+    app_config: &RwLock<Config>,
+    owner: &Arc<crate::sandbox::provider::SandboxProvider>,
+) -> Result<bool, String> {
+    use crate::config::live_apply::{sandbox_selection_changed, submit_sandbox_live};
+    use crate::sandbox::config::SandboxConfig;
+
+    #[derive(serde::Deserialize)]
+    struct WatchedSandbox {
+        #[serde(default)]
+        sandbox: SandboxConfig,
+    }
+
+    let apply = {
+        let mut current = app_config.write().await;
+        // Re-read under the same lock used by patch and explicit reload. A file
+        // event can describe a snapshot older than an authorized patch.
+        let contents = std::fs::read_to_string(path).map_err(|error| error.to_string())?;
+        let new = toml::from_str::<WatchedSandbox>(&contents)
+            .map_err(|error| format!("invalid watched Sandbox configuration: {}", error.message()))?
+            .sandbox;
+        if !sandbox_selection_changed(&current.sandbox, &new) {
+            return Ok(false);
+        }
+        current.sandbox.enabled = new.enabled;
+        current.sandbox.provider_revision = new.provider_revision;
+        submit_sandbox_live(&current.sandbox, Some(owner))
+    };
+    apply.wait().await.map(|()| true)
 }
 
 /// Handle config.validate RPC request
@@ -1104,6 +1153,48 @@ mod tests {
     use std::io::Write;
     use std::time::Duration;
     use tempfile::NamedTempFile;
+
+    #[tokio::test]
+    async fn sandbox_watcher_applies_only_the_current_file_selectors() {
+        use crate::capability::provider::ProviderState;
+        use crate::sandbox::provider::SandboxProvider;
+
+        let config = Config::default();
+        let boot_timeout = config.sandbox.default_timeout_seconds;
+        let owner = SandboxProvider::new(config.sandbox.clone());
+        let config = RwLock::new(config);
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("config.toml");
+        std::fs::write(
+            &path,
+            format!(
+                "[sandbox]\nenabled = false\nprovider_revision = 'candidate'\ndefault_timeout_seconds = {}\n",
+                boot_timeout + 1
+            ),
+        ).unwrap();
+
+        assert!(
+            reload_sandbox_selection_from_watcher(&path, &config, &owner)
+                .await
+                .unwrap()
+        );
+        assert_eq!(owner.status().state, ProviderState::Disabled);
+        let shared = config.read().await;
+        assert!(!shared.sandbox.enabled);
+        assert_eq!(
+            shared.sandbox.provider_revision.as_deref(),
+            Some("candidate")
+        );
+        assert_eq!(shared.sandbox.default_timeout_seconds, boot_timeout);
+        drop(shared);
+
+        assert!(
+            !reload_sandbox_selection_from_watcher(&path, &config, &owner)
+                .await
+                .unwrap()
+        );
+        owner.close().await.unwrap();
+    }
 
     /// The crossing test for a wire contract whose two halves live in two
     /// crates. `aleph-panel` cannot depend on `alephcore`, so the only place
