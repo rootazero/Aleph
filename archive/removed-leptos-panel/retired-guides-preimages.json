@@ -1,0 +1,29 @@
+[
+  {
+    "revision": "538042191b032c634cf59a35885f678c14a93b3e",
+    "removal_slice": "retired-panel-instructions",
+    "disposition": "preimage",
+    "replacement": "docs/reference/DESKTOP_SHELL.md",
+    "paths": [
+      "docs/reference/SERVER_DEVELOPMENT.md"
+    ]
+  },
+  {
+    "revision": "538042191b032c634cf59a35885f678c14a93b3e",
+    "removal_slice": "retired-panel-instructions",
+    "disposition": "preimage",
+    "replacement": "qa/capability_i3/probe.py",
+    "paths": [
+      "qa/capability_i3/README.md"
+    ]
+  },
+  {
+    "revision": "538042191b032c634cf59a35885f678c14a93b3e",
+    "removal_slice": "retired-panel-instructions",
+    "disposition": "preimage",
+    "replacement": "qa/nsh_s2_shell/run.py",
+    "paths": [
+      "qa/phase9_runtime.md"
+    ]
+  }
+]
