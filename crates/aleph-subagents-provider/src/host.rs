@@ -50,6 +50,12 @@ impl HostClient {
         cancel: &CancellationToken,
         on_delta: Option<DeltaSink>,
     ) -> Reply {
+        let permit = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => return Err(ProviderFault::Cancelled),
+            _ = self.closed.cancelled() => return Err(disconnected()),
+            result = self.sender.reserve() => result.map_err(|_| disconnected())?,
+        };
         let (call, mut reply) = {
             let mut calls = self.calls();
             let (call, rx) = calls
@@ -59,14 +65,10 @@ impl HostClient {
             if let Some(sink) = on_delta {
                 calls.sinks.insert(call, sink);
             }
+            permit.send(ProviderMessage::HostCall { call, child, operation });
             (call, rx)
         };
         let _cleanup = RetireCall { client: self, call };
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return Err(ProviderFault::Cancelled),
-            result = self.send(ProviderMessage::HostCall { call, child, operation }) => result?,
-        }
         tokio::select! {
             biased;
             _ = self.closed.cancelled() => Err(disconnected()),

@@ -325,6 +325,7 @@ bincode = "1.3"
 rpassword = "7"
 aleph-terminal-provider-ipc = { path = "crates/aleph-terminal-provider-ipc" }
 aleph-harness-runtime = { path = "crates/aleph-harness-runtime" }
+aleph-subagents-provider-ipc = { path = "crates/aleph-subagents-provider-ipc" }
 aleph-browser-provider-ipc = { path = "crates/aleph-browser-provider-ipc" }
 aleph-webhook-provider-ipc = { path = "crates/aleph-webhook-provider-ipc" }
 aleph-feishu-provider-ipc = { path = "crates/aleph-feishu-provider-ipc" }
