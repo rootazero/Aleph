@@ -27,6 +27,7 @@ mod observation;
 mod row_decode;
 mod runs;
 mod schema;
+mod settlement;
 
 #[cfg(test)]
 mod tests;
@@ -40,7 +41,7 @@ use tokio::sync::Mutex;
 use super::{
     CoordTask, CoordTaskComment, CoordTaskFilter, CoordTaskId, CoordTaskRun, CoordTaskStore,
     CoordTaskUpdate, NewCoordTask, ReviewVerdict, ReviewerKind, TaskObservation,
-    TaskObservationCut, TaskRunStatus,
+    TaskObservationCut, TaskRunStatus, TaskSettlementSnapshot,
 };
 
 use helpers::{now_epoch, summarize};
@@ -200,7 +201,8 @@ impl SqliteCoordTaskStore {
     pub async fn migrate(&self) -> crate::error::Result<()> {
         let conn = self.conn.lock().await;
         schema::migrate(&conn)?;
-        observation::migrate(&conn)
+        observation::migrate(&conn)?;
+        settlement::migrate(&conn)
     }
 }
 
@@ -244,6 +246,20 @@ impl CoordTaskStore for SqliteCoordTaskStore {
             .transpose()?;
         tx.commit().map_err(helpers::db_err)?;
         Ok(Some((task, cut)))
+    }
+
+    async fn read_task_settlement(
+        &self,
+        id: &str,
+    ) -> crate::error::Result<Option<(CoordTask, Option<TaskSettlementSnapshot>)>> {
+        let mut conn = self.conn.lock().await;
+        let tx = conn.transaction().map_err(helpers::db_err)?;
+        let Some(task) = row_decode::load_task(&tx, id).map_err(helpers::db_err)? else {
+            return Ok(None);
+        };
+        let evidence = settlement::read(&tx, id)?;
+        tx.commit().map_err(helpers::db_err)?;
+        Ok(Some((task, evidence)))
     }
 
     async fn update_task(
