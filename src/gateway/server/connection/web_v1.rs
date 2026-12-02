@@ -301,6 +301,16 @@ pub(in crate::gateway::server) fn routes(
             ("/settings/workspaces/", "/v1/panel/#/settings/workspaces"),
             ("/settings/mcp", "/v1/panel/#/settings/mcp"),
             ("/settings/mcp/", "/v1/panel/#/settings/mcp"),
+            ("/settings/acp", "/v1/panel/#/settings/acp"),
+            ("/settings/acp/", "/v1/panel/#/settings/acp"),
+            ("/settings/search", "/v1/panel/#/settings/search"),
+            ("/settings/search/", "/v1/panel/#/settings/search"),
+            ("/settings/reranking-providers", "/v1/panel/#/settings/reranking-providers"),
+            ("/settings/reranking-providers/", "/v1/panel/#/settings/reranking-providers"),
+            ("/settings/generation-providers", "/v1/panel/#/settings/generation-providers"),
+            ("/settings/generation-providers/", "/v1/panel/#/settings/generation-providers"),
+            ("/settings/policies", "/v1/panel/#/settings/policies"),
+            ("/settings/policies/", "/v1/panel/#/settings/policies"),
         ] {
             bookmarks =
                 bookmarks.route(path, get(move |query| redirect_panel_entry(query, destination)));
@@ -1067,7 +1077,7 @@ async fn serve(
                 let Some(caller) = peer.snapshot().await else {
                     break;
                 };
-                if !super::v1_mounted(&request.method) {
+                if !super::v1_request_mounted(&request) {
                     // Rejected traffic doesn't consume legacy RPC or auth buckets.
                     let key = RateLimitKey::new(
                         &format!("web-v1-unsupported:{ip}"),

@@ -501,7 +501,7 @@ async fn execute(
     text: &str,
     request: &JsonRpcRequest,
 ) -> io::Result<String> {
-    if !super::v1_mounted(&request.method) && !is_native_capture_method(&request.method) {
+    if !super::v1_request_mounted(&request) && !is_native_capture_method(&request.method) {
         return serialize(&JsonRpcResponse::error(
             request.id.clone(),
             METHOD_NOT_FOUND,

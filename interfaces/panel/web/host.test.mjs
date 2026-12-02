@@ -520,7 +520,7 @@ test("Web routes recognize exact Dashboard paths and report browser history", as
     assert.deepEqual(await host.call("aleph.initialRoute", null), route);
     assert.deepEqual(events.at(-1), { name: "aleph.route.changed", data: route });
   }
-  for (const settings of ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "plugins"]) {
+  for (const settings of ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "plugins"]) {
     const hash = settings === "all" ? "#/settings" : `#/settings/${settings}`;
     assert.deepEqual(await host.call("aleph.navigate", { settings }), { result: null });
     assert.equal(env.location.hash, hash);
