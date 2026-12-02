@@ -146,6 +146,9 @@ fn diagnostic_secrets(args: &[String], env: &HashMap<String, String>) -> Option<
             {
                 value
             }
+            // A leading slash can introduce a compact option even on Unix.
+            // Without an explicit separator its operand cannot be redacted reliably.
+            None if argument.starts_with('/') && argument.len() > 2 => return None,
             None if !argument.starts_with('-') || argument.starts_with("--") => argument,
             None if argument.len() == 2 => argument,
             _ => return None,
