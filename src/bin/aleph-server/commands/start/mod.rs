@@ -9,28 +9,28 @@ use std::sync::Arc;
 use crate::cli::Args;
 
 use aleph_protocol::gateway_probe::DesktopIpcEndpoint;
+use alephcore::ProviderRegistry as _;
 use alephcore::capability::diagnostic_control::{DiagnosticControl, DiagnosticError};
 use alephcore::capability::ownership::OwnershipTree;
 use alephcore::capability::projection_host::ProjectionHost;
 use alephcore::cli::endpoint::{
-    build_endpoint_url, remove_endpoint_if_matches, write_endpoint, IpcEndpoint,
+    IpcEndpoint, build_endpoint_url, remove_endpoint_if_matches, write_endpoint,
 };
 use alephcore::executor::BuiltinToolRegistry;
-use alephcore::extension::{hooks::fire_global_observer, HookEvent};
+use alephcore::extension::{HookEvent, hooks::fire_global_observer};
 use alephcore::gateway::pairing_store::SqlitePairingStore;
 use alephcore::gateway::router::AgentRouter;
 use alephcore::gateway::server::{GatewayReady, GatewayRunControl};
 use alephcore::gateway::session_store::SessionStore;
-use alephcore::gateway::{can_create_provider_from_env, create_provider_registry_from_env};
 use alephcore::gateway::{GatewayConfig as FullGatewayConfig, GatewayServer};
+use alephcore::gateway::{can_create_provider_from_env, create_provider_registry_from_env};
 use alephcore::group_chat::{GroupChatExecutor, GroupChatOrchestrator};
 use alephcore::tasks::cron::executor::build_cron_executor_fn;
 use alephcore::tasks::cron::service::catchup::run_startup_catchup;
 use alephcore::tasks::cron::service::timer::run_timer_loop;
 use alephcore::tasks::cron::{CronService, SharedCronService};
 use alephcore::tasks::heartbeat::store::HeartbeatStore;
-use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService};
-use alephcore::ProviderRegistry as _; // trait needed for .default_provider()
+use alephcore::tasks::heartbeat::{HeartbeatService, SharedHeartbeatService}; // trait needed for .default_provider()
 
 mod builder;
 mod capability_init;
@@ -53,9 +53,10 @@ use orchestrator_init::{decline_orchestrator_slots, initialize_orchestrator};
 
 mod helpers;
 use helpers::{
-    build_http_provider, build_sqlite_session_service, initialize_extension_manager,
-    initialize_session_store, initialize_tracing, install_mask_patterns, load_gateway_config,
-    print_boot_marker, print_startup_banner, validate_bind_address, ORDERLY_BROWSER_STOP_BUDGET,
+    ORDERLY_BROWSER_STOP_BUDGET, build_http_provider, build_sqlite_session_service,
+    initialize_extension_manager, initialize_session_store, initialize_tracing,
+    install_mask_patterns, load_gateway_config, print_boot_marker, print_startup_banner,
+    validate_bind_address,
 };
 
 mod runtime_warmup;
@@ -1385,8 +1386,8 @@ async fn start_server_body(
     let acp_manager = {
         let app_cfg = app_config.read().await;
         if app_cfg.acp.enabled {
-            use alephcore::acp::manager::AcpAdapterManager;
             use alephcore::AcpAdapterEntry;
+            use alephcore::acp::manager::AcpAdapterManager;
 
             // Start with preset defaults, then overlay user config
             let mut entries: std::collections::HashMap<String, AcpAdapterEntry> =
@@ -1424,7 +1425,11 @@ async fn start_server_body(
                 tracing::info!(count = indexed, "Indexed saved ACP session associations");
             }
             startup_resources.install_acp_projection(
-                alephcore::acp::capability::mount_agent_projection(&projection_host, manager.clone()).await?,
+                alephcore::acp::capability::mount_agent_projection(
+                    &projection_host,
+                    manager.clone(),
+                )
+                .await?,
             );
             Some(manager)
         } else {
@@ -1870,8 +1875,8 @@ async fn start_server_body(
     ) {
         {
             use alephcore::event::{EventContext, EventFilter, EventHandler, GlobalBus};
-            use alephcore::teams::messages::{Aggregator, AggregatorConfig};
             use alephcore::teams::TeamNotifier;
+            use alephcore::teams::messages::{Aggregator, AggregatorConfig};
 
             // Wrap the router so concurrent task-completion / failure-storm
             // notifications coalesce into a single leader delivery (see
@@ -2805,11 +2810,11 @@ async fn start_server_body(
 
         if a2a_config.enabled {
             use alephcore::a2a::adapter::auth::TieredAuthenticator;
-            use alephcore::a2a::adapter::client::A2AClientPool;
             use alephcore::a2a::adapter::server::A2AServerState;
             use alephcore::a2a::adapter::server::{AgentLoopBridge, StreamHub, TaskStore};
             use alephcore::a2a::port::authenticator::A2AAuthenticator;
             use alephcore::a2a::port::{A2AMessageHandler, A2AStreamingHandler};
+            use alephcore::a2a::provider::A2AProviderRuntime;
             use alephcore::a2a::service::{CardBuilder, CardRegistry, NotificationService};
             use alephcore::a2a::sub_agent::A2ASubAgent;
 
@@ -2865,13 +2870,19 @@ async fn start_server_body(
                 });
                 server.set_a2a_state(a2a_server_state);
 
-                let card_registry =
-                    Arc::new(CardRegistry::with_ssrf_policy(webhook_ssrf_policy.clone()));
+                let outbound = Arc::new(A2AProviderRuntime::new(std::env::current_exe()?));
+                alephcore::gateway::handlers::a2a_outbound::register(
+                    server.handlers_mut(),
+                    outbound.clone(),
+                );
+                startup_resources.install_a2a_outbound(outbound.clone());
+                let card_registry = Arc::new(
+                    CardRegistry::with_ssrf_policy(webhook_ssrf_policy.clone())
+                        .with_outbound(outbound),
+                );
                 card_registry.load_from_config(&a2a_config).await;
-                let client_pool =
-                    Arc::new(A2AClientPool::with_ssrf_policy(webhook_ssrf_policy.clone()));
                 let a2a_sub_agent = Arc::new(
-                    A2ASubAgent::new(card_registry.clone(), client_pool.clone())
+                    A2ASubAgent::new(card_registry.clone())
                         .with_raw_memory_writer(raw_store.clone())
                         .with_capture_registry(agent_result.memory_ext_registry.clone())
                         .with_memory_runtime(Arc::downgrade(&memory_runtime))
@@ -2898,23 +2909,12 @@ async fn start_server_body(
                     tracing::warn!("A2A enabled but tool handle missing — a2a_* tools unavailable");
                 }
 
-                // 11. One-shot startup card refresh: upgrade config agents'
-                // placeholder cards to their real Agent Cards in the
-                // background. Non-blocking — never delays startup.
-                startup_resources.install_a2a_worker(alephcore::a2a::service::spawn_card_refresh(
-                    card_registry.clone(),
-                ));
-
-                // 12. Optional periodic agent health monitor (opt-in via
-                // `a2a.health_check_interval_secs`). Probes registered agents
-                // on an interval and keeps their `health` field current so
-                // explicit agent resolution can avoid unreachable agents.
+                // Only the active outbound generation is eligible for background probes.
                 let health_interval = a2a_config.health_check_interval_secs;
                 if health_interval > 0 {
                     startup_resources.install_a2a_worker(
                         alephcore::a2a::service::spawn_health_monitor(
                             card_registry.clone(),
-                            client_pool.clone(),
                             std::time::Duration::from_secs(health_interval),
                         ),
                     );
@@ -3210,10 +3210,10 @@ async fn start_server_body(
             &agent_result.agent_registry,
             &agent_result.tool_registry,
         ) {
-            use alephcore::tasks::heartbeat::dedup::{init_dedup_schema, DedupEngine};
+            use alephcore::tasks::heartbeat::dedup::{DedupEngine, init_dedup_schema};
             use alephcore::tasks::heartbeat::executor::DefaultHeartbeatAdapter;
             use alephcore::tasks::heartbeat::probe::DefaultProbeExecutor;
-            use alephcore::tasks::heartbeat::service::timer::{run_heartbeat_loop, TickContext};
+            use alephcore::tasks::heartbeat::service::timer::{TickContext, run_heartbeat_loop};
 
             let (hb_state, hb_wake, hb_change_emitter) = {
                 let guard = hb_svc.lock().await;
@@ -4493,7 +4493,7 @@ mod panel_overflow_fixture;
 #[cfg(test)]
 mod tests {
     use super::{
-        diagnostics_enabled_from_env, startup_diagnostics_control, OwnershipTree, ProjectionHost,
+        OwnershipTree, ProjectionHost, diagnostics_enabled_from_env, startup_diagnostics_control,
     };
     use alephcore::cli::endpoint::{read_endpoint, remove_endpoint};
     use std::sync::Arc;
@@ -4503,9 +4503,9 @@ mod tests {
         use super::*;
         use crate::cli::Args;
         use clap::Parser;
-        use helpers::{wait_for_graceful_shutdown, ShutdownRequest};
+        use helpers::{ShutdownRequest, wait_for_graceful_shutdown};
         use std::time::Duration;
-        use tokio::sync::{oneshot, Notify};
+        use tokio::sync::{Notify, oneshot};
 
         let dir = tempfile::tempdir().unwrap();
         let mut args = Args::parse_from(["aleph-server", "--desktop-shutdown-stdin"]);

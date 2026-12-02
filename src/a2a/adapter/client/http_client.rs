@@ -1,8 +1,6 @@
 use crate::a2a::port::RegisteredAgent;
 use crate::security::ssrf::SsrfPolicy;
-pub use aleph_a2a_outbound::{
-    DelegationResponse, DeliveryStatus, DispatchError, PreparedDelegation,
-};
+pub use aleph_a2a_outbound::{DelegationResponse, DispatchError, PreparedDelegation};
 use std::ops::Deref;
 pub struct A2AClient(aleph_a2a_outbound::A2AClient);
 impl Deref for A2AClient {
