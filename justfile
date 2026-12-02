@@ -57,16 +57,18 @@ swift-bridge:
 
 # Build the server and companions (release)
 build: wasm swift-bridge
-    ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-browser-provider --bin {{server_bin}} --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-browser-provider
+    ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-browser-provider -p aleph-skills-provider --bin {{server_bin}} --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-browser-provider --bin aleph-skills-provider
     bash scripts/stage_development_provider.sh release graph
     bash scripts/stage_development_provider.sh release browser
+    bash scripts/stage_development_provider.sh release skills
     @echo "✓ Server: {{release_dir}}/{{server_bin}}"
 
-# Build the server and graph companion (debug)
+# Build the server and its Graph, Browser, and Skills companions (debug)
 build-debug: wasm
-    cargo build --locked -p alephcore -p aleph-graph-provider -p aleph-browser-provider --bin {{server_bin}} --bin aleph-graph-provider --bin aleph-browser-provider
+    cargo build --locked -p alephcore -p aleph-graph-provider -p aleph-browser-provider -p aleph-skills-provider --bin {{server_bin}} --bin aleph-graph-provider --bin aleph-browser-provider --bin aleph-skills-provider
     bash scripts/stage_development_provider.sh debug graph
     bash scripts/stage_development_provider.sh debug browser
+    bash scripts/stage_development_provider.sh debug skills
     @echo "✓ Server (debug): {{debug_dir}}/{{server_bin}}"
 
 # ─── Desktop App (NSH host, packaged by the nsh toolchain) ───
@@ -89,11 +91,11 @@ nsh-dev: build-debug
     cd desktop/nsh-shell && PATH="$target_dir/debug:$PATH" nsh run
 
 # Build the server and package the desktop app
-shell-build server="" provider="" out="target/nsh-out" webhook_provider="" graph_provider="" browser_provider="":
+shell-build server="" provider="" out="target/nsh-out" webhook_provider="" graph_provider="" browser_provider="" skills_provider="":
     #!/usr/bin/env bash
     set -euo pipefail
-    if [[ -n "{{server}}" || -n "{{provider}}" || -n "{{webhook_provider}}" || -n "{{graph_provider}}" || -n "{{browser_provider}}" ]]; then
-        bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --server "{{server}}" --provider "{{provider}}" --webhook-provider "{{webhook_provider}}" --graph-provider "{{graph_provider}}" --browser-provider "{{browser_provider}}"
+    if [[ -n "{{server}}" || -n "{{provider}}" || -n "{{webhook_provider}}" || -n "{{graph_provider}}" || -n "{{browser_provider}}" || -n "{{skills_provider}}" ]]; then
+        bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --server "{{server}}" --provider "{{provider}}" --webhook-provider "{{webhook_provider}}" --graph-provider "{{graph_provider}}" --browser-provider "{{browser_provider}}" --skills-provider "{{skills_provider}}"
     else
         just wasm swift-bridge
         bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}"

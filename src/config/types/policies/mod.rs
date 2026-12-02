@@ -35,8 +35,8 @@ pub mod tool_permissions;
 pub mod web_fetch;
 
 pub use exec_tier::{
-    builtin_tiers, effective_permission, session_tiers, DeclaredFacts, ExecTier, ToolFacts,
-    EXEC_TIER_SESSION_KEY,
+    DeclaredFacts, EXEC_TIER_SESSION_KEY, ExecTier, ToolFacts, builtin_tiers, effective_permission,
+    session_tiers,
 };
 // `pub(crate)`, not `pub`: `PLAN_REACHABLE_TOOLS` is a crate-internal
 // derivation source (the side-question floor reads it), not part of this
@@ -45,10 +45,9 @@ pub use browser::BrowserPolicyConfig;
 pub(crate) use exec_tier::PLAN_REACHABLE_TOOLS;
 pub use memory::{CompressionPolicy, MemoryPolicies};
 pub use metrics::MetricsPolicy;
-pub use session_mode::{builtin_modes, SessionMode, MODE_SESSION_KEY};
+pub use session_mode::{MODE_SESSION_KEY, SessionMode, builtin_modes};
 pub use spend::{SpendPeriod, SpendPolicy};
 pub use terminal::TerminalConfig;
-pub(crate) use tool_permissions::is_glob_pattern;
 pub use tool_permissions::{PermissionMatch, ToolPermissionsConfig};
 pub use web_fetch::{Crawl4aiConfig, WebFetchPolicy};
 

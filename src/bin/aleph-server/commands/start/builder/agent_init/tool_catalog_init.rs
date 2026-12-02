@@ -153,38 +153,13 @@ pub(super) async fn init_tool_catalog(
             .await;
     }
 
-    // Register skills and plugin tools from ExtensionManager (if initialized)
+    // Register plugin tools from ExtensionManager (if initialized).
     {
         use alephcore::gateway::handlers::plugins::get_extension_manager;
         if let Ok(ext_manager) = get_extension_manager() {
             // Ensure extensions are discovered and loaded (skills + plugins)
             if let Err(e) = ext_manager.ensure_loaded().await {
                 tracing::warn!("Failed to load extensions: {}", e);
-            }
-
-            {
-                let skill_manifests = ext_manager.skill_system().list_skills().await;
-                // One projection (`From<&SkillManifest>`), so the catalog row
-                // carries the same six fields plus the owning plugin
-                // (`SkillSource::Plugin`) that every other producer of a
-                // `SkillInfo` does — the literal that used to live here was a
-                // second, field-for-field copy of that impl.
-                let skill_infos: Vec<alephcore::skill::SkillInfo> = skill_manifests
-                    .iter()
-                    .filter(|s| s.is_user_invocable())
-                    .map(alephcore::skill::SkillInfo::from)
-                    .collect();
-                // Every skill registers: an `allowed-tools:` entry that can
-                // pre-grant nothing (an unknown name, a Claude Code tool with
-                // no Aleph counterpart, a scoped `Bash(...)`) is dropped with
-                // a warn naming the skill and the entry.
-                tool_catalog.register_skills(&skill_infos).await;
-                if !daemon {
-                    println!(
-                        "  Dispatch registry: {} skills registered",
-                        skill_infos.len()
-                    );
-                }
             }
 
             // Register plugin tools from discovered manifests

@@ -146,6 +146,24 @@ pub(crate) fn resolve_browser_provider(
     )
 }
 
+pub(crate) fn resolve_skills_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-skills-provider.exe"
+    } else {
+        aleph_skills_provider_ipc::PROVIDER_ID
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "skills",
+        executable,
+        aleph_skills_provider_ipc::PROTOCOL_VERSION,
+    )
+}
+
 fn resolve_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,
@@ -243,7 +261,9 @@ fn verify_revision(
     if metadata.revision != revision
         || metadata.platform != platform_id()
         || metadata.protocol != protocol
-        || revision.strip_prefix("dev-").is_some_and(|sha| sha != metadata.sha256)
+        || revision
+            .strip_prefix("dev-")
+            .is_some_and(|sha| sha != metadata.sha256)
     {
         return Err(ProviderInstallError::Metadata);
     }

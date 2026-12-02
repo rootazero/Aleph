@@ -134,6 +134,36 @@ fn shell_skill_read(cmd: &str) -> Option<(SkillKind, String)> {
 /// [`get_plugin_skills_dirs`]: crate::utils::paths::get_plugin_skills_dirs
 fn classify_skill_path(candidate: &Path) -> Option<(SkillKind, String)> {
     let abs = resolve_candidate(&candidate.to_string_lossy())?;
+    if crate::skill::provider::current().is_some() {
+        let turn = crate::skill::provider::current_turn()?;
+        if let Some(catalog) = turn.passive_catalog() {
+            if let Some(entry) = catalog.entries.iter().find(|entry| {
+                turn.context
+                    .manifest_path(entry)
+                    .is_some_and(|path| normalize_lexically(&path) == abs)
+            }) {
+                let kind = if matches!(
+                    entry.summary.metadata.source,
+                    crate::domain::skill::SkillSource::Plugin(_)
+                ) {
+                    SkillKind::PluginSkill
+                } else {
+                    SkillKind::Skill
+                };
+                return Some((kind, entry.summary.metadata.id.to_string()));
+            }
+        }
+        let mut roots = Vec::new();
+        let mut plugin_roots = Vec::new();
+        for root in &turn.context.roots {
+            let path = normalize_lexically(root.path.as_path());
+            if matches!(root.source, crate::domain::skill::SkillSource::Plugin(_)) {
+                plugin_roots.push(path.clone());
+            }
+            roots.push(path);
+        }
+        return classify_against_roots(&abs, &roots, &plugin_roots);
+    }
     let all: Vec<PathBuf> = crate::utils::paths::get_all_skills_dirs(None)
         .ok()?
         .iter()

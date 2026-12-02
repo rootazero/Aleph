@@ -11,9 +11,11 @@ pub mod eligibility;
 pub mod frontmatter;
 pub mod guard;
 pub mod installer;
+pub(crate) mod management;
 pub mod manifest;
 pub mod preprocess;
 pub mod prompt;
+pub mod provider;
 pub mod registry;
 mod shared;
 pub mod snapshot;
@@ -275,6 +277,26 @@ impl SkillSystem {
     /// Reload a single skill file into the registry and rebuild the snapshot.
     pub async fn reload_file(&self, path: impl AsRef<Path>) -> Result<(), SkillParseError> {
         let path = path.as_ref();
+        if let Some(turn) = provider::current_turn() {
+            turn.provider.invalidate(provider::SkillCatalogChange::All);
+            let catalog = turn
+                .explicit_catalog()
+                .await
+                .map_err(|error| SkillParseError::Io(std::io::Error::other(error)))?;
+            let found = catalog.entries.iter().any(|entry| {
+                turn.context
+                    .manifest_path(entry)
+                    .is_some_and(|current| crate::utils::paths::equivalent(&current, path))
+            });
+            return if found {
+                Ok(())
+            } else {
+                Err(SkillParseError::Io(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "Updated manifest was not published by the Skills provider",
+                )))
+            };
+        }
         let source = guess_source(path);
         let manifest = parse_skill_file(path, source)?;
 
@@ -293,6 +315,9 @@ impl SkillSystem {
     /// is picked up by subsequent `rebuild()` calls even when it did not
     /// exist at `init()` time. Base dirs only, like `init`.
     pub async fn ensure_dir_registered(&self, dir: PathBuf) {
+        if provider::current_turn().is_some() {
+            return;
+        }
         let mut dirs = self.inner.skill_dirs.write().await;
         if !dirs.iter().any(|d| d == &dir) {
             dirs.push(dir);
@@ -354,6 +379,15 @@ impl SkillSystem {
 
     /// Get a skill manifest by ID.
     pub async fn get_skill(&self, id: &SkillId) -> Option<SkillManifest> {
+        if let Some(turn) = provider::current_turn() {
+            let entry = turn.find_entry(id).await.ok()??;
+            return turn
+                .provider
+                .read(&turn.context, &entry)
+                .await
+                .ok()
+                .map(|document| document.manifest);
+        }
         self.inner.registry.read().await.get(id).cloned()
     }
 
@@ -506,6 +540,15 @@ impl SkillSystem {
     /// transform, and the empty / `.` / `..` cases are rejected at
     /// registration time — so no defensive traversal check is needed here.
     async fn owning_dir(&self, id: &SkillId) -> Option<PathBuf> {
+        if let Some(turn) = provider::current_turn() {
+            let entry = turn.find_entry(id).await.ok()??;
+            return turn
+                .context
+                .manifest_path(&entry)
+                .as_deref()
+                .and_then(usage::sidecar_dir_for_manifest)
+                .map(Path::to_path_buf);
+        }
         let id_str = id.as_str();
         let dirs = self.usage_roots().await;
         let owned_id = id_str.to_string();
@@ -582,6 +625,11 @@ impl SkillSystem {
     /// `<skills_dir>/<id>/SKILL.md` layout. Returns `None` for nested
     /// (plugin) layouts.
     pub async fn locate_skill_file(&self, id: &SkillId) -> Option<PathBuf> {
+        if let Some(turn) = provider::current_turn() {
+            let entry = turn.find_entry(id).await.ok()??;
+            turn.provider.read(&turn.context, &entry).await.ok()?;
+            return turn.context.manifest_path(&entry);
+        }
         let dir = self.owning_dir(id).await?;
         let candidate = dir.join(id.as_str()).join("SKILL.md");
         candidate.exists().then_some(candidate)
@@ -611,7 +659,11 @@ impl SkillSystem {
     pub async fn set_skill_state(&self, id: &SkillId, state: SkillState) {
         if let Some(dir) = self.owning_dir(id).await {
             UsageStore::new(dir).set_state(id.as_str(), state);
-            self.rebuild_snapshot().await;
+            if let Some(turn) = provider::current_turn() {
+                turn.provider.invalidate(provider::SkillCatalogChange::All);
+            } else {
+                self.rebuild_snapshot().await;
+            }
         }
     }
 
@@ -652,11 +704,27 @@ impl SkillSystem {
         id: &SkillId,
         update: SkillConfigUpdate,
     ) -> Result<(), std::io::Error> {
+        self.persist_settings(id, [update]).await?;
+        if let Some(turn) = provider::current_turn() {
+            turn.provider.invalidate(provider::SkillCatalogChange::All);
+        } else {
+            self.rebuild_snapshot().await;
+        }
+        Ok(())
+    }
+
+    async fn persist_settings(
+        &self,
+        id: &SkillId,
+        updates: impl IntoIterator<Item = SkillConfigUpdate>,
+    ) -> Result<(), std::io::Error> {
         let mut config = self.inner.config.write().await;
-        config.apply_update(id, update);
-        config.save(&self.inner.config_path)?;
-        drop(config);
-        self.rebuild_snapshot().await;
+        let mut next = config.clone();
+        for update in updates {
+            next.apply_update(id, update);
+        }
+        next.save(&self.inner.config_path)?;
+        *config = next;
         Ok(())
     }
 
@@ -674,6 +742,23 @@ impl SkillSystem {
         id: &SkillId,
         spec_id: Option<&str>,
     ) -> Result<InstallSuccess, SkillInstallError> {
+        if let Some(turn) = provider::current_turn() {
+            let entry = turn
+                .find_entry(id)
+                .await
+                .map_err(std::io::Error::other)?
+                .ok_or_else(|| SkillInstallError::SkillNotFound(id.as_str().to_string()))?;
+            let document = turn
+                .provider
+                .read(&turn.context, &entry)
+                .await
+                .map_err(std::io::Error::other)?;
+            let result = self
+                .execute_install(id, document.manifest.install_specs(), spec_id)
+                .await;
+            turn.provider.invalidate(provider::SkillCatalogChange::All);
+            return result;
+        }
         let install_specs = {
             let registry = self.inner.registry.read().await;
             match registry.get(id) {
@@ -684,26 +769,25 @@ impl SkillSystem {
             }
         };
 
-        let config = self.inner.config.read().await;
-        let prefs = config.install_preferences.clone();
-        drop(config);
-
-        let spec = if let Some(spec_id) = spec_id {
-            install_specs.iter().find(|s| s.id == spec_id).cloned()
-        } else {
-            select_best_install(&install_specs, &prefs).cloned()
-        };
-
-        let spec = match spec {
-            Some(s) => s,
-            None => {
-                return Err(SkillInstallError::NoMatchingSpec(id.as_str().to_string()));
-            }
-        };
-
-        let result = InstallExecutor::run(&spec, &prefs).await?;
+        let result = self.execute_install(id, &install_specs, spec_id).await?;
         self.rebuild_snapshot().await;
         Ok(result)
+    }
+
+    async fn execute_install(
+        &self,
+        id: &SkillId,
+        install_specs: &[crate::domain::skill::InstallSpec],
+        spec_id: Option<&str>,
+    ) -> Result<InstallSuccess, SkillInstallError> {
+        let prefs = self.inner.config.read().await.install_preferences.clone();
+        let spec = if let Some(spec_id) = spec_id {
+            install_specs.iter().find(|spec| spec.id == spec_id)
+        } else {
+            select_best_install(install_specs, &prefs)
+        }
+        .ok_or_else(|| SkillInstallError::NoMatchingSpec(id.as_str().to_string()))?;
+        InstallExecutor::run(spec, &prefs).await
     }
 
     /// Remove a skill from the registry. Bundled skills cannot be removed.
@@ -716,6 +800,16 @@ impl SkillSystem {
     /// layout the backing directory is also deleted — without this, the
     /// next directory rescan would resurrect a skill the user removed.
     pub async fn remove_skill(&self, id: &SkillId) -> Result<bool, std::io::Error> {
+        if let Some(turn) = provider::current_turn() {
+            return match management::Management::scoped(&turn.provider, turn.context)
+                .remove(id.as_str())
+                .await
+            {
+                Ok(()) => Ok(true),
+                Err(management::ManagementError::Missing(_)) => Ok(false),
+                Err(error) => Err(std::io::Error::other(error)),
+            };
+        }
         let mut registry = self.inner.registry.write().await;
         let mut deletable_on_disk = false;
         if let Some(m) = registry.get(id) {

@@ -177,6 +177,20 @@ pub fn serialize_parsed_command(parsed: &crate::command::ParsedCommand) -> Optio
             "args": args,
             "source": "skill",
         }),
+        CommandContext::ProviderSkill {
+            skill_id,
+            display_name,
+            root_id,
+            digest,
+            generation,
+        } => serde_json::json!({
+            "type": "skill",
+            "skill_id": skill_id,
+            "display_name": display_name,
+            "provider_selection": { "root": root_id, "digest": digest, "generation": generation },
+            "args": args,
+            "source": "skill",
+        }),
         CommandContext::Custom => serde_json::json!({
             "type": "custom",
             "tool_id": parsed.tool_id,

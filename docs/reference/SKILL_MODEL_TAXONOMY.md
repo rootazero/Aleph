@@ -109,8 +109,10 @@ This bridge is the Phase 1 contract. It exists so that Phase 2 can incrementally
 Phase 2 — the destructive absorption that deletes `AlephSkillSpec` — was gated on two conditions
 (two weeks after Phase 1; no regression in project skill wiring). Both were met by
 **2026-06-03**. It did not happen. As of **2026-09-20** the module is 3.5 months past that date, still
-`#[deprecated(since = "26.5.20")]`, still the only parser of `metadata.aleph.input_hints` and still
-**live** (`run_loop/inner.rs join_markdown_skills`, boot `src/bin/aleph-server/commands/start/mod.rs`).
+`#[deprecated(since = "26.5.20")]` and still parses `metadata.aleph.input_hints`. The Skills
+Capability compiles eligible native declarations through `src/skill/provider/markdown.rs` and the
+existing Tool registry. / Skills Capability 通过该编译路径向现有 Tool 注册器发布符合条件的声明。
+[Skills Capability](SKILLS_CAPABILITY.md)
 
 **Status: overdue, not scheduled.** The 2026-09-20 plugin-scope round only CUT the unread
 upstream-dialect DTO out of it (see Layer 3 above); absorbing `input_hints` / `security` / `docker` /
