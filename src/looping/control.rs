@@ -96,15 +96,12 @@ fn register(
         sessions,
         tasks,
     });
-    let registration = host
-        .specials()
-        .register_with_handle(SpecialRegistration::new(
-            descriptor,
-            schema,
-            control.clone(),
-            provider.clone(),
-        ))
-        .map_err(|error| error.to_string())?;
+    let mut registrations = vec![SpecialRegistration::new(
+        descriptor,
+        schema,
+        control.clone(),
+        provider.clone(),
+    )];
     if control.tasks.is_some() {
         let schema = serde_json::to_value(schemars::schema_for!(TaskSubscriptionRequest))
             .map_err(|error| error.to_string())?;
@@ -117,16 +114,14 @@ fn register(
             .facets
             .with(CapabilityFacet::EventSource)
             .with(CapabilityFacet::Subscription);
-        if let Err(error) = host.specials().register(SpecialRegistration::new(
+        registrations.push(SpecialRegistration::new(
             source,
             schema,
             Arc::new(TaskSettlementSource(control)),
             provider,
-        )) {
-            let _ = registration.dispose();
-            return Err(error.to_string());
-        }
+        ));
     }
+    host.mount_runtime_specials(registrations)?;
     Ok(capability_id(CAPABILITY_NAME))
 }
 
