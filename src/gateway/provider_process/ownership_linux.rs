@@ -151,7 +151,8 @@ impl Evidence {
             }
             if !found && empty_scan {
                 if self.owner.uses_guardians
-                    && self.path.with_extension("unconfirmed").try_exists()?
+                    && (self.path.with_extension("unconfirmed").try_exists()?
+                        || !self.pending_guardians()?.is_empty())
                 {
                     return Err(io::Error::other("MCP guardian cleanup is unconfirmed"));
                 }
@@ -162,8 +163,33 @@ impl Evidence {
         }
     }
 
+    fn pending_guardians(&self) -> io::Result<Vec<PathBuf>> {
+        let parent = self.path.parent().expect("evidence has a parent");
+        let prefix = format!("{}.", self.record.token);
+        let mut pending = Vec::new();
+        for entry in fs::read_dir(parent)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let pid = name.to_str().and_then(|name| {
+                name.strip_prefix(&prefix)?
+                    .strip_suffix(".guardian")?
+                    .parse::<u32>()
+                    .ok()
+            });
+            if pid.is_some_and(|pid| pid != 0) {
+                pending.push(entry.path());
+            }
+        }
+        Ok(pending)
+    }
+
     pub(super) fn remove(&self) -> io::Result<()> {
         if self.owner.uses_guardians {
+            // Same-boot recovery never reaches removal with outstanding markers.
+            // After a different boot every process from this generation is gone.
+            for marker in self.pending_guardians()? {
+                fs::remove_file(marker)?;
+            }
             match fs::remove_file(self.path.with_extension("unconfirmed")) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -366,6 +392,34 @@ fn terminate(fd: OwnedFd) -> io::Result<()> {
         return Ok(());
     }
     Err(error)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_live_processes_do_not_settle_an_outstanding_guardian() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = temp.path().join("mcp-owner");
+        let owner = super::super::owner("MCP", "ALEPH_MCP_TEST_EVIDENCE", true);
+        let lock = StateLock::acquire(&state, owner).unwrap();
+        let evidence = Evidence::create(&lock).unwrap();
+        let marker = state.join(format!("{}.23.guardian", evidence.token()));
+        File::create(&marker).unwrap();
+        let deadline = || Instant::now() + Duration::from_secs(3);
+
+        let error = evidence.settle(deadline()).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("guardian cleanup is unconfirmed"));
+        assert!(evidence.path.is_file());
+        assert!(marker.is_file());
+
+        fs::remove_file(marker).unwrap();
+        evidence.settle(deadline()).unwrap();
+        assert!(!evidence.path.exists());
+    }
 }
 
 fn process_vanished(error: &io::Error) -> bool {
