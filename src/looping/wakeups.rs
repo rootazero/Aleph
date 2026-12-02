@@ -67,6 +67,12 @@ pub(crate) enum RunSettlement {
     Interrupted,
 }
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub(super) struct WakeUsage {
+    pub measured_tokens: u64,
+    pub complete: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct ClosedWake {
     pub origin: LoopWakeOrigin,
@@ -85,16 +91,8 @@ pub(crate) async fn admit_gateway_wakeup(
         .filter(|row| matches_wake(&row.state, origin, false))
         .ok_or(ExecutionError::Cancelled)?;
     authority(&row.state, key, sessions).await?;
-    let tokens = if row.state.token_budget.is_some() {
-        sessions
-            .get_total_tokens(key)
-            .await
-            .map_err(|error| ExecutionError::Failed(error.to_string()))?
-    } else {
-        None
-    };
     let admitted = registry
-        .admit_wakeup(origin, crate::session::events::now_ms() as u64, tokens)
+        .admit_wakeup(origin, crate::session::events::now_ms() as u64)
         .map_err(|error| ExecutionError::Failed(error.to_string()))?;
     admitted.then_some(()).ok_or(ExecutionError::Cancelled)
 }
@@ -255,12 +253,7 @@ impl LoopRegistry {
         })
     }
 
-    pub(crate) fn admit_wakeup(
-        &self,
-        origin: &LoopWakeOrigin,
-        now: u64,
-        session_tokens: Option<u64>,
-    ) -> Result<bool> {
+    pub(crate) fn admit_wakeup(&self, origin: &LoopWakeOrigin, now: u64) -> Result<bool> {
         self.store.change(&origin.key.session_id, |row| {
             let Some(state) = row
                 .as_mut()
@@ -268,20 +261,11 @@ impl LoopRegistry {
             else {
                 return false;
             };
-            if state.token_budget.is_some() {
-                let Some(tokens) = session_tokens else {
-                    return false;
-                };
-                if !state.baseline_captured {
-                    state.tokens_at_start = tokens;
-                    state.baseline_captured = true;
-                }
-            }
             if let Some(reason) = stop_reason(state, now) {
                 end(state, reason);
                 return false;
             }
-            if session_tokens.is_some_and(|tokens| state.over_budget(tokens)) {
+            if over_wakeup_budget(state) {
                 end(state, "Session wakeup reached its token budget".into());
                 return false;
             }
@@ -293,12 +277,12 @@ impl LoopRegistry {
         })
     }
 
-    pub(crate) fn settle_wakeup(
+    pub(super) fn settle_wakeup(
         &self,
         origin: &LoopWakeOrigin,
         outcome: RunSettlement,
         now: u64,
-        session_tokens: Option<u64>,
+        usage: WakeUsage,
     ) -> Result<bool> {
         self.store.change(&origin.key.session_id, |row| {
             let Some(state) = row
@@ -312,7 +296,8 @@ impl LoopRegistry {
                 origin: origin.clone(),
                 at_ms: now,
             });
-            let uncertain_budget = state.token_budget.is_some() && session_tokens.is_none();
+            state.settled_tokens = state.settled_tokens.saturating_add(usage.measured_tokens);
+            let uncertain_budget = state.token_budget.is_some() && !usage.complete;
             state.token_budget_needs_confirmation |= uncertain_budget;
             if !state.is_active() {
                 if state.status == LoopStatus::Paused {
@@ -332,7 +317,7 @@ impl LoopRegistry {
                 });
                 state.next_wake_ms = None;
                 state.wakeup = state.deferred_wake.take();
-            } else if session_tokens.is_some_and(|tokens| state.over_budget(tokens)) {
+            } else if over_wakeup_budget(state) {
                 end(state, "Session wakeup reached its token budget".into());
             } else if let Some(reason) = stop_reason(state, now) {
                 end(state, reason);
@@ -445,6 +430,12 @@ pub(super) fn record(state: &mut LoopState, reason: WakeReason) {
     }
 }
 
+fn over_wakeup_budget(state: &LoopState) -> bool {
+    state
+        .token_budget
+        .is_some_and(|budget| state.settled_tokens > budget)
+}
+
 fn stop_reason(state: &LoopState, now: u64) -> Option<String> {
     if state.deadline_ms.is_some_and(|deadline| now > deadline) {
         Some("Session wakeup reached its deadline".into())
@@ -481,6 +472,47 @@ mod tests {
     use super::*;
 
     #[test]
+    fn interrupted_usage_stays_paused_and_is_counted_once_after_reopen() {
+        let directory = tempfile::tempdir().unwrap();
+        let database = directory.path().join("loops.db");
+        let registry = LoopRegistry::with_store(super::super::LoopStore::open(&database).unwrap());
+        let mut state = LoopState::new("session", "check", Cadence::Fixed { interval_ms: 10 }, 100)
+            .with_token_budget(Some(500));
+        state.creator_principal = Some("creator".into());
+        state.next_wake_ms = Some(110);
+        let instance = registry
+            .try_put(state, None)
+            .unwrap()
+            .unwrap()
+            .state
+            .instance;
+        let wake = registry
+            .clock_due("session", instance, 110)
+            .unwrap()
+            .unwrap();
+        assert!(registry.admit_wakeup(&wake.origin, 110).unwrap());
+        drop(registry);
+
+        let registry = LoopRegistry::with_store(super::super::LoopStore::open(&database).unwrap());
+        let usage = WakeUsage {
+            measured_tokens: 20,
+            complete: false,
+        };
+        assert!(registry
+            .settle_wakeup(&wake.origin, RunSettlement::Interrupted, 120, usage)
+            .unwrap());
+        assert!(!registry
+            .settle_wakeup(&wake.origin, RunSettlement::Interrupted, 120, usage)
+            .unwrap());
+        let state = registry.get("session").unwrap();
+        assert_eq!(state.status, LoopStatus::Paused);
+        assert_eq!(state.iterations_used, 1);
+        assert_eq!(state.settled_tokens, 20);
+        assert!(state.token_budget_needs_confirmation);
+        assert_eq!(state.last_wake.unwrap().origin, wake.origin);
+    }
+
+    #[test]
     fn pause_reissues_committed_event_without_reusing_a_pending_schedule_permit() {
         let registry = LoopRegistry::default();
         let mut state = LoopState::new("session", "check", Cadence::Fixed { interval_ms: 10 }, 100);
@@ -503,16 +535,14 @@ mod tests {
             })
             .unwrap();
         registry.transition_for("session", instance, LoopStatus::Paused, None);
-        assert!(!registry.admit_wakeup(&before.origin, 111, Some(0)).unwrap());
+        assert!(!registry.admit_wakeup(&before.origin, 111).unwrap());
         let paused = registry.get("session").unwrap();
         let replacement = paused.wakeup.unwrap();
         assert_ne!(before.origin, replacement.origin);
         assert_eq!(replacement.reasons, vec![reason]);
         assert_eq!(paused.iterations_used, 0);
         registry.transition_for("session", instance, LoopStatus::Active, None);
-        assert!(registry
-            .admit_wakeup(&replacement.origin, 112, Some(0))
-            .unwrap());
+        assert!(registry.admit_wakeup(&replacement.origin, 112).unwrap());
     }
 
     #[test]
@@ -551,14 +581,19 @@ mod tests {
         assert_eq!(first.origin, mixed.origin);
         assert_eq!(mixed.reasons.len(), 2);
         assert_eq!(registry.get("session").unwrap().iterations_used, 0);
-        assert!(registry.admit_wakeup(&first.origin, 121, Some(0)).unwrap());
-        assert!(!registry.admit_wakeup(&first.origin, 121, Some(0)).unwrap());
+        assert!(registry.admit_wakeup(&first.origin, 121).unwrap());
+        assert!(!registry.admit_wakeup(&first.origin, 121).unwrap());
+        let usage = WakeUsage {
+            measured_tokens: 120,
+            complete: true,
+        };
         assert!(registry
-            .settle_wakeup(&first.origin, RunSettlement::Completed, 122, Some(0))
+            .settle_wakeup(&first.origin, RunSettlement::Completed, 122, usage)
             .unwrap());
         assert!(!registry
-            .settle_wakeup(&first.origin, RunSettlement::Completed, 122, Some(0))
+            .settle_wakeup(&first.origin, RunSettlement::Completed, 122, usage)
             .unwrap());
+        assert_eq!(registry.get("session").unwrap().settled_tokens, 120);
         assert_eq!(registry.get("session").unwrap().iterations_used, 1);
     }
 }
