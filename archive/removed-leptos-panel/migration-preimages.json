@@ -15,7 +15,9 @@
     "removal_slice": "canvas-operations",
     "disposition": "preimage",
     "replacement": "shared/ui_logic/src/canvas_ops.rs",
-    "paths": ["interfaces/webchat/src/platform/wide/views/canvas/ops.rs"]
+    "paths": [
+      "interfaces/webchat/src/platform/wide/views/canvas/ops.rs"
+    ]
   },
   {
     "revision": "5b9638fe913098073bd872f4b92106f5300edb37",
@@ -48,6 +50,17 @@
     "removal_slice": "browser-settings-runtime",
     "disposition": "preimage",
     "replacement": "shared/ui_logic/src/browser_settings.rs",
-    "paths": ["interfaces/webchat/src/platform/wide/views/settings/browser_runtime_banner.rs"]
+    "paths": [
+      "interfaces/webchat/src/platform/wide/views/settings/browser_runtime_banner.rs"
+    ]
+  },
+  {
+    "revision": "e7cbdcedc8dd7ace481f78ec6488d1a08eefe45c",
+    "removal_slice": "reranking-settings-presets",
+    "disposition": "preimage",
+    "replacement": "shared/ui_logic/src/reranking.rs",
+    "paths": [
+      "interfaces/webchat/src/platform/wide/views/settings/reranking_providers/mod.rs"
+    ]
   }
 ]
