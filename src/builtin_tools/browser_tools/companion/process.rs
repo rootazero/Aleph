@@ -1,5 +1,5 @@
 //! The real launcher. The child is spawned ONLY through
-//! `ManagedSandbox::spawn_managed` (same approval/profile/second-check chain as
+//! `Sandbox::spawn_managed` (same approval/profile/second-check chain as
 //! `Sandbox::execute`), is owned by one supervisor task until `Child::wait`
 //! returns, and is registered in the existing `ProcessRegistry` so that the
 //! reap acknowledgement is observable. The service PID is whatever the driver
@@ -20,11 +20,12 @@ use super::protocol::{verify_ready_line, LaunchCredentials, ProtocolError, MAX_R
 use crate::builtin_tools::bash_exec::session_label;
 use crate::builtin_tools::code_exec::CodeExecOutput;
 use crate::builtin_tools::process_registry::{
-    managed_link, process_registry, ManagedCancelOutcome, ManagedSupervisorEnd, RegisterOutcome,
+    managed_link, process_registry, ManagedCancelOutcome, ManagedReapState, ManagedSupervisorEnd,
+    RegisterOutcome,
 };
 use crate::sandbox::capabilities::{NetworkPolicy, SandboxCapabilities};
 use crate::sandbox::command::SandboxCommand;
-use crate::sandbox::managed::{ManagedExit, ManagedProcess, ManagedStdio};
+use crate::sandbox::managed::{ManagedProcess, ManagedStdio};
 use crate::sandbox::{current_session, Sandbox};
 
 /// Launches companions through the workspace sandbox.
@@ -38,11 +39,10 @@ impl SandboxLauncher {
     }
 }
 
-/// Handle on a supervised child. `exit` flips to `true` only after the
-/// supervisor's `Child::wait` returned.
+/// Handle on a supervised child with separate exit and unconfirmed cleanup states.
 pub(crate) struct SandboxProcess {
     service_pid: u32,
-    exit: watch::Receiver<bool>,
+    exit: watch::Receiver<ManagedReapState>,
     registry_id: u64,
     caller: Option<String>,
 }
@@ -54,13 +54,22 @@ impl CompanionProcess for SandboxProcess {
     }
 
     fn is_alive(&self) -> bool {
-        !*self.exit.borrow()
+        *self.exit.borrow() == ManagedReapState::Running && self.exit.has_changed().is_ok()
     }
 
-    async fn exited(&self) {
+    fn cleanup_unconfirmed(&self) -> bool {
+        match *self.exit.borrow() {
+            ManagedReapState::Unconfirmed => true,
+            ManagedReapState::Running => self.exit.has_changed().is_err(),
+            ManagedReapState::Reaped => false,
+        }
+    }
+
+    async fn wait_for_exit(&self) -> bool {
         let mut rx = self.exit.clone();
-        // A dropped sender means the supervisor is gone: also "exited".
-        let _ = rx.wait_for(|exited| *exited).await;
+        rx.wait_for(|state| *state != ManagedReapState::Running)
+            .await
+            .is_ok_and(|state| *state == ManagedReapState::Reaped)
     }
 
     async fn stop_and_reap(&self, budget: Duration) -> Result<(), String> {
@@ -73,7 +82,12 @@ impl CompanionProcess for SandboxProcess {
                 "the companion process did not report exit within {}s; it may still be running",
                 budget.as_secs()
             )),
-            ManagedCancelOutcome::NotFound if *self.exit.borrow() => Ok(()),
+            ManagedCancelOutcome::CleanupUnconfirmed => {
+                Err("companion process cleanup is unconfirmed; it may still be running".into())
+            }
+            ManagedCancelOutcome::NotFound if *self.exit.borrow() == ManagedReapState::Reaped => {
+                Ok(())
+            }
             ManagedCancelOutcome::NotFound => {
                 Err("the companion process is not tracked and its exit was not observed".into())
             }
@@ -129,7 +143,7 @@ fn capabilities(req: &LaunchRequest) -> Result<SandboxCapabilities, LaunchError>
         // forked descendant is stopped (the supervisor kills and waits for the
         // service PID only, never a process tree), so forking is not granted
         // and a driver that cannot deny it refuses the spawn
-        // (`ManagedSandbox::spawn_managed`, `managed_spawn_fork`).
+        // (`Sandbox::spawn_managed`, `managed_spawn_fork`).
         spawn_subprocess: false,
         timeout_secs: Some(req.lifetime.as_secs()),
         ..SandboxCapabilities::strict()
@@ -167,7 +181,7 @@ async fn supervise(
     keepalive: Vec<Box<dyn std::any::Any + Send>>,
     mut link: ManagedSupervisorEnd,
     id_rx: oneshot::Receiver<u64>,
-    exit_tx: watch::Sender<bool>,
+    exit_tx: watch::Sender<ManagedReapState>,
     kill: Arc<Notify>,
 ) {
     let started = Instant::now();
@@ -191,10 +205,18 @@ async fn supervise(
             }
         }
     };
-    let exit_code = status.as_ref().ok().and_then(|s| s.code).unwrap_or(-1);
-    let success = status.as_ref().is_ok_and(ManagedExit::success);
-    // The OS wait has returned: publish that fact, then record the result.
-    let _ = exit_tx.send(true);
+    let status = match status {
+        Ok(status) => status,
+        Err(error) => {
+            tracing::warn!(%error, pid = child.service_pid(), "companion process cleanup is unconfirmed");
+            link.cleanup_unconfirmed();
+            let _ = exit_tx.send(ManagedReapState::Unconfirmed);
+            return;
+        }
+    };
+    let exit_code = status.code.unwrap_or(-1);
+    let success = status.success();
+    let _ = exit_tx.send(ManagedReapState::Reaped);
     if let Some(id) = id {
         process_registry().complete(
             id,
@@ -247,12 +269,8 @@ async fn read_ready_line(
 #[async_trait]
 impl CompanionLauncher for SandboxLauncher {
     fn preflight(&self) -> Result<(), LaunchError> {
-        let managed = self
-            .sandbox
-            .managed()
-            .ok_or_else(|| LaunchError::Unsupported("this sandbox has no managed spawn".into()))?;
-        managed
-            .preflight()
+        self.sandbox
+            .managed_preflight()
             .map_err(|e| LaunchError::Unsupported(e.to_string()))
     }
 
@@ -262,10 +280,6 @@ impl CompanionLauncher for SandboxLauncher {
         creds: &LaunchCredentials,
     ) -> Result<Arc<dyn CompanionProcess>, LaunchError> {
         self.preflight()?;
-        let managed = self
-            .sandbox
-            .managed()
-            .ok_or_else(|| LaunchError::Unsupported("this sandbox has no managed spawn".into()))?;
         let session_id = current_session().ok_or(LaunchError::NoSession)?;
         let command = SandboxCommand {
             session_id,
@@ -279,7 +293,8 @@ impl CompanionLauncher for SandboxLauncher {
             capabilities: capabilities(req)?,
             timeout: Some(req.lifetime),
         };
-        let spawn = managed
+        let spawn = self
+            .sandbox
             .spawn_managed(command)
             .await
             .map_err(|e| LaunchError::Spawn(e.to_string()))?;
@@ -292,7 +307,7 @@ impl CompanionLauncher for SandboxLauncher {
         } = child.take_stdio();
 
         let (link_end, link) = managed_link();
-        let (exit_tx, exit_rx) = watch::channel(false);
+        let (exit_tx, exit_rx) = watch::channel(ManagedReapState::Running);
         let (id_tx, id_rx) = oneshot::channel();
         let kill = Arc::new(Notify::new());
         tokio::spawn(supervise(
@@ -315,10 +330,12 @@ impl CompanionLauncher for SandboxLauncher {
                 // Dropping the id sender makes the supervisor kill and reap.
                 drop(id_tx);
                 let mut rx = exit_rx.clone();
-                let reaped =
-                    tokio::time::timeout(Duration::from_secs(10), rx.wait_for(|exited| *exited))
-                        .await
-                        .is_ok();
+                let reaped = tokio::time::timeout(
+                    Duration::from_secs(10),
+                    rx.wait_for(|state| *state != ManagedReapState::Running),
+                )
+                .await
+                .is_ok_and(|receipt| receipt.is_ok_and(|state| *state == ManagedReapState::Reaped));
                 return Err(LaunchError::Refused(format!(
                     "process cap of {limit} reached{}",
                     if reaped {
@@ -384,7 +401,7 @@ impl CompanionLauncher for SandboxLauncher {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::super::protocol::CanonicalEndpoint;
     use super::*;
     use crate::sandbox::managed::TokioManagedProcess;
@@ -407,7 +424,7 @@ mod tests {
             .expect("spawn trivial child");
 
         let (link_end, link) = managed_link();
-        let (exit_tx, exit_rx) = watch::channel(false);
+        let (exit_tx, exit_rx) = watch::channel(ManagedReapState::Running);
         let (id_tx, id_rx) = oneshot::channel();
         tokio::spawn(supervise(
             Box::new(TokioManagedProcess::new(child).expect("adapter")),
@@ -440,12 +457,80 @@ mod tests {
             .await
             .expect("reaped");
         assert!(!process.is_alive(), "exit flag is set once wait returned");
-        process.exited().await;
+        assert!(process.wait_for_exit().await);
         // A second stop is idempotent and still proves exit.
         process
             .stop_and_reap(Duration::from_secs(1))
             .await
             .expect("idempotent");
+    }
+
+    struct LostTransport(tokio_util::sync::CancellationToken);
+
+    #[async_trait]
+    impl ManagedProcess for LostTransport {
+        fn service_pid(&self) -> u32 {
+            4242
+        }
+        fn take_stdio(&mut self) -> ManagedStdio {
+            ManagedStdio::default()
+        }
+        fn start_kill(&mut self) -> std::io::Result<()> {
+            self.0.cancel();
+            Ok(())
+        }
+        async fn wait(&mut self) -> std::io::Result<crate::sandbox::managed::ManagedExit> {
+            self.0.cancelled().await;
+            Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "provider transport lost",
+            ))
+        }
+    }
+
+    pub(crate) fn companion_with_lost_transport(caller: &str) -> Arc<SandboxProcess> {
+        let (link_end, link) = managed_link();
+        let (exit_tx, exit) = watch::channel(ManagedReapState::Running);
+        let (id_tx, id_rx) = oneshot::channel();
+        let caller = Some(caller.to_owned());
+        let RegisterOutcome::Registered(registry_id) =
+            process_registry().register_managed("lost transport", caller.clone(), link_end)
+        else {
+            panic!("registry refused test companion");
+        };
+        tokio::spawn(supervise(
+            Box::new(LostTransport(Default::default())),
+            Vec::new(),
+            link,
+            id_rx,
+            exit_tx,
+            Arc::new(Notify::new()),
+        ));
+        id_tx.send(registry_id).unwrap();
+        Arc::new(SandboxProcess {
+            service_pid: 4242,
+            exit,
+            registry_id,
+            caller,
+        })
+    }
+
+    #[tokio::test]
+    async fn wait_error_keeps_the_registry_cleanup_unconfirmed() {
+        let caller = "lost-transport-registry-test";
+        let process = companion_with_lost_transport(caller);
+        let error = process
+            .stop_and_reap(Duration::from_secs(2))
+            .await
+            .unwrap_err();
+        assert!(error.contains("cleanup is unconfirmed"), "{error}");
+        assert!(!process.wait_for_exit().await);
+        assert_eq!(
+            process_registry()
+                .cancel_managed(process.registry_id, Some(caller), Duration::from_secs(1))
+                .await,
+            ManagedCancelOutcome::CleanupUnconfirmed
+        );
     }
 
     /// The managed command asks for ONE process: no fork/subprocess grant, so

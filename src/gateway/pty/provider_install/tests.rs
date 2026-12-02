@@ -129,6 +129,59 @@ pub(crate) fn install_metadata() -> (tempfile::TempDir, PathBuf, PathBuf) {
 }
 
 #[test]
+fn sandbox_provider_install_resolves_default_and_explicit_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let server = root
+        .path()
+        .join(format!("aleph-server{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&server, b"server fixture").unwrap();
+    let sandbox = root.path().join("aleph-providers/sandbox");
+    let executable = format!("aleph-sandbox-provider{}", std::env::consts::EXE_SUFFIX);
+    for revision in ["26.9.1", "26.9.2"] {
+        let directory = sandbox.join(revision);
+        fs::create_dir_all(&directory).unwrap();
+        let candidate = directory.join(&executable);
+        fs::write(&candidate, revision.as_bytes()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        write_manifest(
+            &directory,
+            revision,
+            &platform_id(),
+            aleph_sandbox_provider_ipc::PROTOCOL_VERSION,
+            &hex::encode(Sha256::digest(revision.as_bytes())),
+        );
+    }
+    fs::write(sandbox.join("default-revision"), b"26.9.1\n").unwrap();
+    for (selector, expected) in [
+        (None, "26.9.1"),
+        (Some("bundled"), "26.9.1"),
+        (Some("26.9.2"), "26.9.2"),
+    ] {
+        let installed = resolve_sandbox_provider(&server, selector).unwrap();
+        assert_eq!(installed.revision, expected);
+        assert_eq!(
+            installed.executable,
+            sandbox
+                .join(expected)
+                .join(&executable)
+                .canonicalize()
+                .unwrap()
+        );
+    }
+    fs::remove_file(sandbox.join("default-revision")).unwrap();
+    assert_eq!(
+        resolve_sandbox_provider(&server, Some("26.9.2"))
+            .unwrap()
+            .revision,
+        "26.9.2"
+    );
+}
+
+#[test]
 fn terminal_provider_install_resolves_default_and_explicit_revision() {
     let (_root, server, directory) = install_metadata();
     let selected = resolve_terminal_provider(&server, None).unwrap();

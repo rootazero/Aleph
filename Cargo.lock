@@ -459,6 +459,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-harness-runtime"
+version = "26.9.1"
+dependencies = [
+ "async-trait",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "aleph-logging"
 version = "26.9.1"
 dependencies = [
@@ -558,6 +567,45 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "aleph-sandbox-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-sandbox-provider-ipc",
+ "async-trait",
+ "landlock",
+ "libc",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aleph-sandbox-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-protocol",
+ "base64 0.23.1",
+ "libc",
+ "regex",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]
@@ -625,6 +673,30 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "url",
+]
+
+[[package]]
+name = "aleph-subagents-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-harness-runtime",
+ "aleph-protocol",
+ "aleph-subagents-provider-ipc",
+ "async-trait",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "aleph-subagents-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -785,12 +857,15 @@ dependencies = [
  "aleph-feishu-provider-ipc",
  "aleph-generation-api",
  "aleph-graph-provider-ipc",
+ "aleph-harness-runtime",
  "aleph-logging",
  "aleph-protocol",
+ "aleph-sandbox-provider-ipc",
  "aleph-skills-parser",
  "aleph-skills-provider-ipc",
  "aleph-slot-api",
  "aleph-ssrf-connect",
+ "aleph-subagents-provider-ipc",
  "aleph-terminal-provider-ipc",
  "aleph-voice-provider-ipc",
  "aleph-webhook-provider-ipc",
@@ -845,7 +920,6 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken",
  "k256",
- "landlock",
  "lettre",
  "libc",
  "libyaml-rs",
@@ -882,7 +956,6 @@ dependencies = [
  "same-file",
  "schemars 1.2.3",
  "scraper",
- "seccompiler",
  "secrecy 0.10.3",
  "semver",
  "serde",

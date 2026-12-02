@@ -11,6 +11,7 @@ pub(in crate::commands::start) async fn setup_config_watcher(
     app_config: Option<Arc<tokio::sync::RwLock<alephcore::Config>>>,
     channels: Arc<alephcore::gateway::channel_registry::ChannelRegistry>,
     browser: Arc<alephcore::capability::browser_source::BrowserCapabilitySource>,
+    sandbox_provider: Arc<alephcore::sandbox::provider::SandboxProvider>,
     patcher: Arc<alephcore::ConfigPatcher>,
 ) -> Option<(Arc<ConfigWatcher>, tokio::task::JoinHandle<()>)> {
     let path = config_path?;
@@ -96,6 +97,19 @@ pub(in crate::commands::start) async fn setup_config_watcher(
                                         "Configuration reloaded: {} agents",
                                         new_config.agents.len()
                                     );
+                                }
+
+                                if let Some(config) = &app_config {
+                                    if let Err(error) =
+                                        config_handlers::reload_sandbox_selection_from_watcher(
+                                            watcher_for_watch.config_path(),
+                                            config,
+                                            &sandbox_provider,
+                                        )
+                                        .await
+                                    {
+                                        tracing::warn!(%error, "Sandbox config watcher apply failed");
+                                    }
                                 }
 
                                 // Hot-reload PII filtering config if privacy settings changed

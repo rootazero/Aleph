@@ -38,6 +38,30 @@ vault HMAC 丢数据的双实例条件。去进程列表里找到持有者停掉
 的挂载），启动会直接报该 OS 错误——那种情况下 `rm` 同样没用，要把
 `ALEPH_HOME` 指到本地文件系统。
 
+## Sandbox Provider
+
+Gateway 启动时注册 Core 持有的 Sandbox owner。执行通过授权后，owner 校验已安装制品
+并按需启动 Provider。`capabilities.describe`、策略摘要和只读预检都保持冷态。原生
+Provider 持有子进程及其回收证据，Core 持有请求的准入、代号、取消和完成路由。
+
+Gateway registers a Core-owned Sandbox provider handle at startup. After Core
+admits execution, the owner verifies the installed artifact and starts the
+provider. Capability discovery, policy summaries and read-only preflight keep
+it cold. The provider owns native children and their exit evidence. Core owns
+admission, generation fencing, cancellation and completion routing.
+
+禁用、版本替换和关停先封闭准入，随后取消并等待已接纳的工作。只有确认清理后才推进到
+已禁用或已停止。握手失败保留正在运行的旧版本，回收证据缺失会让 owner 报告残留并继续
+拒绝执行。Gateway 关停先结束 Shell 和托管浏览器消费者，再等待 Provider 和投影关闭。
+
+Disable, replacement and shutdown seal admission before cancelling and joining
+admitted work. Terminal state requires confirmed cleanup. A failed candidate
+handshake preserves the incumbent. Missing cleanup evidence surfaces a residual
+status and keeps admission sealed. Gateway shutdown drains Shell and managed
+browser consumers before joining the provider and closing the projection.
+
+[配置与运行契约 / Configuration and runtime contract](SANDBOX.md#provider-lifecycle--provider-生命周期)
+
 ## Agent Shell 子进程 (Agent Shell children)
 
 `bash` 将所有托管 Shell 作业登记在 `src/builtin_tools/process_registry.rs`。先占名额再启动：每会话 8 个、全局 32 个活跃作业，`starting` 和 `stopping` 都占用名额。只有原生驱动启动并完成设置后才报 `running`；`kill` 是取消请求，`killed` 则要求确认未启动或已回收直接子进程。没有确认就不释放名额、不写已终结记录；已经结束的自然退出结果不被覆盖。

@@ -126,7 +126,7 @@ mod tests {
             "startup_resources.install_capability_events",
             "capability_policy.clone(), capability_events.clone(), capability_event_bridge",
         );
-        let host = exact_startup_call(&compact, "ProjectionHost::mount_with_runtime_and_events", "(*tool_registry_phase2).clone(), Arc::clone(&ownership_tree), memory_runtime.clone(), special_registry, Arc::clone(&capability_policy), capability_events, diagnostics_enabled");
+        let host = exact_startup_call(&compact, "ProjectionHost::mount_with_runtime_sources", "(*tool_registry_phase2).clone(), Arc::clone(&ownership_tree), memory_runtime.clone(), special_registry, Arc::clone(&capability_policy), capability_events, diagnostics_enabled, Some(&browser_source), Some(sandbox_provider.clone())");
         assert!(
             tree_owner < factory
                 && factory < bridge
@@ -134,7 +134,7 @@ mod tests {
                 && shutdown_owner < host
         );
         exact_startup_call(&compact, "alephcore::capability::tool_adapters::TerminalCapabilitySource::new", "projection_host.specials(), Arc::clone(&capability_policy), Arc::downgrade(&projection_host.facade()), Arc::clone(&app_config)");
-        exact_startup_call(&compact, "register_agent_handlers", "&mut server, session_store.clone(), event_bus.clone(), router.clone(), &full_config, &*app_config.read().await, app_config.clone(), memory_runtime.clone(), raw_store.clone(), workspace_manager.clone(), agent_manager.clone(), acp_manager.clone(), Arc::downgrade(&projection_host.facade()), a2a_tool_handle.clone(), cron_service.clone(), heartbeat_service.clone(), args.daemon, auth_bundle.auth_ctx.shared_token_mgr.clone(), auth_bundle.security_store.clone(), Some(sandbox.clone()), early_catalog_cache, early_marketplace_configs, mcp_handle.clone(), canvas_store.clone(), tool_registry_phase2.clone(), diagnostics_control, Arc::clone(&capability_policy)");
+        exact_startup_call(&compact, "register_agent_handlers", "&mut server, session_store.clone(), subagents.clone(), event_bus.clone(), router.clone(), &full_config, &*app_config.read().await, app_config.clone(), memory_runtime.clone(), raw_store.clone(), workspace_manager.clone(), agent_manager.clone(), acp_manager.clone(), Arc::downgrade(&projection_host.facade()), a2a_tool_handle.clone(), cron_service.clone(), heartbeat_service.clone(), args.daemon, auth_bundle.auth_ctx.shared_token_mgr.clone(), auth_bundle.security_store.clone(), Some(sandbox.clone()), early_catalog_cache, early_marketplace_configs, mcp_handle.clone(), canvas_store.clone(), tool_registry_phase2.clone(), diagnostics_control, Arc::clone(&capability_policy), browser_provider.clone()");
         exact_startup_call(&compact, "alephcore::gateway::mcp_face::McpFace::new_with_canonical_source", "&mcp_server_cfg, registry, tool_registry.unified_tools().cloned().collect(), Some(app_config.clone()), agent_result.tool_catalog.as_ref().map(|c| c.health()), server.operator_presence_probe(), Arc::clone(&tool_registry_phase2), projection_host.clone(), Arc::clone(&capability_policy)");
         assert_eq!(compact.matches("Arc::clone(&capability_policy)").count(), 4, "additional spelling guard for the four named consumers; shutdown is a fifth logical owner");
         let catalog = include_str!("builder/agent_init/tool_catalog_init.rs");
@@ -145,11 +145,16 @@ mod tests {
             .chars()
             .filter(|character| !character.is_whitespace())
             .collect();
-        assert!(compact_catalog.contains("letpolicy=Arc::clone(&capability_policy);asyncmove{alephcore::gateway::handlers::tools_invoke::handle_invoke("));
+        assert!(compact_catalog.contains("letpolicy=Arc::clone(&capability_policy);letgroup_tool=group_tool.clone();asyncmove{alephcore::gateway::handlers::tools_invoke::handle_invoke_with_group("));
         exact_startup_call(
             &compact_catalog,
-            "alephcore::gateway::handlers::tools_invoke::handle_invoke",
-            "req, registry, agents, policy",
+            "alephcore::gateway::handlers::tools_invoke::group_tool_ingress",
+            "canonical_tools, facade, capability_policy.clone()",
+        );
+        exact_startup_call(
+            &compact_catalog,
+            "alephcore::gateway::handlers::tools_invoke::handle_invoke_with_group",
+            "req, registry, agents, policy, group_tool",
         );
     }
 
@@ -175,6 +180,7 @@ mod tests {
             }, tree.clone());
             let host = ProjectionHost::mount_with_runtime_and_events(
                 ToolHandlerRegistry::new(), tree, memory.clone(), CapabilityHandlerRegistry::new(), policy, events.clone(), false,
+                None,
             );
             host.wait_until_ready().await;
             memory.start().await.unwrap();
