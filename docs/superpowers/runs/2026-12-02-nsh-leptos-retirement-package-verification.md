@@ -65,6 +65,14 @@ The isolated development manifest authenticated the macOS archive through the re
 | 对话与停机快照 / Conversation and stopped snapshot | `47250f1612a6a2a65d8d0427ac1328b3320c5dcd75e7f2e9728da00026d37287` |
 | 已有配对凭据 / Pre-existing paired credential | `6cef37ee0afb98f6c577cfa59b16eacc4ae4c398af57007560b2c7b8f052351d` |
 
+## Gateway 回归对照 / Gateway regression comparison
+
+使用与基线相同的 `RUST_MIN_STACK=33554432 CARGO_PROFILE_TEST_DEBUG=0 cargo test --locked -p alephcore --lib gateway:: -- --test-threads=4`。最终切片得到 5,204 通过、7 失败、8 忽略。七个失败均出现在基线的九个失败中。聚焦验收额外核验 Web v1 19 通过、1 忽略，项目上下文 9 通过，Panel Capability 5 通过，事件准入 9 通过，项目选择 RPC 1 通过，动态 Panel 资源发布集成测试 1 通过。测试夹具改用当前项目选择处理器，并按实际契约验证禁用书签返回 404、启用的带查询书签进入 NSH 交接页。
+
+The same Gateway command used for the baseline recorded 5,204 passes, seven failures and eight ignored. Every failing test was already in the baseline failure set. The focused checks confirmed 19 Web v1 passes with one ignored, nine project-context passes, five Panel Capability passes, nine event-admission passes, one project-selection RPC pass and one dynamic Panel asset publication integration pass. The corrected fixtures use the current selection handler and exercise the retired bookmark behavior.
+
+广集日志 / Broad run log SHA-256 `b5f847ec62833ec94df2dc2176dccdf561ad2836ba816890bf76675bb2df14f6`. [基线 / Baseline](2026-12-01-nsh-leptos-retirement-baseline.md)
+
 ## 源码和归档检查 / Active source and archive checks
 
 主要删除切片归档了 556 个删除文件和 48 个修改前原件，共 604 个文件、87,502,293 字节。两次生成一致，临时解包并逐项核验 Git 对象，四组小型补充归档也已单独验证。23 个 Cargo workspace 成员和 1,301 个锁定包中没有旧 Leptos Panel 及旧 Terminal UI crates。`interfaces/webchat` 与 `src/gateway/control_plane` 已从活动树删除。184 项 NSH headless 测试通过，四份 wire 审计通过。

@@ -668,6 +668,7 @@ async fn web_root_requires_enabled_entry_and_an_installed_panel_index() {
         |response: &axum::response::Response| response.headers().contains_key(header::LOCATION);
 
     gateway.config.panel_web_root = true;
+    gateway.config.panel_web_preview_bookmarks = false;
     assert_eq!(
         get_panel(build_router(&gateway, true), "/").await.status(),
         StatusCode::NOT_FOUND
@@ -701,7 +702,7 @@ async fn web_root_requires_enabled_entry_and_an_installed_panel_index() {
     assert_eq!(script.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
     for path in ["/terminal", "/more/alerts"] {
         let response = get_panel(app.clone(), path).await;
-        assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
         assert!(!has_redirect(&response), "{path}");
     }
     let viewer = get_panel(app.clone(), "/viewer/browser").await;
@@ -813,6 +814,9 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
         assert_eq!(response.status(), StatusCode::NOT_FOUND, "{url}");
         assert!(!response.headers().contains_key(header::LOCATION), "{url}");
     }
+    let disabled_query = get_panel(disabled, "/dashboard/logs?token=fixture").await;
+    assert_eq!(disabled_query.status(), StatusCode::NOT_FOUND);
+    assert!(!disabled_query.headers().contains_key(header::LOCATION));
 
     gateway.config.panel_web_preview_bookmarks = true;
     let app = build_router(&gateway);
@@ -838,11 +842,9 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
         let fallback = get_panel(app.clone(), &url).await;
         assert!(!fallback.headers().contains_key(header::LOCATION), "{url}");
     }
-    for url in ["/dashboard/logs?token=fixture", "/dashboard/trace/other"] {
-        let response = get_panel(app.clone(), url).await;
-        assert_eq!(response.status(), default.status());
-        assert!(!response.headers().contains_key(header::LOCATION));
-    }
+    let response = get_panel(app, "/dashboard/trace/other").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(!response.headers().contains_key(header::LOCATION));
 }
 
 #[test]
