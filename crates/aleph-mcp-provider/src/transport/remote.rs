@@ -254,21 +254,20 @@ impl Peer {
                 self.events.notification(method);
             } else {
                 let mut jobs = reverse_jobs.lock().unwrap();
-                self.pending
-                    .spawn_reverse(&mut jobs, waiting, |associated| {
-                        let peer = self.clone();
-                        async move {
-                            let result = async {
-                                let response = peer.events.reply(message, associated).await;
-                                let response =
-                                    serde_json::to_vec(&response).map_err(|_| malformed())?;
-                                check_status(&peer.post(response, &[], None).await?)
-                            };
-                            if result.await.is_err() {
-                                peer.events.lost.cancel();
-                            }
+                self.pending.spawn_reverse(&mut jobs, waiting, || {
+                    let peer = self.clone();
+                    async move {
+                        let result = async {
+                            let response = peer.events.reply(message).await;
+                            let response =
+                                serde_json::to_vec(&response).map_err(|_| malformed())?;
+                            check_status(&peer.post(response, &[], None).await?)
+                        };
+                        if result.await.is_err() {
+                            peer.events.lost.cancel();
                         }
-                    });
+                    }
+                });
             }
         } else if let Some(id) = message.get("id").and_then(Value::as_u64) {
             if waiting == Some(id) {

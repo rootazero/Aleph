@@ -124,32 +124,16 @@ impl Pipe {
         );
     }
 
-    async fn shutdown(self) {
-        self.shutdown_with_stdio(false).await;
-    }
-
-    async fn shutdown_with_stdio(mut self, stdio: bool) {
-        let response = self.request(Request::Shutdown).await;
-        if stdio && cfg!(all(unix, not(target_os = "linux"))) {
-            assert_eq!(response.unwrap_err(), stdio_failure(Diagnosis::Internal));
-        } else {
-            assert!(matches!(response, Ok(Response::Shutdown)));
-        }
+    async fn shutdown(mut self) {
+        assert!(matches!(
+            self.request(Request::Shutdown).await,
+            Ok(Response::Shutdown)
+        ));
         timeout(DEADLINE, self.task)
             .await
             .unwrap()
             .unwrap()
             .unwrap();
-    }
-}
-
-fn stdio_failure(diagnosis: Diagnosis) -> WireFailure {
-    if cfg!(all(unix, not(target_os = "linux"))) {
-        WireFailure::OutcomeUnknown {
-            diagnosis: Diagnosis::Internal,
-        }
-    } else {
-        WireFailure::NotDispatched { diagnosis }
     }
 }
 
@@ -375,7 +359,7 @@ async fn stdio_catalog_pagination_atomic_refresh_and_sampling() {
     );
     pipe.revision(&key, 2).await;
     assert_catalog(&pipe.snapshot(&key).await, 2, 2);
-    pipe.shutdown_with_stdio(true).await;
+    pipe.shutdown().await;
 }
 
 #[tokio::test]
@@ -396,7 +380,9 @@ async fn slow_stdio_does_not_block_other_binding_and_pending_connect_can_cancel(
     ));
     assert_eq!(
         pipe.response(id).await.unwrap_err(),
-        stdio_failure(Diagnosis::Cancelled)
+        WireFailure::NotDispatched {
+            diagnosis: Diagnosis::Cancelled
+        }
     );
     assert!(matches!(
         pipe.request(Request::List).await,
@@ -419,7 +405,7 @@ async fn slow_stdio_does_not_block_other_binding_and_pending_connect_can_cancel(
             .await,
         "fixture tool result",
     );
-    pipe.shutdown_with_stdio(true).await;
+    pipe.shutdown().await;
 }
 
 #[tokio::test]
@@ -459,7 +445,43 @@ async fn stdio_cancel_after_dispatch_leaves_binding_usable() {
     );
     assert!(matches!(pipe.request(Request::List).await,
         Ok(Response::List { bindings }) if bindings.len() == 1 && bindings[0].status == ConnectionStatus::Ready));
-    pipe.shutdown_with_stdio(true).await;
+    pipe.shutdown().await;
+}
+
+#[tokio::test]
+async fn idle_stdio_sampling_uses_exact_binding_and_allows_retirement() {
+    let paths = tempfile::tempdir().unwrap();
+    let marker = paths.path().join("sample-now");
+    let mut pipe = Pipe::new(SsrfPolicy::default()).await;
+    let spec = stdio(1, "idle-sampling", Some(&marker));
+    let key = spec.key.clone();
+    pipe.connect(spec).await;
+    std::fs::write(marker, []).unwrap();
+    let callback = pipe
+        .frame(|frame| matches!(frame, ProviderFrame::CallbackRequest { .. }))
+        .await;
+    let ProviderFrame::CallbackRequest {
+        id,
+        key: actual,
+        request: CallbackRequest::Sampling { .. },
+    } = callback
+    else {
+        panic!("{callback:?}");
+    };
+    assert_eq!(actual, key);
+    assert!(matches!(
+        pipe.request(Request::Disconnect { key: key.clone() }).await,
+        Ok(Response::Disconnect)
+    ));
+    pipe.write(CoreFrame::CallbackResponse {
+        id,
+        key,
+        result: Err(WireFailure::NotDispatched {
+            diagnosis: Diagnosis::Cancelled,
+        }),
+    })
+    .await;
+    pipe.shutdown().await;
 }
 
 #[tokio::test]
@@ -591,45 +613,53 @@ async fn only_matching_http_error_receipts_can_end_invocations_definitively() {
             diagnosis: Diagnosis::RemoteError
         }
     );
-    let call_id = pipe
-        .send(call(&modern_key, "fixture:tool-1-1", "mrtr-http-rejection"))
-        .await;
-    let callback = pipe
-        .frame(|frame| {
-            matches!(
-                frame,
-                ProviderFrame::CallbackRequest {
-                    request: CallbackRequest::MrtrSampling { .. },
-                    ..
-                }
-            )
+    for (mode, expected_failure) in [
+        ("mrtr-http-rejection", Some(Diagnosis::RemoteError)),
+        ("mrtr-matching-rejection", Some(Diagnosis::RemoteError)),
+        ("mrtr-missing-terminal-type", Some(Diagnosis::ProtocolError)),
+        ("mrtr-terminal-complete", None),
+    ] {
+        let call_id = pipe.send(call(&modern_key, "fixture:tool-1-1", mode)).await;
+        let callback = pipe
+            .frame(|frame| {
+                matches!(
+                    frame,
+                    ProviderFrame::CallbackRequest {
+                        request: CallbackRequest::MrtrSampling { .. },
+                        ..
+                    }
+                )
+            })
+            .await;
+        let ProviderFrame::CallbackRequest {
+            id,
+            key,
+            request: CallbackRequest::MrtrSampling { input_id, .. },
+        } = callback
+        else {
+            unreachable!()
+        };
+        assert_eq!(key, modern_key);
+        let response = serde_json::from_value(
+            json!({"role":"assistant", "content":{"type":"text", "text":"ok"}, "model":"fixture"}),
+        )
+        .unwrap();
+        pipe.write(CoreFrame::CallbackResponse {
+            id,
+            key,
+            result: Ok(CallbackResponse::MrtrSampling { input_id, response }),
         })
         .await;
-    let ProviderFrame::CallbackRequest {
-        id,
-        key,
-        request: CallbackRequest::MrtrSampling { input_id, .. },
-    } = callback
-    else {
-        unreachable!()
-    };
-    assert_eq!(key, modern_key);
-    let response = serde_json::from_value(
-        json!({"role":"assistant", "content":{"type":"text", "text":"ok"}, "model":"fixture"}),
-    )
-    .unwrap();
-    pipe.write(CoreFrame::CallbackResponse {
-        id,
-        key,
-        result: Ok(CallbackResponse::MrtrSampling { input_id, response }),
-    })
-    .await;
-    assert_eq!(
-        pipe.response(call_id).await.unwrap_err(),
-        WireFailure::OutcomeUnknown {
-            diagnosis: Diagnosis::RemoteError
+        let result = pipe.response(call_id).await;
+        if let Some(diagnosis) = expected_failure {
+            assert_eq!(
+                result.unwrap_err(),
+                WireFailure::OutcomeUnknown { diagnosis }
+            );
+        } else {
+            assert_tool(result, "confirmed result");
         }
-    );
+    }
     pipe.shutdown().await;
     server.kill().await.unwrap();
 }
@@ -644,7 +674,9 @@ async fn incomplete_pagination_never_replaces_a_complete_catalog() {
         })
         .await
         .unwrap_err(),
-        stdio_failure(Diagnosis::Capacity)
+        WireFailure::NotDispatched {
+            diagnosis: Diagnosis::Capacity
+        }
     );
     let marker = paths.path().join("refresh-attempted");
     let spec = stdio(2, "refresh-pages", Some(&marker));
@@ -675,7 +707,7 @@ async fn incomplete_pagination_never_replaces_a_complete_catalog() {
         serde_json::to_value(before.tools).unwrap()
     );
     assert_eq!(after.status, ConnectionStatus::Ready);
-    pipe.shutdown_with_stdio(true).await;
+    pipe.shutdown().await;
 }
 
 #[tokio::test]
@@ -685,18 +717,14 @@ async fn failed_modern_rediscovery_cannot_publish_ready() {
     let key = spec.key.clone();
     assert_eq!(
         pipe.request(Request::Connect { spec }).await.unwrap_err(),
-        if cfg!(all(unix, not(target_os = "linux"))) {
-            stdio_failure(Diagnosis::Internal)
-        } else {
-            WireFailure::Definitive {
-                diagnosis: Diagnosis::RemoteError,
-            }
+        WireFailure::Definitive {
+            diagnosis: Diagnosis::RemoteError
         }
     );
     let snapshot = pipe.snapshot(&key).await;
     assert!(matches!(snapshot.status, ConnectionStatus::Failed { .. }));
     assert!(snapshot.tools.is_empty());
-    pipe.shutdown_with_stdio(true).await;
+    pipe.shutdown().await;
 }
 
 #[tokio::test]
@@ -706,7 +734,7 @@ async fn official_tool_error_preserves_bounded_redacted_text_without_reconnect()
     let ConnectionTransport::Stdio { env, .. } = &mut spec.transport else {
         unreachable!()
     };
-    env.insert("FIXTURE_API_KEY".into(), "another-fixture-secret".into());
+    env.insert("FIXTURE_LICENSE".into(), "another-fixture-secret".into());
     let key = spec.key.clone();
     pipe.connect(spec).await;
     let failure = pipe
@@ -729,7 +757,28 @@ async fn official_tool_error_preserves_bounded_redacted_text_without_reconnect()
         "fixture tool result",
     );
     assert_eq!(pipe.snapshot(&key).await.revision, 1);
-    pipe.shutdown_with_stdio(true).await;
+    pipe.shutdown().await;
+}
+
+#[tokio::test]
+async fn tool_error_suppresses_diagnostic_when_explicit_secret_spans_lines() {
+    let mut pipe = Pipe::new(SsrfPolicy::default()).await;
+    let mut spec = stdio(1, "normal", None);
+    let ConnectionTransport::Stdio { env, .. } = &mut spec.transport else {
+        unreachable!()
+    };
+    env.insert("FIXTURE_LICENSE".into(), "first-part\nsecond-part".into());
+    let key = spec.key.clone();
+    pipe.connect(spec).await;
+    let failure = pipe
+        .request(call(&key, "fixture:tool-1-1", "tool-error"))
+        .await
+        .unwrap_err();
+    let WireFailure::ToolError { diagnostic } = failure else {
+        panic!("{failure:?}");
+    };
+    assert_eq!(diagnostic.as_str(), "[redacted]");
+    pipe.shutdown().await;
 }
 
 #[tokio::test]
@@ -884,4 +933,32 @@ mod linux_cleanup {
         assert!(!live(leader) && !live(descendant));
         pipe.shutdown().await;
     }
+}
+
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn macos_observed_fork_prevents_a_confirmed_disconnect() {
+    let paths = tempfile::tempdir().unwrap();
+    let marker = paths.path().join("forked");
+    let mut pipe = Pipe::new(SsrfPolicy::default()).await;
+    let spec = stdio(1, "tree", Some(&marker));
+    let key = spec.key.clone();
+    pipe.connect(spec).await;
+    assert!(marker.is_file());
+    let cleanup_failed = WireFailure::OutcomeUnknown {
+        diagnosis: Diagnosis::Internal,
+    };
+    assert_eq!(
+        pipe.request(Request::Disconnect { key }).await.unwrap_err(),
+        cleanup_failed
+    );
+    assert_eq!(
+        pipe.request(Request::Shutdown).await.unwrap_err(),
+        cleanup_failed
+    );
+    timeout(DEADLINE, pipe.task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
 }

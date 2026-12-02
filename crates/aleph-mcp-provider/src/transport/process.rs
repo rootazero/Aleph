@@ -12,7 +12,11 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub(super) use linux::ChildTree;
 #[cfg(target_os = "linux")]
-pub(crate) use linux::supervisor_main;
+pub(crate) use linux::{start_guardian_observation, supervisor_main};
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(target_os = "macos")]
+pub(crate) use macos::supervisor_main;
 
 pub(super) async fn spawn(
     command: &str,
@@ -23,7 +27,9 @@ pub(super) async fn spawn(
 ) -> Result<(Child, ChildTree)> {
     #[cfg(target_os = "linux")]
     let (mut process, mut tree) = ChildTree::command(command, args, configure)?;
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    let (mut process, gate) = macos::gated_command(command, args, configure)?;
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let mut process = {
         let mut process = Command::new(command);
         process.args(args).kill_on_drop(true);
@@ -40,7 +46,18 @@ pub(super) async fn spawn(
         tree.close(&mut child).await?;
         return Err(error);
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    let tree = match ChildTree::attach(&child).and_then(|tree| {
+        macos::release(gate)?;
+        Ok(tree)
+    }) {
+        Ok(tree) => tree,
+        Err(error) => {
+            let _ = child.kill().await;
+            return Err(error);
+        }
+    };
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let tree = match ChildTree::attach(&child) {
         Ok(tree) => tree,
         Err(error) => {
@@ -56,6 +73,8 @@ const CLEANUP_WAIT: Duration = Duration::from_secs(3);
 #[cfg(all(unix, not(target_os = "linux")))]
 pub(super) struct ChildTree {
     root: Identity,
+    #[cfg(target_os = "macos")]
+    watch: macos::ForkWatch,
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
@@ -95,6 +114,7 @@ fn exited(process: &sysinfo::Process) -> bool {
 
 #[cfg(all(unix, not(target_os = "linux")))]
 impl ChildTree {
+    #[cfg(not(target_os = "macos"))]
     pub(super) fn configure(_command: &mut Command) {}
 
     pub(super) fn attach(child: &Child) -> Result<Self> {
@@ -111,16 +131,25 @@ impl ChildTree {
             .filter(|p| !exited(p))
             .and_then(Identity::of)
             .ok_or(EngineError::Cleanup)?;
-        Ok(Self { root })
+        Ok(Self {
+            root,
+            #[cfg(target_os = "macos")]
+            watch: macos::ForkWatch::new(pid.as_u32())?,
+        })
     }
 
     pub(super) async fn close(&self, child: &mut Child) -> Result<()> {
         let root = self.root;
         let _ = tokio::task::spawn_blocking(move || stop_tree(root)).await;
         let _ = child.start_kill();
-        let _ = tokio::time::timeout(CLEANUP_WAIT, child.wait()).await;
+        let waited = tokio::time::timeout(CLEANUP_WAIT, child.wait()).await;
+        #[cfg(target_os = "macos")]
+        if matches!(waited, Ok(Ok(_))) && self.watch.exited_without_fork() {
+            return Ok(());
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = waited;
         // A census cannot establish ownership of an already-reparented descendant.
-        // The outer managed process group must be retired to confirm cleanup.
         Err(EngineError::Cleanup)
     }
 }

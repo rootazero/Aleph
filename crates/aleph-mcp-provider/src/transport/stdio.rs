@@ -21,6 +21,9 @@ use crate::{
 const MAX_LINE: usize = 8 * 1024 * 1024;
 
 const UNSAFE_ENV_KEYS: &[&str] = &[
+    "ALEPH_MCP_GUARDIAN_FD",
+    "ALEPH_MCP_PROVIDER_OWNER_TOKEN",
+    "ALEPH_MCP_PROVIDER_GUARDIAN",
     // Dynamic-loader hijacking (glibc / macOS dyld)
     "LD_PRELOAD",
     "LD_LIBRARY_PATH",
@@ -122,7 +125,7 @@ impl StdioTransport {
             events,
             diagnostic_secrets: env
                 .iter()
-                .filter(|(name, _)| super::secret_env::is_secret_env(name))
+                .filter(|(name, _)| !is_unsafe_env_key(name))
                 .map(|(_, value)| value.clone())
                 .collect(),
         })
@@ -267,11 +270,11 @@ async fn read_loop(
                     if message.get("jsonrpc").and_then(Value::as_str) == Some("2.0") {
                         match (message.get("method").and_then(Value::as_str), message.get("id")) {
                             (Some(_), Some(_)) => {
-                                pending.spawn_reverse(&mut replies, None, |associated| {
+                                pending.spawn_reverse(&mut replies, None, || {
                                     let events = events.clone();
                                     let input = input.clone();
                                     async move {
-                                        let response = events.reply(message, associated).await;
+                                        let response = events.reply(message).await;
                                         let _ = tokio::time::timeout(events.timeout, write_line(&input, &response, &events.lost, false)).await;
                                     }
                                 });

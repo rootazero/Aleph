@@ -725,27 +725,28 @@ impl McpServerConnection {
         // rust-doctor-disable-next-line excessive-clone
         let mut attempt = original_params.clone();
 
-        for _ in 0..mrtr::MAX_ROUNDS {
+        for round in 0..mrtr::MAX_ROUNDS {
             let request = self.request(method, Some(attempt));
-            let response = match self
+            let response = self
                 .transport
                 .send_request_with_headers(&request, extra_headers)
-                .await
-            {
-                Ok(response) => response,
-                Err(e) => {
-                    // Classify for actionable diagnostics, then surface the
-                    // original error unchanged (variant-preserving).
-
-                    return Err(e);
+                .await?;
+            let result = response.into_result().map_err(|error| {
+                let failure = EngineError::Remote(crate::classify_mcp_error(&error.message));
+                if round == 0 {
+                    failure
+                } else {
+                    // A continuation rejection only describes this leg. An earlier
+                    // leg may already have produced external effects.
+                    EngineError::Transport(failure.diagnosis())
                 }
-            };
-
-            let result = response
-                .into_result()
-                .map_err(|e| EngineError::Remote(crate::classify_mcp_error(&e.message)))?;
+            })?;
 
             let Some(interim) = InputRequired::from_result(&result) else {
+                if round > 0 && result.get("resultType").and_then(Value::as_str) != Some("complete")
+                {
+                    return Err(EngineError::Transport(Diagnosis::ProtocolError));
+                }
                 return Ok(result);
             };
 
@@ -817,16 +818,20 @@ impl McpServerConnection {
                 .map(String::as_str)
                 .chain(extra_headers.iter().map(|(_, value)| value.as_str()))
                 .collect();
-            let text = call_result
-                .content
-                .iter()
-                .filter_map(|content| match content {
+            let diagnostic = if secrets.iter().any(|secret| secret.chars().any(|ch| ch.is_control() || matches!(ch,
+                '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+            ))) {
+                // Line-by-line redaction cannot reliably recognize multiline or
+                // control-bearing credentials once the tool formats them.
+                ToolDiagnostic::from_text(["[redacted]"], &[])
+            } else {
+                let text = call_result.content.iter().filter_map(|content| match content {
                     mcp_types::ToolResultContent::Text { text } => Some(text.as_str()),
                     _ => None,
                 });
-            return Err(EngineError::ToolError(ToolDiagnostic::from_text(
-                text, &secrets,
-            )));
+                ToolDiagnostic::from_text(text, &secrets)
+            };
+            return Err(EngineError::ToolError(diagnostic));
         }
 
         // Extract content from result. Unknown blocks become an explicit
