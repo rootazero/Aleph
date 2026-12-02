@@ -460,6 +460,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-mcp-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "aleph-nsh-shell"
 version = "0.1.0"
 dependencies = [
@@ -733,6 +742,7 @@ dependencies = [
  "aleph-feishu-provider-ipc",
  "aleph-graph-provider-ipc",
  "aleph-logging",
+ "aleph-mcp-provider-ipc",
  "aleph-protocol",
  "aleph-skills-parser",
  "aleph-skills-provider-ipc",
