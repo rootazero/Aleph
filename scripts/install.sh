@@ -242,7 +242,7 @@ install_main() {
         [[ $tag_ref_status == 200 ]] || install_fail "could not verify exact GitHub tag $tag (HTTP $tag_ref_status)"
         grep -Fq "\"ref\": \"refs/tags/$tag\"" "$work/tag-ref.json" ||
           install_fail "GitHub did not confirm exact tag refs/tags/$tag"
-        source_url="https://raw.githubusercontent.com/$repo/$tag/crates/aleph-mcp-provider-ipc/src/lib.rs"
+        source_url="https://raw.githubusercontent.com/$repo/refs/tags/$tag/crates/aleph-mcp-provider-ipc/src/lib.rs"
         if ! source_status="$(curl -sS -o "$work/mcp-provider-ipc.rs" -w '%{http_code}' "$source_url")"; then
           install_fail "could not inspect MCP IPC source at pinned release $tag"
         fi

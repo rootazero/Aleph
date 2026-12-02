@@ -118,6 +118,7 @@ elif [[ "$*" == *api.github.com* ]]; then
     fi
     printf '%s' "$status"
 elif [[ "$*" == *raw.githubusercontent.com* ]]; then
+    [[ "${!#}" == "https://raw.githubusercontent.com/rootazero/Aleph/refs/tags/$ALEPH_VERSION/crates/aleph-mcp-provider-ipc/src/lib.rs" ]] || exit 22
     if [[ "${ALEPH_TEST_SOURCE_ERROR:-0}" == 1 ]]; then exit 22; fi
     output=""
     while (($#)); do
