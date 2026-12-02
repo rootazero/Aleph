@@ -4033,12 +4033,18 @@ async fn private_input_result_is_never_spilled() {
 #[derive(Default)]
 struct RepairableSleepTools {
     names: Mutex<Vec<String>>,
+    /// The scheduled claim each execution saw.
+    scheduled: Mutex<Vec<Option<crate::tools::concurrency::ConcurrencyClaim>>>,
 }
 
 #[async_trait]
 impl ToolService for RepairableSleepTools {
     async fn execute(&self, name: &str, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
         self.names.lock().await.push(name.to_string());
+        self.scheduled
+            .lock()
+            .await
+            .push(crate::tools::concurrency::scheduled_claim());
         if name != "sleep_tool" {
             return Err(ToolError::NotFound { name: name.into() });
         }
@@ -4432,5 +4438,146 @@ async fn a_failed_halt_batch_ends_the_turn_with_the_error() {
     assert_eq!(
         model_calls, 1,
         "no salvage turn runs after a failed close-out"
+    );
+}
+
+/// Run two distinct `sleep_tool` calls in one batch and return the scheduled
+/// claim each execution saw, in execution order.
+async fn scheduled_claims_seen(
+    concurrency: Option<usize>,
+) -> Vec<Option<crate::tools::concurrency::ConcurrencyClaim>> {
+    let calls = (0..2)
+        .map(|part| NativeToolCall {
+            thought_signature: None,
+            id: format!("s-{part}"),
+            name: "sleep_tool".into(),
+            arguments: serde_json::json!({ "delay_ms": 0, "part": part }),
+        })
+        .collect();
+    let session = MockSession::new(vec![turn_started_event(), user_message_event("sleep")]);
+    let tools = Arc::new(RepairableSleepTools::default());
+    let mut deps = scoped_deps(session, tools.clone());
+    deps.llm = CapturingProvider::with_tool_calls("calling…", calls);
+    deps.parallel_tool_concurrency = concurrency;
+    let state = AgentHarness::new(deps)
+        .run_turn(&sample_session_id(), &mut NoopHarnessCallback)
+        .await
+        .expect("run_turn should succeed");
+    assert_eq!(state, TurnState::Continue);
+    let seen = tools.scheduled.lock().await.clone();
+    seen
+}
+
+/// A parallel group hands dispatch the claim it was grouped by, so dispatch
+/// can refuse a call whose claim changed. Serial calls carry none.
+#[tokio::test]
+async fn parallel_calls_carry_their_scheduled_claim() {
+    use crate::tools::concurrency::ConcurrencyClaim;
+    assert_eq!(
+        scheduled_claims_seen(Some(4)).await,
+        vec![Some(ConcurrencyClaim::Shared), Some(ConcurrencyClaim::Shared)]
+    );
+    assert_eq!(scheduled_claims_seen(None).await, vec![None, None]);
+}
+
+/// A canonical handler that sleeps for its `ms` argument and claims `Shared`.
+struct CanonicalSleep;
+
+#[async_trait]
+impl crate::tools::handlers::ToolHandler for CanonicalSleep {
+    async fn invoke(&self, input: serde_json::Value) -> Result<ToolOutput, ToolError> {
+        let ms = input["ms"].as_u64().unwrap_or(0);
+        tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
+        Ok(ok_output(serde_json::json!("ok")))
+    }
+
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "canonical_sleep".into(),
+            description: "sleeps for the given time".into(),
+            input_schema: serde_json::json!({ "type": "object" }),
+            source: crate::tools::service::ToolSource::Builtin,
+            metadata: crate::tools::service::ToolDefinitionMetadata {
+                concurrent_safe: true,
+                idempotent: true,
+                ..Default::default()
+            },
+        }
+    }
+
+    fn concurrency_claim(
+        &self,
+        _input: &serde_json::Value,
+    ) -> crate::tools::concurrency::ConcurrencyClaim {
+        crate::tools::concurrency::ConcurrencyClaim::Shared
+    }
+}
+
+/// The production shape: a scoped service bound to the canonical registry.
+/// Two read calls of one canonical tool overlap instead of running in turn.
+#[tokio::test]
+async fn canonical_reads_overlap_on_the_scoped_service() {
+    let registry = Arc::new(crate::tools::registry::ToolHandlerRegistry::new());
+    let definition = crate::tools::handlers::ToolHandler::definition(&CanonicalSleep);
+    registry
+        .register(
+            crate::tools::descriptor::ToolCapabilityDescriptor::from_definition(&definition, 0),
+            Arc::new(CanonicalSleep),
+        )
+        .unwrap();
+    let mut inner = crate::tools::runtime::LoopToolRegistry::new();
+    inner.bind_canonical_registry(Arc::clone(&registry), Arc::new(|_| true));
+    assert!(
+        inner.bind_canonical_facade(crate::capability::zahir_facade::ZahirFacade::new(
+            registry.as_ref().clone(),
+            Arc::new(crate::capability::ownership::OwnershipTree::new()),
+        ))
+    );
+    let entry = registry.resolve_entry("canonical_sleep").unwrap();
+    inner.register(Box::new(
+        crate::tools::adapters::McpRegistryTool::from_registry_entry(
+            Arc::clone(&entry.handler),
+            &entry.descriptor,
+        ),
+    ));
+    let tools: Arc<dyn ToolService> = Arc::new(crate::tools::ScopedToolService::new(
+        Arc::new(inner),
+        std::collections::BTreeSet::new(),
+    ));
+    let session = FaultSession::new(|_| false).await;
+    let harness = AgentHarness::new(HarnessDeps {
+        parallel_tool_concurrency: Some(4),
+        ..scoped_deps(session.clone(), tools)
+    });
+    // The prompt covered the two events `durable_session` seeds.
+    harness
+        .last_prompt_seq
+        .store(2, std::sync::atomic::Ordering::Relaxed);
+    let calls = ["a", "b"]
+        .into_iter()
+        .map(|id| NativeToolCall {
+            thought_signature: None,
+            id: id.into(),
+            name: "canonical_sleep".into(),
+            arguments: serde_json::json!({ "ms": 300, "id": id }),
+        })
+        .collect();
+    let started = std::time::Instant::now();
+    let executed = harness
+        .act(
+            &sample_session_id(),
+            uuid::Uuid::new_v4(),
+            calls,
+            &mut NoopHarnessCallback,
+            0,
+            &tokio_util::sync::CancellationToken::new(),
+        )
+        .await
+        .expect("both reads run");
+    let elapsed = started.elapsed();
+    assert_eq!(executed, 2);
+    assert!(
+        elapsed < std::time::Duration::from_millis(500),
+        "two 300 ms reads must overlap, took {elapsed:?}"
     );
 }
