@@ -15,8 +15,9 @@ that passed while the chain was broken end to end (§3.17c: the whole terminal
 settle sat below `run_result.map_err(..)?`, so a run that failed reported
 `completed`, 0 tokens, 0 loops).
 
-Two plans, and the second is not a variation of the first — they take opposite
-arms of the flow:
+The first two plans take opposite arms of the flow. The other three are the
+loop-core plans: they script one multi-call turn, and `drive_calls.py` reads
+what became of every call.
 
   crash   burn some turns and tokens, then refuse with HTTP 401. The provider
           chain classifies that as fatal, the run ends on the FAILURE arm, and
@@ -27,6 +28,11 @@ arms of the flow:
           into the `budget_exhausted_partial_result` umbrella and puts the real
           cap in `terminate_detail`. That is the field three of the five
           rendering surfaces used to ignore.
+
+  truncated  a turn of two complete tool calls that ends in `max_tokens`, then a
+             normal call as the control, then the end.
+  stop       one turn of three calls; the driver aborts during the first.
+  steer      one turn of two calls; the driver sends a message during the first.
 
 Turn counting follows `mock_plan.py`'s rule and for the same reason: only
 requests carrying a tool surface are turns. Titling and compaction fire with no
@@ -51,6 +57,29 @@ BURN_TURNS = int(sys.argv[4]) if len(sys.argv) > 4 else 2
 # A tool that always exists, always succeeds, and touches nothing. `bash` is not
 # idempotent, so `run.sh` grants it explicitly the way an operator would.
 IDLE_TOOL = ("bash", {"cmd": "true"})
+
+# Per plan and turn: (stop_reason, [(call id, bash command)]). A turn past the end
+# of the script answers with text and ends the run. Every command leaves a file
+# named after its call, so "did not run" is checked on disk too.
+SCRIPTED = {
+    "truncated": [
+        ("max_tokens", [("toolu_qa_a", "touch qa-ran-a"), ("toolu_qa_b", "touch qa-ran-b")]),
+        ("tool_use", [("toolu_qa_control", "touch qa-ran-control")]),
+    ],
+    "stop": [
+        ("tool_use", [
+            ("toolu_qa_a", "touch qa-ran-a; sleep 8"),
+            ("toolu_qa_b", "touch qa-ran-b"),
+            ("toolu_qa_c", "touch qa-ran-c"),
+        ]),
+    ],
+    "steer": [
+        ("tool_use", [
+            ("toolu_qa_a", "touch qa-ran-a; sleep 8"),
+            ("toolu_qa_b", "touch qa-ran-b"),
+        ]),
+    ],
+}
 
 T0 = time.monotonic()
 _turn = [0]
@@ -98,12 +127,21 @@ class H(BaseHTTPRequestHandler):
         if not body.get("tools"):
             observe({"kind": "side-channel", "messages": len(body.get("messages", []))})
             log("side-channel request (no tool surface) -> plain text")
-            self._answer(body, 0, None)
+            self._answer(body, 0, [], "end_turn")
             return
 
         with _lock:
             _turn[0] += 1
             turn = _turn[0]
+        if PLAN_NAME in SCRIPTED:
+            script = SCRIPTED[PLAN_NAME]
+            stop_reason, calls = script[turn - 1] if turn <= len(script) else ("end_turn", [])
+            # The messages are the only proof of what the model was shown.
+            observe({"kind": "turn", "turn": turn, "stop_reason": stop_reason,
+                     "messages": body.get("messages", [])})
+            log(f"turn #{turn} -> {stop_reason} {[call_id for call_id, _ in calls]}")
+            self._answer(body, turn, [(i, "bash", {"cmd": cmd}) for i, cmd in calls], stop_reason)
+            return
         kind, tool = action_for(turn)
         observe({"kind": "turn", "turn": turn, "action": kind,
                  "messages": len(body.get("messages", []))})
@@ -112,7 +150,8 @@ class H(BaseHTTPRequestHandler):
         if kind == "crash":
             self._refuse()
             return
-        self._answer(body, turn, tool)
+        call_id = f"toolu_{turn}_{int(time.monotonic() * 1000) % 100000}"
+        self._answer(body, turn, [(call_id, *tool)], "tool_use")
 
     def _refuse(self):
         """The provider says no, in the one way that is never retried.
@@ -138,16 +177,11 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(raw)
 
-    def _answer(self, body, turn, tool):
+    def _answer(self, body, turn, calls, stop_reason):
         content = [{"type": "text", "text": f"mock turn {turn}"}]
-        if tool:
+        for call_id, name, tool_input in calls:
             content.append(
-                {
-                    "type": "tool_use",
-                    "id": f"toolu_{turn}_{int(time.monotonic() * 1000) % 100000}",
-                    "name": tool[0],
-                    "input": tool[1],
-                }
+                {"type": "tool_use", "id": call_id, "name": name, "input": tool_input}
             )
         payload = {
             "id": f"msg_{turn}",
@@ -155,7 +189,7 @@ class H(BaseHTTPRequestHandler):
             "role": "assistant",
             "model": body.get("model", "qa-mock"),
             "content": content,
-            "stop_reason": "tool_use" if tool else "end_turn",
+            "stop_reason": stop_reason,
             # Non-zero and asymmetric so a receipt that reports "0 tokens" is
             # provably wrong rather than plausibly empty.
             "usage": {"input_tokens": 137, "output_tokens": 41},
@@ -189,17 +223,16 @@ class H(BaseHTTPRequestHandler):
         chunk(sse({"type": "content_block_delta", "index": 0,
                    "delta": {"type": "text_delta", "text": f"mock turn {turn}"}}))
         chunk(sse({"type": "content_block_stop", "index": 0}))
-        if tool:
-            chunk(sse({"type": "content_block_start", "index": 1,
-                       "content_block": {"type": "tool_use",
-                                         "id": payload["content"][1]["id"],
-                                         "name": tool[0], "input": {}}}))
-            chunk(sse({"type": "content_block_delta", "index": 1,
+        for index, (call_id, name, tool_input) in enumerate(calls, start=1):
+            chunk(sse({"type": "content_block_start", "index": index,
+                       "content_block": {"type": "tool_use", "id": call_id,
+                                         "name": name, "input": {}}}))
+            chunk(sse({"type": "content_block_delta", "index": index,
                        "delta": {"type": "input_json_delta",
-                                 "partial_json": json.dumps(tool[1])}}))
-            chunk(sse({"type": "content_block_stop", "index": 1}))
+                                 "partial_json": json.dumps(tool_input)}}))
+            chunk(sse({"type": "content_block_stop", "index": index}))
         chunk(sse({"type": "message_delta",
-                   "delta": {"stop_reason": "tool_use" if tool else "end_turn"},
+                   "delta": {"stop_reason": stop_reason},
                    "usage": {"output_tokens": 41}}))
         chunk(sse({"type": "message_stop"}))
         chunk(b"")

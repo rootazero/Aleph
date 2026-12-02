@@ -231,11 +231,11 @@ ESCAPE_ROUTE=system ./qa/browser_dual/run.sh escape   # route 2 — no pin, disc
 ./qa/run_halt/run.sh crash    # a failed run's receipt: `failed`, and the work it did
 ./qa/run_halt/run.sh cap      # a capped run: the umbrella token AND the cap in `terminate_detail`
 ./qa/run_halt/run.sh receipt  # the same crash through real `aleph ask`, once per LC_ALL
+./qa/run_halt/run.sh truncated # calls of a `max_tokens` response: none runs, each is answered
+./qa/run_halt/run.sh stop     # abort during call 1 of 3: calls 2-3 are answered, never requested
+./qa/run_halt/run.sh steer    # a message sent mid-call reaches the model in the same run
 ./qa/run_halt/run.sh panel    # boot + hold; the halt badge is a LIVE projection, so the
                               # browser has to be attached BEFORE the run ends
-                              # ⚠️ `crash` reports 4 failures today — a real defect it
-                              # found (one terminal frame per retry attempt, last one
-                              # zeroed). See the header of its run.sh.
 
 ./qa/resume_boundary/run.sh claims     # ONE reduction, three faces, and they must agree: the wire
                                        # (`chat.history` → `session.last_run`, the exact field the

@@ -25,3 +25,51 @@ Source `9eafe4f89` (the commits above it on `loop-core` change documents only). 
 - `every_production_dispatch_into_the_scoped_gate_is_scoped_by_a_call_identity` (`src/tools/scoped/tests.rs:4565`): the scan also finds `src/gateway/desktop_capability/dispatch.rs`. / 扫描多出 `src/gateway/desktop_capability/dispatch.rs`。
 
 Later stages compare against this list. A test that fails here is not evidence of a regression. / 后续阶段以此清单为比较基准，表中用例失败不算回归。
+
+## Stage 1 acceptance / 阶段 1 验收
+
+Source `b52cff1f0` on `loop-core`. Test binary built 2026-12-02 07:58, server binary 08:20, both from that source. `origin/main` was still `9eafe4f89`, so no merge was needed.
+
+源码为 `loop-core` 上的 `b52cff1f0`。测试二进制于 2026-12-02 07:58、server 于 08:20 从该源码构建。`origin/main` 仍是 `9eafe4f89`，无需合并。
+
+| Group / 组 | Passed / 通过 | Failed / 失败 |
+|---|---|---|
+| `harness::` | 222 | 1 (`per_tool_budget_overrun_recovers_as_tool_error_not_run_abort`) |
+| `session::` | 374 | 1 (`the_event_store_reader_census_matches_the_tree`) |
+| `orchestrator::` | 320 | 1 (`the_terminal_settle_runs_on_both_arms_of_a_finished_run`) |
+| `agents::` | 479 | 1 (`fork_kinds_track_the_prompt_builder`) |
+| `tools::scoped` | 299 | 1 (`every_production_dispatch_into_the_scoped_gate_is_scoped_by_a_call_identity`) |
+| `gateway::session_snapshot` | 16 | 0 |
+
+Every failure is on the baseline list. The line budget passes at 5423 against the new ceiling 5423 (main: 5501). / 所有失败都在基线清单里。行数守卫在新上限 5423 下为绿（main 为 5501）。
+
+### Real machine / 真机
+
+`qa/run_halt/run.sh <scenario>` with an isolated `HOME`, the mock provider `qa/run_halt/mock_halt.py` and the driver `qa/run_halt/drive_calls.py`. The driver checks three sources: the session log, the provider request log and files the tool writes on disk.
+
+用隔离的 `HOME`、mock provider `qa/run_halt/mock_halt.py` 和驱动 `qa/run_halt/drive_calls.py` 运行 `qa/run_halt/run.sh <场景>`。驱动核对三个来源：会话日志、provider 请求日志和工具写到磁盘上的文件。
+
+| Scenario / 场景 | Result / 结果 | Observed / 观察 |
+|---|---|---|
+| `truncated` | 8/8 | The `max_tokens` response held calls a and b. Neither was requested or ran, each got one `ToolError` "call not executed — the response did not finish, so its tool calls were not run". The next turn's control call ran and the run completed. / `max_tokens` 响应中的 a、b 未请求、未执行，各得一条 `ToolError`；下一轮的对照调用执行，运行正常完成。 |
+| `stop` | 9/9 | `/stop` while a ran. a got "OUTCOME UNKNOWN", b and c got "call not executed — the run was cancelled before this call started" and were never requested. Run `cancelled`, one provider turn. / a 执行中 `/stop`：a 记为结果未知，b、c 未请求，记为取消前未开始；运行 `cancelled`，provider 只被调用一次。 |
+| `steer` | 7/7 | A message arrived while a ran. b still ran, because the steer check runs once per serial group. The message reached the model on the next turn of the same run. / a 执行中到达新消息。b 仍执行（串行组每组只检查一次转向），消息在同一运行的下一轮到达模型。 |
+| `crash` | 6/6 | Existing scenario: a failed run reports `failed` in exactly one terminal summary. / 既有场景：失败运行只发一条终态摘要，原因为 `failed`。 |
+| `cap` | 5/5 | Existing scenario. / 既有场景。 |
+
+Not covered on the real machine: a session store failure in the middle of a batch (G2), and a timed-out child (G10). Unit tests with fault injection cover both. / 真机未覆盖：批次中途的会话存储失败（G2）和子任务超时（G10），两者由故障注入单元测试覆盖。
+
+### Final review / 最终审阅
+
+An independent read-only review of `9eafe4f89..906edfd75` found four Important and two Minor issues. Fixed in `b52cff1f0`, each with a test that failed first:
+
+对 `9eafe4f89..906edfd75` 的独立只读审阅给出 4 个 Important 和 2 个 Minor。`b52cff1f0` 修复了以下各项，每项都先有失败测试：
+
+- A request or deferral write whose acknowledgement was lost could leave a call with no answer or two. The abort epilogue now asks the session log which calls it holds. / 回执丢失的请求或推迟写入可能让调用零答或双答；收尾改为以会话日志为准。
+- A message that arrived while the tool list was read was missed for the whole serial group. The list is now read before the steer check. / 读取工具清单期间到达的消息会被整个串行组错过；现在先读清单再检查转向。
+- A follow-up after a final answer kept the truncated-turn count. / 最终答复后的跟进轮沿用了截断计数。
+- A failed tail read in the failure watchdog left `run()` without a `SessionCompleted` trace. / 失败看门狗读日志失败时，`run()` 不发 `SessionCompleted`。
+
+Not changed: a slow session write may outlast the 5 s drain, because cutting the write off would create the lost acknowledgement above. Deferred: closing a never-requested call shows as `ReceiptWithoutDispatch` in the session-log diagnostic; veto, halt and deferral closings already had this shape.
+
+未改：慢的会话写入可能超出 5 秒排空期限，因为截断写入正会造成上面的回执丢失。延后：关闭从未请求的调用会在会话日志诊断中显示为 `ReceiptWithoutDispatch`，否决、停止和推迟的收尾在基线上已是这种形态。
