@@ -41,9 +41,8 @@ impl<'a> NativeControl<'a> {
         tool_calls: usize,
         cancel: &CancellationToken,
         gate: &PhaseGate,
-    ) -> (Result<Turn<SessionId>, TurnError<HarnessError>>, bool) {
-        let result = self
-            .harness
+    ) -> Result<TurnStep, HarnessError> {
+        self.harness
             .run_turn_staged(
                 session,
                 self.callback,
@@ -53,11 +52,10 @@ impl<'a> NativeControl<'a> {
                 cancel,
                 Some(gate),
             )
-            .await;
-        (self.turn_result(result), self.harness.hit_limit())
+            .await
     }
 
-    fn turn_result(
+    pub(super) fn turn_result(
         &mut self,
         result: Result<TurnStep, HarnessError>,
     ) -> Result<Turn<SessionId>, TurnError<HarnessError>> {

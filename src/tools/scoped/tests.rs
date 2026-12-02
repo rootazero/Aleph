@@ -7551,10 +7551,12 @@ mod r1a {
         claim: crate::tools::concurrency::ConcurrencyClaim,
         input: Value,
     ) -> (Result<ToolOutput, ToolError>, Option<Value>) {
+        let identity = identity("r1a-scheduled");
         crate::tools::concurrency::with_scheduled_claim(
-            Some(("r1a-scheduled".into(), claim)),
+            identity.turn_id,
+            Some((identity.call_id.clone(), claim)),
             with_call_identity(
-                Some(identity("r1a-scheduled")),
+                Some(identity),
                 svc.execute_with_cancel_effective("r1a_tool", input, CancellationToken::new()),
             ),
         )

@@ -9,7 +9,7 @@ use crate::sync_primitives::{Arc, Mutex};
 use crate::error::Result as AlephResult;
 use crate::harness::callback::NoopHarnessCallback;
 use crate::harness::deps::HarnessDeps;
-use crate::harness::trace::LoopTraceEvent;
+use crate::harness::trace::{LoopTraceEvent, LoopTraceSessionOutcome};
 use crate::harness::trace_sink::TraceSink;
 use crate::providers::adapter::{NativeToolCall, ProviderResponse, RequestPayload, StopReason};
 use crate::providers::AiProvider;
@@ -1580,6 +1580,145 @@ fn tool_response(ids: &[&str], stop_reason: StopReason) -> ProviderResponse {
         stop_reason,
         ..ProviderResponse::text_only("working on it".into())
     }
+}
+
+#[tokio::test]
+async fn companion_cancel_before_execute_tools_closes_the_unstarted_calls() {
+    assert_eq!(
+        settle_parked_companion_turn(false).await,
+        LoopTraceSessionOutcome::Cancelled
+    );
+}
+
+#[tokio::test]
+async fn companion_failed_finalize_before_execute_tools_stays_failed() {
+    assert_eq!(
+        settle_parked_companion_turn(true).await,
+        LoopTraceSessionOutcome::Failed
+    );
+}
+
+async fn settle_parked_companion_turn(worker_failed: bool) -> LoopTraceSessionOutcome {
+    use aleph_protocol::subagents_provider::{
+        HarnessOperation, HarnessReply, HostOperation, HostResult, ProviderFault, TurnPhase,
+    };
+    use tokio::sync::{mpsc, oneshot};
+    use tokio_util::sync::CancellationToken;
+
+    use crate::harness::agent::remote::HarnessCall;
+
+    let (session, sid) = fresh_session("companion-tools-boundary").await;
+    let provider = Arc::new(ScriptedSteeringProvider {
+        session: session.clone(),
+        sid: sid.clone(),
+        responses: vec![tool_response(&["one", "two"], StopReason::ToolUse)],
+        inject_on: None,
+        calls: Arc::default(),
+    });
+    let tools = Arc::new(CountingTools::default());
+    let (sink, trace) = RecordingTraceSink::new();
+    let mut deps = minimal_deps(session.clone(), tools.clone(), provider);
+    deps.trace_sink = Some(sink);
+    let harness = AgentHarness::new(deps);
+    let owner = CancellationToken::new();
+    let (send, mut receive) = mpsc::channel(1);
+    let mut callback = NoopHarnessCallback;
+    let core = harness.serve_child_harness(sid.clone(), &mut callback, &mut receive, &owner);
+    let worker = async {
+        let call = |operation| async {
+            let (reply, answer) = oneshot::channel();
+            assert!(send
+                .send(HarnessCall {
+                    operation,
+                    cancel: owner.child_token(),
+                    reply,
+                })
+                .await
+                .is_ok());
+            answer
+                .await
+                .expect("host reply")
+                .expect("host operation succeeds")
+        };
+        assert!(matches!(
+            call(HostOperation::OpenScope).await,
+            HostResult::Opened { .. }
+        ));
+        let key = sid.to_key_string();
+        let attachment = call(HostOperation::Attach {
+            session: key.clone(),
+        })
+        .await;
+        let HostResult::Attached { head_seq, .. } = attachment else {
+            panic!("expected child attachment, got {attachment:?}");
+        };
+        assert!(matches!(
+            call(HostOperation::Harness(HarnessOperation::BeginTurn {
+                session: key.clone(),
+                iterations: 0,
+                tools: 0,
+            }))
+            .await,
+            HostResult::Harness(HarnessReply::Turn(TurnPhase::Model { turn: 1 }))
+        ));
+        assert!(matches!(
+            call(HostOperation::Harness(HarnessOperation::InvokeModel {
+                turn: 1
+            }))
+            .await,
+            HostResult::Harness(HarnessReply::Turn(TurnPhase::Tools { turn: 1 }))
+        ));
+        if worker_failed {
+            assert!(matches!(
+                call(HostOperation::Harness(HarnessOperation::Finalize {
+                    session: key,
+                    reply_boundary: Some(head_seq),
+                    iterations: 0,
+                    tools: 0,
+                    outcome: Err(ProviderFault::Unavailable("worker failed".into())),
+                }))
+                .await,
+                HostResult::Harness(HarnessReply::Finalized { .. })
+            ));
+            assert_eq!(call(HostOperation::CloseScope).await, HostResult::Ack);
+        } else {
+            owner.cancel();
+        }
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(core, worker)
+    })
+    .await
+    .expect("parked Core phase must settle");
+    let expected = if worker_failed {
+        Ok(())
+    } else {
+        Err(ProviderFault::Cancelled)
+    };
+    assert_eq!(result, expected);
+    assert_eq!(tools.executed.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let records = session.get_events(&sid, None, None).await.unwrap();
+    assert!(!records
+        .iter()
+        .any(|record| matches!(record.event, SessionEvent::ToolCallRequested { .. })));
+    let settled: Vec<_> = records
+        .iter()
+        .filter_map(|record| match &record.event {
+            SessionEvent::ToolError { call_id, .. } => Some(call_id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(settled, ["one", "two"]);
+    let trace = trace.lock().unwrap();
+    let outcomes: Vec<_> = trace
+        .iter()
+        .filter_map(|event| match event {
+            LoopTraceEvent::SessionCompleted { outcome, .. } => Some(*outcome),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(outcomes.len(), 1);
+    outcomes[0]
 }
 
 struct TruncatedRun {

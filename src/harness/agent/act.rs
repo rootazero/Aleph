@@ -84,19 +84,18 @@ struct AdmittedCall {
 
 /// How long an aborting parallel group waits for calls already in flight.
 const GROUP_ABORT_WAIT: Duration = Duration::from_secs(5);
+const UNSTARTED_CANCELLED: &str = "the run was cancelled before this call started";
 
 /// RAII guard that calls `end_turn` on drop so per-turn budget state is
 /// always released even when `act()` exits early via `?`.
 struct TurnBudgetGuard<'a> {
-    budget: Option<&'a crate::tools::turn_budget::TurnResultBudget>,
+    budget: &'a crate::tools::turn_budget::TurnResultBudget,
     turn_id: &'a crate::tools::turn_budget::TurnId,
 }
 
 impl<'a> Drop for TurnBudgetGuard<'a> {
     fn drop(&mut self) {
-        if let Some(budget) = self.budget {
-            budget.end_turn(self.turn_id);
-        }
+        self.budget.end_turn(self.turn_id);
     }
 }
 
@@ -109,6 +108,7 @@ use crate::session::service::SessionId;
 use crate::session::tool_execution::{call_key, ToolExecutionKey};
 use crate::sync_primitives::{Arc, AtomicBool, Ordering};
 use crate::thinker::nudges::{CROSS_BATCH_REFUSED_CAUSE, DEFERRED_TOOL_RESULT_REASON};
+use crate::tools::concurrency::with_scheduled_claim;
 use crate::tools::execution_journal::ExecutionJournal;
 use tokio_util::sync::CancellationToken;
 
@@ -141,13 +141,13 @@ impl AgentHarness {
         // (including a group's `?` early return). The guard spans ALL groups so
         // per-turn spill state is never reset between them.
         let budget_turn_id = crate::tools::turn_budget::TurnId::new(turn_id);
-        if let Some(budget) = self.deps.turn_budget.as_ref() {
+        let _budget_guard = self.deps.turn_budget.as_deref().map(|budget| {
             budget.begin_turn(budget_turn_id);
-        }
-        let _budget_guard = TurnBudgetGuard {
-            budget: self.deps.turn_budget.as_ref().map(|v| v.as_ref()),
-            turn_id: &budget_turn_id,
-        };
+            TurnBudgetGuard {
+                budget,
+                turn_id: &budget_turn_id,
+            }
+        });
 
         let call_ids: Vec<String> = tool_calls.iter().map(|call| call.id.clone()).collect();
         let result = self
@@ -195,13 +195,13 @@ impl AgentHarness {
             .iter()
             .filter_map(|record| call_key(&record.event))
             .collect();
-        let unstarted: Vec<String> = call_ids
+        let unstarted = call_ids
             .iter()
             .filter(|call_id| !mentioned.contains(&(turn_id, call_id.as_str())))
             .cloned()
             .collect();
         let reason = "the run aborted before this call started";
-        self.close_unexecuted_tool_uses(session_id, turn_id, &unstarted, reason)
+        self.close_unexecuted_tool_uses(session_id, turn_id, unstarted, reason)
             .await;
     }
 
@@ -305,9 +305,9 @@ impl AgentHarness {
             // phantom failures next turn. Closing the pending blocks supplies
             // the tool_use↔result pairing dispatch would have.
             if run_cancel.is_cancelled() {
-                let pending: Vec<String> = remaining.by_ref().map(|(call, _)| call.id).collect();
-                let reason = "the run was cancelled before this call started";
-                self.close_unexecuted_tool_uses(session_id, turn_id, &pending, reason)
+                let pending = remaining.by_ref().map(|(call, _)| call.id).collect();
+                let reason = UNSTARTED_CANCELLED;
+                self.close_unexecuted_tool_uses(session_id, turn_id, pending, reason)
                     .await;
                 break;
             }
@@ -422,12 +422,11 @@ impl AgentHarness {
         let mut remaining = tool_calls.into_iter();
         while let Some((call, private_input)) = remaining.next() {
             if run_cancel.is_cancelled() {
-                let pending: Vec<String> = std::iter::once(call)
-                    .chain(remaining.map(|(call, _)| call))
-                    .map(|call| call.id)
+                let pending = std::iter::once(call.id)
+                    .chain(remaining.map(|(call, _)| call.id))
                     .collect();
-                let reason = "the run was cancelled before this call started";
-                self.close_unexecuted_tool_uses(session_id, turn_id, &pending, reason)
+                let reason = UNSTARTED_CANCELLED;
+                self.close_unexecuted_tool_uses(session_id, turn_id, pending, reason)
                     .await;
                 break;
             }
@@ -751,8 +750,7 @@ impl AgentHarness {
                 if aborting.load(Ordering::SeqCst) {
                     return None;
                 }
-                let (outcome, dur_ms) =
-                    crate::tools::concurrency::with_scheduled_claim(claim, execution).await;
+                let (outcome, dur_ms) = with_scheduled_claim(turn_id, claim, execution).await;
                 Some((idx, outcome, dur_ms))
             }));
         }
