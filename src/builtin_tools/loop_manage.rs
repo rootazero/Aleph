@@ -1076,34 +1076,21 @@ impl LoopTool {
 impl AlephTool for LoopTool {
     const NAME: &'static str = "loop";
     const DESCRIPTION: &'static str =
-        "Start a timer loop that re-runs a prompt on a schedule in THIS session. \
-         Unlike `goal` (which stops when a condition is met), a loop runs to a \
-         clock and never self-stops — end it with action='stop'. Use \
-         action='start' with `interval` (e.g. '5m') for a fixed cadence, or omit \
-         `interval` for model-paced (call action='update' with `next_wake` each \
-         tick to set the next delay). The FIRST tick fires one cadence AFTER the \
-         turn that starts the loop, never immediately — if the user wants a \
-         check right away, do it in this same turn. action='update' also re-paces a running \
-         loop in place — pass `interval` to change a fixed cadence, or \
-         `prompt`/`timeout_minutes`/`max_iterations` to re-target or re-bound it \
-         without stop/start. action='pause' holds the watch without losing it \
-         (tick count, caps and cadence survive; nothing fires until \
-         action='resume' in that session) — prefer it over stop when the user \
-         says 'hold off'/'pause', since stop is terminal. action='status' \
-         reports THIS session's loop; action='list' shows every timer loop \
-         across ALL sessions (use it to answer 'what loops are running?', since \
-         status only sees the current session). To act on a loop `list` shows in \
-         ANOTHER session, pass session='<key as list prints it>' — accepted by \
-         status/stop/pause only, and only for operators; start/resume/update \
-         must run in the loop's own session. action='stop_all' is the kill \
-         switch for 'stop every loop' (operator only). Optional safety caps: \
-         max_iterations, timeout_minutes. If a \
-         tick finds it is blocked on slow external work (a rate-limit cooldown, a \
-         long build), defer the next check instead of busy-ticking or stopping — \
-         on a fixed loop update to a longer `interval`, on a model-paced loop set \
-         a larger `next_wake` (or hand the wait to `goal`, which can park until an \
-         exact event). Use for watch/poll duties (e.g. 'every 5 minutes check the \
-         deploy and tell me if it changed').";
+        "Configure a wakeup that continues an objective in the selected conversation. \
+         Call action='start' with the objective in `prompt` and a typed `trigger` \
+         for a fixed interval, calendar schedule, model-selected pace, task settlement, \
+         a combination of clock and task, a managed process, ordered workflow or \
+         independent subagent batch. `interval` (for example '5m') is shorthand for \
+         fixed cadence. With neither `trigger` nor `interval`, the model sets the pace \
+         and the default delay is 10 minutes. An adaptive wakeup turn may set its \
+         next delay with action='update' and `next_wake`, or stop when the objective \
+         is satisfied. The first clock wake waits until its scheduled time. \
+         Set `max_iterations`, `timeout_minutes` and `token_budget` to bound the work. \
+         Use action='pause' to hold future wakes, action='resume' to continue, \
+         and action='stop' to end the wakeup and cancel work it owns. Use action='status' \
+         to inspect this session, or action='list' to find wakeups visible to you. \
+         Pass the exact `session` key when targeting another owned conversation. \
+         Operators may stop wakeups within their scope, including with action='stop_all'.";
 
     type Args = LoopArgs;
     type Output = LoopOutput;
