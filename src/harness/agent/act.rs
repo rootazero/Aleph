@@ -321,9 +321,7 @@ impl AgentHarness {
                     remaining.by_ref().map(|(call, _)| call).collect();
                 self.emit_deferred_tool_results(session_id, turn_id, &deferred)
                     .await?;
-                if let Some(ref tracker) = self.stall_tracker {
-                    tracker.record_activity().await;
-                }
+                self.record_activity().await;
                 break;
             }
             let group: Vec<_> = remaining.by_ref().take(end - start).collect();
@@ -490,9 +488,7 @@ impl AgentHarness {
 
             // Record activity after each tool execution completes so the stall
             // tracker is reset for each progress event.
-            if let Some(ref tracker) = self.stall_tracker {
-                tracker.record_activity().await;
-            }
+            self.record_activity().await;
         }
 
         Ok(executed_count)
@@ -573,9 +569,7 @@ impl AgentHarness {
                     sanitized = true;
                 }
                 ToolCallGuardOutcome::Block => {
-                    if let Some(ref tracker) = self.stall_tracker {
-                        tracker.record_activity().await;
-                    }
+                    self.record_activity().await;
                     return Ok(Admission::Settled {
                         executed: false,
                         sanitized: false,
@@ -661,9 +655,7 @@ impl AgentHarness {
             // tool count on the timeline matches what the agent actually
             // observed (the model saw a result come back).
             self.push_tool_invocation(call.id.clone(), call.name.clone(), 0, true, None);
-            if let Some(ref tracker) = self.stall_tracker {
-                tracker.record_activity().await;
-            }
+            self.record_activity().await;
             return Ok(Admission::Settled {
                 executed: true,
                 sanitized,
@@ -797,9 +789,7 @@ impl AgentHarness {
                 }
                 Err(error) => tracing::warn!(?session_id, %error, "aborting group: commit failed"),
             }
-            if let Some(ref tracker) = self.stall_tracker {
-                tracker.record_activity().await;
-            }
+            self.record_activity().await;
         }
         drop(in_flight_guards);
         for (admitted, update) in ready.into_iter().zip(memo_updates) {
@@ -1073,9 +1063,7 @@ impl AgentHarness {
             session_id, turn_id, call, synthetic, started, iteration, callback,
         )
         .await?;
-        if let Some(ref tracker) = self.stall_tracker {
-            tracker.record_activity().await;
-        }
+        self.record_activity().await;
         Ok(())
     }
 

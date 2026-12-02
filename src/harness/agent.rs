@@ -227,6 +227,13 @@ impl AgentHarness {
             .clear();
     }
 
+    /// Feed the stall watchdog, when one is configured.
+    pub(super) async fn record_activity(&self) {
+        if let Some(ref tracker) = self.stall_tracker {
+            tracker.record_activity().await;
+        }
+    }
+
     /// `true` if the loop forced this run to stop.
     pub fn hit_limit(&self) -> bool {
         self.terminate_reason().is_forced_stop()
@@ -630,9 +637,7 @@ impl AgentHarness {
                         // check returns false until then.
                         self.last_prompt_seq.store(0, Ordering::Relaxed);
                     }
-                    if let Some(ref tracker) = self.stall_tracker {
-                        tracker.record_activity().await;
-                    }
+                    self.record_activity().await;
                     iterations = iterations.saturating_add(1);
                     tool_calls_made = tool_calls_made.saturating_add(executed);
                     if truncated {
@@ -800,9 +805,7 @@ impl AgentHarness {
                     followup_continuations = followup_continuations.saturating_add(1);
                     consecutive_truncated_turns = 0;
                     self.clear_terminate_reason();
-                    if let Some(ref tracker) = self.stall_tracker {
-                        tracker.record_activity().await;
-                    }
+                    self.record_activity().await;
                     iterations = iterations.saturating_add(1);
                 }
             }
