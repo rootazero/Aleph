@@ -6,8 +6,9 @@
 
 ## Server 架构概览
 
-Aleph Server 是一个自包含的 Rust 二进制程序（`aleph`），包含：
-- **Gateway + Control Plane**: HTTP/WebSocket 统一服务 - 端口 18790（WebSocket 路径 `/ws`，Control Plane UI 路径 `/cp`）
+`aleph-server` 是自包含的 Rust 服务，默认在 `18790` 提供 Gateway HTTP/WebSocket，保留客户端 `/ws`，并可打包 `/v1/panel/` 的 NSH Web 界面。/ The Rust `aleph-server` binary provides the Gateway on `18790`, including client `/ws` and the optional bundled NSH Panel at `/v1/panel/`.
+
+核心服务 / Core services
 - **Agent Loop**: AI 代理执行引擎
 - **Tool System**: 工具调用和执行
 - **Memory System**: 向量数据库和事实存储
