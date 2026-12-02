@@ -142,17 +142,12 @@ pub struct LoopOperation {
     pub timeout_minutes: Option<u32>,
     /// Optional soft token budget.
     pub token_budget: Option<u64>,
-    /// For `update` on a model-paced loop: when to wake next, human form
-    /// ("8m"). Stored as an absolute deadline (now + delta).
+    /// First delay on a model-paced start, or the next delay when updated by
+    /// the currently admitted wakeup turn. Accepts durations such as "8m".
     pub next_wake: Option<String>,
-    /// Target ANOTHER session's loop — the session key exactly as
-    /// `action='list'` prints it. Omit for this session (the normal case).
-    ///
-    /// Honored by the read verb (`status`) and the QUIETING verbs (`stop`,
-    /// `pause`) only. `start` / `resume` / `update` refuse it: arming a loop in
-    /// a session that is not currently running a turn would leave it `Active`
-    /// with nothing to claim its next tick — a dormant loop that `status`
-    /// misreports as running. Requires operator authorization.
+    /// Target session key. Omit in the model tool to use its current session.
+    /// A Panel caller supplies an explicit session. Mutations require current
+    /// session ownership, with scoped operator access for status and stop.
     pub session: Option<String>,
 }
 
