@@ -24,6 +24,8 @@ class WakeupModel(Model):
         self.adaptive_updated = False
         self.held_turn_entered = asyncio.Event()
         self.release_held_turn = asyncio.Event()
+        self.admitted_wake_entered = asyncio.Event()
+        self.release_admitted_wake = asyncio.Event()
 
     async def respond_model(self, writer, request, text):
         messages = request["messages"]
@@ -35,6 +37,9 @@ class WakeupModel(Model):
         if prompt == "QA hold the manual turn":
             self.held_turn_entered.set()
             await self.release_held_turn.wait()
+        if prompt.startswith("Scheduled session wakeup (") and prompt.endswith("QA interrupt admitted wake"):
+            self.admitted_wake_entered.set()
+            await self.release_admitted_wake.wait()
         tools = {tool["name"] for tool in request.get("tools", [])}
         if prompt in {"QA launch quiet command", "QA launch failing command"} and "bash" in tools:
             has_result = any(isinstance(message["content"], list) and any(
@@ -81,7 +86,7 @@ class WakeupModel(Model):
 
 
 @asynccontextmanager
-async def gateway(server, root, env, port, label, *, desktop_endpoint=None):
+async def gateway(server, root, env, port, label, *, desktop_endpoint=None, abrupt=False):
     with (root / f"{label}.log").open("wb") as log:
         args = [str(server), "--port", str(port)]
         if desktop_endpoint is not None:
@@ -94,8 +99,13 @@ async def gateway(server, root, env, port, label, *, desktop_endpoint=None):
                 rpc = Gateway(socket)
                 await rpc.result("connect", {"client_type": "cli"})
                 yield rpc
-                await rpc.result("daemon.shutdown")
-            assert await asyncio.wait_for(process.wait(), timeout=20) == 0
+                if not abrupt:
+                    await rpc.result("daemon.shutdown")
+            if abrupt:
+                process.kill()
+                assert await asyncio.wait_for(process.wait(), timeout=20) == -9
+            else:
+                assert await asyncio.wait_for(process.wait(), timeout=20) == 0
         finally:
             if process.returncode is None:
                 process.kill()
@@ -330,7 +340,40 @@ async def gateway_scenario(server, root, model, *, extended, endpoint):
             receipt["batch_wake"] = batch["key"]
             if extended:
                 await extended_scenario(rpc, model, root, session, team["id"], recovered, receipt)
+        if extended:
+            receipt["interrupted_budget_wake"] = await interrupted_wake(server, root, env, port, model, session)
     return receipt
+
+
+async def interrupted_wake(server, root, env, port, model, session):
+    try:
+        async with gateway(server, root, env, port, "gateway-interrupted", abrupt=True) as rpc:
+            result = await rpc.result("loop.wakeup.manage", {
+                "action": "start", "session": session, "prompt": "QA interrupt admitted wake",
+                "trigger": {"kind": "adaptive"}, "next_wake": "2s", "token_budget": 500,
+            })
+            assert result["success"], result
+            key = result["row"]["key"]
+            await asyncio.wait_for(model.admitted_wake_entered.wait(), timeout=20)
+            pending = (await rpc.result("loop.wakeup.manage", {"action": "status", "session": session}))["row"]
+            assert pending["iterations_used"] == 1 and pending["cleanup_pending"], pending
+    finally:
+        model.release_admitted_wake.set()
+
+    async with gateway(server, root, env, port, "gateway-recovered-interruption") as rpc:
+        async def read_row():
+            return (await rpc.result("loop.wakeup.manage", {"action": "status", "session": session}))["row"]
+
+        settled = await wait_until(read_row, lambda row: row["status"] == "paused" and not row["cleanup_pending"],
+                                   "Interrupted wake did not settle on restart")
+        assert settled["key"] == key and settled["iterations_used"] == 1, settled
+        assert "token usage is uncertain" in settled["stop_reason"], settled
+        refused = await rpc.result("loop.wakeup.manage", {"action": "resume", "session": session})
+        assert not refused["success"], refused
+        await asyncio.sleep(3)
+        after = await read_row()
+        assert after["status"] == "paused" and after["iterations_used"] == 1, after
+        return after
 
 
 async def extended_scenario(rpc, model, root, session, team_id, row, receipt):
