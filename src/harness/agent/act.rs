@@ -52,6 +52,13 @@ type ExecOutcome = Result<ToolOutput, crate::tools::service::ToolError>;
 type JournaledOutcome =
     Result<(ExecOutcome, Option<serde_json::Value>), crate::session::SessionError>;
 
+/// A committed call's failure-memo transition (`true` clears the memo,
+/// `false` records the call) and, on success, the output the model reads.
+struct Committed {
+    memo: Option<bool>,
+    output: Option<ToolOutput>,
+}
+
 /// How long an aborting parallel group waits for calls already in flight.
 const GROUP_ABORT_WAIT: Duration = Duration::from_secs(5);
 
@@ -606,57 +613,36 @@ impl AgentHarness {
                     ));
                 fut.await
             };
-            let (outcome, effective_input) = inner?;
-            // Keep the older input marker for compatibility tool services.
-            if let Some(eff) = effective_input {
-                self.deps
-                    .session
-                    .emit_event(
-                        session_id,
-                        SessionEvent::tool_call_effective_input(turn_id, call.id.clone(), eff),
-                    )
-                    .await?;
-            }
-            match outcome {
-                Ok(mut output) => {
-                    executed_count = executed_count.saturating_add(1);
-                    if let Some(cache_key) = cache_key {
-                        self.apply_turn_budget(budget_turn_id, &call, &mut output);
-                        tool_call_cache.insert(cache_key, output.clone());
-                    }
-                    // Cross-batch dedup: a single success clears the failure
-                    // set — the LLM has demonstrably pivoted to a working
-                    // strategy.
-                    self.clear_failures();
-                    let dur_ms: u64 = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
-                    self.persist_tool_success(
-                        session_id,
-                        turn_id,
-                        &call,
-                        output.clone(),
-                        dur_ms,
-                        iteration,
-                    )
-                    .await?;
-                    callback.on_tool_call_done(&call.id, Some(&output), None, dur_ms);
-                }
-                Err(e) => {
-                    // Do NOT abort — continue processing remaining tool calls.
-                    // The error is persisted to session log; the next Think
-                    // turn will see it as tool_result(is_error=true).
-                    //
-                    // Only a NON-retryable failure enters the cross-batch memo.
-                    // A wall-clock `Timeout` (or a `Transport` blip) says nothing
-                    // about the call, and banning it refused the very retry the
-                    // error text invites on the very next batch.
-                    if let Some((name, args)) = cache_key.filter(|_| !e.is_retryable()) {
+            let dur_ms: u64 = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+            let committed = self
+                .commit_call(
+                    session_id,
+                    turn_id,
+                    &call,
+                    cache_key.is_none(),
+                    inner,
+                    dur_ms,
+                    callback,
+                    iteration,
+                    budget_turn_id,
+                )
+                .await?;
+            executed_count += usize::from(committed.memo == Some(true));
+            // Cross-batch dedup: a success clears the failure set (the model
+            // has pivoted to a working strategy); only a NON-retryable failure
+            // enters it, because a timeout or transport blip says nothing about
+            // the call.
+            match committed.memo {
+                Some(true) => self.clear_failures(),
+                Some(false) => {
+                    if let Some((name, args)) = cache_key.clone() {
                         self.record_failure(name, args);
                     }
-                    self.emit_tool_error(
-                        session_id, turn_id, &call, e, started, iteration, callback,
-                    )
-                    .await?;
                 }
+                None => {}
+            }
+            if let (Some(key), Some(output)) = (cache_key, committed.output) {
+                tool_call_cache.insert(key, output);
             }
 
             // Record activity after each tool execution completes so the stall
@@ -895,10 +881,11 @@ impl AgentHarness {
                 continue;
             };
             let committed = self
-                .commit_parallel_outcome(
+                .commit_call(
                     session_id,
                     turn_id,
                     &tool_calls[idx],
+                    false,
                     outcome,
                     dur_ms,
                     callback,
@@ -907,9 +894,9 @@ impl AgentHarness {
                 )
                 .await;
             match committed {
-                Ok(update) => {
-                    executed_count += usize::from(update == Some(true));
-                    memo_updates[idx] = update;
+                Ok(committed) => {
+                    executed_count += usize::from(committed.memo == Some(true));
+                    memo_updates[idx] = committed.memo;
                 }
                 Err(error) if aborted.is_none() => {
                     aborting.store(true, Ordering::SeqCst);
@@ -936,40 +923,47 @@ impl AgentHarness {
         aborted.map_or(Ok(executed_count), |(error, _)| Err(error))
     }
 
-    /// Commit one finished parallel call, then publish it. Returns its failure
-    /// memo transition: `true` clears the memo, `false` records the call.
+    /// Commit one finished call, then publish it: the effective-input marker,
+    /// the Layer-3 budget (never for private input), the stored result, then
+    /// the live completion. Both paths commit here, so the callback always
+    /// carries the text the model will read.
     #[allow(clippy::too_many_arguments)]
-    async fn commit_parallel_outcome(
+    async fn commit_call(
         &self,
         session_id: &SessionId,
         turn_id: TurnId,
         call: &NativeToolCall,
+        private: bool,
         outcome: JournaledOutcome,
         dur_ms: u64,
         callback: &mut dyn HarnessCallback,
         iteration: usize,
         budget_turn_id: &crate::tools::turn_budget::TurnId,
-    ) -> Result<Option<bool>, HarnessError> {
+    ) -> Result<Committed, HarnessError> {
         let (exec, effective_input) = outcome?;
         if let Some(input) = effective_input {
             let marker = SessionEvent::tool_call_effective_input(turn_id, call.id.clone(), input);
             self.deps.session.emit_event(session_id, marker).await?;
         }
         match exec {
-            Ok(output) => {
-                let mut deliverable = output.clone();
-                self.apply_turn_budget(budget_turn_id, call, &mut deliverable);
+            Ok(mut output) => {
+                if !private {
+                    self.apply_turn_budget(budget_turn_id, call, &mut output);
+                }
                 self.persist_tool_success(
                     session_id,
                     turn_id,
                     call,
-                    deliverable,
+                    output.clone(),
                     dur_ms,
                     iteration,
                 )
                 .await?;
                 callback.on_tool_call_done(&call.id, Some(&output), None, dur_ms);
-                Ok(Some(true))
+                Ok(Committed {
+                    memo: Some(true),
+                    output: Some(output),
+                })
             }
             Err(error) => {
                 let retryable = error.is_retryable();
@@ -986,7 +980,10 @@ impl AgentHarness {
                 )
                 .await?;
                 callback.on_tool_call_done(&call.id, None, Some(&message), dur_ms);
-                Ok((!retryable).then_some(false))
+                Ok(Committed {
+                    memo: (!retryable).then_some(false),
+                    output: None,
+                })
             }
         }
     }
