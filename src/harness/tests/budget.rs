@@ -804,7 +804,12 @@ const BUDGETED: [&str; 12] = [
 /// flow (`admit_call`, `execute_call`, `commit_call`), replacing the two
 /// copies of request, guardrail, dedup, execution and commit. The surface
 /// measures 5367 across the same 12 files. Ratchet down to the measured value.
-const CEILING: usize = 5367;
+/// 2026-12-02 — Loop core stage 3. The model-call step becomes
+/// `AgentHarness::call_model` (re-issues share `call_with_rescue`), the end
+/// branches return one value, and a halt or veto close-out is one batch. The
+/// surface measures 5359 across the same 12 files. Ratchet down to the
+/// measured value.
+const CEILING: usize = 5359;
 
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
