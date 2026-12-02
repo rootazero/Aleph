@@ -19,7 +19,6 @@ use std::time::{Duration, Instant};
 
 use super::auth::McpCaller;
 use serde_json::Value;
-use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 /// Stable identity from the existing admission result, never the raw bearer.
@@ -42,7 +41,6 @@ impl Principal {
     }
 }
 
-use crate::gateway::protocol::JsonRpcRequest;
 use crate::routing::session_key::SessionKey;
 use crate::sync_primitives::Mutex;
 
@@ -56,10 +54,6 @@ pub const MCP_SESSION_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 /// `SessionKey::task` type for MCP sessions. Not one of the reserved routing
 /// markers (`session_key.rs:246-260`).
 pub const MCP_SESSION_TASK_TYPE: &str = "mcp";
-
-/// Notifications buffered per open SSE stream. Lossy on purpose: a client
-/// that cannot drain `list_changed` events will re-sync on the next one.
-pub const SSE_QUEUE_DEPTH: usize = 16;
 
 /// What the peer declared in `initialize.clientInfo`. Display / log / audit
 /// text only — never an authority (see module doc).
@@ -85,12 +79,15 @@ struct Row {
     view: SessionView,
     owner: Principal,
     last_seen: Instant,
-    notifier: Option<mpsc::Sender<JsonRpcRequest>>,
+    stream: Option<CancellationToken>,
     requests: HashMap<String, CancellationToken>,
 }
 
 impl Drop for Row {
     fn drop(&mut self) {
+        if let Some(stream) = &self.stream {
+            stream.cancel();
+        }
         for cancel in self.requests.values() {
             cancel.cancel();
         }
@@ -163,7 +160,7 @@ impl SessionTable {
                 view: view.clone(),
                 owner: Principal::of(caller),
                 last_seen: now,
-                notifier: None,
+                stream: None,
                 requests: HashMap::new(),
             },
         );
@@ -222,23 +219,19 @@ impl SessionTable {
         rows.remove(id).is_some()
     }
 
-    /// Open (or replace) the session's server→client stream. The receiver is
-    /// what `GET /mcp` turns into SSE. Replacing drops the previous sender, so
-    /// a client that reconnects its stream never leaves a dead one behind.
-    pub fn attach_stream(
-        &self,
-        caller: &McpCaller,
-        id: &str,
-    ) -> Option<mpsc::Receiver<JsonRpcRequest>> {
+    /// Open the session's SSE stream and cancel any previous attachment.
+    pub fn attach_stream(&self, caller: &McpCaller, id: &str) -> Option<CancellationToken> {
         let mut rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
         let row = rows.get_mut(id)?;
         if row.owner != Principal::of(caller) || row.last_seen.elapsed() >= self.ttl {
             return None;
         }
-        let (tx, rx) = mpsc::channel(SSE_QUEUE_DEPTH);
-        row.notifier = Some(tx);
+        let stream = CancellationToken::new();
+        if let Some(previous) = row.stream.replace(stream.clone()) {
+            previous.cancel();
+        }
         row.last_seen = Instant::now();
-        Some(rx)
+        Some(stream)
     }
 
     pub(crate) fn register_request(
@@ -274,27 +267,6 @@ impl SessionTable {
         true
     }
 
-    /// Push one notification to every open stream. Returns how many streams
-    /// took it; senders whose receiver is gone are dropped as a side effect.
-    pub fn broadcast(&self, notification: &JsonRpcRequest) -> usize {
-        let mut rows = self.rows.lock().unwrap_or_else(|e| e.into_inner());
-        let mut delivered = 0;
-        for row in rows.values_mut() {
-            let Some(tx) = row.notifier.as_ref() else {
-                continue;
-            };
-            match tx.try_send(notification.clone()) {
-                Ok(()) => delivered += 1,
-                Err(mpsc::error::TrySendError::Full(_)) => {
-                    // Lossy by design (see `SSE_QUEUE_DEPTH`).
-                    tracing::debug!(session = %row.view.id, "MCP notification dropped: stream backlog full");
-                }
-                Err(mpsc::error::TrySendError::Closed(_)) => row.notifier = None,
-            }
-        }
-        delivered
-    }
-
     #[must_use]
     pub fn len(&self) -> usize {
         self.rows.lock().unwrap_or_else(|e| e.into_inner()).len()
@@ -326,14 +298,11 @@ mod tests {
         let mut bob = alice.clone();
         bob.user = Some("bob".to_string());
         let session = table.create(&alice, client(), "2025-03-26");
-        let _stream = table.attach_stream(&alice, &session.id).unwrap();
+        let stream = table.attach_stream(&alice, &session.id).unwrap();
         assert!(table.touch(&bob, &session.id).is_none());
         assert!(table.attach_stream(&bob, &session.id).is_none());
         assert!(!table.remove(&bob, &session.id));
-        assert_eq!(
-            table.broadcast(&JsonRpcRequest::notification("test", None)),
-            1
-        );
+        assert!(!stream.is_cancelled());
         assert!(table.touch(&alice, &session.id).is_some());
     }
 
@@ -423,49 +392,23 @@ mod tests {
         assert_eq!(table.len(), 0);
     }
 
-    #[tokio::test]
-    async fn broadcast_reaches_only_sessions_with_an_open_stream() {
+    #[test]
+    fn removing_a_session_closes_its_stream() {
         let table = SessionTable::new(MCP_SESSION_IDLE_TTL);
-        let with_stream = table.create(&operator(), client(), "2025-03-26");
-        let _without_stream = table.create(&operator(), client(), "2025-03-26");
-        let mut rx = table
-            .attach_stream(&operator(), &with_stream.id)
-            .expect("known session");
+        let session = table.create(&operator(), client(), "2025-03-26");
+        let stream = table.attach_stream(&operator(), &session.id).unwrap();
         assert!(table.attach_stream(&operator(), "nope").is_none());
-
-        let note = JsonRpcRequest::notification("notifications/tools/list_changed", None);
-        assert_eq!(table.broadcast(&note), 1, "exactly one stream is open");
-        let got = rx.recv().await.expect("the open stream receives it");
-        assert_eq!(got.method, "notifications/tools/list_changed");
-        assert!(got.id.is_none(), "a notification carries no id");
+        assert!(table.remove(&operator(), &session.id));
+        assert!(stream.is_cancelled());
     }
 
-    #[tokio::test]
-    async fn a_closed_stream_is_dropped_on_the_next_broadcast() {
+    #[test]
+    fn reattaching_replaces_the_previous_stream() {
         let table = SessionTable::new(MCP_SESSION_IDLE_TTL);
-        let s = table.create(&operator(), client(), "2025-03-26");
-        let rx = table
-            .attach_stream(&operator(), &s.id)
-            .expect("known session");
-        drop(rx); // client went away
-        let note = JsonRpcRequest::notification("notifications/tools/list_changed", None);
-        assert_eq!(table.broadcast(&note), 0);
-        // The row survives (the client may POST again); only the stream is gone.
-        assert!(table.touch(&operator(), &s.id).is_some());
-    }
-
-    #[tokio::test]
-    async fn reattaching_replaces_the_previous_stream() {
-        let table = SessionTable::new(MCP_SESSION_IDLE_TTL);
-        let s = table.create(&operator(), client(), "2025-03-26");
-        let mut old = table.attach_stream(&operator(), &s.id).unwrap();
-        let mut new = table.attach_stream(&operator(), &s.id).unwrap();
-        let note = JsonRpcRequest::notification("notifications/tools/list_changed", None);
-        assert_eq!(table.broadcast(&note), 1);
-        assert!(new.recv().await.is_some());
-        assert!(
-            old.recv().await.is_none(),
-            "the replaced sender was dropped"
-        );
+        let session = table.create(&operator(), client(), "2025-03-26");
+        let old = table.attach_stream(&operator(), &session.id).unwrap();
+        let current = table.attach_stream(&operator(), &session.id).unwrap();
+        assert!(old.is_cancelled());
+        assert!(!current.is_cancelled());
     }
 }
