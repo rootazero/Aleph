@@ -877,7 +877,11 @@ fn tool_descriptor(definition: &ToolDefinition) -> ToolCapabilityDescriptor {
     }
 }
 
-fn descriptor(kind: CapabilityKind, schema: &Value, value: &str) -> CapabilityDescriptor {
+pub(crate) fn descriptor(
+    kind: CapabilityKind,
+    schema: &Value,
+    value: &str,
+) -> CapabilityDescriptor {
     let canonical = super::special::canonical_schema_bytes(schema);
     let mut fingerprint = [0_u8; 32];
     fingerprint.copy_from_slice(Sha256::digest(canonical).as_slice());

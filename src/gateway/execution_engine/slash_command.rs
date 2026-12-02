@@ -36,20 +36,9 @@ fn session_write_failed(error: crate::session::SessionError) -> ExecutionError {
 // additionally handles multi-word command paths and `.`/`_` leniency.
 pub(crate) use crate::tool_metadata::aliases::is_shorthand_alias;
 
-/// Continuation-driven slash tools (`/loop`, `/goal`) that must NOT take the
-/// L0 direct-tool fast path on ANY surface.
-///
-/// The fast path returns before the post-run continuation hook, so a loop
-/// started (or goal set) through it registers its state but its first tick /
-/// first pursuit is never scheduled — a silent stall on the surface that used
-/// it. Both the Panel/CLI resolver (`try_resolve_slash_command`) and the
-/// channel router (`serialize_parsed_command`) consult this single source so
-/// the exclusion can never drift between surfaces — the drift that this fixes
-/// was exactly that: only the resolver excluded them, so a channel `/loop`
-/// stalled. The historical, removed `moa` one-shot form was excluded for a
-/// different, surface-specific reason and is handled inline where relevant.
+/// Slash tools whose first continuation still depends on the post-run hook.
 pub(crate) fn is_continuation_driven_slash(name: &str) -> bool {
-    matches!(name, "loop" | "goal")
+    name == "goal"
 }
 
 /// Stamp `BTW_METADATA_KEY` into `metadata` if `input` is a side question.
@@ -449,7 +438,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         let registry = self.tool_registry.clone();
         let policy = self.capability_policy.clone();
         let name = tool_id.to_owned();
-        let cron_request = (tool_id == "cron_manage").then(|| request.clone());
+        let scoped_request = matches!(tool_id, "cron_manage" | "loop").then(|| request.clone());
         let owner_cancel = tokio_util::sync::CancellationToken::new();
         let _cancel_on_drop = owner_cancel.clone().drop_guard();
         let execution = async move {
@@ -473,12 +462,22 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         .await
                 },
             ));
-            let task = if let Some(request) = cron_request {
-                // Creation reads the caller scope and delivery route on the owner task.
+            let task = if let Some(request) = scoped_request {
+                // These controls read the caller scope and delivery route on the owner task.
                 tokio::spawn(async move {
+                    let root = request.workspace_path().map(std::path::Path::to_path_buf);
+                    let workspace = request.workspace_override.clone();
                     super::run_loop::with_request_scope(
                         &request,
-                        crate::tools::turn_context::TURN_CONTEXT.scope(turn, owner),
+                        crate::tools::turn_context::TURN_CONTEXT.scope(
+                            turn,
+                            crate::projects::with_project_root(
+                                root,
+                                crate::sandbox::context::with_exec_workspace_binding(
+                                    workspace, owner,
+                                ),
+                            ),
+                        ),
                     )
                     .await
                 })
@@ -847,6 +846,9 @@ fn build_tool_arguments(
         return serde_json::to_value(parse_cron_manage_args(args_str)?)
             .map_err(|error| error.to_string());
     }
+    if tool_id == "loop" {
+        return parse_loop_args(args_str);
+    }
     Ok(match tool_id {
         "agent_delete" | "agent_switch" => serde_json::json!({
             "agent_id": args_str,
@@ -951,6 +953,57 @@ fn build_tool_arguments(
             }
         }
     })
+}
+
+fn parse_loop_args(args: &str) -> Result<serde_json::Value, String> {
+    use aleph_protocol::loop_wakeups::{LoopEventSource, LoopOperation, LoopTrigger};
+    use serde_json::json;
+
+    let args = args.trim();
+    let help = "Usage: /loop [<interval> <objective> | <objective> | event task <id> <objective> | monitor <process-id> <objective> | status | pause | resume | stop]";
+    if args.starts_with('{') {
+        let operation: LoopOperation =
+            serde_json::from_str(args).map_err(|error| error.to_string())?;
+        return serde_json::to_value(operation).map_err(|error| error.to_string());
+    }
+    if args == "help" {
+        return Err(help.into());
+    }
+    if args.is_empty() || matches!(args, "status" | "pause" | "resume" | "stop" | "list") {
+        return Ok(json!({ "action": if args.is_empty() { "status" } else { args } }));
+    }
+    let (head, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+    let rest = rest.trim_start();
+    if head == "event" {
+        let rest = rest
+            .strip_prefix("task")
+            .filter(|tail| tail.starts_with(char::is_whitespace))
+            .ok_or_else(|| help.to_owned())?
+            .trim_start();
+        let (id, prompt) = rest
+            .split_once(char::is_whitespace)
+            .ok_or_else(|| help.to_owned())?;
+        return Ok(json!({
+            "action": "start", "prompt": prompt.trim(),
+            "trigger": LoopTrigger::Event { source: LoopEventSource::TaskSettlement, id: id.into() },
+        }));
+    }
+    if head == "monitor" {
+        let (id, prompt) = rest
+            .split_once(char::is_whitespace)
+            .ok_or_else(|| help.to_owned())?;
+        let id = id
+            .parse()
+            .map_err(|_| "Monitor requires an existing background process ID")?;
+        return Ok(json!({
+            "action": "start", "prompt": prompt.trim(),
+            "trigger": LoopTrigger::Process { id, idle_ms: None },
+        }));
+    }
+    if !rest.is_empty() && crate::utils::duration::parse_interval_ms(head).is_ok() {
+        return Ok(json!({ "action": "start", "interval": head, "prompt": rest }));
+    }
+    Ok(json!({ "action": "start", "prompt": args }))
 }
 
 fn parse_cron_manage_args(args: &str) -> Result<crate::builtin_tools::CronManageArgs, String> {

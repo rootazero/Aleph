@@ -489,6 +489,10 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
             }
         }
 
+        "loop.wakeup.changed" => str_field(data, "session_key")
+            .map(SessionIdentity::BySessionKey)
+            .unwrap_or(SessionIdentity::Unattributed),
+
         // --- stream.* frames that carry their session key directly ---
         "stream.run_accepted"
         // A queued run's only frame before admission — see the field doc on

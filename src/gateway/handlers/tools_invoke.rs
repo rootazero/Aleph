@@ -164,14 +164,7 @@ where
         );
     }
 
-    // Second hard floor: continuation-driven tools (`loop` / `goal`). This
-    // handler returns before any post-run continuation hook, exactly like the
-    // L0 direct-tool fast path both slash surfaces already exclude them from
-    // (`is_continuation_driven_slash`, whose contract says "on ANY surface").
-    // Invoked here, `loop(action='start')` registers state whose first tick is
-    // never scheduled — and with no task-local session key in play the tool
-    // cannot even name the session it registered against. Fail closed with the
-    // reason; the same `ALEPH_GATEWAY_TOOLS_ALLOW` escape hatch applies.
+    // The goal tool's first pursuit still requires the post-run hook.
     if crate::gateway::execution_engine::is_continuation_driven_slash(&params.tool_name)
         && !crate::security::dangerous_tools::gateway_surface_override(&params.tool_name)
     {
@@ -181,7 +174,7 @@ where
             format!(
                 "tool '{}' is continuation-driven and denied on the gateway \
                  tools.invoke surface: this surface returns before the post-run \
-                 hook, so the loop/goal would register but never be scheduled. \
+                 hook that schedules the first pursuit. \
                  Drive it through the agent loop (set {} to override)",
                 params.tool_name,
                 crate::security::dangerous_tools::GATEWAY_TOOLS_ALLOW_ENV
@@ -684,29 +677,19 @@ mod tests {
         );
     }
 
-    /// `loop` and `goal` register long-running state whose FIRST tick is
-    /// claimed by the post-run continuation hook — which this surface returns
-    /// before ever reaching. Both slash surfaces already exclude them via
-    /// `is_continuation_driven_slash` ("on ANY surface"); this was the third
-    /// fast surface that never consulted it.
+    /// The direct Gateway tool surface must leave the goal tool to its
+    /// continuation-aware entry point.
     #[tokio::test]
     async fn denies_continuation_driven_tools_on_gateway_surface() {
         std::env::remove_var(crate::security::dangerous_tools::GATEWAY_TOOLS_ALLOW_ENV);
-        for tool in ["loop", "goal"] {
-            let reg = Arc::new(StubRegistry::new().with_ok(tool, json!({"ok": true})));
-            let params = json!({"tool_name": tool, "arguments": {"action": "status"}});
-            let req = JsonRpcRequest::with_id("tools.invoke", Some(params), json!(1));
-            let resp = handle_invoke(req, reg.clone(), None, empty_policy()).await;
-            assert!(!resp.is_success(), "{tool} must be denied");
-            assert!(
-                resp.error.unwrap().message.contains("continuation-driven"),
-                "{tool}: the reason must name the actual defect"
-            );
-            assert!(
-                reg.last_call().is_none(),
-                "{tool}: registry must not be touched"
-            );
-        }
+        let tool = "goal";
+        let reg = Arc::new(StubRegistry::new().with_ok(tool, json!({"ok": true})));
+        let params = json!({"tool_name": tool, "arguments": {"action": "status"}});
+        let req = JsonRpcRequest::with_id("tools.invoke", Some(params), json!(1));
+        let resp = handle_invoke(req, reg.clone(), None, empty_policy()).await;
+        assert!(!resp.is_success());
+        assert!(resp.error.unwrap().message.contains("continuation-driven"));
+        assert!(reg.last_call().is_none());
     }
 
     /// `agent_delete` DECLARES `requires_confirmation`, and the loop answers

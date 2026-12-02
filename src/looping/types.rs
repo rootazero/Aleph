@@ -1,29 +1,47 @@
-//! In-memory loop state: a per-session timer-driven repeat. Mirrors
-//! `goal::types` but is NEVER persisted — the registry lives in process
-//! memory only, so a daemon restart clears all loops ("dies with the session").
+//! Runtime state for a session's loop and its scheduling bounds.
 //!
-//! Distinct from `goal` (condition-stop) and `cron` (persistent, own session):
-//! a loop is "current session, multi-turn, clock-gated, never self-stops".
-//!
-//! These types deliberately carry NO `Serialize`/`Deserialize`/`JsonSchema`.
-//! They used to, along with `#[serde(default)]` on every optional field and
-//! comments promising "old payloads read None" — a forward-compatibility
-//! contract with an on-disk format that has never existed and that the first
-//! line of this file forbids. The only readers were three tests exercising the
-//! derives themselves. If a loop ever does need persisting, the wire type
-//! belongs beside the store that writes it, not here.
+//! The store uses the internal serialization of `LoopState`. Public capability
+//! projections serialize purpose-built views without creator provenance.
 
-/// Source of [`LoopState::instance`]. Starts at 1 so 0 is never a live loop.
+use aleph_protocol::loop_wakeups::{LoopEventSource, LoopTrigger};
+use serde::{Deserialize, Serialize};
+
+/// Identity used while constructing a state, before durable admission assigns one.
 static NEXT_INSTANCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// How the loop picks the delay before its next tick.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Cadence {
     /// Fixed interval: wait this many ms between ticks.
-    Fixed { interval_ms: u64 },
+    Fixed {
+        interval_ms: u64,
+    },
     /// Model-paced: the model sets `next_wake_ms` each tick via
     /// `loop(action='update', next_wake=...)`. If unset, use `fallback_ms`.
-    ModelPaced { fallback_ms: u64 },
+    ModelPaced {
+        fallback_ms: u64,
+    },
+    /// Wall-clock schedule evaluated in the configured time zone.
+    Calendar {
+        expression: String,
+        timezone: Option<String>,
+    },
+    Event {
+        source: LoopEventSource,
+        id: String,
+    },
+    Process {
+        id: u64,
+        idle_ms: Option<u64>,
+    },
+    Workflow {
+        team_id: String,
+        run_id: String,
+    },
+    Batch {
+        id: uuid::Uuid,
+    },
 }
 
 impl Cadence {
@@ -38,6 +56,50 @@ impl Cadence {
             Self::ModelPaced { fallback_ms } => {
                 format!("model-paced (fallback {})", fmt_duration_ms(*fallback_ms))
             }
+            Self::Calendar {
+                expression,
+                timezone,
+            } => {
+                format!("{expression} ({})", timezone.as_deref().unwrap_or("UTC"))
+            }
+            Self::Event {
+                source: LoopEventSource::TaskSettlement,
+                id,
+            } => format!("Task settlement: {id}"),
+            Self::Process { id, .. } => format!("Background process: {id}"),
+            Self::Workflow { run_id, .. } => format!("Ordered workflow: {run_id}"),
+            Self::Batch { id } => format!("Subagent batch: {id}"),
+        }
+    }
+
+    pub(super) fn trigger(&self) -> LoopTrigger {
+        match self {
+            Self::Fixed { interval_ms } => LoopTrigger::Fixed {
+                interval_ms: *interval_ms,
+            },
+            Self::ModelPaced { .. } => LoopTrigger::Adaptive,
+            Self::Calendar {
+                expression,
+                timezone,
+            } => LoopTrigger::Calendar {
+                cron: expression.clone(),
+                tz: timezone.as_deref().unwrap_or("UTC").into(),
+            },
+            Self::Event { source, id } => LoopTrigger::Event {
+                source: *source,
+                id: id.clone(),
+            },
+            Self::Process { id, idle_ms } => LoopTrigger::Process {
+                id: *id,
+                idle_ms: *idle_ms,
+            },
+            Self::Workflow { team_id, run_id } => LoopTrigger::Workflow {
+                team_id: team_id.clone(),
+                selection: aleph_protocol::loop_wakeups::WorkflowSelection::Attach {
+                    run_id: run_id.clone(),
+                },
+            },
+            Self::Batch { .. } => LoopTrigger::Batch { items: Vec::new() },
         }
     }
 }
@@ -70,7 +132,8 @@ pub fn fmt_duration_ms(ms: u64) -> String {
     out
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum LoopStatus {
     /// Ticking: the continuation hook claims a tick after every completed run.
     Active,
@@ -102,19 +165,12 @@ impl LoopStatus {
 
 /// One session's loop. Immutable-update style: `with_*` / `spent_*` return
 /// new copies, never mutate in place (project immutability rule).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LoopState {
     pub session_id: String,
-    /// Process-unique identity of THIS loop incarnation, minted by
-    /// [`Self::new`] from a monotonic counter (never a clock). `start`
-    /// builds a fresh `LoopState`, so a stop/restart or replacement under the
-    /// same session key always carries a new `instance`; pause/resume,
-    /// field updates and tick claims keep it. A claimed tick carries the
-    /// `instance` it was claimed for, and every later registry step (fire
-    /// confirm, busy/transient re-arm) re-checks it under the registry lock,
-    /// so a tick can never act on - or with the creator origin of - a loop it
-    /// was not claimed for. `commit_field_update` re-reads it from the live
-    /// row; a tool snapshot can never overwrite it.
+    /// Incarnation identity. Durable replacement allocates this in the same
+    /// transaction as the row. Pause, resume, and same-incarnation updates
+    /// preserve it so stale wakes cannot operate on a replacement.
     pub instance: u64,
     /// The fixed prompt re-injected verbatim each tick.
     pub prompt: String,
@@ -130,6 +186,22 @@ pub struct LoopState {
     /// self-perpetuating tick chain), and a woken tick only executes if its
     /// wake still matches (a stop/start during the delay supersedes it).
     pub pending_tick_wake_ms: Option<u64>,
+    #[serde(default)]
+    pub(super) wakeup: Option<super::wakeups::WakeIntent>,
+    #[serde(default)]
+    pub(super) deferred_wake: Option<super::wakeups::WakeIntent>,
+    #[serde(default)]
+    pub(super) last_wake: Option<super::wakeups::ClosedWake>,
+    #[serde(default)]
+    pub(crate) token_budget_needs_confirmation: bool,
+    #[serde(default)]
+    pub(crate) task_watch: Option<super::task_events::TaskWatch>,
+    #[serde(default)]
+    pub(crate) process_watch: Option<super::monitor::ProcessWatch>,
+    #[serde(default)]
+    pub(crate) workflow_watch: Option<super::workflow::WorkflowWatch>,
+    #[serde(default)]
+    pub(crate) batch_watch: Option<super::batch::BatchWatch>,
     pub iterations_used: u32,
     /// Optional safety cap: stop after this many ticks. `None` → unbounded.
     pub max_iterations: Option<u32>,
@@ -161,23 +233,74 @@ pub struct LoopState {
     /// `loop(action='start')` time from `scope::current_scope()` inside the
     /// creating run. Owned by the claim pipeline exactly like `goal::Goal::workspace`
     /// — preserved across tool updates by `LoopRegistry::commit_field_update`.
-    /// `None` outside any scope (legacy/unattended) — unscoped, zero behavior
-    /// change. No `#[serde(default)]` needed: this type is never persisted
-    /// (see the module doc).
+    /// `None` denotes a legacy or unattended loop without an owning user.
     pub owner_user_id: Option<String>,
     /// The rendered scope boundary (`scope::ScopeId::render()`) paired with
     /// [`Self::owner_user_id`]. Always set/cleared together — see
     /// [`Self::with_owner_scope`].
     pub scope_id: Option<String>,
-    /// The telecom origin of the run that STARTED this loop. In-memory only
-    /// (the registry is not persisted). Server-seeded at `start`, never read
-    /// from tool args, preserved across field updates and pause/resume; every
-    /// tick restores this - never the origin of whichever run completed last.
-    /// `None` = started by an ordinary run (or unseeded).
+    /// Verified person who requested activation, independent of the room owner.
+    #[serde(default)]
+    pub creator_principal: Option<String>,
+    /// The role ceiling carried by the trusted ingress that created the loop.
+    #[serde(default)]
+    pub creator_role: Option<String>,
+    #[serde(default)]
+    pub(crate) channel_tool_permissions: Option<String>,
+    #[serde(default)]
+    pub(crate) project_root: Option<std::path::PathBuf>,
+    #[serde(default)]
+    pub bound_session_created_at: Option<i64>,
+    #[serde(default)]
+    pub bound_source_channel: Option<String>,
+    /// The original telecom provenance from the trusted initiating run.
+    #[serde(with = "telecom_marker")]
     pub telecom_origin: Option<crate::gateway::telecom::TelecomPublicContext>,
 }
 
+mod telecom_marker {
+    use crate::gateway::telecom::{MarkerRestore, PersistedTelecomMarker, TelecomPublicContext};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub(super) fn serialize<S: Serializer>(
+        origin: &Option<TelecomPublicContext>,
+        serializer: S,
+    ) -> Result<S::Ok, S::Error> {
+        PersistedTelecomMarker::capture(origin.as_ref()).serialize(serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<TelecomPublicContext>, D::Error> {
+        match PersistedTelecomMarker::deserialize(deserializer)?.restore() {
+            MarkerRestore::Ordinary => Ok(None),
+            MarkerRestore::Public(origin) => Ok(Some(origin)),
+            MarkerRestore::Refuse(reason) => Err(serde::de::Error::custom(reason)),
+            MarkerRestore::LegacyUnproven => Err(serde::de::Error::custom(
+                "loop creator provenance is missing",
+            )),
+        }
+    }
+}
+
 impl LoopState {
+    pub(crate) fn cleanup_pending(&self) -> bool {
+        self.wakeup
+            .as_ref()
+            .is_some_and(|wake| wake.admitted_at_ms.is_some())
+            || self
+                .workflow_watch
+                .as_ref()
+                .is_some_and(super::workflow::WorkflowWatch::owned_pending)
+            || self
+                .batch_watch
+                .as_ref()
+                .is_some_and(super::batch::BatchWatch::cleanup_pending)
+            || self
+                .process_watch
+                .as_ref()
+                .is_some_and(super::monitor::ProcessWatch::owned_pending)
+    }
     #[must_use]
     pub fn new(session_id: &str, prompt: &str, cadence: Cadence, now_ms: u64) -> Self {
         Self {
@@ -187,6 +310,14 @@ impl LoopState {
             cadence,
             next_wake_ms: None,
             pending_tick_wake_ms: None,
+            wakeup: None,
+            deferred_wake: None,
+            last_wake: None,
+            token_budget_needs_confirmation: false,
+            task_watch: None,
+            process_watch: None,
+            workflow_watch: None,
+            batch_watch: None,
             iterations_used: 0,
             max_iterations: None,
             deadline_ms: None,
@@ -198,6 +329,12 @@ impl LoopState {
             stop_reason: None,
             owner_user_id: None,
             scope_id: None,
+            creator_principal: None,
+            creator_role: None,
+            channel_tool_permissions: None,
+            project_root: None,
+            bound_session_created_at: None,
+            bound_source_channel: None,
             telecom_origin: None,
         }
     }
@@ -508,15 +645,22 @@ fn next_tick_line(state: &LoopState, now_ms: u64) -> Option<String> {
         // `pending_tick_wake_ms` when it enqueues the tick. Cleared during a firing
         // tick (`confirm_fire`) → omitted then. "due now" mirrors the model-paced
         // arm above so the user-visible shape stays in lockstep across cadences.
-        Cadence::Fixed { .. } => state.pending_tick_wake_ms.and_then(|wake| {
-            if now_ms == 0 {
-                None
-            } else if wake > now_ms {
-                Some(format!("next tick: in {}", fmt_duration_ms(wake - now_ms)))
-            } else {
-                Some("next tick: due now".to_string())
-            }
-        }),
+        Cadence::Fixed { .. } | Cadence::Calendar { .. } => state
+            .pending_tick_wake_ms
+            .or(state.next_wake_ms)
+            .and_then(|wake| {
+                if now_ms == 0 {
+                    None
+                } else if wake > now_ms {
+                    Some(format!("next tick: in {}", fmt_duration_ms(wake - now_ms)))
+                } else {
+                    Some("next tick: due now".to_string())
+                }
+            }),
+        Cadence::Event { .. }
+        | Cadence::Process { .. }
+        | Cadence::Workflow { .. }
+        | Cadence::Batch { .. } => None,
     }
 }
 

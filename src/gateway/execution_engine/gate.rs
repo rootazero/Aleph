@@ -119,6 +119,12 @@ where
         if let Some(cancellation) = chat_cancellation {
             cancellation.check()?;
         }
+        let loop_origin = crate::looping::wakeups::current_origin();
+        if loop_origin.as_ref().is_some_and(|origin| {
+            origin.run_id != run_id || origin.key.session_id != request.session_key.to_key_string()
+        }) {
+            return Err(ExecutionError::Cancelled);
+        }
         // Reserve the SESSION's run slot first (per-session mutual exclusion —
         // INV-SEQ / audit 4.2: exactly one run may be `Running` per session at
         // a time, or two runs could interleave writes into the same
@@ -133,6 +139,11 @@ where
             .session_run_registry
             .try_claim(&request.session_key, run_id)
         {
+            if loop_origin.is_some() {
+                return Err(ExecutionError::AgentBusy(
+                    request.session_key.to_key_string(),
+                ));
+            }
             // A run is already active on THIS session. The per-channel
             // busy-input policy (stamped into metadata by the inbound router;
             // absent → Steer) decides what happens to this message. The run
@@ -417,6 +428,25 @@ where
             return Err(ExecutionError::Cancelled);
         }
 
+        if let Some(origin) = loop_origin {
+            let admitted = match crate::looping::global() {
+                Some(registry) => {
+                    let sessions = agent.session_store();
+                    crate::looping::wakeups::admit_gateway_wakeup(
+                        &registry,
+                        &origin,
+                        &request.session_key,
+                        sessions.as_ref(),
+                    )
+                    .await
+                }
+                None => Err(ExecutionError::Cancelled),
+            };
+            if let Err(error) = admitted {
+                self.active_runs.write().await.remove(run_id);
+                return Err(error);
+            }
+        }
         Ok(GateOutcome::Admitted(slot))
     }
 }

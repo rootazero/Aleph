@@ -1,0 +1,631 @@
+//! Gateway clock and delivery for durable session wakeups.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+
+fn continuation_policy(
+    state: &LoopState,
+    grant: &crate::scope::authority::Granted,
+) -> HashMap<String, String> {
+    let mut policy = HashMap::new();
+    if let Some(role) = &state.creator_role {
+        policy.insert("caller_role".into(), role.clone());
+    }
+    if let Some(permissions) = &state.channel_tool_permissions {
+        policy.insert(
+            crate::gateway::execution_engine::CHANNEL_TOOL_PERMISSIONS_KEY.into(),
+            permissions.clone(),
+        );
+    }
+    grant.stamp(&mut policy);
+    policy
+}
+
+use super::wakeups::{authority, LoopWakeOrigin, RunSettlement, WakeIntent, WAKE_ORIGIN};
+use super::{task_events::TaskEvents, LoopRegistry, LoopState, LoopStatus};
+use crate::event::{AlephEvent, GlobalBus};
+use crate::gateway::agent_instance::AgentRegistry;
+use crate::gateway::event_bus::GatewayEventBus;
+use crate::gateway::event_emitter::{origin_fanout, EventEmitter, GatewayEventEmitter};
+use crate::gateway::execution_adapter::ExecutionAdapter;
+use crate::gateway::execution_engine::{continuation_request, ExecutionError};
+use crate::gateway::session_store::SessionStore;
+use crate::routing::session_key::SessionKey;
+use crate::scope::authority::FireAuthority;
+use crate::session::events::{now_ms, RunOutcome, SessionEvent};
+use crate::session::service::SessionService;
+use crate::sync_primitives::Arc;
+use aleph_protocol::loop_wakeups::LoopKey;
+
+const MAX_DELIVERIES: usize = 8;
+const CLOCK_INTERVAL: Duration = Duration::from_secs(1);
+
+enum ActiveDispatch {
+    Wake { cancel_requested: bool },
+    Batch(CancellationToken),
+}
+
+pub struct WakeupRuntime {
+    registry: Arc<LoopRegistry>,
+    agents: Arc<AgentRegistry>,
+    adapter: Arc<dyn ExecutionAdapter>,
+    sessions: Arc<dyn SessionStore>,
+    journal: Arc<dyn SessionService>,
+    bus: Arc<GatewayEventBus>,
+    tasks: Option<TaskEvents>,
+    subagents: Arc<crate::gateway::subagents::SubagentsCapability>,
+}
+
+impl WakeupRuntime {
+    pub fn new(
+        registry: Arc<LoopRegistry>,
+        agents: Arc<AgentRegistry>,
+        adapter: Arc<dyn ExecutionAdapter>,
+        sessions: Arc<dyn SessionStore>,
+        journal: Arc<dyn SessionService>,
+        bus: Arc<GatewayEventBus>,
+        tasks: Option<TaskEvents>,
+        subagents: Arc<crate::gateway::subagents::SubagentsCapability>,
+    ) -> Self {
+        registry.store.bind_change_events(&bus);
+        Self {
+            registry,
+            agents,
+            adapter,
+            sessions,
+            journal,
+            bus,
+            tasks,
+            subagents,
+        }
+    }
+
+    pub async fn run(self, shutdown: CancellationToken) {
+        let runtime = Arc::new(self);
+        if let Err(error) = runtime.recover().await {
+            tracing::error!(%error, "Session wakeup recovery failed");
+            return;
+        }
+        let mut interval = tokio::time::interval(CLOCK_INTERVAL);
+        interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut deliveries = JoinSet::new();
+        let mut in_flight = HashMap::new();
+        let mut task_runs = HashMap::new();
+        let mut events = GlobalBus::global().subscribe_broadcast();
+        loop {
+            tokio::select! {
+                _ = shutdown.cancelled() => break,
+                Some(result) = deliveries.join_next_with_id(), if !deliveries.is_empty() => {
+                    let id = match result {
+                        Ok((id, ())) => id,
+                        Err(error) => {
+                            tracing::error!(%error, "Session wakeup delivery task did not return");
+                            error.id()
+                        }
+                    };
+                    if let Some(run_id) = task_runs.remove(&id) { in_flight.remove(&run_id); }
+                }
+                event = events.recv(), if runtime.tasks.is_some() => {
+                    match event {
+                        Ok(event) => match event.event {
+                            AlephEvent::TeamTaskCompleted { task_id, .. }
+                            | AlephEvent::TeamTaskFailed { task_id, .. }
+                            | AlephEvent::TeamTaskUpdated { task_id, .. } => runtime.reconcile_tasks(Some(&task_id)).await,
+                            _ => {}
+                        },
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => runtime.reconcile_tasks(None).await,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+                _ = interval.tick() => {
+                    runtime.reconcile_tasks(None).await;
+                    if let Err(error) = runtime.tick(&mut deliveries, &mut in_flight, &mut task_runs).await {
+                        tracing::warn!(%error, "Session wakeup clock could not read its state");
+                    }
+                }
+            }
+        }
+        for (run_id, dispatch) in &in_flight {
+            match dispatch {
+                ActiveDispatch::Wake { .. } => {
+                    let _ = runtime.adapter.cancel(run_id).await;
+                }
+                ActiveDispatch::Batch(token) => token.cancel(),
+            }
+        }
+        if tokio::time::timeout(Duration::from_secs(5), async {
+            while deliveries.join_next().await.is_some() {}
+        })
+        .await
+        .is_err()
+        {
+            deliveries.shutdown().await;
+        }
+    }
+
+    async fn recover(&self) -> crate::error::Result<()> {
+        let now = now_ms() as u64;
+        for row in self.registry.list_rows()? {
+            let state = row.state;
+            if let Some(wake) = state
+                .wakeup
+                .as_ref()
+                .filter(|wake| wake.admitted_at_ms.is_some())
+            {
+                let (outcome, tokens) = self.recover_outcome(&wake.origin).await;
+                self.registry
+                    .settle_wakeup(&wake.origin, outcome, now, tokens)?;
+            }
+            self.registry
+                .repair_clock(&state.session_id, state.instance, now)?;
+        }
+        Ok(())
+    }
+
+    async fn recover_outcome(&self, origin: &LoopWakeOrigin) -> (RunSettlement, Option<u64>) {
+        let Some(key) = SessionKey::from_key_string(&origin.key.session_id) else {
+            return (RunSettlement::Interrupted, None);
+        };
+        let Ok(events) = self.journal.get_events(&key, None, None).await else {
+            return (RunSettlement::Interrupted, None);
+        };
+        let outcome = events
+            .iter()
+            .rev()
+            .find_map(|record| match &record.event {
+                SessionEvent::RunFinished {
+                    run_id, outcome, ..
+                } if *run_id == origin.run_id => Some(match outcome {
+                    RunOutcome::Completed => RunSettlement::Completed,
+                    RunOutcome::Cancelled => RunSettlement::Cancelled,
+                    RunOutcome::Errored => RunSettlement::Failed,
+                    RunOutcome::Abandoned => RunSettlement::Interrupted,
+                }),
+                _ => None,
+            })
+            .unwrap_or(RunSettlement::Interrupted);
+        let tokens = match outcome {
+            RunSettlement::Interrupted => None,
+            _ => self.sessions.get_total_tokens(&key).await.ok().flatten(),
+        };
+        (outcome, tokens)
+    }
+
+    async fn reconcile_tasks(&self, task_id: Option<&str>) {
+        let Some(tasks) = &self.tasks else {
+            return;
+        };
+        let rows = match self.registry.list_rows() {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(%error, "Session wakeup event reconciliation could not read state");
+                return;
+            }
+        };
+        for row in rows.into_iter().filter(|row| row.state.is_adjustable()) {
+            let state = row.state;
+            let Some(watch) = state
+                .task_watch
+                .as_ref()
+                .filter(|watch| !watch.settled && task_id.is_none_or(|id| watch.task_id == id))
+            else {
+                continue;
+            };
+            let Some(session) = SessionKey::from_key_string(&state.session_id) else {
+                continue;
+            };
+            let Ok(FireAuthority::Granted(grant)) =
+                authority(&state, &session, self.sessions.as_ref()).await
+            else {
+                continue;
+            };
+            let task_source = tasks.clone();
+            let watch_for_read = watch.clone();
+            match grant
+                .carried()
+                .reestablish(async move { task_source.observe(&watch_for_read).await })
+                .await
+            {
+                Ok(Some(task)) => {
+                    let key = LoopKey {
+                        session_id: state.session_id.clone(),
+                        instance_id: state.instance,
+                    };
+                    if let Err(error) = self.registry.observe_task(&key, watch, &task) {
+                        tracing::warn!(%error, "Session wakeup task observation could not commit");
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    tracing::warn!(%error, "Session wakeup task source could not be read")
+                }
+            }
+        }
+    }
+
+    async fn observe_workflow(&self, state: &super::LoopState) {
+        let (Some(tasks), Some(watch)) = (self.tasks.as_ref(), state.workflow_watch.as_ref())
+        else {
+            return;
+        };
+        if watch.terminal() {
+            return;
+        }
+        let key = LoopKey {
+            session_id: state.session_id.clone(),
+            instance_id: state.instance,
+        };
+        let observation = if state.status == LoopStatus::Stopped {
+            if !watch.owned_pending() {
+                return;
+            }
+            watch
+                .cancel(tasks)
+                .await
+                .map(|next| next.map(|next| (next, None)))
+        } else {
+            let Some(session) = SessionKey::from_key_string(&state.session_id) else {
+                return;
+            };
+            match authority(state, &session, self.sessions.as_ref()).await {
+                Ok(FireAuthority::Granted(grant)) => {
+                    let (tasks, watch, session_id) =
+                        (tasks.clone(), watch.clone(), state.session_id.clone());
+                    let registry = self.registry.clone();
+                    let instance = state.instance;
+                    grant
+                        .carried()
+                        .reestablish(async move {
+                            let Some(current) = registry.read(&session_id)?.filter(|row| {
+                                row.state.instance == instance
+                                    && row.state.is_adjustable()
+                                    && row.state.workflow_watch.as_ref() == Some(&watch)
+                            }) else {
+                                return Ok(None);
+                            };
+                            watch
+                                .advance(
+                                    &tasks,
+                                    &session_id,
+                                    current.state.status == LoopStatus::Active,
+                                )
+                                .await
+                                .map(Some)
+                        })
+                        .await
+                }
+                Ok(FireAuthority::Legacy | FireAuthority::Refused(_)) => {
+                    self.registry.transition_for(
+                        &state.session_id,
+                        state.instance,
+                        LoopStatus::Stopped,
+                        Some("Workflow creator authorization was revoked".into()),
+                    );
+                    return;
+                }
+                Ok(FireAuthority::Unknown(_)) => return,
+                Err(error) => {
+                    tracing::warn!(%error, "Session wakeup workflow creator could not be verified");
+                    return;
+                }
+            }
+        };
+        let result = observation.and_then(|observed| match observed {
+            Some((next, reason)) => self.registry.commit_workflow(&key, watch, next, reason),
+            None => Ok(()),
+        });
+        if let Err(error) = result {
+            tracing::warn!(%error, "Session wakeup workflow observation could not commit");
+        }
+    }
+
+    async fn observe_process(&self, state: &super::LoopState) {
+        let Some(watch) = state
+            .process_watch
+            .as_ref()
+            .filter(|watch| !watch.terminal && (state.is_adjustable() || watch.owned_pending()))
+        else {
+            return;
+        };
+        let Some(session) = SessionKey::from_key_string(&state.session_id) else {
+            return;
+        };
+        let key = LoopKey {
+            session_id: state.session_id.clone(),
+            instance_id: state.instance,
+        };
+        if state.status == LoopStatus::Stopped {
+            watch.cancel_owned(&session);
+        } else {
+            match authority(state, &session, self.sessions.as_ref()).await {
+                Ok(FireAuthority::Granted(_)) => {}
+                Ok(FireAuthority::Unknown(_)) | Err(_) => return,
+                _ => {
+                    if watch.owned_pending() {
+                        self.registry.transition_for(
+                            &key.session_id,
+                            key.instance_id,
+                            LoopStatus::Stopped,
+                            Some("Monitored command creator authority was withdrawn".into()),
+                        );
+                        watch.cancel_owned(&session);
+                    }
+                    return;
+                }
+            }
+        }
+        if let Err(error) = self
+            .registry
+            .observe_process(&key, watch, watch.snapshot(&session))
+        {
+            tracing::warn!(%error, "Session wakeup process observation could not commit");
+        }
+    }
+
+    async fn reconcile_batch(
+        self: &Arc<Self>,
+        state: &LoopState,
+        deliveries: &mut JoinSet<()>,
+        in_flight: &mut HashMap<String, ActiveDispatch>,
+        task_runs: &mut HashMap<tokio::task::Id, String>,
+    ) -> crate::error::Result<()> {
+        use super::batch::BatchItemStatus;
+
+        let Some(batch) = state
+            .batch_watch
+            .as_ref()
+            .filter(|batch| batch.unfinished())
+        else {
+            return Ok(());
+        };
+        let key = LoopKey {
+            session_id: state.session_id.clone(),
+            instance_id: state.instance,
+        };
+        let Some(session) = SessionKey::from_key_string(&state.session_id) else {
+            return Ok(());
+        };
+        let tracker = self.subagents.tracker();
+        let grant = if state.status == LoopStatus::Stopped {
+            None
+        } else {
+            match authority(state, &session, self.sessions.as_ref()).await {
+                Ok(FireAuthority::Granted(grant)) => Some(grant),
+                Ok(FireAuthority::Unknown(_)) | Err(_) => return Ok(()),
+                _ => {
+                    self.registry.transition_for(
+                        &key.session_id,
+                        key.instance_id,
+                        LoopStatus::Stopped,
+                        Some("Batch creator authority was withdrawn".into()),
+                    );
+                    None
+                }
+            }
+        };
+        for item in &batch.items {
+            let id = item.id.to_string();
+            match item.status {
+                BatchItemStatus::Pending if grant.is_none() => {
+                    self.registry
+                        .settle_batch_item(&key, item.id, BatchItemStatus::Cancelled)?
+                }
+                BatchItemStatus::Dispatching | BatchItemStatus::Running => {
+                    if grant.is_none() {
+                        if let Some(ActiveDispatch::Batch(token)) = in_flight.get(&id) {
+                            token.cancel();
+                        }
+                        tracker.cancel_in_scope(&id, Some(&key.session_id));
+                    }
+                    if !in_flight.contains_key(&id) {
+                        self.registry.settle_batch_item(
+                            &key,
+                            item.id,
+                            item.observe(tracker, &key.session_id),
+                        )?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(grant) = grant.filter(|_| state.status == LoopStatus::Active) else {
+            return Ok(());
+        };
+        let Some(agent) = self.agents.get(session.agent_id()).await else {
+            return Ok(());
+        };
+        let capacity = MAX_DELIVERIES.saturating_sub(deliveries.len());
+        for item in self.registry.reserve_batch_items(&key, capacity)? {
+            let request = continuation_request(
+                &session,
+                state.prompt.clone(),
+                continuation_policy(state, &grant),
+                state.project_root.clone(),
+                state.telecom_origin.clone(),
+            );
+            let id = item.id.to_string();
+            let cancel = CancellationToken::new();
+            let launch_cancel = cancel.clone();
+            let launch_id = id.clone();
+            let agent = agent.clone();
+            let adapter = self.adapter.clone();
+            let registry = self.registry.clone();
+            let loop_key = key.clone();
+            let task = deliveries.spawn(async move {
+                let status = match serde_json::to_value(item.input) {
+                    Ok(input) => match adapter
+                        .launch_loop_batch_item(request, agent, &launch_id, input, launch_cancel)
+                        .await
+                    {
+                        Ok(()) => BatchItemStatus::Running,
+                        Err(ExecutionError::DeliveryUnconfirmed) => return,
+                        Err(ExecutionError::Cancelled) => BatchItemStatus::Cancelled,
+                        Err(error) => {
+                            tracing::debug!(%error, dispatch_id = %launch_id, "Native batch item refused before launch");
+                            BatchItemStatus::Failed
+                        }
+                    },
+                    Err(error) => {
+                        tracing::warn!(%error, "Batch item could not be serialized");
+                        BatchItemStatus::Failed
+                    }
+                };
+                if let Err(error) = registry.settle_batch_item(&loop_key, item.id, status) {
+                    tracing::warn!(%error, dispatch_id = %launch_id, "Could not commit native batch launch result");
+                }
+            });
+            in_flight.insert(id.clone(), ActiveDispatch::Batch(cancel));
+            task_runs.insert(task.id(), id);
+        }
+        Ok(())
+    }
+
+    async fn tick(
+        self: &Arc<Self>,
+        deliveries: &mut JoinSet<()>,
+        in_flight: &mut HashMap<String, ActiveDispatch>,
+        task_runs: &mut HashMap<tokio::task::Id, String>,
+    ) -> crate::error::Result<()> {
+        let now = now_ms() as u64;
+        for row in self.registry.list_rows()? {
+            let state = row.state;
+            if state.creator_principal.is_none() {
+                continue;
+            }
+            if let Some(wake) = state
+                .wakeup
+                .as_ref()
+                .filter(|wake| wake.admitted_at_ms.is_some())
+            {
+                match in_flight.get_mut(&wake.origin.run_id) {
+                    Some(ActiveDispatch::Wake { cancel_requested })
+                        if state.status == LoopStatus::Stopped && !*cancel_requested =>
+                    {
+                        *cancel_requested = self.adapter.cancel(&wake.origin.run_id).await.is_ok();
+                    }
+                    None => {
+                        self.registry.settle_wakeup(
+                            &wake.origin,
+                            RunSettlement::Interrupted,
+                            now,
+                            None,
+                        )?;
+                    }
+                    _ => {}
+                }
+            }
+            self.observe_workflow(&state).await;
+            self.observe_process(&state).await;
+            self.reconcile_batch(&state, deliveries, in_flight, task_runs)
+                .await?;
+            let Some(wake) = self
+                .registry
+                .clock_due(&state.session_id, state.instance, now)?
+            else {
+                continue;
+            };
+            if deliveries.len() >= MAX_DELIVERIES || in_flight.contains_key(&wake.origin.run_id) {
+                continue;
+            }
+            let runtime = self.clone();
+            let run_id = wake.origin.run_id.clone();
+            let task = deliveries.spawn(async move {
+                if let Err(error) = runtime.deliver(state, wake).await {
+                    tracing::warn!(%error, "Session wakeup could not settle");
+                }
+            });
+            in_flight.insert(
+                run_id.clone(),
+                ActiveDispatch::Wake {
+                    cancel_requested: false,
+                },
+            );
+            task_runs.insert(task.id(), run_id);
+        }
+        Ok(())
+    }
+
+    async fn deliver(&self, state: LoopState, wake: WakeIntent) -> crate::error::Result<()> {
+        let Some(key) = SessionKey::from_key_string(&state.session_id) else {
+            return self
+                .registry
+                .deny_pending(&wake.origin, "Session key is unavailable");
+        };
+        let Some(agent) = self.agents.get(key.agent_id()).await else {
+            return self
+                .registry
+                .pause_pending(&wake.origin, "Session wakeup agent is unavailable".into());
+        };
+        let grant = match authority(&state, &key, self.sessions.as_ref()).await {
+            Ok(FireAuthority::Granted(grant)) => grant,
+            Err(ExecutionError::Failed(error)) => {
+                tracing::debug!(%error, session = state.session_id, "Could not revalidate wakeup creator");
+                return Ok(());
+            }
+            _ => {
+                return self
+                    .registry
+                    .deny_pending(&wake.origin, "Session wakeup authority was withdrawn")
+            }
+        };
+        let policy = continuation_policy(&state, &grant);
+        let reasons = serde_json::to_string(&wake.reasons).unwrap_or_default();
+        let prompt = format!(
+            "Scheduled session wakeup ({reasons}). Continue the following objective:\n\n{}",
+            state.prompt
+        );
+        let mut request = continuation_request(
+            &key,
+            prompt,
+            policy,
+            state.project_root,
+            state.telecom_origin,
+        );
+        request.run_id.clone_from(&wake.origin.run_id);
+        let base: Arc<dyn EventEmitter + Send + Sync> =
+            Arc::new(GatewayEventEmitter::new(self.bus.clone()));
+        let emitter = match (
+            origin_fanout::channel_registry(),
+            agent.origin_route(&key).await,
+        ) {
+            (Some(registry), Some((channel, conversation))) => Arc::new(
+                origin_fanout::OriginFanoutEmitter::new(base, registry, channel, conversation)
+                    .with_derived_origin(),
+            ),
+            _ => base,
+        };
+        let outcome = match WAKE_ORIGIN
+            .scope(
+                wake.origin.clone(),
+                self.adapter.execute(request, agent, emitter),
+            )
+            .await
+        {
+            Ok(()) => RunSettlement::Completed,
+            Err(ExecutionError::AgentBusy(_)) => return Ok(()),
+            Err(ExecutionError::Cancelled) => RunSettlement::Cancelled,
+            Err(error) => {
+                tracing::warn!(%error, session = state.session_id, "Session wakeup run failed");
+                RunSettlement::Failed
+            }
+        };
+        let tokens = if state.token_budget.is_some() {
+            self.sessions.get_total_tokens(&key).await.ok().flatten()
+        } else {
+            None
+        };
+        let settled =
+            self.registry
+                .settle_wakeup(&wake.origin, outcome, now_ms() as u64, tokens)?;
+        if !settled && outcome != RunSettlement::Completed {
+            self.registry.pause_pending(
+                &wake.origin,
+                format!("Session wakeup was not admitted ({outcome:?})"),
+            )?;
+        }
+        Ok(())
+    }
+}

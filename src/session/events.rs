@@ -483,6 +483,9 @@ pub enum SessionEvent {
         /// Gateway run receipt for a single attachment seed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         source_run_id: Option<String>,
+        /// Identity issued by the session wakeup store before Gateway admission.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        loop_wakeup: Option<crate::looping::wakeups::LoopWakeOrigin>,
         #[serde(
             default,
             skip_serializing_if = "crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::is_legacy"
@@ -1017,6 +1020,7 @@ pub(crate) mod fixtures {
                 SessionEvent::SeedProvenance {
                     turn_id: t,
                     source_run_id: None,
+                    loop_wakeup: None,
                     telecom_provenance:
                         crate::gateway::telecom::persisted_marker::PersistedTelecomMarker::Ordinary,
                     at: 0,
@@ -1366,6 +1370,7 @@ mod tests {
         let ev = SessionEvent::SeedProvenance {
             turn_id: t,
             source_run_id: Some("attachment-run".into()),
+            loop_wakeup: None,
             telecom_provenance: M::Ordinary,
             at: 7,
         };
@@ -1377,6 +1382,7 @@ mod tests {
                 telecom_provenance,
                 source_run_id,
                 at,
+                ..
             } => {
                 assert_eq!((turn_id, at), (t, 7));
                 assert_eq!(source_run_id.as_deref(), Some("attachment-run"));
@@ -1399,6 +1405,7 @@ mod tests {
         let legacy = SessionEvent::SeedProvenance {
             turn_id: t,
             source_run_id: None,
+            loop_wakeup: None,
             telecom_provenance: M::Legacy,
             at: 7,
         };
