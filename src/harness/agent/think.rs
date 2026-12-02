@@ -995,9 +995,7 @@ impl AgentHarness {
 
         // Record activity after Think completes so a long Think doesn't
         // falsely trip the stall detector on the next iteration.
-        if let Some(ref tracker) = self.stall_tracker {
-            tracker.record_activity().await;
-        }
+        self.record_activity().await;
 
         // A response that did not finish cannot vouch for its tool calls: an
         // argument may have been cut where it still parses. Nothing runs, so
