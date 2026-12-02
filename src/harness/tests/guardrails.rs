@@ -1509,7 +1509,7 @@ impl ToolCallGuardrail for MaskFirstPath {
                 source: "test".into(),
             })
         } else {
-            GuardrailDecision::Pass
+            GuardrailDecision::Allow
         }
     }
 }
