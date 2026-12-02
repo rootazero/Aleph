@@ -182,6 +182,7 @@ impl Fixture {
             policy,
             events,
             false,
+            None,
         );
         assert!(host.wait_until_ready().await);
         host.register_special_tool_adapters_with_terminal_source(&tools, None)
