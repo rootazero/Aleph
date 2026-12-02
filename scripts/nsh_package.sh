@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Packages the desktop app with the nsh toolchain, then adds the bundled
-# aleph-server and its terminal companion.
+# aleph-server and its Terminal, Computer Use, Webhook, Memory Galaxy, A2A, and Feishu providers.
 #
 #   scripts/nsh_package.sh --target <macos|windows|linux> --out <dir>
-#                          [--server <path> --provider <path> --webhook-provider <path> --graph-provider <path> --feishu-provider <path>] [--bridge <path>]
+#                          [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path>] [--bridge <path>] [--native-panel]
 #
 # Output: `nsh package`'s app (<dir>/Aleph.app on macOS, <dir>/Aleph/ on
 # Windows and Linux) with aleph-server beside the app's executable (on macOS
@@ -12,11 +12,11 @@
 # the helpers and then the app are signed again (ad hoc), keeping the app's
 # entitlements; without that the bundle no longer verifies and the updater
 # refuses to install it. `--server` and `--bridge` use prebuilt binaries
-# instead of building them. A prebuilt server requires matching terminal, webhook, graph, and Feishu providers.
+# instead of building them. A prebuilt server requires matching terminal, computer-use, webhook, graph, A2A, and Feishu providers.
 set -euo pipefail
 
 usage() {
-    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --webhook-provider <path> --graph-provider <path> --feishu-provider <path>] [--bridge <path>]" >&2
+    echo "usage: $0 --target <macos|windows|linux> --out <dir> [--server <path> --provider <path> --computer-use-provider <path> --webhook-provider <path> --graph-provider <path> --a2a-provider <path> --feishu-provider <path>] [--bridge <path>] [--native-panel]" >&2
     exit 2
 }
 
@@ -29,10 +29,13 @@ target=""
 out=""
 server=""
 provider=""
+computer_use_provider=""
 webhook_provider=""
 graph_provider=""
+a2a_provider=""
 feishu_provider=""
 bridge=""
+native_panel=false
 while [ $# -gt 0 ]; do
     case "$1" in
         --target) target="${2:-}"; shift 2 || usage ;;
@@ -40,9 +43,12 @@ while [ $# -gt 0 ]; do
         --server) server="${2:-}"; shift 2 || usage ;;
         --webhook-provider) webhook_provider="${2:-}"; shift 2 || usage ;;
         --graph-provider) graph_provider="${2:-}"; shift 2 || usage ;;
+        --a2a-provider) a2a_provider="${2:-}"; shift 2 || usage ;;
         --feishu-provider) feishu_provider="${2:-}"; shift 2 || usage ;;
         --provider) provider="${2:-}"; shift 2 || usage ;;
+        --computer-use-provider) computer_use_provider="${2:-}"; shift 2 || usage ;;
         --bridge) bridge="${2:-}"; shift 2 || usage ;;
+        --native-panel) native_panel=true; shift ;;
         *) usage ;;
     esac
 done
@@ -51,8 +57,8 @@ case "$target" in
     *) usage ;;
 esac
 [ -n "$out" ] || usage
-if [[ -n "$server" || -n "$provider" || -n "$webhook_provider" || -n "$graph_provider" || -n "$feishu_provider" ]]; then
-    [[ -n "$server" && -n "$provider" && -n "$webhook_provider" && -n "$graph_provider" && -n "$feishu_provider" ]] || usage
+if [[ -n "$server" || -n "$provider" || -n "$computer_use_provider" || -n "$webhook_provider" || -n "$graph_provider" || -n "$a2a_provider" || -n "$feishu_provider" ]]; then
+    [[ -n "$server" && -n "$provider" && -n "$computer_use_provider" && -n "$webhook_provider" && -n "$graph_provider" && -n "$a2a_provider" && -n "$feishu_provider" ]] || usage
 fi
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -77,14 +83,16 @@ exe_suffix=""
 [ "$target" = "windows" ] && exe_suffix=".exe"
 
 protocol="$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' "$root/shared/protocol/src/terminal_provider.rs")"
+computer_use_protocol="$(sed -n 's/^pub const COMPUTER_USE_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' "$root/desktop/shared/src/computer_use_ipc.rs")"
 
 webhook_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-webhook-provider-ipc/src/lib.rs")"
 graph_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-graph-provider-ipc/src/lib.rs")"
+a2a_protocol="$(sed -n 's/^pub const A2A_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' "$root/shared/protocol/src/a2a_provider.rs")"
 feishu_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-feishu-provider-ipc/src/lib.rs")"
 if [ -z "$server" ]; then
     ALEPH_TERMINAL_PROVIDER_REVISION="$version" cargo build --locked --release \
-        -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-feishu-provider \
-        --bin aleph-server --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-feishu-provider \
+        -p alephcore -p aleph-terminal-provider -p aleph-computer-use-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-a2a-provider -p aleph-feishu-provider \
+        --bin aleph-server --bin aleph-terminal-provider --bin aleph-computer-use-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-a2a-provider --bin aleph-feishu-provider \
         --manifest-path "$root/Cargo.toml"
     # The workspace may build into a shared target directory; ask cargo
     # where. JSON escapes Windows backslashes, which Git Bash reads as `/`.
@@ -92,14 +100,18 @@ if [ -z "$server" ]; then
         sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | sed 's/\\\\/\//g')"
     server="$target_dir/release/aleph-server$exe_suffix"
     provider="$target_dir/release/aleph-terminal-provider$exe_suffix"
+    computer_use_provider="$target_dir/release/aleph-computer-use-provider$exe_suffix"
     webhook_provider="$target_dir/release/aleph-webhook-provider$exe_suffix"
     graph_provider="$target_dir/release/aleph-graph-provider$exe_suffix"
+    a2a_provider="$target_dir/release/aleph-a2a-provider$exe_suffix"
     feishu_provider="$target_dir/release/aleph-feishu-provider$exe_suffix"
 fi
 [ -f "$server" ] || fail "aleph-server not found at $server"
 [ -f "$provider" ] || fail "aleph-terminal-provider not found at $provider"
+[ -f "$computer_use_provider" ] || fail "aleph-computer-use-provider not found at $computer_use_provider"
 [ -f "$webhook_provider" ] || fail "aleph-webhook-provider not found at $webhook_provider"
 [ -f "$graph_provider" ] || fail "aleph-graph-provider not found at $graph_provider"
+[ -f "$a2a_provider" ] || fail "aleph-a2a-provider not found at $a2a_provider"
 [ -f "$feishu_provider" ] || fail "aleph-feishu-provider not found at $feishu_provider"
 if [ "$target" = "macos" ]; then
     if [ -z "$bridge" ]; then
@@ -111,54 +123,102 @@ fi
 
 mkdir -p "$out"
 out="$(cd "$out" && pwd)"
-(cd "$app_dir" && nsh package --target "$target" -o "$out")
+work="$(mktemp -d "$out/.aleph-package.XXXXXX")"
+manifest_dir=""
+cleanup() {
+    rm -rf -- "$work"
+    if [ -n "$manifest_dir" ]; then rm -rf -- "$manifest_dir"; fi
+}
+trap cleanup EXIT
+if $native_panel; then
+    panel="$root/interfaces/panel"
+    nsh build "$panel" -o "$panel/out-bundle"
+    mkdir -p "$app_dir/.nsh"
+    manifest_dir="$(mktemp -d "$app_dir/.nsh/package-panel.XXXXXX")"
+    cp -R "$app_dir/icons" "$manifest_dir/icons"
+    python_cmd=python3
+    if [ "$target" = "windows" ]; then python_cmd=python; fi
+    "$python_cmd" - "$app_dir" "$manifest_dir" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+app, out = map(Path, sys.argv[1:])
+manifest = json.loads((app / 'nsh.json').read_text(encoding='utf-8'))
+manifest['rust'] = ['../..', '../../packaged-panel']
+(out / 'nsh.json').write_text(json.dumps(manifest) + '\n', encoding='utf-8')
+PY
+    (cd "$app_dir" && nsh package --target "$target" -o "$out" "$manifest_dir")
+else
+    (cd "$app_dir" && nsh package --target "$target" -o "$out")
+fi
 
 app="$out/$name"
 if [ "$target" = macos ]; then
     app+=.app
+    server_dir="$app/Contents/MacOS"
     # Bundle metadata and revision selectors are resources. MacOS/ is
     # reserved for nested code and rejects the extensionless selectors.
     provider_dir="$app/Contents/Resources"
 else
     provider_dir="$app"
 fi
-work="$(mktemp -d "$out/.aleph-package.XXXXXX")"
-trap 'rm -rf -- "$work"' EXIT
 if [ "$target" = macos ]; then
     # Digest the nested executable after signing. Seal the outer bundle only
     # after the manifest, selector and all nested executables are final.
     install -m 755 "$provider" "$work/aleph-terminal-provider"
     provider="$work/aleph-terminal-provider"
     codesign --force --sign - --identifier ai.aleph.terminal-provider "$provider"
+    install -m 755 "$computer_use_provider" "$work/aleph-computer-use-provider"
+    computer_use_provider="$work/aleph-computer-use-provider"
+    codesign --force --sign - --identifier ai.aleph.computer-use-provider "$computer_use_provider"
     install -m 755 "$webhook_provider" "$work/aleph-webhook-provider"
     webhook_provider="$work/aleph-webhook-provider"
     codesign --force --sign - --identifier ai.aleph.webhook-provider "$webhook_provider"
     install -m 755 "$graph_provider" "$work/aleph-graph-provider"
-    install -m 755 "$feishu_provider" "$work/aleph-feishu-provider"
     graph_provider="$work/aleph-graph-provider"
-    feishu_provider="$work/aleph-feishu-provider"
     codesign --force --sign - --identifier ai.aleph.graph-provider "$graph_provider"
+    install -m 755 "$a2a_provider" "$work/aleph-a2a-provider"
+    install -m 755 "$feishu_provider" "$work/aleph-feishu-provider"
+    a2a_provider="$work/aleph-a2a-provider"
+    feishu_provider="$work/aleph-feishu-provider"
+    codesign --force --sign - --identifier ai.aleph.a2a-provider "$a2a_provider"
     codesign --force --sign - --identifier ai.aleph.feishu-provider "$feishu_provider"
 fi
 provider_hash="$(sha256_file "$provider")"
+computer_use_hash="$(sha256_file "$computer_use_provider")"
 webhook_hash="$(sha256_file "$webhook_provider")"
 graph_hash="$(sha256_file "$graph_provider")"
+a2a_hash="$(sha256_file "$a2a_provider")"
 feishu_hash="$(sha256_file "$feishu_provider")"
 stage_provider "$provider_dir" "$work" "$provider" "$target-$arch" "$version" "$protocol" "$provider_hash" terminal
+if [ "$target" = macos ]; then
+    install -m 755 "$bridge" "$work/AlephBridge"
+    codesign --force --sign - --identifier ai.aleph.bridge "$work/AlephBridge"
+    stage_provider "$provider_dir" "$work" "$computer_use_provider" "$target-$arch" "$version" "$computer_use_protocol" "$computer_use_hash" computer-use "$work/AlephBridge"
+else
+    stage_provider "$provider_dir" "$work" "$computer_use_provider" "$target-$arch" "$version" "$computer_use_protocol" "$computer_use_hash" computer-use
+fi
 stage_provider "$provider_dir" "$work" "$webhook_provider" "$target-$arch" "$version" "$webhook_protocol" "$webhook_hash" webhook
 stage_provider "$provider_dir" "$work" "$graph_provider" "$target-$arch" "$version" "$graph_protocol" "$graph_hash" graph
+stage_provider "$provider_dir" "$work" "$a2a_provider" "$target-$arch" "$version" "$a2a_protocol" "$a2a_hash" a2a
 stage_provider "$provider_dir" "$work" "$feishu_provider" "$target-$arch" "$version" "$feishu_protocol" "$feishu_hash" feishu
 select_provider "$provider_dir" "$work" terminal
+select_provider "$provider_dir" "$work" computer-use
 select_provider "$provider_dir" "$work" webhook
 select_provider "$provider_dir" "$work" graph
 select_provider "$provider_dir" "$work" feishu
 
 case "$target" in
     macos)
-        install -m 755 "$server" "$app/Contents/MacOS/aleph-server"
-        install -m 755 "$bridge" "$app/Contents/MacOS/AlephBridge"
-        codesign --force --sign - --identifier ai.aleph.server "$app/Contents/MacOS/aleph-server"
-        codesign --force --sign - --identifier ai.aleph.bridge "$app/Contents/MacOS/AlephBridge"
+        install -m 755 "$server" "$server_dir/aleph-server"
+        install -m 755 "$bridge" "$server_dir/AlephBridge"
+        codesign --force --sign - --identifier ai.aleph.server "$server_dir/aleph-server"
+        codesign --force --sign - --identifier ai.aleph.bridge "$server_dir/AlephBridge"
+        for kind in terminal computer-use webhook graph a2a feishu; do
+            codesign --verify --strict "$provider_dir/aleph-providers/$kind/$version/aleph-$kind-provider"
+        done
+        codesign --verify --strict "$provider_dir/aleph-providers/computer-use/$version/AlephBridge"
         codesign --force --sign - \
             --preserve-metadata=entitlements,requirements,flags,runtime "$app"
         codesign --verify --deep --strict "$app"

@@ -34,6 +34,7 @@ use serde_json::{json, Value};
 use tokio::sync::{mpsc, OwnedSemaphorePermit, Semaphore};
 use uuid::Uuid;
 
+pub(crate) mod artifact_save;
 mod remote;
 mod voice;
 use voice::{CaptureOwner, VoiceSlots};
@@ -48,12 +49,13 @@ const ENDPOINT: &str = "desktop-ipc";
 
 const VOICE_AVAILABILITY: &str = "aleph.voice.availability";
 const VOICE_VISIBILITY: &str = "aleph.voice.visibility";
-const FUNCTIONS: [&str; 5] = [
+const FUNCTIONS: [&str; 6] = [
     "aleph.rpc",
     "aleph.pair",
     "aleph.connect",
     "aleph.connection",
     VOICE_AVAILABILITY,
+    artifact_save::BINDING_METHOD,
 ];
 
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
@@ -116,6 +118,7 @@ struct Shared {
     turn: tokio::sync::Mutex<()>,
     voice_slots: VoiceSlots,
     ordinary_slots: Arc<Semaphore>,
+    artifact_binding: Uuid,
 }
 
 enum AdmittedRpc {
@@ -201,7 +204,9 @@ impl Handle {
             turn: tokio::sync::Mutex::new(()),
             voice_slots: VoiceSlots::default(),
             ordinary_slots: Arc::new(Semaphore::new(ORDINARY_RPC_SLOTS)),
+            artifact_binding: Uuid::new_v4(),
         });
+        artifact_save::bind(&shared);
         for name in FUNCTIONS {
             let handler = Arc::downgrade(&shared);
             shared
@@ -273,6 +278,9 @@ impl Shared {
 
     fn dispatch(self: Arc<Self>, mut call: HostCall) {
         match call.name() {
+            artifact_save::BINDING_METHOD => {
+                call.resolve(json!(self.artifact_binding.to_string()));
+            }
             VOICE_AVAILABILITY => {
                 // Order the new subscriber's snapshot with live visibility edges.
                 {

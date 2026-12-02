@@ -13,6 +13,7 @@
 //! - [`session_thread`] - Thread-continuity contract (`agent.run` request, attach snapshot)
 //! - [`btw`] - The one `/btw` side-question resolver, shared by core and thin clients
 
+pub mod a2a_provider;
 pub mod artifact;
 pub mod audit;
 pub mod auth;

@@ -82,6 +82,55 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-a2a-outbound"
+version = "26.9.1"
+dependencies = [
+ "aleph-a2a-wire",
+ "aleph-ssrf-connect",
+ "async-stream",
+ "chrono",
+ "futures",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "aleph-a2a-provider"
+version = "0.1.0"
+dependencies = [
+ "aleph-a2a-outbound",
+ "aleph-a2a-wire",
+ "aleph-protocol",
+ "aleph-ssrf-connect",
+ "futures",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "aleph-a2a-wire"
+version = "26.9.1"
+dependencies = [
+ "chrono",
+ "futures",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "aleph-cdp"
 version = "26.9.1"
 dependencies = [
@@ -150,6 +199,18 @@ dependencies = [
  "tracing",
  "url",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aleph-computer-use-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-desktop",
+ "aleph-desktop-linux",
+ "aleph-desktop-macos",
+ "aleph-desktop-windows",
+ "base64 0.23.1",
+ "tokio",
 ]
 
 [[package]]
@@ -366,6 +427,7 @@ dependencies = [
  "reqwest 0.13.5",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-native-tls",
  "tokio-tungstenite 0.28.0",
@@ -444,6 +506,18 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tracing",
+ "url",
+]
+
+[[package]]
+name = "aleph-ssrf-connect"
+version = "26.9.1"
+dependencies = [
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
  "url",
 ]
 
@@ -554,6 +628,8 @@ dependencies = [
  "aes",
  "aes-gcm",
  "aho-corasick",
+ "aleph-a2a-outbound",
+ "aleph-a2a-wire",
  "aleph-cdp",
  "aleph-client",
  "aleph-desktop",
@@ -565,6 +641,7 @@ dependencies = [
  "aleph-logging",
  "aleph-protocol",
  "aleph-slot-api",
+ "aleph-ssrf-connect",
  "aleph-terminal-provider-ipc",
  "aleph-webhook-provider-ipc",
  "anyhow",

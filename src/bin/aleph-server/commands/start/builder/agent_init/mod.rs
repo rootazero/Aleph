@@ -133,6 +133,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
     workspace_manager: Option<Arc<alephcore::gateway::AgentEnvStore>>,
     agent_manager: Arc<alephcore::AgentManager>,
     acp_manager: Option<Arc<alephcore::acp::manager::AcpAdapterManager>>,
+    acp_facade: std::sync::Weak<alephcore::capability::zahir_facade::ZahirFacade>,
     // A2A outbound tool handle — filled by A2A subsystem init *after* the
     // builtin tool registry is built (see commands/start/mod.rs). `None` when
     // A2A is disabled, in which case the a2a_* tools are not registered.
@@ -523,6 +524,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
 
         // Build tool config with memory backend, embedder, search API key, and agent management deps
         let tool_config = alephcore::executor::BuiltinToolConfig {
+            computer_use_provider: true,
             memory_runtime: Some(memory_runtime.clone()),
             raw_memory_store: Some(raw_store.clone()),
             tavily_api_key,
@@ -533,6 +535,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             agent_manager: Some(agent_manager.clone()),
             extension_manager: extension_manager.clone(),
             acp_manager: acp_manager.clone(),
+            acp_facade: Some(acp_facade),
             a2a_tool_handle: a2a_tool_handle.clone(),
             cron_service: cron_service.clone(),
             heartbeat_service: heartbeat_service.clone(),
@@ -1635,6 +1638,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             .await;
         let tool_registry =
             match BuiltinToolRegistry::with_config(alephcore::executor::BuiltinToolConfig {
+                computer_use_provider: true,
                 memory_runtime: Some(memory_runtime.clone()),
                 raw_memory_store: Some(raw_store.clone()),
                 session_manager: Some(session_store.clone()),

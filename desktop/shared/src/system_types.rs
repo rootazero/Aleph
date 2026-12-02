@@ -17,7 +17,7 @@ pub struct AppInfo {
 }
 
 /// Evidence for a specific live desktop process, not just a reusable PID.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DesktopProcessIdentity {
     pub pid: i32,
     pub bundle_id: String,

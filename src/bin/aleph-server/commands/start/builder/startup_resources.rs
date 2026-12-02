@@ -8,12 +8,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
-use super::super::helpers::{wait_for_graceful_shutdown, ShutdownRequest};
+use super::super::helpers::{ShutdownRequest, wait_for_graceful_shutdown};
 use crate::cli::Args;
 
 /// Keeps acquired startup resources reachable until common cleanup completes.
 pub(in crate::commands::start) struct StartupResources {
     acp_manager: Option<Arc<alephcore::acp::manager::AcpAdapterManager>>,
+    acp_projection: Option<tokio::task::JoinHandle<()>>,
     acp_persistence: Option<alephcore::acp::manager::AcpPersistence>,
     acp_drain:
         Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AlephError>> + Send>>>,
@@ -24,8 +25,12 @@ pub(in crate::commands::start) struct StartupResources {
     policy: Option<Arc<alephcore::capability::policy::PolicyEngine>>,
     events: Option<Arc<alephcore::capability::events::InMemoryEventStream>>,
     bridge: Option<alephcore::gateway::capability_events::CapabilityEventBridge>,
+    computer_use:
+        Option<Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>>,
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
+    a2a_outbound: Option<Arc<alephcore::a2a::provider::A2AProviderRuntime>>,
+    a2a_bridge: Option<Arc<alephcore::a2a::adapter::server::AgentLoopBridge>>,
     a2a_workers: Vec<tokio::task::JoinHandle<()>>,
     channels: Option<Arc<alephcore::gateway::channel_registry::ChannelRegistry>>,
     channel_health: Option<alephcore::gateway::channel_health_monitor::ChannelHealthMonitor>,
@@ -39,6 +44,7 @@ impl StartupResources {
     pub(in crate::commands::start) fn new() -> Self {
         Self {
             acp_manager: None,
+            acp_projection: None,
             acp_persistence: None,
             acp_drain: None,
             memory: None,
@@ -48,8 +54,11 @@ impl StartupResources {
             policy: None,
             events: None,
             bridge: None,
+            computer_use: None,
             terminal_source: None,
             a2a_registry: None,
+            a2a_outbound: None,
+            a2a_bridge: None,
             a2a_workers: Vec::new(),
             channels: None,
             channel_health: None,
@@ -60,6 +69,13 @@ impl StartupResources {
         }
     }
 
+    pub(in crate::commands::start) fn install_computer_use(
+        &mut self,
+        provider: Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>,
+    ) {
+        self.computer_use = Some(provider);
+    }
+
     pub(in crate::commands::start) fn install_acp(
         &mut self,
         manager: Arc<alephcore::acp::manager::AcpAdapterManager>,
@@ -67,6 +83,13 @@ impl StartupResources {
     ) {
         self.acp_manager = Some(manager);
         self.acp_persistence = Some(persistence);
+    }
+
+    pub(in crate::commands::start) fn install_acp_projection(
+        &mut self,
+        projection: tokio::task::JoinHandle<()>,
+    ) {
+        self.acp_projection = Some(projection);
     }
 
     pub(in crate::commands::start) fn install_memory(&mut self, runtime: Arc<MemoryRuntime>) {
@@ -159,6 +182,20 @@ impl StartupResources {
             tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
         }
         result
+    }
+
+    pub(in crate::commands::start) fn install_a2a_outbound(
+        &mut self,
+        outbound: Arc<alephcore::a2a::provider::A2AProviderRuntime>,
+    ) {
+        self.a2a_outbound = Some(outbound);
+    }
+
+    pub(in crate::commands::start) fn install_a2a_bridge(
+        &mut self,
+        bridge: Arc<alephcore::a2a::adapter::server::AgentLoopBridge>,
+    ) {
+        self.a2a_bridge = Some(bridge);
     }
 
     pub(in crate::commands::start) fn install_a2a_registry(
@@ -270,8 +307,16 @@ impl StartupResources {
                 *worker = None;
             }
         }
-        if let Some(registry) = &self.a2a_registry {
+        if let Some(registry) = self.a2a_registry.take() {
             registry.close().await;
+        }
+        if let Some(outbound) = &self.a2a_outbound {
+            outbound.close().await;
+            self.a2a_outbound = None;
+        }
+        if let Some(bridge) = &self.a2a_bridge {
+            bridge.close_and_await().await;
+            self.a2a_bridge = None;
         }
         for worker in &self.a2a_workers {
             worker.abort();
@@ -288,6 +333,12 @@ impl StartupResources {
         if let Some(manager) = &self.acp_manager {
             manager.shutdown_all().await;
         }
+        if let Some(projection) = self.acp_projection.as_mut() {
+            if let Err(error) = projection.await {
+                observation_failure.get_or_insert_with(|| AlephError::other(error.to_string()));
+            }
+            self.acp_projection = None;
+        }
         if self.acp_drain.is_none() {
             if let Some(writer) = self.acp_persistence.take() {
                 self.acp_drain = Some(Box::pin(writer.close_and_await()));
@@ -303,6 +354,14 @@ impl StartupResources {
         if let Some(host) = &self.projection_host {
             if host.specials().close_ui_surfaces().await.is_err() {
                 observation_failure = Some(AlephError::other("UI source cleanup failed"));
+            }
+        }
+        if let Some(provider) = &self.computer_use {
+            match provider.shutdown().await {
+                Ok(()) => self.computer_use = None,
+                Err(error) => {
+                    observation_failure.get_or_insert_with(|| AlephError::other(error.to_string()));
+                }
             }
         }
         let terminal_failure = self.shutdown_terminal().await.err();
@@ -379,7 +438,10 @@ impl StartupResources {
                 } else {
                     Some(AlephError::other(format!(
                         "projection host did not quiesce: source_joined={}, applier_joined={}, source_failed={}, applier_failed={}",
-                        outcome.source_joined, outcome.applier_joined, outcome.source_failed, outcome.applier_failed
+                        outcome.source_joined,
+                        outcome.applier_joined,
+                        outcome.source_failed,
+                        outcome.applier_failed
                     )))
                 }
             }
@@ -757,10 +819,12 @@ mod tests {
             let result = owner
                 .finish(Err::<(), _>(AlephError::other("registration rejected")))
                 .await;
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains("registration rejected"));
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("registration rejected")
+            );
             assert_eq!(runtime.status().state, MemoryState::Off);
             let status = host.diagnostic_status();
             assert_eq!(
@@ -790,10 +854,12 @@ mod tests {
         let result = owner
             .finish(Err::<(), _>(AlephError::other("original startup failure")))
             .await;
-        assert!(result
-            .unwrap_err()
-            .to_string()
-            .contains("original startup failure"));
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("original startup failure")
+        );
         assert_eq!(
             runtime.status().state,
             MemoryState::Off,

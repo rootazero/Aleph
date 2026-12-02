@@ -4,12 +4,21 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use alephcore::acp::capability::mount_agent_projection;
 use alephcore::acp::manager::{load_persisted_sessions, wire_persistence, AcpAdapterManager};
+use alephcore::acp::protocol::AcpSessionState;
+use alephcore::acp::session::PersistedAcpSession;
 use alephcore::acp::AcpSessionEvent;
+use alephcore::capability::descriptor::{CapabilityId, CapabilityKind};
+use alephcore::capability::facade::{Reference, Zahir};
+use alephcore::capability::ownership::{OwnershipTree, VisibilityScope};
+use alephcore::capability::projection_host::ProjectionHost;
+use alephcore::executor::{BuiltinToolConfig, BuiltinToolRegistry, ToolRegistry};
 use alephcore::gateway::handlers::acp_config::{
     handle_sessions_cancel, handle_sessions_list, handle_sessions_shutdown,
 };
 use alephcore::gateway::protocol::JsonRpcRequest;
+use alephcore::tools::ToolHandlerRegistry;
 use serde_json::json;
 use std::sync::Arc;
 use tempfile::TempDir;
@@ -98,6 +107,183 @@ fn assert_exited(pid: i32) {
     );
 }
 
+fn saved_session(cwd: &str, session_name: Option<&str>) -> PersistedAcpSession {
+    let now = chrono::Utc::now();
+    PersistedAcpSession {
+        harness_id: HARNESS.to_owned(),
+        acp_session_id: "saved-peer".to_owned(),
+        cwd: cwd.to_owned(),
+        created_at: now,
+        last_used_at: now,
+        session_name: session_name.map(str::to_owned),
+    }
+}
+
+#[tokio::test]
+async fn cold_restore_only_loads_on_first_use() {
+    let fixture = PeerFixture::new();
+    let dir = fixture.workspace("cold");
+    let cwd = dir.to_str().unwrap();
+    let manager = fixture.manager();
+    assert_eq!(
+        manager.index_saved_sessions(vec![
+            saved_session(cwd, Some("kept")),
+            saved_session(cwd, Some("removed"))
+        ]),
+        2
+    );
+    let snapshots = manager.list_sessions().await;
+    assert_eq!(snapshots.len(), 2);
+    assert_eq!(snapshots[0].acp_session_id.as_deref(), Some("saved-peer"));
+    assert_eq!(snapshots[0].state, AcpSessionState::Dormant);
+    assert!(!snapshots[0].alive);
+    assert!(manager
+        .cancel_named(HARNESS, cwd, Some("kept"))
+        .await
+        .is_err());
+    manager
+        .shutdown_named(HARNESS, cwd, Some("removed"))
+        .await
+        .unwrap();
+    assert!(frames(&dir).is_empty());
+
+    let gate = dir.join("hold-initialize");
+    std::fs::write(&gate, "").unwrap();
+    let first = manager.set_mode(HARNESS, cwd, Some("kept"), "review");
+    tokio::pin!(first);
+    assert!(futures::poll!(&mut first).is_pending());
+    let pid = first_pid(&dir, "initialize").await;
+    assert_eq!(
+        manager.list_sessions().await[0].state,
+        AcpSessionState::Dormant
+    );
+    let second = manager.ensure_session_named(HARNESS, cwd, Some("kept"));
+    tokio::pin!(second);
+    assert!(futures::poll!(&mut second).is_pending());
+    std::fs::remove_file(gate).unwrap();
+    let (first, second) = timeout(DEADLINE, async { tokio::join!(first, second) })
+        .await
+        .unwrap();
+    first.unwrap();
+    second.unwrap();
+
+    let observed = frames(&dir);
+    assert_eq!(observed.matches(" initialize").count(), 1);
+    assert_eq!(observed.matches(" load:saved-peer").count(), 1);
+    assert_eq!(observed.matches(" session/set_mode").count(), 1);
+    assert!(!observed.contains(" session/new"), "{observed}");
+    manager.shutdown_all().await;
+    assert_exited(pid);
+}
+
+#[tokio::test]
+async fn stale_or_disabled_acp_capability_never_spawns() {
+    let fixture = PeerFixture::new();
+    let dir = fixture.workspace("projection-update");
+    let manager = Arc::new(fixture.manager());
+    let host = ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+    assert!(host.wait_until_ready().await);
+    let worker = mount_agent_projection(&host, manager.clone())
+        .await
+        .unwrap();
+    let facade = host.facade();
+    let reference = Reference {
+        id: CapabilityId {
+            namespace: "acp".into(),
+            name: HARNESS.into(),
+        },
+        visibility: VisibilityScope::default(),
+    };
+    let lease = facade.resolve(reference.clone()).unwrap();
+    assert_eq!(lease.descriptor.kind, CapabilityKind::Agent);
+    assert!(frames(&dir).is_empty());
+
+    manager
+        .update_harness(
+            HARNESS,
+            serde_json::from_value(fixture.registration()).unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(facade.validate_lease(&lease).is_err());
+    let mut registration = fixture.registration();
+    registration["trust_level"] = "disabled".into();
+    manager
+        .update_harness(HARNESS, serde_json::from_value(registration).unwrap())
+        .await
+        .unwrap();
+    assert!(facade.resolve(reference).is_err());
+    let tools = BuiltinToolRegistry::with_config(BuiltinToolConfig {
+        acp_manager: Some(manager.clone()),
+        acp_facade: Some(Arc::downgrade(&facade)),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    let error = tools
+        .execute_tool(
+            "acp_delegate",
+            json!({
+                "harness": HARNESS, "prompt": "disabled", "cwd": dir,
+            }),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("disabled"));
+    assert!(frames(&dir).is_empty());
+    manager.shutdown_all().await;
+    worker.await.unwrap();
+    let closed = host.close_and_await().await;
+    assert!(closed.source_joined && closed.applier_joined);
+}
+
+#[tokio::test]
+async fn capability_and_tool_share_named_acp_owner() {
+    let fixture = PeerFixture::new();
+    let dir = fixture.workspace("projection-shared");
+    let cwd = dir.to_str().unwrap();
+    let manager = Arc::new(fixture.manager());
+    assert_eq!(
+        manager.index_saved_sessions(vec![saved_session(cwd, Some("shared"))]),
+        1
+    );
+    let host = ProjectionHost::mount(ToolHandlerRegistry::new(), Arc::new(OwnershipTree::new()));
+    assert!(host.wait_until_ready().await);
+    let worker = mount_agent_projection(&host, manager.clone())
+        .await
+        .unwrap();
+    let facade = host.facade();
+    let tools = BuiltinToolRegistry::with_config(BuiltinToolConfig {
+        acp_manager: Some(manager.clone()),
+        acp_facade: Some(Arc::downgrade(&facade)),
+        ..Default::default()
+    })
+    .await
+    .unwrap();
+    assert!(frames(&dir).is_empty());
+
+    let result = tools.execute_tool("acp_delegate", json!({
+        "harness": HARNESS, "prompt": "stream response", "cwd": cwd, "session_name": "shared",
+    })).await.unwrap();
+    assert_eq!(result["result"], "first second");
+    assert_eq!(
+        manager
+            .prompt_named(HARNESS, "direct", cwd, Some("shared"), None, true, None)
+            .await
+            .unwrap(),
+        "direct"
+    );
+    let observed = frames(&dir);
+    assert_eq!(observed.matches(" initialize").count(), 1);
+    assert_eq!(observed.matches(" load:saved-peer").count(), 1);
+    assert_eq!(observed.matches(" session/prompt").count(), 2);
+    assert!(!observed.contains(" session/new"), "{observed}");
+    manager.shutdown_all().await;
+    worker.await.unwrap();
+    let closed = host.close_and_await().await;
+    assert!(closed.source_joined && closed.applier_joined);
+}
+
 #[tokio::test]
 async fn same_key_starts_one_child_while_other_key_progresses() {
     let fixture = PeerFixture::new();
@@ -143,6 +329,10 @@ async fn harness_update_withdraws_pending_old_start() {
     let gate = dir.join("hold-initialize");
     std::fs::write(&gate, "").unwrap();
     let manager = fixture.manager();
+    assert_eq!(
+        manager.index_saved_sessions(vec![saved_session(cwd, None)]),
+        1
+    );
     let old = manager.ensure_session(HARNESS, cwd);
     tokio::pin!(old);
     assert!(futures::poll!(&mut old).is_pending());
@@ -163,6 +353,7 @@ async fn harness_update_withdraws_pending_old_start() {
         .unwrap()
         .unwrap();
     assert_eq!(frames(&dir).matches(" initialize").count(), 2);
+    assert!(!frames(&dir).contains(" load:saved-peer"));
     manager.shutdown_all().await;
 }
 
@@ -236,6 +427,41 @@ async fn shutdown_supersedes_a_replacement_waiting_for_its_predecessor() {
             AcpSessionEvent::Removed { .. }
         ]
     ));
+}
+
+#[tokio::test]
+async fn shutdown_withdraws_cold_session_during_first_use() {
+    let fixture = PeerFixture::new();
+    let dir = fixture.workspace("cold-stop");
+    let cwd = dir.to_str().unwrap();
+    std::fs::write(dir.join("hold-initialize"), "").unwrap();
+    let manager = fixture.manager();
+    assert_eq!(
+        manager.index_saved_sessions(vec![saved_session(cwd, None)]),
+        1
+    );
+
+    let start = manager.set_model(HARNESS, cwd, None, "first");
+    tokio::pin!(start);
+    assert!(futures::poll!(&mut start).is_pending());
+    let pid = first_pid(&dir, "initialize").await;
+    let waiting = manager.set_model(HARNESS, cwd, None, "second");
+    tokio::pin!(waiting);
+    assert!(futures::poll!(&mut waiting).is_pending());
+
+    let close = manager.shutdown_named(HARNESS, cwd, None);
+    let (start, waiting, close) = timeout(DEADLINE, async { tokio::join!(start, waiting, close) })
+        .await
+        .expect("stop did not interrupt the cold attach");
+    close.unwrap();
+    assert!(start.is_err());
+    assert!(waiting.is_err());
+    assert!(manager.list_sessions().await.is_empty());
+    assert_exited(pid);
+    let observed = frames(&dir);
+    assert_eq!(observed.matches(" initialize").count(), 1);
+    assert!(!observed.contains(" session/load"), "{observed}");
+    assert!(!observed.contains(" session/new"), "{observed}");
 }
 
 #[tokio::test]
@@ -372,8 +598,13 @@ async fn stop_preserves_saved_id_and_failed_load_does_not_create_a_replacement()
     std::fs::write(&reject, "").unwrap();
     let manager = fixture.manager();
     let (writer, persisted) = wire_persistence(&manager).await;
-    assert!(manager.restore_sessions(persisted).await.is_empty());
+    assert_eq!(manager.index_saved_sessions(persisted), 1);
     let snapshot = manager.list_sessions().await.pop().unwrap();
+    assert_eq!(snapshot.state, AcpSessionState::Dormant);
+    assert!(!frames(&dir).contains(" session/load"));
+    assert!(manager.ensure_session(HARNESS, cwd).await.is_err());
+    let snapshot = manager.list_sessions().await.pop().unwrap();
+    assert_eq!(snapshot.state, AcpSessionState::Error);
     assert!(!snapshot.alive);
     assert_eq!(snapshot.acp_session_id.as_deref(), Some(peer_id.as_str()));
     assert!(snapshot.load_error.is_some());

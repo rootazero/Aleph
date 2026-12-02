@@ -161,6 +161,15 @@ pub(crate) async fn reload_with_sources(
                     error.to_string(),
                 )),
             }
+            let desired = app_config.read().await.policies.computer_use.clone();
+            match crate::config::live_apply::reconcile_computer_use(&desired).await {
+                Ok(true) => live_applied.push(crate::config::live_apply::COMPUTER_USE_TARGET),
+                Ok(false) => failed.push((
+                    "policies.computer_use".into(),
+                    "canonical provider is unavailable or intent was superseded".into(),
+                )),
+                Err(error) => failed.push(("policies.computer_use".into(), error)),
+            }
             if let Some(runtime) = &memory_runtime {
                 use crate::config::live_apply::GRAPH_RECOMPUTE_TARGET;
                 match runtime.reconcile_graph_recompute().await {
@@ -244,6 +253,7 @@ pub(crate) async fn reload_with_sources(
             })).collect::<Vec<_>>(),
             "config": config_summary,
             "terminal_provider": terminal_provider,
+            "computer_use_provider": crate::config::live_apply::computer_use_runtime_projection(),
         }),
     )
 }
@@ -654,6 +664,12 @@ pub async fn handle_patch_config(
                         impact.wire(impact.user_hint_zh()),
                     );
                 }
+            }
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert(
+                    "computer_use_provider".into(),
+                    crate::config::live_apply::computer_use_runtime_projection(),
+                );
             }
             JsonRpcResponse::success(req.id, v)
         }

@@ -24,6 +24,7 @@
 //! ```
 
 pub mod capability_constraints;
+pub mod computer_use;
 pub mod exec_tier;
 pub mod memory;
 pub mod metrics;
@@ -40,6 +41,7 @@ pub use exec_tier::{
 // `pub(crate)`, not `pub`: `PLAN_REACHABLE_TOOLS` is a crate-internal
 // derivation source (the side-question floor reads it), not part of this
 // module's external surface — see its doc comment in `exec_tier.rs`.
+pub use computer_use::ComputerUseConfig;
 pub(crate) use exec_tier::PLAN_REACHABLE_TOOLS;
 pub use memory::{CompressionPolicy, MemoryPolicies};
 pub use metrics::MetricsPolicy;
@@ -142,6 +144,9 @@ pub struct PoliciesConfig {
     /// liveness.
     #[serde(default)]
     pub terminal: TerminalConfig,
+    /// Desired native Computer Use provider intent, reconciled live.
+    #[serde(default)]
+    pub computer_use: ComputerUseConfig,
 
     /// How many complete main-session turns a COLD `/btw` side seed carries.
     /// Unset = [`DEFAULT_BTW_FORK_TURNS`]. `0` carries nothing — a side thread

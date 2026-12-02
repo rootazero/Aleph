@@ -688,7 +688,7 @@ test-helpers = []          # 集成测试工具
 
 ### Desktop host / 桌面宿主
 
-The NSH 0.6.0 host (`desktop/nsh-shell`, crate `aleph-nsh-shell`) opens the Leptos/WASM Panel served by `aleph-server`. Local mode manages the packaged server on loopback, while Remote mode connects to an existing Gateway. The browser opens the same Panel. / 桌面与浏览器共用同一份 Panel，Core 持有业务事实和授权。
+The NSH 0.7.2 host (`desktop/nsh-shell`) and bundled HTTPS Web entry share `interfaces/panel`. Local mode manages the packaged server on loopback, and Remote connects to a selected Gateway. Windows Local and the compatibility routes use the retained Leptos/WASM assets. / 默认桌面和 HTTPS 浏览器入口共用 NSH Panel。Windows Local 与兼容路径使用 Leptos/WASM。Core 持有业务事实和授权。
 
 `shared/protocol/src/panel_shell.rs` defines the typed `ShellRequest` and `PanelReply` envelopes. `desktop/nsh-shell/src/panel_bridge.rs` and `interfaces/webchat/src/app/shell_bridge.rs` connect the two ends. The host owns window, tray, OS integration and the bundled-server lifecycle. [Desktop shell](DESKTOP_SHELL.md) · [Release](RELEASE.md)
 
@@ -730,7 +730,8 @@ method reference, error envelope, and debugging procedures.
 ### Web Chat Interface
 
 ```
-interfaces/webchat/          # Web-based chat interface (Leptos/WASM panel)
+interfaces/panel/            # Shared NSH desktop and Web Panel
+interfaces/webchat/          # Leptos/WASM compatibility Panel
 ```
 
 ### Terminal Interface (TUI)

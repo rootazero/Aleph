@@ -24,7 +24,7 @@ use axum::{
     },
     http::{header, HeaderMap, HeaderValue, StatusCode, Uri},
     middleware::{self, Next},
-    response::{IntoResponse, Response},
+    response::{IntoResponse, Redirect, Response},
     routing::{get, post},
     Extension, Json, Router,
 };
@@ -49,6 +49,7 @@ use crate::{
     gateway::{
         handlers::system_hello,
         lane::ChannelClass,
+        origin_policy::{one_header, request_authority},
         protocol::{
             JsonRpcRequest, JsonRpcResponse, AUTH_REQUIRED, INTERNAL_ERROR, METHOD_NOT_FOUND,
         },
@@ -116,12 +117,17 @@ pub(in crate::gateway::server) fn routes(
     stop: CancellationToken,
     native_tls: bool,
     panel_web_dir: Option<&Path>,
+    preview_bookmarks: bool,
+    panel_web_root: bool,
 ) -> Router {
-    let artifacts = panel_web_dir.and_then(|_| {
+    let panel_available = panel_assets_available(panel_web_dir);
+    let artifacts = if panel_available {
         crate::artifacts::ArtifactStore::default_root()
             .ok()
             .map(crate::artifacts::ArtifactStore::new)
-    });
+    } else {
+        None
+    };
     let router = Router::new()
         .route(
             "/v1/session",
@@ -144,14 +150,65 @@ pub(in crate::gateway::server) fn routes(
         artifacts,
         stop,
     }));
-    let router = match panel_web_dir {
-        Some(dir) => router.merge(panel_routes(dir)),
-        None => router,
+    let router = router.merge(panel_routes(panel_web_dir));
+    let router = if panel_web_root && panel_available {
+        router.merge(
+            Router::new()
+                .route("/", get(|query| redirect_panel_entry(query, "/v1/panel/")))
+                .route_layer(crate::gateway::middleware::RedactQueryLayer::new()),
+        )
+    } else {
+        router
+    };
+    let router = if panel_available && preview_bookmarks {
+        let mut bookmarks = Router::new();
+        for (path, destination) in [
+            ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
+            ("/dashboard/tasks", "/v1/panel/#/dashboard/tasks"),
+            ("/chat/history", "/v1/panel/#/chat/history"),
+            ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
+            ("/dashboard/runtimes", "/v1/panel/#/dashboard/runtimes"),
+            ("/dashboard/trace", "/v1/panel/#/dashboard/trace"),
+            ("/dashboard/usage", "/v1/panel/#/dashboard/usage"),
+            ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
+            ("/settings/appearance", "/v1/panel/#/settings/appearance"),
+            ("/settings/behavior", "/v1/panel/#/settings/behavior"),
+            ("/settings/providers", "/v1/panel/#/settings/providers"),
+            (
+                "/settings/embedding-providers",
+                "/v1/panel/#/settings/embedding-providers",
+            ),
+            ("/settings/execution", "/v1/panel/#/settings/execution"),
+            ("/settings/sessions", "/v1/panel/#/settings/sessions"),
+            ("/settings/skills", "/v1/panel/#/settings/skills"),
+            ("/settings/memory", "/v1/panel/#/settings/memory"),
+        ] {
+            bookmarks =
+                bookmarks.route(path, get(move |query| redirect_panel_entry(query, destination)));
+        }
+        router.merge(bookmarks.route_layer(crate::gateway::middleware::RedactQueryLayer::new()))
+    } else {
+        router
     };
     router.route_layer(middleware::from_fn_with_state(
         (gateway, native_tls),
         require_https,
     ))
+}
+
+async fn redirect_panel_entry(
+    query: Option<Extension<crate::gateway::middleware::redact_query::RedactedQuery>>,
+    destination: &'static str,
+) -> Response {
+    // Legacy credential and deep-link queries still belong to the legacy entry.
+    if query.is_some() {
+        return crate::gateway::control_plane::serve_index().await;
+    }
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Redirect::temporary(destination),
+    )
+        .into_response()
 }
 
 async fn require_https(
@@ -185,11 +242,52 @@ async fn require_https(
 const PANEL_CSP: &str =
     "script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self'";
 
+#[cfg(feature = "bundled-web-panel")]
+#[derive(rust_embed::RustEmbed)]
+#[folder = "target/nsh-web-panel/"]
+struct BundledWebPanel;
+
+#[cfg(feature = "bundled-web-panel")]
+const _: &[u8] = include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/target/nsh-web-panel/index.html"));
+
+pub(in crate::gateway::server) fn panel_assets_available(dir: Option<&Path>) -> bool {
+    match dir {
+        Some(dir) => dir.join("index.html").is_file(),
+        None => cfg!(feature = "bundled-web-panel"),
+    }
+}
+
+#[cfg(feature = "bundled-web-panel")]
+async fn bundled_panel_file(path: &str) -> Response {
+    let Some(asset) = BundledWebPanel::get(path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let content_type = mime_guess::from_path(path).first_or_octet_stream();
+    ([(header::CONTENT_TYPE, content_type.as_ref())], asset.data).into_response()
+}
+
 /// Static TSX Panel package at the same HTTPS origin as Web v1.
-fn panel_routes(dir: &Path) -> Router {
-    Router::new()
-        .nest_service("/v1/panel", tower_http::services::ServeDir::new(dir))
-        .layer(axum::middleware::map_response(
+fn panel_routes(dir: Option<&Path>) -> Router {
+    let router = Router::new();
+    let router = if let Some(dir) = dir {
+        router.nest_service("/v1/panel", tower_http::services::ServeDir::new(dir))
+    } else {
+        #[cfg(feature = "bundled-web-panel")]
+        let router = router
+            .route(
+                "/v1/panel",
+                get(|| async { Redirect::temporary("/v1/panel/") }),
+            )
+            .route("/v1/panel/", get(|| bundled_panel_file("index.html")))
+            .route(
+                "/v1/panel/{*path}",
+                get(|axum::extract::Path(path): axum::extract::Path<String>| async move {
+                    bundled_panel_file(&path).await
+                }),
+            );
+        router
+    };
+    router.layer(axum::middleware::map_response(
             |mut response: Response| async move {
                 let headers = response.headers_mut();
                 headers.insert(
@@ -205,32 +303,12 @@ fn panel_routes(dir: &Path) -> Router {
         ))
 }
 
-fn one_header(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
-    let mut values = headers.get_all(name).iter();
-    let value = values.next()?.to_str().ok()?;
-    values.next().is_none().then_some(value)
-}
-
 fn same_origin<'a>(headers: &'a HeaderMap, uri: &Uri) -> Option<&'a str> {
     if uri.query().is_some() {
         return None;
     }
     let origin = one_header(headers, header::ORIGIN)?;
-    let host = one_header(headers, header::HOST);
-    if headers.contains_key(header::HOST) && host.is_none() {
-        return None;
-    }
-    let authority = uri.authority().map(|authority| authority.as_str());
-    if let (Some(host), Some(authority)) = (host, authority) {
-        if !host.eq_ignore_ascii_case(authority) {
-            return None;
-        }
-    }
-    let authority = authority.or(host)?;
-    // A URL's authority must not be interpreted as a path or username.
-    if authority.contains(['@', '/', '\\', '?', '#']) {
-        return None;
-    }
+    let authority = request_authority(headers, uri)?;
     let expected = url::Url::parse(&format!("https://{authority}/")).ok()?;
     (expected.origin().ascii_serialization() == origin).then_some(origin)
 }
@@ -239,6 +317,7 @@ fn same_origin<'a>(headers: &'a HeaderMap, uri: &Uri) -> Option<&'a str> {
 #[serde(rename_all = "snake_case")]
 enum Credentials {
     DeviceToken(String),
+    LegacyDeviceToken(String),
     BootstrapTicket(String),
 }
 
@@ -248,7 +327,7 @@ impl Credentials {
         manager: &DeviceTokenManager,
     ) -> Result<crate::gateway::security::store::DeviceTokenRow, StatusCode> {
         let token = match self {
-            Self::DeviceToken(token) if !token.is_empty() => token,
+            Self::DeviceToken(token) | Self::LegacyDeviceToken(token) if !token.is_empty() => token,
             Self::BootstrapTicket(ticket) if !ticket.is_empty() => {
                 manager
                     .exchange_principal_bound_bootstrap_ticket(&ticket)
@@ -283,6 +362,7 @@ async fn exchange(
         .ok_or(StatusCode::FORBIDDEN)?
         .to_owned();
     throttle(&state.gateway, ip)?;
+    let previous_session = cookie_handle(request.headers());
     let Json(credentials) = timeout(
         IO_TIMEOUT,
         Json::<Credentials>::from_request(request, &state),
@@ -310,6 +390,14 @@ async fn exchange(
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     sessions.retain(|_, binding| binding.expires > Instant::now());
+    // A legacy credential can initialize a session, but cannot replace a live binding.
+    if matches!(credentials, Credentials::LegacyDeviceToken(_))
+        && previous_session
+            .and_then(|handle| sessions.get(&handle))
+            .is_some_and(|binding| binding.origin == origin && binding.current_role().is_some())
+    {
+        return Err(StatusCode::CONFLICT);
+    }
     if sessions.len() >= MAX_SESSIONS {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }

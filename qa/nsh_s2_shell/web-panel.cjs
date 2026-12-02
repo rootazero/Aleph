@@ -797,13 +797,39 @@ async function verifyDashboard(page, system, memory, runtimes, step, shot) {
     unimplementedRoutesFallBack: ['trace'] });
 }
 
-async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action) {
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/dashboard/tasks`);
-  await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
+async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, action, width = 390, preview = false) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
+  const origin = new URL(page.url()).origin;
+  const bookmark = preview ? '#/dashboard/cron' : '#/dashboard/tasks';
+  const destination = `${origin}${PANEL_PATH}${bookmark}`;
+  const reminder = page.getByText('S5 release reminder · Disabled', { exact: true });
+  let listReads = 2;
+  if (preview) {
+    const overview = `${origin}${PANEL_PATH}#/dashboard/overview`;
+    await page.goto(overview);
+    await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+    const legacy = `${origin}/dashboard/cron`;
+    const response = await page.goto(legacy);
+    const redirect = response?.request().redirectedFrom();
+    assert.equal(redirect?.url(), legacy);
+    const redirectResponse = await redirect.response();
+    assert.equal(redirectResponse?.status(), 307);
+    assert.equal(redirectResponse?.headers()['cache-control'], 'no-store');
+    await page.waitForURL(destination);
+    await reminder.waitFor();
+    await page.goBack();
+    await page.waitForURL(overview);
+    await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+    await page.goForward();
+    await page.waitForURL(destination);
+    listReads += 1;
+  } else {
+    await page.goto(destination);
+  }
+  await reminder.waitFor();
   await page.reload();
-  await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
-  assert.equal(new URL(page.url()).hash, '#/dashboard/tasks');
+  await reminder.waitFor();
+  assert.equal(page.url(), destination);
   await page.getByRole('button', { name: 'Open scheduled job S5 release reminder' }).click();
   await page.getByText(/^Schedule · Once · /).waitFor();
   await page.getByText('Last delivery · Delivered', { exact: true }).waitFor();
@@ -812,15 +838,17 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   await page.getByText('Alert target · Memory', { exact: true }).waitFor();
   await page.getByText('Delivery · Delivered', { exact: true }).waitFor();
   await page.getByText('23 ms', { exact: true }).waitFor();
-  assert.deepEqual(frames.map(({ request }) => request.method), ['cron.list', 'cron.list', 'cron.runs']);
+  assert.equal(await page.evaluate(() => window.innerWidth), width);
+  assert.deepEqual(frames.map(({ request }) => request.method), [...Array(listReads).fill('cron.list'), 'cron.runs']);
   const job = frames[0].response.result.jobs.find(({ id }) => id === jobId);
   assert.deepEqual(job.schedule_kind, { kind: 'at', at: 1893456000000, delete_after_run: false });
   assert.equal(job.enabled, false);
   assert.equal(job.last_delivery_status, 'delivered');
   assert.deepEqual(job.failure_alert, { after: 3, cooldown_ms: 90000,
     target: { kind: 'Memory', tags: [], importance: null } });
-  assert.deepEqual(frames[2].request.params, { job_id: jobId, limit: 20 });
-  assert.deepEqual(frames[2].response.result.runs.map(({ id, status, delivery_status }) => [id, status, delivery_status]),
+  const history = frames[listReads];
+  assert.deepEqual(history.request.params, { job_id: jobId, limit: 20 });
+  assert.deepEqual(history.response.result.runs.map(({ id, status, delivery_status }) => [id, status, delivery_status]),
     [['s5-fixture-run', 'ok', 'Delivered']]);
   await page.screenshot({ path: shot('scheduled-job-narrow') });
   if (toggle) {
@@ -833,7 +861,7 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     assert.deepEqual(toggled.response.result, { job_id: jobId, enabled: true });
     assert.equal(refreshed.response.result.jobs.find(({ id }) => id === jobId).enabled, true);
     await page.screenshot({ path: shot('scheduled-job-enabled-narrow') });
-    step('scheduled_job_enabled', { narrowWidth: 390, jobId });
+    step('scheduled_job_enabled', { width, jobId });
   }
   if (action === 'run') {
     const before = frames.length;
@@ -845,7 +873,7 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     assert.equal(progressed[0].response.result.triggered, jobId);
     assert.equal(progressed[0].response.result.status, 'queued');
     await page.screenshot({ path: shot('scheduled-job-queued-narrow') });
-    step('scheduled_job_queued', { narrowWidth: 390, jobId });
+    step('scheduled_job_queued', { width, jobId });
   }
   if (action === 'delete') {
     const before = frames.length;
@@ -862,7 +890,7 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
     assert.deepEqual(progressed[0].response.result, { deleted: jobId });
     assert.equal(progressed[1].response.result.jobs.some(({ id }) => id === jobId), false);
     await page.screenshot({ path: shot('scheduled-job-deleted-narrow') });
-    step('scheduled_job_deleted', { narrowWidth: 390, jobId });
+    step('scheduled_job_deleted', { width, jobId });
   } else {
     await page.getByText('All scheduled jobs', { exact: true }).click();
     const status = toggle ? 'Enabled' : 'Disabled';
@@ -871,14 +899,14 @@ async function verifyScheduledJobs(page, jobId, frames, step, shot, toggle, acti
   await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('scheduled_job_and_run_history', { narrowWidth: 390, jobId, enabled: false, runCount: 1,
-    bookmark: '#/dashboard/tasks', lastDelivery: job.last_delivery_status,
+  step('scheduled_job_and_run_history', { width, jobId, enabled: false, runCount: 1,
+    bookmark, legacyBookmark: preview, lastDelivery: job.last_delivery_status,
     failureAlert: { after: job.failure_alert.after, cooldownMs: job.failure_alert.cooldown_ms,
       target: job.failure_alert.target.kind } });
 }
 
-async function verifyScheduledJobEditor(page, frames, step, shot) {
-  await page.setViewportSize({ width: 390, height: 844 });
+async function verifyScheduledJobEditor(page, frames, step, shot, width = 390) {
+  await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
   await page.getByText('Open scheduled jobs', { exact: true }).click();
   await page.getByText('S5 release reminder · Disabled', { exact: true }).waitFor();
   await page.getByText('New scheduled job', { exact: true }).click();
@@ -952,12 +980,79 @@ async function verifyScheduledJobEditor(page, frames, step, shot) {
   await page.getByRole('button', { name: 'Open scheduled job S5 created reminder revised', exact: true }).click();
   await page.getByText('No recorded runs.', { exact: true }).waitFor();
   assert.equal(await page.getByText('Failure alert · After 3 consecutive failures', { exact: true }).count(), 0);
+  assert.equal(await page.evaluate(() => window.innerWidth), width);
   await page.getByText('All scheduled jobs', { exact: true }).click();
   await page.getByText('Back to Overview', { exact: true }).click();
   await page.getByText('Gateway: healthy', { exact: true }).waitFor();
   await page.setViewportSize({ width: 1100, height: 720 });
-  step('scheduled_job_edited', { narrowWidth: 390, jobId: id,
+  step('scheduled_job_edited', { width, jobId: id,
     failureAlert: { targets: ['Gateway', 'Memory', 'Webhook'], added: true, preserved: true, cleared: true } });
+}
+
+async function verifyRuntimeBookmark(page, frames, step) {
+  const overview = page.url();
+  const entry = new URL('/dashboard/runtimes', overview);
+  const destination = new URL('/v1/panel/#/dashboard/runtimes', overview);
+  const response = await page.goto(entry.href);
+  assert.equal(response?.request().redirectedFrom()?.url(), entry.href);
+  await page.waitForURL(destination.href);
+  await page.getByText('Install git', { exact: true }).click();
+  const path = page.getByText(/\/git$/);
+  await path.waitFor();
+  const ready = frames.findLast(({ request }) => request.method === 'runtimes.list')?.response.result;
+  const git = ready?.runtimes.find(runtime => runtime.name === 'git');
+  assert.equal(git?.status, 'ready');
+  const renderedPath = await path.evaluate((line, expected) => {
+    const compact = (text) => text.replace(/\s/g, '');
+    for (let element = line; element && element !== document.body; element = element.parentElement) {
+      if (compact(element.textContent).includes(compact(expected))) return true;
+    }
+    return false;
+  }, git.bin_path);
+  assert.ok(renderedPath, 'expected the path reported by the Gateway in the runtime view');
+  await page.reload();
+  await page.getByText(/\/git$/).waitFor();
+  await page.goBack();
+  await page.waitForURL(overview);
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.goForward();
+  await page.waitForURL(destination.href);
+  await page.getByText(/\/git$/).waitFor();
+  step('legacy_dashboard_runtimes_bookmark', { width: await page.evaluate(() => innerWidth),
+    path: entry.pathname, history: true, status: git.status });
+}
+
+async function verifyUsageBookmark(page, step) {
+  const overview = page.url();
+  const entry = new URL('/dashboard/usage', overview);
+  const destination = new URL('/v1/panel/#/dashboard/usage', overview);
+  const frames = recordRpcFrames(page, 'teams.usage');
+  const response = await page.goto(entry.href);
+  assert.equal(response?.request().redirectedFrom()?.url(), entry.href, 'expected the legacy Usage redirect');
+  await page.waitForURL(destination.href);
+  const agent = page.getByText('main', { exact: true });
+  const team = page.getByRole('button', { name: 'S5 Agent team', exact: true });
+  async function checkTeam() {
+    await team.waitFor();
+    if (await team.isEnabled()) await team.click();
+    await agent.waitFor();
+    await page.getByText('1 calls · 382 input · 176 output', { exact: true }).first().waitFor();
+    const result = frames.findLast(({ response }) => response.result?.team_id === 's5-agent-team')?.response.result;
+    assert.ok(result, 'expected team usage from the paired Gateway');
+    assert.equal(result.total.reasoning_tokens, 19);
+    assert.equal(result.per_agent[0].agent_id, 'main');
+  }
+  await checkTeam();
+  await page.reload();
+  await checkTeam();
+  await page.goBack();
+  await page.waitForURL(overview);
+  await page.getByText('Gateway: healthy', { exact: true }).waitFor();
+  await page.goForward();
+  await page.waitForURL(destination.href);
+  await checkTeam();
+  step('legacy_dashboard_usage_bookmark', { width: await page.evaluate(() => innerWidth),
+    path: entry.pathname, history: true, teamId: 's5-agent-team' });
 }
 
 async function verifyUsage(page, frames, step, shot) {
@@ -1684,14 +1779,22 @@ async function verifySubagents(page, frames, step, shot) {
   step('dashboard_subagents', { narrowWidth: 390, reads: frames.length, localFilterAndSort: true });
 }
 
-async function verifyGatewayBehavior(page, frames, step, shot) {
-  await page.setViewportSize({ width: 390, height: 844 });
+async function verifyGatewayBehavior(page, frames, step, shot, legacyWidth) {
+  const width = legacyWidth ?? 390;
+  await page.setViewportSize({ width, height: 844 });
   const entry = new URL('/v1/panel/', page.url());
-  const open = (section) => page.goto(`${entry.href}#/settings/${section}`);
-  await open('appearance');
+  await page.goto(`${entry.href}#/settings/appearance`);
   await page.getByText('Appearance', { exact: true }).waitFor();
   assert.equal(await page.getByText('Shortcuts', { exact: true }).count(), 0);
-  await open('behavior');
+  const behaviorHash = '#/settings/behavior';
+  if (legacyWidth) {
+    const bookmark = new URL('/settings/behavior', entry);
+    const response = await page.goto(bookmark.href);
+    assert.equal(response.request().redirectedFrom()?.url(), bookmark.href);
+    assert.equal(page.url(), `${entry.href}${behaviorHash}`);
+  } else {
+    await page.goto(`${entry.href}${behaviorHash}`);
+  }
   await page.getByRole('button', { name: 'Configure reply delivery', exact: true }).waitFor();
   await page.goBack();
   await page.getByText('Appearance', { exact: true }).waitFor();
@@ -1709,20 +1812,34 @@ async function verifyGatewayBehavior(page, frames, step, shot) {
   assert.deepEqual(frames[1].request.params, { output_mode: 'instant' });
   assert.equal(frames[1].response.result.success, true);
   assert.equal(frames[2].response.result.output_mode, 'instant');
-  await page.screenshot({ path: shot('gateway-behavior-narrow') });
-  step('gateway_behavior', { outputMode: 'instant', narrowWidth: 390, route: '#/settings/behavior', restoredByHistory: true });
+  await page.screenshot({ path: shot(legacyWidth ? 'legacy-gateway-behavior' : 'gateway-behavior-narrow') });
+  if (legacyWidth) {
+    step('legacy_behavior_bookmark', { outputMode: 'instant', width, path: '/settings/behavior', restoredByHistory: true });
+    return;
+  }
+  step('gateway_behavior', { outputMode: 'instant', narrowWidth: 390, route: behaviorHash, restoredByHistory: true });
   await page.getByLabel('Settings', { exact: true }).first().click();
   await page.waitForURL(entry.href);
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function openSettingsBookmark(page, section, action, { reload = false } = {}) {
-  await page.setViewportSize({ width: 390, height: 844 });
+async function openSettingsBookmark(page, section, action, { reload = false, legacyWidth } = {}) {
+  if (legacyWidth === undefined) await page.setViewportSize({ width: 390, height: 844 });
+  else await page.setViewportSize({ width: legacyWidth, height: legacyWidth === 390 ? 844 : 720 });
   const entry = new URL('/v1/panel/#/settings', page.url());
   const bookmark = new URL(`#/settings/${section}`, entry);
   const button = page.getByRole('button', { name: action, exact: true });
   const menu = page.getByLabel('Move Capabilities up', { exact: true });
-  await page.goto(bookmark.href);
+  if (legacyWidth === undefined) {
+    await page.goto(bookmark.href);
+  } else {
+    await page.goto(entry.href);
+    await menu.waitFor();
+    const oldPath = `/settings/${section}`;
+    const response = await page.goto(new URL(oldPath, entry).href);
+    assert.equal(new URL(response.request().redirectedFrom().url()).pathname, oldPath);
+    assert.equal(page.url(), bookmark.href);
+  }
   await button.waitFor();
   assert.equal(await menu.count(), 0, `${section} also rendered the Settings landing page`);
   await page.goBack();
@@ -1736,8 +1853,10 @@ async function openSettingsBookmark(page, section, action, { reload = false } = 
   return bookmark.hash;
 }
 
-async function verifyEmbeddingSettings(page, frames, step, shot) {
-  const route = await openSettingsBookmark(page, 'embedding-providers', 'Open embedding providers');
+async function verifyEmbeddingSettings(page, frames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'embedding-providers', 'Open embedding providers', {
+    reload: legacyWidth !== undefined, legacyWidth,
+  });
   await page.getByText('Primary fixture embedder', { exact: true }).waitFor();
   await page.getByText('s5-secondary-embedding · 8 dimensions', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Set Secondary fixture embedder as active embedding provider' }).click();
@@ -1752,11 +1871,12 @@ async function verifyEmbeddingSettings(page, frames, step, shot) {
   assert.deepEqual(frames[2].response.result.filter(row => row.is_active).map(row => row.id),
     ['s5-embed-secondary']);
   await page.screenshot({ path: shot('embedding-settings-narrow') });
-  step('embedding_settings', { active: 's5-embed-secondary', narrowWidth: 390, credentialRedacted: true, route });
+  const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: legacyWidth, legacyBookmark: true };
+  step('embedding_settings', { active: 's5-embed-secondary', ...viewport, credentialRedacted: true, route });
 }
 
-async function verifyProviderSettings(page, frames, step, shot) {
-  const route = await openSettingsBookmark(page, 'providers', 'Open model providers', { reload: true });
+async function verifyProviderSettings(page, frames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'providers', 'Open model providers', { reload: true, legacyWidth });
   await page.getByText('anthropic · Default', { exact: true }).waitFor();
   await page.getByRole('button', { name: 's5-secondary', exact: true }).click();
   await page.getByText('s5-secondary-model', { exact: true }).waitFor();
@@ -1778,12 +1898,16 @@ async function verifyProviderSettings(page, frames, step, shot) {
     assert.ok(rows.every(row => row.api_key === undefined));
   }
   await page.screenshot({ path: shot('provider-settings-narrow') });
-  step('provider_settings', { defaultProvider: 's5-secondary', narrowWidth: 390, credentialRedacted: true, route, reloaded: true });
-  await page.setViewportSize({ width: 1100, height: 720 });
+  const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: legacyWidth, legacyBookmark: true };
+  step('provider_settings', { defaultProvider: 's5-secondary', ...viewport, credentialRedacted: true, route, reloaded: true });
+  if (legacyWidth === undefined) await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifyExecutionSettings(page, frames, step, shot) {
-  const route = await openSettingsBookmark(page, 'execution', 'Configure execution limits');
+async function verifyExecutionSettings(page, frames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'execution', 'Configure execution limits', {
+    reload: legacyWidth !== undefined, legacyWidth,
+  });
+  const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
   const field = page.getByRole('textbox', { name: 'Timeout in seconds', exact: true });
   await field.waitFor();
   const before = frames[0].response.result;
@@ -1798,12 +1922,15 @@ async function verifyExecutionSettings(page, frames, step, shot) {
   assert.equal(frames[1].response.result.success, true);
   assert.deepEqual(frames[2].response.result, { ...before, default_timeout_secs: timeout });
   await page.screenshot({ path: shot('execution-settings-narrow') });
-  step('execution_settings', { timeout, narrowWidth: 390, impact: frames[1].response.result.reload_impact.kind, route });
+  step('execution_settings', { timeout, ...viewport, impact: frames[1].response.result.reload_impact.kind, route });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifySessionHistory(page, frames, step, shot, withPreview, withToolOutputs) {
-  const route = await openSettingsBookmark(page, 'sessions', 'Open session history');
+async function verifySessionHistory(page, frames, step, shot, withPreview, withToolOutputs, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'sessions', 'Open session history', {
+    reload: legacyWidth !== undefined, legacyWidth,
+  });
+  const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
   await page.getByText('21 sessions', { exact: true }).waitFor();
   assert.equal(frames[0].response.result.sessions.length, 20);
   await page.getByRole('button', { name: 'Next session history page', exact: true }).click();
@@ -1823,7 +1950,7 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     && !Object.hasOwn(row, 'transcript_path') && !Object.hasOwn(row, 'tool_outputs_path')));
   assert.deepEqual(frames[2].response.result.sessions.map((row) => row.session_id), ['agent:main:main:s100']);
   await page.screenshot({ path: shot('session-history-narrow') });
-  step('session_history', { visibleSessions: rows.length, archivedSessions: 1, narrowWidth: 390, route });
+  step('session_history', { visibleSessions: rows.length, archivedSessions: 1, ...viewport, route });
   if (withPreview) {
     const key = 'agent:main:main:s100';
     const body = 'Synthetic archived transcript for the paired user.';
@@ -1836,7 +1963,7 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     await page.screenshot({ path: shot('session-transcript-narrow') });
     await page.getByRole('button', { name: 'Back to session history', exact: true }).click();
     await page.getByText(body, { exact: true }).waitFor({ state: 'hidden' });
-    step('session_transcript_preview', { session: key, narrowWidth: 390 });
+    step('session_transcript_preview', { session: key, ...viewport });
   }
   const from = page.getByRole('textbox', { name: 'Session history start date', exact: true });
   const through = page.getByRole('textbox', { name: 'Session history end date', exact: true });
@@ -1853,7 +1980,7 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     start_date: 1699920000, end_date: 1700006399, compression_status: 'archived', limit: 20, offset: 0,
   });
   assert.equal(frames.at(-1).response.result.sessions[0].session_id, 'agent:main:main:s100');
-  step('session_history_dates', { firstDay: '2023-11-14', lastDay: '2023-11-14', narrowWidth: 390 });
+  step('session_history_dates', { firstDay: '2023-11-14', lastDay: '2023-11-14', ...viewport });
   if (withPreview) {
     await page.getByRole('button', { name: 'Search session history', exact: true }).click();
     await page.getByRole('textbox', { name: 'Archive search query', exact: true }).fill('synthetic');
@@ -1873,7 +2000,7 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
     await page.getByRole('button', { name: 'Back to session history', exact: true }).waitFor();
     await page.getByText('Synthetic archived transcript for the paired user.', { exact: true }).waitFor();
     assert.equal(frames.at(-1).request.method, 'memory.sessions.preview');
-    step('session_history_search', { results: 1, session: key, narrowWidth: 390 });
+    step('session_history_search', { results: 1, session: key, ...viewport });
     if (withToolOutputs) {
       await page.getByRole('button', { name: 'Tool outputs', exact: true }).click();
       const body = 'Synthetic archived tool output.';
@@ -1886,14 +2013,17 @@ async function verifySessionHistory(page, frames, step, shot, withPreview, withT
       await page.getByRole('button', { name: 'Transcript', exact: true }).click();
       await page.getByText(body, { exact: true }).waitFor({ state: 'hidden' });
       await page.getByText('Synthetic archived transcript for the paired user.', { exact: true }).waitFor();
-      step('session_tool_outputs_preview', { session: key, narrowWidth: 390 });
+      step('session_tool_outputs_preview', { session: key, ...viewport });
     }
   }
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifySkillSettings(page, frames, step, shot) {
-  const route = await openSettingsBookmark(page, 'skills', 'Open skill settings');
+async function verifySkillSettings(page, frames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'skills', 'Open skill settings', {
+    reload: legacyWidth !== undefined, legacyWidth,
+  });
+  const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
   await page.getByRole('button', { name: 'Open skill s5-persona-check', exact: true }).click();
   await page.getByRole('button', { name: 'Disable skill', exact: true }).click();
   await page.getByRole('button', { name: 'Enable skill', exact: true }).waitFor();
@@ -1909,12 +2039,15 @@ async function verifySkillSettings(page, frames, step, shot) {
   assert.equal(saved.disabled, true);
   assert.equal(saved.scope, 'standalone');
   await page.screenshot({ path: shot('skill-settings-narrow') });
-  step('skill_settings', { skill: saved.id, disabled: saved.disabled, scope: saved.scope, narrowWidth: 390, route });
+  step('skill_settings', { skill: saved.id, disabled: saved.disabled, scope: saved.scope, ...viewport, route });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
-async function verifyMemorySettings(page, frames, step, shot) {
-  const route = await openSettingsBookmark(page, 'memory', 'Open Gateway memory settings');
+async function verifyMemorySettings(page, frames, step, shot, legacyWidth) {
+  const route = await openSettingsBookmark(page, 'memory', 'Open Gateway memory settings', {
+    reload: legacyWidth !== undefined, legacyWidth,
+  });
+  const viewport = legacyWidth === undefined ? { narrowWidth: 390 } : { width: page.viewportSize().width, legacyBookmark: true };
   await page.getByText('Memory is configured off.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Turn memory on', exact: true }).click();
   await page.getByText('Memory configuration saved. Restart the Gateway to apply it.', { exact: true }).waitFor();
@@ -1926,7 +2059,7 @@ async function verifyMemorySettings(page, frames, step, shot) {
   assert.deepEqual(frames[1].request.params, { enabled: true });
   assert.deepEqual(frames[2].response.result, { enabled: true });
   await page.screenshot({ path: shot('memory-settings-narrow') });
-  step('memory_settings', { savedEnabled: true, narrowWidth: 390, route });
+  step('memory_settings', { savedEnabled: true, ...viewport, route });
   await page.setViewportSize({ width: 1100, height: 720 });
 }
 
@@ -1946,7 +2079,8 @@ async function verifyGatewayLogs(page, frames, requests, step, shot) {
   ]);
   assert.ok(frames.every(({ response }) => response.result.file.endsWith('/aleph-qa-fixture.log')));
   assert.deepEqual(frames.at(-1).response.result.logs, [warning]);
-  await page.screenshot({ path: shot('gateway-logs-narrow') });
+  const width = page.viewportSize().width;
+  await page.screenshot({ path: shot('gateway-logs') });
 
   await page.reload();
   try {
@@ -1959,7 +2093,7 @@ async function verifyGatewayLogs(page, frames, requests, step, shot) {
   assert.equal(requests.length, 4);
   assert.deepEqual(frames[3].request.params, { lines: 100 });
   assert.deepEqual(frames[3].response.result.logs, [info, warning]);
-  step('dashboard_gateway_logs', { narrowWidth: 390, level: 'warn', lines: 50, reopenedOnReload: true });
+  step('dashboard_gateway_logs', { width, level: 'warn', lines: 50, reopenedOnReload: true });
 
   await page.goto(`${new URL(page.url()).origin}${PANEL_PATH}#/unknown`);
   await page.reload();
@@ -1968,6 +2102,71 @@ async function verifyGatewayLogs(page, frames, requests, step, shot) {
   assert.equal(requests.length, 4);
   step('gateway_logs_unknown_fragment', { requests: 0 });
   await page.setViewportSize({ width: 1100, height: 720 });
+}
+
+async function verifyLegacyCredentials(browser, fixture, step, width) {
+  for (const { query, secret, kind, storageKey } of [
+    { query: 'bt', secret: fixture.legacy_credentials.ticket, kind: 'ticket', storageKey: 'aleph_device_token' },
+    { query: 'token', secret: fixture.legacy_credentials.token, kind: 'shared', storageKey: 'aleph_gateway_token' },
+  ]) {
+    const context = await browser.newContext({ viewport: { width, height: 844 } });
+    try {
+      async function verifyPage(visit, expectCredential) {
+        const page = await context.newPage();
+        try {
+          const admitted = new Promise((resolve) => {
+            page.on('websocket', (socket) => {
+              if (new URL(socket.url()).pathname !== '/ws') return;
+              const pending = new Set();
+              socket.on('framesent', ({ payload }) => {
+                const frame = JSON.parse(payload.toString());
+                if (frame.method === 'connect') {
+                  const credentialKey = expectCredential ? (kind === 'ticket' ? 'bootstrap_ticket' : 'token')
+                    : (kind === 'ticket' ? 'device_token' : 'token');
+                  assert.equal(typeof frame.params?.[credentialKey], 'string');
+                  pending.add(frame.id);
+                }
+              });
+              socket.on('framereceived', ({ payload }) => {
+                const frame = JSON.parse(payload.toString());
+                if (pending.delete(frame.id)) resolve(frame.result?.authorized === true);
+              });
+            });
+          });
+          let response;
+          try {
+            response = await page.goto(visit.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+          } catch {
+            throw new Error(`Legacy ${kind} navigation failed`);
+          }
+          assert.equal(response.status(), 200);
+          assert.equal(response.request().redirectedFrom(), null);
+          await page.waitForFunction((key) => localStorage.getItem(key) !== null && !location.search, storageKey,
+            { timeout: 30000 });
+          assert.equal(new URL(page.url()).pathname, visit.pathname);
+          let timeout;
+          try {
+            const expired = new Promise((resolve) => { timeout = setTimeout(resolve, 20000); });
+            assert.equal(await Promise.race([admitted, expired]), true,
+              `Legacy ${kind} ${expectCredential ? 'first visit' : 'return visit'} was not admitted`);
+          } finally {
+            clearTimeout(timeout);
+          }
+        } finally {
+          await page.close();
+        }
+      }
+      const credentialEntry = new URL(kind === 'ticket' ? '/' : '/dashboard/logs', fixture.origin);
+      credentialEntry.searchParams.set(query, secret);
+      await verifyPage(credentialEntry, true);
+      await verifyPage(new URL('/dashboard/overview', fixture.origin), false);
+      step('legacy_url_credential', {
+        kind, width, path: credentialEntry.pathname, scrubbed: true, returnAuthorized: true,
+      });
+    } finally {
+      await context.close();
+    }
+  }
 }
 
 async function run(fixturePath) {
@@ -1984,8 +2183,8 @@ async function run(fixturePath) {
   const report = { console: [], steps: [] };
   const shot = (name) => path.join(fixture.out, `web-${name}.png`);
   try {
-    const width = fixture.gateway_logs ? 390 : 1100;
-    const context = await browser.newContext({ viewport: { width, height: fixture.gateway_logs ? 844 : 720 } });
+    const width = fixture.viewport_width ?? (fixture.gateway_logs ? 390 : 1100);
+    const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 720 } });
     const page = await context.newPage();
     const dashboardFrames = fixture.dashboard ? {
       system: recordRpcFrames(page, 'system.'),
@@ -1995,6 +2194,7 @@ async function run(fixturePath) {
     const cronFrames = fixture.scheduled_job ? recordRpcFrames(page, 'cron.') : [];
     const usageFrames = fixture.usage ? recordRpcFrames(page, 'gateway.metrics.') : [];
     if (fixture.gateway_logs) logFrames = recordRpcFrames(page, 'daemon.logs', logRequests);
+    const legacyCoexistenceHello = fixture.legacy_credentials ? recordRpcFrames(page, 'system.hello') : [];
     const logHelloFrames = fixture.gateway_logs ? recordRpcFrames(page, 'system.hello') : [];
     const behaviorFrames = fixture.gateway_behavior ? recordRpcFrames(page, 'behavior_config.') : null;
     const providerSettingsFrames = fixture.provider_settings ? recordRpcFrames(page, 'providers.') : null;
@@ -2032,22 +2232,124 @@ async function run(fixturePath) {
       }
     });
     const step = (name, detail = {}) => report.steps.push({ name, ...detail });
+    if (fixture.legacy_credentials) await verifyLegacyCredentials(browser, fixture, step, width);
 
-    // 1. Served under /v1/panel/ with the CSP the package needs; no cookie yet.
-    const response = await page.goto(`${fixture.origin}${fixture.gateway_logs ? LOG_BOOKMARK : PANEL_PATH}`);
+    const bookmark = fixture.preview_bookmarks ? '/dashboard/logs' : LOG_BOOKMARK;
+    const entry = fixture.gateway_logs ? bookmark : PANEL_PATH;
+    // Observe the runtime's own WASM request during navigation.
+    const [wasmResponse, response] = await Promise.all([
+      page.waitForResponse((candidate) => {
+        const url = new URL(candidate.url());
+        return url.origin === fixture.origin && /^\/v1\/panel\/nsh(?:\.[a-f0-9]+)?\.wasm$/.test(url.pathname);
+      }, { timeout: 30000 }),
+      page.goto(`${fixture.origin}${entry}`),
+    ]);
+    if (fixture.preview_bookmarks && fixture.gateway_logs) {
+      assert.equal(page.url(), `${fixture.origin}${LOG_BOOKMARK}`);
+      assert.equal(new URL(response.request().redirectedFrom().url()).pathname, bookmark);
+    }
     const csp = response.headers()['content-security-policy'] || '';
     assert.equal(response.status(), 200);
     assert.match(csp, /script-src 'self' 'wasm-unsafe-eval'/);
+    assert.equal(response.headers()['x-content-type-options'], 'nosniff');
+    assert.equal(wasmResponse.status(), 200);
+    const wasmMime = wasmResponse.headers()['content-type'];
+    assert.equal(wasmMime, 'application/wasm');
+    const wasm = await wasmResponse.body();
+    assert.deepEqual(wasm.subarray(0, 8), Buffer.from([0, 97, 115, 109, 1, 0, 0, 0]));
+    step('nsh_wasm', {
+      path: new URL(wasmResponse.url()).pathname, width, mime: wasmMime,
+      sha256: createHash('sha256').update(wasm).digest('hex'),
+    });
     await page.getByText('Pair this browser with Aleph').waitFor({ timeout: 30000 });
     assert.equal(logRequests.length, 0);
     await page.screenshot({ path: shot('pairing') });
     step('served_and_unpaired', { status: response.status(), csp, nosniff: response.headers()['x-content-type-options'] });
 
     // 2. Pair with a real ticket, then the three shell modules show real data.
+    const sessionResponse = fixture.legacy_credentials ? page.waitForResponse((candidate) => {
+      const url = new URL(candidate.url());
+      return candidate.request().method() === 'POST' && url.origin === fixture.origin && url.pathname === '/v1/session';
+    }) : null;
     await page.getByPlaceholder('Pairing ticket or device token').fill(fixture.ticket);
     await page.getByText('Pair with ticket').click();
+    if (sessionResponse) {
+      const exchange = await sessionResponse;
+      assert.ok(exchange.ok(), `Same-origin session exchange returned HTTP ${exchange.status()}`);
+      const cookie = (await context.cookies(fixture.origin)).find(({ name }) => name === '__Host-aleph-v1');
+      assert.ok(cookie?.httpOnly && cookie.secure);
+      for (let attempts = 0; legacyCoexistenceHello.length === 0 && attempts < 150; attempts += 1) {
+        await page.waitForTimeout(100);
+      }
+      assert.ok(legacyCoexistenceHello.at(-1)?.response.result?.subject, 'Web v1 socket did not identify the paired subject');
+      step('legacy_coexists_with_v1_pairing', { width, sameOrigin: true, secureHttpOnlyCookie: true, subjectVerified: true });
+      return;
+    }
     await page.getByText(fixture.gateway_logs ? LOG_INFO : 'Gateway: healthy').waitFor({ timeout: 30000 });
     if (fixture.gateway_logs) await verifyGatewayLogs(page, logFrames, logRequests, step, shot);
+    if (fixture.preview_bookmarks && fixture.dashboard) {
+      await verifyRuntimeBookmark(page, dashboardFrames.runtimes, step);
+      report.ok = true;
+      return;
+    }
+    if (fixture.preview_bookmarks && fixture.usage) {
+      await verifyUsageBookmark(page, step);
+      report.ok = true;
+      return;
+    }
+    if (fixture.preview_bookmarks && fixture.scheduled_job) {
+      await verifyScheduledJobs(page, fixture.scheduled_job, cronFrames, step, shot,
+        fixture.scheduled_job_toggle, fixture.scheduled_job_action, width, true);
+      if (fixture.scheduled_job_editor) await verifyScheduledJobEditor(page, cronFrames, step, shot, width);
+      report.ok = true;
+      return;
+    }
+    if (fixture.preview_bookmarks && fixture.gateway_behavior) {
+      await verifyGatewayBehavior(page, behaviorFrames, step, shot, width);
+      report.ok = true;
+      return;
+    }
+    if (fixture.preview_bookmarks) {
+      const settingsCases = [
+        [providerSettingsFrames, verifyProviderSettings], [embeddingSettingsFrames, verifyEmbeddingSettings],
+        [executionSettingsFrames, verifyExecutionSettings], [skillSettingsFrames, verifySkillSettings],
+        [memorySettingsFrames, verifyMemorySettings],
+      ].filter(([frames]) => frames);
+      for (const [frames, verify] of settingsCases) {
+        await verify(page, frames, step, shot, width);
+      }
+      if (sessionHistoryFrames) {
+        await verifySessionHistory(page, sessionHistoryFrames, step, shot, fixture.session_preview, fixture.session_tool_outputs, width);
+      }
+      if (settingsCases.length || sessionHistoryFrames) {
+        report.ok = true;
+        return;
+      }
+    }
+    if (fixture.preview_bookmarks && !fixture.gateway_logs) {
+      const memoryPage = await context.newPage();
+      const memoryFrames = recordRpcFrames(memoryPage, 'memory.listFacts');
+      const navigation = { waitUntil: 'domcontentloaded', timeout: 30000 };
+      const overview = memoryPage.getByText('Gateway: healthy', { exact: true });
+      const vaultPage = memoryPage.getByText('1–30 of 102', { exact: true });
+      await memoryPage.goto(`${fixture.origin}${PANEL_PATH}#/dashboard/overview`, navigation);
+      await overview.waitFor({ timeout: 30000 });
+      const memory = await memoryPage.goto(`${fixture.origin}/dashboard/memory`, navigation);
+      assert.equal(new URL(memory.request().redirectedFrom().url()).pathname, '/dashboard/memory');
+      assert.equal(memoryPage.url(), `${fixture.origin}${PANEL_PATH}#/memory?view=table`);
+      await vaultPage.waitFor({ timeout: 30000 });
+      await memoryPage.reload(navigation);
+      await vaultPage.waitFor({ timeout: 30000 });
+      await memoryPage.goBack(navigation);
+      await overview.waitFor({ timeout: 30000 });
+      await memoryPage.goForward(navigation);
+      await vaultPage.waitFor({ timeout: 30000 });
+      assert.ok(memoryFrames.some(({ response }) => !!response.result));
+      await memoryPage.close();
+      step('legacy_dashboard_memory_bookmark', { width, path: '/dashboard/memory', history: true, vaultRead: true });
+      report.ok = true;
+      return;
+    }
     await page.screenshot({ path: shot('overview') });
     const cookies = (await context.cookies()).map((cookie) => ({
       name: cookie.name, httpOnly: cookie.httpOnly, secure: cookie.secure, sameSite: cookie.sameSite,
@@ -2058,9 +2360,11 @@ async function run(fixturePath) {
     }
     if (fixture.scheduled_job) {
       await verifyScheduledJobs(page, fixture.scheduled_job, cronFrames, step, shot,
-        fixture.scheduled_job_toggle, fixture.scheduled_job_action);
+        fixture.scheduled_job_toggle, fixture.scheduled_job_action, fixture.viewport_width ?? undefined);
     }
-    if (fixture.scheduled_job_editor) await verifyScheduledJobEditor(page, cronFrames, step, shot);
+    if (fixture.scheduled_job_editor) {
+      await verifyScheduledJobEditor(page, cronFrames, step, shot, fixture.viewport_width ?? undefined);
+    }
     if (fixture.usage) await verifyUsage(page, usageFrames, step, shot);
     if (fixture.subagents) await verifySubagents(page, subagentFrames, step, shot);
     if (fixture.projects) await verifyProjects(page, projectFrames, step, shot, fixture);
@@ -2367,10 +2671,13 @@ async function run(fixturePath) {
     const previousLogSubject = logHelloFrames.at(-1)?.response.result?.subject;
     await context.clearCookies();
     if (fixture.gateway_logs) {
-      await page.setViewportSize({ width: 390, height: 844 });
-      await page.goto(`${fixture.origin}${LOG_BOOKMARK}`);
+      // End the existing authenticated socket before revisiting the bookmark.
+      await page.goto('about:blank');
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 720 });
+      await page.goto(`${fixture.origin}${bookmark}`);
+    } else {
+      await page.reload();
     }
-    await page.reload();
     await page.getByText('Pair this browser with Aleph').waitFor({ timeout: 30000 });
     await page.screenshot({ path: shot('cookie-cleared') });
     step('cookie_cleared_shows_pairing');
@@ -2389,7 +2696,7 @@ async function run(fixturePath) {
       assert.equal(await page.getByText(LOG_INFO, { exact: true }).count(), 0);
       assert.equal(await page.getByText(LOG_WARNING, { exact: true }).count(), 0);
       await page.screenshot({ path: shot('gateway-logs-denied') });
-      step('gateway_logs_member_denied', { narrowWidth: 390, changedSubject: true, code: -32000 });
+      step('gateway_logs_member_denied', { width, changedSubject: true, code: -32000 });
     }
     if (attachmentAddress) {
       const memberPage = await context.newPage();
