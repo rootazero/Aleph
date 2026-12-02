@@ -9,6 +9,8 @@ import { GatewayBrowser } from "./GatewayBrowser";
 import { GatewayExecution } from "./GatewayExecution";
 import { GatewayGeneral } from "./GatewayGeneral";
 import { GatewayNetwork } from "./GatewayNetwork";
+import { GatewayMcp } from "./GatewayMcp";
+import { GatewayWorkspaces } from "./GatewayWorkspaces";
 import { GatewayPlugins } from "./GatewayPlugins";
 import { GatewaySkills } from "./GatewaySkills";
 import { GatewayMemory } from "./GatewayMemory";
@@ -89,7 +91,7 @@ const AXES: Axis[] = [
   },
 ];
 
-const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "plugins"] as const;
+const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "plugins"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export function isSettingsSection(value: unknown): value is SettingsSection {
@@ -112,6 +114,8 @@ export function Settings(props: {
   onGatewayLanguage: (language: string | null) => void;
 }) {
   const sdk = props.gatewaySdk();
+  const workspacesOpen = signal(false);
+  const mcpOpen = signal(false);
   const pluginsOpen = signal(false);
   cleanup(() => sdk?.dispose());
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
@@ -130,6 +134,20 @@ export function Settings(props: {
         </If>
         <If when={sdk && shows("network")}>
           {() => sdk && <GatewayNetwork sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => workspacesOpen.set(!workspacesOpen())}>
+            <Text>{workspacesOpen() ? "Close workspace settings" : "Open workspace settings"}</Text>
+          </Button>
+        </If>
+        <If when={sdk && (props.section() === "workspaces" || (props.section() === "all" && workspacesOpen()))}>
+          {() => sdk && <GatewayWorkspaces sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => mcpOpen.set(!mcpOpen())}><Text>{mcpOpen() ? "Close MCP settings" : "Open MCP settings"}</Text></Button>
+        </If>
+        <If when={sdk && (props.section() === "mcp" || (props.section() === "all" && mcpOpen()))}>
+          {() => sdk && <GatewayMcp sdk={sdk} />}
         </If>
         <If when={shows("appearance")}>
           <Text class="text-lg text-foreground">Appearance</Text>

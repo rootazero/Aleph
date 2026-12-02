@@ -29,6 +29,8 @@ def main():
     scenarios.add_argument('--general-settings', action='store_true')
     scenarios.add_argument('--network-settings', action='store_true')
     scenarios.add_argument('--browser-settings', action='store_true')
+    scenarios.add_argument('--workspace-settings', action='store_true')
+    scenarios.add_argument('--mcp-settings', action='store_true')
     scenarios.add_argument('--primary-bookmark',
                            choices=('/agents/', '/chat/', '/dashboard/', '/projects/', '/settings/', '/teams/'))
     args = parser.parse_args()
@@ -45,7 +47,8 @@ def main():
         write_config(aleph, port, web, reverse_proxy=args.transport == 'proxy',
                      preview_bookmarks=bool(args.dashboard_bookmarks or args.phone_alerts
                                             or args.primary_bookmark or args.general_settings
-                                            or args.network_settings or args.browser_settings))
+                                            or args.network_settings or args.browser_settings
+                                            or args.workspace_settings or args.mcp_settings))
         config = aleph / 'config.toml'
         if not args.external_assets:
             config.write_text(''.join(line for line in config.read_text().splitlines(keepends=True)
@@ -83,6 +86,8 @@ def main():
                     'generalSettings': args.general_settings,
                     'networkSettings': args.network_settings,
                     'browserSettings': args.browser_settings,
+                    'workspaceSettings': args.workspace_settings,
+                    'mcpSettings': args.mcp_settings,
                     'primaryBookmark': args.primary_bookmark,
                 }
                 subprocess.run(['node', str(Path(__file__).with_suffix('.cjs'))], input=json.dumps(fixture),

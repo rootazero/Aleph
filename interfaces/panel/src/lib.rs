@@ -464,6 +464,48 @@ impl PanelModel {
         json!(shared_ui_logic::browser_settings::required_runtimes(&driver))
     }
 
+    /// Encodes the optional archived-workspace filter.
+    pub fn workspace_list_params(include_archived: bool) -> JsonValue {
+        json!(aleph_protocol::workspace::WorkspaceListParams { include_archived })
+    }
+
+    /// Validates the Core roster and projects rows for the settings view.
+    pub fn workspace_rows(result: JsonValue) -> JsonValue {
+        serde_json::from_value::<aleph_protocol::workspace::WorkspaceList>(result)
+            .map_or(JsonValue::Null, |list| json!(list.workspaces))
+    }
+
+    /// Validates and unwraps a Core workspace detail response.
+    pub fn workspace_detail(result: JsonValue) -> JsonValue {
+        serde_json::from_value::<aleph_protocol::workspace::WorkspaceEnvelope>(result)
+            .map_or(JsonValue::Null, |envelope| json!(envelope.workspace))
+    }
+
+    /// Encodes the workspace ID used by reads, archives and restores.
+    pub fn workspace_ref(id: String) -> JsonValue {
+        json!(aleph_protocol::workspace::WorkspaceRef { id })
+    }
+
+    /// Encodes metadata for a new workspace.
+    pub fn workspace_create_params(
+        id: String,
+        name: String,
+        description: Option<String>,
+        icon: Option<String>,
+    ) -> JsonValue {
+        json!(aleph_protocol::workspace::WorkspaceCreateParams { id, name, description, icon })
+    }
+
+    /// Encodes only the supplied workspace edits.
+    pub fn workspace_update_params(
+        id: String,
+        name: Option<String>,
+        description: Option<String>,
+        icon: Option<String>,
+    ) -> JsonValue {
+        json!(aleph_protocol::workspace::WorkspaceUpdateParams { id, name, description, icon })
+    }
+
     pub fn native_artifact_save_available() -> bool {
         ARTIFACT_SAVER.get().is_some()
     }

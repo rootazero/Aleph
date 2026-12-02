@@ -297,6 +297,10 @@ pub(in crate::gateway::server) fn routes(
             ("/settings/browser/", "/v1/panel/#/settings/browser"),
             ("/settings/network", "/v1/panel/#/settings/network"),
             ("/settings/network/", "/v1/panel/#/settings/network"),
+            ("/settings/workspaces", "/v1/panel/#/settings/workspaces"),
+            ("/settings/workspaces/", "/v1/panel/#/settings/workspaces"),
+            ("/settings/mcp", "/v1/panel/#/settings/mcp"),
+            ("/settings/mcp/", "/v1/panel/#/settings/mcp"),
         ] {
             bookmarks =
                 bookmarks.route(path, get(move |query| redirect_panel_entry(query, destination)));
