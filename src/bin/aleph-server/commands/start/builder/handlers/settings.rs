@@ -345,6 +345,7 @@ pub(in crate::commands::start) fn register_config_handlers(
     shared_token_mgr: Arc<alephcore::gateway::security::SharedTokenManager>,
     acp_manager: Option<Arc<alephcore::acp::manager::AcpAdapterManager>>,
     mcp_handle: Option<alephcore::mcp::manager::McpManagerHandle>,
+    browser_provider: alephcore::gateway::browser_provider::BrowserProviderRuntime,
 ) -> Arc<alephcore::ConfigPatcher> {
     use alephcore::gateway::handlers::behavior_config;
     use alephcore::gateway::handlers::browser_config;
@@ -815,13 +816,14 @@ pub(in crate::commands::start) fn register_config_handlers(
         browser_config::handle_get,
         config
     );
-    register_handler!(
-        server,
-        "browser_config.update",
-        browser_config::handle_update,
-        config,
-        event_bus
-    );
+    let browser_config_state = config.clone();
+    let browser_config_events = event_bus.clone();
+    server.handlers_mut().register("browser_config.update", move |request| {
+        let config = browser_config_state.clone();
+        let event_bus = browser_config_events.clone();
+        let provider = browser_provider.clone();
+        async move { browser_config::handle_update(request, config, event_bus, Some(provider)).await }
+    });
 
     // Behavior config
     register_handler!(

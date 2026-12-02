@@ -1,65 +1,39 @@
-//! Cold-start projection of bundled official skills into Hub catalog entries.
+//! Cold-start projection of build-time official Skills metadata into Hub entries.
 //!
-//! Projects the compile-time-embedded `BUNDLED_SKILLS` tree into `ExtensionEntry`s
-//! for the `aleph-hub` source slot (consumed by `hub::primer`) so official skills
-//! are browsable/installable offline and before the remote catalog is fetched.
-//! The remote fetch later overwrites the slot wholesale (no peer source, no dedup).
+//! The `aleph-hub` slot remains browsable offline. The remote fetch later
+//! replaces it wholesale. Bundled manifests are parsed only at build time for
+//! this projection, leaving runtime Skill discovery to the companion.
 
-use crate::bundled::{BUNDLED_SKILLS, OFFICIAL_SKILLS_REPO};
-use crate::domain::skill::{SkillManifest, SkillSource};
+use crate::bundled::OFFICIAL_SKILLS_REPO;
 use crate::hub::types::{ExtensionEntry, ExtensionKind, InstallSpec};
-use crate::skill::manifest::parse_skill_content;
 
-/// Project one bundled skill into a Hub catalog entry. `dir_name` is the bundle
-/// directory name (== the Aleph-skills repo subdir); the canonical slug is the
-/// manifest's `SkillId` (frontmatter-name-derived), which may differ from it.
-fn project_skill(dir_name: &str, manifest: &SkillManifest) -> ExtensionEntry {
+const BUNDLED_INDEX: &[(&str, &str, &str, &str)] =
+    include!(concat!(env!("OUT_DIR"), "/official_skills_index.rs"));
+
+fn project_skill(directory: &str, id: &str, name: &str, description: &str) -> ExtensionEntry {
     let spec = InstallSpec::GitDir {
         git_url: OFFICIAL_SKILLS_REPO.to_string(),
-        subdir: Some(dir_name.to_string()),
+        subdir: Some(directory.to_string()),
         git_ref: None,
         sha256: None,
     };
     super::official_plugins::aleph_hub_official_entry(
         ExtensionKind::Skill,
-        manifest.id().as_str(),
-        manifest.name().to_string(),
-        manifest.description().to_string(),
+        id,
+        name.to_string(),
+        description.to_string(),
         OFFICIAL_SKILLS_REPO,
         None,
         spec,
     )
 }
 
-/// Project the in-binary bundled official skills into Hub catalog entries.
-/// Returns `[]` (logged) when the `skills/` submodule was absent at build time.
+/// Project the build-time index. An absent submodule yields an empty catalog.
 pub fn primer_entries() -> Vec<ExtensionEntry> {
-    let mut out = Vec::new();
-    for dir in BUNDLED_SKILLS.dirs() {
-        let Some(dir_name) = dir.path().file_name().and_then(|n| n.to_str()) else {
-            continue;
-        };
-        // The SKILL.md directly inside this skill dir (borrowed from the static embed).
-        let Some(content) = dir
-            .files()
-            .find(|f| f.path().file_name().is_some_and(|n| n == "SKILL.md"))
-            .and_then(|f| f.contents_utf8())
-        else {
-            continue;
-        };
-        match parse_skill_content(content, SkillSource::Bundled) {
-            Ok(manifest) => out.push(project_skill(dir_name, &manifest)),
-            Err(e) => {
-                tracing::warn!(skill = %dir_name, error = %e, "primer: skipping unparseable bundled SKILL.md")
-            }
-        }
-    }
-    if out.is_empty() {
-        tracing::info!(
-            "official skills primer: bundle empty (submodule absent at build) — no skill entries"
-        );
-    }
-    out
+    BUNDLED_INDEX
+        .iter()
+        .map(|&(directory, id, name, description)| project_skill(directory, id, name, description))
+        .collect()
 }
 
 #[cfg(test)]
@@ -69,17 +43,9 @@ mod tests {
     // but the assertions below read them. Test-only, on purpose.
     use crate::hub::types::{ExtensionCategory, TrustTier};
 
-    const SAMPLE: &str = "---\nname: PDF Tools\ndescription: Work with PDFs.\n---\nBody.";
-
-    fn manifest_from(md: &str) -> SkillManifest {
-        parse_skill_content(md, SkillSource::Bundled).expect("sample SKILL.md parses")
-    }
-
     #[test]
     fn project_skill_yields_official_aleph_hub_entry() {
-        let m = manifest_from(SAMPLE);
-        // dir_name deliberately differs from the SkillId ("pdf-tools") to lock decoupling.
-        let e = project_skill("pdf-tools-dir", &m);
+        let e = project_skill("pdf-tools-dir", "pdf-tools", "PDF Tools", "Work with PDFs.");
         assert_eq!(e.id, "aleph-hub:pdf-tools");
         assert_eq!(e.kind, ExtensionKind::Skill);
         assert_eq!(e.category, ExtensionCategory::Other);

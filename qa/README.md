@@ -6,6 +6,24 @@ provider** and drive it through a real surface. They are not part of
 are timing-shaped. Run them by hand when a round's claim is about *runtime*
 behaviour that a unit test can only assert about a pure function.
 
+### Skills provider lifecycle and memory / 技能提供者生命周期与内存
+
+Run the Linux fixture with Python 3 and `websockets` installed. It stages the provided binaries and creates private profiles, project roots and a local model endpoint. Choose an output directory whose ancestors satisfy the companion installation trust checks, such as a private directory under the user's cache. / 在安装了 `websockets` 的 Linux Python 3 环境运行。夹具会暂存指定二进制，并创建隔离的配置、项目根目录和本地模型端点。输出目录及其祖先目录须通过伴随程序的安装信任校验，例如用户缓存下的私有目录。
+
+```bash
+python3 qa/skills/provider_lifecycle.py \
+  --branch /path/to/branch/aleph-server \
+  --companion /path/to/aleph-skills-provider \
+  --base /path/to/base/aleph-server \
+  --repeats 3 --skills 120 --output /path/to/new-output-directory
+```
+
+Omit `--base` and use `--repeats 1` for the branch lifecycle check alone. With `--base`, build both versions with the same profile and flags. The fixture alternates trial order and reports JSON lines with first-request latency, Gateway and process-tree PSS, and anonymous and file-backed PSS. It drives a separate branch lifecycle run after the paired samples. Add `--after-runtime-probes` to take the paired cold samples after the startup runtime probes finish and before the first Skills request. / 仅验证分支生命周期时，省略 `--base` 并使用 `--repeats 1`。做配对对照时，两份二进制使用相同的构建配置和参数。夹具交替安排运行顺序，以逐行 JSON 输出首轮延迟、Gateway 与进程树 PSS，以及匿名和文件映射 PSS。配对采样后另跑一次分支生命周期验证。使用 `--after-runtime-probes` 可在启动探测结束且尚未发出首个 Skills 请求时采集配对冷态数据。
+
+[Fixture](skills/provider_lifecycle.py) · [Skills Capability](../docs/reference/SKILLS_CAPABILITY.md)
+
+### Other fixtures / 其他夹具
+
 ```bash
 ./qa/busy_input/run.sh burst-drain   # §4.8 Round-9 wake edge, RPC face
 ./qa/busy_input/run.sh interrupt     # §4.8 Round-8 ①, channel inbound
@@ -48,6 +66,10 @@ KEEP=1 ./qa/busy_input/run.sh queue  # keep the scratch dir for post-mortem
                                      # (unix only: pgrep)
 ALEPH_QA_DRIVER=cdp ./qa/browser_managed/run.sh tools   # the same verbs over Aleph's own CDP client
                                      # runnable under cdp: open tools frames exec-offload
+python3 qa/browser_provider/measure_linux.py --server "$ALEPH_SERVER" --chrome "$ALEPH_QA_CHROME" --provider
+                                     # managed lifecycle, passive discovery, Gateway/browser PSS
+python3 qa/browser_provider/verify_nsh_linux.py "$UNPACKED_ALEPH" --chrome "$ALEPH_QA_CHROME"
+                                     # active Linux desktop, free Local port 18790, unpacked NSH bundle
 
 ./qa/browser_dual/run.sh provision # the ledger installs obscura from the REAL release
                                    # (needs the network — see below); then the asset
@@ -2006,6 +2028,5 @@ python qa/browser_live/check_docs.py                 # doc entry points + exact 
 
 **历史证据 / Historical evidence (2026-10-12):** The retired native IPC fixture exercised QA-owned-root + fake Gateway + in-memory backend only (`desktop/shell` `qa-owned-root`), see [native-ipc-qa-audit.md](../docs/reports/verify-20261007/native-ipc-qa-audit.md); it is not production OS-keyring, protected pairing, or full-Panel proof (仅限 QA 范围，非生产 OS keyring / protected pairing / 完整 Panel). Windows `src/sandbox/platforms/windows/managed_launch.rs` is contract-only; its production module was type-checked by `cargo check -p alephcore`, but its fake-API tests remain uncompiled and untested, with no production caller and no WFP / admin evidence; the runtime still returns `UnsupportedPolicy` and `managed-companion` stays BLOCKED (仅契约；生产模块已类型检查，但 fake-API 测试未编译未测试，无生产调用方 / WFP / admin 证据). No #48 / #53 completion and no #56 production completion is claimed.
 
-- **共同边界 / Shared boundary**：Gateway 独占 CDP（Gateway owns CDP）；Panel/TUI 仅 I/O only 呈现；仅显式合法 `[gateway] browser_viewer_origin` 才 opt-in，默认（None / 非法）deny-only；producer 的 `Safe` 被钳为 `Pending`，`Safe` 只来自用户经 `browser.viewer.resource.decide` 的 revision CAS；绑定走精确 binding / owner / generation；#27 TUI paired/browser 已接线，Windows Credential Manager standalone probe 1/1 已通过；macOS/Linux provider 与真实 pairing/browser E2E 仍 blocked；`NetworkContextGrant` / proxy 未触碰；**not production ready**。
-Gateway owns CDP; Panel/TUI are I/O only; opt-in only for an explicit valid `[gateway] browser_viewer_origin`, default deny-only; producer `Safe` is clamped to `Pending` and `Safe` comes only from the user's decision CAS; exact binding/owner/generation; #27 TUI paired/browser wiring is implemented; the Windows Credential Manager standalone probe passed 1/1; macOS/Linux providers and real pairing/browser E2E remain blocked; network grants untouched; not production ready.
+- **共同边界 / Shared boundary**：Gateway 持有资源和授权，Provider 执行 CDP。Panel/TUI 仅做 I/O。必须显式配置有效的 `[gateway] browser_viewer_origin`。资源初始为 `Pending`，用户经 `browser.viewer.resource.decide` 执行 revision CAS 才能标记 `Safe`。 / The provider owns CDP. Gateway owns the grants. Panel/TUI are I/O only. The default is deny-only. Routes validate the exact binding, owner, generation, and document epoch. [Browser Provider](../docs/reference/BROWSER_PROVIDER.md)
 <!-- browser-live-docs:end -->

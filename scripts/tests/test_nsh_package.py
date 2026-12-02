@@ -4,8 +4,10 @@ The macOS integration tests inspect the signed bundle and archive. The
 Windows regression uses stub tools to exercise installer replacement.
 """
 
+import hashlib
 import json
 import os
+import platform
 import plistlib
 import subprocess
 import sys
@@ -21,8 +23,7 @@ VERSION = (ROOT / "VERSION").read_text().strip()
 
 
 def tiny_executable(path: Path) -> None:
-    """A real Mach-O stand-in for aleph-server or AlephBridge, so the test
-    skips their release builds."""
+    """Build a native stand-in for a release executable."""
     subprocess.run(
         ["cc", "-x", "c", "-", "-o", str(path)],
         input=b"int main(void) { return 0; }\n",
@@ -32,11 +33,29 @@ def tiny_executable(path: Path) -> None:
 
 @unittest.skipUnless(sys.platform in ("darwin", "linux"), "requires the Unix installer")
 class StandaloneStaging(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "linux", "requires native ELF stripping")
+    def test_linux_release_stages_stripped_gateway_without_changing_cargo_output(self):
+        with tempfile.TemporaryDirectory(prefix="aleph-compact-") as work:
+            server = Path(work) / "aleph-server"
+            tiny_executable(server)
+            original_bytes = server.read_bytes()
+            staged = Path(subprocess.check_output(
+                ["bash", "-euo", "pipefail", "-c", '''
+                    source "$1"
+                    release_server_path linux "$2"
+                ''', "release-server", str(ROOT / "scripts" / "build_release_binaries.sh"),
+                 str(server)], text=True,
+            ).strip())
+            self.assertNotEqual(staged, server)
+            self.assertEqual(server.read_bytes(), original_bytes)
+            self.assertLess(staged.stat().st_size, len(original_bytes))
+            subprocess.run([staged], check=True)
+
     def test_provider_downloads_do_not_collide_with_staging_directories(self):
         with tempfile.TemporaryDirectory(prefix="aleph-install-") as work:
             dest = Path(work) / "installed"
             dest.mkdir()
-            for kind in ("webhook", "graph"):
+            for kind in ("webhook", "graph", "feishu", "browser", "skills"):
                 downloaded = Path(work) / kind
                 downloaded.write_text(kind)
                 subprocess.run(
@@ -54,6 +73,65 @@ class StandaloneStaging(unittest.TestCase):
                 self.assertEqual((provider / VERSION / f"aleph-{kind}-provider").read_text(), kind)
 
 
+    def test_feishu_metadata_is_required_when_declared(self):
+        triples = {("Darwin", "arm64"): "aarch64-apple-darwin",
+                   ("Linux", "x86_64"): "x86_64-unknown-linux-gnu"}
+        triple = triples.get((platform.system(), platform.machine()))
+        if triple is None:
+            self.skipTest("platform unsupported by standalone installer")
+        with tempfile.TemporaryDirectory(prefix="aleph-install-") as work:
+            root = Path(work)
+            assets = root / "assets"
+            assets.mkdir()
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            curl = bin_dir / "curl"
+            curl.write_text('#!/bin/bash\nset -eu\ncp "$ALEPH_TEST_ASSETS/${2##*/}" "$4"\n')
+            curl.chmod(0o755)
+            checksum = assets / f"aleph-checksums-{triple}.txt"
+            entries = []
+            for name in ("aleph-server", "aleph-terminal-provider", "aleph-computer-use-provider",
+                         "aleph-webhook-provider", "aleph-graph-provider", "aleph-a2a-provider",
+                         "aleph-feishu-provider"):
+                filename = f"{name}-{triple}"
+                contents = name.encode()
+                (assets / filename).write_bytes(contents)
+                entries.append(f"{hashlib.sha256(contents).hexdigest()} {filename}")
+
+            helper_entry = []
+            if triple == "aarch64-apple-darwin":
+                filename = f"aleph-bridge-{triple}"
+                payload = b"signed helper fixture"
+                (assets / filename).write_bytes(payload)
+                helper_entry = [f"{hashlib.sha256(payload).hexdigest()} {filename}"]
+
+            def install(dest, protocols, checksums, expected):
+                checksums = [*checksums, *helper_entry]
+                checksum.write_text(f"{VERSION}{' 4' * protocols}\n" + "\n".join(checksums) + "\n")
+                result = subprocess.run(
+                    ["bash", str(ROOT / "scripts" / "install.sh")], capture_output=True, text=True,
+                    env={**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ["PATH"],
+                         "ALEPH_TEST_ASSETS": str(assets), "ALEPH_VERSION": f"v{VERSION}",
+                         "ALEPH_INSTALL_DIR": str(dest), "ALEPH_AUTOSTART": "0"},
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+
+            install(root / "legacy", 3, entries[:4], 0)
+            install(root / "graph", 4, entries[:5], 0)
+            install(root / "a2a", 5, entries[:6], 0)
+            dest = root / "current"
+            install(dest, 6, entries, 0)
+            self.assertFalse((dest / "aleph-providers" / "a2a" / "default-revision").exists())
+            install(dest, 6, entries[:-1], 1)
+            install(dest, 5, entries, 1)
+            (assets / f"aleph-feishu-provider-{triple}").write_text("tampered")
+            install(dest, 6, entries, 1)
+            provider = dest / "aleph-providers" / "feishu"
+            self.assertEqual((provider / "default-revision").read_text().strip(), VERSION)
+            self.assertEqual((provider / VERSION / "aleph-feishu-provider").read_text(),
+                             "aleph-feishu-provider")
+
+
 @unittest.skipIf(sys.platform == "win32", "the fixture supplies Unix executable stubs")
 class WindowsInstaller(unittest.TestCase):
     def test_only_rebuilt_installer_is_left_at_the_release_path(self):
@@ -66,7 +144,7 @@ class WindowsInstaller(unittest.TestCase):
             out = root / "release output"
             server = root / "aleph-server.exe"
             server.write_text("server")
-            for kind in ("terminal", "webhook", "graph"):
+            for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills"):
                 (root / f"aleph-{kind}-provider.exe").write_text(kind)
             stubs = {
                 tools / "nsh": 'out=${@: -1}\nmkdir -p "$out/Aleph"\ntouch "$out/Aleph.iss"\necho stale > "$out/Aleph-setup.exe"',
@@ -87,14 +165,25 @@ class WindowsInstaller(unittest.TestCase):
                 ["bash", str(SCRIPT), "--target", "windows", "--out", str(out),
                  "--server", str(server),
                  "--provider", str(root / "aleph-terminal-provider.exe"),
+                 "--computer-use-provider", str(root / "aleph-computer-use-provider.exe"),
                  "--webhook-provider", str(root / "aleph-webhook-provider.exe"),
-                 "--graph-provider", str(root / "aleph-graph-provider.exe")],
+                 "--graph-provider", str(root / "aleph-graph-provider.exe"),
+                 "--a2a-provider", str(root / "aleph-a2a-provider.exe"),
+                 "--feishu-provider", str(root / "aleph-feishu-provider.exe"),
+                 "--browser-provider", str(root / "aleph-browser-provider.exe"),
+                 "--skills-provider", str(root / "aleph-skills-provider.exe")],
                 env={**os.environ, "PATH": f"{tools}:{os.environ['PATH']}",
                      "SYSTEMROOT": str(root)},
                 capture_output=True, text=True, check=False,
             )
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual((out / "Aleph-setup.exe").read_bytes(), server.read_bytes())
+            bundled = out / "Aleph" / "aleph-providers" / "a2a" / VERSION
+            self.assertEqual((bundled / "aleph-a2a-provider.exe").read_bytes(), b"a2a")
+            for kind in ("browser", "skills"):
+                provider = out / "Aleph" / "aleph-providers" / kind
+                self.assertEqual((provider / "default-revision").read_text().strip(), VERSION)
+                self.assertEqual((provider / VERSION / f"aleph-{kind}-provider.exe").read_text(), kind)
 
 
 @unittest.skipUnless(sys.platform == "darwin", "the macOS package is checked on macOS")
@@ -108,15 +197,20 @@ class MacosPackage(unittest.TestCase):
         bridge = work / "AlephBridge"
         tiny_executable(server)
         tiny_executable(bridge)
-        for kind in ("terminal", "webhook", "graph"):
+        for kind in ("terminal", "computer-use", "webhook", "graph", "a2a", "feishu", "browser", "skills"):
             tiny_executable(work / f"aleph-{kind}-provider")
         cls.result = subprocess.run(
             [
                 "bash", str(SCRIPT), "--target", "macos", "--out", str(cls.out),
                 "--server", str(server), "--bridge", str(bridge),
                 "--provider", str(work / "aleph-terminal-provider"),
+                "--computer-use-provider", str(work / "aleph-computer-use-provider"),
                 "--webhook-provider", str(work / "aleph-webhook-provider"),
                 "--graph-provider", str(work / "aleph-graph-provider"),
+                "--a2a-provider", str(work / "aleph-a2a-provider"),
+                "--feishu-provider", str(work / "aleph-feishu-provider"),
+                "--browser-provider", str(work / "aleph-browser-provider"),
+                "--skills-provider", str(work / "aleph-skills-provider"),
             ],
             cwd=ROOT,
             capture_output=True,
@@ -138,10 +232,30 @@ class MacosPackage(unittest.TestCase):
             self.assertTrue(path.is_file(), helper)
             self.assertTrue(os.access(path, os.X_OK), helper)
 
-    def test_bundle_carries_the_signed_graph_companion(self):
-        root = self.app / "Contents/Resources/aleph-providers/graph"
+    def test_bundle_carries_the_signed_companions(self):
+        with tarfile.open(self.archive()) as archive:
+            for kind in ("graph", "browser", "skills"):
+                root = self.app / "Contents" / "Resources" / "aleph-providers" / kind
+                self.assertEqual((root / "default-revision").read_text().strip(), VERSION)
+                executable = root / VERSION / f"aleph-{kind}-provider"
+                subprocess.run(["codesign", "--verify", "--strict", str(executable)], check=True)
+                self.assertIn(executable.relative_to(self.app.parent).as_posix(), archive.getnames())
+
+    def test_bundle_carries_the_release_paired_signed_a2a_companion(self):
+        root = self.app / "Contents/Resources/aleph-providers/a2a"
+        self.assertFalse((root / "default-revision").exists())
+        executable = root / VERSION / "aleph-a2a-provider"
+        manifest = json.loads((executable.parent / "manifest.json").read_text())
+        self.assertEqual(manifest["revision"], VERSION)
+        self.assertEqual(manifest["sha256"], hashlib.sha256(executable.read_bytes()).hexdigest())
+        subprocess.run(["codesign", "--verify", "--strict", str(executable)], check=True)
+        with tarfile.open(self.archive()) as archive:
+            self.assertIn(executable.relative_to(self.app.parent).as_posix(), archive.getnames())
+
+    def test_bundle_carries_the_signed_feishu_companion(self):
+        root = self.app / "Contents/Resources/aleph-providers/feishu"
         self.assertEqual((root / "default-revision").read_text().strip(), VERSION)
-        executable = root / VERSION / "aleph-graph-provider"
+        executable = root / VERSION / "aleph-feishu-provider"
         subprocess.run(["codesign", "--verify", "--strict", str(executable)], check=True)
         with tarfile.open(self.archive()) as archive:
             self.assertIn(executable.relative_to(self.app.parent).as_posix(), archive.getnames())

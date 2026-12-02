@@ -10,8 +10,8 @@ use crate::group_chat::{
     GroupChatStatus,
 };
 
-use super::types::RoutingError;
 use super::InboundMessageRouter;
+use super::types::RoutingError;
 
 impl InboundMessageRouter {
     /// Handle /groupchat command: dispatch to group chat orchestrator
@@ -31,7 +31,7 @@ impl InboundMessageRouter {
                 "🎭 Group chat is not enabled in this deployment / 本部署未启用群聊。\n\
                  Start an Aleph server with a chat provider configured to use it.",
             );
-            let _ = self.channel_registry.send(&msg.channel_id, reply).await;
+            let _ = self.send_inbound_reply(&msg.channel_id, reply).await;
             return Ok(());
         }
         if let Some(handled) = self.try_handle_group_chat(msg).await {
@@ -42,7 +42,7 @@ impl InboundMessageRouter {
                         msg.conversation_id.as_str(),
                         format!("Group chat error: {e}"),
                     );
-                    let _ = self.channel_registry.send(&msg.channel_id, error_msg).await;
+                    let _ = self.send_inbound_reply(&msg.channel_id, error_msg).await;
                     return Ok(());
                 }
             }
@@ -57,7 +57,7 @@ impl InboundMessageRouter {
              /groupchat mention <session_id> <message with @persona_id>\n\
              /groupchat end [session_id]",
         );
-        let _ = self.channel_registry.send(&msg.channel_id, usage_msg).await;
+        let _ = self.send_inbound_reply(&msg.channel_id, usage_msg).await;
         Ok(())
     }
 
@@ -251,7 +251,7 @@ impl InboundMessageRouter {
             session_id,
         );
         let outbound = OutboundMessage::text(&conversation_id, start_msg);
-        let _ = self.channel_registry.send(&msg.channel_id, outbound).await;
+        let _ = self.send_inbound_reply(&msg.channel_id, outbound).await;
 
         // Execute first round if initial_message is not empty
         if !initial_message.is_empty() {
@@ -268,7 +268,7 @@ impl InboundMessageRouter {
                         &conversation_id,
                         format!("Round execution failed: {e}"),
                     );
-                    let _ = self.channel_registry.send(&msg.channel_id, err_msg).await;
+                    let _ = self.send_inbound_reply(&msg.channel_id, err_msg).await;
                 }
             }
         }
@@ -340,7 +340,7 @@ impl InboundMessageRouter {
 
         // Send end notification
         let outbound = OutboundMessage::text(msg.conversation_id.as_str(), "🎭 Group chat ended.");
-        let _ = self.channel_registry.send(&msg.channel_id, outbound).await;
+        let _ = self.send_inbound_reply(&msg.channel_id, outbound).await;
 
         info!(
             subsystem = "group_chat",
@@ -404,7 +404,7 @@ impl InboundMessageRouter {
                 msg.conversation_id.as_str(),
                 format!("🎭 Group chat ended (max {max_rounds} rounds reached)."),
             );
-            let _ = self.channel_registry.send(&msg.channel_id, outbound).await;
+            let _ = self.send_inbound_reply(&msg.channel_id, outbound).await;
             return Ok(());
         }
 
@@ -422,7 +422,7 @@ impl InboundMessageRouter {
                     msg.conversation_id.as_str(),
                     format!("Round failed: {e}"),
                 );
-                let _ = self.channel_registry.send(&msg.channel_id, err_msg).await;
+                let _ = self.send_inbound_reply(&msg.channel_id, err_msg).await;
             }
         }
 
@@ -438,7 +438,7 @@ impl InboundMessageRouter {
         for gc_msg in messages {
             let text = format!("**[{}]**: {}", gc_msg.speaker.name(), gc_msg.content);
             let outbound = OutboundMessage::text(msg.conversation_id.as_str(), text);
-            if let Err(e) = self.channel_registry.send(&msg.channel_id, outbound).await {
+            if let Err(e) = self.send_inbound_reply(&msg.channel_id, outbound).await {
                 error!("Failed to send group chat message: {}", e);
             }
 
@@ -452,7 +452,7 @@ impl InboundMessageRouter {
                     gc_msg.dropped_targets.join(", ")
                 );
                 let outbound = OutboundMessage::text(msg.conversation_id.as_str(), note);
-                if let Err(e) = self.channel_registry.send(&msg.channel_id, outbound).await {
+                if let Err(e) = self.send_inbound_reply(&msg.channel_id, outbound).await {
                     error!("Failed to send group chat dropped-mention notice: {}", e);
                 }
             }

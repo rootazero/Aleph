@@ -29,6 +29,17 @@ pub trait ToolRegistry: Send + Sync {
         arguments: Value,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>>;
 
+    /// Run a builtin that owns asynchronous cancellation settlement.
+    fn execute_cancellable_tool(
+        &self,
+        _tool_name: &str,
+        _arguments: &Value,
+        _cancel: &tokio_util::sync::CancellationToken,
+    ) -> Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<Value>> + Send + '_>>>
+    {
+        None
+    }
+
     /// Execute a plugin tool only with an exact sealed canonical admission.
     /// Implementations that do not own controlled plugin runtimes reject by
     /// default; this hook is deliberately separate from ordinary dispatch.

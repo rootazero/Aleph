@@ -402,6 +402,7 @@ pub enum BoundStartReply {
 struct BridgeState {
     process: Option<BridgeProcess>,
     retired_mic: Option<Arc<BridgeGeneration>>,
+    owned_retirements: Option<Vec<Arc<BridgeGeneration>>>,
     gate: SpawnGate,
     disabled: bool,
 }
@@ -522,6 +523,10 @@ impl BridgeState {
             // The microphone entry gate forbids arming another generation
             // before this exact child is reaped, so there is at most one debt.
             self.retired_mic = Some(Arc::clone(&generation));
+        }
+        if let Some(retirements) = &mut self.owned_retirements {
+            retirements.retain(|old| !*old.reaped.borrow());
+            retirements.push(Arc::clone(&generation));
         }
         let (failure, charge_gate) = match reason {
             Retirement::StdoutClosed => (Some("helper stdout closed"), true),
@@ -852,11 +857,45 @@ impl SwiftBridge {
             state: Arc::new(Mutex::new(BridgeState {
                 process: None,
                 retired_mic: None,
+                owned_retirements: None,
                 gate: SpawnGate::new(5, Duration::from_mins(10)),
                 disabled: false,
             })),
             id_seq: AtomicU64::new(1),
         }
+    }
+
+    /// A bridge for a supervised Computer Use companion. The caller supplies
+    /// a verified helper path and awaits explicit teardown before exiting.
+    pub fn new_owned(binary_path: PathBuf) -> Self {
+        let bridge = Self::new(binary_path);
+        bridge
+            .state
+            .lock()
+            .expect("bridge state lock")
+            .owned_retirements = Some(Vec::new());
+        bridge
+    }
+
+    /// Permanently prevent further launches and wait for owned children.
+    pub async fn close_owned(&self) -> Result<()> {
+        let retirements = {
+            let mut state = self.state.lock().expect("bridge state lock");
+            if state.owned_retirements.is_none() {
+                return Err(DesktopError::BridgeFailed(
+                    "shared bridge cannot be closed".into(),
+                ));
+            }
+            state.disabled = true;
+            if let Some(generation) = state.process.as_ref().map(|p| Arc::clone(&p.generation)) {
+                state.retire(&generation, Retirement::BridgeDropped);
+            }
+            state.owned_retirements.clone().expect("owned bridge")
+        };
+        for generation in retirements {
+            generation.wait_reaped().await;
+        }
+        Ok(())
     }
 
     /// Return the exact root this client binds to each helper generation.
@@ -883,7 +922,7 @@ impl SwiftBridge {
     /// install the process into `self.state`; it returns the live
     /// [`BridgeProcess`] so the caller (`ensure_running`) can store it while
     /// still holding the state lock, closing the double-spawn race.
-    fn spawn_process(&self) -> Result<BridgeProcess> {
+    fn spawn_process(&self, owned: bool) -> Result<BridgeProcess> {
         let mut cmd = Command::new(&self.binary_path);
         if let Some(root) = &self.offline_speech_root {
             cmd.env(OFFLINE_SPEECH_ROOT_ENV, root);
@@ -899,20 +938,19 @@ impl SwiftBridge {
             // `script_exec::output_capped`.
             .kill_on_drop(true);
 
-        // Place the helper in its own process group so it inherits the
-        // parent's controlling terminal signals (SIGTERM/SIGKILL on
-        // aleph-server shutdown propagate cleanly). The Swift helper also
-        // polls getppid() and exits if it gets reparented to init (ppid=1).
+        // A standalone helper has its own process group. A privately owned
+        // helper joins the companion's group so Core can terminate the tree.
         #[cfg(unix)]
-        // SAFETY: the pre_exec closure only calls async-signal-safe syscalls
-        // (setpgid) and returns an error via io::Error, not panic.
-        unsafe {
-            cmd.pre_exec(|| {
-                if libc::setpgid(0, 0) == -1 {
-                    return Err(std::io::Error::last_os_error());
-                }
-                Ok(())
-            });
+        if !owned {
+            // SAFETY: pre_exec calls only the async-signal-safe setpgid.
+            unsafe {
+                cmd.pre_exec(|| {
+                    if libc::setpgid(0, 0) == -1 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
         }
 
         let mut child = cmd.spawn().map_err(|e| {
@@ -1094,7 +1132,7 @@ impl SwiftBridge {
                 )));
             }
         }
-        match self.spawn_process() {
+        match self.spawn_process(state.owned_retirements.is_some()) {
             Ok(process) => {
                 let generation = Arc::clone(&process.generation);
                 state.process = Some(process);
@@ -1221,6 +1259,14 @@ impl SwiftBridge {
             return result;
         }
         let mut generation = self.ensure_generation()?;
+        // A failed write may have delivered bytes. The Computer Use owner
+        // treats this as uncertain and never submits it to another helper.
+        let owned = self
+            .state
+            .lock()
+            .expect("bridge state lock")
+            .owned_retirements
+            .is_some();
         for retry in [false, true] {
             let line = encode(&request)?;
             let attempt = if retry {
@@ -1231,7 +1277,7 @@ impl SwiftBridge {
             match self.send(&generation, request.id, &line, attempt).await {
                 Ok(pending) => return Self::decode_reply(pending, timeout, method).await,
                 Err(err) => {
-                    if retry {
+                    if retry || owned {
                         return Err(err);
                     }
                     tracing::warn!(target: "bridge", "stdin write failed, will retry: {err}");

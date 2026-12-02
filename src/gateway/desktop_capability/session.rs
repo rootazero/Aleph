@@ -2,16 +2,18 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use aleph_protocol::desktop_bridge::methods::ax::AxMutation;
+use aleph_protocol::desktop_bridge::methods::ax::{AxMutation, AX_REFERENCE_TTL_SECS};
 use aleph_protocol::desktop_capability::{
     valid_request_id, DesktopActRequest, DesktopCommandError, DesktopDelivery, DesktopEffect,
     DesktopErrorCode, DesktopReceipt, DesktopReceiptState, DesktopSessionOpened, MAX_VALUE_BYTES,
 };
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
+use tokio::sync::{watch, Notify};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+use crate::capability::computer_use::ComputerUseCall;
 
 const SESSION_LIMIT: usize = 128;
 const ACTION_LIMIT: usize = 256;
@@ -31,6 +33,8 @@ struct SessionEntry {
     cancellation: CancellationToken,
     actions: HashMap<String, ActionEntry>,
     in_flight: Option<String>,
+    native_snapshot: Option<(Instant, ComputerUseCall)>,
+    snapshot_changed: Arc<Notify>,
 }
 
 struct ActionEntry {
@@ -96,15 +100,24 @@ impl SessionEntry {
 
 impl DesktopSessions {
     pub(super) fn open(&self, owner: &str) -> Result<DesktopSessionOpened, DesktopErrorCode> {
+        let mut expired_pins = Vec::new();
         let mut entries = self.0.lock().expect("desktop sessions poisoned");
         let now = Instant::now();
-        entries.retain(|_, entry| entry.retained_at(now));
+        entries.retain(|_, entry| {
+            if entry.retained_at(now) {
+                true
+            } else {
+                expired_pins.extend(entry.native_snapshot.take());
+                false
+            }
+        });
         if entries.len() >= SESSION_LIMIT {
             return Err(DesktopErrorCode::CapacityExceeded);
         }
         let id = Uuid::new_v4().to_string();
         let expires = now + SESSION_LIFETIME;
         let cancellation = CancellationToken::new();
+        let snapshot_changed = Arc::new(Notify::new());
         entries.insert(
             id.clone(),
             SessionEntry {
@@ -114,6 +127,8 @@ impl DesktopSessions {
                 cancellation: cancellation.clone(),
                 actions: HashMap::new(),
                 in_flight: None,
+                native_snapshot: None,
+                snapshot_changed: Arc::clone(&snapshot_changed),
             },
         );
         let authority = Arc::downgrade(&self.0);
@@ -122,6 +137,7 @@ impl DesktopSessions {
             id.clone(),
             expires,
             cancellation,
+            snapshot_changed,
         ));
         let expires_at = chrono::Utc::now() + SESSION_LIFETIME;
         Ok(DesktopSessionOpened {
@@ -160,6 +176,9 @@ impl DesktopSessions {
         }
         entry.settle_elapsed_action(now);
         entry.cancellation.cancel();
+        let snapshot = entry.native_snapshot.take();
+        drop(entries);
+        drop(snapshot);
         Ok(())
     }
 
@@ -263,43 +282,95 @@ async fn reclaim_session(
     id: String,
     expires: Instant,
     cancellation: CancellationToken,
+    snapshot_changed: Arc<Notify>,
 ) {
-    tokio::select! {
-        _ = tokio::time::sleep_until(expires) => cancellation.cancel(),
-        () = cancellation.cancelled() => {}
-    }
-    let remove_at = authority.upgrade().and_then(|authority| {
-        let entries = authority.lock().expect("desktop sessions poisoned");
-        entries
-            .get(&id)
-            .map(|entry| entry.ended_at() + RECEIPT_LIFETIME)
-    });
-    if let Some(remove_at) = remove_at {
-        tokio::time::sleep_until(remove_at).await;
-        if let Some(authority) = authority.upgrade() {
-            authority
-                .lock()
-                .expect("desktop sessions poisoned")
-                .remove(&id);
+    let remove_at = loop {
+        let Some(book) = authority.upgrade() else {
+            return;
+        };
+        let (deadline, released, remove_at) = {
+            let mut entries = book.lock().expect("desktop sessions poisoned");
+            let Some(entry) = entries.get_mut(&id) else {
+                return;
+            };
+            let now = Instant::now();
+            let ended = cancellation.is_cancelled() || !entry.active_at(now);
+            let released = if ended
+                || entry
+                    .native_snapshot
+                    .as_ref()
+                    .is_some_and(|(until, _)| now >= *until)
+            {
+                entry.native_snapshot.take()
+            } else {
+                None
+            };
+            let deadline = entry
+                .native_snapshot
+                .as_ref()
+                .map_or(expires, |(until, _)| expires.min(*until));
+            (
+                deadline,
+                released,
+                ended.then(|| entry.ended_at() + RECEIPT_LIFETIME),
+            )
+        };
+        drop(released);
+        drop(book);
+        if let Some(remove_at) = remove_at {
+            cancellation.cancel();
+            break remove_at;
         }
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => {},
+            _ = snapshot_changed.notified() => {},
+            _ = cancellation.cancelled() => {},
+        }
+    };
+    tokio::time::sleep_until(remove_at).await;
+    if let Some(authority) = authority.upgrade() {
+        let removed = authority
+            .lock()
+            .expect("desktop sessions poisoned")
+            .remove(&id);
+        drop(removed);
     }
 }
 
 impl DesktopSession {
-    /// Run a short synchronous operation serialized with close and submission.
-    pub(super) fn with_active<T>(&self, f: impl FnOnce() -> T) -> Result<T, DesktopErrorCode> {
+    /// Keep a generation warm while the session has unexpired native references.
+    pub(super) fn publish_snapshot<T, E>(
+        &self,
+        call: Option<ComputerUseCall>,
+        publish: impl FnOnce() -> Result<T, E>,
+    ) -> Result<Result<T, E>, DesktopErrorCode> {
         let authority = self
             .authority
             .upgrade()
             .ok_or(DesktopErrorCode::SessionUnavailable)?;
-        let entries = authority.lock().expect("desktop sessions poisoned");
+        let mut entries = authority.lock().expect("desktop sessions poisoned");
         let entry = entries
-            .get(&self.id)
+            .get_mut(&self.id)
             .ok_or(DesktopErrorCode::SessionUnavailable)?;
         if !entry.active_at(Instant::now()) {
             return Err(DesktopErrorCode::SessionUnavailable);
         }
-        Ok(f())
+        let published = publish();
+        let mut call = call;
+        let prior = if published.is_ok() {
+            call.take().and_then(|call| {
+                entry.snapshot_changed.notify_one();
+                entry.native_snapshot.replace((
+                    Instant::now() + Duration::from_secs(AX_REFERENCE_TTL_SECS),
+                    call,
+                ))
+            })
+        } else {
+            None
+        };
+        drop(entries);
+        drop(prior);
+        Ok(published)
     }
 }
 

@@ -166,7 +166,9 @@ pub enum BrowserError {
     /// running and has no finalized receipt waiting — a plain fact, not a
     /// transport failure. Carries the tab id (or recording id) that was asked
     /// about.
-    #[error("no recording in progress for '{0}' — browser_record{{action:\"status\"}} lists what IS running")]
+    #[error(
+        "no recording in progress for '{0}' — browser_record{{action:\"status\"}} lists what IS running"
+    )]
     NoActiveRecording(String),
 
     /// A `switch_engine` to the engine that is already running. Refused rather
@@ -287,6 +289,17 @@ pub enum BrowserError {
     )]
     EffectNotDelivered { verb: &'static str, detail: String },
 
+    /// Browser execution responded with an observed failure from another process.
+    #[error("{detail}")]
+    ProviderFailure {
+        class: BrowserFailureClass,
+        detail: String,
+    },
+
+    /// The IPC boundary lost the answer after the operation may have run.
+    #[error("the browser operation may have run before the provider response was lost")]
+    ProviderOutcomeUnknown,
+
     /// The engine answered the CDP call with a protocol error.
     ///
     /// Verbatim, both halves: the code is what a reader looks up against the
@@ -311,6 +324,60 @@ pub enum BrowserError {
         code: i64,
         message: String,
     },
+}
+
+/// Stable classes for native and remote browser failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BrowserFailureClass {
+    NavigateBlocked,
+    StaleRef,
+    TabGone,
+    EngineBusy,
+    UnsupportedByEngine,
+    WaitTimeout,
+    SelectorMiss,
+    HumanHasControl,
+    Transport,
+    EffectNotDelivered,
+    Unknown,
+}
+
+impl BrowserError {
+    pub fn failure_class(&self) -> BrowserFailureClass {
+        use BrowserFailureClass as Class;
+        match self {
+            Self::LaunchFailed { .. }
+            | Self::AttachFailed(_)
+            | Self::ChromeMcpTransport(_)
+            | Self::Io(_)
+            | Self::EngineFailure { .. }
+            | Self::Cdp { .. } => Class::Transport,
+            Self::TabNotFound(_) => Class::SelectorMiss,
+            Self::TabGone { .. } => Class::TabGone,
+            Self::NavigationFailed(_) => Class::NavigateBlocked,
+            Self::HumanHasControl { .. } => Class::HumanHasControl,
+            Self::Timeout(_) => Class::WaitTimeout,
+            Self::EngineBusy { .. } => Class::EngineBusy,
+            Self::UnsupportedByEngine { .. } => Class::UnsupportedByEngine,
+            Self::StaleRef { .. } => Class::StaleRef,
+            Self::EffectNotDelivered { .. } => Class::EffectNotDelivered,
+            Self::ProviderFailure { class, .. } => *class,
+            Self::ActionFailed(_)
+            | Self::ChromiumNotFound
+            | Self::EngineUnavailable { .. }
+            | Self::ScreenshotFailed(_)
+            | Self::ChromeMcpError(_)
+            | Self::PlaywrightCliError(_)
+            | Self::PlaywrightCliNotInstalled
+            | Self::NoSession(_)
+            | Self::NoActiveRecording(_)
+            | Self::AlreadyOnEngine { .. }
+            | Self::ProfileNotFound(_)
+            | Self::EngineMismatch { .. }
+            | Self::ProviderOutcomeUnknown => Class::Unknown,
+        }
+    }
 }
 
 /// The sentence for [`BrowserError::TabGone`]. Names the tab and, when we

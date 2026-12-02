@@ -226,12 +226,15 @@ mod tests {
                 .contains("lettranscripts=crate::extension::hooks::current_transcript_source();"),
             "{rel}: dispatch reads the source into `transcripts` before it spawns the harness"
         );
-        // The CAPTURED value, not merely a call: `with_transcript_source(None, ..)`
-        // would keep the call and lose the source.
+        // The source must enclose the attempt scope and the actual harness run.
+        // Passing `None` or moving the run outside either scope loses provenance.
         let spawned = squash(&code[open..close]);
         assert!(
-            spawned.contains("with_transcript_source(transcripts,harness.run("),
-            "{rel}: the captured source is re-scoped around the spawned harness run"
+            spawned.contains(concat!(
+                "with_transcript_source(transcripts,",
+                "CHAT_RUN_ATTEMPT.scope(chat_attempt,harness.run("
+            )),
+            "{rel}: the captured source encloses the scoped harness run"
         );
     }
 }

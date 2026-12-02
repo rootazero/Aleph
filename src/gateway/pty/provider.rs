@@ -14,10 +14,10 @@ use aleph_protocol::terminal_provider::{
     Generation, HostFrame, ProviderEvent, ProviderFailure, ProviderFrame, ProviderOperation,
     ProviderReply, ProviderRequest, RequestId, TERMINAL_PROVIDER_PROTOCOL,
 };
-use aleph_terminal_provider_ipc::{read_frame, write_frame, MAX_IN_FLIGHT};
+use aleph_terminal_provider_ipc::{MAX_IN_FLIGHT, read_frame, write_frame};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite};
 use tokio::process::{Child, Command};
-use tokio::sync::{mpsc, oneshot, watch, Notify, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::{self, Instant};
 use tokio_util::sync::CancellationToken;
@@ -73,7 +73,9 @@ pub(crate) enum TerminalProviderError {
     Rejected(ProviderFailure),
     #[error("terminal provider connection: {0}")]
     Connection(String),
-    #[error("terminal provider request {id:?} in generation {generation} has an unknown outcome: {detail}")]
+    #[error(
+        "terminal provider request {id:?} in generation {generation} has an unknown outcome: {detail}"
+    )]
     UnknownOutcome {
         generation: u64,
         id: RequestId,
@@ -304,7 +306,7 @@ impl TerminalProviderRuntime {
                     return Ok(SpawnAdmission::IdleStop(
                         generation,
                         active.finished.clone(),
-                    ))
+                    ));
                 }
             }
             state.idle_stopping = false;
@@ -969,9 +971,13 @@ impl Instance {
             CleanupEvidence::ReclaimedCrash { status }
         } else {
             let detail = if stop_received {
-                format!("guardian exited unsuccessfully ({status}) after Stopped; managed cleanup is unconfirmed")
+                format!(
+                    "guardian exited unsuccessfully ({status}) after Stopped; managed cleanup is unconfirmed"
+                )
             } else {
-                format!("child exited ({status}); managed cleanup is unconfirmed without Stopped: {error}")
+                format!(
+                    "child exited ({status}); managed cleanup is unconfirmed without Stopped: {error}"
+                )
             };
             CleanupEvidence::Unconfirmed(residual(self.generation, detail))
         };
@@ -1124,7 +1130,7 @@ fn launch(
 
 // Keep credentials out of the environment from which both the native
 // provider and its default shell derive their platform settings.
-const BASELINE_ENV: &[&str] = &[
+pub(crate) const BASELINE_ENV: &[&str] = &[
     "PATH",
     "HOME",
     "USER",
@@ -1445,12 +1451,12 @@ async fn read_responses(
                         .stop_started
                         .load(std::sync::atomic::Ordering::Acquire) =>
             {
-                return Ok(())
+                return Ok(());
             }
             _ => {
                 return Err(TerminalProviderError::Connection(
                     "unexpected provider frame or generation".into(),
-                ))
+                ));
             }
         }
     }

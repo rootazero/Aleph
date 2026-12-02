@@ -244,25 +244,12 @@ pub async fn handle_get(request: JsonRpcRequest, config: Arc<RwLock<Config>>) ->
     }
 }
 
-/// Update browser configuration
-///
-/// The response reports, per group, whether the change is already in force or
-/// waits on a restart — and the SSRF verdict is *verified*, not declared. That
-/// is `crate::config::live_apply::classify_verified`'s rule applied to a
-/// handle that module does not own: the SSRF policy hot-applies only when a
-/// `ProfileManager` has published itself
-/// ([`crate::browser::manager::apply_policy_live`]), and in a process where
-/// none has, answering "live" would be exactly the silent failure that rule
-/// exists to prevent.
-///
-/// The remaining fields are not lumped in with it: profile drivers and the
-/// Playwright CLI settings are captured by `ProfileManager` at construction, so
-/// they are honestly `Restart` and are reported as such beside the one group
-/// that is not.
+/// Persist browser settings and report whether the active provider applied them.
 pub async fn handle_update(
     request: JsonRpcRequest,
     config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
+    provider: Option<crate::gateway::browser_provider::BrowserProviderRuntime>,
 ) -> JsonRpcResponse {
     let params = match request.params {
         Some(p) => p,
@@ -282,7 +269,7 @@ pub async fn handle_update(
         }
     };
 
-    let (effective, policy) = {
+    let (effective, apply) = {
         let mut cfg = config.write().await;
 
         // Mutate a CLONE, not `cfg.general.browser` directly. `cfg` is the
@@ -400,6 +387,16 @@ pub async fn handle_update(
         let previous = cfg.general.browser.clone();
         cfg.general.browser = browser.clone();
 
+        let desired = provider.as_ref().map(|runtime| {
+            let mut desired = crate::gateway::browser_provider::BrowserProviderDesired::from_config(&cfg);
+            desired.settings = browser.clone();
+            runtime.preflight(&desired).map(|()| desired)
+        }).transpose();
+        let desired = match desired {
+            Ok(desired) => desired,
+            Err(error) => return JsonRpcResponse::error(request.id, INVALID_PARAMS, error.to_string()),
+        };
+
         // Save to disk — use precise path to avoid overwriting other general settings
         if let Err(e) = cfg.save_incremental(&["general.browser"]) {
             cfg.general.browser = previous;
@@ -410,19 +407,15 @@ pub async fn handle_update(
             );
         }
 
-        let effective = snapshot(&cfg.general.browser);
-        let policy = cfg.general.browser.policy.clone();
-        (effective, policy)
+        let apply = provider.as_ref().zip(desired).map(|(runtime, desired)| runtime.submit_reconcile(desired));
+        (snapshot(&cfg.general.browser), apply)
     };
-
-    // Push the SSRF policy onto the manager the daemon actually serves browser
-    // tools from. Persisting alone left the running guard on its boot-time
-    // policy while this response reported the change as done.
-    let ssrf_impact = if crate::browser::manager::apply_policy_live(policy) {
-        ReloadImpact::Live
-    } else {
-        ReloadImpact::Restart
+    let receipt = match apply {
+        Some(apply) => apply.wait().await,
+        None => None,
     };
+    let applied = receipt.as_ref().is_some_and(|receipt| receipt.applied);
+    let impact = if applied { ReloadImpact::Live } else { ReloadImpact::Restart };
 
     // Broadcast change event — carrying what landed, not what was asked for.
     let event = GatewayEvent::ConfigChanged(ConfigChangedEvent {
@@ -436,15 +429,15 @@ pub async fn handle_update(
     // overall verdict is the strongest one — the operator has to satisfy all
     // of them — and the per-field verdicts stay visible under `by_field` so a
     // reader can still see which part was hot-applied.
-    let kind = ReloadImpact::strongest([ssrf_impact, ReloadImpact::Restart, ReloadImpact::Restart]);
+    let kind = impact;
     let mut reload_impact = kind.wire(kind.user_hint_zh());
     if let Some(obj) = reload_impact.as_object_mut() {
         obj.insert(
             "by_field".to_string(),
             serde_json::json!({
-                "ssrf_policy": ssrf_impact,
-                "profile_drivers": ReloadImpact::Restart,
-                "playwright_cli": ReloadImpact::Restart,
+                "ssrf_policy": impact,
+                "profile_drivers": impact,
+                "playwright_cli": impact,
             }),
         );
     }
@@ -455,6 +448,13 @@ pub async fn handle_update(
             "success": true,
             "reload_impact": reload_impact,
             "headless_shadowed_by": effective.headless_shadowed_by,
+            "provider": receipt.map(|receipt| serde_json::json!({
+                "persisted": receipt.persisted,
+                "applied": receipt.applied,
+                "generation": receipt.snapshot.generation,
+                "config_revision": receipt.snapshot.config_revision,
+                "error": receipt.error.map(|error| error.to_string()),
+            })),
         }),
     )
 }
@@ -493,7 +493,7 @@ mod tests {
 
     async fn update(config: &Arc<RwLock<Config>>, params: serde_json::Value) -> JsonRpcResponse {
         let request = JsonRpcRequest::with_id("browser_config.update", Some(params), json!(1));
-        handle_update(request, Arc::clone(config), make_event_bus()).await
+        handle_update(request, Arc::clone(config), make_event_bus(), None).await
     }
 
     async fn get(config: &Arc<RwLock<Config>>) -> serde_json::Value {

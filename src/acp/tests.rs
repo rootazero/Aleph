@@ -278,6 +278,7 @@ fn acp_error_is_std_error() {
 #[test]
 fn session_state_serde_all_variants() {
     for (state, expected) in [
+        (AcpSessionState::Dormant, "\"dormant\""),
         (AcpSessionState::Idle, "\"idle\""),
         (AcpSessionState::Busy, "\"busy\""),
         (AcpSessionState::Error, "\"error\""),

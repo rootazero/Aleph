@@ -91,11 +91,13 @@ pub async fn run_timer_loop<C: Clock>(
     );
 
     loop {
-        tokio::time::sleep(tokio::time::Duration::from_secs(interval_secs)).await;
-
-        if state.is_shutdown() {
-            info!("cron timer loop: shutdown requested, exiting");
-            break;
+        tokio::select! {
+            biased;
+            () = state.shutdown_requested() => {
+                info!("cron timer loop: shutdown requested, exiting");
+                break;
+            }
+            () = tokio::time::sleep(tokio::time::Duration::from_secs(interval_secs)) => {}
         }
 
         if let Err(e) = on_timer_tick(
@@ -278,7 +280,24 @@ mod tests {
     use crate::tasks::cron::service::ops::add_job;
     use crate::tasks::cron::store::CronStore;
     use crate::tasks::shared::clock::testing::FakeClock;
+    use std::time::Duration;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn shutdown_wakes_the_sleeping_timer_without_dispatching_due_jobs() {
+        let (state, _dir) = state_with_due_jobs(&["job"]).await;
+        let executor: JobExecutorFn =
+            Arc::new(|_| Box::pin(async { panic!("unexpected cron job") }));
+        let mut timer = Box::pin(run_timer_loop(state.clone(), executor, None, None));
+        assert!(futures::poll!(&mut timer).is_pending());
+
+        state.request_shutdown();
+
+        tokio::time::timeout(Duration::from_millis(250), timer)
+            .await
+            .expect("shutdown must wake an idle timer");
+        assert_eq!(state.last_tick_at_ms(), 0);
+    }
 
     fn ok_result(snapshot: &JobSnapshot) -> ExecutionResult {
         ExecutionResult {

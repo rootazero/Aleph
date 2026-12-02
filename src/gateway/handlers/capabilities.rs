@@ -54,6 +54,14 @@ async fn describe_mounted(
                 schema: crate::memory::runtime::graph_recompute_status_schema(),
             });
         }
+        if let Some((descriptor, status)) = facade.describe_browser_provider(&scope) {
+            let mut descriptor = wire_descriptor(&descriptor);
+            descriptor["provider_status"] = json!(status);
+            descriptions.push(CapabilityDescription {
+                descriptor,
+                schema: json!(schemars::schema_for!(crate::gateway::browser_provider::BrowserProviderSnapshot)),
+            });
+        }
         host.describe_channels(&scope).await.map(|(cursor, rows)| {
             descriptions.extend(rows.into_iter().map(|row| {
                 let mut descriptor = wire_descriptor(&row.descriptor);
@@ -66,7 +74,19 @@ async fn describe_mounted(
             cursor.0
         })
     };
-    encode_descriptions(id, cursor, descriptions, channel_cursor)
+    let mut response = encode_descriptions(id, cursor, descriptions, channel_cursor);
+    if !crate::gateway::caller_identity::caller_is_member()
+        && scope
+            .namespace
+            .as_deref()
+            .is_none_or(|namespace| namespace == crate::capability::backend::TOOL_NAMESPACE)
+    {
+        let status = crate::config::live_apply::computer_use_runtime_projection();
+        if let Some(result) = response.result.as_mut().filter(|_| !status.is_null()) {
+            result["computer_use_provider"] = status;
+        }
+    }
+    response
 }
 
 fn special_descriptions(

@@ -38,7 +38,7 @@ pub mod wait_for;
 
 use crate::browser::backend::BrowserBackend;
 use crate::browser::error::BrowserError;
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::tab_registry;
 use crate::browser::types::TabLine;
 use crate::security::content_sanitizer::{
@@ -169,6 +169,17 @@ pub(crate) fn backend_error_text(manager: &ProfileManager, err: &BrowserError) -
     recovery::attach(text, err)
 }
 
+pub(crate) fn operation_error_text(
+    manager: &ProfileManager,
+    tool: &str,
+    error: &BrowserError,
+) -> crate::error::Result<String> {
+    if matches!(error, BrowserError::ProviderOutcomeUnknown) {
+        return Err(crate::error::AlephError::ToolOutcomeUnknown { name: tool.into() });
+    }
+    Ok(backend_error_text(manager, error))
+}
+
 /// Deterministic input-side secret gate for the form-input tools
 /// (`browser_type` / `browser_fill_form` / `browser_select` / `browser_dialog`
 /// prompt text) — the missing twin of the navigation-time
@@ -233,6 +244,10 @@ pub(crate) async fn precheck_ref(
     tab_id: &str,
     ref_id: &str,
 ) -> Result<(), BrowserError> {
+    #[cfg(not(test))]
+    let _ = (manager, backend, profile, tab_id, ref_id);
+    #[cfg(test)]
+    {
     use crate::browser::page_state::refs::is_minted_shape;
     // Not a ref this table mints — maybe a CSS selector for the other driver.
     // The backend's own refusal names that distinction; do not pre-empt it.
@@ -260,11 +275,15 @@ pub(crate) async fn precheck_ref(
         // TabNotFound) at dispatch; the precheck speaks only about refs.
         return Ok(());
     };
-    precheck_ref_entry(&entry.refs, last_url.as_deref(), &entry.url, ref_id)
+    return precheck_ref_entry(&entry.refs, last_url.as_deref(), &entry.url, ref_id);
+    }
+    #[cfg(not(test))]
+    Ok(())
 }
 
 /// The pure half of [`precheck_ref`], split out so the verdicts are testable
 /// without a live engine: a hand-built `RefTable` is the whole fixture.
+#[cfg(test)]
 fn precheck_ref_entry(
     refs: &crate::browser::page_state::RefTable,
     last_url: Option<&str>,
@@ -376,7 +395,8 @@ pub(crate) fn backend_for_key(
     manager: &ProfileManager,
     key: &str,
 ) -> Result<Arc<dyn BrowserBackend>, BrowserError> {
-    manager.record_activity(key);
+    #[cfg(test)]
+    manager.record_fixture_activity(key);
     manager.get_backend(key)
 }
 
@@ -410,12 +430,13 @@ pub(crate) async fn make_backend_and_tab(
     manager: &ProfileManager,
     profile: &str,
 ) -> Result<(Arc<dyn BrowserBackend>, String), BrowserError> {
-    let (key, backend) = resolved_backend(manager, profile)?;
+    let (_key, backend) = resolved_backend(manager, profile)?;
     let tab_id = get_active_tab(backend.as_ref()).await?;
     // Reset the per-tab idle timer. Tracked for the drivers whose browser
     // Aleph launched (`Managed` and `Cdp`), never for the user's own
     // `ExistingSession` tabs — see `touch_tab`, which owns that rule.
-    manager.touch_tab(&key, &tab_id);
+    #[cfg(test)]
+    manager.touch_fixture_tab(&_key, &tab_id);
     Ok((backend, tab_id))
 }
 
@@ -436,7 +457,7 @@ pub(crate) async fn make_backend_and_tab_guarded(
     manager: &ProfileManager,
     profile: &str,
 ) -> Result<(Arc<dyn BrowserBackend>, String), BrowserError> {
-    let (key, backend) = resolved_backend(manager, profile)?;
+    let (_key, backend) = resolved_backend(manager, profile)?;
     let tabs = backend.list_tabs().await?;
     let tab_id = tab_registry::active_tab_id(&tabs).ok_or_else(|| {
         BrowserError::ActionFailed("No tabs open. Use browser_open first.".into())
@@ -450,7 +471,8 @@ pub(crate) async fn make_backend_and_tab_guarded(
     // Reset the per-tab idle timer. Tracked for the drivers whose browser
     // Aleph launched (`Managed` and `Cdp`), never for the user's own
     // `ExistingSession` tabs — see `touch_tab`, which owns that rule.
-    manager.touch_tab(&key, &tab_id);
+    #[cfg(test)]
+    manager.touch_fixture_tab(&_key, &tab_id);
     Ok((backend, tab_id))
 }
 

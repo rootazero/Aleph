@@ -107,7 +107,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
     /// requires. `execute()`'s safety net, which stamps text other producers
     /// put in a request, calls `Self::stamp_slash_mode_unattested` instead.
     pub async fn stamp_slash_mode(&self, input: &str, metadata: &mut HashMap<String, String>) {
-        self.stamp_slash_mode_in_workspace(input, metadata, None)
+        self.stamp_slash_mode_in_workspace(input, metadata, None, "main")
             .await;
     }
 
@@ -116,8 +116,12 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         input: &str,
         metadata: &mut HashMap<String, String>,
         workspace: Option<&std::path::Path>,
+        agent: &str,
     ) {
-        if self.stamp_mode(input, metadata, workspace).await {
+        if self
+            .stamp_mode(input, metadata, workspace, Some(agent))
+            .await
+        {
             super::slash_skill_scope::mark_typed(metadata);
         }
     }
@@ -132,7 +136,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         metadata: &mut HashMap<String, String>,
         workspace: Option<&std::path::Path>,
     ) {
-        self.stamp_mode(input, metadata, workspace).await;
+        self.stamp_mode(input, metadata, workspace, None).await;
     }
 
     /// Stamp `/btw` and the slash mode; `true` when this call stamped the
@@ -142,6 +146,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         input: &str,
         metadata: &mut HashMap<String, String>,
         workspace: Option<&std::path::Path>,
+        typed_agent: Option<&str>,
     ) -> bool {
         // Side questions first: they are resolved without the command parser,
         // and they must be stamped even when the parser cell is empty.
@@ -149,7 +154,10 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         if metadata.contains_key(crate::gateway::inbound_router::SLASH_COMMAND_MODE_KEY) {
             return false;
         }
-        let Some(mode_json) = self.try_resolve_slash_command(input, workspace).await else {
+        let Some(mode_json) = self
+            .try_resolve_slash_command(input, workspace, typed_agent)
+            .await
+        else {
             return false;
         };
         metadata.insert(
@@ -184,6 +192,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         &self,
         input: &str,
         workspace: Option<&std::path::Path>,
+        typed_agent: Option<&str>,
     ) -> Option<String> {
         let trimmed = input.trim();
         if !trimmed.starts_with('/') {
@@ -191,7 +200,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         }
 
         let parser = self.command_parser.read().await.clone()?;
-        let parsed = parser.parse_in_workspace(trimmed, workspace).await?;
+        let parsed = match parser.parse_in_workspace(trimmed, workspace).await {
+            Some(parsed) => parsed,
+            None => {
+                parser
+                    .resolve_provider_skill(trimmed, workspace, typed_agent?)
+                    .await?
+            }
+        };
 
         let mode_json = crate::gateway::inbound_router::serialize_parsed_command(&parsed)?;
         info!(
@@ -269,19 +285,27 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
 
             "skill" => {
                 let skill_name = mode["display_name"].as_str().unwrap_or("skill");
-                // A `/<skill>` invocation IS a use, and this is the one place
-                // both faces reach it: the channel router and the Panel/CLI
-                // resolver both land here with the same serialized mode. The
-                // `skill_read` tool records its own uses, but a skill invoked
-                // only by slash command need never touch that tool, so without
-                // this it aged into `stale` while being used daily, and the
-                // dream pipeline's co-occurrence miner never saw it at all.
-                if let Some(id) = mode["skill_id"].as_str().filter(|s| !s.is_empty()) {
-                    if let Some(mgr) = crate::extension::try_extension_manager() {
-                        mgr.skill_system()
-                            .record_use(&crate::domain::skill::SkillId::from(id))
-                            .await;
-                    }
+                if mode.get("provider_selection").is_some()
+                    && mode
+                        .get("provider_admitted")
+                        .and_then(serde_json::Value::as_bool)
+                        != Some(true)
+                {
+                    return Err(ExecutionError::Failed(format!(
+                        "Skill '{skill_name}' changed or is unavailable"
+                    )));
+                }
+                // Provider selections recorded use from the admitted manifest.
+                // Retain the legacy usage path for registered commands.
+                let legacy_id = mode["skill_id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && mode.get("provider_selection").is_none());
+                if let (Some(id), Some(mgr)) =
+                    (legacy_id, crate::extension::try_extension_manager())
+                {
+                    mgr.skill_system()
+                        .record_use(&crate::domain::skill::SkillId::from(id))
+                        .await;
                 }
                 // Fall through to the full agent loop: there is no
                 // deterministic "run the skill" step to take here. A SKILL's

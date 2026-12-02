@@ -727,7 +727,9 @@ impl PtyManager {
                         };
                         data["provider_generation"] = generation.into();
                         if self.frame_admits(PTY_SCREEN_TOPIC, Some(&data)) {
-                            self.emit(PTY_SCREEN_TOPIC, data);
+                            let _ = self
+                                .bus
+                                .publish_json(&TopicEvent::new(PTY_SCREEN_TOPIC, data));
                         }
                     }
                     ProviderEvent::Exit { exit_code, screen } => {
@@ -860,11 +862,10 @@ impl PtyManager {
         if let Some(source) = self.source.upgrade() {
             source.withdraw_session_deferred(id).flush();
         }
-        self.emit(PTY_EXIT_TOPIC, json!({"session_id": id, "exit_code": code.unwrap_or(0), "provider_generation": generation}));
-    }
-
-    fn emit(&self, topic: &str, data: Value) {
-        let _ = self.bus.publish_json(&TopicEvent::new(topic, data));
+        let _ = self.bus.publish_json(&TopicEvent::new(
+            PTY_EXIT_TOPIC,
+            json!({"session_id": id, "exit_code": code.unwrap_or(0), "provider_generation": generation}),
+        ));
     }
 }
 

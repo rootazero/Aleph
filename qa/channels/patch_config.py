@@ -23,6 +23,8 @@ Four channel blocks, each carrying a distinct claim:
 import argparse
 import re
 
+from feishu_fixture import ENCRYPT_KEY
+
 p = argparse.ArgumentParser()
 p.add_argument("path")
 p.add_argument("--gateway-port", required=True)
@@ -31,11 +33,8 @@ p.add_argument("--lark-port", required=True)
 p.add_argument("--feishu-webhook-port", required=True)
 p.add_argument("--feishu-webhook-path", default="/feishu/events")
 p.add_argument("--feishu-token", default="qa-feishu-verification-token")
-# `validate()` demands an encrypt_key in webhook mode, but `resolve_payload`
-# only *uses* it when the body carries an `encrypt` field — so a plaintext
-# event still goes through, and the fixture does not have to implement Lark's
-# AES envelope to exercise the inbound path.
-p.add_argument("--feishu-encrypt-key", default="qa-feishu-encrypt-key-0123456789")
+p.add_argument("--ordinary-feishu", action="store_true")
+p.add_argument("--feishu-encrypt-key", default=ENCRYPT_KEY)
 # Phase 3 only. `Ask` in `[policies.tool_permissions]` routes through the very
 # same confirmation gate as `confirm_tools` (see `ScopedToolService`), so one
 # override turns the mock provider's existing `file_read` call into a parked
@@ -147,7 +146,7 @@ require_mention = false
 # Streaming ON so the run exercises `FeishuEventEmitter`. With it off the
 # reply still goes out (plain ReplyEmitter -> channel -> MessageOps) and the
 # emitter's reachability is unobservable — which is how it stayed broken.
-streaming = true
+streaming = {str(not args.ordinary_feishu).lower()}
 typing_indicator = false
 permission_level = "config"
 

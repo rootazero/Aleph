@@ -402,7 +402,8 @@ pub(in crate::commands::start) async fn initialize_channels(
     let channel_registry = {
         let registry = ChannelRegistry::new()
             .with_send_retry_policy(send_retry)
-            .with_webhook_ownership(ownership);
+            .with_webhook_ownership(ownership)
+            .with_feishu_source(app_config_arc.clone(), vault.clone(), policy.clone());
         let registry = match &delivery_store {
             Some(store) => registry.with_delivery_store(store.clone()),
             None => registry,
@@ -480,8 +481,25 @@ pub(in crate::commands::start) async fn initialize_channels(
         );
     }
 
+    let feishu_ids: Vec<_> = instances.iter().filter(|inst| inst.channel_type == "feishu")
+        .map(|inst| alephcore::gateway::channel::ChannelId::new(&inst.id)).collect();
+    let feishu_outbox = channel_registry.prepare_feishu_outbox(&feishu_ids);
+    if let Err(error) = &feishu_outbox {
+        tracing::error!(%error, "Could not install Feishu outbox policy");
+    }
     for inst in &instances {
         let disabled = ChannelInstanceConfig::is_explicitly_disabled(&inst.config);
+        if inst.channel_type == "feishu" {
+            if feishu_outbox.is_ok() {
+                let id = alephcore::gateway::channel::ChannelId::new(&inst.id);
+                let mut config = inst.config.clone();
+                inject_channel_secrets(&inst.id, &mut config, &vault);
+                if let Err(error) = channel_registry.register_feishu(&id, config, !disabled).await {
+                    tracing::warn!(channel = %id, %error, "Could not publish configured Feishu");
+                }
+            }
+            continue;
+        }
         if inst.channel_type == "webhook" {
             let id = alephcore::gateway::channel::ChannelId::new(&inst.id);
             let mut config = inst.config.clone();

@@ -141,7 +141,7 @@ impl BuiltinToolRegistry {
             CodeCheckTool::new()
         };
         // NOTE: also needs the browser driver's config, which is built further
-        // down; `with_playwright_config` is applied there rather than here.
+        // down; `with_browser_provider` is applied there rather than here.
         let pdf_generate_tool = if let Some(ref tc) = config.tool_context {
             PdfGenerateTool::new().with_tool_context(Arc::clone(tc))
         } else {
@@ -320,18 +320,7 @@ impl BuiltinToolRegistry {
             mcp: config.hub_mcp_handle.clone(),
         };
 
-        // Build platform-specific DesktopPlatform.
-        //
-        // NOT an R1 violation, despite naming a platform crate here: this is the
-        // dependency-injection composition root (P4 — "constructor injection"). `src`
-        // depends only on the `aleph_desktop::DesktopPlatform` capability trait;
-        // the actual platform-API calls (AppKit / windows-rs / …) live entirely
-        // inside the `aleph_desktop_{macos,linux,windows}` crates behind that
-        // trait object. Selecting the concrete impl at the startup composition
-        // root is exactly where a DI seam is supposed to bind a trait to its
-        // implementation — moving this construction behind an IPC boundary would
-        // add a transport layer for in-process capabilities with no R1 benefit.
-        // (Evaluated 2026-07-20; keep as-is.)
+        // System, PIM and attachment processing use their own platform path.
         let desktop_platform: Arc<dyn aleph_desktop::DesktopPlatform> = {
             #[cfg(target_os = "macos")]
             {
@@ -349,27 +338,27 @@ impl BuiltinToolRegistry {
             }
         };
 
-        // Desktop tool — platform-native desktop/screen capability, plus a
-        // vision bridge so `screenshot {describe:true}` yields an OCR text
-        // layer (offline, platform-native) for text-only models. The bridge's
-        // pipeline starts with the platform OCR provider; registering a
-        // multimodal provider later lights up the scene-`description` layer
-        // with no change here.
-        let vision_pipeline = {
+        let computer_use_platform: Arc<dyn aleph_desktop::DesktopPlatform> =
+            if config.computer_use_provider {
+                Arc::new(crate::gateway::desktop_capability::provider::ComputerUsePlatform)
+            } else {
+                Arc::clone(&desktop_platform)
+            };
+        let platform_vision = |platform| {
             let mut pipeline = crate::vision::VisionPipeline::new();
-            // Resolve OCR through the injected platform's screen capability so
-            // `screenshot {describe:true}` works on macOS (its OCR routes through
-            // the Swift bridge); a bare `PlatformOcrProvider::new()` uses
-            // NativeScreen, whose OCR is NotImplemented on macOS.
             pipeline.add_provider(Box::new(
-                crate::vision::providers::PlatformOcrProvider::with_platform(Arc::clone(
-                    &desktop_platform,
-                )),
+                crate::vision::providers::PlatformOcrProvider::with_platform(platform),
             ));
             Arc::new(pipeline)
         };
+        let vision_pipeline = platform_vision(Arc::clone(&desktop_platform));
+        let screenshot_vision = if config.computer_use_provider {
+            platform_vision(Arc::clone(&computer_use_platform))
+        } else {
+            Arc::clone(&vision_pipeline)
+        };
         let vision_bridge = Arc::new(crate::builtin_tools::desktop::VisionBridge::new(
-            Arc::clone(&vision_pipeline),
+            screenshot_vision,
         ));
 
         // Media pipeline — powers media_understand / audio_transcribe /
@@ -428,28 +417,26 @@ impl BuiltinToolRegistry {
         };
 
         let desktop_tool = DesktopTool::new()
-            .with_platform(Arc::clone(&desktop_platform))
+            .with_platform(Arc::clone(&computer_use_platform))
             .with_vision_bridge(Arc::clone(&vision_bridge))
             .with_approval_policy(Arc::clone(&approval_policy))
             .with_allow_global_pointer(allow_global_pointer)
             .with_clipboard_enabled(clipboard_enabled);
 
-        // AX query tools (macOS AX / Windows UIA / Linux AT-SPI2; degrade gracefully
-        // wherever the platform reports no accessibility layer).
         let desktop_ax_query_focused_tool = crate::builtin_tools::DesktopAxQueryFocused::new()
-            .with_platform(Arc::clone(&desktop_platform));
+            .with_platform(Arc::clone(&computer_use_platform));
         let desktop_ax_query_tree_tool = crate::builtin_tools::DesktopAxQueryTree::new()
-            .with_platform(Arc::clone(&desktop_platform));
+            .with_platform(Arc::clone(&computer_use_platform));
         let desktop_ax_query_by_role_tool = crate::builtin_tools::DesktopAxQueryByRole::new()
-            .with_platform(Arc::clone(&desktop_platform));
+            .with_platform(Arc::clone(&computer_use_platform));
         let desktop_ax_snapshot_tool = crate::builtin_tools::DesktopAxSnapshot::new()
-            .with_platform(Arc::clone(&desktop_platform));
-        let desktop_som_tool =
-            crate::builtin_tools::DesktopSom::new().with_platform(Arc::clone(&desktop_platform));
+            .with_platform(Arc::clone(&computer_use_platform));
+        let desktop_som_tool = crate::builtin_tools::DesktopSom::new()
+            .with_platform(Arc::clone(&computer_use_platform));
         let desktop_gui_locate_tool = crate::builtin_tools::DesktopGuiLocate::new()
-            .with_platform(Arc::clone(&desktop_platform));
+            .with_platform(Arc::clone(&computer_use_platform));
         let desktop_check_permissions_tool = crate::builtin_tools::DesktopCheckPermissions::new()
-            .with_platform(Arc::clone(&desktop_platform));
+            .with_platform(Arc::clone(&computer_use_platform));
 
         // Gate state-changing system ops (launch/quit/restart/clipboard_write)
         // behind the same approval policy DesktopTool uses, so an agent cannot
@@ -457,6 +444,11 @@ impl BuiltinToolRegistry {
         let system_tool = SystemTool::new(Arc::clone(&desktop_platform))
             .with_approval_policy(Arc::clone(&approval_policy))
             .with_clipboard_enabled(clipboard_enabled);
+        let system_tool = if config.computer_use_provider {
+            system_tool.with_computer_use(Arc::clone(&computer_use_platform))
+        } else {
+            system_tool
+        };
         // Automation runs arbitrary host code (AppleScript/JXA/shell/PowerShell)
         // + Shortcuts — gate it behind the same approval policy as DesktopTool/
         // PimTool via the `DesktopAutomation` action type. ⚠️ The curated default
@@ -572,22 +564,10 @@ impl BuiltinToolRegistry {
         crate::strategy::init_global(strategy_store.clone());
         let strategy_tool = crate::builtin_tools::StrategyTool::new(strategy_store);
 
-        // Browser tools — always available, use ProfileManager from config or create default
-        let browser_profile_manager = config.browser_profile_manager.clone().unwrap_or_else(|| {
-            Arc::new(crate::browser::manager::ProfileManager::new(
-                crate::browser::profile::BrowserSystemConfig::default(),
-            ))
-        });
-        // The PDF browser engine drives a `playwright-cli` session of its own —
-        // and, since the managed driver started launching browsers itself, a
-        // Chromium of its own too. So it needs BOTH halves of the settings the
-        // browser tools got; inheriting one and defaulting the other is how an
-        // operator's pinned binary ends up honoured in one place and ignored in
-        // the other. See `PdfGenerateTool::with_playwright_config` /
-        // `with_browser_runtime`.
-        let pdf_generate_tool = pdf_generate_tool
-            .with_playwright_config(browser_profile_manager.playwright_cli_config().clone())
-            .with_browser_runtime(browser_profile_manager.runtime_config().clone());
+        let browser_profile_manager = Arc::new(crate::browser::remote_manager::ProfileManager::with_runtime(
+            config.browser_provider.clone(),
+        ));
+        let pdf_generate_tool = pdf_generate_tool.with_browser_provider(config.browser_provider.clone());
         // The registry's own producer (shared resource/grant stores + event bus),
         // or None: boot leaves it unset, so tools publish nothing by default.
         let browser_live_producer = config.browser_live_producer().ok();
@@ -671,7 +651,6 @@ impl BuiltinToolRegistry {
         let browser_session_tool = BrowserSessionTool::new(Arc::clone(&browser_profile_manager))
             .with_approval_policy(Arc::clone(&approval_policy));
         // Start the idle-profile reaper (sweeps stale browsers every 60s).
-        browser_profile_manager.spawn_idle_reaper(60);
         let browser_profile_tool = BrowserProfileTool::new(browser_profile_manager);
 
         // Retrieval tools exist only in Tools / Hybrid mode. In Context mode the

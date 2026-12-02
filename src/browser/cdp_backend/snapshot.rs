@@ -224,7 +224,7 @@ mod tests {
     /// sends.
     fn hn_snapshot() -> serde_json::Value {
         serde_json::from_str(include_str!(
-            "../page_state/fixtures/hn-chromium.domsnapshot.json"
+            "../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/hn-chromium.domsnapshot.json"
         ))
         .expect("the Task 0 fixture parses")
     }
@@ -756,12 +756,12 @@ mod tests {
         child_renderer: ChildRenderer,
     ) -> impl Fn(&serde_json::Value) -> Responder + Send + Sync + 'static {
         let parent: serde_json::Value = serde_json::from_str(include_str!(
-            "../page_state/fixtures/local-oopif-parent.domsnapshot.json"
+            "../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/local-oopif-parent.domsnapshot.json"
         ))
         .expect("the Task 0 parent fixture parses");
         let child: serde_json::Value = match child_renderer {
             ChildRenderer::Recorded => serde_json::from_str(include_str!(
-                "../page_state/fixtures/local-oopif-child.domsnapshot.json"
+                "../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/local-oopif-child.domsnapshot.json"
             ))
             .expect("the Task 0 child fixture parses"),
             ChildRenderer::TransparentWithItsOwnDialog => transparent_child_capture(),

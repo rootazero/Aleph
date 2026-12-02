@@ -269,8 +269,8 @@ Runtime 与 **origin** 是两个轴。origin（`PluginOrigin`）多了一个值�
 **实现：** 命名空间是**按面各自解析**的，没有统一的 `ComponentId` 类型——
 此前本文档点名的 `src/extension/types/mod.rs` 从未存在。真实锚点：
 工具走 `ExtensionManager::resolve_active_plugin_tool`（接受短名或 `plugin_id:name`），
-skills/commands 走 `SkillRegistration` 的 `skill_type` 分流，
-MCP server id 由 `mcp_config.rs` 组成 `plugin:<id>/<server>`。
+插件命令通过 `SkillRegistration` 注册，提示词技能以目录或文件声明进入 Skills 提供者。启用、停用或替换插件会更新这些声明并撤销旧目录租约。运行时按项目可见性提供目录。 / Plugin commands register through `SkillRegistration`. Prompt skills contribute directory or file declarations to the Skills provider. Plugin enablement, disablement and replacement update the declarations and revoke the previous catalog leases. Runtime catalog visibility follows the authorized project.
+MCP server id 由 `mcp_config.rs` 组成 `plugin:<id>/<server>`。 [Skills Capability](SKILLS_CAPABILITY.md)
 
 ---
 

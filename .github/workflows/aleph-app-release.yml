@@ -4,7 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       publish:
-        description: "Publish all three platform packages to GitHub Releases (off = build-only)"
+        description: "Publish the platform packages to GitHub Releases"
+        type: boolean
+        default: false
+      sign_candidate:
+        description: "Require a signed updater manifest for the three platform archives"
         type: boolean
         default: false
 
@@ -17,12 +21,36 @@ env:
 
 jobs:
   panel-dist-check:
-    name: Panel dist pairing and WebView baseline
-    runs-on: ubuntu-latest
+    name: Panel dist pairing, WebView baseline and NSH Web package
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
+        with:
+          submodules: recursive
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
       - run: node scripts/check_panel_dist.mjs
       - run: node scripts/check_webview_baseline.mjs
+      - name: Build the shared NSH Web package
+        shell: bash
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang llvm
+          curl -fsSL "https://raw.githubusercontent.com/longbridge/nsh/$NSH_VERSION/website/public/install.sh" \
+            -o "$RUNNER_TEMP/install-nsh.sh"
+          bash "$RUNNER_TEMP/install-nsh.sh"
+          export PATH="$HOME/.nsh/bin:$PATH"
+          read -r _ nsh_version _ <<< "$(nsh --version)"
+          test "$nsh_version" = "${NSH_VERSION#v}"
+          bindgen_version=$(awk '$0 == "name = \"wasm-bindgen\"" { getline; split($0, field, "\""); print field[2]; exit }' Cargo.lock)
+          cargo install --locked wasm-bindgen-cli --version "${bindgen_version:?}"
+          scripts/nsh_web_package.sh
+          test -s 'interfaces/panel/out-web/Aleph Panel/index.html'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nsh-web-panel
+          path: interfaces/panel/out-web/Aleph Panel/
+          if-no-files-found: error
 
   desktop-app:
     name: Desktop App (${{ matrix.platform }})
@@ -103,6 +131,11 @@ jobs:
         with:
           python-version: '3.13'
 
+      - uses: actions/download-artifact@v8
+        with:
+          name: nsh-web-panel
+          path: target/nsh-web-panel
+
       - name: Build and package NSH with the bundled server and providers
         shell: bash
         env:
@@ -110,67 +143,114 @@ jobs:
           TRIPLE: ${{ matrix.triple }}
           SUFFIX: ${{ matrix.suffix }}
         run: |
-          test "$(rustc -vV | sed -n 's/^host: //p')" = "$TRIPLE"
+          package_platform=${PLATFORM:?}
+          package_triple=${TRIPLE:?}
+          required_nsh_version=${NSH_VERSION:?}
+          test "$(rustc -vV | sed -n 's/^host: //p')" = "$package_triple"
           read -r _ nsh_version _ <<< "$(nsh --version)"
-          test "$nsh_version" = "${NSH_VERSION#v}"
+          test "$nsh_version" = "${required_nsh_version#v}"
           source scripts/install.sh
+          source scripts/build_release_binaries.sh
           version=$(tr -d '[:space:]' < VERSION)
           protocol=$(sed -n 's/^pub const TERMINAL_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' shared/protocol/src/terminal_provider.rs)
+          computer_use_protocol="$(sed -n 's/^pub const COMPUTER_USE_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' desktop/shared/src/computer_use_ipc.rs)"
           webhook_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-webhook-provider-ipc/src/lib.rs")"
           graph_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-graph-provider-ipc/src/lib.rs")"
-          export ALEPH_TERMINAL_PROVIDER_REVISION="$version"
-          cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-webhook-provider -p aleph-graph-provider \
-            --bin aleph-server --bin aleph-terminal-provider --bin aleph-webhook-provider --bin aleph-graph-provider
-          server="target/release/aleph-server$SUFFIX"
+          a2a_protocol="$(sed -n 's/^pub const A2A_PROVIDER_PROTOCOL: u16 = \([0-9][0-9]*\);$/\1/p' "shared/protocol/src/a2a_provider.rs")"
+          feishu_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-feishu-provider-ipc/src/lib.rs")"
+          skills_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-skills-provider-ipc/src/lib.rs")"
+          browser_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "crates/aleph-browser-provider-ipc/src/lib.rs")"
+          export ALEPH_TERMINAL_PROVIDER_REVISION="$version" ALEPH_BROWSER_PROVIDER_REVISION="$version"
+          build_release_binaries "$package_platform" --features alephcore/bundled-web-panel
+          server="$(release_server_path "$package_platform" "target/release/aleph-server$SUFFIX")"
           provider="target/release/aleph-terminal-provider$SUFFIX"
+          computer_use_provider="target/release/aleph-computer-use-provider$SUFFIX"
           webhook_provider="target/release/aleph-webhook-provider$SUFFIX"
           graph_provider="target/release/aleph-graph-provider$SUFFIX"
-          scripts/nsh_package.sh --target "$PLATFORM" --out target/nsh-out --server "$server" --provider "$provider" --webhook-provider "$webhook_provider" --graph-provider "$graph_provider"
+          browser_provider="target/release/aleph-browser-provider$SUFFIX"
+          skills_provider="target/release/aleph-skills-provider$SUFFIX"
+          a2a_provider="target/release/aleph-a2a-provider$SUFFIX"
+          feishu_provider="target/release/aleph-feishu-provider$SUFFIX"
+          scripts/nsh_package.sh --target "$package_platform" --out target/nsh-out --server "$server" --provider "$provider" \
+            --computer-use-provider "$computer_use_provider" --webhook-provider "$webhook_provider" --graph-provider "$graph_provider" --a2a-provider "$a2a_provider" --feishu-provider "$feishu_provider" --browser-provider "$browser_provider" --skills-provider "$skills_provider" --native-panel
+          shopt -s nullglob
+          archives=(target/nsh-out/Aleph-*-"$package_platform"-*)
+          if [ "${#archives[@]}" -ne 1 ]; then
+            printf 'Expected one %s release archive, found %s.\n' "$package_platform" "${#archives[@]}" >&2
+            exit 1
+          fi
           mkdir -p target/release-assets
-          cp target/nsh-out/Aleph-*-"$PLATFORM"-* target/release-assets/
+          cp "${archives[0]}" target/release-assets/
+          archive="target/release-assets/${archives[0]##*/}"
           if [ -f target/nsh-out/Aleph-setup.exe ]; then
             cp target/nsh-out/Aleph-setup.exe target/release-assets/
           fi
-          if [ "$PLATFORM" = macos ]; then
+          if [ "$package_platform" = macos ]; then
             # Publish the finalized nested Mach-O bytes, including their signatures.
             server=target/nsh-out/Aleph.app/Contents/MacOS/aleph-server
             provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/terminal/$version/aleph-terminal-provider"
+            computer_use_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/computer-use/$version/aleph-computer-use-provider"
             webhook_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/webhook/$version/aleph-webhook-provider"
             graph_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/graph/$version/aleph-graph-provider"
+            a2a_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/a2a/$version/aleph-a2a-provider"
+            feishu_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/feishu/$version/aleph-feishu-provider"
+            browser_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/browser/$version/aleph-browser-provider"
+            skills_provider="target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/skills/$version/aleph-skills-provider"
           fi
-          server_asset="aleph-server-$TRIPLE$SUFFIX"
-          provider_asset="aleph-terminal-provider-$TRIPLE$SUFFIX"
-          webhook_asset="aleph-webhook-provider-$TRIPLE$SUFFIX"
-          graph_asset="aleph-graph-provider-$TRIPLE$SUFFIX"
+          server_asset="aleph-server-$package_triple$SUFFIX"
+          provider_asset="aleph-terminal-provider-$package_triple$SUFFIX"
+          computer_use_asset="aleph-computer-use-provider-$package_triple$SUFFIX"
+          helper_asset="aleph-bridge-$package_triple"
+          webhook_asset="aleph-webhook-provider-$package_triple$SUFFIX"
+          graph_asset="aleph-graph-provider-$package_triple$SUFFIX"
+          a2a_asset="aleph-a2a-provider-$package_triple$SUFFIX"
+          feishu_asset="aleph-feishu-provider-$package_triple$SUFFIX"
+          browser_asset="aleph-browser-provider-$package_triple$SUFFIX"
+          skills_asset="aleph-skills-provider-$package_triple$SUFFIX"
           cp "$server" "target/release-assets/$server_asset"
           cp "$provider" "target/release-assets/$provider_asset"
+          cp "$computer_use_provider" "target/release-assets/$computer_use_asset"
+          if [ "$package_platform" = macos ]; then
+            cp target/nsh-out/Aleph.app/Contents/Resources/aleph-providers/computer-use/"$version"/AlephBridge "target/release-assets/$helper_asset"
+          fi
           cp "$webhook_provider" "target/release-assets/$webhook_asset"
           cp "$graph_provider" "target/release-assets/$graph_asset"
+          cp "$a2a_provider" "target/release-assets/$a2a_asset"
+          cp "$feishu_provider" "target/release-assets/$feishu_asset"
+          cp "$browser_provider" "target/release-assets/$browser_asset"
+          cp "$skills_provider" "target/release-assets/$skills_asset"
           {
-            printf '%s %s %s %s\n' "$version" "$protocol" "$webhook_protocol" "$graph_protocol"
+            printf '%s %s %s %s %s %s %s %s %s\n' "$version" "$protocol" "$computer_use_protocol" "$webhook_protocol" "$graph_protocol" "$a2a_protocol" "$feishu_protocol" "$browser_protocol" "$skills_protocol"
             printf '%s %s\n' "$(sha256_file "$server")" "$server_asset" \
               "$(sha256_file "$provider")" "$provider_asset" \
+              "$(sha256_file "$computer_use_provider")" "$computer_use_asset" \
               "$(sha256_file "$webhook_provider")" "$webhook_asset" \
-              "$(sha256_file "$graph_provider")" "$graph_asset"
-          } > "target/release-assets/aleph-checksums-$TRIPLE.txt"
-          archive=(target/release-assets/Aleph-*-$PLATFORM-*)
+              "$(sha256_file "$graph_provider")" "$graph_asset" \
+              "$(sha256_file "$a2a_provider")" "$a2a_asset" \
+              "$(sha256_file "$feishu_provider")" "$feishu_asset" \
+              "$(sha256_file "$browser_provider")" "$browser_asset" \
+              "$(sha256_file "$skills_provider")" "$skills_asset"
+            if [ "$package_platform" = macos ]; then
+              printf '%s %s\n' "$(sha256_file "target/release-assets/$helper_asset")" "$helper_asset"
+            fi
+          } > "target/release-assets/aleph-checksums-$package_triple.txt"
           smoke="$RUNNER_TEMP/aleph-archive-smoke"
-          if [ "$PLATFORM" = windows ]; then
+          if [ "$package_platform" = windows ]; then
             smoke="$(cygpath -m "$LOCALAPPDATA")/aleph-archive-smoke"
           fi
           mkdir "$smoke"
           echo "ALEPH_ARCHIVE_SMOKE=$smoke" >> "$GITHUB_ENV"
-          if [ "$PLATFORM" = windows ]; then
-            "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "${archive[0]}" -C "$smoke"
+          if [ "$package_platform" = windows ]; then
+            "${SYSTEMROOT:-C:/Windows}/System32/tar.exe" -xf "$archive" -C "$smoke"
           else
-            tar -xf "${archive[0]}" -C "$smoke"
+            tar -xf "$archive" -C "$smoke"
           fi
           install="$smoke/Aleph"
-          if [ "$PLATFORM" = macos ]; then
-            codesign --verify --deep --strict "$install.app"
-            install="$install.app/Contents/MacOS"
+          if [ "$package_platform" = macos ]; then
+            install="$install.app"
+            codesign --verify --deep --strict "$install"
           fi
-          python qa/terminal/release_install.py "$install" target/release-assets "$TRIPLE"
+          python qa/terminal/release_install.py "$install" target/release-assets "$package_triple"
 
       - name: Exercise the packaged Webhook provider
         shell: bash
@@ -201,6 +281,18 @@ jobs:
           python qa/memory/graph_provider_lifecycle.py --server "$install/aleph-server$SUFFIX" --measure-only
           python qa/memory/graph_provider_lifecycle.py --server "$install/aleph-server$SUFFIX" \
             --companion "target/release-assets/aleph-graph-provider-$TRIPLE$SUFFIX"
+
+      - name: Exercise the packaged Feishu provider
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          SUFFIX: ${{ matrix.suffix }}
+        run: |
+          install="$ALEPH_ARCHIVE_SMOKE/Aleph"
+          if [ "$PLATFORM" = macos ]; then
+            install="$install.app/Contents/MacOS"
+          fi
+          python qa/channels/feishu_provider_lifecycle.py --server "$install/aleph-server$SUFFIX" --stage provider
 
       - name: Verify the Windows installer payload
         if: runner.os == 'Windows'
@@ -252,13 +344,13 @@ jobs:
           if-no-files-found: error
           path: target/release-assets/
 
-  release:
-    name: Create release
+  prepare:
+    name: Prepare desktop archives
     needs: desktop-app
-    if: inputs.publish
+    if: inputs.publish || inputs.sign_candidate
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v8
@@ -278,6 +370,7 @@ jobs:
         shell: bash
         env:
           NSH_UPDATE_SECRET_KEY: ${{ secrets.NSH_UPDATE_SECRET_KEY }}
+          SIGN_CANDIDATE: ${{ inputs.sign_candidate }}
         run: |
           version=$(tr -d '[:space:]' < VERSION)
           archives=(
@@ -291,16 +384,45 @@ jobs:
             if [ "$triple" = x86_64-pc-windows-msvc ]; then suffix=.exe; fi
             test -s "artifacts/aleph-server-$triple$suffix"
             test -s "artifacts/aleph-terminal-provider-$triple$suffix"
+            test -s "artifacts/aleph-computer-use-provider-$triple$suffix"
+            if [ "$triple" = aarch64-apple-darwin ]; then test -s artifacts/aleph-bridge-aarch64-apple-darwin; fi
             test -s "artifacts/aleph-webhook-provider-$triple$suffix"
             test -s "artifacts/aleph-graph-provider-$triple$suffix"
+            test -s "artifacts/aleph-a2a-provider-$triple$suffix"
+            test -s "artifacts/aleph-feishu-provider-$triple$suffix"
+            test -s "artifacts/aleph-browser-provider-$triple$suffix"
+            test -s "artifacts/aleph-skills-provider-$triple$suffix"
             test -s "artifacts/aleph-checksums-$triple.txt"
           done
           if [ -n "$NSH_UPDATE_SECRET_KEY" ]; then
             scripts/nsh_update_manifest.sh --out artifacts "${archives[@]}"
+          elif [ "$SIGN_CANDIDATE" = true ]; then
+            echo 'Signing was requested but NSH_UPDATE_SECRET_KEY is unavailable.' >&2
+            exit 1
           else
-            echo 'NSH_UPDATE_SECRET_KEY is unset. Publishing archives without an update manifest.'
+            echo 'Preparing manual downloads without an update manifest.'
           fi
           cp scripts/install.sh scripts/install.ps1 artifacts/
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: desktop-archives-${{ github.sha }}
+          if-no-files-found: error
+          path: artifacts/
+
+  release:
+    name: Create release
+    needs: prepare
+    if: inputs.publish
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v8
+        with:
+          name: desktop-archives-${{ github.sha }}
+          path: artifacts
 
       - name: Publish the release
         shell: bash

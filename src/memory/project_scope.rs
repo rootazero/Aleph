@@ -69,7 +69,7 @@ use crate::gateway::security::store::OWNER_USER_ID;
 use crate::scope::{current_scope, ScopeId};
 
 /// Sentinel namespace used when no project is active (or the feature is off).
-pub const GLOBAL_NS: &str = "global";
+pub use aleph_slot_api::scope_id::GLOBAL_NS;
 
 /// Separator between the base `agent_id` and the project namespace inside a
 /// composed id. Chosen because it never appears in an `agent_id` produced by
@@ -80,7 +80,7 @@ pub const GLOBAL_NS: &str = "global";
 /// split a composed id on the SAME literal rather than re-declaring it — two
 /// separators for one grammar is exactly the kind of drift this module's own
 /// doc warns about.
-pub(crate) const NS_SEP: &str = "__";
+pub(crate) use aleph_slot_api::scope_id::NS_SEP;
 
 /// Derive the stable project namespace token for an optional project root.
 ///
@@ -111,21 +111,7 @@ pub fn is_global(ns: &str) -> bool {
     ns == GLOBAL_NS
 }
 
-/// Compose the storage partition key for a memory write/read given the base
-/// `agent_id` and a project namespace.
-///
-/// Global namespace → the base id unchanged (non-breaking). Otherwise the
-/// project is appended with `NS_SEP` so the existing `(agent_id, …)` partition
-/// — DB rows and the `note/{agent_id}/…` directory alike — isolates the project
-/// automatically with no schema change.
-#[must_use]
-pub fn scoped_agent_id(base: &str, ns: &str) -> String {
-    if is_global(ns) {
-        base.to_string()
-    } else {
-        format!("{base}{NS_SEP}{ns}")
-    }
-}
+pub use aleph_slot_api::scope_id::scoped_agent_id;
 
 /// The set of partition keys to query when *reading* memory in a given project.
 ///
@@ -165,28 +151,9 @@ pub fn scoped_or_base(base: &str, project_scoped: bool, project_root: Option<&Pa
 /// scans for all three so dream-daemon maintenance never silently skips a
 /// family — only the union of exactly these three is ever recognised as a
 /// scoped sibling directory.
-const SCOPED_FAMILIES: [&str; 3] = ["proj-", "u-", "p-"];
+use aleph_slot_api::scope_id::SCOPED_FAMILIES;
 
-/// `true` when `agent_id` already carries a scope suffix from one of
-/// `SCOPED_FAMILIES`, i.e. it is the OUTPUT of a composition rather than a
-/// base agent id.
-///
-/// Exists because composition is **not idempotent**: feeding an already
-/// composed id back through [`session_write_id`] under an active scope yields
-/// `main__u-bob__u-bob`, a partition nobody writes and everybody's reads
-/// miss. Callers that accept an agent id off the wire and then let the
-/// resolver compose it (the `memory.curated.*` handlers; the builtin tool
-/// registry's `remember` arm carries the same warning in prose) use this to
-/// refuse a pre-composed id instead of silently landing on a phantom store.
-///
-/// Derived from `SCOPED_FAMILIES`, never from a second literal list: a new
-/// family added there is recognised here for free.
-#[must_use]
-pub fn is_composed_id(agent_id: &str) -> bool {
-    agent_id
-        .split_once(NS_SEP)
-        .is_some_and(|(_, suffix)| SCOPED_FAMILIES.iter().any(|f| suffix.starts_with(f)))
-}
+pub use aleph_slot_api::scope_id::is_composed_id;
 
 /// Enumerate every note **corpus** that has memory on disk under `memory_dir`.
 ///

@@ -50,7 +50,7 @@
 
 ## 🛠 Tech Stack & Do NOT introduce
 
-**核心栈 / Core stack**: Rust Core (tokio + serde) · 记忆 SQLite + sqlite-vec · 接口 JSON Schema (schemars) · Leptos/WASM Panel · NSH 0.7.2 桌面宿主。TSX Panel 是显式启用的开发入口。/ The production Panel runs in the browser and in the NSH WebView. [Panel migration](docs/reference/DESKTOP_SHELL.md#nsh-panel-migration--panel-迁移)
+**核心栈 / Core stack**: Rust Core (tokio + serde) · 记忆 SQLite + sqlite-vec · 接口 JSON Schema (schemars) · NSH 0.7.2 桌面宿主与共享 TSX Panel。Leptos/WASM 承载有实际消费者的兼容入口。 / The shared NSH Panel serves the default desktop and bundled HTTPS Web entries. Leptos/WASM serves the compatibility routes. [Panel migration](docs/reference/DESKTOP_SHELL.md#nsh-panel-migration--panel-迁移)
 
 **Do NOT introduce**（基于 R1/R3/R7 推导，违者不得合入）→ [REDLINES.md](docs/reference/REDLINES.md)
 
@@ -58,7 +58,7 @@
 
 ## 🖥 桌面宿主 / Desktop host
 
-- `desktop/nsh-shell` 是唯一桌面宿主，由 NSH 打包同一份 Leptos/WASM Panel 与 Rust Core。Panel 由 `aleph-server` 内嵌资源提供，Local 默认监听 `http://127.0.0.1:18790`，Remote 连接现有 Gateway。/ One desktop package supports Local and Remote modes. [Desktop shell](docs/reference/DESKTOP_SHELL.md)
+- `desktop/nsh-shell` 是唯一桌面宿主。发行整包内含原生 NSH Panel 与 Rust Core。Local 服务默认监听 `http://127.0.0.1:18790`，Windows Local 使用 WebView2，Remote 连接现有 Gateway。/ The desktop package includes the native NSH Panel and Core. Windows Local uses WebView2. Remote connects to the selected Gateway. [Desktop shell](docs/reference/DESKTOP_SHELL.md)
 - **宿主↔Panel 类型化契约 / Typed contract**：`shared/protocol/src/panel_shell.rs` 定义 `ShellRequest` 与 `PanelReply`；NSH 宿主通过 `desktop/nsh-shell/src/panel_bridge.rs` 连接 Panel 的 `interfaces/webchat/src/app/shell_bridge.rs`。Core 持有授权与业务数据。
 - **发版与回退 / Release and rollback**：`just shell-build` 与 `.github/workflows/aleph-app-release.yml` 走 NSH。R7 三平台门禁与最后一版已验签回退包见[切换回执](docs/superpowers/runs/2026-11-27-nsh-r7-cutover-receipt.md)和[发版流程](docs/reference/RELEASE.md)。
 - **文档纪律 / Documentation**：`docs/superpowers/`、`docs/reports/`、`docs/engineering-reports/`、`docs/research/` 记录各时点证据。当前架构以代码与参考文档为准。 [文档地图](docs/README.md) · [三层契约](docs/reference/EVIDENCE_LAYER.md)

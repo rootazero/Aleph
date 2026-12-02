@@ -121,8 +121,12 @@ pub(crate) const LIVE_SECTIONS: &[&str] =
 ///     terminal.
 pub(crate) const LIVE_SUBSECTIONS: &[&str] = &[
     "policies.spend",
+    "policies.computer_use",
     "policies.terminal",
+    super::live_apply::BROWSER_POLICY_TARGET,
+    super::live_apply::BROWSER_SETTINGS_TARGET,
     super::live_apply::GRAPH_RECOMPUTE_TARGET,
+    super::live_apply::SKILLS_PROVIDER_TARGET,
 ];
 
 /// Legacy top-level sections that are parsed but inert (no runtime consumer).

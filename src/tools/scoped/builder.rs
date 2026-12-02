@@ -46,6 +46,7 @@ impl ScopedToolService {
             canonical_registry: inner.canonical_registry(),
             capability_policy: inner.canonical_facade().map(|facade| facade.policy()),
             canonical_facade: inner.canonical_facade(),
+            live_builtin_allowlist: &[],
             visible_mcp_servers: inner.visible_mcp_servers(),
             inner,
             allowed,
@@ -70,6 +71,7 @@ impl ScopedToolService {
             last_deferred_generation: std::sync::atomic::AtomicU64::new(0),
             tool_permissions: None,
             pregranted: BTreeSet::new(),
+            skill_pregrant: None,
             exec_tier: None,
             unattended: false,
         }
@@ -117,6 +119,12 @@ impl ScopedToolService {
         self
     }
 
+    /// Resolve these Builtins from the live canonical registry when invoked by RPC.
+    pub(crate) fn with_live_builtin_allowlist(mut self, names: &'static [&'static str]) -> Self {
+        self.live_builtin_allowlist = names;
+        self
+    }
+
     /// Mark which exact `allow` entries of [`Self::with_tool_permissions`]'s
     /// policy are a `/<skill>`'s pre-grant rather than a person's decision —
     /// see `Self::pregranted`. The names are the ones
@@ -125,6 +133,35 @@ impl ScopedToolService {
     pub fn with_pregranted(mut self, names: BTreeSet<String>) -> Self {
         self.pregranted = names;
         self
+    }
+
+    pub(crate) fn with_skill_pregrant(
+        mut self,
+        grant: Arc<crate::skill::provider::SkillPregrant>,
+        baseline: crate::config::types::policies::ToolPermissionsConfig,
+    ) -> Self {
+        self.skill_pregrant = Some(super::SkillPregrantPolicy { grant, baseline });
+        self
+    }
+
+    pub(super) fn pregrant_is_current(&self, name: &str) -> bool {
+        self.pregranted.contains(name)
+            && self.skill_pregrant.as_ref().is_none_or(|policy| {
+                super::SKILL_PREGRANT_VALIDATION
+                    .try_with(|(grant, verified)| *verified && Arc::ptr_eq(grant, &policy.grant))
+                    .unwrap_or(false)
+                    && policy.grant.is_current()
+            })
+    }
+
+    pub(super) fn permissions_for_call(
+        &self,
+        name: &str,
+    ) -> Option<&crate::config::types::policies::ToolPermissionsConfig> {
+        match &self.skill_pregrant {
+            Some(policy) if !self.pregrant_is_current(name) => Some(&policy.baseline),
+            _ => self.tool_permissions.as_ref(),
+        }
     }
 
     /// Attach the effective execution tier for this turn. The tier decides
@@ -333,7 +370,7 @@ impl ScopedToolService {
             return PermissionAction::Deny;
         }
         crate::config::types::policies::effective_permission(
-            self.tool_permissions.as_ref(),
+            self.permissions_for_call(name),
             self.effective_exec_tier(),
             self.tool_facts_for_descriptor(name, descriptor),
         )
@@ -462,10 +499,9 @@ impl ScopedToolService {
     /// skill's author did ([`Self::pregranted`]) — so, like a glob, it lifts
     /// the name-level `Ask` and leaves the argument-level cards standing.
     fn explicitly_named(&self, name: &str) -> bool {
-        self.tool_permissions
-            .as_ref()
+        self.permissions_for_call(name)
             .is_some_and(|p| p.overrides.contains_key(name))
-            && !self.pregranted.contains(name)
+            && !self.pregrant_is_current(name)
     }
 
     /// The tool's DECLARED facts, as the tier rules consume them. An unknown
@@ -527,7 +563,7 @@ impl ScopedToolService {
             return true;
         }
         self.exec_tier.is_some_and(|tier| {
-            let tier = if tier == ExecTier::Ask && self.pregranted.contains(name) {
+            let tier = if tier == ExecTier::Ask && self.pregrant_is_current(name) {
                 ExecTier::Auto
             } else {
                 tier

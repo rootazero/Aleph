@@ -344,18 +344,22 @@ fn test_build_full_html_document() {
 
 /// Integration test: browser engine generates valid PDF from Markdown.
 /// Skipped if Chrome is not available.
-/// Marked `ignore` because Chrome startup is flaky under parallel test load.
+/// Run against a locally staged provider beside the built Gateway executable.
 #[tokio::test]
-#[ignore = "Chrome startup is flaky under parallel test load; needs Chrome installed"]
+#[ignore = "requires a staged Browser Provider beside ALEPH_TEST_SERVER"]
 async fn test_browser_engine_markdown_pdf() {
-    if !super::browser_engine::is_browser_engine_available(None) {
-        eprintln!("Skipping browser engine test — Chrome not available");
-        return;
-    }
-
-    // See `test_simple_pdf_generation` for why every renderer here isolates.
+    let server = std::env::var_os("ALEPH_TEST_SERVER").expect("ALEPH_TEST_SERVER is required");
     let _home = crate::utils::paths::IsolatedAlephHome::new();
-    let tool = PdfGenerateTool::new();
+    let runtime = crate::gateway::browser_provider::BrowserProviderRuntime::new(
+        server.into(),
+        crate::utils::paths::get_data_dir()
+            .unwrap()
+            .join("browser-provider"),
+        crate::gateway::browser_provider::BrowserProviderDesired::from_config(
+            &crate::config::Config::default(),
+        ),
+    );
+    let tool = PdfGenerateTool::new().with_browser_provider(Some(runtime.clone()));
     let (_scratch, temp_dir) = crate::utils::scratch::scratch_root();
     std::fs::create_dir_all(&temp_dir).unwrap();
     let output_path = temp_dir.join("test_browser_engine.pdf");
@@ -423,7 +427,8 @@ fn main() {
         "Browser-rendered PDF should be substantial"
     );
 
-    // Cleanup
+    let receipt = runtime.shutdown(std::time::Duration::from_secs(8)).await;
+    assert!(receipt.error.is_none(), "{:?}", receipt.error);
 }
 
 /// Test: Auto engine falls back to native when Chrome is unavailable.

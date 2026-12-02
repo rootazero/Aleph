@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::tab_registry;
 use crate::error::Result;
 use crate::security::content_sanitizer::sanitize_external_text;
@@ -149,10 +149,7 @@ impl AlephTool for BrowserTabsTool {
         let (profile, backend) = match resolved {
             Ok(pair) => pair,
             Err(e) => {
-                return Ok(BrowserTabsOutput::failed(super::backend_error_text(
-                    &self.manager,
-                    &e,
-                )));
+                return Ok(BrowserTabsOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?));
             }
         };
 
@@ -178,7 +175,7 @@ impl AlephTool for BrowserTabsTool {
                 }
                 Err(e) => Ok(BrowserTabsOutput::failed(format!(
                     "List tabs failed: {}",
-                    super::backend_error_text(&self.manager, &e)
+                    super::operation_error_text(&self.manager, Self::NAME, &e)?
                 ))),
             },
             TabAction::Switch { tab_id } => match backend.switch_tab(&tab_id).await {
@@ -192,7 +189,7 @@ impl AlephTool for BrowserTabsTool {
                 }),
                 Err(e) => Ok(BrowserTabsOutput::failed(format!(
                     "Switch tab failed: {}",
-                    super::backend_error_text(&self.manager, &e)
+                    super::operation_error_text(&self.manager, Self::NAME, &e)?
                 ))),
             },
             TabAction::Close { tab_id } => match backend.close_tab(&tab_id).await {
@@ -203,7 +200,8 @@ impl AlephTool for BrowserTabsTool {
                     // the Managed-only idle reaper — so a `Cdp` tab the model
                     // explicitly closed kept its entry for the life of the
                     // process.
-                    self.manager.forget_tab(&profile, &tab_id);
+                    #[cfg(test)]
+                            self.manager.forget_fixture_tab(&profile, &tab_id);
                     Ok(BrowserTabsOutput {
                         success: true,
                         tabs: None,
@@ -215,7 +213,7 @@ impl AlephTool for BrowserTabsTool {
                 }
                 Err(e) => Ok(BrowserTabsOutput::failed(format!(
                     "Close tab failed: {}",
-                    super::backend_error_text(&self.manager, &e)
+                    super::operation_error_text(&self.manager, Self::NAME, &e)?
                 ))),
             },
         }
@@ -670,7 +668,7 @@ mod tests {
         );
         assert!(
             offenders.is_empty(),
-            "route these through `super::backend_error_text(&self.manager, &e)`:\n  {}",
+            "route these through the browser error formatter:\n  {}",
             offenders.join("\n  ")
         );
     }

@@ -352,6 +352,7 @@ impl McpFace {
                     (!all_default).then(|| crate::gateway::execution_engine::TurnToolPolicy {
                         policy: perms,
                         pregranted: Default::default(),
+                        skill_pregrant: None,
                     }),
                 )
             }

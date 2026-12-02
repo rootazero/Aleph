@@ -133,6 +133,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
     workspace_manager: Option<Arc<alephcore::gateway::AgentEnvStore>>,
     agent_manager: Arc<alephcore::AgentManager>,
     acp_manager: Option<Arc<alephcore::acp::manager::AcpAdapterManager>>,
+    acp_facade: std::sync::Weak<alephcore::capability::zahir_facade::ZahirFacade>,
     // A2A outbound tool handle — filled by A2A subsystem init *after* the
     // builtin tool registry is built (see commands/start/mod.rs). `None` when
     // A2A is disabled, in which case the a2a_* tools are not registered.
@@ -172,6 +173,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
     // Startup-scoped diagnostics over the already-mounted canonical host/tree.
     diagnostics_control: Option<Arc<alephcore::capability::diagnostic_control::DiagnosticControl>>,
     capability_policy: Arc<alephcore::capability::policy::PolicyEngine>,
+    browser_provider: alephcore::gateway::browser_provider::BrowserProviderRuntime,
 ) -> alephcore::Result<AgentHandlersResult> {
     // Assigned in both the real-execution branch and the simulated branch
     // below; deferred init keeps the dead initial value out (and lets the
@@ -509,20 +511,14 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             None
         };
 
-        // Browser live runtime: composed (and the viewer backend mounted) only
-        // for an explicit, valid `[gateway] browser_viewer_origin`; otherwise
-        // `None`, the viewer stays deny-only and the browser tools publish
-        // nothing. The guard is built from the same `[general.browser].policy`
-        // the ProfileManager below uses.
-        let browser_live_producer = server.install_browser_live_runtime(
+        let browser_live_producer = server.install_browser_provider_live_runtime(
             full_config.gateway.browser_viewer_origin.as_deref(),
-            alephcore::browser::network_policy::BrowserSsrfGuard::new(
-                app_config.general.browser.policy.clone(),
-            ),
+            browser_provider.clone(),
         );
 
         // Build tool config with memory backend, embedder, search API key, and agent management deps
         let tool_config = alephcore::executor::BuiltinToolConfig {
+            computer_use_provider: true,
             memory_runtime: Some(memory_runtime.clone()),
             raw_memory_store: Some(raw_store.clone()),
             tavily_api_key,
@@ -533,6 +529,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             agent_manager: Some(agent_manager.clone()),
             extension_manager: extension_manager.clone(),
             acp_manager: acp_manager.clone(),
+            acp_facade: Some(acp_facade),
             a2a_tool_handle: a2a_tool_handle.clone(),
             cron_service: cron_service.clone(),
             heartbeat_service: heartbeat_service.clone(),
@@ -553,11 +550,8 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             inbox: inbox.clone(),
             session_store: team_session_store.clone(),
             session_coordinator: session_coordinator.clone(),
-            browser_profile_manager: Some(std::sync::Arc::new(
-                alephcore::browser::manager::ProfileManager::new(
-                    app_config.general.browser.clone(),
-                ),
-            )),
+            browser_provider: Some(browser_provider.clone()),
+
             browser_live_producer,
             // Spec 4 Task 11: thread capture-filter registry into session_complete tool.
             capture_registry: Some(memory_ext_registry.clone()),
@@ -1635,6 +1629,7 @@ pub(in crate::commands::start) async fn register_agent_handlers(
             .await;
         let tool_registry =
             match BuiltinToolRegistry::with_config(alephcore::executor::BuiltinToolConfig {
+                computer_use_provider: true,
                 memory_runtime: Some(memory_runtime.clone()),
                 raw_memory_store: Some(raw_store.clone()),
                 session_manager: Some(session_store.clone()),

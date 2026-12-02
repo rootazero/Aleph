@@ -40,20 +40,7 @@ pub use args::{ContentFormat, PageSize, PdfGenerateArgs, PdfGenerateOutput, Rend
 pub struct PdfGenerateTool {
     /// Handle to workspace-scoped tool context (provides `output_dir`, etc.)
     pub tool_context_handle: Option<crate::tools::ToolContextHandle>,
-    /// The managed browser driver's configuration, so the browser engine
-    /// resolves the same `playwright-cli` the browser tools do.
-    ///
-    /// `None` only where no browser subsystem exists (tests, ad-hoc
-    /// construction); the registry always supplies it.
-    pub playwright_config: Option<crate::browser::profile::PlaywrightCliConfig>,
-    /// Where the browser engine's Chromium comes from — the same
-    /// `[browser.runtime]` the browser tools resolve through.
-    ///
-    /// Separate from `playwright_config` because they answer different
-    /// questions (which CLI vs which browser) and the registry supplies them
-    /// from two different places on `BrowserSystemConfig`. `None` has the same
-    /// meaning as above.
-    pub browser_runtime: Option<crate::browser::profile::BrowserRuntimeConfig>,
+    browser_provider: Option<crate::gateway::browser_provider::BrowserProviderRuntime>,
 }
 
 impl PdfGenerateTool {
@@ -79,8 +66,7 @@ DEFAULT OUTPUT: Use relative paths like \"article.pdf\" or \"translated.pdf\" fo
     pub const fn new() -> Self {
         Self {
             tool_context_handle: None,
-            playwright_config: None,
-            browser_runtime: None,
+            browser_provider: None,
         }
     }
 
@@ -90,34 +76,11 @@ DEFAULT OUTPUT: Use relative paths like \"article.pdf\" or \"translated.pdf\" fo
         self
     }
 
-    /// Adopt the managed browser driver's `playwright-cli` settings.
-    ///
-    /// The registry must call this: without it the engine builds a driver from
-    /// `PlaywrightCliConfig::default()` and resolves its binary as though no
-    /// `binary_path` had ever been configured — a second construction site
-    /// inheriting none of the first's settings.
-    #[must_use]
-    pub fn with_playwright_config(
+    pub fn with_browser_provider(
         mut self,
-        config: crate::browser::profile::PlaywrightCliConfig,
+        provider: Option<crate::gateway::browser_provider::BrowserProviderRuntime>,
     ) -> Self {
-        self.playwright_config = Some(config);
-        self
-    }
-
-    /// Adopt the browser subsystem's `[browser.runtime]` settings.
-    ///
-    /// The registry must call this for the same reason it must call
-    /// [`Self::with_playwright_config`], one layer down: this engine now
-    /// launches a Chromium of its own, so without it an operator's pinned
-    /// binary is honoured by the browser tools and silently ignored here —
-    /// two answers to "which Chromium", neither of them stated at runtime.
-    #[must_use]
-    pub fn with_browser_runtime(
-        mut self,
-        runtime: crate::browser::profile::BrowserRuntimeConfig,
-    ) -> Self {
-        self.browser_runtime = Some(runtime);
+        self.browser_provider = provider;
         self
     }
 
@@ -244,20 +207,14 @@ DEFAULT OUTPUT: Use relative paths like \"article.pdf\" or \"translated.pdf\" fo
         }
     }
 
-    /// Browser engine wrapper — centralises the four-arg call shape so the
-    /// three dispatch branches in `call` stay readable.
     async fn run_browser(
         &self,
         args: &PdfGenerateArgs,
         output_path: &std::path::Path,
     ) -> std::result::Result<PdfGenerateOutput, ToolError> {
-        browser_engine::generate(
-            args,
-            output_path,
-            self.playwright_config.as_ref(),
-            self.browser_runtime.as_ref(),
-        )
-        .await
+        let provider = self.browser_provider.as_ref()
+            .ok_or_else(|| ToolError::Execution("Browser Provider is unavailable".into()))?;
+        browser_engine::generate(args, output_path, provider).await
     }
 
     /// `native_engine::generate` is sync CPU+IO (markdown parse, font file
@@ -310,9 +267,10 @@ impl AlephTool for PdfGenerateTool {
             RenderEngine::Browser => self.run_browser(&args, &output_path).await,
             RenderEngine::Native => self.run_native(&args, output_path.clone()).await,
             RenderEngine::Auto => {
-                if browser_engine::is_browser_engine_available(self.playwright_config.as_ref()) {
+                if self.browser_provider.as_ref().is_some_and(browser_engine::is_browser_engine_available) {
                     match self.run_browser(&args, &output_path).await {
                         Ok(output) => Ok(output),
+                        Err(error @ ToolError::OutcomeUnknown { .. }) => Err(error),
                         Err(e) => {
                             warn!(error = %e, "Browser engine failed, falling back to native");
                             self.run_native(&args, output_path.clone()).await

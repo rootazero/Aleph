@@ -92,28 +92,9 @@ pub async fn shutdown_browsers_global(budget: Duration) -> usize {
     }
 }
 
-/// Manages the lifecycle of browser profiles.
-/// What a completed [`ProfileManager::switch_engine`] actually moved.
-///
-/// Counts, not booleans: "the switch succeeded" and "the switch carried your
-/// login" are different facts, and only the numbers tell them apart.
-#[derive(Debug)]
-pub struct SwitchReport {
-    pub from: Engine,
-    pub to: Engine,
-    pub cookies_moved: usize,
-    pub tabs_reopened: usize,
-    pub local_storage_origins: usize,
-    /// Everything the migration could not carry. Rendered to the model
-    /// verbatim; empty means nothing was lost, not "nothing was checked".
-    pub warnings: Vec<String>,
-    /// The new page tree, or `None` when the switch landed but the tree could
-    /// not be read. `None` is not a failure of the switch — see
-    /// [`ProfileManager::switch_engine`]'s note on the point of no return — and
-    /// the reason is in [`Self::warnings`].
-    pub snapshot: Option<super::types::SnapshotOutput>,
-}
+pub use aleph_browser_provider_ipc::SwitchReport;
 
+/// Manages the lifecycle of browser profiles.
 pub struct ProfileManager {
     profiles: RwLock<HashMap<String, ManagedProfile>>,
     /// Live SSRF policy. Swappable because `browser.update` writes a new one at

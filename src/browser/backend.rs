@@ -4,8 +4,9 @@ use std::path::Path;
 
 use async_trait::async_trait;
 
-use super::cdp_backend::recording::{RecordStartOptions, RecordingReceipt, RecordingStatus};
-use super::cdp_backend::routes::{NewRouteRule, RouteRuleInfo, RouteScope};
+use aleph_slot_api::browser::{
+    NewRouteRule, RecordStartOptions, RecordingReceipt, RecordingStatus, RouteRuleInfo, RouteScope,
+};
 use super::engine::Engine;
 use super::error::BrowserError;
 use super::profile::BrowserDriver;

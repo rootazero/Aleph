@@ -118,6 +118,7 @@ pub struct ScopedToolService {
     /// Handle to the mounted Zahir facade for canonical lease validation.
     /// This is a reference to the existing authority, never a second source.
     pub(super) canonical_facade: Option<Arc<crate::capability::zahir_facade::ZahirFacade>>,
+    pub(super) live_builtin_allowlist: &'static [&'static str],
     /// Startup restrictions shared with the mounted canonical facade.
     pub(super) capability_policy: Option<Arc<crate::capability::policy::PolicyEngine>>,
     visible_mcp_servers: Option<crate::tools::handlers::McpServerFilter>,
@@ -197,6 +198,7 @@ pub struct ScopedToolService {
     /// ([`Self::explicitly_named`]), so the argument-level cards stay. Empty
     /// on every turn that is not a skill's.
     pub(super) pregranted: BTreeSet<String>,
+    skill_pregrant: Option<SkillPregrantPolicy>,
     /// Effective execution tier for this turn (global → session → channel
     /// clamp, resolved by the run loop). Consulted by `permission_for` only
     /// for tools no explicit override names, and it reads the tool's DECLARED
@@ -213,6 +215,15 @@ pub struct ScopedToolService {
 // =============================================================================
 // ToolService trait impl
 // =============================================================================
+
+struct SkillPregrantPolicy {
+    grant: Arc<crate::skill::provider::SkillPregrant>,
+    baseline: crate::config::types::policies::ToolPermissionsConfig,
+}
+
+tokio::task_local! {
+    static SKILL_PREGRANT_VALIDATION: (Arc<crate::skill::provider::SkillPregrant>, bool);
+}
 
 impl ScopedToolService {
     /// Run any probe whose cached verdict is missing or expired, then snapshot.
@@ -576,8 +587,23 @@ impl ToolService for ScopedToolService {
         // inline face applies, over this turn's caller role and what this
         // gate itself answers for `bash` on this call — not a second reading
         // of the policy layers.
-        let inline_shell_refusal = self.inline_shell_refusal();
-        let fut = crate::tools::turn_context::TURN_INLINE_SHELL.scope(inline_shell_refusal, fut);
+        let inline_shell = async {
+            let refusal = self.inline_shell_refusal();
+            crate::tools::turn_context::TURN_INLINE_SHELL
+                .scope(refusal, fut)
+                .await
+        };
+        let fut = async {
+            match &self.skill_pregrant {
+                Some(policy) if self.pregranted.contains(name) => {
+                    let verified = policy.grant.revalidate().await;
+                    SKILL_PREGRANT_VALIDATION
+                        .scope((policy.grant.clone(), verified), inline_shell)
+                        .await
+                }
+                _ => inline_shell.await,
+            }
+        };
         // Nested service calls must judge their own gates with no outer proof.
         let fut: BoxFuture<'_, (Result<ToolOutput, ToolError>, Option<Value>)> = Box::pin(fut);
         let fut = crate::tools::dispatch_verdict::without_admission(fut);
