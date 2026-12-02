@@ -94,18 +94,13 @@ pub struct ExecutionEngine<P: ThinkerProviderRegistry + 'static, R: ToolRegistry
     pub(super) message_router: Option<Arc<crate::teams::messages::router::MessageRouter>>,
     /// Inbox for sub-agent `read_inbox` actions.
     pub(super) inbox: Option<Arc<crate::teams::messages::inbox::Inbox>>,
-    /// Process-lifetime registry of background sub-agent runs. Shared across
-    /// every run this engine executes so `check_status` / `list` / `cancel`
-    /// keep working on later turns — a background sub-agent's whole point is
-    /// to outlive the turn that spawned it. (Previously constructed fresh per
-    /// request inside `run_agent_loop_inner`, which silently dropped results
-    /// and cancel tokens the moment the spawning turn ended.) Completed
-    /// entries are TTL-pruned by the tracker itself, bounding growth.
-    pub(super) background_tracker: Arc<crate::agents::background_tracker::BackgroundAgentTracker>,
+    /// Core-owned subagent state outlives the turn that spawned the child.
+    pub(super) subagents: Arc<crate::gateway::subagents::SubagentsCapability>,
     /// Orchestrator handle injected after boot assembly. Populated by boot code
     /// via `orchestrator_cell()`'s `.set(...)` once `initialize_orchestrator`
     /// completes.
     pub(super) orchestrator: Arc<std::sync::OnceLock<Arc<crate::orchestrator::Orchestrator>>>,
+    pub(super) mcp_manager: Option<crate::mcp::McpManagerHandle>,
     /// Continuation deps injected after boot assembly so the post-run hook
     /// can enqueue an autonomous continuation in the SAME session when the
     /// session's standing goal has `PursuitMode::Active` and `should_continue`.
@@ -181,10 +176,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             teammate_manager: None,
             message_router: None,
             inbox: None,
-            // Share the process-global tracker so the `subagent.tree` RPC reads
-            // the same live state this engine's spawn path writes.
-            background_tracker: crate::agents::background_tracker::BackgroundAgentTracker::global(),
+            subagents: Arc::new(crate::gateway::subagents::SubagentsCapability::default()),
             orchestrator: Arc::new(std::sync::OnceLock::new()),
+            mcp_manager: None,
             continuation_deps: Arc::new(std::sync::OnceLock::new()),
             channel_registry: Arc::new(tokio::sync::OnceCell::new()),
             planner_provider: None,
@@ -205,6 +199,15 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         consent: Arc<crate::extension::hooks::ShellHookConsent>,
     ) -> Self {
         self.inline_consent = consent;
+        self
+    }
+
+    /// Share the gateway's Subagents Capability across tool calls and observations.
+    pub fn with_subagents(
+        mut self,
+        subagents: Arc<crate::gateway::subagents::SubagentsCapability>,
+    ) -> Self {
+        self.subagents = subagents;
         self
     }
 
@@ -308,6 +311,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
     /// Share the live app-config handle so each turn resolves the current
     /// execution tier / tool permissions instead of a boot snapshot.
     #[must_use]
+    pub fn with_mcp_manager(mut self, manager: Option<crate::mcp::McpManagerHandle>) -> Self {
+        self.mcp_manager = manager;
+        self
+    }
+
     pub fn with_app_config(mut self, config: Arc<RwLock<crate::Config>>) -> Self {
         self.app_config = Some(config);
         self
@@ -673,7 +681,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         };
         // Also cancel any in-flight delegated child runs owned by this
         // session, regardless of whether the leader had its own run.
-        let children = crate::agents::background_tracker::BackgroundAgentTracker::global()
+        let children = self
+            .subagents
+            .tracker()
             .running_runs_of_session(&session_key.to_key_string());
         for child in children {
             let _ = self.cancel(&child).await;

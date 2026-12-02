@@ -229,6 +229,7 @@ impl World {
                     &request.input,
                     &mut request.metadata,
                     Some(&self.project),
+                    request.session_key.agent_id(),
                 )
                 .await;
             // These fixtures publish catalog rows without a process-global

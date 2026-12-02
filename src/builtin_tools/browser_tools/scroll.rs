@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::types::{ActionTarget, ScrollDirection};
 use crate::error::Result;
 use crate::sync_primitives::Arc;
@@ -113,14 +113,14 @@ impl AlephTool for BrowserScrollTool {
                         success: false,
                         message: Some(format!(
                             "Scroll failed: {}",
-                            super::backend_error_text(&self.manager, &e)
+                            super::operation_error_text(&self.manager, Self::NAME, &e)?
                         )),
                     }),
                 }
             }
             Err(e) => Ok(BrowserScrollOutput {
                 success: false,
-                message: Some(super::backend_error_text(&self.manager, &e)),
+                message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
             }),
         }
     }

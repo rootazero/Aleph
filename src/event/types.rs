@@ -153,8 +153,7 @@ pub struct SubAgentCompletionEvent {
     /// Every child this event speaks for.
     ///
     /// One-element for the ordinary per-child completion; N-element for the
-    /// grouped boot notice `background_persistence::init_and_announce_orphans`
-    /// sends (one event per parent session, N children). `request_id` cannot
+    /// grouped recovery notice built by the Subagents store (one event per parent session, N children). `request_id` cannot
     /// carry that: it is a single value, so the delivery callback could stamp
     /// only one of the N as delivered and the other N-1 came back at the next
     /// boot, while the header passed one child's verdict off as the batch's.

@@ -13,6 +13,7 @@ use crate::sync_primitives::{Arc, AtomicU64};
 use super::super::{
     tool_service_builder::build_scoped_request_tool_service, ExecutionError, RunRequest,
 };
+use crate::config::types::policies::ExecTier;
 use crate::extension::hooks::{budget_hook_contexts, join_messages, HookExecutor};
 use crate::extension::HookEvent;
 use crate::gateway::agent_instance::AgentInstance;
@@ -29,9 +30,7 @@ use super::super::history::build_loop_history;
 use super::super::tool_refresh::active_plugin_tools_for_agent;
 
 // Free helpers carved into the sibling project_context module.
-use super::project_context::{
-    collect_project_skill_block, fire_session_start, lifecycle_hook_context, workspace_directive,
-};
+use super::project_context::{fire_session_start, lifecycle_hook_context, workspace_directive};
 // The pre-seed hook-stop receipt (§5.4), shared with `BeforeAgentStart`.
 use super::journal_hook_stop;
 use crate::session::events::RunOutcome;
@@ -531,27 +530,18 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             transient_blocks.insert(0, block);
         }
 
-        // Project-mode context: advertise the project's own skills so the model
-        // knows to `skill_read` them (the tool itself is project-aware).
-        //
-        // The project's `AGENTS.md` / `CLAUDE.md` / rules are NOT pushed here.
-        // They used to be — and the orchestrator ALSO loads the exact same set
-        // through the exact same discovery function
-        // (`prompt_build.rs` → `project_instructions::load_project_instructions`,
-        // gated on the same `workspace_override.is_some()`), so every turn of a
-        // project session shipped the whole file set TWICE: once sanitized and
-        // budgeted inside `ExtraFilesLayer`, once verbatim here. On a repo with a
-        // 30 KB `CLAUDE.md` that is ~15k wasted tokens per turn, and the copy that
-        // skipped the sanitizer was the one framed as durable context. The
-        // orchestrator presenter is the surviving owner: it sanitizes, it counts
-        // against the prompt budget, and it shows up in `aleph-server prompt-size`.
-        if request.workspace_override.is_some() {
-            if let Some(skills_block) = collect_project_skill_block(&effective_workspace) {
-                transient_blocks.push(format!(
-                    "<system-reminder>\n{}\n</system-reminder>",
-                    skills_block.trim()
-                ));
-            }
+        // Prepare the shared catalog before the prompt and effective tool set.
+        if let Some(turn) = crate::skill::provider::current_turn() {
+            let mode = match &self.app_config {
+                Some(config) => config.read().await.execution.prompt_mode,
+                None => crate::thinker::prompt_mode::PromptMode::default(),
+            };
+            let _ = turn
+                .prepare(matches!(
+                    mode,
+                    crate::thinker::prompt_mode::PromptMode::Full
+                ))
+                .await;
         }
 
         // Always remind the model to write into its working directory — for both
@@ -652,6 +642,26 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // see `TurnPermissions::turn_context`.
         let turn_context = turn_permissions.turn_context(request, run_id, unattended);
 
+        // A cold handshake may start configured processes before any tool dispatch.
+        let mcp_manager = self.mcp_manager.as_ref().filter(|_| {
+            exec_tier != ExecTier::Plan && turn_context.caller_role.as_deref() != Some("guest")
+        });
+        if let Some(manager) = mcp_manager {
+            let access = crate::extension::plugin_target::PluginAccess::for_run();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+            let prepare = async {
+                manager.prepare_scope(&access, deadline).await?;
+                manager.wait_for_tool_projection(deadline).await
+            };
+            tokio::select! {
+                biased;
+                () = cancel_token.cancelled() => return Err(ExecutionError::Cancelled),
+                result = prepare => if let Err(error) = result {
+                    tracing::debug!(run_id, %error, "MCP discovery or projection did not settle during preparation");
+                },
+            }
+        }
+
         loop {
             if cancel_token.is_cancelled() {
                 return Err(ExecutionError::Cancelled);
@@ -682,7 +692,9 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                         canonical_mcp_host_state(
                             crate::capability::projection_host::projection_host()
                                 .map(|host| host.as_ref()),
-                        ),
+                            mcp_registry.revision(),
+                        )
+                        .await,
                     ) {
                         CanonicalMcpProjection::Applied(entries) => {
                             let joined = join_canonical_tools(
@@ -969,7 +981,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                 // pollable (`check_status` / `list`) and cancellable on turns
                 // AFTER the one that spawned them. A per-request tracker here
                 // silently dropped every result once the spawning run returned.
-                let background_tracker = self.background_tracker.clone();
+                let background_tracker = self.subagents.tracker().clone();
                 let run_chain = crate::harness::chain_context::ChainContext::new();
                 let sub_session = orchestrator.session_service.clone();
                 // Phase 3 — route spawned subagents through the same
@@ -987,13 +999,16 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
                     ),
                 };
                 let mut t = run_trace_sinks
-                    .hand_to_subagents(SubagentTool::new(
-                        sub_provider,
-                        run_chain,
-                        agent_registry,
-                        background_tracker,
-                        sub_session,
-                        parent_view_for_children,
+                    .hand_to_subagents(self.subagents.attach(
+                        SubagentTool::new(
+                            sub_provider,
+                            run_chain,
+                            agent_registry,
+                            background_tracker,
+                            sub_session,
+                            parent_view_for_children,
+                        ),
+                        run_id,
                     ))
                     .with_parent_agent_id(request.session_key.agent_id().to_string())
                     .with_parent_session_id(request.session_key.to_key_string())
@@ -1644,16 +1659,24 @@ pub(super) enum CanonicalMcpProjection {
     ),
 }
 
-/// Read the actual applied state from the installed projection host.
-pub(super) fn canonical_mcp_host_state(
+/// Read the applied projection after it has caught up with the Tool bindings
+/// available at request assembly, including bindings installed on this turn.
+pub(super) async fn canonical_mcp_host_state(
     host: Option<&crate::capability::projection_host::ProjectionHost>,
+    registry_revision: u64,
 ) -> CanonicalMcpHostState {
     let Some(host) = host else {
         return CanonicalMcpHostState::Missing;
     };
-    host.current_snapshot()
-        .map(|snapshot| CanonicalMcpHostState::Applied(snapshot.entries))
-        .unwrap_or(CanonicalMcpHostState::Unavailable)
+    let applied = tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        host.wait_for_registry_revision(crate::capability::facade::Cursor(registry_revision)),
+    )
+    .await;
+    match applied {
+        Ok(Some(snapshot)) => CanonicalMcpHostState::Applied(snapshot.entries),
+        _ => CanonicalMcpHostState::Unavailable,
+    }
 }
 
 /// Select the canonical input without changing the canonical join itself.

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::types::ActionTarget;
 use crate::builtin_tools::file_ops::{check_and_resolve_path, get_denied_paths};
 use crate::error::Result;
@@ -137,13 +137,13 @@ impl AlephTool for BrowserUploadTool {
                     success: false,
                     message: Some(format!(
                         "Upload failed: {}",
-                        super::backend_error_text(&self.manager, &e)
+                        super::operation_error_text(&self.manager, Self::NAME, &e)?
                     )),
                 }),
             },
             Err(e) => Ok(BrowserUploadOutput {
                 success: false,
-                message: Some(super::backend_error_text(&self.manager, &e)),
+                message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
             }),
         }
     }

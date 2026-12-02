@@ -1,8 +1,7 @@
 use alephcore::sandbox::policy::SandboxPolicy;
+use alephcore::sandbox::provider::SandboxProvider;
 use alephcore::sandbox::rate_limit::SandboxRateLimitConfig;
-use alephcore::sandbox::{
-    build_sandbox, create_platform_driver_from_config, SandboxCapabilities, SandboxConfig,
-};
+use alephcore::sandbox::{build_workspace_sandbox, SandboxCapabilities, SandboxConfig};
 use criterion::{criterion_group, criterion_main, Criterion};
 use std::hint::black_box;
 use std::path::PathBuf;
@@ -34,12 +33,12 @@ fn benchmark_policy_generation(c: &mut Criterion) {
     });
 }
 
-fn benchmark_driver_creation(c: &mut Criterion) {
-    c.bench_function("platform_driver_creation", |b| {
+fn benchmark_provider_creation(c: &mut Criterion) {
+    c.bench_function("sandbox_provider_creation", |b| {
         let config = SandboxConfig::default();
         b.iter(|| {
-            let driver = create_platform_driver_from_config(&config);
-            black_box(driver);
+            let provider = SandboxProvider::new(config.clone());
+            black_box(provider);
         });
     });
 }
@@ -53,16 +52,16 @@ fn benchmark_sandbox_assembly(c: &mut Criterion) {
             max_output_bytes: 1024 * 1024,
             ..Default::default()
         };
-        let driver = create_platform_driver_from_config(&config);
+        let provider = SandboxProvider::new(config.clone());
         let approval = Arc::new(alephcore::sandbox::exec_approval::gate::ApprovalGate::new(
             None,
         ));
         let shell_security = alephcore::ShellSecurityConfig::default();
 
         b.iter(|| {
-            let sandbox = build_sandbox(
+            let sandbox = build_workspace_sandbox(
                 &config,
-                driver.clone(),
+                provider.clone(),
                 approval.clone(),
                 SandboxRateLimitConfig::default(),
                 &shell_security,
@@ -79,16 +78,16 @@ fn benchmark_sandbox_assembly(c: &mut Criterion) {
             max_output_bytes: 1024 * 1024,
             ..Default::default()
         };
-        let driver = create_platform_driver_from_config(&config);
+        let provider = SandboxProvider::new(config.clone());
         let approval = Arc::new(alephcore::sandbox::exec_approval::gate::ApprovalGate::new(
             None,
         ));
         let shell_security = alephcore::ShellSecurityConfig::default();
 
         b.iter(|| {
-            let sandbox = build_sandbox(
+            let sandbox = build_workspace_sandbox(
                 &config,
-                driver.clone(),
+                provider.clone(),
                 approval.clone(),
                 SandboxRateLimitConfig::default(),
                 &shell_security,
@@ -130,7 +129,7 @@ fn benchmark_capability_check(c: &mut Criterion) {
 criterion_group!(
     benches,
     benchmark_policy_generation,
-    benchmark_driver_creation,
+    benchmark_provider_creation,
     benchmark_sandbox_assembly,
     benchmark_capability_check
 );

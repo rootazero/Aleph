@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::types::ScreenshotOpts;
 use crate::builtin_tools::desktop::VisionBridge;
 use crate::error::Result;
@@ -195,7 +195,7 @@ impl AlephTool for BrowserScreenshotTool {
                         format: None,
                         message: Some(format!(
                             "Screenshot failed: {}",
-                            super::backend_error_text(&self.manager, &e)
+                            super::operation_error_text(&self.manager, Self::NAME, &e)?
                         )),
                         ocr_text: None,
                         description: None,
@@ -206,7 +206,7 @@ impl AlephTool for BrowserScreenshotTool {
                 success: false,
                 image_base64: None,
                 format: None,
-                message: Some(super::backend_error_text(&self.manager, &e)),
+                message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
                 ocr_text: None,
                 description: None,
             }),

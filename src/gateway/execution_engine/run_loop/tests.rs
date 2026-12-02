@@ -9,8 +9,8 @@ use tracing::{error, info, warn};
 use crate::sync_primitives::Arc;
 
 use super::super::{ExecutionError, RunRequest};
-use crate::extension::HookEvent;
 use crate::extension::hooks::{HookContext, HookExecutor};
+use crate::extension::HookEvent;
 use crate::gateway::agent_instance::AgentInstance;
 use crate::gateway::event_emitter::{EventEmitter, StreamEvent};
 
@@ -524,7 +524,8 @@ fn seam_used_does_not_count_a_use_import() {
 
 #[test]
 fn seam_used_does_not_count_the_seams_own_definition() {
-    let definition = "fn build_sub_metadata(parent: Option<&str>) -> Meta {\n    Meta::default()\n}\n\
+    let definition =
+        "fn build_sub_metadata(parent: Option<&str>) -> Meta {\n    Meta::default()\n}\n\
                       pub(crate) fn build_sub_metadata(parent: Option<&str>) -> Meta {\n}\n";
     assert!(
         !seam_used(definition, "build_sub_metadata("),
@@ -1954,7 +1955,7 @@ fn an_explicit_claim_upgrades_a_producer_whose_owner_is_not_on_the_roster() {
 #[tokio::test]
 async fn the_two_room_claim_twins_agree_on_which_project_governs() {
     use crate::gateway::caller_identity::CALLER_USER;
-    use crate::gateway::handlers::agent::{AgentRunParams, BuildRunError, build_run_request};
+    use crate::gateway::handlers::agent::{build_run_request, AgentRunParams, BuildRunError};
     use crate::routing::session_key::{PeerKind, SessionKey};
 
     // The project a side concluded governs this turn, or `None` for "this is a
@@ -2658,10 +2659,10 @@ async fn actual_builtin_budget_reaches_canonical_join() {
     assert!(canonical.snapshot_state().entries().is_empty());
 }
 
-#[test]
-fn canonical_projection_selector_distinguishes_fail_closed_states() {
+#[tokio::test]
+async fn canonical_projection_selector_distinguishes_fail_closed_states() {
     assert!(matches!(
-        select_canonical_mcp_projection(true, canonical_mcp_host_state(None)),
+        select_canonical_mcp_projection(true, canonical_mcp_host_state(None, 0).await),
         CanonicalMcpProjection::MissingHost
     ));
     assert!(matches!(
@@ -2895,7 +2896,7 @@ fn project_mcp_server(root: &std::path::Path) -> String {
 /// non-plugin server is admitted in both.
 #[tokio::test]
 async fn mcp_handler_admitted_asks_the_manager_for_the_owners_visibility() {
-    use crate::extension::visibility::{VisibilityCtx, canonical_root};
+    use crate::extension::visibility::{canonical_root, VisibilityCtx};
     // with_defaults() turns the Claude root on and resolves it off `$HOME`,
     // so `$HOME` must move with `$ALEPH_HOME` (P5.11).
     let tmp = tempfile::tempdir().unwrap();
@@ -2944,9 +2945,9 @@ async fn mcp_handler_admitted_asks_the_manager_for_the_owners_visibility() {
 /// empty (allow-all) allow-set stays empty while the tools still join.
 #[tokio::test]
 async fn the_mcp_join_gates_owned_tools_and_binds_capability_builtins_to_the_run() {
-    use crate::extension::visibility::{VisibilityCtx, canonical_root};
-    use crate::mcp::tool_bridge::test_support::{capable_server, fake_manager};
-    use crate::mcp::tool_bridge::{RESOURCE_LIST_TOOL, RESOURCE_TOOL, spawn_tool_bridge};
+    use crate::extension::visibility::{canonical_root, VisibilityCtx};
+    use crate::mcp::manager::test_support::ManagerFixture;
+    use crate::mcp::tool_bridge::{spawn_tool_bridge, RESOURCE_LIST_TOOL, RESOURCE_TOOL};
     // with_defaults() turns the Claude root on and resolves it off `$HOME`,
     // so `$HOME` must move with `$ALEPH_HOME` (P5.11).
     let tmp = tempfile::tempdir().unwrap();
@@ -2959,7 +2960,7 @@ async fn the_mcp_join_gates_owned_tools_and_binds_capability_builtins_to_the_run
 
     let owned = project_mcp_server(proj.path());
     let owned_tool = crate::tools::handlers::mcp::qualified_tool_name(&owned, "t");
-    let fake = fake_manager(vec![capable_server(&owned), capable_server("github")]);
+    let fake = ManagerFixture::capable(&[&owned, "github"]);
     let bridged = Arc::new(crate::tools::ToolHandlerRegistry::new());
     let bridge = spawn_tool_bridge(fake.handle.clone(), Arc::clone(&bridged), None);
     // RESOURCE_TOOL is the last of the resource cluster the reconcile installs.
@@ -3038,7 +3039,6 @@ async fn the_mcp_join_gates_owned_tools_and_binds_capability_builtins_to_the_run
             assert!(allowed.contains(name), "{name} widens the allow-set");
         }
 
-        fake.forget_asked();
         use crate::tools::service::ToolService;
         let service = crate::tools::scoped::ScopedToolService::new(Arc::new(registry), allowed);
         let listed = crate::approval::with_call_identity(
@@ -3049,16 +3049,12 @@ async fn the_mcp_join_gates_owned_tools_and_binds_capability_builtins_to_the_run
             service.execute(RESOURCE_LIST_TOOL, serde_json::json!({})),
         )
         .await;
-        assert!(listed.is_ok(), "the joined lister runs: {listed:?}");
-        let asked = fake.asked();
-        assert!(
-            asked.iter().any(|id| id == "github"),
-            "the lister reaches the user server: {asked:?}"
-        );
+        let listed = listed.expect("the joined lister runs").value.to_string();
+        assert!(listed.contains("github resource"), "{listed}");
         assert_eq!(
-            asked.iter().any(|id| id == &owned),
+            listed.contains(&format!("{owned} resource")),
             in_project,
-            "the lister reaches the plugin's server only from its project: {asked:?}"
+            "the lister exposes the plugin resource only from its project: {listed}"
         );
     }
 

@@ -9,17 +9,23 @@
 
 use std::time::Duration;
 
+use aleph_protocol::browser_live::InterventionSummary;
+#[cfg(test)]
 use aleph_protocol::browser_live::ViewportCssPx;
 
 use super::GatewayServer;
 use crate::browser::error::BrowserError;
-use crate::browser::live::control::InterventionSink;
-use crate::browser::live::grant::{GrantDenied, ViewerGrantStore};
+#[cfg(test)]
+use crate::browser::live::grant::GrantDenied;
+use crate::browser::live::grant::ViewerGrantStore;
 use crate::browser::live::issuer::BrowserViewerIssuerState;
 use crate::browser::live::lifecycle::BrowserLiveLifecycle;
+#[cfg(test)]
 use crate::browser::live::owner_registry::LiveOwnerRegistry;
 use crate::browser::live::resource::ResourceRegistry;
+#[cfg(test)]
 use crate::browser::live::viewer_backend::{LiveViewerBackend, ViewerBackend};
+#[cfg(test)]
 use crate::browser::network_policy::BrowserSsrfGuard;
 use crate::builtin_tools::browser_tools::present::BrowserLiveProducer;
 use crate::gateway::event_bus::GatewayEventBus;
@@ -31,11 +37,14 @@ const MAX_VIEWER_GRANT_TTL: Duration = Duration::from_secs(600);
 /// Cadence of the TTL sweep. Expiry is wall-clock based inside the lifecycle,
 /// so this only bounds how late an expired resource's `Closed` event is sent.
 const TTL_SWEEP_INTERVAL: Duration = Duration::from_secs(1);
-/// Fixed CSS viewport handed to `bind_control`.
+/// Fixed CSS viewport handed to the native test backend.
+#[cfg(test)]
 const VIEWER_VIEWPORT: ViewportCssPx = ViewportCssPx {
     width: 1280,
     height: 800,
 };
+
+type InterventionSink = Arc<dyn Fn(InterventionSummary) -> Result<(), BrowserError> + Send + Sync>;
 
 /// Intervention destination: the gateway event bus.
 ///
@@ -83,6 +92,7 @@ fn spawn_ttl_sweeper(lifecycle: BrowserLiveLifecycle) -> Option<tokio::task::Joi
 /// The composed runtime. The lifecycle (stores + event bus) and the owner
 /// registry are created once in [`Self::compose`] and cloned into exactly these
 /// three members plus the TTL sweeper; there is no other handle to either.
+#[cfg(test)]
 pub(crate) struct BrowserLiveRuntime {
     producer: Arc<BrowserLiveProducer>,
     issuer: Arc<BrowserViewerIssuerState>,
@@ -92,9 +102,11 @@ pub(crate) struct BrowserLiveRuntime {
     ttl_sweeper: Option<tokio::task::JoinHandle<()>>,
 }
 
+#[cfg(test)]
 impl BrowserLiveRuntime {
     /// Build the runtime, or deny. `origin` must be the explicit trusted viewer
     /// origin; an invalid origin fails the whole composition (no partial parts).
+    #[cfg(test)]
     pub(crate) fn compose(
         origin: &str,
         event_bus: Arc<GatewayEventBus>,
@@ -140,6 +152,52 @@ impl BrowserLiveRuntime {
 }
 
 impl GatewayServer {
+    pub fn install_browser_provider_live_runtime(
+        &mut self,
+        origin: Option<&str>,
+        runtime: crate::gateway::browser_provider::BrowserProviderRuntime,
+    ) -> Option<Arc<BrowserLiveProducer>> {
+        use super::{
+            browser_provider_viewer::ProviderViewerBackend, browser_viewer_route::RouteBackend,
+        };
+        use crate::browser::live::provider_previews::ProviderPreviews;
+
+        let origin = origin?;
+        let lifecycle =
+            BrowserLiveLifecycle::new(ResourceRegistry::default(), ViewerGrantStore::default())
+                .with_event_bus(self.event_bus.clone());
+        let issuer = BrowserViewerIssuerState::new_with_lifecycle(
+            lifecycle.clone(),
+            origin,
+            MAX_VIEWER_GRANT_TTL,
+        )
+        .ok()?;
+        let event_sink = event_bus_sink(self.event_bus.clone());
+        let previews = ProviderPreviews::install(
+            runtime.clone(),
+            lifecycle.clone(),
+            Arc::new(move |event| {
+                if let Err(error) = event_sink(event) {
+                    tracing::warn!(%error, "Browser Provider intervention could not be published");
+                }
+            }),
+        )?;
+        let backend = RouteBackend::Provider(Arc::new(ProviderViewerBackend {
+            runtime,
+            previews: previews.clone(),
+            resources: lifecycle.resources().clone(),
+        }));
+        let producer = Arc::new(BrowserLiveProducer::with_provider_previews(
+            lifecycle.clone(),
+            previews,
+        ));
+        self.browser_viewer_grants
+            .bind(issuer.grants.clone(), self.security_store.clone());
+        self.set_browser_viewer_backend(backend, issuer);
+        drop(spawn_ttl_sweeper(lifecycle));
+        Some(producer)
+    }
+
     /// Compose and mount the browser-live runtime on this server's event bus.
     ///
     /// `None` / invalid origin installs nothing: the generic deny handlers and
@@ -147,6 +205,7 @@ impl GatewayServer {
     /// (so `BuiltinToolConfig::browser_live_producer` stays `None`). On success
     /// the backend + issuer are installed and the SAME runtime's producer is
     /// returned for the browser tools.
+    #[cfg(test)]
     pub fn install_browser_live_runtime(
         &mut self,
         origin: Option<&str>,

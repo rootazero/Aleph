@@ -5,7 +5,7 @@
 use alephcore::sync_primitives::Arc;
 
 use alephcore::gateway::busy_queue::{
-    PanelShellOwners, spawn_panel_queued_run, spawn_queued_chat_run, spawn_queued_run,
+    spawn_panel_queued_run, spawn_queued_chat_run, spawn_queued_run, PanelShellOwners,
 };
 use alephcore::gateway::event_bus::GatewayEventBus;
 use alephcore::gateway::handlers::agent::AgentRunManager;
@@ -92,7 +92,7 @@ where
     use alephcore::gateway::handlers::agent::AgentRunParams;
     use alephcore::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS};
     use serde::Serialize;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     /// Result of agent.run request
     #[derive(Debug, Clone, Serialize)]
@@ -228,23 +228,6 @@ where
         Err(e) => return build_run_error_response(request.id, e),
     };
 
-    // Resolve `/foo` through the shared parser, exactly as `chat.send` and the
-    // inbound router do. This surface (the TUI, among others) had no slash
-    // resolution at all until now: it fell through to the engine's own
-    // fallback, which ran *after* the busy lane and could only ever produce
-    // `direct_tool`. Two things were broken by that and both are fixed here —
-    // `/my-skill` never loaded its instructions or recorded a use, and any
-    let slash_workspace = run_request
-        .workspace_path()
-        .map(std::path::Path::to_path_buf);
-    engine
-        .stamp_slash_mode_in_workspace(
-            &slash_input,
-            &mut run_request.metadata,
-            slash_workspace.as_deref(),
-        )
-        .await;
-
     // Publish the addressed session before acknowledging success. The request
     // scope is derived from the same metadata used by the queued engine, so
     // the returned incumbent is the canonical ownership record rather than a
@@ -258,6 +241,17 @@ where
             Err(_) => return session_preparation_error_response(request.id),
         };
     let _ = metadata;
+    let slash_workspace = run_request
+        .workspace_path()
+        .map(std::path::Path::to_path_buf);
+    engine
+        .stamp_slash_mode_in_workspace(
+            &slash_input,
+            &mut run_request.metadata,
+            slash_workspace.as_deref(),
+            agent.id(),
+        )
+        .await;
 
     // Spawn onto the shared per-session busy wait lane (same queue the inbound
     // router uses for channel messages).
@@ -310,7 +304,7 @@ where
     use alephcore::gateway::handlers::chat::ChatSendParams;
     use alephcore::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS};
     use serde::Serialize;
-    use serde_json::{Value, json};
+    use serde_json::{json, Value};
 
     #[derive(Debug, Clone, Serialize)]
     struct ChatSendResult {
@@ -443,17 +437,6 @@ where
         Err(e) => return build_run_error_response(request.id, e),
     };
 
-    let slash_workspace = run_request
-        .workspace_path()
-        .map(std::path::Path::to_path_buf);
-    engine
-        .stamp_slash_mode_in_workspace(
-            &slash_input,
-            &mut run_request.metadata,
-            slash_workspace.as_deref(),
-        )
-        .await;
-
     // Publish the addressed session before acknowledging success. The request
     // scope is derived from the same metadata used by the queued engine, so
     // the returned incumbent is the canonical ownership record rather than a
@@ -467,6 +450,17 @@ where
             Err(_) => return session_preparation_error_response(request.id),
         };
     let _ = metadata;
+    let slash_workspace = run_request
+        .workspace_path()
+        .map(std::path::Path::to_path_buf);
+    engine
+        .stamp_slash_mode_in_workspace(
+            &slash_input,
+            &mut run_request.metadata,
+            slash_workspace.as_deref(),
+            agent.id(),
+        )
+        .await;
 
     // Bind the authorized receipt before the queued execution can begin or the receipt is returned.
     if run_only {

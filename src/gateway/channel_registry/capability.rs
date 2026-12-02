@@ -144,6 +144,7 @@ impl ChannelRegistry {
                     descriptor_fingerprint: bound.descriptor_fingerprint,
                     provider: bound.provider.clone(),
                     provider_generation: 0,
+                    ingress_cancellation: None,
                 },
                 bound.ownership.clone(),
                 bound.contract.owner.clone(),

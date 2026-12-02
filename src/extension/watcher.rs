@@ -12,8 +12,9 @@
 
 use crate::error::{AlephError, Result};
 use crate::sync_primitives::{Arc, Mutex};
-use notify::{RecommendedWatcher, RecursiveMode};
-use notify_debouncer_full::{DebounceEventResult, Debouncer, RecommendedCache, new_debouncer};
+use notify::event::{AccessKind, AccessMode};
+use notify::{EventKind, RecommendedWatcher, RecursiveMode};
+use notify_debouncer_full::{new_debouncer, DebounceEventResult, Debouncer, RecommendedCache};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -225,6 +226,9 @@ impl ExtensionWatcher {
         let callback = Arc::clone(&self.callback);
 
         let runtime_data_dirs = self.effective_runtime_data_dirs();
+        let skills_install_manifest = crate::utils::paths::get_skills_dir()
+            .ok()
+            .map(|root| crate::bundled::manifest::InstallRegistry::path(&root));
 
         // Create debounced watcher
         let mut debouncer = new_debouncer(
@@ -237,8 +241,12 @@ impl ExtensionWatcher {
                         // directories that are not extension sources.
                         let changed_paths: HashSet<PathBuf> = events
                             .iter()
-                            .flat_map(|e| e.paths.iter().cloned())
+                            .filter(|event| Self::observes_change(event.kind))
+                            .flat_map(|event| event.paths.iter().cloned())
                             .filter(|p| Self::should_watch_file(p))
+                            // Asset producers publish invalidation after a committed install.
+                            // The installation ledger is bookkeeping, not a skill source.
+                            .filter(|p| skills_install_manifest.as_ref() != Some(p))
                             .filter(|p| !Self::is_runtime_data_path(p, &runtime_data_dirs))
                             .collect();
 
@@ -385,6 +393,17 @@ impl ExtensionWatcher {
     }
 
     /// Watch extension sources, excluding skill activity written by Aleph.
+    fn observes_change(kind: EventKind) -> bool {
+        !matches!(
+            kind,
+            EventKind::Access(
+                AccessKind::Read
+                    | AccessKind::Open(_)
+                    | AccessKind::Close(AccessMode::Read | AccessMode::Execute)
+            )
+        )
+    }
+
     fn should_watch_file(path: &Path) -> bool {
         if matches!(
             path.file_name().and_then(|name| name.to_str()),
@@ -624,6 +643,25 @@ mod tests {
         let tracker = InternalWriteTracker::default();
         tracker.mark(&p);
         assert!(tracker.was_recent(&p));
+    }
+
+    #[test]
+    fn reading_a_skill_does_not_invalidate_the_catalog() {
+        for access in [
+            AccessKind::Read,
+            AccessKind::Open(AccessMode::Any),
+            AccessKind::Close(AccessMode::Read),
+        ] {
+            assert!(!ExtensionWatcher::observes_change(EventKind::Access(
+                access
+            )));
+        }
+        assert!(ExtensionWatcher::observes_change(EventKind::Access(
+            AccessKind::Close(AccessMode::Write)
+        )));
+        assert!(ExtensionWatcher::observes_change(EventKind::Modify(
+            notify::event::ModifyKind::Any
+        )));
     }
 
     #[test]

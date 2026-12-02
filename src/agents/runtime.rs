@@ -228,6 +228,10 @@ pub struct AgentRuntime {
     policy_inheritance: PolicyInheritance,
     budget_inheritance: BudgetInheritance,
     trace: TraceContext,
+    subagents: Option<(
+        crate::gateway::subagents::Lease,
+        aleph_protocol::subagents_provider::ChildScope,
+    )>,
 }
 
 impl AgentRuntime {
@@ -278,6 +282,7 @@ impl AgentRuntime {
                 cheap_summary_provider: None,
                 verifier_chain: None,
             },
+            subagents: None,
             trace: TraceContext {
                 trace_sink: None,
                 accounting_sink: None,
@@ -463,6 +468,16 @@ impl AgentRuntime {
 
     /// Execute a sub-agent to completion with lifecycle tracing.
     pub async fn run(&self, config: AgentRuntimeConfig) -> Result<LoopRunResult, String> {
+        self.run_with_completion(config, None).await
+    }
+
+    pub(crate) async fn run_with_completion(
+        &self,
+        config: AgentRuntimeConfig,
+        completion: Option<
+            tokio::sync::oneshot::Sender<crate::agents::subagent_spawner::CompletionEffects>,
+        >,
+    ) -> Result<LoopRunResult, String> {
         let start = Instant::now();
         let agent_id = format!("{}-{}", config.identity.agent_def.id, uuid::Uuid::new_v4());
         let agent_type = config.identity.agent_def.id.clone();
@@ -494,7 +509,7 @@ impl AgentRuntime {
         )
         .await;
 
-        let result = self.execute_via_harness(&config).await;
+        let result = self.execute_via_harness(&config, completion).await;
 
         let duration_ms = start.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
         let key_findings = match &result {
@@ -581,11 +596,30 @@ impl AgentRuntime {
         result
     }
 
+    pub(crate) fn with_subagents(
+        mut self,
+        lease: crate::gateway::subagents::Lease,
+        scope: aleph_protocol::subagents_provider::ChildScope,
+    ) -> Self {
+        self.subagents = Some((lease, scope));
+        self
+    }
+
     async fn execute_via_harness(
         &self,
         config: &AgentRuntimeConfig,
+        completion: Option<
+            tokio::sync::oneshot::Sender<crate::agents::subagent_spawner::CompletionEffects>,
+        >,
     ) -> Result<LoopRunResult, String> {
-        use crate::agents::subagent_spawner::{spawn, SpawnRequest, SpawnerBase};
+        use crate::agents::subagent_spawner::{
+            spawn_with_provider, RemoteChild, SpawnRequest, SpawnerBase,
+        };
+        let remote = self.subagents.as_ref().map(|(lease, scope)| RemoteChild {
+            lease: lease.clone(),
+            scope: scope.clone(),
+            completion,
+        });
         // `self.child_chain` is the already-descended chain produced by the
         // caller (SubagentTool::execute calls `self.chain.child()`). The
         // spawner descends again via `base.chain.child()`, so synthesize the
@@ -669,7 +703,22 @@ impl AgentRuntime {
             session_mode: self.policy_inheritance.session_mode,
             request_id: config.spawn_override.request_id.as_deref(),
         };
-        spawn(&base, req).await
+        let _scope = if let Some(child) = &remote {
+            let scope = child
+                .lease
+                .hold_core_scope()
+                .await
+                .map_err(|_| "sub-agent failed: cancelled".to_owned())?;
+            let permit = child
+                .lease
+                .enter_child(&child.scope, &req.cancel)
+                .await
+                .map_err(|_| "sub-agent failed: cancelled".to_owned())?;
+            Some((scope, permit))
+        } else {
+            None
+        };
+        spawn_with_provider(&base, req, remote).await
     }
 }
 

@@ -20,7 +20,8 @@
 //! event shape, the notice, and what "the parent already knows" means for the
 //! tracker and its durable sidecar.
 
-use crate::event::{AlephEvent, EventType, GlobalEvent};
+use crate::agents::background_tracker::BackgroundAgentTracker;
+use crate::event::{AlephEvent, GlobalEvent};
 use crate::gateway::agent_instance::AgentRegistry;
 use crate::gateway::announce_delivery::{self, Announcement};
 use crate::gateway::event_bus::GatewayEventBus;
@@ -35,34 +36,9 @@ const FALLBACK: &str = "result remains available via the subagent tool's list ac
 /// Subscribe to `SubAgentCompleted` global events and announce each completed
 /// background subagent into its parent session.
 ///
-/// Registration is **awaited**, not spawned — see
-/// `announce_delivery::subscribe`, which owns that invariant for both
-/// announcers. Boot broadcasts a `SubAgentCompleted` of its own right after
-/// this call (the restart-orphan notice from `agents::background_persistence`),
-/// and a subscriber that is merely *scheduled* is a subscriber that is not
-/// listening yet.
-pub async fn spawn_subagent_announce(
-    adapter: Arc<dyn ExecutionAdapter>,
-    registry: Arc<AgentRegistry>,
-    event_bus: Arc<GatewayEventBus>,
-) {
-    announce_delivery::subscribe(
-        EventType::SubAgentCompleted,
-        "subagent",
-        move |global_event| {
-            let adapter = adapter.clone();
-            let registry = registry.clone();
-            let event_bus = event_bus.clone();
-            tokio::spawn(async move {
-                announce_one(adapter, registry, event_bus, global_event).await;
-            });
-        },
-    )
-    .await;
-}
-
 /// Deliver one completion into the parent session.
-async fn announce_one(
+pub(crate) async fn announce_one(
+    tracker: Arc<BackgroundAgentTracker>,
     adapter: Arc<dyn ExecutionAdapter>,
     registry: Arc<AgentRegistry>,
     event_bus: Arc<GatewayEventBus>,
@@ -150,12 +126,13 @@ async fn announce_one(
 
     // Dedup with the on-demand paths: a result the parent already saw via a
     // `wait` or a `check_status` must not cost a fresh turn. Read against the
-    // process-global tracker — the same instance the spawn/wait paths use — and
+    // Core tracker that the spawn and wait paths share and is
     // re-read by the ladder before every retry, because the reason a parent is
     // busy is very often that it is parked in the `wait` that consumes this
     // exact result.
     let dedup_id = request_id.clone();
     let stamp_ids = batch;
+    let consume_tracker = tracker.clone();
 
     announce_delivery::deliver(
         adapter,
@@ -168,17 +145,14 @@ async fn announce_one(
             input,
             kind: "subagent",
             fallback: FALLBACK,
-            already_delivered: Box::new(move || {
-                crate::agents::background_tracker::BackgroundAgentTracker::global()
-                    .is_consumed(&dedup_id)
-            }),
+            already_delivered: Box::new(move || consume_tracker.is_consumed(&dedup_id)),
             on_delivered: Box::new(move || {
                 // Durable "the parent knows", for EVERY child this notice spoke
                 // for. Without the stamp, a restart inside the retry ladder
                 // leaves a `Settled` sidecar record whose promised announcement
                 // is withdrawn in silence; with only the first id stamped, the
                 // other N-1 of a grouped notice come back at the next boot.
-                crate::agents::background_persistence::on_delivered(&stamp_ids);
+                tracker.store().on_delivered(&stamp_ids);
             }),
         },
     )
@@ -322,11 +296,7 @@ mod tests {
         )
     }
 
-    /// `mark_completed` on the global tracker so the consume check has a real
-    /// entry. Uses a unique id per test to keep the process-global tracker
-    /// isolated across `cargo test` invocations of this file (it accumulates).
-    fn seed_completed(request_id: &str) {
-        let tracker = BackgroundAgentTracker::global();
+    fn seed_completed(tracker: &BackgroundAgentTracker, request_id: &str) {
         tracker.register_with_meta(
             request_id.into(),
             CancellationToken::new(),
@@ -345,15 +315,17 @@ mod tests {
     /// not be called at all.
     #[tokio::test]
     async fn announce_skips_when_result_already_consumed() {
+        let tracker = Arc::new(BackgroundAgentTracker::new());
         let request_id = format!("dedup-{}", uuid::Uuid::new_v4());
-        seed_completed(&request_id);
-        BackgroundAgentTracker::global().mark_consumed(&request_id);
+        seed_completed(&tracker, &request_id);
+        tracker.mark_consumed(&request_id);
 
         let (registry, _tmp) = registry_with_main_agent().await;
         let adapter = RecordingAdapter::new(0);
         let event_bus = Arc::new(GatewayEventBus::new());
 
         announce_one(
+            tracker.clone(),
             adapter.clone(),
             registry,
             event_bus,
@@ -372,14 +344,16 @@ mod tests {
     /// call carrying the announce metadata.
     #[tokio::test]
     async fn announce_drives_one_execute_call_for_fresh_result() {
+        let tracker = Arc::new(BackgroundAgentTracker::new());
         let request_id = format!("fresh-{}", uuid::Uuid::new_v4());
-        seed_completed(&request_id);
+        seed_completed(&tracker, &request_id);
 
         let (registry, _tmp) = registry_with_main_agent().await;
         let adapter = RecordingAdapter::new(0);
         let event_bus = Arc::new(GatewayEventBus::new());
 
         announce_one(
+            tracker.clone(),
             adapter.clone(),
             registry,
             event_bus,
@@ -422,16 +396,18 @@ mod tests {
     /// and the pointer carried one id.
     #[tokio::test]
     async fn a_grouped_notice_counts_its_children_instead_of_judging_one() {
+        let tracker = Arc::new(BackgroundAgentTracker::new());
         let first = format!("grouped-a-{}", uuid::Uuid::new_v4());
         let second = format!("grouped-b-{}", uuid::Uuid::new_v4());
-        seed_completed(&first);
-        seed_completed(&second);
+        seed_completed(&tracker, &first);
+        seed_completed(&tracker, &second);
 
         let (registry, _tmp) = registry_with_main_agent().await;
         let adapter = RecordingAdapter::new(0);
         let event_bus = Arc::new(GatewayEventBus::new());
 
         announce_one(
+            tracker.clone(),
             adapter.clone(),
             registry,
             event_bus,
@@ -478,12 +454,13 @@ mod tests {
     /// event would only test this file's `if`.
     #[tokio::test]
     async fn a_lone_child_that_settled_unsuccessfully_is_not_called_succeeded() {
+        let tracker = Arc::new(BackgroundAgentTracker::new());
         use crate::agents::background_persistence::{
             orphan_notice, PersistedRun, RecoveredRun, RunPhase,
         };
 
         let request_id = format!("lone-failed-{}", uuid::Uuid::new_v4());
-        seed_completed(&request_id);
+        seed_completed(&tracker, &request_id);
 
         let run = RecoveredRun {
             record: PersistedRun {
@@ -493,6 +470,7 @@ mod tests {
                 agent: "researcher".into(),
                 started_ms: 1,
                 phase: RunPhase::Settled,
+                generation: None,
                 ended_ms: Some(2),
                 outcome: Some("failed".into()),
                 partial_result_file: None,
@@ -513,6 +491,7 @@ mod tests {
         let event_bus = Arc::new(GatewayEventBus::new());
 
         announce_one(
+            tracker.clone(),
             adapter.clone(),
             registry,
             event_bus,
@@ -564,8 +543,9 @@ mod tests {
     /// ladder is free.
     #[tokio::test(start_paused = true)]
     async fn announce_retries_through_the_whole_busy_ladder() {
+        let tracker = Arc::new(BackgroundAgentTracker::new());
         let request_id = format!("retry-{}", uuid::Uuid::new_v4());
-        seed_completed(&request_id);
+        seed_completed(&tracker, &request_id);
 
         let (registry, _tmp) = registry_with_main_agent().await;
         // Busy for attempts 1 and 2 → success only on attempt 3, which is
@@ -575,6 +555,7 @@ mod tests {
 
         let started = tokio::time::Instant::now();
         announce_one(
+            tracker.clone(),
             adapter.clone(),
             registry,
             event_bus,
@@ -609,12 +590,12 @@ mod tests {
     /// sees `is_consumed() == true`.
     #[tokio::test]
     async fn consume_during_retry_short_circuits_announce() {
+        let tracker = Arc::new(BackgroundAgentTracker::new());
         let request_id = format!("consume-mid-{}", uuid::Uuid::new_v4());
-        seed_completed(&request_id);
+        seed_completed(&tracker, &request_id);
 
         // Simulate the retry sleep window: the parent consumed the result
         // while we were sleeping, so the next attempt must short-circuit.
-        let tracker = BackgroundAgentTracker::global();
         assert!(!tracker.is_consumed(&request_id));
         tracker.mark_consumed(&request_id);
         assert!(tracker.is_consumed(&request_id));
@@ -625,6 +606,7 @@ mod tests {
         let adapter = RecordingAdapter::new(0);
         let event_bus = Arc::new(GatewayEventBus::new());
         announce_one(
+            tracker.clone(),
             adapter.clone(),
             registry,
             event_bus,
@@ -642,8 +624,9 @@ mod tests {
     /// call). The result remains available via the subagent tool's `list`.
     #[tokio::test]
     async fn announce_skips_when_session_key_unparseable() {
+        let tracker = Arc::new(BackgroundAgentTracker::new());
         let request_id = format!("badkey-{}", uuid::Uuid::new_v4());
-        seed_completed(&request_id);
+        seed_completed(&tracker, &request_id);
 
         let (registry, _tmp) = registry_with_main_agent().await;
         let adapter = RecordingAdapter::new(0);
@@ -652,7 +635,7 @@ mod tests {
         let mut event = sample_event(&request_id);
         event.source_session_id = "not a session key".into();
 
-        announce_one(adapter.clone(), registry, event_bus, event).await;
+        announce_one(tracker.clone(), adapter.clone(), registry, event_bus, event).await;
         assert_eq!(adapter.call_count(), 0);
     }
 
@@ -662,8 +645,9 @@ mod tests {
     /// `check_status`.
     #[tokio::test]
     async fn announce_skips_when_parent_agent_not_registered() {
+        let tracker = Arc::new(BackgroundAgentTracker::new());
         let request_id = format!("orphan-{}", uuid::Uuid::new_v4());
-        seed_completed(&request_id);
+        seed_completed(&tracker, &request_id);
 
         // Empty registry — `get("main")` returns None.
         let registry = Arc::new(AgentRegistry::new());
@@ -671,6 +655,7 @@ mod tests {
         let event_bus = Arc::new(GatewayEventBus::new());
 
         announce_one(
+            tracker.clone(),
             adapter.clone(),
             registry,
             event_bus,
@@ -685,8 +670,9 @@ mod tests {
     /// second attempt will succeed when the first hit a different error).
     #[tokio::test]
     async fn announce_returns_on_non_busy_error() {
+        let tracker = Arc::new(BackgroundAgentTracker::new());
         let request_id = format!("err-{}", uuid::Uuid::new_v4());
-        seed_completed(&request_id);
+        seed_completed(&tracker, &request_id);
 
         struct AlwaysFail;
         #[async_trait]
@@ -714,7 +700,14 @@ mod tests {
         let adapter: Arc<dyn ExecutionAdapter> = Arc::new(AlwaysFail);
         let event_bus = Arc::new(GatewayEventBus::new());
 
-        announce_one(adapter, registry, event_bus, sample_event(&request_id)).await;
+        announce_one(
+            tracker.clone(),
+            adapter,
+            registry,
+            event_bus,
+            sample_event(&request_id),
+        )
+        .await;
 
         // Structural assertion: a non-busy error exits the retry loop on the
         // first attempt (no `AgentBusy` match arm), so the function returns
@@ -729,8 +722,9 @@ mod tests {
     /// one.
     #[tokio::test]
     async fn announce_returns_on_non_busy_error_records_one_call() {
+        let tracker = Arc::new(BackgroundAgentTracker::new());
         let request_id = format!("err2-{}", uuid::Uuid::new_v4());
-        seed_completed(&request_id);
+        seed_completed(&tracker, &request_id);
 
         let (registry, _tmp) = registry_with_main_agent().await;
         let adapter = RecordingAdapter::new(0);
@@ -744,6 +738,7 @@ mod tests {
         let event_bus = Arc::new(GatewayEventBus::new());
 
         announce_one(
+            tracker.clone(),
             Arc::new(always_fail) as Arc<dyn ExecutionAdapter>,
             registry,
             event_bus,

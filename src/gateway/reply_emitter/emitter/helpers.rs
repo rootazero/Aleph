@@ -26,6 +26,9 @@ impl ReplyEmitter {
     /// mid-request `voice_mode_set` tool calls take effect immediately
     /// (e.g. the confirmation message itself is voiced).
     pub(crate) async fn should_voice(&self) -> bool {
+        if !crate::gateway::voice::provider::voice_enabled() {
+            return false;
+        }
         // Static hint: user sent an audio message. Deliberate product
         // behavior — voice input gets a voice reply even when the channel's
         // voice mode is off (send_as_voice still falls back to text when no
@@ -66,117 +69,128 @@ impl ReplyEmitter {
 
     /// Try to generate TTS audio and send as a voice message.
     ///
-    /// On success the message includes both text and an audio attachment.
-    /// On failure it records the failure on `voice_state` and falls back to
-    /// plain text via `send_to_channel`.
-    pub(crate) async fn send_as_voice(&self, text: &str) {
+    /// Bound callers receive delivery failures; legacy callers explicitly retain
+    /// best-effort behavior by ignoring this result.
+    pub(crate) async fn send_as_voice(
+        &self,
+        text: &str,
+    ) -> Result<(), crate::gateway::channel::ChannelError> {
+        use crate::gateway::channel::ChannelError;
+        use crate::gateway::voice::outbound::TtsOutcome;
+
         let sanitized = sanitize_llm_output(text);
         let text: &str = &sanitized;
         if text.is_empty() {
-            return;
+            return Ok(());
         }
         debug!(
             "send_as_voice called, text_len={}, has_gen_registry={}",
             text.len(),
             self.generation_registry.is_some()
         );
-        if let Some(ref registry) = self.generation_registry {
-            // Read live voice state from registry (not the stale local copy)
-            // Check channel-specific first, then "default" fallback
+
+        let delivery = if let Some(ref registry) = self.generation_registry {
             let channel_id = self.route.channel_id.as_str();
-            // Track which channel's state we resolved to so the success/failure
-            // bookkeeping below writes back to the SAME entry — the "default"
-            // fallback must not credit the channel-specific entry.
             let mut state_channel_id = channel_id;
             let mut voice_state = self.channel_registry.get_voice_state(channel_id).await;
             if !voice_state.is_active() && channel_id != "default" {
                 voice_state = self.channel_registry.get_voice_state("default").await;
                 state_channel_id = "default";
             }
-            let gen_config = match self.generation_config {
-                Some(ref cfg) => cfg.read().await.clone(),
-                None => {
-                    self.send_to_channel(text).await;
-                    return;
-                }
-            };
-
-            use crate::gateway::voice::outbound::TtsOutcome;
-            match crate::gateway::voice::outbound::generate_tts_outcome(
-                text,
-                &voice_state,
-                registry,
-                &gen_config,
-            )
-            .await
-            {
-                TtsOutcome::Generated(attachment) => {
-                    // Reset the registry-tracked failure counter so subsequent
-                    // runs start from 0 (the local per-emitter copy would
-                    // otherwise reset on every new emitter and never persist).
-                    voice_state.record_success();
-                    self.channel_registry
-                        .set_voice_state(state_channel_id, voice_state)
-                        .await;
-
-                    // Send voice-only message (no text — voice replaces text)
-                    let message = OutboundMessage {
-                        conversation_id: self.route.conversation_id.clone(),
-                        text: String::new(),
-                        attachments: vec![attachment],
-                        reply_to: self.route.reply_to.clone(),
-                        inline_keyboard: None,
-                        metadata: Default::default(),
-                    };
-
-                    match self
-                        .channel_registry
-                        .send(&self.route.channel_id, message)
-                        .await
-                    {
-                        Ok(result) => {
-                            debug!(
-                                "Sent voice reply to channel {} (message_id: {})",
-                                self.route.channel_id,
-                                result.message_id.as_str(),
+            if let Some(cfg) = self.voice_config.as_ref() {
+                let gen_config = cfg.read().await.generation.clone();
+                let registry =
+                    crate::gateway::handlers::voice::snapshot_generation_registry(registry);
+                match crate::gateway::voice::outbound::generate_tts_outcome(
+                    text,
+                    &voice_state,
+                    &registry,
+                    &gen_config,
+                )
+                .await
+                {
+                    TtsOutcome::Generated(attachment) => {
+                        voice_state.record_success();
+                        self.channel_registry
+                            .set_voice_state(state_channel_id, voice_state)
+                            .await;
+                        let message = OutboundMessage {
+                            conversation_id: self.route.conversation_id.clone(),
+                            text: String::new(),
+                            attachments: vec![attachment],
+                            reply_to: self.route.reply_to.clone(),
+                            inline_keyboard: None,
+                            metadata: Default::default(),
+                        };
+                        match self.send_reply_reported(message).await.result {
+                            Ok(result) => {
+                                debug!(
+                                    "Sent voice reply to channel {} (message_id: {})",
+                                    self.route.channel_id,
+                                    result.message_id.as_str(),
+                                );
+                                self.has_sent.store(true, Ordering::SeqCst);
+                                Ok(())
+                            }
+                            Err(error) => {
+                                error!("Failed to send voice reply: {}", error);
+                                if self.bound_reply.is_some()
+                                    && matches!(error, ChannelError::DeliveryIndeterminate)
+                                {
+                                    Err(error)
+                                } else {
+                                    self.send_voice_text_fallback(text).await
+                                }
+                            }
+                        }
+                    }
+                    TtsOutcome::Skipped => self.send_voice_text_fallback(text).await,
+                    TtsOutcome::Failed => {
+                        let auto_disabled = voice_state.record_failure();
+                        self.channel_registry
+                            .set_voice_state(state_channel_id, voice_state)
+                            .await;
+                        if auto_disabled {
+                            warn!(
+                                "Voice auto-disabled for channel {} after 3 consecutive TTS failures",
+                                state_channel_id
                             );
-                            self.has_sent.store(true, Ordering::SeqCst);
                         }
-                        Err(e) => {
-                            error!("Failed to send voice reply: {}", e);
-                            // Fall back to text
-                            self.send_to_channel(text).await;
-                        }
+                        self.send_voice_text_fallback(text).await
                     }
                 }
-                TtsOutcome::Skipped => self.send_to_channel(text).await,
-                TtsOutcome::Failed => {
-                    // TTS generation failed — record on the registry-tracked
-                    // state (not the local per-emitter copy) so 3 consecutive
-                    // failures auto-disable the channel in the registry and
-                    // subsequent runs fall back to text without re-attempting
-                    // voice.
-                    let auto_disabled = voice_state.record_failure();
-                    self.channel_registry
-                        .set_voice_state(state_channel_id, voice_state)
-                        .await;
-                    if auto_disabled {
-                        warn!(
-                            "Voice auto-disabled for channel {} after 3 consecutive TTS failures",
-                            state_channel_id
-                        );
-                    }
-                    // Fallback to plain text
-                    self.send_to_channel(text).await;
-                }
+            } else {
+                self.send_voice_text_fallback(text).await
             }
         } else {
-            // No generation registry — fall back to text
-            self.send_to_channel(text).await;
-        }
+            self.send_voice_text_fallback(text).await
+        };
 
+        // Text and voice outcomes are independent of the run's remaining media.
         let media_attachments = self.drain_and_send_media().await;
         self.send_media_standalone(media_attachments).await;
+        delivery
+    }
+
+    async fn send_voice_text_fallback(
+        &self,
+        text: &str,
+    ) -> Result<(), crate::gateway::channel::ChannelError> {
+        if self.bound_reply.is_some() {
+            let mut message = OutboundMessage::text(
+                self.route.conversation_id.as_str(),
+                self.mark_side_answer(text).as_ref(),
+            );
+            message.reply_to = self.route.reply_to.clone();
+            let result = self.send_reply_reported(message).await.result;
+            if result.is_ok() {
+                self.has_sent.store(true, Ordering::SeqCst);
+            }
+            result.map(|_| ())
+        } else {
+            self.send_to_channel(text).await;
+            Ok(())
+        }
     }
 
     /// Drain accumulated explicit reasoning text, returning None if empty.
@@ -301,10 +315,7 @@ impl ReplyEmitter {
             inline_keyboard: None,
             metadata: Default::default(),
         };
-        let report = self
-            .channel_registry
-            .send_reported(&self.route.channel_id, message)
-            .await;
+        let report = self.send_reply_reported(message).await;
         match report.result {
             Ok(_) => {
                 info!(run_id = %self.run_id, count = count, "Media standalone message sent successfully");
@@ -510,10 +521,7 @@ impl ReplyEmitter {
                 metadata: metadata.clone(),
             };
 
-            let report = self
-                .channel_registry
-                .send_reported(&self.route.channel_id, message)
-                .await;
+            let report = self.send_reply_reported(message).await;
             match report.result {
                 Ok(result) => {
                     debug!(
@@ -573,6 +581,9 @@ impl ReplyEmitter {
     /// Spawn a background task that sends typing indicators every 4 seconds
     /// until the cancellation token is triggered.
     pub(crate) fn start_typing_indicator(&self) {
+        if self.bound_reply.is_some() {
+            return;
+        }
         let registry = self.channel_registry.clone();
         let channel_id = self.route.channel_id.clone();
         let conversation_id = self.route.conversation_id.clone();
@@ -596,6 +607,9 @@ impl ReplyEmitter {
 
     /// React on the original inbound message (best-effort, non-blocking)
     pub(crate) async fn react_on_inbound(&self, emoji: &str) {
+        if self.bound_reply.is_some() {
+            return;
+        }
         if let Some(ref msg_id) = self.route.inbound_message_id {
             tracing::info!(
                 target: "multimodal",

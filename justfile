@@ -55,14 +55,28 @@ swift-bridge:
 
 # Build the server and companions (release)
 build: panel-tsx-stage swift-bridge
-    ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release --features alephcore/bundled-web-panel -p alephcore -p aleph-terminal-provider -p aleph-computer-use-provider -p aleph-webhook-provider -p aleph-graph-provider --bin {{server_bin}} --bin aleph-terminal-provider --bin aleph-computer-use-provider --bin aleph-webhook-provider --bin aleph-graph-provider
-    bash scripts/stage_graph_provider.sh release
+    ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release --features alephcore/bundled-web-panel -p alephcore -p aleph-terminal-provider -p aleph-computer-use-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-a2a-provider -p aleph-feishu-provider -p aleph-browser-provider -p aleph-skills-provider -p aleph-subagents-provider -p aleph-sandbox-provider -p aleph-voice-provider -p aleph-mcp-provider --bin {{server_bin}} --bin aleph-terminal-provider --bin aleph-computer-use-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-a2a-provider --bin aleph-feishu-provider --bin aleph-browser-provider --bin aleph-skills-provider --bin aleph-subagents-provider --bin aleph-sandbox-provider --bin aleph-voice-provider --bin aleph-mcp-provider
+    bash scripts/stage_dev_provider.sh release graph
+    bash scripts/stage_dev_provider.sh release a2a
+    bash scripts/stage_feishu_provider.sh release
+    bash scripts/stage_development_provider.sh release browser
+    bash scripts/stage_development_provider.sh release skills
+    bash scripts/stage_dev_provider.sh release sandbox
+    bash scripts/stage_dev_provider.sh release voice
+    bash scripts/stage_development_provider.sh release mcp
     @echo "✓ Server: {{release_dir}}/{{server_bin}}"
 
-# Build the server and graph companion (debug)
+# Build the server and companions (debug)
 build-debug: panel-tsx-stage
-    cargo build --locked --features alephcore/bundled-web-panel -p alephcore -p aleph-graph-provider --bin {{server_bin}} --bin aleph-graph-provider
-    bash scripts/stage_graph_provider.sh debug
+    cargo build --locked --features alephcore/bundled-web-panel -p alephcore -p aleph-graph-provider -p aleph-a2a-provider -p aleph-feishu-provider -p aleph-browser-provider -p aleph-skills-provider -p aleph-subagents-provider -p aleph-sandbox-provider -p aleph-voice-provider -p aleph-mcp-provider --bin {{server_bin}} --bin aleph-graph-provider --bin aleph-a2a-provider --bin aleph-feishu-provider --bin aleph-browser-provider --bin aleph-skills-provider --bin aleph-subagents-provider --bin aleph-sandbox-provider --bin aleph-voice-provider --bin aleph-mcp-provider
+    bash scripts/stage_dev_provider.sh debug graph
+    bash scripts/stage_dev_provider.sh debug a2a
+    bash scripts/stage_feishu_provider.sh debug
+    bash scripts/stage_development_provider.sh debug browser
+    bash scripts/stage_development_provider.sh debug skills
+    bash scripts/stage_dev_provider.sh debug sandbox
+    bash scripts/stage_dev_provider.sh debug voice
+    bash scripts/stage_development_provider.sh debug mcp
     @echo "✓ Server (debug): {{debug_dir}}/{{server_bin}}"
 
 # ─── Desktop App (NSH host, packaged by the nsh toolchain) ───
@@ -85,12 +99,12 @@ nsh-dev: build-debug
     cd desktop/nsh-shell && PATH="$target_dir/debug:$PATH" nsh run
 
 # Build the server and package the desktop app
-shell-build server="" provider="" out="target/nsh-out" webhook_provider="" graph_provider="" computer_use_provider="":
+shell-build server="" provider="" out="target/nsh-out" webhook_provider="" graph_provider="" computer_use_provider="" a2a_provider="" feishu_provider="" browser_provider="" skills_provider="" subagents_provider="" sandbox_provider="" voice_provider="" mcp_provider="":
     #!/usr/bin/env bash
     set -euo pipefail
-    if [[ -n "{{server}}" || -n "{{provider}}" || -n "{{computer_use_provider}}" || -n "{{webhook_provider}}" || -n "{{graph_provider}}" ]]; then
+    if [[ -n "{{server}}" || -n "{{provider}}" || -n "{{computer_use_provider}}" || -n "{{webhook_provider}}" || -n "{{graph_provider}}" || -n "{{a2a_provider}}" || -n "{{feishu_provider}}" || -n "{{browser_provider}}" || -n "{{skills_provider}}" || -n "{{subagents_provider}}" || -n "{{sandbox_provider}}" || -n "{{voice_provider}}" || -n "{{mcp_provider}}" ]]; then
         bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --server "{{server}}" --provider "{{provider}}" \
-            --computer-use-provider "{{computer_use_provider}}" --webhook-provider "{{webhook_provider}}" --graph-provider "{{graph_provider}}" --native-panel
+            --computer-use-provider "{{computer_use_provider}}" --webhook-provider "{{webhook_provider}}" --graph-provider "{{graph_provider}}" --a2a-provider "{{a2a_provider}}" --feishu-provider "{{feishu_provider}}" --browser-provider "{{browser_provider}}" --skills-provider "{{skills_provider}}" --subagents-provider "{{subagents_provider}}" --sandbox-provider "{{sandbox_provider}}" --voice-provider "{{voice_provider}}" --mcp-provider "{{mcp_provider}}" --native-panel
     else
         just swift-bridge
         bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --native-panel

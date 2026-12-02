@@ -2,7 +2,9 @@
 //!
 //! Holds the shared store, clock, config, and lifecycle flags.
 
-use crate::sync_primitives::{Arc, AtomicBool, AtomicI64, Ordering};
+use tokio_util::sync::CancellationToken;
+
+use crate::sync_primitives::{Arc, AtomicI64, Ordering};
 use crate::tasks::cron::config::CronConfig;
 use crate::tasks::cron::store::CronStore;
 use crate::tasks::shared::clock::Clock;
@@ -16,12 +18,12 @@ pub struct ServiceState<C: Clock> {
     pub clock: Arc<C>,
     pub config: CronConfig,
     last_tick_at_ms: AtomicI64,
-    shutdown: AtomicBool,
+    shutdown: CancellationToken,
 }
 
 impl<C: Clock> ServiceState<C> {
     /// Create a new service state.
-    pub const fn new(
+    pub fn new(
         store: Arc<tokio::sync::Mutex<CronStore>>,
         clock: Arc<C>,
         config: CronConfig,
@@ -31,7 +33,7 @@ impl<C: Clock> ServiceState<C> {
             clock,
             config,
             last_tick_at_ms: AtomicI64::new(0),
-            shutdown: AtomicBool::new(false),
+            shutdown: CancellationToken::new(),
         }
     }
 
@@ -59,12 +61,16 @@ impl<C: Clock> ServiceState<C> {
 
     /// Whether a shutdown has been requested.
     pub fn is_shutdown(&self) -> bool {
-        self.shutdown.load(Ordering::SeqCst)
+        self.shutdown.is_cancelled()
+    }
+
+    pub(super) async fn shutdown_requested(&self) {
+        self.shutdown.cancelled().await;
     }
 
     /// Request a graceful shutdown.
     pub fn request_shutdown(&self) {
-        self.shutdown.store(true, Ordering::SeqCst);
+        self.shutdown.cancel();
     }
 }
 

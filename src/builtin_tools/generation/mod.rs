@@ -14,7 +14,7 @@ pub use speech_generate::{SpeechGenerateArgs, SpeechGenerateOutput, SpeechGenera
 pub use video_generate::{VideoGenerateArgs, VideoGenerateOutput, VideoGenerateTool};
 
 // The provider error taxonomy reaches the tool layer through
-// `AlephError::from(GenerationError)` (see `src/generation/error.rs`), which
+// `into_aleph_error` (see `src/generation/error.rs`), which
 // keeps a rate limit a rate limit and an authentication failure an
 // authentication failure. The generation tools used to hop through
 // `ToolError` first, and that hop collapsed every provider failure into
@@ -62,7 +62,7 @@ mod error_taxonomy_census {
     /// provider failure became "execution failed", which the harness reads as
     /// a final verdict — the call is recorded in the cross-batch failure
     /// memo and the very retry the error text invites is refused for the rest
-    /// of the run. The rich path is `AlephError::from(GenerationError)`.
+    /// of the run. The rich path is `into_aleph_error`.
     #[test]
     fn the_generation_tools_do_not_route_provider_failures_through_the_builtin_tool_error() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/builtin_tools/generation");

@@ -6,13 +6,15 @@
 
 ## Overview
 
-`src/sandbox/mod.rs::Sandbox` is the execution interface for the existing exec
-Tool Capabilities. The factory mounts `WorkspaceSandbox` when enabled and a
-reject-only sandbox when disabled. `summary()` describes configured policy;
-`managed()` exposes managed launches when the backend supports them.
+`src/sandbox/mod.rs::Sandbox` is the Core execution interface for Bash, Code
+Exec, Code Check, managed browser companions and the Linux controlled Shell.
+`WorkspaceSandbox` owns workspace policy, approvals, hooks, proxy lifetime and
+output scrubbing. `aleph-sandbox-provider` starts on the first admitted call
+and owns the native profiles, launches and child-process waits.
 
-Team 与子 Agent 的受管 Git worktree 只提供受信工作区，不替换执行器；
-Bash、Code Exec 和 Code Check 仍走同一生产 OS 沙箱。未配置的后端不降级为宿主直跑。
+Team 与子 Agent 的受管 Git worktree 提供经过授权的工作区。Bash、Code Exec、
+Code Check、托管浏览器和受控 Shell 共用 Core 的执行契约。Core 持有审批、策略、
+代理生命周期和输出清理。独立 Sandbox Provider 按需启动，负责原生配置和子进程回收。
 
 1. **Workspace provisioning** — use the authorized workspace when provided;
    otherwise provision `~/.aleph/workspaces/{hash(session_id)}/` on first exec.
@@ -31,10 +33,38 @@ exec-class tool (code_exec, bash_exec, …)
         ▼
 WorkspaceSandbox   ──► ApprovalGate (capability elevation)
         │
-        │   OsSandboxDriverTrait
+        │   OsSandboxDriverTrait / private Sandbox IPC
         ▼
-native driver     ──► macOS Seatbelt / Linux bwrap / Windows restricted token
+aleph-sandbox-provider ──► macOS Seatbelt / Linux bwrap / Windows restricted token
 ```
+
+## Provider lifecycle / Provider 生命周期
+
+`capabilities.describe` exposes `aleph/resources/sandbox` with the owner’s
+state, generation, selected revision, active revision and cleanup evidence.
+Core acquires execution handles through its asynchronous Sandbox admission path.
+Capability reads, policy summaries and preflight are passive. A cold owner starts
+one verified child for concurrent admitted calls. Core binds each admitted
+dispatch to that generation. If a serving provider disconnects without a
+terminal cleanup receipt, Core records `Failed` with a residual error and fails
+outstanding calls. Admission stays sealed for the lifetime of that Core even if
+the provider process itself has exited.
+
+禁用会先关闭新的执行准入，再取消并等待已接纳的任务与 Provider 退出。收到完整
+终止证据后，状态进入 `Disabled` 或 `Stopped`。已服务的 Provider 断链时，即使观察到
+进程退出，Core 仍需对应任务的终止回执才能确认清理。缺少回执时，本次 Core 进程保持
+拒绝新执行。修改正在运行的版本时，Core 先通过已安装制品的信任校验和握手探测，
+再排空并停止旧代。候选探测仅执行握手。 / Disable seals admission, cancels and
+joins admitted work, and waits for the provider to exit. Complete termination
+evidence permits `Disabled` or `Stopped`. Uncertain cleanup produces a residual
+status and admission stays sealed. A live revision switch verifies the installed
+candidate with a handshake-only probe before retiring the incumbent generation.
+
+The transport uses private typed frames. Bounded command, output and control
+queues preserve cancellation under load. The Linux fixed JSONL route transfers
+an approved workspace reference through private IPC and repeats the native
+launch prerequisites when the effect begins. See [process ownership](PROCESS_MANAGEMENT.md#sandbox-provider)
+and [installed revisions](RELEASE.md#构建与发布--build-and-publish).
 
 ## Lifecycle — per-session workspace
 
@@ -167,28 +197,32 @@ having passed a `SandboxCommand { session_id, ... }` explicitly).
 
 ## `SandboxConfig`
 
-Boot-time tuning lives on `SandboxConfig` (`src/sandbox/config.rs`):
+`SandboxConfig` (`src/sandbox/config.rs`) reads `[sandbox]` with defaults. Gateway
+live-applies `sandbox.enabled` (default `true`) and `sandbox.provider_revision`
+(default `bundled`). `bundled` follows the installed `default-revision` selector.
+An explicit revision selects its immutable installed directory. Core reports live
+application after the owner accepts the selection. In `Cold`, this records the
+validated selector and enable state. Installed artifact integrity and handshake
+compatibility are checked on the first admitted call. For a serving generation,
+Core performs those checks before accepting a replacement. A failed live
+transition leaves the last accepted runtime selection visible alongside the
+configured value.
 
-```rust
-pub struct SandboxConfig {
-    pub workspace_root: PathBuf,       // default: ~/.aleph/workspaces
-    pub enabled: bool,                 // default: true
-    pub default_timeout_seconds: u64,  // default: 60
-    pub max_output_bytes: usize,       // default: 1 MiB
-}
-```
-
-Serde reads the `[sandbox]` TOML section with defaults so existing configs
-keep working. Tests / CI can set `enabled = false` to disable the subsystem;
-`build_sandbox` will then hand back a `NoopSandbox` whose `execute` always
-errors with `SandboxError::Other("sandbox disabled: …")` — a deliberate
-fail-fast, not a silent bypass.
+Gateway 支持热应用 `sandbox.enabled` 和 `sandbox.provider_revision`。冷态回执确认
+所选值和启用状态，制品与协议在首次执行时校验。其他字段
+在启动时读取，包括工作区根目录、策略、超时、输出上限和平台选项。Node 与
+`sandbox-debug` 各自读取本次启动的有效配置，包括显式 `--config` 路径。 /
+Workspace root, policy, timeout, output budget and platform settings are
+boot-time settings. Node and `sandbox-debug` read effective startup configuration,
+including the explicit `--config` path when supplied.
 
 ## Factory — `build_sandbox`
 
-`src/sandbox/factory.rs` composes the `Arc<dyn Sandbox>` at boot:
-
-At startup, `src/bin/aleph-server/commands/start/mod.rs` calls `create_platform_driver_from_config` and passes the result to `build_sandbox`, together with the sandbox config, shared `ApprovalGate`, rate-limit config and shell security config. The factory returns an `Arc<dyn Sandbox>` used for exec-class tools. The startup gate has no requester until `set_requester` installs the channel approval bridge; before that, approval fails closed.
+Gateway boot creates the lightweight owner and calls `build_workspace_sandbox`
+so the same policy and admission interface can survive a live toggle. The
+standalone factory returns a reject-only `NoopSandbox` for disabled startup
+configuration. Both paths use the shared `ApprovalGate`. Approval fails closed
+until the corresponding requester is installed.
 
 `ScopedToolService` uses the same approval gate at its confirmation boundary. The pre-scoped permission chain was removed because gateway requests overrode it.
 
@@ -279,9 +313,11 @@ returns `NoopSandbox`.
 | `src/sandbox/workspace/mod.rs` | `WorkspaceSandbox` + six-step pipeline |
 | `src/sandbox/driver.rs` | `OsSandboxDriverTrait` + `OsSandboxProfile` |
 | `src/sandbox/factory.rs` | `build_sandbox` + `NoopSandbox` |
-| `src/sandbox/config.rs` | `SandboxConfig` (boot-time tunables) |
+| `src/sandbox/config.rs` | `SandboxConfig` and the two live selectors |
 | `src/sandbox/context.rs` | `SESSION_ID` and typed `ExecWorkspace` task-local binding |
-| `src/sandbox/driver.rs` | `OsSandboxDriver` (macOS `sandbox-exec` driver) |
+| `src/sandbox/provider/` | Verified artifact launch, Core lifecycle owner and generation-bound dispatch |
+| `crates/aleph-sandbox-provider-ipc/` | Shared private request, response and framing contract |
+| `crates/aleph-sandbox-provider/src/sandbox/` | Native platform drivers and private initialization commands |
 | `src/session/tool_trace.rs` | `invoke_with_session_trace` — sets `SESSION_ID.scope(...)` |
 | `tests/sandbox_capability_approval.rs` | End-to-end capability approval flow |
 
@@ -309,21 +345,17 @@ Hard rules that must not be violated by any bridge handler:
   justifying why it does not touch `~/.aleph/`. Bridge code review checks this
   invariant.
 
-### R1 carve-out — process-isolation FFI stays in-core
+### R1 process isolation boundary / R1 进程隔离边界
 
-The sandbox is the one place `src/` calls platform FFI directly
-(`windows-sys` under `src/sandbox/platforms/windows/*`, `src/sandbox/windows_init/*`),
-and this is a **deliberate R1 carve-out, not a violation**. The
-restricted-token / job-object / AppContainer / integrity-level / SID·ACL calls
-must be made by the parent **at spawn time** — you cannot sandbox a process
-from a separate helper, and routing a spawn-time restricted token through an
-IPC round-trip would weaken the security model. The local PID-liveness probe in
-`src/builtin_tools/desktop/session_lock.rs` (`OpenProcess`/`GetExitCodeProcess`)
-is in-core for the same reason. All of it is `#[cfg(windows)]`-gated and the
-crate is `[target.'cfg(target_os="windows")']`-gated. R1 targets the desktop
-UI / screen / Vision *limbs*, which still go through the Swift bridge — proven
-by `src/` carrying zero direct `cocoa`/`objc`/`core-graphics` use. See
-CLAUDE.md R1 "例外·进程隔离内核".
+Spawn-time containment lives with the parent that launches the sandboxed
+child. The provider owns Windows restricted tokens, AppContainer, Job objects
+and the equivalent Linux and macOS process setup. Core retains its local
+process identity and lifecycle checks. Desktop UI and permission APIs use the
+Desktop Bridge. See [R1](REDLINES.md).
+
+以下加固记录保留各阶段当时的实现路径。当前原生驱动入口见上方代码表。 /
+The following hardening records retain source paths from their original dates.
+The source map above locates the current implementation.
 
 ## Cycle 1 hardening (2026-05-20)
 
@@ -589,7 +621,9 @@ status` continue to work. Cycle 5 closes the absent-path gap (below).
 | `None` | `(deny network*)` | `--unshare-net` + `SeccompNetworkMode::UnixOnly` (allow only `AF_UNIX`, deny `connect`) | Token restricts; no inbound caps granted |
 | `AllowAll` | `(allow network*)` | shared netns (`SeccompNetworkMode::Unrestricted`) | network capability granted |
 | `AllowHosts(hosts)` | **Cycle 6**: managed proxy enforces hostname allowlist + Seatbelt restricts to loopback only | **Phase B (live)**: managed proxy + netns→UDS→loopback bridge; `--unshare-net` isolates the netns and the only egress is the bridge to the host proxy. `SeccompNetworkMode::ProxyRouted` narrows the target's socket surface to `AF_INET`/`AF_INET6` and denies `AF_UNIX` socketpairs | **Rejected** — pre-resolved IPs surfaced in error; Phase D (WFP, admin) deferred |
-| `LoopbackPorts { ports }` | Rejected | Rejected | Managed launcher only; exact TCP ports on loopback |
+| `LoopbackPorts { ports }` | Default-deny network. Bind and accept only on the listed localhost ports | Rejected | Managed-launch policy. Production launch stays gated on AppContainer and WFP enforcement |
+
+macOS 托管浏览器伴侣使用其已审批的一个回环端口。Seatbelt 允许该端口的监听和入站连接，端口 `0` 会被拒绝。通用 `allow_local_binding` 设置无法扩大此规则。 / A macOS managed browser companion uses its single approved loopback port. Seatbelt allows bind and inbound on that port, rejects port `0`, and keeps the port restriction when `allow_local_binding` is enabled. [Seatbelt](../../src/sandbox/platforms/macos/seatbelt.rs) · [Companion policy](../../src/builtin_tools/browser_tools/companion/process.rs)
 
 Cycle 3 lifted Linux closer to codex parity by adding seccomp-level
 socket-family deny for `None` mode (defense in depth on top of

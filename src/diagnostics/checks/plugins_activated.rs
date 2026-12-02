@@ -5,7 +5,7 @@
 //! same report once; this check re-asks the live registry on every run so an
 //! operator who missed the log line still gets the answer, with the
 //! dependency named. It reads `PluginStatus::Pending { waiting_on }` as
-//! written by `readiness::write_readiness` from `lifecycle.rs`; it never re-derives.
+//! written by `readiness::mark_waiting_for_mcp_manager` from `lifecycle.rs`; it never re-derives.
 //!
 //! Registered by the two daemon faces only (`doctor` tool, `diagnostics.run`)
 //! through `DiagnosticEngine::with_plugins_activated_check`; the cold

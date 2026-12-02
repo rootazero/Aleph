@@ -46,8 +46,9 @@ pub mod routes;
 pub mod text;
 pub mod types;
 pub use contract::{
-    validate_browser_claim, validate_browser_reply, validate_browser_request, BrowserCapabilities,
-    BrowserContractError, BrowserManagerContract, BrowserRequest,
+    validate_browser_claim, validate_browser_operation, validate_browser_reply,
+    validate_browser_request, BrowserCapabilities, BrowserContractError, BrowserManagerContract,
+    BrowserRequest,
 };
 pub use effect::*;
 pub use engine::*;

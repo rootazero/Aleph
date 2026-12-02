@@ -83,6 +83,7 @@ pub struct DiagnosticStatus {
     pub last_replacement_registry_cursor: Option<Cursor>,
     /// Tool-id names of the most recent applied replacement Snapshot (observational).
     pub last_replacement_tool_ids: Vec<String>,
+    pub sandbox_provider: Option<crate::sandbox::provider::SandboxProviderStatus>,
 }
 
 /// Error returned by diagnostic control operations.

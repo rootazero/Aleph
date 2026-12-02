@@ -20,3 +20,6 @@ pub mod source_scan;
 pub mod sqlite_open;
 pub mod text_format;
 pub mod vault_io;
+
+#[cfg(windows)]
+mod windows_process_job;

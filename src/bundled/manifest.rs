@@ -84,9 +84,13 @@ impl SkillEntry {
 }
 
 impl InstallRegistry {
+    pub(crate) fn path(skills_dir: &Path) -> PathBuf {
+        skills_dir.join("manifest.json")
+    }
+
     /// Load manifest from disk. Returns None if file doesn't exist or is corrupt.
     pub fn load(skills_dir: &Path) -> Option<Self> {
-        let path = skills_dir.join("manifest.json");
+        let path = Self::path(skills_dir);
         match std::fs::read_to_string(&path) {
             Ok(content) => match serde_json::from_str(&content) {
                 Ok(manifest) => Some(manifest),
@@ -114,7 +118,7 @@ impl InstallRegistry {
     /// rename replaces atomically, so the retry never fires there.
     pub fn save(&self, skills_dir: &Path) -> std::io::Result<()> {
         use std::io::Write;
-        let path = skills_dir.join("manifest.json");
+        let path = Self::path(skills_dir);
         let content = serde_json::to_string_pretty(self).map_err(std::io::Error::other)?;
         // BUNDLED-R4-01 + BUNDLED-R4-07: unique-per-call tmp name avoids both
         // the symlink-planting race (attacker plants a symlink at a fixed

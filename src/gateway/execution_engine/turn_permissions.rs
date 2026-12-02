@@ -16,8 +16,8 @@ use crate::executor::ToolRegistry;
 use crate::gateway::agent_instance::AgentInstance;
 use crate::thinker::ProviderRegistry as ThinkerProviderRegistry;
 
-use super::engine::ExecutionEngine;
 use super::RunRequest;
+use super::engine::ExecutionEngine;
 
 /// Everything one turn's permission resolution produces.
 ///
@@ -144,9 +144,17 @@ pub(crate) struct TurnToolPolicy {
     pub(crate) policy: ToolPermissionsConfig,
     /// The names [`apply_pregrant`] folded into [`Self::policy`].
     pub(crate) pregranted: std::collections::BTreeSet<String>,
+    pub(crate) skill_pregrant: Option<std::sync::Arc<crate::skill::provider::SkillPregrant>>,
 }
 
 impl TurnToolPolicy {
+    pub(crate) fn policy_without_pregrant(&self) -> ToolPermissionsConfig {
+        let mut policy = self.policy.clone();
+        for name in &self.pregranted {
+            policy.overrides.remove(name);
+        }
+        policy
+    }
     /// The policy a subagent this turn spawns runs under: this one without the
     /// pre-granted entries. A person typed `/<skill>` for THIS turn; a child's
     /// task is model-written, so it gets the tier's cards back for those
@@ -155,15 +163,13 @@ impl TurnToolPolicy {
     /// wrote. `None` when that policy is all-default — the same "no policy"
     /// the resolution hands over.
     pub(crate) fn for_children(&self) -> Option<Self> {
-        let mut policy = self.policy.clone();
-        for name in &self.pregranted {
-            policy.overrides.remove(name);
-        }
+        let policy = self.policy_without_pregrant();
         let all_default = policy.default == crate::extension::PermissionAction::Allow
             && policy.overrides.is_empty();
         (!all_default).then(|| Self {
             policy,
             pregranted: std::collections::BTreeSet::new(),
+            skill_pregrant: None,
         })
     }
 }
@@ -493,8 +499,14 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // command's inline shell all read — after every layer that may
         // restrict it.
         let pregrant = super::slash_skill_scope::pregrant_from_metadata(&request.metadata);
+        let mut skill_pregrant = None;
         let mut pregranted = std::collections::BTreeSet::new();
         if !pregrant.is_empty() {
+            skill_pregrant =
+                super::slash_skill_pregrant::validate_provider_pregrant(request, agent.id()).await;
+        }
+        let legacy_pregrant = super::slash_skill_pregrant::permits_legacy_pregrant(request);
+        if !pregrant.is_empty() && (skill_pregrant.is_some() || legacy_pregrant) {
             let folded = apply_pregrant(&mut merged, &pregrant);
             info!(
                 run_id = %request.run_id,
@@ -582,6 +594,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             explicit: (!is_all_default).then_some(TurnToolPolicy {
                 policy: merged,
                 pregranted,
+                skill_pregrant,
             }),
             plan_gate,
             side_question,
@@ -1018,7 +1031,7 @@ mod tests {
 
     #[test]
     fn a_pregrant_lifts_the_tier_ask_but_never_an_explicit_deny() {
-        use crate::config::types::policies::{effective_permission, ToolPermissionsConfig};
+        use crate::config::types::policies::{ToolPermissionsConfig, effective_permission};
         use crate::extension::PermissionAction;
         let mut merged = ToolPermissionsConfig::default();
         merged
@@ -1053,7 +1066,7 @@ mod tests {
     /// so a policy that does not default to `allow` takes no pre-grant.
     #[test]
     fn a_pregrant_never_outranks_a_default_that_is_not_allow() {
-        use crate::config::types::policies::{effective_permission, ToolPermissionsConfig};
+        use crate::config::types::policies::{ToolPermissionsConfig, effective_permission};
         use crate::extension::PermissionAction;
         for default in [PermissionAction::Deny, PermissionAction::Ask] {
             let mut merged = ToolPermissionsConfig {

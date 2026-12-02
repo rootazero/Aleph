@@ -1,20 +1,36 @@
+pub(crate) mod artifact_paths;
 pub mod backend;
+#[cfg(test)]
 pub(crate) mod cdp_backend;
-pub(crate) mod chrome_mcp;
-pub(crate) mod chrome_mcp_backend;
 pub(crate) mod chromium_resolve;
 mod discovery;
 pub mod engine;
 pub mod error;
 pub(crate) mod live;
+#[cfg(test)]
 pub mod manager;
 pub mod network_policy;
+#[cfg(test)]
 pub mod page_state;
+#[cfg(not(test))]
+pub mod page_state {
+    pub use aleph_slot_api::browser::{text::quote, StaleReason};
+}
+#[cfg(test)]
 pub mod playwright_cli;
+#[cfg(test)]
+#[path = "../../crates/aleph-browser-provider/src/browser/playwright_cli_backend.rs"]
 pub(crate) mod playwright_cli_backend;
+#[cfg(test)]
+#[path = "../../crates/aleph-browser-provider/src/browser/playwright_launch.rs"]
 pub mod playwright_launch;
+#[cfg(test)]
+#[path = "../../crates/aleph-browser-provider/src/browser/post_nav.rs"]
 pub(crate) mod post_nav;
 pub mod profile;
+pub(crate) mod provider_call;
+pub(crate) mod remote_backend;
+pub mod remote_manager;
 mod secret_guard;
 pub mod tab_registry;
 // `cfg(test)` only, deliberately (R84). It was briefly widened to

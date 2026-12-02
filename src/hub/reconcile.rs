@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use crate::extension::PluginRecord;
 use crate::hub::install::mcp_server_id;
-use crate::hub::origin::{InstallOrigin, local_ref_addresses};
+use crate::hub::origin::{local_ref_addresses, InstallOrigin};
 use crate::hub::types::{ExtensionCategory, ExtensionEntry, ExtensionKind, TrustTier};
 use crate::mcp::manager::{HealthStatus, McpManagerHandle, McpServerInfo};
 use crate::skill::status::SkillStatusEntry;
@@ -66,7 +66,7 @@ pub(crate) fn skill_to_entry(s: &SkillStatusEntry) -> ExtensionEntry {
 /// Live-reconciled installed extensions across MCP / plugins / skills.
 ///
 /// Best-effort: a failing or empty backend is logged and skipped — it never
-/// aborts, so a flaky MCP actor cannot blank the catalog or installed views.
+/// aborts, so a unavailable MCP manager cannot blank the catalog or installed views.
 /// All calls are local (no network), so callers stay offline-capable.
 pub(crate) async fn collect_installed(
     mcp: Option<McpManagerHandle>,
@@ -94,14 +94,16 @@ pub(crate) async fn collect_installed(
         );
     }
 
-    crate::skill::ensure_shared_skill_system_initialized().await;
-    out.extend(
-        crate::skill::shared_skill_system()
-            .full_status()
+    let skills = if let Some(provider) = crate::skill::provider::current() {
+        crate::skill::management::Management::global(&provider)
+            .status(false)
             .await
-            .iter()
-            .map(skill_to_entry),
-    );
+            .unwrap_or_default()
+    } else {
+        crate::skill::ensure_shared_skill_system_initialized().await;
+        crate::skill::shared_skill_system().full_status().await
+    };
+    out.extend(skills.iter().map(skill_to_entry));
 
     out
 }

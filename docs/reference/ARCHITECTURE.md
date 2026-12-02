@@ -176,10 +176,7 @@ D-A 选择 `ensure_loaded` 两段式入口；D-B 是用户确认的 per-plugin f
 覆盖单次与并发 boot ensure 的效果，既有 B5 lifecycle 测试覆盖 publication、revoke、
 drain/join/dispose、replacement、stale handle 与 observer。B6 只覆盖 Tool/Plugin slice；
 B6 的历史范围把 channel、terminal、memory、MCP、replay、scheduler、EffectClaim、external exactly-once
-与其他 Capability kinds 留在 deferred。下方 B7 是一条 Feishu provider slice 的带日期历史记录，
-并不表示 Feishu 已接入 Zahir；当前 B8.2 仍将 Feishu → Zahir 与其他 provider/kind 接入标为
-**NO-GO / deferred**。当前验证见 `docs/reference/FEATURE_LOCATOR.md`
-§3.5f。
+与其他 Capability kinds 留在 deferred。下方 B7 与 B8.2 记录迁移前的生命周期边界。飞书当前运行路径见 [Gateway](GATEWAY.md#feishu-provider--飞书-provider)。
 
 ### Stage H declaration-only plugin reads / Stage H 插件只读声明发现
 
@@ -221,6 +218,24 @@ Task 1 保持 `source_revision` 与 descriptor revision 独立，并让所有 so
 
 This section records the October read/lease baseline. The Generic Webhook production mount is described below. / 本节记录十月的 read/lease 基线。Generic Webhook 的生产挂载见下节。
 
+### Capability Group composition / 能力组编排
+
+`Config` is the durable authority for group membership and native settings. Its default `capability_groups` map is empty. The first supported member IDs are `terminal` and `memory`, and each can belong to one group. `ConfigPatcher` and explicit reload serialize validation, persistence or adoption, and source admission changes with the config writer. `GroupRuntime` submits independent source operations and retains their receipts after the request ends. Its revision includes the service incarnation, so an edit based on a view from a prior process must re-read the group.
+
+`Config` 持久保存成员归属与原生设置，`capability_groups` 默认为空。首批成员 ID 为 `terminal` 与 `memory`，每个成员可归属一个组。`ConfigPatcher` 和显式重载在配置写入边界内校验、持久化或采纳配置，并提交成员准入变更。`GroupRuntime` 独立提交各源操作，请求结束后仍持有回执。revision 包含服务实例标识，基于上次进程视图编辑前需重新读取组。
+
+| Operation / 操作 | Behavior / 行为 |
+|---|---|
+| Discover / 发现 | Invoke `capability_group` with the `list` action. Disabled groups remain visible to operators. / 调用 `capability_group` 的 `list` 动作，操作员可见已停用的组。 |
+| Enable / 启用 | Native flags still govern eligibility. Terminal waits for authorized Spawn. Memory starts the derived bundle when effectively enabled. / 原生开关继续约束准入。Terminal 等待授权 Spawn，Memory 在有效启用后启动派生运行时。 |
+| Stop and retry / 停止与重试 | Stop closes admission before the new config is exposed. Use `get` for individual receipts and `retry` for a failed or unsettled effect. A successful sibling keeps its state. / 停止先关闭准入，再发布新配置。用 `get` 查看单项回执，失败或未完成可用 `retry`，成功成员保持现有状态。 |
+| Move or detach / 迁移或移除 | Stop under the old assignment and wait for cleanup. `move` checks both group revisions. Detaching also requires the native flag to be off in the resulting config. / 先在旧归属下停止并等清理。`move` 核验双方 revision。移除要求结果配置中的原生开关为关闭。 |
+| Observe / 观测 | Attach the operator event subscription to `capability.group.changed` before `list` or `get`. Re-read current state after notification or lag. / 先订阅操作员事件 `capability.group.changed`，再 `list` 或 `get`。收到通知或 lag 后重读状态。 |
+
+Terminal’s companion can exit on stop. Memory retires the derived bundle in Core, with raw chat history, session search and Markdown archive on their existing paths. The group revision coordinates management edits and member generations fence native calls. [Design and source ownership](../superpowers/specs/2026-12-02-capability-group-design.md)
+
+Terminal 的 companion 可在停止时退出。Memory 在 Core 中回收派生运行时，原始聊天记录、会话检索和 Markdown 归档沿用各自路径。组 revision 协调管理写入，成员代际约束原生调用。 [设计与事实源](../superpowers/specs/2026-12-02-capability-group-design.md)
+
 ### Generic Webhook production Capability / Generic Webhook 生产 Capability
 
 `ChannelRegistry` publishes the Channel descriptor, exact generation and lifecycle state. `ProjectionHost::mount_channels` follows the registry and shared `OwnershipTree`. An authorized Gateway read takes a fresh cut from the same registry and returns `channel_cursor` alongside the existing discovery cursor. Cold or disabled declarations remain visible within their authorized scope.
@@ -231,15 +246,21 @@ The Core owns the public HTTP listener, route and sender authorization. A truste
 
 Core 持有公网 HTTP listener、路由和发送者授权。每个运行实例通过私有、有界、带版本的 stdio 与受信的 `aleph-webhook-provider` 进程通信，由子进程解析载荷并发送签名回调。替换时先预检新制品，关闭旧 generation 的准入并确认回收，再按新 generation 启用候选版本。若候选版本启动失败，可在同一份已授权生效配置下，以新 generation 恢复保留的受信版本。
 
-### B8.2 current Feishu lifecycle re-gate / B8.2 当前 Feishu 生命周期复闸（2026-10-25）
+### Feishu Channel Capability / 飞书 Channel Capability
 
-The current worktree closes the Feishu **provider lifecycle slice** around Gateway authority; it does not mount Feishu into Zahir. `ChannelRegistry` owns channel instances, desired intent, lifecycle serialization, replacement preflight, and webhook mounts (`src/gateway/channel_registry.rs`). Disabled boot records `Stopped` and is excluded from `start_all`; `create_channel` derives intent from `ChannelConfig.enabled`; restart publishes `Running` only after a complete stop/start/mount refresh.
+生产入口由 Gateway `ChannelRegistry` 持有。它用已有 Channel Capability 发布入口公开停用状态与可用操作，启用后通过校验过的制品启动独立 Provider。Core 持有配置、授权、路由、代次与准入事实。Provider 启动后持有 WebSocket、Webhook 监听、平台 API 和 CardKit 状态，双方经私有管道使用共享 IPC 契约。Zahir 的 Tool/Memory ProjectionHost 范围仍由其自身挂载定义。 [运行和管理入口](GATEWAY.md#feishu-provider--飞书-provider)
+
+The production entry is Gateway `ChannelRegistry`. The existing Channel Capability surface exposes stopped state and available operations. Enablement launches the verified companion. Core owns configuration, authorization, routing, generations, and admission. The companion owns the WebSocket, Webhook listener, platform API, and CardKit state. Private pipes carry the shared IPC contract. The Zahir ProjectionHost mount retains its Tool/Memory scope. [Runtime and operator paths](GATEWAY.md#feishu-provider--飞书-provider)
+
+### B8.2 historical Feishu lifecycle re-gate / B8.2 历史 Feishu 生命周期复闸（2026-10-25）
+
+The October 25 checkpoint closed the in-process Feishu provider lifecycle slice around Gateway authority. At that checkpoint `ChannelRegistry` owned channel instances, desired intent, lifecycle serialization, replacement preflight, and webhook mounts.
 
 `FeishuChannel` owns an in-process `ProviderHandle` for state/generation admission, while `api_handle` is a derived, instance/generation-fenced cache (`src/gateway/interfaces/feishu/mod.rs`; `src/gateway/interfaces/feishu/api_handle.rs`). Start commits Ready and derived publication together. Stop revokes first, cleans up refresh/WS/webhook tasks, drains admitted API work, and retains serve/join residuals. `FeishuApi::drain` proves admitted-call and inbound enqueue quiescence; Axum accepted-handler ownership is not independently held, so `HandlersUnjoined` remains a real residual (`src/gateway/interfaces/feishu/feishu_inbound/webhook_server.rs`).
 
 Source-backed path: boot builder → `ChannelRegistry::register_for_boot` → `start_all` → `start_channel_inner` → `FeishuChannel::start` → runtime → `api_handle::publish` → `ProviderHandle::with_ready_commit`; outbound calls pass `admit_call` → `ProviderHandle::acquire_call` → `FeishuApi::admit`; inbound webhook/WS forwarding uses the same admission boundary. Stop/replacement follows registry serialization → revoke/withdraw → cleanup → API drain → mount removal after successful stop.
 
-B8.2-A descriptor/kind, B8.2-B lease/generation/replacement, B8.2-C callable/effect, and B8.2-D observer/recovery are all **NO-GO / deferred**. The Generic Webhook production mount covers that channel type. Feishu still lacks a descriptor adapter, Feishu `BackendLease` route, Feishu callable resolve path, Feishu Capability subscription, or durable provider lifecycle producer. The Feishu webhook remains a Gateway-owned external effect; no Feishu `EffectClaim` producer, Safe Replay, scheduler, or external exactly-once path exists. Production Feishu → Zahir mount is prohibited until the first unclosed gate is closed. See `docs/research/aleph_modularization_phase2b_b8_2_closeout.md` for the current failure matrix, authority mapping, and focused evidence.
+At that checkpoint B8.2-A descriptor/kind, B8.2-B lease/generation/replacement, B8.2-C callable/effect, and B8.2-D observer/recovery remained open for Feishu → Zahir. See `docs/research/aleph_modularization_phase2b_b8_2_closeout.md` for the historical failure matrix, authority mapping, and focused evidence.
 
 ### B7 Historical Feishu provider vertical slice / B7 历史 Feishu provider 垂直切片
 
@@ -749,8 +770,7 @@ Browser execution stays in the Gateway/Core (`src/browser/`, `crates/aleph-cdp`)
 
 浏览器执行留在 Gateway/Core；Panel / TUI 不碰 CDP。
 
-- **共同边界 / Shared boundary**：Gateway 独占 CDP（Gateway owns CDP）；Panel/TUI 仅 I/O only 呈现；仅显式合法 `[gateway] browser_viewer_origin` 才 opt-in，默认（None / 非法）deny-only；producer 的 `Safe` 被钳为 `Pending`，`Safe` 只来自用户经 `browser.viewer.resource.decide` 的 revision CAS；绑定走精确 binding / owner / generation；#27 TUI paired/browser 已接线，Windows Credential Manager standalone probe 1/1 已通过；macOS/Linux provider 与真实 pairing/browser E2E 仍 blocked；`NetworkContextGrant` / proxy 未触碰；**not production ready**。
-Gateway owns CDP; Panel/TUI are I/O only; opt-in only for an explicit valid `[gateway] browser_viewer_origin`, default deny-only; producer `Safe` is clamped to `Pending` and `Safe` comes only from the user's decision CAS; exact binding/owner/generation; #27 TUI paired/browser wiring is implemented; the Windows Credential Manager standalone probe passed 1/1; macOS/Linux providers and real pairing/browser E2E remain blocked; network grants untouched; not production ready.
+- **共同边界 / Shared boundary**：Gateway 持有资源和授权，Provider 执行 CDP。Panel/TUI 仅做 I/O。必须显式配置有效的 `[gateway] browser_viewer_origin`。资源初始为 `Pending`，用户经 `browser.viewer.resource.decide` 执行 revision CAS 才能标记 `Safe`。 / The provider owns CDP. Gateway owns the grants. Panel/TUI are I/O only. The default is deny-only. Routes validate the exact binding, owner, generation, and document epoch. [Browser Provider](BROWSER_PROVIDER.md)
 <!-- browser-live-docs:end -->
 
 ---

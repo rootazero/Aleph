@@ -22,7 +22,7 @@ use super::qa_verdict::{self, Baseline, CheckEntry, CheckOutcome, Impact, Subtra
 use crate::browser::backend::BrowserBackend;
 use crate::browser::engine::{capabilities, Cap, Engine};
 use crate::browser::error::BrowserError;
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::tab_registry;
 use crate::browser::types::{ScreenshotOpts, WaitCondition};
 use crate::error::Result;
@@ -255,14 +255,13 @@ fn validate(args: &BrowserQaArgs) -> std::result::Result<Validated, String> {
 /// downcast), never by the profile's configured driver: the configured value
 /// is a wish, the concrete type is the fact (判据 §18). Test doubles resolve
 /// to "unknown", which the unverified reasons then say plainly.
+#[cfg(test)]
 fn driver_label(backend: &dyn BrowserBackend) -> &'static str {
     let any = backend.as_any();
     if any.is::<crate::browser::cdp_backend::CdpBackend>() {
         "cdp"
     } else if any.is::<crate::browser::playwright_cli_backend::PlaywrightCliBackend>() {
         "managed (playwright-cli)"
-    } else if any.is::<crate::browser::chrome_mcp_backend::ChromeMcpBackend>() {
-        "existing_session (chrome-mcp)"
     } else {
         "unknown"
     }
@@ -598,12 +597,10 @@ fn evidence_path(profile: &str, tab_id: &str) -> std::path::PathBuf {
         .unwrap_or_else(|_| std::env::temp_dir().join("aleph"));
     let utc = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
     home.join("qa")
-        .join(crate::browser::cdp_backend::recording::sanitize_component(
-            profile,
-        ))
+        .join(crate::browser::artifact_paths::sanitize_component(profile))
         .join(format!(
             "{utc}-{}.png",
-            crate::browser::cdp_backend::recording::sanitize_component(tab_id)
+            crate::browser::artifact_paths::sanitize_component(tab_id)
         ))
 }
 
@@ -614,7 +611,7 @@ async fn save_evidence_png(
     tab_id: &str,
     png: &[u8],
 ) -> std::result::Result<std::path::PathBuf, String> {
-    let path = crate::browser::cdp_backend::recording::uniquify(evidence_path(profile, tab_id));
+    let path = crate::browser::artifact_paths::uniquify(evidence_path(profile, tab_id));
     if let Some(parent) = path.parent() {
         tokio::fs::create_dir_all(parent)
             .await
@@ -646,6 +643,7 @@ impl BrowserQaTool {
     /// evidence. Every page-derived byte is redacted + sanitized BEFORE it
     /// reaches a fingerprint, a check detail or an evidence tail, so the
     /// verdict structures only ever carry scrubbed text.
+    #[cfg(test)]
     async fn qa_via(
         &self,
         backend: &dyn BrowserBackend,
@@ -653,13 +651,6 @@ impl BrowserQaTool {
         profile_key: &str,
         v: &Validated,
     ) -> BrowserQaOutput {
-        let scrub = |text: &str| -> String {
-            crate::security::content_sanitizer::sanitize_external_text(
-                &self.manager.redact_content(text),
-            )
-        };
-        let to_lines =
-            |text: &str| -> Vec<String> { scrub(text).lines().map(str::to_string).collect() };
         let want_console = v.check_console || v.check_errors;
 
         // ① Baseline — taken BEFORE the expectation wait, so the QA window
@@ -799,29 +790,89 @@ impl BrowserQaTool {
             String::new()
         };
 
-        // ⑤⑥ Counted subtraction + classification (both pure — T2's
-        // subtract/classify and this file's evaluate_buffer_checks).
-        let console_sub = want_console.then(|| {
-            qa_verdict::subtract(
-                &Baseline::from_lines(&to_lines(&console_baseline)),
-                &to_lines(&console_final),
+        let cdp = backend.as_any().downcast_ref::<crate::browser::cdp_backend::CdpBackend>();
+        let observation = aleph_browser_provider_ipc::QaObservation {
+            tab_id: tab_id.into(), expected: Vec::new(),
+            console_before: want_console.then_some(console_baseline),
+            console_after: want_console.then_some(console_final),
+            network_before: v.check_network.then_some(network_baseline),
+            network_after: v.check_network.then_some(network_final),
+            driver: if cdp.is_some() { crate::browser::profile::BrowserDriver::Cdp }
+                else { crate::browser::profile::BrowserDriver::Managed },
+            engine: cdp.map(|cdp| cdp.engine()),
+        };
+        self.finish_observation(backend, profile_key, v, observation, checks, driver_label(backend)).await
+    }
+
+    async fn qa_remote(
+        &self,
+        backend: &crate::browser::remote_backend::RemoteBrowserBackend,
+        tab_id: Option<String>,
+        profile_key: &str,
+        v: &Validated,
+    ) -> Result<BrowserQaOutput> {
+        use crate::browser::profile::BrowserDriver;
+        let conditions = v.texts.iter().cloned().map(WaitCondition::Text)
+            .chain(v.selector.iter().cloned().map(WaitCondition::Selector))
+            .chain(v.gone.iter().cloned().map(WaitCondition::SelectorGone))
+            .collect::<Vec<_>>();
+        let query = aleph_browser_provider_ipc::QaRequest {
+            tab_id, conditions: conditions.clone(), console: v.check_console || v.check_errors,
+            network: v.check_network, timeout_ms: v.timeout_ms,
+        };
+        let observation = match backend.observe_qa(query).await {
+            Ok(observation) => observation,
+            Err(error) => return Ok(BrowserQaOutput::failed(format!(
+                "QA run aborted: {}",
+                super::operation_error_text(&self.manager, Self::NAME, &error)?
+            ))),
+        };
+        let driver = match observation.driver {
+            BrowserDriver::Cdp => "cdp",
+            BrowserDriver::Managed => "managed (playwright-cli)",
+            BrowserDriver::ExistingSession => "existing_session (chrome-mcp)",
+        };
+        let checks = conditions.into_iter().zip(&observation.expected).map(|(condition, passed)| {
+            let (name, detail, sample) = match condition {
+                WaitCondition::Text(text) => ("expected_text", "expected text not visible within", text),
+                WaitCondition::Selector(selector) => ("expected_selector", "selector matched no element within", selector),
+                WaitCondition::SelectorGone(selector) => ("gone_selector", "selector still present after", selector),
+                _ => unreachable!("QA constructs only three expectation kinds"),
+            };
+            (name, if *passed { CheckOutcome::Pass } else { CheckOutcome::Fail {
+                detail: format!("{detail} {} ms: {}", v.timeout_ms, sample_lines(&[&sample])),
+            } })
+        }).collect();
+        Ok(self.finish_observation(backend, profile_key, v, observation, checks, driver).await)
+    }
+
+    async fn finish_observation(
+        &self,
+        backend: &dyn BrowserBackend,
+        profile_key: &str,
+        v: &Validated,
+        observation: aleph_browser_provider_ipc::QaObservation,
+        mut checks: Vec<(&'static str, CheckOutcome)>,
+        driver: &str,
+    ) -> BrowserQaOutput {
+        let tab_id = observation.tab_id.as_str();
+        let scrub = |text: &str| -> String {
+            crate::security::content_sanitizer::sanitize_external_text(
+                &self.manager.redact_content(text),
             )
-        });
-        let network_sub = v.check_network.then(|| {
-            qa_verdict::subtract(
-                &Baseline::from_lines(&to_lines(&network_baseline)),
-                &to_lines(&network_final),
-            )
-        });
-        let cdp = backend
-            .as_any()
-            .downcast_ref::<crate::browser::cdp_backend::CdpBackend>();
-        let precise = cdp.is_some();
-        let engine = cdp.map(|cdp| cdp.engine());
+        };
+        let to_lines =
+            |text: &str| -> Vec<String> { scrub(text).lines().map(str::to_string).collect() };
+        let console_sub = observation.console_before.as_ref().zip(observation.console_after.as_ref())
+            .map(|(before, after)| qa_verdict::subtract(&Baseline::from_lines(&to_lines(before)), &to_lines(after)));
+        let network_sub = observation.network_before.as_ref().zip(observation.network_after.as_ref())
+            .map(|(before, after)| qa_verdict::subtract(&Baseline::from_lines(&to_lines(before)), &to_lines(after)));
+        let engine = observation.engine;
+        let precise = observation.driver == crate::browser::profile::BrowserDriver::Cdp;
         evaluate_buffer_checks(
             &mut checks,
             precise,
-            driver_label(backend),
+            driver,
             engine,
             &CheckFlags {
                 console: v.check_console,
@@ -911,6 +962,13 @@ impl AlephTool for BrowserQaTool {
             Ok(backend) => backend,
             Err(e) => return Ok(engine_failure(&self.manager, &e)),
         };
+        if let Some(remote) = backend.as_any().downcast_ref::<crate::browser::remote_backend::RemoteBrowserBackend>() {
+            return self.qa_remote(remote, args.tab_id, &key, &validated).await;
+        }
+        #[cfg(not(test))]
+        return Ok(engine_failure(&self.manager, &BrowserError::ActionFailed("browser provider unavailable".into())));
+        #[cfg(test)]
+        {
         // ONE listing, like `make_backend_and_tab_guarded`: the tab QA vets
         // and the tab QA reads come from one snapshot. An explicit `tab_id`
         // skips the active-tab question but not the SSRF re-check — QA reads
@@ -944,6 +1002,7 @@ impl AlephTool for BrowserQaTool {
         Ok(self
             .qa_via(backend.as_ref(), &tab_id, &key, &validated)
             .await)
+        }
     }
 }
 

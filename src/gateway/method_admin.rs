@@ -246,8 +246,9 @@ const ADMIN_PREFIXES: &[&str] = &[
     "hooks.",    // server-wide hook file admin (~/.aleph/hooks.json).
     "runtimes.", // sandbox/runtime capability install (list/refresh/install).
     // --- Agent-persona / shared config (server-global, not per-user) ---
-    "identity.", // agent SOUL.md / persona file admin (get/set/clear/list).
-    "acp.",      // agent-client-protocol integration presets/config.
+    "identity.",     // agent SOUL.md / persona file admin (get/set/clear/list).
+    "a2a.outbound.", // release-paired A2A transport lifecycle.
+    "acp.",          // agent-client-protocol integration presets/config.
     // --- Scheduled automation: cross-checked against method_authz.rs's
     // tool-tier gate, which already treats mutation here as operator-only
     // (`cron_manage`, `heartbeat_{create,update,delete,toggle}` are all
@@ -500,6 +501,7 @@ const MEMBER_CARVE_OUTS: &[&str] = &[
 /// on the other side of the file. The two tables naming the same method is a
 /// contradiction, and `no_admin_method_is_also_a_carve_out` fails on it.
 const ADMIN_METHODS: &[&str] = &[
+    "voice.restart",
     "memory.compress",
     "memory.reembed",
     "memory.reembed.cancel",

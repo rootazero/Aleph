@@ -9,6 +9,55 @@
 // is file-scoped on purpose: every target under `src/` keeps the lint.
 #![allow(clippy::panic)]
 
+fn write_official_skills_index() -> std::io::Result<()> {
+    use aleph_skills_parser::manifest::parse_skill_content_from;
+    use aleph_skills_provider_ipc::domain::SkillSource;
+    use std::io::{ErrorKind, Write};
+    use std::path::{Path, PathBuf};
+
+    let out_dir = PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR is set by cargo"));
+    let mut index = std::fs::File::create(out_dir.join("official_skills_index.rs"))?;
+    writeln!(index, "&[")?;
+    let mut directories = match std::fs::read_dir(Path::new("skills")) {
+        Ok(entries) => entries.collect::<std::io::Result<Vec<_>>>()?,
+        Err(error) if error.kind() == ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    directories.sort_unstable_by_key(std::fs::DirEntry::file_name);
+    for directory in directories {
+        if !directory.file_type()?.is_dir() {
+            continue;
+        }
+        let name = directory.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let path = directory.path().join("SKILL.md");
+        let content = match std::fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == ErrorKind::NotFound => continue,
+            Err(error) if error.kind() == ErrorKind::InvalidData => {
+                println!("cargo:warning=Skipping non-UTF-8 bundled Skills manifest {name:?}");
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        match parse_skill_content_from(&content, SkillSource::Bundled, &path.display()) {
+            Ok(manifest) => writeln!(
+                index,
+                "    ({name:?}, {:?}, {:?}, {:?}),",
+                manifest.id().as_str(),
+                manifest.name(),
+                manifest.description(),
+            )?,
+            Err(error) => println!(
+                "cargo:warning=Skipping invalid bundled Skills manifest {name:?}: {error:?}"
+            ),
+        }
+    }
+    writeln!(index, "]")
+}
+
 fn main() {
     // Read version from VERSION file (single source of truth)
     // This overrides CARGO_PKG_VERSION so all code uses the same version
@@ -16,6 +65,7 @@ fn main() {
     // Re-embed bundled skills/plugins (include_dir!) when their submodule
     // checkouts change — without this, edits land only after a clean build.
     println!("cargo:rerun-if-changed=skills");
+    write_official_skills_index().expect("write bundled Skills metadata index");
     println!("cargo:rerun-if-changed=plugins");
     #[cfg(feature = "bundled-web-panel")]
     println!("cargo:rerun-if-changed=target/nsh-web-panel");

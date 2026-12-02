@@ -166,6 +166,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "agents.bindings",
     "agents.teams",
     "skills.status",
+    "skills.refresh",
     "skills.update",
     "teams.list",
     "teams.chat.history",
@@ -235,6 +236,9 @@ pub(super) const V1_METHODS: &[&str] = &[
     "mcp_config.create",
     "mcp_config.update",
     "mcp_config.delete",
+    "mcp_config.provider_status",
+    "mcp_config.provider_start",
+    "mcp_config.provider_stop",
     "channels.list",
     "channel.create",
     "channel.start",
@@ -255,6 +259,9 @@ pub(super) const V1_METHODS: &[&str] = &[
     "acp.update",
     "acp.delete",
     "acp.test",
+    "acp.sessions.list",
+    "acp.sessions.cancel",
+    "acp.sessions.shutdown",
     "plugins.list",
     "plugins.enable",
     "plugins.disable",
@@ -327,6 +334,7 @@ pub(super) const V1_METHODS: &[&str] = &[
     "artifacts.read_text",
     "artifacts.read_image",
     aleph_protocol::artifact::READ_CHUNK_METHOD,
+    aleph_protocol::panel_voice::VOICE_STATUS_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_TRANSCRIBE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD,
     aleph_protocol::panel_voice::VOICE_TURN_CANCEL_METHOD,
@@ -445,6 +453,8 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     aleph_protocol::pty::PTY_SCREEN_TOPIC,
     aleph_protocol::pty::PTY_EXIT_TOPIC,
     aleph_protocol::canvas::TOPIC,
+    aleph_protocol::panel_voice::VOICE_CAPABILITIES_CHANGED_TOPIC,
+    "acp.sessions.changed",
     "connection.warning",
 ];
 
@@ -469,6 +479,12 @@ pub(super) fn v1_event_admitted(wire: &str, has_session_store: bool) -> bool {
         .ok()
         .is_some_and(|frame| {
             let (topic, data) = extract_topic_and_data(&frame);
+            if topic == "tools.changed" {
+                return data
+                    .and_then(|payload| payload.get("scope"))
+                    .and_then(serde_json::Value::as_str)
+                    == Some("skills");
+            }
             if topic == "stream.agent_trace" {
                 return has_session_store
                     && matches!(
@@ -1927,6 +1943,7 @@ mod response_frame_tests {
             policy,
             Arc::new(crate::capability::events::InMemoryEventStream::default()),
             false,
+            None,
         );
         assert!(host.wait_until_ready().await);
         // Never install a process-global host: both the production gate and this

@@ -33,6 +33,7 @@ pub enum BackendSourceEvidence {
         provider_generation: u64,
     },
     MemoryResource(Weak<MemoryRuntime>),
+    McpResource(aleph_mcp_provider_ipc::ConnectionKey),
     /// A special capability capture from the canonical special registry.
     Special {
         capture: CapturedSpecialEntry,
@@ -64,6 +65,7 @@ impl PartialEq for BackendSourceEvidence {
                 },
             ) => a_id == b_id && a_generation == b_generation,
             (Self::MemoryResource(a), Self::MemoryResource(b)) => Weak::ptr_eq(a, b),
+            (Self::McpResource(a), Self::McpResource(b)) => a == b,
             (
                 Self::Special {
                     capture: a,
@@ -151,6 +153,7 @@ impl BackendLease {
             } => Some(*provider_generation),
             BackendSourceEvidence::Provider { .. }
             | BackendSourceEvidence::MemoryResource(_)
+            | BackendSourceEvidence::McpResource(_)
             | BackendSourceEvidence::Special { .. } => None,
         }
     }

@@ -107,7 +107,7 @@ impl WasmInstanceReceipt {
     }
 }
 
-use crate::extension::effects::{Disposer, async_disposer};
+use crate::extension::effects::{async_disposer, Disposer};
 use crate::extension::error::{ExtensionError, ExtensionResult};
 use crate::extension::manifest::PluginManifest;
 use crate::extension::runtime::WasmRuntime;
@@ -680,17 +680,16 @@ pub(crate) const EMPTY_WASM_MODULE: &[u8] = b"\0asm\x01\x00\x00\x00";
 /// registration in one file.
 pub(crate) fn register_memory_extension_effect(
     manifest: &PluginManifest,
-    server_id: Option<String>,
+    server: Option<crate::mcp::manager::PluginMcpServer>,
     registry: &Arc<MemoryExtensionRegistry>,
-    mcp_handle: Option<crate::mcp::McpManagerHandle>,
 ) -> Result<Option<Disposer>, String> {
     if manifest.memory_manifest.is_none() {
         return Ok(None);
     }
     let ext = Arc::new(McpMemoryExtension::new_unbound(manifest.name.clone()));
-    if let (Some(handle), Some(sid)) = (mcp_handle, server_id) {
+    if let Some(server) = server {
         ext.rebind(Arc::new(
-            crate::memory::extensions::ManagerBackedMcpCaller::new(handle, sid),
+            crate::memory::extensions::ManagerBackedMcpCaller::new(server),
         ));
     }
     let name = manifest.name.clone();
@@ -722,7 +721,7 @@ impl Drop for PluginLoader {
 mod tests {
     use super::*;
     use crate::extension::runtime::wasm::tests::guest_fixture::{
-        HANDLER, PAYLOAD_A, PAYLOAD_B, manifest_with_guest,
+        manifest_with_guest, HANDLER, PAYLOAD_A, PAYLOAD_B,
     };
     use crate::memory::extensions::manifest::{MemoryHook, MemoryManifestSection};
     use crate::memory::extensions::traits::MemoryExtension;
@@ -1035,14 +1034,9 @@ mod tests {
     async fn memory_extension_effect_registers_and_its_disposer_unregisters() {
         let manifest = make_manifest_with_memory();
         let registry = Arc::new(MemoryExtensionRegistry::new());
-        let disposer = register_memory_extension_effect(
-            &manifest,
-            Some("plugin:test/srv".to_string()),
-            &registry,
-            None,
-        )
-        .expect("fresh name registers")
-        .expect("[memory] section present → an effect");
+        let disposer = register_memory_extension_effect(&manifest, None, &registry)
+            .expect("fresh name registers")
+            .expect("[memory] section present → an effect");
         assert_eq!(registry.len(), 1);
         let snap = registry.mcp_bindings_snapshot();
         assert_eq!(
@@ -1068,7 +1062,7 @@ mod tests {
     fn memory_extension_effect_is_none_without_a_memory_section() {
         let manifest = make_manifest_no_memory();
         let registry = Arc::new(MemoryExtensionRegistry::new());
-        let effect = register_memory_extension_effect(&manifest, None, &registry, None).unwrap();
+        let effect = register_memory_extension_effect(&manifest, None, &registry).unwrap();
         assert!(effect.is_none());
         assert_eq!(registry.len(), 0);
     }
@@ -1077,10 +1071,10 @@ mod tests {
     fn memory_extension_effect_refuses_a_duplicate_name_loudly() {
         let manifest = make_manifest_with_memory();
         let registry = Arc::new(MemoryExtensionRegistry::new());
-        let _first = register_memory_extension_effect(&manifest, None, &registry, None)
+        let _first = register_memory_extension_effect(&manifest, None, &registry)
             .unwrap()
             .unwrap();
-        let err = register_memory_extension_effect(&manifest, None, &registry, None)
+        let err = register_memory_extension_effect(&manifest, None, &registry)
             .err()
             .expect(
                 "a second plugin claiming the same extension name is a mount failure, not a warn",
@@ -1097,21 +1091,32 @@ mod tests {
     #[tokio::test]
     async fn memory_extension_effect_binds_the_caller_when_a_handle_is_present() {
         let dir = tempfile::tempdir().unwrap();
-        let (actor, handle) =
-            crate::mcp::manager::McpManagerActor::new(Some(dir.path().join("mcp.json")))
-                .await
-                .unwrap();
-        tokio::spawn(actor.run());
+        let runtime = crate::gateway::mcp_provider::McpProviderRuntime::new(
+            std::env::current_exe().unwrap(),
+            dir.path().to_path_buf(),
+            crate::gateway::mcp_provider::McpProviderPolicy {
+                enabled: false,
+                provider_revision: None,
+            },
+        );
+        let (handle, worker) = crate::mcp::McpManagerHandle::new_provider(
+            runtime,
+            Some(dir.path().join("mcp.json")),
+            Arc::new(crate::capability::ownership::OwnershipTree::new()),
+        )
+        .await
+        .unwrap();
+        let config =
+            crate::mcp::manager::McpManagerConfig::stdio("plugin:test/srv", "srv", "fixture");
+        let server = handle
+            .add_scoped_server(config, crate::extension::visibility::ScopeKey::Global)
+            .await
+            .unwrap();
         let manifest = make_manifest_with_memory();
         let registry = Arc::new(MemoryExtensionRegistry::new());
-        let _d = register_memory_extension_effect(
-            &manifest,
-            Some("plugin:test/srv".to_string()),
-            &registry,
-            Some(handle),
-        )
-        .unwrap()
-        .unwrap();
+        let _d = register_memory_extension_effect(&manifest, Some(server), &registry)
+            .unwrap()
+            .unwrap();
         let ext = &registry.mcp_bindings_snapshot()[0];
         // `UnboundMcpCaller` answers every call with its diagnostic error;
         // a bound caller reaches the manager and gets "server not running",
@@ -1128,6 +1133,8 @@ mod tests {
             err.to_string().contains("'plugin:test/srv' not running"),
             "must be bound to the server id the step was given: {err}"
         );
+        handle.shutdown().await.unwrap();
+        worker.await.unwrap();
     }
 
     /// An MCP manifest never enters `loaded_plugins`: its servers are mounted

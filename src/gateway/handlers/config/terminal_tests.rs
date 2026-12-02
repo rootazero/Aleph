@@ -1,5 +1,5 @@
 //! Real write surfaces share one Terminal source and the existing Gateway bus.
-use super::reload_with_terminal_source;
+use super::{handle_get_full_config, reload_with_terminal_source};
 use crate::builtin_tools::self_config::SelfConfigArgs;
 use crate::capability::provider::ProviderState;
 use crate::config::backup::ConfigBackup;
@@ -76,6 +76,199 @@ fn tool_update(enabled: bool) -> serde_json::Value {
         verify: false,
     })
     .unwrap()
+}
+
+#[test]
+fn terminal_idle_timeout_accepts_only_values_through_one_day() {
+    use crate::config::TerminalConfig;
+
+    let legacy: TerminalConfig = toml::from_str("enabled = true").unwrap();
+    assert_eq!(
+        serde_json::to_value(legacy).unwrap()["idle_timeout_seconds"],
+        60
+    );
+    for seconds in [0, 86_400] {
+        let terminal: TerminalConfig =
+            toml::from_str(&format!("idle_timeout_seconds = {seconds}")).unwrap();
+        assert_eq!(
+            serde_json::to_value(terminal).unwrap()["idle_timeout_seconds"],
+            seconds
+        );
+    }
+    assert!(toml::from_str::<TerminalConfig>("idle_timeout_seconds = 86401").is_err());
+    let schema = schemars::schema_for!(TerminalConfig);
+    let timeout = &schema.as_value()["properties"]["idle_timeout_seconds"];
+    assert_eq!(timeout["minimum"], 0);
+    assert_eq!(timeout["maximum"], 86_400);
+}
+
+#[tokio::test]
+async fn config_get_projects_terminal_status_only_for_full_reads() {
+    let config = Arc::new(RwLock::new(Config::default()));
+    let (_facade, source, _, _) =
+        terminal_tool_domain_with_config(Default::default(), config.clone());
+    let (_installation, server, _) = install_metadata();
+    let temp = tempfile::tempdir().unwrap();
+    let vault = Arc::new(SharedTokenManager::new(
+        Arc::new(SecurityStore::in_memory().unwrap()),
+        temp.path().join("test.vault"),
+    ));
+
+    let unbound = handle_get_full_config(
+        rpc("config.get"),
+        config.clone(),
+        vault.clone(),
+        Some(source.clone()),
+    )
+    .await
+    .result
+    .unwrap();
+    assert_eq!(
+        unbound.get("terminal_provider"),
+        Some(&serde_json::Value::Null)
+    );
+    assert!(source.native_lifecycle_snapshot().is_none());
+
+    source
+        .mount_terminal(server, Arc::new(GatewayEventBus::new()))
+        .unwrap();
+    let before = source.native_lifecycle_snapshot().unwrap();
+    let full = handle_get_full_config(
+        rpc("config.get"),
+        config.clone(),
+        vault.clone(),
+        Some(source.clone()),
+    )
+    .await
+    .result
+    .unwrap();
+    assert_eq!(
+        full["terminal_provider"],
+        json!({
+            "state": "Cold",
+            "generation": 0,
+            "desired_revision": null,
+            "active_revision": null,
+        })
+    );
+    let mut section = rpc("config.get");
+    section.params = Some(json!({"section": "policies"}));
+    let section = handle_get_full_config(section, config, vault, Some(source.clone()))
+        .await
+        .result
+        .unwrap();
+    assert_eq!(section, full["config"]["policies"]);
+    assert_eq!(section["terminal"]["idle_timeout_seconds"], 60);
+    assert_eq!(source.native_lifecycle_snapshot().unwrap(), before);
+}
+
+#[tokio::test]
+#[serial_test::serial(spend_global_policy, search_live_handle, subagent_concurrency_cap)]
+async fn terminal_idle_timeout_patches_leave_pending_revision_for_an_intent_retry() {
+    use crate::gateway::protocol::INVALID_PARAMS;
+
+    let (installation, executable, _) = install_metadata();
+    let path = installation.path().join("config.toml");
+    let initial = Config::default();
+    initial.save_to_file(&path).unwrap();
+    let config = Arc::new(RwLock::new(initial));
+    let mut server = crate::gateway::server::GatewayServer::new("127.0.0.1:0".parse().unwrap());
+    let (_facade, source, _, _) =
+        terminal_tool_domain_with_config(Default::default(), config.clone());
+    let bus = server.event_bus().clone();
+    source
+        .mount_terminal(executable.clone(), bus.clone())
+        .unwrap();
+    let patcher = Arc::new(
+        ConfigPatcher::new(
+            config.clone(),
+            path.clone(),
+            ConfigBackup::new(installation.path().join("backups"), 10),
+        )
+        .with_event_bus(bus)
+        .with_terminal_capability_source(source.clone()),
+    );
+    let vault = Arc::new(SharedTokenManager::new(
+        Arc::new(SecurityStore::in_memory().unwrap()),
+        installation.path().join("test.vault"),
+    ));
+    server.register_config_patch_handler(patcher.clone(), vault);
+    let patch = |path: &str, value: serde_json::Value| {
+        let mut patch = rpc("config.patch");
+        patch.params = Some(json!({"path": path, "patch": value}));
+        patch
+    };
+
+    let timeout_path = "policies.terminal.idle_timeout_seconds";
+    let original = std::fs::read(&path).unwrap();
+    let invalid = server
+        .handlers()
+        .handle(&patch(timeout_path, json!(86_401)))
+        .await;
+    assert_eq!(invalid.error.unwrap().code, INVALID_PARAMS);
+    assert!(invalid.result.is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert_eq!(
+        config.read().await.policies.terminal.idle_timeout_seconds,
+        60
+    );
+    let revision = "26.9.2";
+    let select = patch("policies.terminal.provider_revision", json!(revision));
+    let selected = server.handlers().handle(&select).await.result.unwrap();
+    assert!(selected.get("live_applied").is_none());
+    assert!(source.terminal_config_pending(&config.read().await.policies.terminal));
+    stage_revision(installation.path(), revision, &executable);
+
+    for (request, changed) in [
+        (patch(timeout_path, json!(0)), true),
+        (patch(timeout_path, json!(0)), false),
+        (
+            patch("policies.terminal", json!({"idle_timeout_seconds": 86_400})),
+            true,
+        ),
+        (
+            patch("policies", json!({"terminal": {"idle_timeout_seconds": 0}})),
+            true,
+        ),
+    ] {
+        let response = server.handlers().handle(&request).await;
+        let result = response
+            .result
+            .unwrap_or_else(|| panic!("{:?}", response.error));
+        if changed {
+            assert!(result["live_applied"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("policies.terminal")));
+        } else {
+            assert_eq!(result["diff"], json!([]));
+            assert!(result.get("live_applied").is_none());
+        }
+        assert!(source.terminal_config_pending(&config.read().await.policies.terminal));
+        assert_eq!(
+            source.native_lifecycle_snapshot().unwrap().state,
+            ProviderState::Cold
+        );
+    }
+    let saved = Config::load_from_file(&path).unwrap();
+    assert_eq!(saved.policies.terminal.idle_timeout_seconds, 0);
+
+    let rollback = patcher.rollback(None, false).await.unwrap();
+    assert!(rollback.live_applied.contains(&"policies.terminal"));
+    assert_eq!(
+        config.read().await.policies.terminal.idle_timeout_seconds,
+        86_400
+    );
+    assert!(source.terminal_config_pending(&config.read().await.policies.terminal));
+
+    let retry = server.handlers().handle(&select).await.result.unwrap();
+    assert_eq!(retry["diff"], json!([]));
+    assert_eq!(retry["live_applied"], json!(["policies.terminal"]));
+    assert!(!source.terminal_config_pending(&config.read().await.policies.terminal));
+    assert_eq!(
+        source.native_lifecycle_snapshot().unwrap().state,
+        ProviderState::Cold
+    );
 }
 
 #[tokio::test]
@@ -196,6 +389,7 @@ async fn terminal_reload_releases_config_guard_before_the_lifecycle_receipt() {
         std::path::PathBuf::from(std::env::var_os("ALEPH_HOME").unwrap()).join("config.toml");
     let mut disk = Config::default();
     disk.policies.terminal.enabled = false;
+    disk.policies.terminal.idle_timeout_seconds = 0;
     disk.save_to_file(&path).unwrap();
     let config = Arc::new(RwLock::new(Config::default()));
     let bus = Arc::new(GatewayEventBus::new());
@@ -242,6 +436,7 @@ async fn terminal_reload_releases_config_guard_before_the_lifecycle_receipt() {
         !latest.policies.terminal.enabled,
         "reload installed disk intent first"
     );
+    assert_eq!(latest.policies.terminal.idle_timeout_seconds, 0);
     drop(latest);
     let result = reload.await.result.unwrap();
     assert!(result["reloaded"]
@@ -251,6 +446,7 @@ async fn terminal_reload_releases_config_guard_before_the_lifecycle_receipt() {
     assert!(!config.read().await.policies.terminal.enabled);
     assert_eq!(provider.snapshot(), (ProviderState::Disabled, generation));
     disk.policies.terminal.enabled = true;
+    disk.policies.terminal.idle_timeout_seconds = 86_400;
     disk.save_to_file(&path).unwrap();
     let result = reload_with_terminal_source(
         rpc("config.reload"),
@@ -267,6 +463,10 @@ async fn terminal_reload_releases_config_guard_before_the_lifecycle_receipt() {
         .unwrap()
         .contains(&json!("live:policies.terminal")));
     assert_eq!(result["terminal_provider"]["desired_revision"], "26.9.1");
+    assert_eq!(
+        config.read().await.policies.terminal.idle_timeout_seconds,
+        86_400
+    );
     assert!(result["terminal_provider"]["active_revision"].is_null());
     assert_eq!(provider.snapshot(), (ProviderState::Cold, generation));
     println!("ALEPH_TERMINAL_RELOAD_ORDER_CHILD:completed");
@@ -278,7 +478,10 @@ async fn terminal_reload_releases_config_guard_before_the_lifecycle_receipt() {
 async fn terminal_provider_registered_revision_patch_and_rollback_replace_the_active_generation() {
     use crate::gateway::pty::provider_install::tests::{install_companion, select_default};
 
+    crate::session::in_process::install_test_session_service();
+    let _journal = crate::builtin_tools::process_journal::test_gate();
     let (installed, executable) = install_companion();
+    crate::builtin_tools::process_journal::init_and_reconcile(installed.path().join("journal"));
     let replacement = std::env::var_os("ALEPH_TASK5A_REPLACEMENT").unwrap();
     let alternate_revision = format!("{}-alt", env!("CARGO_PKG_VERSION"));
     stage_revision(

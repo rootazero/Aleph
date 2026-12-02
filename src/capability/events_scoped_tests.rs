@@ -620,7 +620,7 @@ fn startup_composition_pin_names_the_same_hub_not_a_runtime_launch_claim() {
     );
     let normalized = production.split_whitespace().collect::<Vec<_>>().join(" ");
     let factory = "let capability_events = capability_init::build_capability_events();";
-    let mount = "ProjectionHost::mount_with_runtime_and_events( (*tool_registry_phase2).clone(), Arc::clone(&ownership_tree), memory_runtime.clone(), special_registry, Arc::clone(&capability_policy), capability_events,";
+    let mount = "ProjectionHost::mount_with_runtime_sources( (*tool_registry_phase2).clone(), Arc::clone(&ownership_tree), memory_runtime.clone(), special_registry, Arc::clone(&capability_policy), capability_events,";
     assert_eq!(normalized.matches(factory).count(), 1);
     assert_eq!(normalized.matches(mount).count(), 1);
     assert!(normalized.find(factory).unwrap() < normalized.find(mount).unwrap());
@@ -660,6 +660,7 @@ async fn mounted_host_facade_and_audited_zahir_share_one_1024_record_hub() {
         policy,
         stream.clone(),
         false,
+        None,
     );
     assert!(host.wait_until_ready().await);
     assert!(Arc::ptr_eq(&host.event_stream(), &stream));

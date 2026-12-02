@@ -26,7 +26,10 @@ use super::present::{
     BrowserLiveProducer, BrowserPresentOperation, BrowserPresentation, PresentError,
 };
 use crate::browser::backend::BrowserBackend;
+#[cfg(test)]
 use crate::browser::cdp_backend::{BrowserOperationRecord, CdpBackend};
+use crate::browser::remote_backend::RemoteBrowserBackend;
+use aleph_slot_api::browser::{BrowserOperation, BrowserReply};
 use crate::browser::error::BrowserError;
 use crate::browser::types::{HistoryNav, TabId};
 use aleph_protocol::browser_live::{DisplayPolicy, PreviewKind, RedactionStatus};
@@ -61,6 +64,7 @@ fn error_class(error: &PresentError) -> &'static str {
 
 /// Publish `record`; every failure is logged by class only and swallowed.
 /// Returns whether a resource was published (for tests; callers ignore it).
+#[cfg(test)]
 pub(crate) fn publish_record(
     producer: &BrowserLiveProducer,
     record: &BrowserOperationRecord,
@@ -85,6 +89,16 @@ pub(crate) async fn open_tab_and_present(
     producer: Option<&BrowserLiveProducer>,
     url: &str,
 ) -> Result<TabId, BrowserError> {
+    if let (Some(producer), Some(remote)) = (producer, backend.as_any().downcast_ref::<RemoteBrowserBackend>()) {
+        let (reply, receipt) = remote.execute_with_receipt(BrowserOperation::OpenTab { url: url.into() }).await?;
+        if let (Some(receipt), Ok(lease)) = (receipt, remote.provider_lease().await) {
+            if let Err(error) = producer.present_provider_receipt(&lease, &receipt, presentation(), None) {
+                tracing::debug!(class = error_class(&error), "browser-live publication skipped after browser operation");
+            }
+        }
+        return match reply { BrowserReply::OpenTab { value } => Ok(value), _ => Err(BrowserError::ProviderOutcomeUnknown) };
+    }
+    #[cfg(test)]
     if let (Some(producer), Some(cdp)) = (producer, backend.as_any().downcast_ref::<CdpBackend>()) {
         let (tab_id, record) = cdp.open_tab_with_record(url).await?;
         publish_record(producer, &record);
@@ -100,6 +114,16 @@ pub(crate) async fn navigate_and_present(
     tab_id: &str,
     url: &str,
 ) -> Result<(), BrowserError> {
+    if let (Some(producer), Some(remote)) = (producer, backend.as_any().downcast_ref::<RemoteBrowserBackend>()) {
+        let (reply, receipt) = remote.execute_with_receipt(BrowserOperation::Navigate { tab_id: tab_id.into(), url: url.into() }).await?;
+        if let (Some(receipt), Ok(lease)) = (receipt, remote.provider_lease().await) {
+            if let Err(error) = producer.present_provider_receipt(&lease, &receipt, presentation(), None) {
+                tracing::debug!(class = error_class(&error), "browser-live publication skipped after browser operation");
+            }
+        }
+        return match reply { BrowserReply::Navigate { value } => Ok(value), _ => Err(BrowserError::ProviderOutcomeUnknown) };
+    }
+    #[cfg(test)]
     if let (Some(producer), Some(cdp)) = (producer, backend.as_any().downcast_ref::<CdpBackend>()) {
         let record = cdp.navigate_with_record(tab_id, url).await?;
         publish_record(producer, &record);
@@ -115,6 +139,16 @@ pub(crate) async fn history_and_present(
     tab_id: &str,
     nav: HistoryNav,
 ) -> Result<(), BrowserError> {
+    if let (Some(producer), Some(remote)) = (producer, backend.as_any().downcast_ref::<RemoteBrowserBackend>()) {
+        let (reply, receipt) = remote.execute_with_receipt(BrowserOperation::History { tab_id: tab_id.into(), nav }).await?;
+        if let (Some(receipt), Ok(lease)) = (receipt, remote.provider_lease().await) {
+            if let Err(error) = producer.present_provider_receipt(&lease, &receipt, presentation(), None) {
+                tracing::debug!(class = error_class(&error), "browser-live publication skipped after browser operation");
+            }
+        }
+        return match reply { BrowserReply::History { value } => Ok(value), _ => Err(BrowserError::ProviderOutcomeUnknown) };
+    }
+    #[cfg(test)]
     if let (Some(producer), Some(cdp)) = (producer, backend.as_any().downcast_ref::<CdpBackend>()) {
         let record = cdp.history_with_record(tab_id, nav).await?;
         publish_record(producer, &record);

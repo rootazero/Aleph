@@ -86,6 +86,7 @@ def scan(files: list[Path], patterns: list[re.Pattern[str]]) -> dict[str, list[s
 HANDLED_PATTERNS = [
     re.compile(r'\.register(?:_query|_mutate|_notify)?\(\s*"([^"]+)"'),
     re.compile(r'register_handler!\(\s*\w+\s*,\s*"([^"]+)"'),
+    re.compile(r'\bprovider_control!\(\s*"([^"]+)"'),
     re.compile(r'\.route\(\s*"([^"]+)"'),  # admin_api axum routers (path, not rpc — filtered below)
 ]
 

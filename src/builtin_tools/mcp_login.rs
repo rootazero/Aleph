@@ -6,7 +6,7 @@
 //! hands the authorization URL back to the LLM to relay to the user, and
 //! completes the PKCE token exchange in the background once the browser
 //! callback arrives. On success the server is restarted so
-//! `McpClient::start_remote_server` picks up the stored token.
+//! the provider binding picks up the stored token.
 //!
 //! The tool returns immediately with the URL instead of blocking on the
 //! callback — the user may be on a remote channel (Telegram, Slack) where
@@ -293,12 +293,12 @@ mod tests {
     /// unknown-server answer, never "already in progress for '<server>'".
     #[tokio::test]
     async fn an_invisible_server_with_a_login_in_flight_answers_as_unknown() {
-        use crate::mcp::tool_bridge::test_support::{capable_server, fake_manager};
+        use crate::mcp::manager::test_support::ManagerFixture;
         // Unique to this test: `IN_FLIGHT` is process-wide.
         const HIDDEN: &str = "plugin:inflight-probe/srv";
         let args = serde_json::json!({ "server": HIDDEN });
 
-        let has_it = fake_manager(vec![capable_server(HIDDEN)]);
+        let has_it = ManagerFixture::capable(&[HIDDEN]);
         let hidden_to_this_run = McpLoginTool::new(VisibleServers::new(
             has_it.handle.clone(),
             Arc::new(|id| id != HIDDEN),
@@ -313,7 +313,7 @@ mod tests {
             .unwrap_or_else(|e| e.into_inner())
             .remove(HIDDEN);
 
-        let never_had_it = fake_manager(Vec::new());
+        let never_had_it = ManagerFixture::new([]);
         let unknown = McpLoginTool::new(VisibleServers::new(
             never_had_it.handle.clone(),
             Arc::new(|_| true),

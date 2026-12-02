@@ -548,6 +548,29 @@ impl AgentHarness {
         tool_history: &mut std::collections::VecDeque<ToolCallSummary>,
         parent_cancel: &CancellationToken,
     ) -> Result<TurnStep, HarnessError> {
+        self.run_turn_staged(
+            session_id,
+            callback,
+            iterations,
+            tool_calls_made,
+            tool_history,
+            parent_cancel,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn run_turn_staged(
+        &self,
+        session_id: &SessionId,
+        callback: &mut dyn HarnessCallback,
+        iterations: usize,
+        tool_calls_made: usize,
+        tool_history: &mut std::collections::VecDeque<ToolCallSummary>,
+        parent_cancel: &CancellationToken,
+        gate: Option<&super::phases::PhaseGate>,
+    ) -> Result<TurnStep, HarnessError> {
         // Hold a sleep-inhibit assertion for the duration of this turn so a long
         // Think→Act cycle does not get cut off by macOS idle sleep. Drop happens
         // automatically when this scope exits, releasing the IOPMAssertion.
@@ -781,6 +804,11 @@ impl AgentHarness {
             state: crate::harness::trace::LoopTraceState::Think,
         });
 
+        // Keep native prompt state local until the worker admits the model phase.
+        if let Some(gate) = gate {
+            gate.wait(super::phases::TurnPhase::Model, parent_cancel)
+                .await?;
+        }
         // 3. Call the LLM, racing against cancel + turn-timeout. Provider-tier
         // failover — the ordered chain, model-level fallback, and the circuit
         // breaker — lives inside `deps.llm` itself (`providers::FailoverProvider`),
@@ -1349,6 +1377,10 @@ impl AgentHarness {
             metrics_for_trace = verdict_metrics;
             result = Ok(TurnStep::done());
         } else {
+            if let Some(gate) = gate {
+                gate.wait(super::phases::TurnPhase::Tools, parent_cancel)
+                    .await?;
+            }
             self.emit(|| crate::harness::trace::LoopTraceEvent::TurnStateEntered {
                 iteration: iterations,
                 state: crate::harness::trace::LoopTraceState::Act,
