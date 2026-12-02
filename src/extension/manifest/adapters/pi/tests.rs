@@ -85,18 +85,14 @@ fn unsupported_pi_construct_omits_only_affected_command() {
     );
     let output = PiAdapter.parse(dir.path()).unwrap();
     assert_eq!(resources(&output), [("good", SkillType::Command)]);
-    assert!(
-        output
-            .diagnostics
-            .iter()
-            .any(|item| item.path.ends_with("bad.md"))
-    );
-    assert!(
-        output
-            .diagnostics
-            .iter()
-            .any(|item| item.path.ends_with("package.json") && item.message.contains("extensions"))
-    );
+    assert!(output
+        .diagnostics
+        .iter()
+        .any(|item| item.path.ends_with("bad.md")));
+    assert!(output
+        .diagnostics
+        .iter()
+        .any(|item| item.path.ends_with("package.json") && item.message.contains("extensions")));
 }
 
 #[test]

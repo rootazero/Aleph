@@ -22,9 +22,9 @@ use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 
-use super::EventEmitter;
 use super::types::{EventEmitError, StreamEvent};
-use crate::gateway::channel::{ChannelId, OutboundMessage, outbound_chunk_len};
+use super::EventEmitter;
+use crate::gateway::channel::{outbound_chunk_len, ChannelId, OutboundMessage};
 use crate::gateway::channel_registry::ChannelRegistry;
 use crate::gateway::formatter::MessageFormatter;
 

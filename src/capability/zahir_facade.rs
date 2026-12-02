@@ -1966,7 +1966,6 @@ impl ZahirFacade {
             .then(|| (entry.descriptor, source.status()))
     }
 
-
     pub(crate) fn mount_sandbox(&self, sandbox: Arc<crate::sandbox::provider::SandboxProvider>) {
         let registration = sandbox.registration();
         self.tree

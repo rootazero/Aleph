@@ -175,7 +175,10 @@ impl TextSelection {
                 continue;
             };
             let row_idx = usize::from(row.saturating_sub(area.y));
-            let row_glyphs = snapshot.rows.get(row_idx).map_or(&[] as &[_], Vec::as_slice);
+            let row_glyphs = snapshot
+                .rows
+                .get(row_idx)
+                .map_or(&[] as &[_], Vec::as_slice);
             for glyph in row_glyphs {
                 if glyph.start <= right && glyph.end > left {
                     for column in glyph.start..glyph.end {
@@ -268,7 +271,10 @@ impl TextSelection {
             let (left, right) = selection.columns(row, area)?;
             let mut line = String::new();
             let row_idx = usize::from(row.saturating_sub(area.y));
-            let row_glyphs = snapshot.rows.get(row_idx).map_or(&[] as &[_], Vec::as_slice);
+            let row_glyphs = snapshot
+                .rows
+                .get(row_idx)
+                .map_or(&[] as &[_], Vec::as_slice);
             for glyph in row_glyphs {
                 if glyph.start <= right && glyph.end > left {
                     let symbol = snapshot.buffer[(glyph.start, row)].symbol();

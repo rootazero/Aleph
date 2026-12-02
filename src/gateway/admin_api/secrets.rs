@@ -99,15 +99,15 @@ async fn delete_secret(
 mod tests {
     use super::*;
     use crate::sync_primitives::Arc;
-    use axum::body::{Body, to_bytes};
+    use axum::body::{to_bytes, Body};
     use axum::http::Request;
     use tempfile::TempDir;
     use tower::ServiceExt;
 
     fn test_app() -> (Router, TempDir, String) {
         use crate::config::agent_manager::AgentManager;
-        use crate::gateway::security::SharedTokenManager;
         use crate::gateway::security::store::SecurityStore;
+        use crate::gateway::security::SharedTokenManager;
 
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(SecurityStore::in_memory().expect("in-memory store"));

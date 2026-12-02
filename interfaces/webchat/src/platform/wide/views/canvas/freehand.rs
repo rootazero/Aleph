@@ -100,7 +100,11 @@ pub(super) fn stroke_outline(points: &[[f32; 3]], size: f64) -> Vec<(f64, f64)> 
     // central difference of their neighbors (SMOOTHING).
     let mut dirs: Vec<(f64, f64)> = Vec::with_capacity(n);
     for i in 0..n {
-        let forward = if i + 1 < n { seg(i) } else { seg(i.saturating_sub(1)) };
+        let forward = if i + 1 < n {
+            seg(i)
+        } else {
+            seg(i.saturating_sub(1))
+        };
         let base = normalize(forward).unwrap_or((1.0, 0.0));
         let dir = if i > 0 && i + 1 < n {
             let central = match (pts.get(i - 1), pts.get(i + 1)) {

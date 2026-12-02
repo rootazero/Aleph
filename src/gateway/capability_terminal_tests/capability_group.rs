@@ -184,14 +184,12 @@ async fn exercise_group(companion: Option<std::path::PathBuf>) {
         terminal.native_lifecycle_snapshot().unwrap(),
         terminal_before
     );
-    assert!(
-        server
-            .handlers()
-            .handle(&terminal_rpc("pty.spawn", json!({})))
-            .await
-            .error
-            .is_some()
-    );
+    assert!(server
+        .handlers()
+        .handle(&terminal_rpc("pty.spawn", json!({})))
+        .await
+        .error
+        .is_some());
     assert_eq!(
         terminal.native_lifecycle_snapshot().unwrap(),
         terminal_before
@@ -237,34 +235,28 @@ async fn exercise_group(companion: Option<std::path::PathBuf>) {
         None
     };
     let started = revision(&tool, "workspace").await;
-    assert!(
-        tool.invoke(
-            json!({"action": "stop", "id": "workspace", "expected_revision": initial_revision})
-        )
+    assert!(tool
+        .invoke(json!({"action": "stop", "id": "workspace", "expected_revision": initial_revision}))
         .await
-        .is_err()
-    );
-    assert!(
-        tool.invoke(json!({
+        .is_err());
+    assert!(tool
+        .invoke(json!({
             "action": "move", "member": "memory", "from": "workspace", "to": "archive",
             "from_revision": started, "to_revision": revision(&tool, "archive").await,
         }))
         .await
-        .is_err()
-    );
+        .is_err());
 
     tool.invoke(json!({"action": "stop", "id": "workspace", "expected_revision": started}))
         .await
         .unwrap();
     assert_ne!(memory.status().state, MemoryState::Running);
-    assert!(
-        server
-            .handlers()
-            .handle(&terminal_rpc("pty.spawn", json!({})))
-            .await
-            .error
-            .is_some()
-    );
+    assert!(server
+        .handlers()
+        .handle(&terminal_rpc("pty.spawn", json!({})))
+        .await
+        .error
+        .is_some());
     wait_for_group(
         &tool,
         "workspace",
@@ -293,11 +285,9 @@ async fn exercise_group(companion: Option<std::path::PathBuf>) {
     })).await.unwrap();
     let restored = Config::load_from_file(&path).unwrap();
     let archive = crate::config::GroupId::new("archive").unwrap();
-    assert!(
-        restored.capability_groups[&archive]
-            .members
-            .contains(&crate::config::GroupMember::Memory)
-    );
+    assert!(restored.capability_groups[&archive]
+        .members
+        .contains(&crate::config::GroupMember::Memory));
     assert!(restored.effective_memory_enabled());
     assert!(!restored.effective_terminal().enabled);
 
@@ -379,12 +369,10 @@ async fn exercise_group(companion: Option<std::path::PathBuf>) {
     tool.invoke(json!({
         "action": "delete", "id": "workspace", "expected_revision": revision(&tool, "workspace").await,
     })).await.unwrap();
-    assert!(
-        Config::load_from_file(&path)
-            .unwrap()
-            .capability_groups
-            .is_empty()
-    );
+    assert!(Config::load_from_file(&path)
+        .unwrap()
+        .capability_groups
+        .is_empty());
 
     group.close_admission().await;
     terminal.shutdown_terminal().await.unwrap();

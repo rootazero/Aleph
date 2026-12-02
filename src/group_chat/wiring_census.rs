@@ -33,7 +33,9 @@ fn startup_wiring_lines() -> Vec<String> {
 fn the_group_chat_orchestrator_is_wired_to_the_state_database() {
     let lines = startup_wiring_lines();
     assert!(
-        lines.iter().any(|line| line.contains("orchestrator.with_database(")),
+        lines
+            .iter()
+            .any(|line| line.contains("orchestrator.with_database(")),
         "the group-chat orchestrator is not wired to the state database"
     );
 }
@@ -45,7 +47,9 @@ fn the_group_chat_orchestrator_is_wired_to_the_state_database() {
 fn the_group_chat_executor_is_wired_to_the_state_database() {
     let lines = startup_wiring_lines();
     assert!(
-        lines.iter().any(|line| line.contains("executor.with_database(")),
+        lines
+            .iter()
+            .any(|line| line.contains("executor.with_database(")),
         "the group-chat executor is not wired to the state database"
     );
 }

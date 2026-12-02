@@ -121,13 +121,13 @@ pub fn build_completed_history(
                         .unwrap_or(&[])
                         .iter()
                         .any(|entry| match entry {
-                                TranscriptEntry::AssistantText { .. } => true,
-                                TranscriptEntry::Step(step) => step
-                                    .text
-                                    .as_deref()
-                                    .is_some_and(|text| text.trim_end() == content.trim_end()),
-                                _ => false,
-                            });
+                            TranscriptEntry::AssistantText { .. } => true,
+                            TranscriptEntry::Step(step) => step
+                                .text
+                                .as_deref()
+                                .is_some_and(|text| text.trim_end() == content.trim_end()),
+                            _ => false,
+                        });
                     if !has_answer && !content.trim().is_empty() {
                         transcript.import_legacy(TranscriptEntry::AssistantText {
                             id,

@@ -2607,14 +2607,36 @@ mod tests {
 
     #[test]
     fn scoped_unbind_leaves_a_binding_in_its_current_room() {
-        let _guard = ROSTER_TEST_GUARD.lock().unwrap_or_else(|error| error.into_inner());
+        let _guard = ROSTER_TEST_GUARD
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let store = fresh_store();
-        let previous = store.create("previous room", Some("u-alice"), None).unwrap();
+        let previous = store
+            .create("previous room", Some("u-alice"), None)
+            .unwrap();
         let current = store.create("current room", Some("u-alice"), None).unwrap();
-        store.bind_conversation(&current.id, "slack", BindingPeerKind::Group, "C9", Some("u-alice"), None).unwrap();
-        assert!(!store.unbind_conversation_from("slack", BindingPeerKind::Group, "C9", Some(&previous.id)).unwrap());
-        assert_eq!(store.project_for_conversation("slack", BindingPeerKind::Group, "C9").unwrap(), Some(current.id.clone()));
-        assert!(store.unbind_conversation_from("slack", BindingPeerKind::Group, "C9", Some(&current.id)).unwrap());
+        store
+            .bind_conversation(
+                &current.id,
+                "slack",
+                BindingPeerKind::Group,
+                "C9",
+                Some("u-alice"),
+                None,
+            )
+            .unwrap();
+        assert!(!store
+            .unbind_conversation_from("slack", BindingPeerKind::Group, "C9", Some(&previous.id))
+            .unwrap());
+        assert_eq!(
+            store
+                .project_for_conversation("slack", BindingPeerKind::Group, "C9")
+                .unwrap(),
+            Some(current.id.clone())
+        );
+        assert!(store
+            .unbind_conversation_from("slack", BindingPeerKind::Group, "C9", Some(&current.id))
+            .unwrap());
     }
 
     /// One room may live in several conversations (Telegram + Slack). The

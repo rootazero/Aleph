@@ -347,7 +347,11 @@ mod tests {
 
         timeout(Duration::from_secs(2), async {
             loop {
-                if source.apply_terminal_config(&terminal, server.event_bus().clone()).await.is_err() {
+                if source
+                    .apply_terminal_config(&terminal, server.event_bus().clone())
+                    .await
+                    .is_err()
+                {
                     break;
                 }
                 sleep(Duration::from_millis(10)).await;

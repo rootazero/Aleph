@@ -1,6 +1,6 @@
 use super::desktop_autostart::DesktopAutostartSection;
-use crate::components::token_wall::PairThisDevice;
 use crate::api::{ConfigApi, GeneralConfig, GeneralConfigApi};
+use crate::components::token_wall::PairThisDevice;
 use crate::context::{DashboardState, GATEWAY_NOT_READY};
 use crate::i18n::{t, t_string, use_i18n, Locale};
 use leptos::prelude::*;

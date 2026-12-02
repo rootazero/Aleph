@@ -107,7 +107,7 @@ impl WasmInstanceReceipt {
     }
 }
 
-use crate::extension::effects::{Disposer, async_disposer};
+use crate::extension::effects::{async_disposer, Disposer};
 use crate::extension::error::{ExtensionError, ExtensionResult};
 use crate::extension::manifest::PluginManifest;
 use crate::extension::runtime::WasmRuntime;
@@ -722,7 +722,7 @@ impl Drop for PluginLoader {
 mod tests {
     use super::*;
     use crate::extension::runtime::wasm::tests::guest_fixture::{
-        HANDLER, PAYLOAD_A, PAYLOAD_B, manifest_with_guest,
+        manifest_with_guest, HANDLER, PAYLOAD_A, PAYLOAD_B,
     };
     use crate::memory::extensions::manifest::{MemoryHook, MemoryManifestSection};
     use crate::memory::extensions::traits::MemoryExtension;

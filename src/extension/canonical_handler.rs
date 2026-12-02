@@ -1,9 +1,9 @@
 //! Canonical handlers bound to one real RuntimeOwner and mounted export.
 
-use super::PluginLoader;
 use super::registry::ToolRegistration;
 use super::runtime::wasm::WasmBinding;
 use super::runtime_owner::RuntimeOwner;
+use super::PluginLoader;
 use crate::session::events::ToolOutput;
 use crate::sync_primitives::Arc;
 use crate::tools::descriptor::ToolCallIdentity;

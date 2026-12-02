@@ -220,11 +220,14 @@ async fn a_revoke_during_preparation_stops_the_first_enqueue() {
     let (resume, resume_after_revoke) = tokio::sync::oneshot::channel();
     let dispatch_control = control.clone();
     let dispatch = tokio::spawn(async move {
-        dispatch_control.dispatch_prepared(queued, |admission| async move {
-            preparing.send(()).unwrap();
-            resume_after_revoke.await.unwrap();
-            admission.submit(|| panic!("revoked command reached the CDP queue"))
-        }).await.unwrap()
+        dispatch_control
+            .dispatch_prepared(queued, |admission| async move {
+                preparing.send(()).unwrap();
+                resume_after_revoke.await.unwrap();
+                admission.submit(|| panic!("revoked command reached the CDP queue"))
+            })
+            .await
+            .unwrap()
     });
     prepared.await.unwrap();
     control.revoke(&lease, InterventionEnd::Revoked).unwrap();

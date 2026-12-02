@@ -584,7 +584,10 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("artifacts.list", Treatment::KeyChecked),
     ("artifacts.read_text", Treatment::KeyChecked),
     ("artifacts.read_image", Treatment::KeyChecked),
-    (aleph_protocol::artifact::READ_CHUNK_METHOD, Treatment::KeyChecked),
+    (
+        aleph_protocol::artifact::READ_CHUNK_METHOD,
+        Treatment::KeyChecked,
+    ),
     ("session.export_html", Treatment::KeyChecked),
     ("clarification.resolve", Treatment::KeyChecked),
     ("clarification.pending", Treatment::ListFiltered),

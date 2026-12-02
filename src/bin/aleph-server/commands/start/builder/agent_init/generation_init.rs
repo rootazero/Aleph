@@ -1,7 +1,9 @@
 //! Generation-provider registry: initial build + hot-reload subscriber.
 
 use alephcore::gateway::handlers::generation_providers::GENERATION_PROVIDERS_CHANGED_TOPIC;
-use alephcore::generation::{providers as gen_providers, GenerationProviderRegistry, GenerationType};
+use alephcore::generation::{
+    providers as gen_providers, GenerationProviderRegistry, GenerationType,
+};
 use alephcore::sync_primitives::{Arc, RwLock};
 
 /// Vault-hydrate a provider's api_key and decide whether it may register.

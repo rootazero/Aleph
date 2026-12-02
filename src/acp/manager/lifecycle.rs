@@ -254,7 +254,16 @@ impl AcpAdapterManager {
         on_chunk: Option<AcpChunkCallback>,
     ) -> Result<String> {
         let adapter = self.admitted_adapter(harness_id).await?;
-        self.prompt_registered(adapter, prompt_text, cwd, session_name, mode, reuse_session, on_chunk).await
+        self.prompt_registered(
+            adapter,
+            prompt_text,
+            cwd,
+            session_name,
+            mode,
+            reuse_session,
+            on_chunk,
+        )
+        .await
     }
 
     #[allow(clippy::too_many_arguments)]

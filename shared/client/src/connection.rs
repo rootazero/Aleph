@@ -7,20 +7,20 @@ use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use aleph_protocol::{
-    JsonRpcError, JsonRpcRequest, JsonRpcResponse, StreamEvent, jsonrpc::AUTH_REQUIRED,
+    jsonrpc::AUTH_REQUIRED, JsonRpcError, JsonRpcRequest, JsonRpcResponse, StreamEvent,
 };
 use futures_util::{SinkExt, StreamExt};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use tokio::net::TcpStream;
-use tokio::sync::{Mutex, mpsc, watch};
+use tokio::sync::{mpsc, watch, Mutex};
 use tokio_tungstenite::{
-    MaybeTlsStream, WebSocketStream, connect_async_tls_with_config, tungstenite::Message,
+    connect_async_tls_with_config, tungstenite::Message, MaybeTlsStream, WebSocketStream,
 };
 use tracing::{debug, error, info, warn};
 
 use crate::config::CliConfig;
-use crate::credential::{DeviceCredential, VerifiedIdentity, ensure_credential_transport};
+use crate::credential::{ensure_credential_transport, DeviceCredential, VerifiedIdentity};
 use crate::error::{CliError, CliResult};
 use crate::tls;
 
@@ -1442,12 +1442,10 @@ mod tests {
         shared.close().await.unwrap();
         let shared_request = server.await.unwrap();
         assert_eq!(shared_request["params"]["token"], "shared-gateway-token");
-        assert!(
-            !shared_request["params"]
-                .as_object()
-                .unwrap()
-                .contains_key("device_id")
-        );
+        assert!(!shared_request["params"]
+            .as_object()
+            .unwrap()
+            .contains_key("device_id"));
 
         let (url, server) = reply_server(true).await;
         let (device, _events) =
@@ -1463,12 +1461,10 @@ mod tests {
         device.close().await.unwrap();
         let device_request = server.await.unwrap();
         assert_eq!(device_request["params"]["device_token"], "aleph-dt-direct");
-        assert!(
-            !device_request["params"]
-                .as_object()
-                .unwrap()
-                .contains_key("device_id")
-        );
+        assert!(!device_request["params"]
+            .as_object()
+            .unwrap()
+            .contains_key("device_id"));
     }
 
     /// The gateway rejects and *closes* any connection whose first frame is
@@ -2078,12 +2074,12 @@ mod tests {
 /// precisely the shape the real one did not.
 #[cfg(test)]
 mod wire_contract {
-    use super::{Inbound, classify_frame};
+    use super::{classify_frame, Inbound};
 
     #[cfg(any(unix, windows))]
     #[test]
     fn voice_turn_desktop_large_reply_requires_exact_wire_id() {
-        use super::{RequestState, classify_value, local_ipc, parse_desktop_reply};
+        use super::{classify_value, local_ipc, parse_desktop_reply, RequestState};
         use aleph_protocol::panel_voice::VOICE_TURN_SYNTHESIZE_METHOD;
         use std::sync::Arc;
 

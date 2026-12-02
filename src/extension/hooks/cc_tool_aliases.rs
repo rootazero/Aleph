@@ -4,7 +4,7 @@ pub(crate) use aleph_skills_parser::cc_tool_aliases::{
 
 #[cfg(test)]
 use aleph_skills_parser::cc_tool_aliases::{
-    CC_TOOL_ALIASES, CC_TOOLS_WITHOUT_COUNTERPART, aleph_name,
+    aleph_name, CC_TOOLS_WITHOUT_COUNTERPART, CC_TOOL_ALIASES,
 };
 
 #[cfg(test)]

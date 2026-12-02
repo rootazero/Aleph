@@ -3,11 +3,11 @@
 use super::{map_error_code, LoadedModule, MountedTab, PanelLoadError};
 use crate::appearance::ThemeMode;
 use crate::panel::sdk::{PanelSdk, PanelSubscription, PanelTerminalMutations};
-use shared_ui_logic::terminal_mutation::TerminalMutationScope;
 use aleph_protocol::panel::{PanelTabDescriptor, PanelTabKey};
 use futures::{future::LocalBoxFuture, FutureExt};
 use js_sys::{Reflect, JSON};
 use serde_json::{json, Value};
+use shared_ui_logic::terminal_mutation::TerminalMutationScope;
 use wasm_bindgen::prelude::*;
 use web_sys::Element;
 
@@ -136,7 +136,8 @@ impl BrowserPanelSdk {
     /// Payload-free coordinator for the exact authorized builtin Terminal only.
     #[wasm_bindgen(js_name = terminalMutations)]
     pub fn terminal_mutations(&self) -> Result<BrowserTerminalMutations, JsValue> {
-        self.sdk.terminal_mutations()
+        self.sdk
+            .terminal_mutations()
             .map(|scope| BrowserTerminalMutations { scope })
             .map_err(|error| JsValue::from_str(&error.to_string()))
     }
@@ -151,8 +152,14 @@ impl BrowserPanelSdk {
     }
 
     #[wasm_bindgen(js_name = readTerminalHistory)]
-    pub async fn read_terminal_history(&self, request: JsValue, epoch: String) -> Result<JsValue, JsValue> {
-        let epoch = epoch.parse().map_err(|_| JsValue::from_str("invalid connection epoch"))?;
+    pub async fn read_terminal_history(
+        &self,
+        request: JsValue,
+        epoch: String,
+    ) -> Result<JsValue, JsValue> {
+        let epoch = epoch
+            .parse()
+            .map_err(|_| JsValue::from_str("invalid connection epoch"))?;
         let request = serde_json::from_value(from_js(&request)?)
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
         match self.sdk.read_terminal_history(request, epoch).await {

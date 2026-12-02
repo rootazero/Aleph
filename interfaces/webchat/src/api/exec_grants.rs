@@ -53,7 +53,10 @@ impl ExecGrantsApi {
         });
         if let Some(key) = grant.session_key.as_ref() {
             if let Some(map) = params.as_object_mut() {
-                map.insert("session_key".to_string(), serde_json::Value::String(key.clone()));
+                map.insert(
+                    "session_key".to_string(),
+                    serde_json::Value::String(key.clone()),
+                );
             }
         }
         state.rpc_call("exec.grant.revoke", params).await?;

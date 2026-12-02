@@ -12,8 +12,8 @@ use aleph_browser_provider_ipc::{AuthorizedProfile, BrowserReceipt, Operation, R
 use aleph_slot_api::browser::{
     ActionTarget, BrowserError, BrowserOperation, BrowserReply, CookieOp, EffectVerification,
     EmulateOptions, HistoryNav, NewRouteRule, PresentedSnapshot, RecordStartOptions,
-    RecordingFormat, RecordingReceipt, RecordingStatus, RouteRuleInfo, RouteScope, ScreenshotOpts, ScreenshotOutput,
-    ScrollDirection, SnapshotOutput, TabId, TabLine, WaitCondition,
+    RecordingFormat, RecordingReceipt, RecordingStatus, RouteRuleInfo, RouteScope, ScreenshotOpts,
+    ScreenshotOutput, ScrollDirection, SnapshotOutput, TabId, TabLine, WaitCondition,
 };
 use async_trait::async_trait;
 
@@ -23,7 +23,7 @@ use super::{
     artifact_paths::{default_recording_path, uniquify},
     backend::BrowserBackend,
     profile::principal_profile_key,
-    provider_call::{BrowserProviderCall, provider_error},
+    provider_call::{provider_error, BrowserProviderCall},
 };
 
 #[derive(Default)]
@@ -82,13 +82,19 @@ impl RemoteBrowserBackend {
         }
     }
 
-    pub(crate) async fn provider_lease(&self) -> Result<crate::gateway::browser_provider::BrowserProviderLease, BrowserError> {
+    pub(crate) async fn provider_lease(
+        &self,
+    ) -> Result<crate::gateway::browser_provider::BrowserProviderLease, BrowserError> {
         Ok(self.call.lease().await?.clone())
     }
 
-    pub(crate) async fn demand(&self) -> Result<crate::gateway::browser_provider::BrowserProviderDemand, BrowserError> {
+    pub(crate) async fn demand(
+        &self,
+    ) -> Result<crate::gateway::browser_provider::BrowserProviderDemand, BrowserError> {
         let lease = self.call.lease().await?;
-        self.runtime.hold(lease).map_err(super::provider_call::provider_error)
+        self.runtime
+            .hold(lease)
+            .map_err(super::provider_call::provider_error)
     }
 
     pub(crate) async fn execute_with_receipt(
@@ -112,13 +118,24 @@ impl RemoteBrowserBackend {
         Ok(())
     }
 
-    fn recording_path(&self, tab_id: &str, options: &mut RecordStartOptions) -> Result<PathBuf, BrowserError> {
+    fn recording_path(
+        &self,
+        tab_id: &str,
+        options: &mut RecordStartOptions,
+    ) -> Result<PathBuf, BrowserError> {
         if let Some(path) = options.path.take() {
-            let extension = path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
+            let extension = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .map(str::to_ascii_lowercase);
             options.format = match extension.as_deref() {
                 Some("webm") => RecordingFormat::Webm,
                 Some("mp4") => RecordingFormat::Mp4,
-                _ => return Err(BrowserError::ActionFailed("browser recording requires a .webm or .mp4 destination".into())),
+                _ => {
+                    return Err(BrowserError::ActionFailed(
+                        "browser recording requires a .webm or .mp4 destination".into(),
+                    ))
+                }
             };
             use crate::builtin_tools::file_ops::{check_and_resolve_path, get_denied_paths};
             return check_and_resolve_path(&path, &get_denied_paths(), None)
