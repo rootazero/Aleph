@@ -217,10 +217,18 @@ impl WakeupRuntime {
             let Some(session) = SessionKey::from_key_string(&state.session_id) else {
                 continue;
             };
-            let Ok(FireAuthority::Granted(grant)) =
-                authority(&state, &session, self.sessions.as_ref()).await
-            else {
-                continue;
+            let grant = match authority(&state, &session, self.sessions.as_ref()).await {
+                Ok(FireAuthority::Granted(grant)) => grant,
+                Err(ExecutionError::Cancelled) => {
+                    self.registry.transition_for(
+                        &state.session_id,
+                        state.instance,
+                        LoopStatus::Stopped,
+                        Some("Session wakeup authority was withdrawn".into()),
+                    );
+                    continue;
+                }
+                _ => continue,
             };
             let task_source = tasks.clone();
             let watch_for_read = watch.clone();

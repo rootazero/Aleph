@@ -691,7 +691,11 @@ impl LoopRegistry {
                     next.telecom_origin = telecom_origin;
                     next.instance = instance;
                     if reschedule && next.creator_principal.is_some() {
-                        discard_wakes(&mut next);
+                        let same_sources = next.task_watch == live.task_watch
+                            && next.process_watch == live.process_watch
+                            && next.workflow_watch == live.workflow_watch
+                            && next.batch_watch == live.batch_watch;
+                        invalidate_wakes(&mut next, same_sources);
                     }
                     // Honest accounting: `is_adjustable` accepts an Active loop that
                     // has already hit the iteration cap (Active means "the hook will
@@ -791,7 +795,9 @@ fn transition_row(
     let mut next = if to == LoopStatus::Active {
         live.clone()
     } else {
-        withdraw_pending(live.clone())
+        let mut next = refund_sleeping_tick(live.clone());
+        invalidate_wakes(&mut next, to == LoopStatus::Paused);
+        next
     }
     .with_status(to);
     if next.creator_principal.is_some() {
@@ -819,25 +825,39 @@ fn transition_row(
 }
 
 fn withdraw_pending(state: LoopState) -> LoopState {
+    let mut next = refund_sleeping_tick(state);
+    invalidate_wakes(&mut next, false);
+    next
+}
+
+fn refund_sleeping_tick(state: LoopState) -> LoopState {
     let state = if state.is_active() && state.pending_tick_wake_ms.is_some() {
         state.refund_iteration()
     } else {
         state
     };
-    let mut state = state.with_pending_tick(None);
-    discard_wakes(&mut state);
-    state
+    state.with_pending_tick(None)
 }
 
-fn discard_wakes(state: &mut LoopState) {
-    if state
+fn invalidate_wakes(state: &mut LoopState, preserve_events: bool) {
+    let pending = state
         .wakeup
         .as_ref()
         .is_some_and(|wake| wake.admitted_at_ms.is_none())
-    {
-        state.wakeup = None;
+        .then(|| state.wakeup.take())
+        .flatten();
+    let deferred = state.deferred_wake.take();
+    if preserve_events {
+        for reason in pending
+            .into_iter()
+            .chain(deferred)
+            .flat_map(|wake| wake.reasons)
+        {
+            if !matches!(reason, wakeups::WakeReason::Schedule { .. }) {
+                wakeups::record(state, reason);
+            }
+        }
     }
-    state.deferred_wake = None;
 }
 
 fn log_store_failure<T>(result: Result<T>, fallback: T) -> T {
