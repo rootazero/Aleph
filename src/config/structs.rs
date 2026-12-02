@@ -314,7 +314,7 @@ pub struct Config {
     /// Defaults to empty, which preserves the established behaviour exactly:
     /// no group, no constraint. Skipped when empty so an untouched config
     /// file does not grow a table it never had.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub capability_groups: BTreeMap<
         crate::config::capability_groups::GroupId,
         crate::config::capability_groups::GroupDefinition,

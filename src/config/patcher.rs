@@ -25,10 +25,11 @@ use crate::providers::model_catalog::discovery_authority;
 use crate::sync_primitives::Arc;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::SystemTime;
-use tokio::sync::{Mutex, RwLock};
-use tracing::{debug, info, warn};
+use tokio::sync::RwLock;
+use tracing::{debug, info};
 
 /// Cached JSON Schema for Config validation (generated once, reused).
 ///
@@ -192,6 +193,7 @@ pub struct ConfigPatcher {
     terminal_source: Option<Arc<crate::capability::tool_adapters::TerminalCapabilitySource>>,
     browser_source: Option<Arc<BrowserCapabilitySource>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
+    group_runtime: Option<Arc<crate::capability::group::GroupRuntime>>,
 }
 
 impl ConfigPatcher {
@@ -207,6 +209,7 @@ impl ConfigPatcher {
             terminal_source: None,
             browser_source: None,
             memory_runtime: None,
+            group_runtime: None,
         }
     }
 
@@ -251,6 +254,95 @@ impl ConfigPatcher {
     ) -> Self {
         self.memory_runtime = Some(runtime);
         self
+    }
+
+    #[must_use]
+    pub fn with_group_runtime(
+        mut self,
+        runtime: Arc<crate::capability::group::GroupRuntime>,
+    ) -> Self {
+        self.group_runtime = Some(runtime);
+        self
+    }
+
+    pub(crate) async fn edit_capability_groups(
+        &self,
+        mutate: impl FnOnce(
+            &crate::capability::group::GroupRuntime,
+            &mut Config,
+        ) -> Result<Option<crate::config::GroupId>>,
+    ) -> Result<Vec<crate::capability::group::GroupView>> {
+        let runtime = self
+            .group_runtime
+            .as_ref()
+            .ok_or_else(|| AlephError::invalid_config("Capability group runtime is unavailable"))?;
+        let mut config = self.config.write().await;
+        self.check_conflict().await?;
+        let mut candidate = config.clone();
+        let retry = mutate(runtime, &mut candidate)?;
+        runtime.preflight(&config, &candidate)?;
+        if candidate.capability_groups != config.capability_groups {
+            if self.config_path.exists() {
+                self.backup.create_snapshot(&self.config_path)?;
+            }
+            candidate.save_incremental_to_file(&self.config_path, &["capability_groups"])?;
+            self.record_mtime();
+        }
+        runtime.commit(
+            &config,
+            &candidate,
+            retry.as_ref(),
+            crate::capability::group::TerminalRefresh::None,
+        );
+        *config = candidate;
+        Ok(runtime.views_in(&config))
+    }
+
+    pub(crate) async fn edit_memory_settings(
+        &self,
+        sections: &[&str],
+        edit: impl FnOnce(&mut Config) -> Result<()>,
+    ) -> Result<()> {
+        let mut config = self.config.write().await;
+        self.check_conflict().await?;
+        let mut candidate = config.clone();
+        edit(&mut candidate)?;
+        if let Some(runtime) = &self.group_runtime {
+            runtime.preflight(&config, &candidate)?;
+        }
+        candidate.save_incremental_to_file(&self.config_path, sections)?;
+        self.apply_group_and_terminal_change(&config, &candidate, false);
+        *config = candidate;
+        self.record_mtime();
+        Ok(())
+    }
+
+    fn apply_group_and_terminal_change(
+        &self,
+        before: &Config,
+        after: &Config,
+        retry_terminal_intent: bool,
+    ) -> Option<TerminalLiveApply> {
+        use crate::capability::group::{TerminalRefresh, assignment};
+        use crate::config::GroupMember;
+
+        if let Some(runtime) = &self.group_runtime {
+            let group = assignment(after, GroupMember::Terminal);
+            let refresh = if retry_terminal_intent {
+                TerminalRefresh::Pending
+            } else {
+                TerminalRefresh::None
+            };
+            runtime.commit(before, after, None, refresh);
+            if group.is_some() || assignment(before, GroupMember::Terminal).is_some() {
+                return None;
+            }
+        }
+        self.apply_terminal_change(
+            &before.effective_terminal(),
+            &after.effective_terminal(),
+            retry_terminal_intent,
+        )
     }
 
     async fn reconcile_graph_recompute(&self, path: &str, result: &mut PatchResult) {
@@ -308,21 +400,25 @@ impl ConfigPatcher {
     /// `rollback` / `dry_run` reach this through internal entry points. Keeping
     /// it crate-local avoids advertising a state-mutation surface that no
     /// external caller should ever invoke.
-    pub(crate) async fn record_mtime(&self) {
-        match tokio::fs::metadata(&self.config_path).await {
-            Ok(meta) => match meta.modified() {
-                Ok(mtime) => {
-                    *self.last_known_mtime.lock().await = Some(mtime);
-                    debug!(path = %self.config_path.display(), "Recorded config mtime");
-                }
-                Err(e) => {
-                    warn!(error = %e, "Failed to read config mtime");
-                }
-            },
-            Err(e) => {
-                debug!(error = %e, "Config file not found (may be first run)");
-            }
-        }
+    pub(crate) fn record_mtime(&self) {
+        self.accept_mtime(self.disk_mtime());
+    }
+
+    pub(crate) fn disk_mtime(&self) -> Option<SystemTime> {
+        std::fs::metadata(&self.config_path)
+            .and_then(|metadata| metadata.modified())
+            .ok()
+    }
+
+    pub(crate) fn accept_mtime(&self, mtime: Option<SystemTime>) {
+        *self
+            .last_known_mtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = mtime;
+    }
+
+    pub(crate) fn group_runtime(&self) -> Option<&Arc<crate::capability::group::GroupRuntime>> {
+        self.group_runtime.as_ref()
     }
 
     /// Apply a patch to the configuration.
@@ -449,19 +545,11 @@ impl ConfigPatcher {
             // Retry an unapplied terminal lifecycle intent without rewriting disk.
             if retry_terminal_intent {
                 let apply = {
-                    let cfg = self.config.read().await;
-                    let terminal = &cfg.policies.terminal;
-                    self.terminal_source
-                        .as_ref()
-                        .filter(|source| source.terminal_config_pending(terminal))
-                        .map(|source| {
-                            submit_terminal_live(
-                                terminal,
-                                self.event_bus.as_ref(),
-                                Some(source),
-                                false,
-                            )
-                        })
+                    let cfg = self.config.write().await;
+                    if let Some(runtime) = &self.group_runtime {
+                        runtime.preflight(&cfg, &cfg)?;
+                    }
+                    self.apply_group_and_terminal_change(&cfg, &cfg, true)
                 };
                 if let Some(apply) = apply {
                     if terminal_landed(apply).await {
@@ -533,16 +621,14 @@ impl ConfigPatcher {
         let (terminal, browser, browser_targets) = self
             .commit_patch(&request, &top_section, retry_terminal_intent, secrets)
             .await?;
-        self.record_mtime().await;
 
         let terminal_path = dotted_prefix_matches(TERMINAL_TARGET, &request.path);
         let mut live_applied = {
             let cfg = self.config.read().await;
-            let current = &cfg.policies.terminal;
             let mut applied = apply_live_sections_without_terminal(&cfg, &[top_section.as_str()]);
             // Other terminal settings are read from the committed config. They
             // do not request a new process or resolution of the on-disk selector.
-            if terminal.is_none() && terminal_path && self.terminal_settings_available(current) {
+            if terminal.is_none() && terminal_path && self.terminal_settings_available(&cfg) {
                 applied.push(TERMINAL_TARGET);
             }
             applied
@@ -642,6 +728,9 @@ impl ConfigPatcher {
         // persisted and installed live under concurrency.
         let final_config = self.validate_candidate(re_patched.clone())?;
         ensure_offline_stt_unchanged(&config.desktop, &final_config.desktop)?;
+        if let Some(runtime) = &self.group_runtime {
+            runtime.preflight(&config, &final_config)?;
+        }
         let browser_targets = browser_changed_targets(&config, &final_config);
         let browser = if browser_targets.is_empty() {
             None
@@ -665,12 +754,10 @@ impl ConfigPatcher {
         discovery_authority::config_replaced(&previous, &config);
         Self::install_channel_patch_secrets(&mut config, &request.path, secrets)?;
         // Apply terminal changes before readers can observe the committed settings.
-        let terminal = self.apply_terminal_change(
-            &previous.policies.terminal,
-            &config.policies.terminal,
-            retry_terminal_intent,
-        );
+        let terminal =
+            self.apply_group_and_terminal_change(&previous, &config, retry_terminal_intent);
         let browser = browser.map(|desired| self.submit_browser_intent(desired));
+        self.record_mtime();
         Ok((terminal, browser, browser_targets))
     }
 
@@ -786,7 +873,15 @@ impl ConfigPatcher {
         )
     }
 
-    fn terminal_settings_available(&self, terminal: &TerminalConfig) -> bool {
+    fn terminal_settings_available(&self, config: &Config) -> bool {
+        let terminal = config.effective_terminal();
+        if let Some(runtime) = &self.group_runtime {
+            use crate::capability::group::assignment;
+            use crate::config::GroupMember;
+            if assignment(config, GroupMember::Terminal).is_some() {
+                return runtime.terminal_settings_landed(&terminal);
+            }
+        }
         !terminal.enabled
             || (self.event_bus.is_some()
                 && self
@@ -900,7 +995,10 @@ impl ConfigPatcher {
 
     /// Check for external modifications by comparing file mtime.
     pub(crate) async fn check_conflict(&self) -> Result<()> {
-        let stored = *self.last_known_mtime.lock().await;
+        let stored = *self
+            .last_known_mtime
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let stored_mtime = match stored {
             Some(t) => t,
             None => return Ok(()), // no baseline recorded, skip check
@@ -995,6 +1093,9 @@ impl ConfigPatcher {
             let mut config = self.config.write().await;
             self.check_conflict().await?;
             restored.desktop.offline_stt = config.desktop.offline_stt.clone();
+            if let Some(runtime) = &self.group_runtime {
+                runtime.preflight(&config, &restored)?;
+            }
             let browser_targets = browser_changed_targets(&config, &restored);
             let browser = if browser_targets.is_empty() {
                 None
@@ -1009,15 +1110,18 @@ impl ConfigPatcher {
             }
             config.inherit_feishu_intent(&previous);
             discovery_authority::config_replaced(&previous, &config);
-            let before = &previous.policies.terminal;
-            let after = &config.policies.terminal;
-            let terminal = self.apply_terminal_change(before, after, false);
+            let terminal_settings_changed =
+                previous.effective_terminal() != config.effective_terminal();
+            let terminal = self.apply_group_and_terminal_change(&previous, &config, false);
             let browser = browser.map(|desired| self.submit_browser_intent(desired));
-            (terminal, before != after, browser, browser_targets)
+            self.record_mtime();
+            (
+                terminal,
+                terminal_settings_changed,
+                browser,
+                browser_targets,
+            )
         };
-
-        // The restored file is ours even if live application is cancelled.
-        self.record_mtime().await;
 
         // 7b. Hot-apply. A snapshot can differ in ANY live target — section
         // or subsection — so every one of them is pushed, not just the one
@@ -1037,7 +1141,7 @@ impl ConfigPatcher {
                 let mut applied = apply_live_sections_without_terminal(&cfg, &live_targets);
                 if terminal.is_none()
                     && terminal_settings_changed
-                    && self.terminal_settings_available(&cfg.policies.terminal)
+                    && self.terminal_settings_available(&cfg)
                 {
                     applied.push(TERMINAL_TARGET);
                 }
@@ -1247,7 +1351,7 @@ fn browser_patch_covers(request: &PatchRequest, target: &str) -> bool {
         || (dotted_prefix_matches(&request.path, target) && request.patch.get("browser").is_some())
 }
 
-fn terminal_intent_changed(before: &TerminalConfig, after: &TerminalConfig) -> bool {
+pub(crate) fn terminal_intent_changed(before: &TerminalConfig, after: &TerminalConfig) -> bool {
     before.enabled != after.enabled || before.provider_revision != after.provider_revision
 }
 
@@ -1596,7 +1700,7 @@ mod tests {
     async fn apply_reports_the_live_sections_it_actually_pushed() {
         let tmp = TempDir::new().unwrap();
         let (patcher, _config_path, _backup_dir) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
 
         let result = patcher
             .apply(PatchRequest {
@@ -1621,7 +1725,7 @@ mod tests {
     async fn restart_only_sections_report_no_live_apply() {
         let tmp = TempDir::new().unwrap();
         let (patcher, _config_path, _backup_dir) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
 
         let result = patcher
             .apply(PatchRequest {
@@ -1644,7 +1748,7 @@ mod tests {
     async fn dry_run_and_noop_never_claim_a_live_apply() {
         let tmp = TempDir::new().unwrap();
         let (patcher, _config_path, _backup_dir) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
 
         let dry = patcher
             .apply(PatchRequest {
@@ -1696,7 +1800,7 @@ mod tests {
         let patcher = patcher.with_browser_capability_source(Arc::new(
             BrowserCapabilitySource::new(runtime.clone()),
         ));
-        patcher.record_mtime().await;
+        patcher.record_mtime();
         let patch = |value| PatchRequest {
             path: "policies.browser".into(),
             patch: value,
@@ -1747,7 +1851,7 @@ mod tests {
     async fn rollback_hot_applies_live_sections() {
         let tmp = TempDir::new().unwrap();
         let (patcher, _config_path, _backup_dir) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
 
         patcher
             .apply(PatchRequest {
@@ -1772,7 +1876,7 @@ mod tests {
     async fn test_patcher_apply_dry_run() {
         let tmp = TempDir::new().unwrap();
         let (patcher, config_path, _backup_dir) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
 
         // Snapshot the file content before the patch
         let before = tokio::fs::read_to_string(&config_path).await.unwrap();
@@ -1799,7 +1903,7 @@ mod tests {
     async fn computer_use_live_apply_patch_preserves_unavailable_desired_intent() {
         let tmp = TempDir::new().unwrap();
         let (patcher, path, _) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
         let request = || PatchRequest {
             path: "policies.computer_use".into(),
             patch: json!({"enabled": true, "provider_revision": "missing"}),
@@ -1839,7 +1943,7 @@ mod tests {
     async fn test_patcher_apply_writes_config() {
         let tmp = TempDir::new().unwrap();
         let (patcher, config_path, _backup_dir) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
 
         let request = PatchRequest {
             path: "general".to_string(),
@@ -1868,7 +1972,7 @@ mod tests {
     async fn offline_stt_cannot_be_changed_through_config_patch() {
         let tmp = TempDir::new().unwrap();
         let (patcher, config_path, _) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
         let before = tokio::fs::read(&config_path).await.unwrap();
 
         for (path, patch) in [
@@ -2122,7 +2226,7 @@ mod tests {
     async fn test_patcher_creates_backup() {
         let tmp = TempDir::new().unwrap();
         let (patcher, _config_path, backup_dir) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
 
         let request = PatchRequest {
             path: "general".to_string(),
@@ -2150,7 +2254,7 @@ mod tests {
         // and no rewrite of config.toml (mtime stays put).
         let tmp = TempDir::new().unwrap();
         let (patcher, config_path, backup_dir) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
 
         // First apply: a real change. Leaves one backup snapshot.
         patcher
@@ -2214,7 +2318,7 @@ mod tests {
     async fn test_patcher_conflict_detection() {
         let tmp = TempDir::new().unwrap();
         let (patcher, config_path, _backup_dir) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
 
         // First patch succeeds
         let request1 = PatchRequest {
@@ -2252,7 +2356,7 @@ mod tests {
     async fn test_rollback_restores_previous_value() {
         let tmp = TempDir::new().unwrap();
         let (patcher, _config_path, _backup_dir) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
 
         // Apply a patch — this snapshots the ORIGINAL config (language=None)
         // before writing language="zh-Hans".
@@ -2291,7 +2395,7 @@ mod tests {
     async fn test_rollback_dry_run_does_not_write() {
         let tmp = TempDir::new().unwrap();
         let (patcher, config_path, _backup_dir) = setup_patcher(&tmp);
-        patcher.record_mtime().await;
+        patcher.record_mtime();
 
         patcher
             .apply(PatchRequest {

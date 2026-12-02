@@ -32,6 +32,28 @@ use super::super::protocol::{
 use super::parse_params;
 use crate::agents::AgentRegistry;
 use crate::executor::ToolRegistry;
+use crate::tools::scoped::ScopedToolService;
+use crate::tools::service::{ToolError, ToolService};
+
+pub fn group_tool_ingress(
+    registry: Arc<crate::tools::ToolHandlerRegistry>,
+    facade: Arc<crate::capability::zahir_facade::ZahirFacade>,
+    policy: Arc<crate::capability::policy::PolicyEngine>,
+) -> Arc<ScopedToolService> {
+    use crate::capability::group::TOOL_NAME;
+
+    const GROUP_TOOLS: &[&str] = &[TOOL_NAME];
+    let mut tools = crate::tools::runtime::LoopToolRegistry::new();
+    tools.bind_canonical_registry(registry, Arc::new(|_| false));
+    tools.bind_canonical_facade(facade);
+    Arc::new(
+        ScopedToolService::new(Arc::new(tools), [TOOL_NAME.to_owned()].into())
+            .with_live_builtin_allowlist(GROUP_TOOLS)
+            .with_exec_tier(crate::config::types::policies::ExecTier::Auto)
+            .with_capability_policy(policy)
+            .with_structured_rpc_transport(),
+    )
+}
 
 /// Tool names explicitly permitted for non-operator (member) callers on this
 /// surface (P1 member hardening, Task 9 review fix round 1).
@@ -88,6 +110,19 @@ pub async fn handle_invoke<R>(
     registry: Arc<R>,
     agents: Option<Arc<AgentRegistry>>,
     policy: Arc<crate::capability::policy::PolicyEngine>,
+) -> JsonRpcResponse
+where
+    R: ToolRegistry + ?Sized + 'static,
+{
+    handle_invoke_with_group(request, registry, agents, policy, None).await
+}
+
+pub async fn handle_invoke_with_group<R>(
+    request: JsonRpcRequest,
+    registry: Arc<R>,
+    agents: Option<Arc<AgentRegistry>>,
+    policy: Arc<crate::capability::policy::PolicyEngine>,
+    group_tool: Option<Arc<ScopedToolService>>,
 ) -> JsonRpcResponse
 where
     R: ToolRegistry + ?Sized + 'static,
@@ -268,7 +303,12 @@ where
         ));
     }
 
-    let arguments = merge_agent_id(params.arguments, params.agent_id.as_deref());
+    let is_group_tool = params.tool_name == crate::capability::group::TOOL_NAME;
+    let arguments = if is_group_tool {
+        params.arguments
+    } else {
+        merge_agent_id(params.arguments, params.agent_id.as_deref())
+    };
 
     let journal = match crate::tools::execution_journal::ExecutionJournal::start_operation(
         &params.tool_name,
@@ -290,23 +330,42 @@ where
             )
             .then_some(resolved_id),
             async move {
-                let result = journal
-                    .clone()
-                    .invoke_registry(registry.as_ref(), &name, arguments, || {
-                        if cancel.is_cancelled() {
-                            return Err(crate::tools::service::ToolError::Cancelled {
+                let validate = || {
+                    if cancel.is_cancelled() {
+                        return Err(crate::tools::service::ToolError::Cancelled {
+                            name: name.clone(),
+                        });
+                    }
+                    if policy.is_configured(&capability_id) {
+                        return Err(crate::tools::service::ToolError::PermissionDenied {
+                            name: name.clone(),
+                            reason: "the capability now requires controlled dispatch".into(),
+                        });
+                    }
+                    Ok(())
+                };
+                let result = if is_group_tool {
+                    crate::tools::execution_journal::ExecutionJournal::scope(
+                        Some(journal.clone()),
+                        async {
+                            validate()?;
+                            let service = group_tool.ok_or_else(|| ToolError::Execution {
                                 name: name.clone(),
-                            });
-                        }
-                        if policy.is_configured(&capability_id) {
-                            return Err(crate::tools::service::ToolError::PermissionDenied {
-                                name: name.clone(),
-                                reason: "the capability now requires controlled dispatch".into(),
-                            });
-                        }
-                        Ok(())
-                    })
-                    .await?;
+                                cause: format!("Unknown tool: {name}"),
+                            })?;
+                            service
+                                .execute_with_cancel(&name, arguments, cancel.clone())
+                                .await
+                                .map(|output| output.value)
+                        },
+                    )
+                    .await?
+                } else {
+                    journal
+                        .clone()
+                        .invoke_registry(registry.as_ref(), &name, arguments, validate)
+                        .await?
+                };
                 journal.finish_operation(result.is_ok()).await?;
                 Ok(result)
             },

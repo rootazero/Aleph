@@ -744,6 +744,15 @@ impl GatewayServer {
         self.terminal_source = Some(source);
     }
 
+    pub fn observe_terminal_for_groups(&self, group: &Arc<crate::capability::group::GroupRuntime>) {
+        if let Some(source) = &self.terminal_source {
+            match source.boot_terminal(self.event_bus.clone()) {
+                Ok(()) => group.observe_terminal(),
+                Err(error) => tracing::warn!(%error, "terminal lifecycle mount failed"),
+            }
+        }
+    }
+
     /// Register the explicit application reload through the server's terminal source.
     pub fn register_config_reload_handler(
         &mut self,
@@ -769,6 +778,17 @@ impl GatewayServer {
         channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
         browser: Option<Arc<crate::capability::browser_source::BrowserCapabilitySource>>,
     ) {
+        self.register_config_reload_handler_with_patcher(watcher, config, channels, browser, None);
+    }
+
+    pub fn register_config_reload_handler_with_patcher(
+        &mut self,
+        watcher: Arc<super::hot_reload::ConfigWatcher>,
+        config: Arc<RwLock<crate::Config>>,
+        channels: Option<Arc<super::channel_registry::ChannelRegistry>>,
+        browser: Option<Arc<crate::capability::browser_source::BrowserCapabilitySource>>,
+        patcher: Option<Arc<crate::ConfigPatcher>>,
+    ) {
         let bus = self.event_bus.clone();
         let source = self.terminal_source.clone();
         let memory_runtime = self.memory_runtime.clone();
@@ -783,6 +803,7 @@ impl GatewayServer {
                     browser.clone(),
                     channels.clone(),
                     memory_runtime.clone(),
+                    patcher.clone(),
                 )
             });
     }
