@@ -7,6 +7,7 @@ export function MoreDrawer(props: {
   navigate: (key: string) => void;
   openAlerts: () => void;
   pendingApprovals: () => number;
+  alertCount: () => number;
   close: () => void;
 }) {
   const slots = () => props.view()?.slots.filter((slot) => slot.state === "live") ?? [];
@@ -29,6 +30,9 @@ export function MoreDrawer(props: {
             <Text>Alerts</Text>
             <If when={props.pendingApprovals() > 0}>
               <Text class="text-xs font-semibold text-primary">{props.pendingApprovals()} pending</Text>
+            </If>
+            <If when={props.alertCount() > 0}>
+              <Text class="text-xs font-semibold text-primary">{props.alertCount()} active</Text>
             </If>
           </Button>
           <Each of={slots()} key={(slot) => slot.key}>

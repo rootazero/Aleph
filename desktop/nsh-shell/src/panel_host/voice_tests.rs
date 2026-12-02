@@ -393,6 +393,47 @@ fn panel_host_late_chat_receipt_aborts_exact_run_while_new_transcribe_is_on_wire
 }
 
 #[test]
+fn panel_host_mcp_reads_overlap_without_reordering_ordinary_calls() {
+    let host = host();
+    host.runtime.as_ref().unwrap().block_on(async {
+        timeout(Duration::from_secs(5), async {
+            let shared = &host.shared;
+            let (_, mut peer, _) = install(shared).await;
+            let mut write = std::pin::pin!(shared.rpc(json!({ "method": "config.patch" })));
+            assert!(poll!(&mut write).is_pending());
+            let first = wire(&mut peer, "config.patch").await;
+            let mut queued = std::pin::pin!(shared.rpc(json!({ "method": "mcp_config.provider_stop" })));
+            assert!(poll!(&mut queued).is_pending());
+
+            let status_method = "mcp_config.provider_status";
+            let mut status = std::pin::pin!(shared.rpc(json!({ "method": status_method })));
+            assert!(poll!(&mut status).is_pending());
+            let slow = wire(&mut peer, status_method).await;
+            let installed_method = "extensions.installed";
+            let mut installed = std::pin::pin!(shared.rpc(json!({ "method": installed_method })));
+            assert!(poll!(&mut installed).is_pending());
+            let fast = wire(&mut peer, installed_method).await;
+            let excess = shared.admit_rpc(&json!({ "method": installed_method }));
+            assert!(matches!(excess, Err(reply) if reply["error"]["message"] == "the ordinary RPC queue is full"));
+            reply(&mut peer, fast, json!({ "extensions": [] })).await;
+            assert_eq!(installed.await, json!({ "result": { "extensions": [] } }));
+
+            reply(&mut peer, first, json!(true)).await;
+            assert_eq!(write.await, json!({ "result": true }));
+            assert!(poll!(&mut queued).is_pending());
+            let second = wire(&mut peer, "mcp_config.provider_stop").await;
+            reply(&mut peer, second, json!(true)).await;
+            assert_eq!(queued.await, json!({ "result": true }));
+
+            reply(&mut peer, slow, json!({ "state": "stopped" })).await;
+            assert_eq!(status.await, json!({ "result": { "state": "stopped" } }));
+        })
+        .await
+        .unwrap();
+    });
+}
+
+#[test]
 fn panel_host_rpc_handler_sheds_ordinary_backlog_before_spawn() {
     use tokio::sync::oneshot;
 

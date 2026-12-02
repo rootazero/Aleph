@@ -11,9 +11,7 @@
 use alephcore::memory::assembler::{AiProviderReranker, HybridAssembler, UserProfileLoader};
 use alephcore::memory::note_retrieval::NoteFactRetrieval;
 use alephcore::memory::notes::{KnowledgeNote, NoteIndexer};
-use alephcore::memory::reflector::{
-    fs_reflector::RecallWriter, recall_signals::SignalRow, MemoryReflector, ReflectOpts,
-};
+use alephcore::memory::reflector::{fs_reflector::RecallWriter, MemoryReflector, ReflectOpts};
 use alephcore::memory::session_resume::reader::SnapshotReader;
 use alephcore::memory::store::{MemoryBackend, SqliteMemoryBackend};
 use alephcore::memory::EmbeddingProvider;
@@ -152,24 +150,18 @@ async fn build_reflector(
             test_assembler_config(),
         ));
 
-    // RecallWriter: translates SignalRow → SqliteMemoryBackend::record_signals.
-    use alephcore::memory::store::sqlite::recall_signals::RecallHit;
     let store_for_writer = backend_arc.clone();
-    let writer: RecallWriter = Arc::new(move |row: SignalRow| {
+    let writer: RecallWriter = Arc::new(move |batch| {
         let store = store_for_writer.clone();
         Box::pin(async move {
-            let hit = RecallHit {
-                note_path: row.note_path.clone(),
-                score: row.score as f64,
-            };
             store
                 .record_signals(
-                    &row.query_text,
-                    &row.channel,
-                    &[hit],
-                    row.session_id.as_deref(),
-                    &row.agent_id,
-                    &row.namespace,
+                    &batch.query_text,
+                    &batch.channel,
+                    &batch.hits,
+                    batch.session_id.as_deref(),
+                    &batch.owner,
+                    &batch.namespace,
                 )
                 .map(|_| ())
         })

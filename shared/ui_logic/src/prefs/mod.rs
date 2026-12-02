@@ -125,6 +125,8 @@ pub fn set_appearance(prefs: &mut PanelPrefs, axis: &str, value: &str) -> bool {
         "fontScale" => parse::<FontScale>(value).map(|v| appearance.font_scale = v),
         "roundness" => parse::<Roundness>(value).map(|v| appearance.roundness = v),
         "density" => parse::<Density>(value).map(|v| appearance.density = v),
+        "pixelCompanion" => parse::<appearance::PixelCompanion>(value)
+            .map(|v| appearance.pixel_companion = v),
         _ => None,
     };
     applied.is_some()

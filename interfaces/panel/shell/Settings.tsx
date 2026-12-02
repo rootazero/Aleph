@@ -5,7 +5,20 @@ import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { APPLE, type ResolvedKey } from "./commands";
 import { GatewayBehavior } from "./GatewayBehavior";
+import { GatewayBrowser } from "./GatewayBrowser";
+import { GatewayChannels } from "./GatewayChannels";
 import { GatewayExecution } from "./GatewayExecution";
+import { GatewayGeneral } from "./GatewayGeneral";
+import { GatewayNetwork } from "./GatewayNetwork";
+import { GatewaySecurity } from "./GatewaySecurity";
+import { GatewayPolicies } from "./GatewayPolicies";
+import { GatewayGeneration } from "./GatewayGeneration";
+import { GatewayReranking } from "./GatewayReranking";
+import { GatewaySearch } from "./GatewaySearch";
+import { GatewayMcp } from "./GatewayMcp";
+import { GatewayAcp } from "./GatewayAcp";
+import { GatewayWorkspaces } from "./GatewayWorkspaces";
+import { GatewayPlugins } from "./GatewayPlugins";
 import { GatewaySkills } from "./GatewaySkills";
 import { GatewayMemory } from "./GatewayMemory";
 import { SessionArchive } from "./SessionArchive";
@@ -75,6 +88,14 @@ const AXES: Axis[] = [
     ],
   },
   {
+    axis: "pixelCompanion",
+    title: "Pixel companion",
+    options: [
+      { value: "on", label: "Show" },
+      { value: "off", label: "Hide" },
+    ],
+  },
+  {
     axis: "density",
     title: "Density",
     options: [
@@ -85,11 +106,11 @@ const AXES: Axis[] = [
   },
 ];
 
-const SETTINGS_SECTIONS = ["all", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory"] as const;
-export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
+const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "workspaces", "mcp", "acp", "search", "reranking-providers", "generation-providers", "policies", "security", "channels", "plugins"] as const;
+export type SettingsSection = (typeof SETTINGS_SECTIONS)[number] | `channels/${string}`;
 
 export function isSettingsSection(value: unknown): value is SettingsSection {
-  return SETTINGS_SECTIONS.some((section) => section === value);
+  return typeof value === "string" && (SETTINGS_SECTIONS.some((section) => section === value) || /^channels\/[a-z0-9_]+$/.test(value));
 }
 
 export function Settings(props: {
@@ -105,8 +126,20 @@ export function Settings(props: {
   labelOf: (id: string) => string;
   onBinding: (id: string, binding: Binding | null) => void;
   gatewaySdk: () => PanelSdk | null;
+  onGatewayLanguage: (language: string | null) => void;
 }) {
   const sdk = props.gatewaySdk();
+  const pluginsOpen = signal(false);
+  const workspacesOpen = signal(false);
+  const channelsOpen = signal(false);
+  const channelPlatform = () => props.section().startsWith("channels/") ? props.section().slice("channels/".length) : "";
+  const mcpOpen = signal(false);
+  const acpOpen = signal(false);
+  const searchOpen = signal(false);
+  const rerankingOpen = signal(false);
+  const generationOpen = signal(false);
+  const policiesOpen = signal(false);
+  const securityOpen = signal(false);
   cleanup(() => sdk?.dispose());
   const gap = () => DENSITY_CLASSES[props.prefs().density].gap;
   const shows = (section: SettingsSection) => props.section() === "all" || props.section() === section;
@@ -115,6 +148,79 @@ export function Settings(props: {
       <View class={`p-4 ${gap()}`}>
         <If when={props.saveFailed()}>
           <Text class="text-destructive">This device did not save your settings; they last until the Panel restarts.</Text>
+        </If>
+        <If when={sdk && shows("general")}>
+          {() => sdk && <GatewayGeneral sdk={sdk} onLanguage={props.onGatewayLanguage} />}
+        </If>
+        <If when={sdk && shows("browser")}>
+          {() => sdk && <GatewayBrowser sdk={sdk} />}
+        </If>
+        <If when={sdk && shows("network")}>
+          {() => sdk && <GatewayNetwork sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => workspacesOpen.set(!workspacesOpen())}>
+            <Text>{workspacesOpen() ? "Close workspace settings" : "Open workspace settings"}</Text>
+          </Button>
+        </If>
+        <If when={sdk && (props.section() === "workspaces" || (props.section() === "all" && workspacesOpen()))}>
+          {() => sdk && <GatewayWorkspaces sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => mcpOpen.set(!mcpOpen())}><Text>{mcpOpen() ? "Close MCP settings" : "Open MCP settings"}</Text></Button>
+        </If>
+        <If when={sdk && (props.section() === "mcp" || (props.section() === "all" && mcpOpen()))}>
+          {() => sdk && <GatewayMcp sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => acpOpen.set(!acpOpen())}><Text>{acpOpen() ? "Close ACP settings" : "Open ACP settings"}</Text></Button>
+        </If>
+        <If when={sdk && (props.section() === "acp" || (props.section() === "all" && acpOpen()))}>
+          {() => sdk && <GatewayAcp sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => searchOpen.set(!searchOpen())}><Text>{searchOpen() ? "Close Search settings" : "Open Search settings"}</Text></Button>
+        </If>
+        <If when={sdk && (props.section() === "search" || (props.section() === "all" && searchOpen()))}>
+          {() => sdk && <GatewaySearch sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => rerankingOpen.set(!rerankingOpen())}>
+            <Text>{rerankingOpen() ? "Close reranking settings" : "Open reranking settings"}</Text>
+          </Button>
+        </If>
+        <If when={sdk && (props.section() === "reranking-providers" || (props.section() === "all" && rerankingOpen()))}>
+          {() => sdk && <GatewayReranking sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => generationOpen.set(!generationOpen())}>
+            <Text>{generationOpen() ? "Close generation settings" : "Open generation settings"}</Text>
+          </Button>
+        </If>
+        <If when={sdk && (props.section() === "generation-providers" || (props.section() === "all" && generationOpen()))}>
+          {() => sdk && <GatewayGeneration sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => policiesOpen.set(!policiesOpen())}>
+            <Text>{policiesOpen() ? "Close policies" : "Open policies"}</Text>
+          </Button>
+        </If>
+        <If when={sdk && (props.section() === "policies" || (props.section() === "all" && policiesOpen()))}>
+          {() => sdk && <GatewayPolicies sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => securityOpen.set(!securityOpen())}>
+            <Text>{securityOpen() ? "Close security settings" : "Open security settings"}</Text>
+          </Button>
+        </If>
+        <If when={sdk && (props.section() === "security" || (props.section() === "all" && securityOpen()))}>
+          {() => sdk && <GatewaySecurity sdk={sdk} />}
+        </If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => channelsOpen.set(!channelsOpen())}><Text>{channelsOpen() ? "Close Channels settings" : "Open Channels settings"}</Text></Button>
+        </If>
+        <If when={sdk && (props.section() === "channels" || channelPlatform() !== "" || (props.section() === "all" && channelsOpen()))}>
+          {() => sdk && <GatewayChannels sdk={sdk} initialPlatform={channelPlatform()} />}
         </If>
         <If when={shows("appearance")}>
           <Text class="text-lg text-foreground">Appearance</Text>
@@ -165,6 +271,12 @@ export function Settings(props: {
         <If when={sdk && shows("execution")}>{() => sdk && <GatewayExecution sdk={sdk} />}</If>
         <If when={sdk && shows("sessions")}>{() => sdk && <SessionArchive sdk={sdk} />}</If>
         <If when={sdk && shows("skills")}>{() => sdk && <GatewaySkills sdk={sdk} />}</If>
+        <If when={sdk && props.section() === "all"}>
+          <Button onPress={() => pluginsOpen.set(!pluginsOpen())}><Text>{pluginsOpen() ? "Close plugin settings" : "Open plugin settings"}</Text></Button>
+        </If>
+        <If when={sdk && (props.section() === "plugins" || (props.section() === "all" && pluginsOpen()))}>
+          {() => sdk && <GatewayPlugins sdk={sdk} />}
+        </If>
         <If when={sdk && shows("memory")}>{() => sdk && <GatewayMemory sdk={sdk} />}</If>
       </View>
     </Scroll>

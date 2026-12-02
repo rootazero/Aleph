@@ -27,6 +27,8 @@ const MAX_DEPTH: usize = 64;
 pub const MAX_JSON_CONTAINER_ITEMS: usize = 4096;
 /// Maximum UTF-8 byte length of ordinary strings in a v1 JSON payload.
 pub const MAX_STRING_BYTES: usize = 65_536;
+// Base64 for the Panel's 512 KiB total, plus padding across up to ten files.
+const CHAT_ATTACHMENTS_BASE64_BYTES: usize = 4 * (512usize * 1024).div_ceil(3) + 4 * 10;
 
 /// EOF before a new header is clean; EOF within a frame is an error.
 /// If cancelled, discard the stream rather than restarting at a partial frame.
@@ -81,15 +83,24 @@ pub async fn write_frame(writer: &mut (impl AsyncWrite + Unpin), text: &str) -> 
 }
 
 pub fn parse_payload(text: &str) -> io::Result<Value> {
-    parse_bounded_payload(text, None)
+    parse_bounded_payload(text, None, false)
 }
 
 pub fn parse_request_payload(text: &str) -> io::Result<Value> {
-    let value = parse_bounded_payload(text, Some(("params", MAX_WAV_BASE64_BYTES)))?;
-    if has_long_voice_audio(&value, "params")
-        && value.get("method").and_then(Value::as_str) != Some(VOICE_TURN_TRANSCRIBE_METHOD)
-    {
+    let value = parse_bounded_payload(text, Some(("params", MAX_WAV_BASE64_BYTES)), true)?;
+    let method = value.get("method").and_then(Value::as_str);
+    if has_long_voice_audio(&value, "params") && method != Some(VOICE_TURN_TRANSCRIBE_METHOD) {
         return Err(invalid_data("IPC string limit exceeded"));
+    }
+    if let Some(attachments) = value.pointer("/params/attachments").and_then(Value::as_array) {
+        let lengths = attachments.iter().filter_map(|entry| entry.get("data").and_then(Value::as_str)).map(str::len);
+        if method == Some("chat.send") {
+            if lengths.sum::<usize>() > CHAT_ATTACHMENTS_BASE64_BYTES {
+                return Err(invalid_data("IPC chat attachment limit exceeded"));
+            }
+        } else if lengths.into_iter().any(|len| len > MAX_STRING_BYTES) {
+            return Err(invalid_data("IPC string limit exceeded"));
+        }
     }
     Ok(value)
 }
@@ -103,7 +114,7 @@ pub fn parse_voice_response_payload(
     if text.len() > frame_budget {
         return Err(invalid_data("IPC frame length exceeded"));
     }
-    let value = parse_bounded_payload(text, Some(("result", frame_budget)))?;
+    let value = parse_bounded_payload(text, Some(("result", frame_budget)), false)?;
     if has_long_voice_audio(&value, "result")
         && (value.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
             || value.get("method").is_some()
@@ -126,12 +137,13 @@ fn has_long_voice_audio(value: &Value, parent: &str) -> bool {
 fn parse_bounded_payload(
     text: &str,
     voice_audio: Option<(&'static str, usize)>,
+    chat_attachments: bool,
 ) -> io::Result<Value> {
     let mut decoder = serde_json::Deserializer::from_str(text);
     let value = JsonValue {
         depth: 0,
         position: voice_audio.map_or(JsonPosition::Ordinary, |(parent, max)| {
-            JsonPosition::Root(parent, max)
+            JsonPosition::Root(parent, max, chat_attachments)
         }),
     }
     .deserialize(&mut decoder)
@@ -149,9 +161,12 @@ fn invalid_data(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> i
 #[derive(Clone, Copy)]
 enum JsonPosition {
     Ordinary,
-    Root(&'static str, usize),
-    VoiceAudioParent(usize),
+    Root(&'static str, usize, bool),
+    Payload(usize, bool),
     VoiceAudio(usize),
+    ChatAttachments,
+    ChatAttachment,
+    ChatAttachmentData,
 }
 
 struct JsonValue {
@@ -202,6 +217,7 @@ impl<'de> Visitor<'de> for JsonValue {
     fn visit_str<E: Error>(self, value: &str) -> Result<Value, E> {
         let max = match self.position {
             JsonPosition::VoiceAudio(max) => max,
+            JsonPosition::ChatAttachmentData => CHAT_ATTACHMENTS_BASE64_BYTES,
             _ => MAX_STRING_BYTES,
         };
         if value.len() > max {
@@ -215,7 +231,11 @@ impl<'de> Visitor<'de> for JsonValue {
             return Err(A::Error::custom("IPC JSON depth limit exceeded"));
         }
         let mut items = Vec::new();
-        while let Some(value) = seq.next_element_seed(self.child(JsonPosition::Ordinary))? {
+        let item = match self.position {
+            JsonPosition::ChatAttachments => JsonPosition::ChatAttachment,
+            _ => JsonPosition::Ordinary,
+        };
+        while let Some(value) = seq.next_element_seed(self.child(item))? {
             if items.len() == MAX_JSON_CONTAINER_ITEMS {
                 return Err(A::Error::custom("IPC array limit exceeded"));
             }
@@ -239,12 +259,12 @@ impl<'de> Visitor<'de> for JsonValue {
                 ));
             }
             let position = match self.position {
-                JsonPosition::Root(parent, max) if key == parent => {
-                    JsonPosition::VoiceAudioParent(max)
+                JsonPosition::Root(parent, max, chat_attachments) if key == parent => {
+                    JsonPosition::Payload(max, chat_attachments)
                 }
-                JsonPosition::VoiceAudioParent(max) if key == "audio_base64" => {
-                    JsonPosition::VoiceAudio(max)
-                }
+                JsonPosition::Payload(max, _) if key == "audio_base64" => JsonPosition::VoiceAudio(max),
+                JsonPosition::Payload(_, true) if key == "attachments" => JsonPosition::ChatAttachments,
+                JsonPosition::ChatAttachment if key == "data" => JsonPosition::ChatAttachmentData,
                 _ => JsonPosition::Ordinary,
             };
             let value = map.next_value_seed(self.child(position))?;
@@ -390,6 +410,19 @@ mod tests {
             read_frame(&mut non_utf8).await.unwrap_err().kind(),
             io::ErrorKind::InvalidData
         );
+    }
+
+    #[test]
+    fn chat_attachment_request_parser_only_admits_exact_data_path() {
+        let attachment = "A".repeat(MAX_STRING_BYTES + 4);
+        let request = format!(r#"{{"params":{{"attachments":[{{"data":"{attachment}"}}]}},"method":"chat.send"}}"#);
+        assert!(parse_request_payload(&request).is_ok());
+        assert!(parse_payload(&request).is_err());
+        assert!(parse_request_payload(&request.replace("chat.send", "agent.run")).is_err());
+        assert!(parse_request_payload(&request.replace("\"data\"", "\"name\"")).is_err());
+        let half = "A".repeat(CHAT_ATTACHMENTS_BASE64_BYTES / 2 + 1);
+        let oversized = format!(r#"{{"method":"chat.send","params":{{"attachments":[{{"data":"{half}"}},{{"data":"{half}"}}]}}}}"#);
+        assert!(parse_request_payload(&oversized).is_err());
     }
 
     #[test]

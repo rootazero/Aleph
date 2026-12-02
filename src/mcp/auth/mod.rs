@@ -9,7 +9,7 @@
 //! - **Callback** ([`CallbackServer`]): Authorization code callback server
 //!
 //! Wiring: [`stored_bearer_token`] is consulted by
-//! `McpClient::start_remote_server` to inject `Authorization` headers from
+//! Core provider credentials to supply `Authorization` headers from
 //! stored tokens; the interactive flow is driven by the `mcp_login` builtin
 //! tool (see `crate::builtin_tools::mcp_login`).
 //!
@@ -56,37 +56,33 @@ use crate::sync_primitives::Arc;
 /// authorized or refresh fails — callers fall back to unauthenticated
 /// connection, and the `AuthExpired` error guidance points at `mcp_login`.
 pub async fn stored_bearer_token(server: &str, server_url: &str) -> Option<String> {
+    bearer_token(server, server_url, false).await
+}
+
+/// A remote rejection can invalidate a token before its stored expiry.
+pub(super) async fn refresh_bearer_token(server: &str, server_url: &str) -> Option<String> {
+    bearer_token(server, server_url, true).await
+}
+
+async fn bearer_token(server: &str, server_url: &str, force_refresh: bool) -> Option<String> {
     let storage = oauth_storage_singleton();
     let entry = storage.get_entry(server).await.ok().flatten()?;
-    let tokens = entry.tokens.as_ref()?;
-
-    if !tokens.is_expired() {
-        return Some(tokens.access_token.clone());
-    }
-    if !tokens.can_refresh() {
-        return None;
+    let tokens = entry.tokens?;
+    if !force_refresh && !tokens.is_expired() {
+        return Some(tokens.access_token);
     }
 
-    let client_id = entry.client_info.as_ref()?.client_id.clone();
-    let provider = match OAuthProvider::new(storage, server, server_url, "") {
-        Ok(p) => p,
-        Err(e) => {
-            tracing::warn!(server, error = %e, "OAuth client build failed during token refresh");
-            return None;
-        }
-    };
-    let metadata = match provider.discover_metadata().await {
-        Ok(m) => m,
-        Err(e) => {
-            tracing::warn!(server, error = %e, "OAuth metadata discovery failed during token refresh");
-            return None;
-        }
-    };
-    match provider.ensure_valid_token(&metadata, &client_id).await {
-        Ok(Some(tokens)) => Some(tokens.access_token),
-        Ok(None) => None,
-        Err(e) => {
-            tracing::warn!(server, error = %e, "OAuth token refresh failed");
+    let refresh_token = tokens.refresh_token.as_deref()?;
+    let provider = OAuthProvider::new(storage, server, server_url, "").ok()?;
+    let metadata = provider.discover_metadata().await.ok()?;
+    let client = provider.check_client_issuer(entry.client_info, &metadata)?;
+    match provider
+        .refresh_token_with(&metadata, &client.client_id, refresh_token)
+        .await
+    {
+        Ok(tokens) => Some(tokens.access_token),
+        Err(_) => {
+            tracing::warn!(server, "OAuth token refresh failed");
             None
         }
     }

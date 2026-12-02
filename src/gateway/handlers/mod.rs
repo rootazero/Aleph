@@ -206,15 +206,16 @@ pub use config::{handle_get_full_config, handle_patch_config};
 pub use identity::{IdentityHandlerContext, SharedIdentityCtx};
 
 use crate::gateway::event_bus::GatewayEventBus;
-use crate::gateway::security::SharedTokenManager;
 use crate::gateway::security::store::SecurityStore;
+use crate::gateway::security::SharedTokenManager;
+use crate::gateway::voice::provider::VoiceProviderSupervisor;
 use crate::sync_primitives::{Arc, AsyncRwLock};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
 use super::protocol::{
-    INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse, METHOD_NOT_FOUND,
+    JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND,
     SERVICE_UNAVAILABLE,
 };
 
@@ -232,8 +233,8 @@ fn service_unavailable(req: JsonRpcRequest, reason: &'static str) -> JsonRpcResp
 /// Each call loads (or creates) the ledger from `~/.aleph/runtimes/ledger.json`.
 /// This avoids threading shared state through the registry while remaining correct —
 /// the ledger is persisted on disk, so concurrent callers see the same data.
-pub fn make_runtime_ledger()
--> Result<Arc<AsyncRwLock<crate::runtimes::ledger::CapabilityLedger>>, String> {
+pub fn make_runtime_ledger(
+) -> Result<Arc<AsyncRwLock<crate::runtimes::ledger::CapabilityLedger>>, String> {
     let dir = crate::runtimes::get_runtimes_dir().map_err(|e| format!("runtimes dir: {e}"))?;
     let ledger = crate::runtimes::ledger::CapabilityLedger::load_or_create(dir.join("ledger.json"));
     Ok(Arc::new(AsyncRwLock::new(ledger)))
@@ -328,13 +329,38 @@ enum RegisteredHandler {
 /// asynchronously when a request with a matching method is received.
 pub struct HandlerRegistry {
     handlers: HashMap<String, RegisteredHandler>,
+    voice: Option<Arc<VoiceProviderSupervisor>>,
 }
 
 impl HandlerRegistry {
+    pub fn install_voice_provider(&mut self, voice: Arc<VoiceProviderSupervisor>) {
+        let status = voice.clone();
+        let registry = self;
+        registry.register("voice.status", move |req| {
+            let status = status.status();
+            async move { JsonRpcResponse::success(req.id, serde_json::json!(status)) }
+        });
+        let restart = voice.clone();
+        registry.register("voice.restart", move |req| {
+            let restart = restart.clone();
+            async move {
+                match restart.restart().await {
+                    Ok(()) => JsonRpcResponse::success(req.id, serde_json::json!(restart.status())),
+                    Err(error) => {
+                        tracing::warn!(%error, "Voice restart did not complete");
+                        service_unavailable(req, "voice_restart_unavailable")
+                    }
+                }
+            }
+        });
+        registry.voice = Some(voice);
+    }
+
     /// Create a new handler registry with built-in handlers
     pub fn new() -> Self {
         let mut registry = Self {
             handlers: HashMap::new(),
+            voice: None,
         };
 
         // Register built-in handlers
@@ -418,7 +444,11 @@ impl HandlerRegistry {
         );
 
         registry.register("panel.capabilities.snapshot", panel_capabilities::handle);
-        registry.register("panel.project.select", panel_capabilities::handle_select);
+        registry.register("panel.project.select", panel_capabilities::handle_scoped);
+        registry.register(
+            aleph_protocol::panel::PANEL_MODULE_CHUNK_METHOD,
+            panel_capabilities::handle_scoped,
+        );
 
         // Service handlers
         registry.register("services.start", services::handle_start);
@@ -556,14 +586,6 @@ impl HandlerRegistry {
                 "memory.sessions.update_compression requires MarkdownSessionStore — wire in Gateway startup".to_string(),
             )
         });
-
-        // MCP Approval handlers
-        registry.register(
-            "mcp.list_pending_approvals",
-            mcp::handle_list_pending_approvals,
-        );
-        registry.register("mcp.respond_approval", mcp::handle_respond_approval);
-        registry.register("mcp.cancel_approval", mcp::handle_cancel_approval);
 
         // Unified skill management (via SkillSystem)
         registry.register("skills.status", skills::handle_status);
@@ -952,6 +974,7 @@ impl HandlerRegistry {
             "canvas.delete",
             "canvas.asset.put",
             "canvas.asset.get",
+            "canvas.asset.read_chunk",
             "canvas.selection.set",
         ] {
             registry.register(method, |req| async move {
@@ -1234,6 +1257,7 @@ impl HandlerRegistry {
     pub fn empty() -> Self {
         Self {
             handlers: HashMap::new(),
+            voice: None,
         }
     }
 
@@ -1302,31 +1326,69 @@ impl HandlerRegistry {
         let voice_events_live = voice_context
             .as_ref()
             .is_some_and(voice_turn::VoiceRequestContext::is_live);
-        let response = match self.handlers.get(&request.method) {
-            Some(RegisteredHandler::Plain(handler)) => match panel_context {
-                Some(context) if panel_capabilities::is_context_method(&request.method) => {
-                    panel_capabilities::handle_with_context(request.clone(), context).await
+        let handler = self.handlers.get(&request.method);
+        let voice_use_error = |kind, message| {
+            voice_context.as_ref().map_or_else(
+                || service_unavailable(request.clone(), message),
+                |context| voice_turn::voice_error(request.id.clone(), kind, context),
+            )
+        };
+        let voice_work = match self.voice.as_ref() {
+            Some(voice) if handler.is_some() && is_voice_work_method(&request.method) => {
+                match voice.admit() {
+                    Ok(work) => Some(work),
+                    Err(_) => {
+                        return voice_use_error(
+                            aleph_protocol::panel_voice::VoiceErrorKind::NotConfigured,
+                            "voice_disabled",
+                        );
+                    }
                 }
-                _ if plugins::is_management_method(&request.method)
-                    || request.method == "commands.list" =>
-                {
-                    plugins::with_plugin_access(panel_context, handler(request.clone())).await
+            }
+            _ => None,
+        };
+        let dispatch = async {
+            match handler {
+                Some(RegisteredHandler::Plain(handler)) => match panel_context {
+                    Some(context) if panel_capabilities::is_context_method(&request.method) => {
+                        panel_capabilities::handle_with_context(request.clone(), context).await
+                    }
+                    _ if plugins::is_management_method(&request.method)
+                        || request.method == "commands.list" =>
+                    {
+                        plugins::with_plugin_access(panel_context, handler(request.clone())).await
+                    }
+                    _ => handler(request.clone()).await,
+                },
+                Some(RegisteredHandler::Voice(handler)) => {
+                    let context = voice_context
+                        .clone()
+                        .unwrap_or_default()
+                        .with_provider_work(voice_work.clone());
+                    handler(request.clone(), context).await
                 }
-                _ => handler(request.clone()).await,
-            },
-            Some(RegisteredHandler::Voice(handler)) => {
-                handler(request.clone(), voice_context.unwrap_or_default()).await
-            }
-            Some(RegisteredHandler::Fallback(message)) => {
-                JsonRpcResponse::error(request.id.clone(), INTERNAL_ERROR, *message)
-            }
-            None => {
-                return JsonRpcResponse::error(
+                Some(RegisteredHandler::Fallback(message)) => {
+                    JsonRpcResponse::error(request.id.clone(), INTERNAL_ERROR, *message)
+                }
+                None => JsonRpcResponse::error(
                     request.id.clone(),
                     METHOD_NOT_FOUND,
                     format!("Method not found: {}", request.method),
-                );
+                ),
             }
+        };
+        let response = match &voice_work {
+            Some(work) if !matches!(handler, Some(RegisteredHandler::Voice(_))) => tokio::select! {
+                biased;
+                _ = work.cancellation().cancelled() => {
+                    voice_use_error(
+                        aleph_protocol::panel_voice::VoiceErrorKind::Cancelled,
+                        "voice_cancelled",
+                    )
+                }
+                response = dispatch => response,
+            },
+            _ => dispatch.await,
         };
         self.project_panel_snapshot(request, response, voice_events_live)
     }
@@ -1367,6 +1429,13 @@ impl HandlerRegistry {
                     self.has_method(aleph_protocol::memory_graph::GRAPH_MUTATE_NOTE_METHOD),
                 );
             }
+            if crate::gateway::caller_identity::current_caller_role().as_deref() == Some("operator")
+                && panel_capabilities::TERMINAL_PANEL_METHODS.iter().all(|method| {
+                    matches!(self.handlers.get(*method), Some(RegisteredHandler::Plain(_)))
+                })
+            {
+                panel_capabilities::project_terminal(result);
+            }
             if ["teams.list", "teams.list_tasks"].iter().all(|method| {
                 matches!(
                     self.handlers.get(*method),
@@ -1390,6 +1459,10 @@ impl HandlerRegistry {
                 panel_capabilities::project_agents(result);
             }
             if voice_events_live
+                && self
+                    .voice
+                    .as_ref()
+                    .is_some_and(|voice| voice.status().enabled)
                 && [
                     VOICE_TURN_TRANSCRIBE_METHOD,
                     VOICE_TURN_SYNTHESIZE_METHOD,
@@ -1431,6 +1504,27 @@ impl HandlerRegistry {
     }
 }
 
+fn is_voice_work_method(method: &str) -> bool {
+    use aleph_protocol::panel_voice::*;
+
+    matches!(
+        method,
+        "voice.transcribe"
+            | "voice.synthesize"
+            | "generation_providers.voices"
+            | "voice.format"
+            | "voice.record_start"
+            | "voice.stream.start"
+            | "voice.stream.audio"
+            | VOICE_STREAM_FINISH_METHOD
+            | VOICE_TURN_CAPTURE_METHOD
+            | VOICE_TURN_CAPTURE_READY_METHOD
+            | VOICE_TURN_CAPTURE_FINISH_METHOD
+            | VOICE_TURN_TRANSCRIBE_METHOD
+            | VOICE_TURN_SYNTHESIZE_METHOD
+    )
+}
+
 impl Default for HandlerRegistry {
     fn default() -> Self {
         Self::new()
@@ -1453,9 +1547,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn voice_disabled_rejects_existing_surfaces() {
+        let mut registry = HandlerRegistry::new();
+        let voice = Arc::new(VoiceProviderSupervisor::new(true));
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let counted = calls.clone();
+        registry.register("voice.transcribe", move |req| {
+            counted.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            async move { JsonRpcResponse::success(req.id, json!({"text": "hello"})) }
+        });
+        registry.install_voice_provider(voice.clone());
+        let request = |method| JsonRpcRequest::new(method, None, Some(json!(1)));
+        assert!(registry
+            .handle(&request("voice.transcribe"))
+            .await
+            .error
+            .is_none());
+        voice.set_enabled(false).unwrap();
+        let reply = registry.handle(&request("voice.transcribe")).await;
+        assert_eq!(reply.error.unwrap().message, "voice_disabled");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        let status = registry
+            .handle(&request("voice.status"))
+            .await
+            .result
+            .unwrap();
+        assert_eq!(status, json!({"enabled": false, "state": "Disabled"}));
+        assert!(registry.handle(&request("health")).await.error.is_none());
+    }
+
+    #[tokio::test]
     async fn panel_snapshot_advertises_teams_only_when_both_handlers_are_mounted() {
         use aleph_protocol::panel::{
-            PANEL_BUILTIN_NAMESPACE, PANEL_UI_CAPABILITY_SNAPSHOT_METHOD, PanelUiCapabilitySnapshot,
+            PanelUiCapabilitySnapshot, PANEL_BUILTIN_NAMESPACE, PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
         };
 
         fn has_teams_tab(result: &serde_json::Value) -> bool {
@@ -1670,14 +1794,6 @@ mod tests {
         assert!(registry.has_method("services.stop"));
         assert!(registry.has_method("services.list"));
         assert!(registry.has_method("services.status"));
-    }
-
-    #[test]
-    fn test_mcp_approval_handlers_registered() {
-        let registry = HandlerRegistry::new();
-        assert!(registry.has_method("mcp.list_pending_approvals"));
-        assert!(registry.has_method("mcp.respond_approval"));
-        assert!(registry.has_method("mcp.cancel_approval"));
     }
 
     #[test]

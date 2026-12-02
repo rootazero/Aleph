@@ -22,7 +22,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import websockets
-from panel_live import owns_listener
+from gateway_fixture import owns_listener
 
 
 class Client:
@@ -101,8 +101,9 @@ def stage_revision(providers, companion, revision):
     shutil.copy2(companion, executable)
     arch = {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(platform.machine().lower(),
                                                      platform.machine().lower())
+    system = platform.system().lower()
     (version / 'manifest.json').write_text(json.dumps({
-        'revision': revision, 'platform': f'{platform.system().lower()}-{arch}',
+        'revision': revision, 'platform': f"{'macos' if system == 'darwin' else system}-{arch}",
         'protocol': 1, 'sha256': hashlib.sha256(executable.read_bytes()).hexdigest(),
     }), encoding='utf-8')
     return executable

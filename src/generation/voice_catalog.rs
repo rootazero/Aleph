@@ -17,10 +17,7 @@
 //!
 //! [`GenerationProviderRegistry::get_voices_for_provider`]: crate::generation::GenerationProviderRegistry::get_voices_for_provider
 
-use crate::generation::providers::{
-    canonical_provider_type, AzureSpeechProvider, CartesiaProvider, DeepgramTtsProvider,
-    ElevenLabsProvider, MinimaxTtsProvider, OpenAiTtsProvider, VolcengineTtsProvider,
-};
+use crate::generation::providers::canonical_provider_type;
 use crate::generation::VoiceInfo;
 
 /// The date the static voice catalogs were last audited against the vendor
@@ -78,14 +75,14 @@ mod catalog_date_tests {
 pub fn static_voices_for_provider_type(provider_type: &str) -> Vec<VoiceInfo> {
     let canonical = canonical_provider_type(provider_type);
     match canonical.as_ref() {
-        "openai_tts" => OpenAiTtsProvider::static_voice_list(),
-        "elevenlabs" => ElevenLabsProvider::static_voice_list(),
-        "minimax_tts" => MinimaxTtsProvider::static_voice_list(),
-        "volcengine_tts" => VolcengineTtsProvider::static_voice_list(),
+        "openai_tts" => aleph_generation_api::voices::openai_tts(),
+        "elevenlabs" => aleph_generation_api::voices::elevenlabs(),
+        "minimax_tts" => aleph_generation_api::voices::minimax_tts(),
+        "volcengine_tts" => aleph_generation_api::voices::volcengine_tts(),
         // Newly reachable: all three ship a static list that no caller could see.
-        "cartesia" => CartesiaProvider::static_voice_list(),
-        "azure_speech" => AzureSpeechProvider::static_voice_list(),
-        "deepgram_tts" => DeepgramTtsProvider::static_voice_list(),
+        "cartesia" => aleph_generation_api::voices::cartesia(),
+        "azure_speech" => aleph_generation_api::voices::azure_speech(),
+        "deepgram_tts" => aleph_generation_api::voices::deepgram_tts(),
         _ => Vec::new(),
     }
 }

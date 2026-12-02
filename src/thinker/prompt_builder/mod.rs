@@ -76,7 +76,7 @@ pub struct PromptConfig {
     /// Available agent catalog entries for `AgentCatalogLayer`.
     pub available_agents: Option<Vec<crate::thinker::prompt_layer::AgentCatalogEntry>>,
     /// MCP server instructions for prompt injection.
-    /// Collected from connected MCP servers via `McpClient::collect_instructions()`.
+    /// Collected from connected MCP servers via `McpManagerHandle::aggregate_instructions()`.
     pub mcp_instructions: Option<Vec<crate::thinker::prompt_layer::McpServerInstruction>>,
     /// Active tool names, used by `SkillInstructionsLayer` to filter
     /// `PromptScope::Tool` skills on the production **cached** path.

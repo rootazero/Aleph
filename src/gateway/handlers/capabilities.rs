@@ -43,6 +43,16 @@ async fn describe_mounted(
     let facade = host.facade();
     let (cursor, entries) = facade.describe_special(&scope);
     let mut descriptions = special_descriptions(entries);
+    if let Some((descriptor, status)) = facade.describe_voice_provider(&scope) {
+        let mut descriptor = wire_descriptor(&descriptor);
+        descriptor["provider_status"] = json!(status);
+        descriptions.push(CapabilityDescription {
+            descriptor,
+            schema: json!(schemars::schema_for!(
+                crate::gateway::voice::provider::VoiceProviderStatus
+            )),
+        });
+    }
     let channel_cursor = if crate::gateway::caller_identity::caller_is_member() {
         None
     } else {
@@ -549,7 +559,11 @@ mod tests {
                         "fingerprint": hex::encode(Sha256::digest(canonical_schema_bytes(reflected_schema))),
                     },
                     "lifetime": "Runtime",
-                    "facets": {"callable": true, "external_effect": false},
+                    "facets": {
+                        "callable": true,
+                        "external_effect": false,
+                        "provider_lifecycle": false,
+                    },
                 })
             );
             assert_eq!(body["cursor"], expected_cursor);

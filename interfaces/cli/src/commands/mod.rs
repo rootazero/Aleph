@@ -25,7 +25,6 @@ pub mod hooks_cmd;
 pub mod identity_cmd;
 pub mod info;
 pub mod logs_cmd;
-pub mod mcp_cmd;
 pub mod memory_cmd;
 pub mod open_cmd;
 pub mod plugin_cmd;

@@ -13,6 +13,7 @@ use crate::sync_primitives::{Arc, AtomicU64};
 use super::super::{
     tool_service_builder::build_scoped_request_tool_service, ExecutionError, RunRequest,
 };
+use crate::config::types::policies::ExecTier;
 use crate::extension::hooks::{budget_hook_contexts, join_messages, HookExecutor};
 use crate::extension::HookEvent;
 use crate::gateway::agent_instance::AgentInstance;
@@ -640,6 +641,26 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
         // Built by the resolver that owns the permission facts riding in it —
         // see `TurnPermissions::turn_context`.
         let turn_context = turn_permissions.turn_context(request, run_id, unattended);
+
+        // A cold handshake may start configured processes before any tool dispatch.
+        let mcp_manager = self.mcp_manager.as_ref().filter(|_| {
+            exec_tier != ExecTier::Plan && turn_context.caller_role.as_deref() != Some("guest")
+        });
+        if let Some(manager) = mcp_manager {
+            let access = crate::extension::plugin_target::PluginAccess::for_run();
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(15);
+            let prepare = async {
+                manager.prepare_scope(&access, deadline).await?;
+                manager.wait_for_tool_projection(deadline).await
+            };
+            tokio::select! {
+                biased;
+                () = cancel_token.cancelled() => return Err(ExecutionError::Cancelled),
+                result = prepare => if let Err(error) = result {
+                    tracing::debug!(run_id, %error, "MCP discovery or projection did not settle during preparation");
+                },
+            }
+        }
 
         loop {
             if cancel_token.is_cancelled() {

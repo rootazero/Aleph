@@ -84,7 +84,7 @@ enabled = false
 enabled = false
 [evolution]
 enabled = false
-[skills]
+[skills.provider]
 enabled = {'true' if skills_enabled else 'false'}
 ''', encoding='utf-8')
 
@@ -510,7 +510,8 @@ def start_reverse_proxy(root, upstream, log):
     cert, key, binary = root / 'proxy-cert.pem', root / 'proxy-key.pem', root / 'reverse-proxy'
     subprocess.run(
         ['openssl', 'req', '-new', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1',
-         '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-out', str(cert), '-keyout', str(key)],
+         '-nodes', '-days', '1', '-subj', '/CN=127.0.0.1', '-addext', 'subjectAltName=IP:127.0.0.1',
+         '-out', str(cert), '-keyout', str(key)],
         check=True, stdout=log, stderr=log, timeout=15,
     )
     subprocess.run(['go', 'build', '-o', str(binary), str(HERE / 'reverse_proxy.go')],
@@ -573,15 +574,34 @@ def receipt(args):
         if args.conversation_files and not args.chat_attachments:
             raise RuntimeError('Conversation files verification requires --chat-attachments')
         fixture_chat = (args.project_chat or args.project_board or args.chat_model or args.chat_reasoning
-                        or args.chat_approval or args.chat_attachments)
+                        or args.chat_approval or args.chat_attachments or args.settled_thoughts or args.chat_cache
+                        or args.conversation_exports or args.chat_halt)
+        halt_prompt = 'Exercise the fixture iteration cap'
+        if args.chat_halt:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('\n[execution]\nmax_iterations = 3\n')
+            subprocess.run([sys.executable, str(HERE.parent / 'plan_handoff' / 'add_overrides.py'),
+                            str(aleph / 'config.toml'), 'bash=allow'], check=True)
+
+        def halt_turn(messages, tools):
+            if tools and any(halt_prompt in str(message.get('content', ''))
+                             for message in messages if message.get('role') == 'user'):
+                return (f'qa_halt_{len(messages)}', 'bash', {'cmd': 'true'})
+            return None
         if fixture_chat or preview_usage:
             sys.path.insert(0, str(HERE.parent / 'nsh_s3_chat'))
             import fixture_provider
             provider = fixture_provider.install(aleph, root / 'desktop-ready', root / 'desktop-release',
                                                 root / 'web-release', out / 'provider.log',
-                                                alternate_model='qa-s5-alternate' if args.chat_model else None)
+                                                alternate_model='qa-s5-alternate' if args.chat_model else None,
+                                                settled_thoughts=args.settled_thoughts,
+                                                tool_turn=halt_turn if args.chat_halt else None,
+                                                cache_read_tokens=300 if args.chat_cache else 0)
             resources.callback(provider.server_close)
             resources.callback(provider.shutdown)
+        if args.settled_thoughts:
+            with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
+                config.write('\n[thought_translation]\nai_model = "qa-s3/qa-s3-model"\n')
         if args.chat_approval:
             with (aleph / 'config.toml').open('a', encoding='utf-8') as config:
                 config.write('\n[policies]\nexec_tier = "ask"\n')
@@ -819,6 +839,10 @@ verified = true'''), encoding='utf-8')
                     'project_chat_reply': fixture_provider.REPLY if args.project_chat else None,
                     'chat_model_reply': fixture_provider.REPLY if args.chat_model else None,
                     'chat_reasoning_reply': fixture_provider.REPLY if args.chat_reasoning else None,
+                    'settled_thoughts_reply': fixture_provider.REPLY if args.settled_thoughts else None,
+                    'chat_cache_reply': fixture_provider.REPLY if args.chat_cache else None,
+                    'conversation_exports_reply': fixture_provider.REPLY if args.conversation_exports else None,
+                    'chat_halt_prompt': halt_prompt if args.chat_halt else None,
                     'chat_approval_file': fixture_provider.APPROVAL_FILE if args.chat_approval else None,
                     'phone_alerts': args.phone_alerts,
                     'chat_attachment': {'name': fixture_provider.ATTACHMENT_FILE, 'text': fixture_provider.ATTACHMENT_CONTENT,
@@ -1167,11 +1191,15 @@ def main():
     parser.add_argument('--agent-manage', action='store_true', help='create, rename, set default and delete a synthetic Agent')
     parser.add_argument('--memory-raw', action='store_true', help='verify scoped raw memory list and search')
     parser.add_argument('--skill-settings', action='store_true', help='verify Core-backed Skill enablement and scope settings')
+    parser.add_argument('--chat-halt', action='store_true', help='verify the actual Core iteration cap in Chat')
+    parser.add_argument('--chat-cache', action='store_true', help='verify per-call cache usage in the current Chat')
     parser.add_argument('--chat-model', action='store_true', help='verify the selected Chat model reaches the fixture provider')
     parser.add_argument('--chat-reasoning', action='store_true', help='verify first-turn and saved Chat reasoning depth')
     parser.add_argument('--chat-approval', action='store_true', help='verify an isolated execution approval and its file effect')
     parser.add_argument('--phone-alerts', action='store_true', help='resolve the isolated approval from Phone More → Alerts')
+    parser.add_argument('--settled-thoughts', action='store_true', help='verify persisted thought blocks and their scoped translation')
     parser.add_argument('--chat-attachments', action='store_true', help='verify the selected Chat files reach the Gateway and image provider')
+    parser.add_argument('--conversation-exports', action='store_true', help='download the complete fixture session as HTML and Markdown')
     parser.add_argument('--conversation-files', action='store_true', help='verify the scoped file list and text, Markdown, PNG and JPEG previews')
     parser.add_argument('--memory-settings', action='store_true', help='verify persisted Gateway memory enablement')
     parser.add_argument('--session-history', action='store_true', help='verify scoped archived session summary pagination')

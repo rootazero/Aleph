@@ -1,0 +1,16 @@
+[package]
+name = "aleph-voice-provider-ipc"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aleph-generation-api = { path = "../aleph-generation-api" }
+aleph-protocol = { path = "../../shared/protocol" }
+anyhow = "1.0"
+async-trait.workspace = true
+tokio-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true

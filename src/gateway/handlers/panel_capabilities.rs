@@ -1,12 +1,15 @@
 use aleph_protocol::memory_graph::{GRAPH_MUTATE_NOTE_METHOD, NEBULA_TAB_ID};
 use aleph_protocol::panel::{
-    PanelTabDescriptor, PanelTabKey, PanelTabStatus, PanelUiCapabilityDeclaration,
-    PanelUiCapabilityOrigin, PanelUiCapabilitySnapshot, PanelUiContextSnapshot, PanelUiTrust,
-    PANEL_BUILTIN_NAMESPACE, PANEL_PROJECT_SELECT_METHOD, PANEL_UI_API_MAJOR,
+    PanelModuleChunk, PanelModuleChunkRequest, PanelTabDescriptor, PanelTabKey, PanelTabStatus,
+    PanelUiCapabilityDeclaration, PanelUiCapabilityOrigin, PanelUiCapabilitySnapshot,
+    PanelUiContextSnapshot, PanelUiTrust, PANEL_BUILTIN_NAMESPACE, PANEL_MODULE_CHUNK_BYTES,
+    PANEL_MODULE_CHUNK_METHOD, PANEL_PROJECT_SELECT_METHOD, PANEL_UI_API_MAJOR,
     PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
 
+use crate::extension::panel_publication::PanelAssetIdentity;
 use crate::gateway::handlers::plugins::get_extension_manager;
 use crate::gateway::panel_project_context::PanelRequestContext;
 use crate::gateway::protocol::{
@@ -98,6 +101,22 @@ pub(crate) fn project_voice(result: &mut serde_json::Value) {
     });
 }
 
+pub(crate) const TERMINAL_PANEL_METHODS: &[&str] = &[
+    aleph_protocol::pty::PTY_LIST_METHOD,
+    "pty.history",
+    "pty.spawn",
+    "pty.attach",
+    "pty.input",
+    "pty.resize",
+    "pty.close",
+];
+
+pub(crate) fn project_terminal(result: &mut serde_json::Value) {
+    project_declaration(result, |snapshot| {
+        with_builtin_shell_tab(snapshot, "terminal", "Terminal", "terminal", TERMINAL_PANEL_METHODS)
+    });
+}
+
 /// Preserve the outer RPC result, including any flattened project selection.
 fn project_declaration(
     result: &mut serde_json::Value,
@@ -167,7 +186,7 @@ struct SelectParams {
 pub(crate) fn is_context_method(method: &str) -> bool {
     matches!(
         method,
-        PANEL_PROJECT_SELECT_METHOD | PANEL_UI_CAPABILITY_SNAPSHOT_METHOD
+        PANEL_PROJECT_SELECT_METHOD | PANEL_UI_CAPABILITY_SNAPSHOT_METHOD | PANEL_MODULE_CHUNK_METHOD
     )
 }
 
@@ -175,15 +194,66 @@ fn denied(request: JsonRpcRequest) -> JsonRpcResponse {
     JsonRpcResponse::error(request.id, PERMISSION_DENIED, "denied")
 }
 
-/// Request-only registries cannot manufacture authenticated device selection.
-pub async fn handle_select(request: JsonRpcRequest) -> JsonRpcResponse {
+/// The request-only registry has no authenticated Panel identity.
+pub async fn handle_scoped(request: JsonRpcRequest) -> JsonRpcResponse {
     denied(request)
+}
+
+fn module_chunk(request: JsonRpcRequest, context: &PanelRequestContext) -> JsonRpcResponse {
+    if !context.caller.has_verified_principal() {
+        return denied(request);
+    }
+    let Ok(params) = serde_json::from_value::<PanelModuleChunkRequest>(
+        request.params.clone().unwrap_or(serde_json::Value::Null),
+    ) else {
+        return denied(request);
+    };
+    let Ok(resolved) = context.selector.resolve(&context.caller) else {
+        return denied(request);
+    };
+    if resolved.selection.generation != params.project_generation {
+        return denied(request);
+    }
+    let Ok(manager) = get_extension_manager() else {
+        return denied(request);
+    };
+    let snapshot = manager.panel_ui_capability_snapshot_for(&resolved.visibility);
+    if snapshot.revision != params.revision {
+        return denied(request);
+    }
+    let Some(declaration) = snapshot.declarations.iter().find(|declaration| {
+        declaration.origin == PanelUiCapabilityOrigin::Community
+            && declaration.descriptor.key == params.key
+    }) else {
+        return denied(request);
+    };
+    let Ok(asset) = manager.panel_ui_asset(
+        &PanelAssetIdentity::from_declaration(declaration),
+        &declaration.descriptor.entry,
+        &resolved.visibility,
+    ) else {
+        return denied(request);
+    };
+    let end = params.offset.saturating_add(PANEL_MODULE_CHUNK_BYTES).min(asset.bytes.len());
+    let Some(bytes) = asset.bytes.get(params.offset..end).filter(|bytes| !bytes.is_empty()) else {
+        return denied(request);
+    };
+    let chunk = PanelModuleChunk {
+        bytes_base64: STANDARD.encode(bytes),
+        offset: params.offset,
+        next_offset: end,
+        size: asset.bytes.len(),
+    };
+    JsonRpcResponse::success(request.id, serde_json::json!(chunk))
 }
 
 pub(crate) async fn handle_with_context(
     request: JsonRpcRequest,
     context: &PanelRequestContext,
 ) -> JsonRpcResponse {
+    if request.method == PANEL_MODULE_CHUNK_METHOD {
+        return module_chunk(request, context);
+    }
     if request.method == PANEL_PROJECT_SELECT_METHOD {
         let Ok(params) = serde_json::from_value::<SelectParams>(
             request.params.clone().unwrap_or(serde_json::Value::Null),
@@ -331,6 +401,50 @@ mod tests {
             serde_json::to_value([declaration]).unwrap()
         );
     }
+
+    #[tokio::test]
+    async fn terminal_is_published_only_for_operator_with_all_handlers_mounted() {
+        use crate::gateway::caller_identity::with_caller_identity;
+        use crate::gateway::handlers::HandlerRegistry;
+
+        let request = JsonRpcRequest::with_id("panel.capabilities.snapshot", None, json!(42));
+        let mut registry = HandlerRegistry::new();
+        registry.register("panel.capabilities.snapshot", |request| async move {
+            JsonRpcResponse::success(request.id, json!({"revision": 19, "declarations": []}))
+        });
+        async fn terminal_tab(
+            registry: &HandlerRegistry,
+            request: &JsonRpcRequest,
+            role: &str,
+        ) -> Option<aleph_protocol::panel::PanelUiCapabilityDeclaration> {
+            let response = with_caller_identity(
+                Some(role.to_owned()),
+                None,
+                false,
+                None,
+                registry.handle(request),
+            )
+            .await;
+            let snapshot: PanelUiCapabilitySnapshot =
+                serde_json::from_value(response.result.unwrap()).unwrap();
+            snapshot
+                .declarations
+                .into_iter()
+                .find(|value| value.descriptor.key.qualified() == "aleph:terminal")
+        }
+        assert!(terminal_tab(&registry, &request, "operator").await.is_none());
+        for &method in super::TERMINAL_PANEL_METHODS {
+            registry.register(method, |request| async move {
+                JsonRpcResponse::success(request.id, json!({}))
+            });
+        }
+        assert!(terminal_tab(&registry, &request, "member").await.is_none());
+        let terminal = terminal_tab(&registry, &request, "operator").await.unwrap();
+        assert_eq!(terminal.descriptor.permissions, super::TERMINAL_PANEL_METHODS);
+        assert!(registry.unregister("pty.attach"));
+        assert!(terminal_tab(&registry, &request, "operator").await.is_none());
+    }
+
     use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse};
 
     #[test]

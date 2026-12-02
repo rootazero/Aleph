@@ -69,7 +69,12 @@ async fn exchange_with_cookie(
 #[tokio::test]
 async fn exchange_requires_an_https_listener() {
     let (gateway, _, manager) = fixture(true);
-    let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
+    let app = gateway.network_router(
+        gateway.build_shared_state(),
+        CancellationToken::new(),
+        true,
+        gateway.addr,
+    );
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))
         .unwrap();
@@ -146,7 +151,12 @@ async fn exchange_requires_an_https_listener() {
 #[tokio::test]
 async fn web_pairing_requires_an_explicit_active_user_without_changing_legacy_pairing() {
     let (gateway, store, manager) = fixture(true);
-    let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
+    let app = gateway.network_router(
+        gateway.build_shared_state(),
+        CancellationToken::new(),
+        true,
+        gateway.addr,
+    );
     let origin = Some("https://localhost:8443");
     let unbound = manager.create_bootstrap_ticket(None, None).unwrap();
     let inactive = manager
@@ -177,12 +187,17 @@ async fn web_pairing_requires_an_explicit_active_user_without_changing_legacy_pa
 }
 
 #[tokio::test]
-async fn legacy_device_handoff_cannot_rebind_a_live_cookie() {
+async fn legacy_handoff_cannot_rebind_a_live_cookie() {
     let (gateway, store, manager) = fixture(true);
     store
         .create_user("old-device-user", "Legacy browser", UserRole::Member)
         .unwrap();
-    let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
+    let app = gateway.network_router(
+        gateway.build_shared_state(),
+        CancellationToken::new(),
+        true,
+        gateway.addr,
+    );
     let legacy_ticket = manager
         .create_bootstrap_ticket(None, Some("old-device-user"))
         .unwrap();
@@ -214,6 +229,19 @@ async fn legacy_device_handoff_cannot_rebind_a_live_cookie() {
     let exchanged = exchange(app.clone(), origin, handoff.clone()).await;
     assert_eq!(exchanged.status(), StatusCode::NO_CONTENT);
     assert!(exchanged.headers().contains_key(header::SET_COOKIE));
+
+    let query_ticket = manager
+        .create_bootstrap_ticket(None, Some("old-device-user"))
+        .unwrap();
+    let query_handoff = serde_json::json!({"legacy_bootstrap_ticket": query_ticket});
+    let conflict =
+        exchange_with_cookie(app.clone(), origin, query_handoff.clone(), Some(cookie)).await;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    assert!(!conflict.headers().contains_key(header::SET_COOKIE));
+    let exchanged = exchange(app.clone(), origin, query_handoff.clone()).await;
+    assert_eq!(exchanged.status(), StatusCode::NO_CONTENT);
+    let reused = exchange(app.clone(), origin, query_handoff).await;
+    assert_eq!(reused.status(), StatusCode::UNAUTHORIZED);
 
     store
         .update_user("old-device-user", None, None, Some(UserStatus::Deactivated))
@@ -263,7 +291,7 @@ async fn web_binding_tracks_exact_token_device_user_and_deadline() {
             gateway.connections.clone(),
             connection_id.clone(),
             expected.clone(),
-            binding,
+            super::WebAuthority::Device(binding),
             tokio_util::sync::CancellationToken::new(),
             false, // This fixture validates identity without negotiating live events.
         )
@@ -442,7 +470,12 @@ async fn web_socket_requires_hello_and_keeps_member_scope() {
     }
     let observed = Arc::new(std::sync::Mutex::new(Observed::default()));
     let router = gateway
-        .network_router(gateway.build_shared_state(), stop.clone(), true)
+        .network_router(
+            gateway.build_shared_state(),
+            stop.clone(),
+            true,
+            gateway.addr,
+        )
         .layer(axum::middleware::from_fn({
             let observed = observed.clone();
             let alternate_origin = alternate_origin.clone();
@@ -603,7 +636,12 @@ async fn get_panel(app: Router, path: &str) -> axum::response::Response {
 #[tokio::test]
 async fn unconfigured_web_panel_uses_only_bundled_assets() {
     let (gateway, _, _) = fixture(true);
-    let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
+    let app = gateway.network_router(
+        gateway.build_shared_state(),
+        CancellationToken::new(),
+        true,
+        gateway.addr,
+    );
     let response = get_panel(app, "/v1/panel/index.html").await;
     let expected = if cfg!(feature = "bundled-web-panel") {
         StatusCode::OK
@@ -623,20 +661,23 @@ async fn web_root_requires_enabled_entry_and_an_installed_panel_index() {
             gateway.build_shared_state(),
             CancellationToken::new(),
             native_tls,
+            gateway.addr,
         )
     };
     let has_redirect =
         |response: &axum::response::Response| response.headers().contains_key(header::LOCATION);
 
     gateway.config.panel_web_root = true;
-    assert!(!has_redirect(
-        &get_panel(build_router(&gateway, true), "/").await
-    ));
+    gateway.config.panel_web_preview_bookmarks = false;
+    assert_eq!(
+        get_panel(build_router(&gateway, true), "/").await.status(),
+        StatusCode::NOT_FOUND
+    );
     std::fs::write(package.path().join("index.html"), "fixture panel").unwrap();
     gateway.config.panel_web_root = false;
-    assert!(!has_redirect(
-        &get_panel(build_router(&gateway, true), "/").await
-    ));
+    let disabled = build_router(&gateway, true);
+    assert_eq!(get_panel(disabled.clone(), "/").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get_panel(disabled, "/v1/panel/").await.status(), StatusCode::OK);
 
     gateway.config.panel_web_root = true;
     let app = build_router(&gateway, true);
@@ -650,36 +691,67 @@ async fn web_root_requires_enabled_entry_and_an_installed_panel_index() {
         axum::body::to_bytes(index.into_body(), 64).await.unwrap(),
         "fixture panel"
     );
-    for path in [
-        "/?bt=fixture",
-        "/?token=fixture",
-        "/terminal",
-        "/viewer/browser",
-        "/more/alerts",
-    ] {
+    for path in ["/?bt=fixture", "/?token=fixture", "/?panel=legacy"] {
         let response = get_panel(app.clone(), path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
+        assert_eq!(response.headers()[header::REFERRER_POLICY], "no-referrer");
         assert!(!has_redirect(&response), "{path}");
     }
+    let script = get_panel(app.clone(), "/v1/panel-entry.js").await;
+    assert_eq!(script.status(), StatusCode::OK);
+    assert_eq!(script.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+    for path in ["/terminal", "/more/alerts"] {
+        let response = get_panel(app.clone(), path).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+        assert!(!has_redirect(&response), "{path}");
+    }
+    let viewer = get_panel(app.clone(), "/viewer/browser").await;
+    assert_eq!(viewer.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(viewer.headers()[header::LOCATION], "/v1/panel/viewer.html");
+    assert_eq!(viewer.headers()[header::REFERRER_POLICY], "no-referrer");
+    assert_eq!(viewer.headers()[header::CACHE_CONTROL], "no-store");
+    let viewer_query = get_panel(app.clone(), "/viewer/browser?grant=fixture").await;
+    assert_eq!(viewer_query.status(), StatusCode::BAD_REQUEST);
+    assert!(!has_redirect(&viewer_query));
     assert!(!has_redirect(
         &get_panel(build_router(&gateway, false), "/").await
     ));
 }
 
 #[tokio::test]
-async fn bookmarks_respect_disabled_entry_and_keep_queries_on_legacy_entry() {
+async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
     let root = tempfile::tempdir().unwrap();
     std::fs::write(root.path().join("index.html"), "fixture panel").unwrap();
     let (mut gateway, _, _) = fixture(true);
     gateway.config.panel_web_dir = Some(root.path().to_path_buf());
     gateway.config.panel_web_preview_bookmarks = false;
     let build_router = |gateway: &GatewayServer| {
-        gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true)
+        gateway.network_router(
+            gateway.build_shared_state(),
+            CancellationToken::new(),
+            true,
+            gateway.addr,
+        )
     };
     let default = get_panel(build_router(&gateway), "/dashboard/logs").await;
+    assert_eq!(default.status(), StatusCode::NOT_FOUND);
     assert!(!default.headers().contains_key(header::LOCATION));
     let bookmarks = [
+        ("/chat", "/v1/panel/#/chat"),
+        ("/chat/", "/v1/panel/#/chat"),
         ("/chat/history", "/v1/panel/#/chat/history"),
+        ("/dashboard", "/v1/panel/#/dashboard/overview"),
+        ("/dashboard/", "/v1/panel/#/dashboard/overview"),
+        ("/terminal", "/v1/panel/#/terminal"),
+        ("/extensions", "/v1/panel/#/extensions"),
+        ("/extensions/", "/v1/panel/#/extensions"),
+        ("/more", "/v1/panel/#/more"),
+        ("/more/", "/v1/panel/#/more"),
+        ("/more/alerts", "/v1/panel/#/more/alerts"),
+        ("/more/alerts/", "/v1/panel/#/more/alerts"),
+        ("/panel/community.fixture/notes", "/v1/panel/#/panel/community.fixture/notes"),
+        ("/dashboard/overview", "/v1/panel/#/dashboard/overview"),
+        ("/dashboard/subagents", "/v1/panel/#/dashboard/subagents"),
         ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
         ("/dashboard/tasks", "/v1/panel/#/dashboard/tasks"),
         ("/dashboard/logs", "/v1/panel/#/dashboard/logs"),
@@ -687,24 +759,64 @@ async fn bookmarks_respect_disabled_entry_and_keep_queries_on_legacy_entry() {
         ("/dashboard/trace", "/v1/panel/#/dashboard/trace"),
         ("/dashboard/usage", "/v1/panel/#/dashboard/usage"),
         ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
+        ("/memory", "/v1/panel/#/memory"),
+        ("/memory/", "/v1/panel/#/memory"),
+        ("/projects", "/v1/panel/#/projects"),
+        ("/agents", "/v1/panel/#/agents"),
+        ("/agents/", "/v1/panel/#/agents"),
+        ("/teams", "/v1/panel/#/teams"),
+        ("/teams/", "/v1/panel/#/teams"),
+        ("/projects/", "/v1/panel/#/projects"),
+        ("/settings", "/v1/panel/#/settings"),
+        ("/settings/", "/v1/panel/#/settings"),
         ("/settings/behavior", "/v1/panel/#/settings/behavior"),
+        ("/settings/general", "/v1/panel/#/settings/general"),
+        ("/settings/general/", "/v1/panel/#/settings/general"),
+        ("/settings/browser", "/v1/panel/#/settings/browser"),
+        ("/settings/browser/", "/v1/panel/#/settings/browser"),
+        ("/settings/network", "/v1/panel/#/settings/network"),
+        ("/settings/network/", "/v1/panel/#/settings/network"),
+        ("/settings/workspaces", "/v1/panel/#/settings/workspaces"),
+        ("/settings/workspaces/", "/v1/panel/#/settings/workspaces"),
+        ("/settings/mcp", "/v1/panel/#/settings/mcp"),
+        ("/settings/mcp/", "/v1/panel/#/settings/mcp"),
+        ("/settings/acp", "/v1/panel/#/settings/acp"),
+        ("/settings/acp/", "/v1/panel/#/settings/acp"),
+        ("/settings/security", "/v1/panel/#/settings/security"),
+        ("/settings/security/", "/v1/panel/#/settings/security"),
+        ("/settings/channels", "/v1/panel/#/settings/channels"),
+        ("/settings/channels/telegram", "/v1/panel/#/settings/channels/telegram"),
+        ("/settings/channels/voice_call/", "/v1/panel/#/settings/channels/voice_call"),
+        ("/settings/policies", "/v1/panel/#/settings/policies"),
+        ("/settings/policies/", "/v1/panel/#/settings/policies"),
+        ("/settings/generation-providers", "/v1/panel/#/settings/generation-providers"),
+        ("/settings/generation-providers/", "/v1/panel/#/settings/generation-providers"),
+        ("/settings/reranking-providers", "/v1/panel/#/settings/reranking-providers"),
+        ("/settings/reranking-providers/", "/v1/panel/#/settings/reranking-providers"),
+        ("/settings/search", "/v1/panel/#/settings/search"),
+        ("/settings/search/", "/v1/panel/#/settings/search"),
         ("/settings/appearance", "/v1/panel/#/settings/appearance"),
         ("/settings/execution", "/v1/panel/#/settings/execution"),
         ("/settings/sessions", "/v1/panel/#/settings/sessions"),
         ("/settings/skills", "/v1/panel/#/settings/skills"),
         ("/settings/memory", "/v1/panel/#/settings/memory"),
+        ("/settings/plugins", "/v1/panel/#/settings/plugins"),
+        ("/settings/plugins/", "/v1/panel/#/settings/plugins"),
         ("/settings/providers", "/v1/panel/#/settings/providers"),
         (
             "/settings/embedding-providers",
             "/v1/panel/#/settings/embedding-providers",
         ),
     ];
-    let legacy = build_router(&gateway);
+    let disabled = build_router(&gateway);
     for (url, _) in bookmarks {
-        let response = get_panel(legacy.clone(), url).await;
-        assert_eq!(response.status(), default.status(), "{url}");
+        let response = get_panel(disabled.clone(), url).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{url}");
         assert!(!response.headers().contains_key(header::LOCATION), "{url}");
     }
+    let disabled_query = get_panel(disabled, "/dashboard/logs?token=fixture").await;
+    assert_eq!(disabled_query.status(), StatusCode::NOT_FOUND);
+    assert!(!disabled_query.headers().contains_key(header::LOCATION));
 
     gateway.config.panel_web_preview_bookmarks = true;
     let app = build_router(&gateway);
@@ -713,18 +825,50 @@ async fn bookmarks_respect_disabled_entry_and_keep_queries_on_legacy_entry() {
         assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
         assert_eq!(response.headers()[header::LOCATION], destination);
         assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-        for suffix in ["?bt=fixture", "?view=fixture", "/"] {
+        for suffix in ["?bt=fixture-secret", "?view=fixture-secret"] {
             let url = format!("{url}{suffix}");
-            let fallback = get_panel(app.clone(), &url).await;
-            assert_eq!(fallback.status(), default.status(), "{url}");
-            assert!(!fallback.headers().contains_key(header::LOCATION), "{url}");
+            let handoff = get_panel(app.clone(), &url).await;
+            assert_eq!(handoff.status(), StatusCode::OK, "{url}");
+            assert_eq!(handoff.headers()[header::REFERRER_POLICY], "no-referrer");
+            assert_eq!(handoff.headers()[header::CACHE_CONTROL], "no-store");
+            assert!(!handoff.headers().contains_key(header::LOCATION), "{url}");
+            let body = axum::body::to_bytes(handoff.into_body(), 4096).await.unwrap();
+            let body = std::str::from_utf8(&body).unwrap();
+            assert!(body.contains(destination), "{url}");
+            assert!(body.contains("/v1/panel-entry.js"), "{url}");
+            assert!(!body.contains("fixture-secret"), "{url}");
         }
+        let url = format!("{}/unmapped-fixture", url.trim_end_matches('/'));
+        let fallback = get_panel(app.clone(), &url).await;
+        assert!(!fallback.headers().contains_key(header::LOCATION), "{url}");
     }
-    for url in ["/dashboard/logs?token=fixture", "/dashboard/trace/other"] {
-        let response = get_panel(app.clone(), url).await;
-        assert_eq!(response.status(), default.status());
-        assert!(!response.headers().contains_key(header::LOCATION));
-    }
+    let response = get_panel(app, "/dashboard/trace/other").await;
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert!(!response.headers().contains_key(header::LOCATION));
+}
+
+#[test]
+fn full_panel_module_chunk_fits_web_response() {
+    use aleph_protocol::panel::{PanelModuleChunk, PANEL_MODULE_CHUNK_BYTES, PANEL_MODULE_MAX_BYTES};
+    use axum::extract::ws::Message;
+    use base64::{engine::general_purpose::STANDARD, Engine};
+
+    let chunk = PanelModuleChunk {
+        bytes_base64: STANDARD.encode(vec![0; PANEL_MODULE_CHUNK_BYTES]),
+        offset: 0,
+        next_offset: PANEL_MODULE_CHUNK_BYTES,
+        size: PANEL_MODULE_MAX_BYTES,
+    };
+    let response = crate::gateway::protocol::JsonRpcResponse::success(
+        Some(serde_json::json!(2)),
+        serde_json::to_value(chunk).unwrap(),
+    );
+    let Message::Binary(bytes) = super::response_message(&response).unwrap() else {
+        panic!("expected a binary frame");
+    };
+    let (payload, _) = super::split_frame(&bytes, super::MAX_MESSAGE).unwrap().unwrap();
+    let decoded: serde_json::Value = serde_json::from_str(payload).unwrap();
+    assert_eq!(decoded["result"]["next_offset"], PANEL_MODULE_CHUNK_BYTES);
 }
 
 #[tokio::test]
@@ -733,19 +877,91 @@ async fn panel_route_serves_index_with_csp() {
     std::fs::write(root.path().join("index.html"), "<!doctype html>panel").unwrap();
     let (mut gateway, _, _) = fixture(true);
     gateway.config.panel_web_dir = Some(root.path().to_path_buf());
-    let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
+    let app = gateway.network_router(
+        gateway.build_shared_state(),
+        CancellationToken::new(),
+        true,
+        gateway.addr,
+    );
     for path in ["/v1/panel/", "/v1/panel/index.html"] {
         let response = get_panel(app.clone(), path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
-        assert_eq!(
-            response.headers()[header::CONTENT_SECURITY_POLICY],
-            "script-src 'self' 'wasm-unsafe-eval'; img-src 'self' blob: data:; connect-src 'self'"
-        );
+        let csp = response.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
+        let script = csp
+            .strip_prefix("script-src 'self' 'wasm-unsafe-eval' 'sha256-")
+            .and_then(|value| value.strip_suffix("' blob:; img-src 'self' blob: data:; connect-src 'self'"))
+            .expect("Panel CSP includes the community bridge hash");
+        assert_eq!(script.len(), 44);
+        assert!(!csp.contains("'unsafe-inline'"));
         assert_eq!(
             response.headers()[header::X_CONTENT_TYPE_OPTIONS],
             "nosniff"
         );
     }
+}
+
+#[tokio::test]
+async fn plaintext_panel_requires_literal_private_loopback() {
+    let package = tempfile::tempdir().unwrap();
+    std::fs::write(package.path().join("index.html"), "NSH fixture").unwrap();
+    let (mut gateway, _, _) = fixture(false);
+    gateway.config.panel_web_dir = Some(package.path().to_path_buf());
+    gateway.config.panel_web_root = true;
+    let local: SocketAddr = "127.0.0.1:18790".parse().unwrap();
+    let router = |listener| {
+        gateway.network_router(
+            gateway.build_shared_state(),
+            CancellationToken::new(),
+            false,
+            listener,
+        )
+    };
+    let app = router(local);
+    let get = |app: Router, path: &str, peer: &str, host: &str, headers: &[(&str, &str)]| {
+        let mut request = Request::get(path)
+            .header(header::HOST, host)
+            .extension(ConnectInfo(peer.parse::<SocketAddr>().unwrap()));
+        for &(name, value) in headers {
+            request = request.header(name, value);
+        }
+        app.oneshot(request.body(Body::empty()).unwrap())
+    };
+    let peer = "127.0.0.1:45000";
+    let host = "127.0.0.1:18790";
+    let response = get(app.clone(), "/", peer, host, &[]).await.unwrap();
+    assert_eq!(response.status(), StatusCode::TEMPORARY_REDIRECT);
+    assert_eq!(response.headers()[header::LOCATION], "/v1/panel/");
+    let response = get(app.clone(), "/v1/panel/", peer, host, &[])
+        .await
+        .unwrap();
+    let body = axum::body::to_bytes(response.into_body(), 4096)
+        .await
+        .unwrap();
+    assert_eq!(body.as_ref(), b"NSH fixture");
+    for (client, authority, headers) in [
+        ("192.0.2.1:45000", host, &[][..]),
+        (peer, "localhost:18790", &[][..]),
+        (peer, "127.0.0.1:18791", &[][..]),
+        (peer, host, &[("origin", "http://127.0.0.1:18791")][..]),
+        (peer, host, &[("x-forwarded-for", "127.0.0.1")][..]),
+        (peer, host, &[("forwarded", "for=127.0.0.1")][..]),
+        (peer, host, &[("authorization", "Bearer fixture")][..]),
+        (peer, host, &[("cookie", "__Host-aleph-v1=fixture")][..]),
+    ] {
+        let response = get(app.clone(), "/v1/panel/", client, authority, headers)
+            .await
+            .unwrap();
+        assert_eq!(
+            response.status(),
+            StatusCode::FORBIDDEN,
+            "{client} {authority} {headers:?}"
+        );
+    }
+    let wildcard = router("0.0.0.0:18790".parse().unwrap());
+    let response = get(wildcard, "/", peer, host, &[]).await.unwrap();
+    assert!(!response.headers().contains_key(header::LOCATION));
 }
 
 #[tokio::test]
@@ -756,7 +972,12 @@ async fn proxy_panel_requires_tls_from_a_configured_peer() {
     gateway.config.trusted_proxy_enabled = true;
     gateway.config.trusted_proxy_ips = vec!["127.0.0.1".parse().unwrap()];
     let stop = CancellationToken::new();
-    let unconfigured = gateway.network_router(gateway.build_shared_state(), stop.clone(), false);
+    let unconfigured = gateway.network_router(
+        gateway.build_shared_state(),
+        stop.clone(),
+        false,
+        gateway.addr,
+    );
     let response = get_panel(unconfigured.clone(), "/v1/panel/").await;
     let fallback = axum::body::to_bytes(response.into_body(), 1_048_576)
         .await
@@ -768,7 +989,7 @@ async fn proxy_panel_requires_tls_from_a_configured_peer() {
         .unwrap();
     assert!(!response.headers().contains_key(header::SET_COOKIE));
     gateway.config.panel_web_dir = Some(root.path().to_path_buf());
-    let app = gateway.network_router(gateway.build_shared_state(), stop, false);
+    let app = gateway.network_router(gateway.build_shared_state(), stop, false, gateway.addr);
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))
         .unwrap();
@@ -834,7 +1055,12 @@ async fn panel_route_rejects_traversal() {
     std::fs::write(root.path().join("secret.txt"), "outside").unwrap();
     let (mut gateway, _, _) = fixture(true);
     gateway.config.panel_web_dir = Some(package);
-    let app = gateway.network_router(gateway.build_shared_state(), CancellationToken::new(), true);
+    let app = gateway.network_router(
+        gateway.build_shared_state(),
+        CancellationToken::new(),
+        true,
+        gateway.addr,
+    );
     for path in ["/v1/panel/../secret.txt", "/v1/panel/%2e%2e/secret.txt"] {
         let response = get_panel(app.clone(), path).await;
         assert_ne!(response.status(), StatusCode::OK, "{path}");
@@ -888,7 +1114,12 @@ async fn voice_turn_v1_ingress_is_server_derived() {
     media.mount(gateway.handlers_mut());
     let tts_calls = mount_synthesis_bytes(gateway.handlers_mut(), 786_000);
     let stop = CancellationToken::new();
-    let app = gateway.network_router(gateway.build_shared_state(), stop.clone(), true);
+    let app = gateway.network_router(
+        gateway.build_shared_state(),
+        stop.clone(),
+        true,
+        gateway.addr,
+    );
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))
         .unwrap();
@@ -1195,7 +1426,12 @@ async fn blocked_voice_turn_web(cancel: bool) {
     let provider = BlockedSttFixture::new(gateway.handlers_mut()).await;
     let lanes = gateway.lane_manager.clone();
     let stop = tokio_util::sync::CancellationToken::new();
-    let app = gateway.network_router(gateway.build_shared_state(), stop.clone(), true);
+    let app = gateway.network_router(
+        gateway.build_shared_state(),
+        stop.clone(),
+        true,
+        gateway.addr,
+    );
     let origin = "https://localhost:8443";
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))
@@ -1266,7 +1502,12 @@ async fn v1_event_bus_overflow_warns_and_closes() {
     let (gateway, _, manager) = fixture(true);
     let bus = gateway.event_bus.clone();
     let stop = CancellationToken::new();
-    let app = gateway.network_router(gateway.build_shared_state(), stop.clone(), true);
+    let app = gateway.network_router(
+        gateway.build_shared_state(),
+        stop.clone(),
+        true,
+        gateway.addr,
+    );
     let origin = "https://localhost:8443";
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))
@@ -1375,7 +1616,12 @@ async fn legacy_ws_event_bus_overflow_warns_and_closes() {
     });
     let bus = gateway.event_bus.clone();
     let stop = CancellationToken::new();
-    let app = gateway.network_router(gateway.build_shared_state(), stop.clone(), false);
+    let app = gateway.network_router(
+        gateway.build_shared_state(),
+        stop.clone(),
+        false,
+        gateway.addr,
+    );
     let ticket = manager
         .create_bootstrap_ticket(None, Some("member-fixture"))
         .unwrap();

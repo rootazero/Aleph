@@ -2,20 +2,18 @@
 """Hold an actual Memory model request until the lifecycle probe releases it."""
 import io
 import json
-from pathlib import Path
 import sys
 import threading
 from http.server import ThreadingHTTPServer
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "picker_nav"))
-import mock_provider
+import provider_fixture
 
 RELEASE = threading.Event()
 LOCK = threading.Lock()
 STATE = {"marker": "", "entered": 0, "completed": 0}
 
 
-class Handler(mock_provider.H):
+class Handler(provider_fixture.H):
     def reply(self, body):
         raw = json.dumps(body).encode()
         self.send_response(200)
@@ -60,4 +58,5 @@ class Handler(mock_provider.H):
 
 
 if __name__ == "__main__":
+    provider_fixture.REQUEST_LOG = sys.argv[2] if len(sys.argv) > 2 else ""
     ThreadingHTTPServer(("127.0.0.1", int(sys.argv[1])), Handler).serve_forever()

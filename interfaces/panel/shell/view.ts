@@ -7,6 +7,8 @@ export type PanelTab = {
   status: "enabled" | "disabled" | "incompatible" | "failed";
   statusDetail: string | null;
   permissions: string[];
+  sourceKey: { plugin_id: string; tab_id: string };
+  integrity: string | null;
   renderer: "tsx" | "dom";
 };
 
@@ -18,6 +20,7 @@ export type Slot = {
 
 export type PanelView = {
   revision: number;
+  projectGeneration: number;
   tabs: PanelTab[];
   slots: Slot[];
   layout: { order: string[]; hidden: string[]; active: string | null };

@@ -1,19 +1,6 @@
-//! Host side of MCP sampling: what actually answers `sampling/createMessage`.
+//! Host side of the typed provider `sampling/createMessage` callback.
 //!
-//! The plumbing between an MCP server's sampling request and `SamplingHandler`
-//! was complete except for this — nobody ever registered a callback. Because
-//! every connection was constructed with a `SamplingHandler` regardless,
-//! `can_sample()` was structurally true and Aleph declared the `sampling`
-//! capability to every server it spoke to, then answered the resulting requests
-//! with "No sampling callback registered". A declared capability is a promise;
-//! this module is the other half of it.
-//!
-//! Shape follows the existing session-end hooks (`memory_context_provider`):
-//! a process-wide capability slot registered at startup, read lazily at call
-//! time.
-//! Lazy is required, not incidental — the MCP manager spawns (and servers
-//! handshake) before the agent's provider exists, so a callback that captured a
-//! provider eagerly could only ever be installed too late to be declared.
+//! The LLM capability is registered at startup and read when a request arrives.
 
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
 use crate::sync_primitives::Arc;
@@ -32,28 +19,7 @@ use crate::providers::AiProvider;
 /// server's own `max_tokens` is treated as a request, not an authority.
 const MAX_SAMPLING_TOKENS: u32 = 4096;
 
-/// `FailsClosed`: the one production reader is [`serve_sampling`], which
-/// answers `AlephError::IoError("MCP sampling requested but no LLM provider is
-/// registered on this host")`. Nothing is granted and the error names its own
-/// missing input.
-///
-/// ⚠️ **The capability declaration does NOT depend on this handle**, and an
-/// earlier draft of this comment claimed it did. The chain is:
-/// `with_sampling_bridge` (`mcp/manager/actor.rs:171-176`) installs a callback
-/// that closes over [`serve_sampling`] — unconditionally, and resolving its
-/// provider lazily precisely because the manager spawns before the agent's LLM
-/// exists — and `McpServerConnection::can_sample`
-/// (`mcp/external/connection.rs:302-307`) asks `handler.has_callback()`. So
-/// with this slot empty the `sampling` capability **is** still declared, the
-/// server **does** see it offered, and a request that arrives gets the error
-/// above. The "structural `true`" defect this module's header opens with was
-/// fixed by making `can_sample` ask about the callback, not by consulting this
-/// handle.
-///
-/// No production observability handle exists for this slot: `has_callback`
-/// (on `SamplingHandler` itself) is the sole consumer-facing check, and that
-/// capability declared on the wire is fixed in `with_sampling_bridge`
-/// (`mcp/manager/actor.rs`).
+/// A callback fails closed when no sampling LLM has been registered.
 static SAMPLING_LLM: CapabilitySlot<Arc<dyn AiProvider>> =
     CapabilitySlot::new("mcp/sampling-llm", MissingSemantics::FailsClosed);
 

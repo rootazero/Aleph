@@ -204,9 +204,10 @@ def check_export_rpc_idempotency():
 
     `session.export_html` is a Mutate-lane RPC: with `require_idempotency_key`
     on, a mutating call without a key is rejected."""
-    present("export/live", "interfaces/webchat/src/api/artifacts.rs",
-            'encode_write("session.export_html"',
-            "the Panel's export call must carry an idempotency key")
+    panel = read("interfaces/panel/modules/chat/ConversationFiles.tsx")
+    if not re.search(r'invoke\("session\.export_html", \{\s*session_key: props\.sessionKey, '
+                     r'format, idempotency_key: newIdempotencyKey\(\),\s*\}', panel):
+        bad("export/live", "the Panel's export call must carry the session and an idempotency key")
 
 
 def check_artifact_ids_reach_the_model():

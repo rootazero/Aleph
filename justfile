@@ -6,8 +6,6 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 # ─── Variables ───
 release_dir     := "target/release"
 debug_dir       := "target/debug"
-panel_dir       := "interfaces/webchat"
-panel_dist      := "interfaces/webchat/dist"
 panel_tsx_dir   := "interfaces/panel"
 server_bin      := "aleph-server"
 memory_gate     := "qa/browser_live/check_memory.py"
@@ -56,25 +54,29 @@ swift-bridge:
     echo "✓ Swift bridge: desktop/macos/bridge/$bridge"
 
 # Build the server and companions (release)
-build: wasm swift-bridge
-    ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release -p alephcore -p aleph-terminal-provider -p aleph-computer-use-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-a2a-provider -p aleph-feishu-provider -p aleph-browser-provider -p aleph-skills-provider -p aleph-subagents-provider -p aleph-sandbox-provider --bin {{server_bin}} --bin aleph-terminal-provider --bin aleph-computer-use-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-a2a-provider --bin aleph-feishu-provider --bin aleph-browser-provider --bin aleph-skills-provider --bin aleph-subagents-provider --bin aleph-sandbox-provider
+build: panel-tsx-stage swift-bridge
+    ALEPH_TERMINAL_PROVIDER_REVISION="$(tr -d '[:space:]' < VERSION)" cargo build --locked --release --features alephcore/bundled-web-panel -p alephcore -p aleph-terminal-provider -p aleph-computer-use-provider -p aleph-webhook-provider -p aleph-graph-provider -p aleph-a2a-provider -p aleph-feishu-provider -p aleph-browser-provider -p aleph-skills-provider -p aleph-subagents-provider -p aleph-sandbox-provider -p aleph-voice-provider -p aleph-mcp-provider --bin {{server_bin}} --bin aleph-terminal-provider --bin aleph-computer-use-provider --bin aleph-webhook-provider --bin aleph-graph-provider --bin aleph-a2a-provider --bin aleph-feishu-provider --bin aleph-browser-provider --bin aleph-skills-provider --bin aleph-subagents-provider --bin aleph-sandbox-provider --bin aleph-voice-provider --bin aleph-mcp-provider
     bash scripts/stage_dev_provider.sh release graph
     bash scripts/stage_dev_provider.sh release a2a
     bash scripts/stage_feishu_provider.sh release
     bash scripts/stage_development_provider.sh release browser
     bash scripts/stage_development_provider.sh release skills
     bash scripts/stage_dev_provider.sh release sandbox
+    bash scripts/stage_dev_provider.sh release voice
+    bash scripts/stage_development_provider.sh release mcp
     @echo "✓ Server: {{release_dir}}/{{server_bin}}"
 
 # Build the server and companions (debug)
-build-debug: wasm
-    cargo build --locked -p alephcore -p aleph-graph-provider -p aleph-a2a-provider -p aleph-feishu-provider -p aleph-browser-provider -p aleph-skills-provider -p aleph-subagents-provider -p aleph-sandbox-provider --bin {{server_bin}} --bin aleph-graph-provider --bin aleph-a2a-provider --bin aleph-feishu-provider --bin aleph-browser-provider --bin aleph-skills-provider --bin aleph-subagents-provider --bin aleph-sandbox-provider
+build-debug: panel-tsx-stage
+    cargo build --locked --features alephcore/bundled-web-panel -p alephcore -p aleph-graph-provider -p aleph-a2a-provider -p aleph-feishu-provider -p aleph-browser-provider -p aleph-skills-provider -p aleph-subagents-provider -p aleph-sandbox-provider -p aleph-voice-provider -p aleph-mcp-provider --bin {{server_bin}} --bin aleph-graph-provider --bin aleph-a2a-provider --bin aleph-feishu-provider --bin aleph-browser-provider --bin aleph-skills-provider --bin aleph-subagents-provider --bin aleph-sandbox-provider --bin aleph-voice-provider --bin aleph-mcp-provider
     bash scripts/stage_dev_provider.sh debug graph
     bash scripts/stage_dev_provider.sh debug a2a
     bash scripts/stage_feishu_provider.sh debug
     bash scripts/stage_development_provider.sh debug browser
     bash scripts/stage_development_provider.sh debug skills
     bash scripts/stage_dev_provider.sh debug sandbox
+    bash scripts/stage_dev_provider.sh debug voice
+    bash scripts/stage_development_provider.sh debug mcp
     @echo "✓ Server (debug): {{debug_dir}}/{{server_bin}}"
 
 # ─── Desktop App (NSH host, packaged by the nsh toolchain) ───
@@ -97,14 +99,14 @@ nsh-dev: build-debug
     cd desktop/nsh-shell && PATH="$target_dir/debug:$PATH" nsh run
 
 # Build the server and package the desktop app
-shell-build server="" provider="" out="target/nsh-out" webhook_provider="" graph_provider="" computer_use_provider="" a2a_provider="" feishu_provider="" browser_provider="" skills_provider="" subagents_provider="" sandbox_provider="":
+shell-build server="" provider="" out="target/nsh-out" webhook_provider="" graph_provider="" computer_use_provider="" a2a_provider="" feishu_provider="" browser_provider="" skills_provider="" subagents_provider="" sandbox_provider="" voice_provider="" mcp_provider="":
     #!/usr/bin/env bash
     set -euo pipefail
-    if [[ -n "{{server}}" || -n "{{provider}}" || -n "{{computer_use_provider}}" || -n "{{webhook_provider}}" || -n "{{graph_provider}}" || -n "{{a2a_provider}}" || -n "{{feishu_provider}}" || -n "{{browser_provider}}" || -n "{{skills_provider}}" || -n "{{subagents_provider}}" || -n "{{sandbox_provider}}" ]]; then
+    if [[ -n "{{server}}" || -n "{{provider}}" || -n "{{computer_use_provider}}" || -n "{{webhook_provider}}" || -n "{{graph_provider}}" || -n "{{a2a_provider}}" || -n "{{feishu_provider}}" || -n "{{browser_provider}}" || -n "{{skills_provider}}" || -n "{{subagents_provider}}" || -n "{{sandbox_provider}}" || -n "{{voice_provider}}" || -n "{{mcp_provider}}" ]]; then
         bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --server "{{server}}" --provider "{{provider}}" \
-            --computer-use-provider "{{computer_use_provider}}" --webhook-provider "{{webhook_provider}}" --graph-provider "{{graph_provider}}" --a2a-provider "{{a2a_provider}}" --feishu-provider "{{feishu_provider}}" --browser-provider "{{browser_provider}}" --skills-provider "{{skills_provider}}" --subagents-provider "{{subagents_provider}}" --sandbox-provider "{{sandbox_provider}}" --native-panel
+            --computer-use-provider "{{computer_use_provider}}" --webhook-provider "{{webhook_provider}}" --graph-provider "{{graph_provider}}" --a2a-provider "{{a2a_provider}}" --feishu-provider "{{feishu_provider}}" --browser-provider "{{browser_provider}}" --skills-provider "{{skills_provider}}" --subagents-provider "{{subagents_provider}}" --sandbox-provider "{{sandbox_provider}}" --voice-provider "{{voice_provider}}" --mcp-provider "{{mcp_provider}}" --native-panel
     else
-        just wasm swift-bridge
+        just swift-bridge
         bash scripts/nsh_package.sh --target {{os()}} --out "{{out}}" --native-panel
     fi
 
@@ -112,236 +114,6 @@ shell-build server="" provider="" out="target/nsh-out" webhook_provider="" graph
 shell-dev: nsh-dev
 
 # ─── Single Stage ───
-
-# Build WASM Panel UI only
-wasm:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    mkdir -p {{panel_dist}}
-    # 1. Tailwind CSS. `npm install` is per checkout, so a git worktree has no
-    #    node_modules of its own and `npm run build:css` there used to fail (or,
-    #    with a network, npx-fetch an UNPINNED tailwind). Put the main
-    #    checkout's `.bin` on PATH instead: package.json stays the one place
-    #    the command is written, `npm run` still prepends the LOCAL `.bin` so a
-    #    checkout that has one wins, and a worktree resolves the same pinned
-    #    CLI from the main tree. `git worktree list` prints the main worktree
-    #    first; on Windows the path must be POSIX-form before it goes into a
-    #    colon-separated PATH (`D:/x` would split on its own drive colon).
-    main_bin="$(git worktree list --porcelain | sed -n '1s/^worktree //p')/{{panel_dir}}/node_modules/.bin"
-    if command -v cygpath >/dev/null 2>&1; then main_bin="$(cygpath -u "$main_bin")"; fi
-    (cd {{panel_dir}} && PATH="$main_bin:$PATH" npm run build:css)
-    # 2. Compile Rust → WASM (lib only: the cdylib is the shipped artifact and
-    #    the vestigial src/main.rs bin breaks under fat LTO)
-    python {{memory_gate}}
-    extra_features=()
-    if [[ "${ALEPH_PANEL_RUNTIME_QA:-0}" == "1" ]]; then
-        extra_features=(--features runtime-qa)
-    fi
-    cargo build -p aleph-panel --lib --target wasm32-unknown-unknown --profile wasm-release "${extra_features[@]}"
-    # Resolve cargo's real target dir instead of hardcoding `target/`. A literal
-    # relative path breaks in git worktrees: .cargo/config.toml pins an absolute
-    # shared target-dir, so `cargo build` writes there while a cwd-relative
-    # `target/` points at a nonexistent dir inside the worktree. `cargo metadata`
-    # honors target-dir overrides and CARGO_TARGET_DIR, so it's correct everywhere.
-    python {{memory_gate}}
-    target_dir=$(cargo metadata --format-version 1 --no-deps \
-        | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>process.stdout.write(JSON.parse(s).target_directory))')
-    # 3. Generate JS bindings
-    wasm-bindgen --target web --no-typescript \
-        --out-dir {{panel_dist}} --out-name aleph_panel \
-        "$target_dir/wasm32-unknown-unknown/wasm-release/aleph_panel.wasm"
-    # 3.5 Shrink wasm AND fence its feature set.
-    #
-    # This step is REQUIRED, not an optional optimisation, and it validates
-    # the module in TWO separate wasm-opt invocations, not one.
-    #
-    # Binaryen auto-detects a module's required feature set from the
-    # `target_features` custom section LLVM embeds, and trusts it
-    # unconditionally at PARSE time -- before any pass, including
-    # --strip-target-features itself, gets a chance to run. So a single
-    # `wasm-opt --strip-target-features -mvp --enable-... in -o out` does
-    # NOT fence anything: verified against wasm-opt 130, it silently
-    # accepted a module built with `-C target-feature=+simd128` with no
-    # --enable-simd anywhere on the command line. The strip has to be its
-    # own invocation, so the SECOND invocation parses a file that never had
-    # the auto-detecting section to begin with.
-    #
-    #   Pass 1 (strip): remove the target_features section that would
-    #   otherwise silently allow whatever the compiler happened to emit.
-    #   Pass 2 (fence + shrink): -mvp starts validation from an EMPTY
-    #   feature set, so only the explicit --enable-* flags built from
-    #   interfaces/webchat/webview-baseline.json's "wasm_features" key are
-    #   allowed. A feature the module actually uses that isn't on that list
-    #   makes wasm-opt's own validator reject the module and name the
-    #   feature in its error output -- a real validation failure, not a
-    #   report we'd have to interpret ourselves.
-    #
-    # Between the two passes: a precondition check that pass 1 actually
-    # worked. If a future Binaryen makes --strip-target-features a no-op
-    # (there is precedent for exactly this on this machine -- wasm-opt 130's
-    # own --detect-features is already documented as doing nothing), pass 2
-    # would parse a module that still carries its target_features section,
-    # auto-detect from it, validate cleanly against whatever the compiler
-    # emitted, and this whole fence would pass silently -- the exact defect
-    # this step exists to catch, reintroduced invisibly. `wasm-opt
-    # --print-features` cannot be used to detect this: tried it, and on any
-    # real, non-trivial module -- stripped or not -- it either reports
-    # Binaryen's own baseline union whatever it can detect (if a section is
-    # present) or floods with unrelated validator errors (if the module's
-    # real content needs more than the tiny always-on baseline and there's
-    # no section left to fill the gap, which is the NORMAL, EXPECTED state
-    # of a correctly-stripped module -- this is not a bug, but it makes
-    # "empty output" unusable as a success signal). What DOES work, and is
-    # what's checked below: the target_features custom section is a
-    # length-prefixed name field in the wasm binary's own custom-section
-    # format, so its literal ASCII bytes ("target_features") are findable
-    # by grep whenever the section is still there -- confirmed byte-for-byte
-    # against a real build (the 15-byte LEB128 length prefix immediately
-    # precedes the name, exactly as the format requires). This is NOT a
-    # biconditional: a -g build's debug info could in principle carry that
-    # same literal string incidentally (e.g. inside some symbol name),
-    # tripping this check even though the real section is gone. That
-    # failure direction is safe -- the build stops and asks a human to
-    # look, instead of silently passing on a section that's actually still
-    # present -- so it's an acceptable false-positive risk, not a
-    # false-negative one. If grep finds it in the pass-1 output, pass 1
-    # didn't do its job (or this false positive fired) and the build stops
-    # right there, loudly, before pass 2 gets a chance to validate against
-    # a section that should not exist any more.
-    #
-    # wasm_features is the single declaration of the floor -- do not
-    # duplicate it here or anywhere else. If you're adding an entry,
-    # adjudicate it against Safari 16.4 first (see the notes already in that
-    # file) and add it there. If a toolchain bump makes this fence go red,
-    # `wasm-opt --print-features` on the pre-strip artifact (still intact at
-    # {{panel_dist}}/aleph_panel_bg.wasm if pass 2 failed -- it only gets
-    # overwritten on success) shows the module's real required set to
-    # compare against the floor.
-    #
-    # What this DOES guarantee: the shipped module validates under MVP plus
-    # exactly the features in wasm_features -- nothing else, regardless of
-    # what the compiler's target_features section claims -- AND the strip
-    # this guarantee depends on is itself checked, not assumed. What it
-    # does NOT guarantee: that every feature on that list is actually still
-    # inside the Safari/WebKitGTK floor declared elsewhere in the same file
-    # -- that's a human adjudication made once per entry, not something
-    # this step re-checks.
-    #
-    # -g (both passes) keeps the name section for crash diagnostics --
-    # dropped by pass 1 if omitted there, and pass 2 can't recover what
-    # pass 1 already discarded. The intermediate stripped file is written
-    # OUTSIDE dist/ (via mktemp): even if pass 1 itself crashes before any
-    # cleanup runs, the leftover sits outside dist/ and can't be committed
-    # by a later task that packages that directory -- dist/'s safety never
-    # depends on the temp file being cleaned up. The `trap ... EXIT` below
-    # closes the narrower, OS-temp-directory hygiene gap on top of that.
-    if ! command -v wasm-opt >/dev/null 2>&1; then
-        echo "✗ wasm-opt (binaryen) is required." >&2
-        echo "  It is not a size optimisation any more: it fences the WASM feature set" >&2
-        echo "  against the declared WebView baseline. Install it with one of:" >&2
-        echo "    cargo install wasm-opt" >&2
-        echo "    brew install binaryen        # macOS" >&2
-        echo "    apt install binaryen         # Debian/Ubuntu" >&2
-        echo "    winget install WebAssembly.binaryen   # Windows" >&2
-        exit 1
-    fi
-    # wasm_features entries are [flag, note] tuples (see webview-baseline.json).
-    # A bare string entry would still destructure -- JS iterates a string
-    # character-by-character, so `const [flag] = "--enable-simd"` silently
-    # gives flag = "-" instead of failing. Validate the shape explicitly
-    # rather than rely on wasm-opt rejecting a garbled flag downstream.
-    wasm_enable_flags=$(node -e '
-        const baseline = JSON.parse(require("fs").readFileSync("interfaces/webchat/webview-baseline.json", "utf8"));
-        if (!Array.isArray(baseline.wasm_features)) {
-            console.error("✗ interfaces/webchat/webview-baseline.json is missing a \"wasm_features\" array -- the wasm-opt fence has nothing to enforce against.");
-            process.exit(1);
-        }
-        const malformed = baseline.wasm_features.filter(
-            (entry) => !(Array.isArray(entry) && typeof entry[0] === "string" && /^--[a-z0-9-]+$/.test(entry[0]))
-        );
-        if (malformed.length > 0) {
-            console.error("✗ interfaces/webchat/webview-baseline.json wasm_features has malformed entries (expected [flag, note] tuples, not bare strings):");
-            for (const entry of malformed) console.error("    " + JSON.stringify(entry));
-            process.exit(1);
-        }
-        process.stdout.write(baseline.wasm_features.map(([flag]) => flag).join(" "));
-    ')
-    wasm_opt_tmp=$(mktemp)
-    trap 'rm -f "$wasm_opt_tmp"' EXIT
-    wasm-opt --strip-target-features -g \
-        {{panel_dist}}/aleph_panel_bg.wasm -o "$wasm_opt_tmp"
-    if grep -q "target_features" "$wasm_opt_tmp"; then
-        echo "✗ wasm-opt --strip-target-features did not remove the target_features" >&2
-        echo "  section -- this fence's precondition (pass 2 parses a module with no" >&2
-        echo "  auto-detecting section left) does not hold, so pass 2 would silently" >&2
-        echo "  validate against whatever the compiler emitted instead of against" >&2
-        echo "  wasm_features. This usually means a Binaryen upgrade changed" >&2
-        echo "  --strip-target-features's behaviour -- do not delete this check to" >&2
-        echo "  work around it; find out why it's no longer stripping." >&2
-        exit 1
-    fi
-    if ! wasm-opt -mvp -Oz -g $wasm_enable_flags \
-        "$wasm_opt_tmp" -o {{panel_dist}}/aleph_panel_bg.wasm; then
-        echo "✗ wasm module requires a WASM feature outside the declared WebView floor" >&2
-        echo "  (see the validator error above for which one)." >&2
-        echo "  Floor: interfaces/webchat/webview-baseline.json (wasm_features)" >&2
-        echo "  Re-derive the module's real required feature set with:" >&2
-        echo "    wasm-opt --print-features {{panel_dist}}/aleph_panel_bg.wasm" >&2
-        exit 1
-    fi
-    echo "✓ wasm-opt applied (feature set fenced)"
-    # 4. Runtime index.html. Written in three parts so baseline-probe.js is
-    #    inlined VERBATIM: it must run synchronously before the module script
-    #    (module scripts are deferred), and it must be byte-identical to its
-    #    source so scripts/check_webview_baseline.mjs edge C can pair them.
-    cat > {{panel_dist}}/index.html << 'HTMLHEAD'
-    <!DOCTYPE html>
-    <html lang="en">
-      <head>
-        <meta charset="utf-8" />
-        <meta name="viewport" content="width=device-width, initial-scale=1" />
-        <title>Aleph Panel</title>
-        <!-- Inline so the browser never issues its default GET /favicon.ico:
-             nothing serves that path, so every page load logged a 404 that cost a
-             QA round to chase. A data: URI is inside the Panel CSP
-             (img-src 'self' data: https:) and needs no new dist asset. -->
-        <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230d0d12'/%3E%3Ctext x='16' y='23' text-anchor='middle' font-family='Georgia,serif' font-size='21' fill='%23e8e6e1'%3E%E2%84%B5%3C/text%3E%3C/svg%3E" />
-        <link rel="stylesheet" href="/tailwind.css" />
-      </head>
-      <body class="bg-surface text-text-primary">
-        <noscript>This application requires JavaScript to run.</noscript>
-        <script>
-    HTMLHEAD
-    cat {{panel_dir}}/baseline-probe.js >> {{panel_dist}}/index.html
-    cat >> {{panel_dist}}/index.html << 'HTMLTAIL'
-        </script>
-        <script type="module">
-          import init from '/aleph_panel.js';
-          await init({ module_or_path: '/aleph_panel_bg.wasm' });
-        </script>
-      </body>
-    </html>
-    HTMLTAIL
-    # 4.5 Baseline consistency (edges A-D).
-    node scripts/check_webview_baseline.mjs
-    # 4.6 Brotli siblings. Committed alongside dist/ because the release
-    #     workflow embeds dist verbatim; check_panel_dist.mjs pairs them.
-    node scripts/precompress_dist.mjs
-    # 5. Guard: the freshly-written js + wasm MUST be a matched pair. Catches a
-    #    js-only rebuild (the v26.6.22 blank-panel bug) before it can be committed.
-    node scripts/check_panel_dist.mjs {{panel_dist}}
-    echo "✓ WASM: {{panel_dist}}/"
-
-# Build the opt-in modular Panel candidate into an ignored staging directory.
-# The legacy `dist/` stays the default release artifact and remains guarded by `wasm`.
-wasm-modular:
-    #!/usr/bin/env bash
-    set -euo pipefail
-    staging="{{panel_dir}}/.panel-modular-dist"
-    rm -rf "$staging"
-    (cd {{panel_dir}} && bun run panel:tabs:build -- --output=.panel-modular-dist)
-    (cd {{panel_dir}} && PANEL_TABS_OUTPUT=.panel-modular-dist bun run panel:tabs:report)
-    (cd {{panel_dir}} && PANEL_TABS_OUTPUT=.panel-modular-dist bun run panel:tabs:test)
 
 # The shared TSX Panel (`interfaces/panel`): its Rust model's cargo tests and the
 # TSX tests (`nsh test`), the type check, and the web host's Node tests.
@@ -354,6 +126,10 @@ panel-tsx-test:
 panel-tsx-web:
     scripts/nsh_web_package.sh
 
+# Build the shared Web package and stage it for the Core embedder.
+panel-tsx-stage:
+    bash scripts/nsh_web_package.sh --stage-core
+
 # Build the TSX Panel's JS bundle (`out-bundle/`), which the NSH shell's
 # `tsx-panel` feature compiles in.
 panel-tsx-bundle:
@@ -364,20 +140,6 @@ panel-tsx-bundle:
 # already-running Gateway over its Desktop IPC socket (an absolute path).
 shell-tsx-dev socket: panel-tsx-bundle
     ALEPH_SHELL_PANEL=tsx ALEPH_SHELL_PANEL_IPC={{socket}} cargo run -p aleph-nsh-shell --features tsx-panel
-
-# Verify the committed panel dist is a matched js+wasm pair (no closure-trampoline
-# drift). Run by `just wasm`, in CI on every dist change, and gating each release.
-check-dist:
-    node scripts/check_panel_dist.mjs {{panel_dist}}
-
-# Verify the Panel's declared WebView baseline is consistent across every
-# consumer. Run by `just wasm`, and by the `panel-dist` job in
-# .github/workflows/aleph-core-ci.yml — which is true as of 2026-08-22 and was
-# not before: this comment claimed CI coverage the workflow never had, so the
-# guard's only trigger was a local build. Every input it reads is committed,
-# so it runs on a bare checkout with no WASM toolchain.
-check-baseline:
-    node scripts/check_webview_baseline.mjs
 
 # ─── Testing ───
 
@@ -609,10 +371,9 @@ clippy-all: clippy clippy-desktop clippy-desktop-macos clippy-shell
 
 # ─── Utilities ───
 
-# Clean all build artifacts
+# Clean build artifacts
 clean:
     cargo clean
-    rm -rf {{panel_dist}}
     @echo "✓ Cleaned"
 
 # Verify session store migration status (legacy SQLite vs file backend)
@@ -736,9 +497,24 @@ release $ALEPH_RELEASE_VERSION:
 test-probes:
     cargo test --test provider_config_probe --test provider_rpc_probe -p alephcore -- --test-threads=1
 
-# Playwright E2E tests (Layer 3) — requires `just wasm` for UI tests
-test-e2e:
-    npx playwright test --project=chromium
+# Real NSH provider settings through Chromium and the configured Core.
+test-e2e: panel-tsx-stage
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cargo build --locked --target-dir "$PWD/target" -p alephcore --bin aleph-server --features bundled-web-panel
+    mkdir -p target/qa
+    output=$(mktemp -d "$PWD/target/qa/provider-settings.XXXXXXXX")
+    server="$PWD/target/debug/aleph-server"
+    web="$PWD/target/nsh-web-panel"
+    for scenario in provider-settings embedding-settings; do
+        python3 qa/nsh_s2_shell/run.py --server "$server" --web "$web" --web-only \
+            --out "$output/$scenario" "--$scenario"
+    done
+    for scenario in reranking-settings generation-settings; do
+        python3 qa/nsh_s2_shell/tls_query_handoff.py "$server" "$web" \
+            "$output/$scenario" native 1100 "--$scenario"
+    done
+    printf 'Provider settings evidence: %s\n' "$output"
 
 # ─── Desktop Bridge (codex-inspired JSON-RPC helper) ───
 

@@ -12,9 +12,10 @@ use crate::capability::browser_source::BrowserCapabilitySource;
 use crate::config::backup::ConfigBackup;
 use crate::config::live_apply::{
     apply_live_sections_without_terminal, browser_changed_targets, browser_landed,
-    sandbox_selection_changed, submit_sandbox_live, submit_terminal_live, terminal_landed,
-    SandboxLiveApply, TerminalLiveApply, BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET,
-    SANDBOX_TARGET, TERMINAL_TARGET,
+    reconcile_mcp_expose, sandbox_selection_changed, submit_sandbox_live, submit_terminal_live,
+    submit_voice_live, terminal_landed, voice_landed, SandboxLiveApply, TerminalLiveApply,
+    BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET, MCP_EXPOSE_TARGET, MCP_PROVIDER_TARGET,
+    SANDBOX_TARGET, TERMINAL_TARGET, VOICE_ENABLE_TARGET,
 };
 use crate::config::reload_impact::{dotted_prefix_matches, live_target_for};
 use crate::config::schema::generate_config_schema;
@@ -22,6 +23,7 @@ use crate::config::{Config, TerminalConfig};
 use crate::error::{AlephError, Result};
 use crate::gateway::browser_provider::{BrowserProviderApply, BrowserProviderDesired};
 use crate::gateway::event_bus::GatewayEventBus;
+use crate::gateway::mcp_provider::{McpProviderRuntime, PendingProviderPolicy, ProviderReceipt};
 use crate::providers::model_catalog::discovery_authority;
 use crate::sync_primitives::Arc;
 use serde::{Deserialize, Serialize};
@@ -191,6 +193,7 @@ pub struct ConfigPatcher {
     /// Existing terminal source; wiring this context does not initialize it.
     terminal_source: Option<Arc<crate::capability::tool_adapters::TerminalCapabilitySource>>,
     browser_source: Option<Arc<BrowserCapabilitySource>>,
+    mcp_provider: Option<McpProviderRuntime>,
     subagents: Option<Arc<crate::gateway::subagents::SubagentsCapability>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
     sandbox_owner: Option<Arc<crate::sandbox::provider::SandboxProvider>>,
@@ -209,6 +212,7 @@ impl ConfigPatcher {
             event_bus: None,
             terminal_source: None,
             browser_source: None,
+            mcp_provider: None,
             subagents: None,
             memory_runtime: None,
             sandbox_owner: None,
@@ -247,6 +251,12 @@ impl ConfigPatcher {
     #[must_use]
     pub fn with_browser_capability_source(mut self, source: Arc<BrowserCapabilitySource>) -> Self {
         self.browser_source = Some(source);
+        self
+    }
+
+    #[must_use]
+    pub fn with_mcp_provider(mut self, provider: McpProviderRuntime) -> Self {
+        self.mcp_provider = Some(provider);
         self
     }
 
@@ -356,7 +366,7 @@ impl ConfigPatcher {
         after: &Config,
         retry_terminal_intent: bool,
     ) -> Option<TerminalLiveApply> {
-        use crate::capability::group::{TerminalRefresh, assignment};
+        use crate::capability::group::{assignment, TerminalRefresh};
         use crate::config::GroupMember;
 
         if let Some(runtime) = &self.group_runtime {
@@ -403,7 +413,7 @@ impl ConfigPatcher {
         applied: &mut Vec<&'static str>,
         warnings: &mut Vec<String>,
     ) {
-        use crate::config::live_apply::{SKILLS_PROVIDER_TARGET, reconcile_skills_provider};
+        use crate::config::live_apply::{reconcile_skills_provider, SKILLS_PROVIDER_TARGET};
         if !dotted_prefix_matches(path, SKILLS_PROVIDER_TARGET)
             && !dotted_prefix_matches(SKILLS_PROVIDER_TARGET, path)
         {
@@ -673,21 +683,28 @@ impl ConfigPatcher {
         // sections (e.g. embedding providers). By re-applying the patch on the
         // latest config, we only mutate the targeted section and preserve
         // concurrent changes to other sections.
-        let (terminal, browser, browser_targets, sandbox) = self
+        let (terminal, browser, browser_targets, sandbox, mcp, expose_applied) = self
             .commit_patch(&request, &top_section, retry_terminal_intent, secrets)
             .await?;
 
         let terminal_path = dotted_prefix_matches(TERMINAL_TARGET, &request.path);
-        let mut live_applied = {
+        let (mut live_applied, voice) = {
             let cfg = self.config.read().await;
-            let mut applied = apply_live_sections_without_terminal(&cfg, &[top_section.as_str()]);
+            let mut applied = if top_section == "mcp_server" {
+                Vec::new()
+            } else {
+                apply_live_sections_without_terminal(&cfg, &[top_section.as_str()])
+            };
             // Other terminal settings are read from the committed config. They
             // do not request a new process or resolution of the on-disk selector.
             if terminal.is_none() && terminal_path && self.terminal_settings_available(&cfg) {
                 applied.push(TERMINAL_TARGET);
             }
-            applied
+            (applied, submit_voice_live(&cfg, &[request.path.as_str()]))
         };
+        if voice_landed(voice).await {
+            live_applied.push(VOICE_ENABLE_TARGET);
+        }
         if let Some(apply) = terminal {
             if terminal_landed(apply).await {
                 live_applied.push(TERMINAL_TARGET);
@@ -695,6 +712,10 @@ impl ConfigPatcher {
         }
 
         browser_landed(browser, browser_targets, &mut live_applied, &mut warnings).await;
+        mcp_provider_landed(mcp, &mut live_applied, &mut warnings).await;
+        if expose_applied {
+            live_applied.push(MCP_EXPOSE_TARGET);
+        }
         if top_section == "execution" {
             self.apply_subagents(&mut live_applied, &mut warnings).await;
         }
@@ -773,6 +794,8 @@ impl ConfigPatcher {
         Option<BrowserProviderApply>,
         Vec<&'static str>,
         Option<SandboxLiveApply>,
+        Option<tokio::sync::oneshot::Receiver<ProviderReceipt>>,
+        bool,
     )> {
         let mut config = self.config.write().await;
 
@@ -807,12 +830,14 @@ impl ConfigPatcher {
         } else {
             self.prepare_browser_intent(&final_config)?
         };
+        let mcp = self.prepare_mcp_policy(&config, &final_config).await?;
+        self.check_conflict().await?;
         // Commit to disk first; only swap in-memory on success. If the
         // save fails, restore the previous live config so the in-memory
         // state never diverges from what is on disk.
         if latest_json == re_patched && secrets.is_some() {
             Self::install_channel_patch_secrets(&mut config, &request.path, secrets)?;
-            return Ok((None, None, browser_targets, None));
+            return Ok((None, None, browser_targets, None, None, false));
         }
         let previous = config.clone();
         *config = final_config;
@@ -822,6 +847,10 @@ impl ConfigPatcher {
         }
         config.inherit_feishu_intent(&previous);
         discovery_authority::config_replaced(&previous, &config);
+        let expose_applied = (dotted_prefix_matches(&request.path, MCP_EXPOSE_TARGET)
+            || dotted_prefix_matches(MCP_EXPOSE_TARGET, &request.path))
+            && reconcile_mcp_expose(&config);
+        let mcp = mcp.map(PendingProviderPolicy::submit);
         Self::install_channel_patch_secrets(&mut config, &request.path, secrets)?;
         // Apply terminal changes before readers can observe the committed settings.
         let terminal =
@@ -830,7 +859,14 @@ impl ConfigPatcher {
         let sandbox = sandbox_selection_changed(&previous.sandbox, &config.sandbox)
             .then(|| submit_sandbox_live(&config.sandbox, self.sandbox_owner.as_ref()));
         self.record_mtime();
-        Ok((terminal, browser, browser_targets, sandbox))
+        Ok((
+            terminal,
+            browser,
+            browser_targets,
+            sandbox,
+            mcp,
+            expose_applied,
+        ))
     }
 
     fn apply_terminal_change(
@@ -855,6 +891,22 @@ impl ConfigPatcher {
             source.manager().is_some()
         });
         Some(TerminalLiveApply::immediate(mounted || !after.enabled))
+    }
+
+    async fn prepare_mcp_policy(
+        &self,
+        previous: &Config,
+        candidate: &Config,
+    ) -> Result<Option<PendingProviderPolicy>> {
+        let desired = candidate.effective_mcp_provider_policy();
+        match &self.mcp_provider {
+            Some(provider) if desired != previous.effective_mcp_provider_policy() => provider
+                .reserve_policy(desired)
+                .await
+                .map(Some)
+                .map_err(|error| AlephError::invalid_config(error.to_string())),
+            _ => Ok(None),
+        }
     }
 
     fn prepare_browser_intent(&self, config: &Config) -> Result<Option<BrowserProviderDesired>> {
@@ -918,7 +970,7 @@ impl ConfigPatcher {
         applied: &mut Vec<&'static str>,
         warnings: &mut Vec<String>,
     ) {
-        use crate::config::live_apply::{COMPUTER_USE_TARGET, reconcile_computer_use};
+        use crate::config::live_apply::{reconcile_computer_use, COMPUTER_USE_TARGET};
         if !dotted_prefix_matches(path, COMPUTER_USE_TARGET)
             && !dotted_prefix_matches(COMPUTER_USE_TARGET, path)
         {
@@ -1161,7 +1213,17 @@ impl ConfigPatcher {
         // 7. Commit to disk first; swap in-memory only on success. The
         //    boot-only offline installation remains disk-owned at save; an
         //    operator's edit does not change the running adapter.
-        let (terminal, terminal_settings_changed, browser, browser_targets, sandbox) = {
+        let (
+            terminal,
+            terminal_settings_changed,
+            browser,
+            browser_targets,
+            sandbox,
+            mcp_changed,
+            mcp,
+            expose_changed,
+            expose_applied,
+        ) = {
             let mut config = self.config.write().await;
             self.check_conflict().await?;
             restored.desktop.offline_stt = config.desktop.offline_stt.clone();
@@ -1181,6 +1243,10 @@ impl ConfigPatcher {
             } else {
                 self.prepare_browser_intent(&restored)?
             };
+            let mcp_changed =
+                config.effective_mcp_provider_policy() != restored.effective_mcp_provider_policy();
+            let mcp = self.prepare_mcp_policy(&config, &restored).await?;
+            self.check_conflict().await?;
             let previous = config.clone();
             *config = restored;
             if let Err(e) = config.save_to_file(&self.config_path) {
@@ -1192,16 +1258,23 @@ impl ConfigPatcher {
             let terminal_settings_changed =
                 previous.effective_terminal() != config.effective_terminal();
             let terminal = self.apply_group_and_terminal_change(&previous, &config, false);
+            let expose_changed = previous.mcp_server.expose != config.mcp_server.expose;
+            let expose_applied = expose_changed && reconcile_mcp_expose(&config);
             let browser = browser.map(|desired| self.submit_browser_intent(desired));
             let sandbox = sandbox_selection_changed(&previous.sandbox, &config.sandbox)
                 .then(|| submit_sandbox_live(&config.sandbox, self.sandbox_owner.as_ref()));
             self.record_mtime();
+            let mcp = mcp.map(PendingProviderPolicy::submit);
             (
                 terminal,
                 terminal_settings_changed,
                 browser,
                 browser_targets,
                 sandbox,
+                mcp_changed,
+                mcp,
+                expose_changed,
+                expose_applied,
             )
         };
 
@@ -1221,7 +1294,8 @@ impl ConfigPatcher {
             if sandbox.is_none() {
                 live_targets.retain(|target| *target != SANDBOX_TARGET);
             }
-            let mut live_applied = {
+            live_targets.retain(|target| *target != MCP_EXPOSE_TARGET);
+            let (mut live_applied, voice) = {
                 let cfg = self.config.read().await;
                 let mut applied = apply_live_sections_without_terminal(&cfg, &live_targets);
                 if terminal.is_none()
@@ -1230,8 +1304,11 @@ impl ConfigPatcher {
                 {
                     applied.push(TERMINAL_TARGET);
                 }
-                applied
+                (applied, submit_voice_live(&cfg, &live_targets))
             };
+            if voice_landed(voice).await {
+                live_applied.push(VOICE_ENABLE_TARGET);
+            }
             if let Some(apply) = terminal {
                 if terminal_landed(apply).await {
                     live_applied.push(TERMINAL_TARGET);
@@ -1242,6 +1319,16 @@ impl ConfigPatcher {
                     || browser_targets.contains(target)
             });
             browser_landed(browser, browser_targets, &mut live_applied, &mut warnings).await;
+            if !mcp_changed {
+                live_targets.retain(|target| *target != MCP_PROVIDER_TARGET);
+            }
+            mcp_provider_landed(mcp, &mut live_applied, &mut warnings).await;
+            if expose_changed {
+                live_targets.push(MCP_EXPOSE_TARGET);
+                if expose_applied {
+                    live_applied.push(MCP_EXPOSE_TARGET);
+                }
+            }
             self.apply_subagents(&mut live_applied, &mut warnings).await;
             self.apply_skills_provider("skills", &mut live_applied, &mut warnings)
                 .await;
@@ -1293,6 +1380,27 @@ impl ConfigPatcher {
 // =============================================================================
 // Helper Functions (pub(crate) for use by RPC handlers)
 // =============================================================================
+
+async fn mcp_provider_landed(
+    apply: Option<tokio::sync::oneshot::Receiver<ProviderReceipt>>,
+    live_applied: &mut Vec<&'static str>,
+    warnings: &mut Vec<String>,
+) {
+    let Some(apply) = apply else { return };
+    match apply.await {
+        Ok(receipt) if receipt.applied && receipt.error.is_none() => {
+            live_applied.push(MCP_PROVIDER_TARGET);
+        }
+        Ok(receipt) => warnings.push(format!(
+            "MCP policy persisted, runtime state is {:?}: {}",
+            receipt.snapshot.state,
+            receipt
+                .error
+                .map_or_else(|| "intent was rejected".into(), |error| error.to_string()),
+        )),
+        Err(_) => warnings.push("MCP policy persisted, supervisor receipt was lost".into()),
+    }
+}
 
 /// Provisioning a host executable is not part of remote config mutation.
 /// Compare the complete typed field so a patch of an ancestor cannot bypass it.
@@ -1772,8 +1880,8 @@ mod tests {
     // Integration tests — full ConfigPatcher pipeline
     // =========================================================================
 
-    use crate::config::Config;
     use crate::config::backup::ConfigBackup;
+    use crate::config::Config;
     use crate::sync_primitives::Arc;
     use tempfile::TempDir;
 
@@ -2010,12 +2118,10 @@ mod tests {
             dry_run: false,
         };
         let before = std::fs::read(&config_path).unwrap();
-        assert!(
-            patcher
-                .apply(patch(json!({"provider_revision": "missing"})))
-                .await
-                .is_err()
-        );
+        assert!(patcher
+            .apply(patch(json!({"provider_revision": "missing"})))
+            .await
+            .is_err());
         assert_eq!(std::fs::read(&config_path).unwrap(), before);
         assert_eq!(runtime.snapshot().state, ProviderState::Cold);
         assert_eq!(runtime.snapshot().generation, 0);
@@ -2027,19 +2133,15 @@ mod tests {
         assert_eq!(result.live_applied, vec![BROWSER_POLICY_TARGET]);
         assert_eq!(runtime.snapshot().state, ProviderState::Disabled);
         assert_eq!(runtime.snapshot().generation, 0);
-        assert!(
-            std::fs::read_to_string(&config_path)
-                .unwrap()
-                .contains("enabled = false")
-        );
-        assert!(
-            patcher
-                .apply(patch(json!({"enabled": false})))
-                .await
-                .unwrap()
-                .live_applied
-                .is_empty()
-        );
+        assert!(std::fs::read_to_string(&config_path)
+            .unwrap()
+            .contains("enabled = false"));
+        assert!(patcher
+            .apply(patch(json!({"enabled": false})))
+            .await
+            .unwrap()
+            .live_applied
+            .is_empty());
 
         let result = patcher.rollback(None, false).await.unwrap();
         assert!(result.live_applied.contains(&BROWSER_POLICY_TARGET));
@@ -2115,12 +2217,10 @@ mod tests {
         let result = patcher.apply(request()).await.unwrap();
         assert!(result.success);
         assert!(!result.live_applied.contains(&"policies.computer_use"));
-        assert!(
-            result
-                .warnings
-                .iter()
-                .any(|warning| warning.contains("Computer Use"))
-        );
+        assert!(result
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Computer Use")));
         assert_eq!(
             Config::load_from_file(&path)
                 .unwrap()
@@ -2133,12 +2233,10 @@ mod tests {
         let retry = patcher.apply(request()).await.unwrap();
         assert!(retry.diff.is_empty());
         assert!(!retry.live_applied.contains(&"policies.computer_use"));
-        assert!(
-            retry
-                .warnings
-                .iter()
-                .any(|warning| warning.contains("Computer Use"))
-        );
+        assert!(retry
+            .warnings
+            .iter()
+            .any(|warning| warning.contains("Computer Use")));
     }
 
     #[tokio::test]
@@ -2227,18 +2325,14 @@ mod tests {
         patcher.backup.create_snapshot(&previous_file).unwrap();
 
         let preview = patcher.rollback(None, true).await.unwrap();
-        assert!(
-            preview
-                .diff
-                .iter()
-                .any(|entry| entry.path == "desktop.allow_global_pointer")
-        );
-        assert!(
-            preview
-                .diff
-                .iter()
-                .all(|entry| !entry.path.starts_with("desktop.offline_stt"))
-        );
+        assert!(preview
+            .diff
+            .iter()
+            .any(|entry| entry.path == "desktop.allow_global_pointer"));
+        assert!(preview
+            .diff
+            .iter()
+            .all(|entry| !entry.path.starts_with("desktop.offline_stt")));
         patcher.rollback(None, false).await.unwrap();
         let desktop = Config::load_from_file(&config_path).unwrap().desktop;
         assert!(desktop.allow_global_pointer);
@@ -2261,18 +2355,14 @@ mod tests {
         *patcher.config.write().await = running;
 
         let preview = patcher.rollback(None, true).await.unwrap();
-        assert!(
-            preview
-                .diff
-                .iter()
-                .any(|entry| entry.path == "desktop.allow_global_pointer")
-        );
-        assert!(
-            preview
-                .diff
-                .iter()
-                .all(|entry| !entry.path.starts_with("desktop.offline_stt"))
-        );
+        assert!(preview
+            .diff
+            .iter()
+            .any(|entry| entry.path == "desktop.allow_global_pointer"));
+        assert!(preview
+            .diff
+            .iter()
+            .all(|entry| !entry.path.starts_with("desktop.offline_stt")));
         patcher.rollback(None, false).await.unwrap();
         let desktop = Config::load_from_file(&config_path).unwrap().desktop;
         assert!(desktop.allow_global_pointer);
@@ -2295,18 +2385,14 @@ mod tests {
         let snapshot = patcher.backup.create_snapshot(&previous_file).unwrap();
 
         let preview = patcher.rollback(None, true).await.unwrap();
-        assert!(
-            preview
-                .diff
-                .iter()
-                .any(|entry| entry.path == "desktop.allow_global_pointer")
-        );
-        assert!(
-            preview
-                .diff
-                .iter()
-                .all(|entry| !entry.path.starts_with("desktop.offline_stt"))
-        );
+        assert!(preview
+            .diff
+            .iter()
+            .any(|entry| entry.path == "desktop.allow_global_pointer"));
+        assert!(preview
+            .diff
+            .iter()
+            .all(|entry| !entry.path.starts_with("desktop.offline_stt")));
         patcher.rollback(None, false).await.unwrap();
         let desktop = Config::load_from_file(&config_path).unwrap().desktop;
         assert!(desktop.allow_global_pointer);

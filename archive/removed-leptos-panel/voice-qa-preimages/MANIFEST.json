@@ -1,0 +1,44 @@
+{
+  "manifest_version": 1,
+  "files": [
+    {
+      "path": "qa/nsh_voice/README.md",
+      "source_commit": "f9b5b0ce5ffad52f1e408bb0fb93881a33899107",
+      "source_tree": "0c4c59ba3a9a7360cf19235b7e0efba5328bd2f8",
+      "git_mode": "100644",
+      "git_blob": "2f1866f7a1e1e4c5bb65352f9c22d640613ddd83",
+      "size": 24686,
+      "removal_slice": "voice-qa-retirement",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/nsh_voice/run.py",
+      "sha256": "3a8491adfdafb442cc5bca5b47613b68bc39525393bc95371e9a36c5f0679dc5"
+    },
+    {
+      "path": "qa/nsh_voice/run.py",
+      "source_commit": "f9b5b0ce5ffad52f1e408bb0fb93881a33899107",
+      "source_tree": "0c4c59ba3a9a7360cf19235b7e0efba5328bd2f8",
+      "git_mode": "100644",
+      "git_blob": "ef58eb0a5a468f987564fde21d7f5340cfba9ef6",
+      "size": 18486,
+      "removal_slice": "voice-qa-retirement",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/nsh_voice/run.py",
+      "sha256": "3f45babd62c632fafedd7e9940e105657f15f8a3561b9ac79e9c26ba38c6a8f0"
+    },
+    {
+      "path": "qa/nsh_voice/web.cjs",
+      "source_commit": "f9b5b0ce5ffad52f1e408bb0fb93881a33899107",
+      "source_tree": "0c4c59ba3a9a7360cf19235b7e0efba5328bd2f8",
+      "git_mode": "100644",
+      "git_blob": "03c662108c8f1418de8f6d303fe109c9f464968d",
+      "size": 37940,
+      "removal_slice": "voice-qa-retirement",
+      "disposition": "preimage",
+      "archive": "aleph-leptos-panel-pre-removal.tar.gz",
+      "replacement": "qa/nsh_voice/run.py",
+      "sha256": "d2a869a0c65dbdba3cdce7d99a90175ac6e282690101614e699f494508be6ee7"
+    }
+  ]
+}

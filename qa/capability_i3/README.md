@@ -17,7 +17,7 @@ The following is a future execution interface, **not an instruction to run it un
 以下仅描述未来接口，**不是要求在 Task7 code-only 授权中执行**。使用绝对路径及已存在的证据父目录。父目录可能存放构建 target；探针只创建新子目录，不删除父目录或旧证据。
 
 ```sh
-python3 /Volumes/TBU4/Workspace/Aleph/qa/capability_i3/probe.py \
+python3 qa/capability_i3/probe.py \
   --binary /absolute/path/to/approved/aleph-server \
   --sha256 APPROVED_64_HEX_DIGEST \
   --panel-output /absolute/path/to/approved/panel-output \
@@ -33,9 +33,9 @@ Requirements / 前置条件：
 
 ## Isolation and evidence / 隔离与证据
 
-The probe starts its private copy with the real root flags `--config`, `--bind 127.0.0.1`, `--port`, `--webchat-dir`, followed by `start`. It uses a fresh HOME/ALEPH_HOME, a small environment allowlist, disabled background integrations, a loopback synthetic model provider and an obviously fake API key. It checks the private `.ipc-endpoint.json` PID against its own `Popen.pid` and verifies the loopback URL/port before WebSocket connection; it does not borrow a developer daemon.
+The probe starts its private copy with the real root flags `--config`, `--bind 127.0.0.1`, and `--port`, followed by `start`. It uses a fresh HOME/ALEPH_HOME, a small environment allowlist, disabled background integrations, a loopback synthetic model provider and an obviously fake API key. It checks the private `.ipc-endpoint.json` PID against its own `Popen.pid` and verifies the loopback URL/port before WebSocket connection; it does not borrow a developer daemon.
 
-探针使用真实根参数启动私有副本：`--config`、`--bind 127.0.0.1`、`--port`、`--webchat-dir`、`start`。使用全新 HOME/ALEPH_HOME、环境白名单、关闭后台集成、回环假模型及明显假 key。连接前核对私有 `.ipc-endpoint.json` 的 PID 与自有 `Popen.pid`、回环 URL/端口，不借用开发者 daemon。
+探针使用真实根参数启动私有副本：`--config`、`--bind 127.0.0.1`、`--port`、`start`。使用全新 HOME/ALEPH_HOME、环境白名单、关闭后台集成、回环假模型及明显假 key。连接前核对私有 `.ipc-endpoint.json` 的 PID 与自有 `Popen.pid`、回环 URL/端口，不借用开发者 daemon。
 
 Only processes it launches are signalled. The ordinary signal drain has a 45-second guard; failure is recorded and only still-running owned processes are terminated/killed in cleanup. The probe never kills a PID discovered from a port or an unrelated endpoint. It leaves its fresh artifact directory for inspection.
 

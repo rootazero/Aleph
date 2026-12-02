@@ -6,8 +6,9 @@
 
 ## Server 架构概览
 
-Aleph Server 是一个自包含的 Rust 二进制程序（`aleph`），包含：
-- **Gateway + Control Plane**: HTTP/WebSocket 统一服务 - 端口 18790（WebSocket 路径 `/ws`，Control Plane UI 路径 `/cp`）
+`aleph-server` 是自包含的 Rust 服务，默认在 `18790` 提供 Gateway HTTP/WebSocket，保留客户端 `/ws`，并可打包 `/v1/panel/` 的 NSH Web 界面。/ The Rust `aleph-server` binary provides the Gateway on `18790`, including client `/ws` and the optional bundled NSH Panel at `/v1/panel/`.
+
+核心服务 / Core services
 - **Agent Loop**: AI 代理执行引擎
 - **Tool System**: 工具调用和执行
 - **Memory System**: 向量数据库和事实存储
@@ -16,16 +17,12 @@ Aleph Server 是一个自包含的 Rust 二进制程序（`aleph`），包含：
 
 ### 1. 依赖安装
 
-```bash
-# Rust 工具链
-rustup default stable
+使用仓库锁定的 Rust 工具链。构建 Web Panel 时，按发行工作流安装 NSH 0.7.2 和与 `Cargo.lock` 一致的 `wasm-bindgen-cli`。
+
+Use the repository's pinned Rust toolchain. For Web Panel builds, install NSH 0.7.2 and the `wasm-bindgen-cli` version selected by `Cargo.lock`, as shown in the [release workflow](../../.github/workflows/aleph-app-release.yml).
+
+```sh
 rustup target add wasm32-unknown-unknown
-
-# WASM 工具
-cargo install wasm-bindgen-cli
-
-# 可选：Trunk (用于 UI 开发)
-cargo install trunk
 ```
 
 ### 2. 环境变量配置
@@ -94,112 +91,20 @@ cargo run --bin aleph-server
 tail -f ~/.aleph/aleph.log  # 如果使用 --daemon
 ```
 
-## Control Plane UI 开发流程
+## NSH Panel 开发流程 / NSH Panel development
 
-Control Plane UI 是嵌入在 Server 二进制中的 Web 管理界面，使用 Leptos (WASM) 构建。
+从仓库根目录运行 `just panel-tsx-test`。随二进制打包时，先用 `just panel-tsx-stage` 生成并暂存 NSH Web，然后构建带 `bundled-web-panel` 的 Core。`just build` 和桌面发行构建会调用暂存步骤。
 
-### UI 开发环境构建
+Run `just panel-tsx-test` from the repository root. To bundle the Web Panel, stage the NSH package with `just panel-tsx-stage` before compiling Core with `bundled-web-panel`. The standard `just build` and desktop release builds include staging.
 
-```bash
-# 1. 构建 WASM 库
-cd apps/panel
-cargo build --lib --target wasm32-unknown-unknown --release
-
-# 2. 生成 JS 绑定
-wasm-bindgen --target web \
-  --out-dir dist \
-  --out-name aleph-panel \
-  "$(git rev-parse --show-toplevel)/target/wasm32-unknown-unknown/release/aleph_panel.wasm"
-
-# 3. 编译 Tailwind CSS
-npm run build:css  # 编译 styles/tailwind.css -> dist/tailwind.css
-
-# 4. 更新 index.html（确保引用正确的文件名）
-# 编辑 dist/index.html，引用：
-# - /aleph-panel.js
-# - /aleph-panel_bg.wasm
-# - /tailwind.css
-
-# 5. 构建 Server（会自动嵌入 dist/ 中的资源）
-cd ../../..
-cargo build --bin aleph-server
+```sh
+just panel-tsx-stage
+cargo build --locked --release --bin aleph-server --features bundled-web-panel
 ```
 
-### UI 快速重建
+Core 从 `target/nsh-web-panel/` 嵌入发行资源。浏览器使用 `/v1/panel/`。该入口通过 HTTPS 或显式绑定的本机明文回环提供服务。`panel_web_root` 与 `panel_web_preview_bookmarks` 控制相应的别名；关闭时相应别名返回 404。
 
-```bash
-# 修改 Leptos 代码后：
-cd apps/panel && \
-cargo build --lib --target wasm32-unknown-unknown --release && \
-wasm-bindgen --target web --out-dir dist --out-name aleph-panel \
-  "$(git rev-parse --show-toplevel)/target/wasm32-unknown-unknown/release/aleph_panel.wasm" && \
-npm run build:css && \
-cd ../../.. && \
-cargo build --bin aleph-server
-```
-
-### 资源嵌入机制
-
-Control Plane UI 使用 `rust-embed` 在**编译时**嵌入资源：
-
-```rust
-#[derive(RustEmbed)]
-#[folder = "apps/panel/dist/"]
-pub struct ControlPlaneAssets;
-```
-
-**关键特性**：
-- 编译时嵌入：所有 HTML/CSS/JS/WASM 文件打包进二进制
-- 单文件分发：只需分发 `aleph` 可执行文件
-- 零运行时依赖：不需要额外的静态文件目录
-- 自动跳过构建：如果 `dist/` 存在，`build.rs` 会跳过 UI 构建
-
-### WASM 初始化机制
-
-**重要**: Control Plane 使用库目标（lib）而非二进制目标（bin）构建 WASM。初始化代码在 `lib.rs` 中：
-
-```rust
-use wasm_bindgen::prelude::*;
-
-#[wasm_bindgen(start)]
-pub fn main() {
-    use leptos::prelude::*;
-    console_error_panic_hook::set_once();
-    mount_to_body(app::App);
-}
-```
-
-**说明**：
-- `#[wasm_bindgen(start)]` 使函数在 WASM 模块加载时自动执行
-- 无需在 HTML 中手动调用初始化函数
-- `main.rs` 不会被编译（因为没有二进制目标）
-- 所有初始化逻辑必须在 `lib.rs` 中
-
-### Tailwind CSS 编译
-
-Control Plane UI 使用 Tailwind CSS v3 进行样式管理，CSS 在构建时编译并嵌入二进制：
-
-```bash
-# 安装依赖（首次）
-cd apps/panel
-npm install
-
-# 编译 CSS
-npm run build:css
-
-# 输出：dist/tailwind.css (约 40KB minified)
-```
-
-**配置文件**：
-- `tailwind.config.js`: 配置内容扫描路径（Rust 源文件 + HTML）
-- `styles/tailwind.css`: 源 CSS 文件（包含 @tailwind 指令）
-- `interfaces/webchat/dist/tailwind.css`: 编译后的 CSS（嵌入到二进制）
-
-**关键特性**：
-- 本地编译：无需 CDN，完全离线可用
-- 自动扫描：从 Rust 源文件中提取 Tailwind 类名
-- 生产优化：minified，仅包含使用的类
-- 嵌入二进制：通过 rust-embed 打包进可执行文件
+Core embeds release assets from `target/nsh-web-panel/`. Open `/v1/panel/` over HTTPS or an explicitly bound plaintext loopback listener. The `panel_web_root` and `panel_web_preview_bookmarks` options gate their respective aliases. Disabled aliases return 404. See the [Panel entry and release contract](DESKTOP_SHELL.md) and [Leptos retirement archive](../../archive/removed-leptos-panel/README.md).
 
 ### Desktop host / 桌面宿主
 
@@ -224,16 +129,15 @@ is for headless / development use.
 # 确保所有测试通过
 cargo test --workspace
 
-# 确保 UI 已构建（如果需要）
-ls apps/panel/dist/
-# 应包含：index.html, aleph-panel.js, aleph-panel_bg.wasm, tailwind.css
+# Stage NSH before a bundled Web Panel build.
+just panel-tsx-stage
 ```
 
 ### 2. 构建 Release 版本
 
 ```bash
-# 构建 Release（所有功能始终编译）
-cargo build --bin aleph-server --release
+# Build the release Core with the staged NSH Web Panel.
+cargo build --locked --release --bin aleph-server --features bundled-web-panel
 
 # 查看二进制大小
 ls -lh target/release/aleph-server
@@ -245,8 +149,8 @@ ls -lh target/release/aleph-server
 # 验证二进制可执行
 ./target/release/aleph-server --version
 
-# 验证嵌入的资源
-strings target/release/aleph-server | grep "index.html"
+# Smoke-test a running bundled Core over its private loopback listener.
+curl --fail --show-error http://127.0.0.1:18790/v1/panel/
 
 # 测试运行
 ./target/release/aleph-server --help
@@ -385,28 +289,11 @@ sudo systemctl status aleph
 
 ## 故障排查
 
-### Control Plane UI 问题
+### NSH Panel 问题 / NSH Panel troubleshooting
 
-**问题：Trunk 构建失败**
-```bash
-# 解决方案：使用 wasm-bindgen 手动构建（见上文）
-# Trunk 在工作区环境中可能遇到目标识别问题
-```
+打包含 Web 界面的 Core 前，检查 `just panel-tsx-stage` 成功并生成 `target/nsh-web-panel/index.html`。出现 404 时，确认 Core 包含 `bundled-web-panel` 或设置了显式资源目录，再核对请求的入口与 HTTPS 或回环监听配置。
 
-**问题：路由显示 404**
-```bash
-# 原因：WASM 中的路由基础路径配置错误
-# 解决方案：确保 Leptos Router 使用根路径 "/"
-# 检查 index.html 中的资源路径是否为绝对路径
-```
-
-**问题：Server 构建时 UI 构建失败**
-```bash
-# build.rs 已配置为优雅降级：
-# - 如果 dist/ 存在 → 跳过构建
-# - 如果 Trunk 失败 → 警告但不中断 Server 构建
-# Server 可以独立运行，UI 为可选功能
-```
+Before bundling the UI, check that `just panel-tsx-stage` produced `target/nsh-web-panel/index.html`. For a 404, check the `bundled-web-panel` feature or configured asset directory, the requested entry, and the HTTPS or loopback listener.
 
 ### Server 运行问题
 
