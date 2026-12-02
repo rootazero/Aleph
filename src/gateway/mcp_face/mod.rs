@@ -19,15 +19,19 @@ use crate::capability::backend::TOOL_NAMESPACE;
 use crate::capability::descriptor::CapabilityId;
 use crate::capability::facade::Cursor;
 use crate::capability::{CapabilitySlot, MissingSemantics, SlotStatus};
+use crate::config::types::policies::{
+    effective_permission, DeclaredFacts, ExecTier, ToolFacts, ToolPermissionsConfig,
+};
 use crate::executor::ToolRegistry;
 use crate::extension::plugin_target::PluginAccess;
 use crate::extension::visibility::VisibilityCtx;
+use crate::extension::PermissionAction;
 use crate::mcp::protocol::{ToolAnnotations, ToolCallResult, ToolDefinition, ToolResultContent};
 use crate::mcp::McpManagerHandle;
 use crate::session::events::ToolOutput;
 use crate::sync_primitives::Arc;
 use crate::tool_metadata::{ToolHealthCache, UnifiedTool};
-use crate::tools::service::{ToolError, ToolService};
+use crate::tools::service::{ToolError, ToolService, ToolSource};
 
 pub mod auth;
 pub mod config;
@@ -283,11 +287,22 @@ impl McpFace {
             })
     }
 
-    fn visible_servers(visibility: VisibilityCtx) -> crate::tools::handlers::McpServerFilter {
-        crate::gateway::execution_engine::tool_service_builder::visible_mcp_servers(
-            visibility,
+    fn visible_servers(
+        &self,
+        visibility: VisibilityCtx,
+    ) -> crate::tools::handlers::McpServerFilter {
+        let visible = crate::gateway::execution_engine::tool_service_builder::visible_mcp_servers(
+            visibility.clone(),
             crate::extension::try_extension_manager().cloned(),
-        )
+        );
+        let manager = self.mcp_manager.clone();
+        let access = PluginAccess::Scoped(visibility);
+        Arc::new(move |id| {
+            visible(id)
+                && manager
+                    .as_ref()
+                    .is_some_and(|manager| manager.server_in_scope(id, &access))
+        })
     }
 
     /// Inbound sessions carry no authorized project root.
@@ -295,11 +310,27 @@ impl McpFace {
         VisibilityCtx::default()
     }
 
-    async fn prepare_discovery(&self, requested: Option<&str>) {
-        use crate::config::types::policies::{effective_permission, ToolFacts};
-        use crate::extension::PermissionAction;
-        use crate::tools::service::ToolSource;
+    async fn tool_policy(&self, caller: &McpCaller) -> (ExecTier, Option<ToolPermissionsConfig>) {
+        let (global_tier, permissions) = match &self.app_config {
+            Some(config) => {
+                let config = config.read().await;
+                (
+                    config.policies.exec_tier,
+                    Some(config.policies.tool_permissions.clone()),
+                )
+            }
+            None => Default::default(),
+        };
+        let tier = crate::gateway::execution_engine::resolve_exec_tier(
+            global_tier,
+            None,
+            None,
+            Some(caller.role),
+        );
+        (tier, permissions)
+    }
 
+    async fn prepare_discovery(&self, caller: &McpCaller, requested: Option<&str>) {
         let (Some(manager), Some(host), Some((registry, _))) = (
             self.mcp_manager.as_ref(),
             self.canonical_host.as_ref(),
@@ -316,34 +347,32 @@ impl McpFace {
         }
 
         let visibility = Self::visibility();
-        let visible = Self::visible_servers(visibility.clone());
+        let visible = self.visible_servers(visibility.clone());
         let access = PluginAccess::Scoped(visibility);
         let deadline = Instant::now() + DISCOVERY_TIMEOUT;
         let prepare = async {
-            let permissions = match &self.app_config {
-                Some(config) => Some(config.read().await.policies.tool_permissions.clone()),
-                None => None,
-            };
+            let (tier, permissions) = self.tool_policy(caller).await;
             let expose = self.expose();
+            let entries = registry.entries_snapshot();
             let names: Vec<_> = expose
                 .iter()
                 .filter(|name| requested.is_none_or(|requested| requested == name.as_str()))
                 .filter(|name| {
-                    // Apply denials that are already determined by name. The scoped
-                    // service checks tier and capability facts against live descriptors.
-                    effective_permission(
+                    discovery_allowed(
+                        name,
+                        entries
+                            .get(name.as_str())
+                            .map(|entry| entry.descriptor.as_ref()),
+                        tier,
                         permissions.as_ref(),
-                        None,
-                        ToolFacts::for_tool(name, None),
-                    ) != PermissionAction::Deny
+                    )
                 })
                 .collect();
-            let entries = registry.entries_snapshot();
             let servers = if names
                 .iter()
                 .any(|name| !entries.contains_key(name.as_str()))
             {
-                manager.list_servers().await?
+                manager.scoped_server_ids(&access)
             } else {
                 Vec::new()
             };
@@ -360,10 +389,7 @@ impl McpFace {
                     },
                     None => unique_server_for_tool(
                         name,
-                        servers
-                            .iter()
-                            .map(|server| server.id.as_str())
-                            .filter(|id| visible(id)),
+                        servers.iter().map(String::as_str).filter(|id| visible(id)),
                     ),
                 })
                 .collect();
@@ -399,7 +425,16 @@ impl McpFace {
         BTreeSet<String>,
     ) {
         let expose = self.expose();
-        let visible = Self::visible_servers(Self::visibility());
+        let visibility = Self::visibility();
+        let visible = self.visible_servers(visibility.clone());
+        let extensions = crate::extension::try_extension_manager().map(Arc::as_ref);
+        let source_visible = |source: &ToolSource| match source {
+            ToolSource::Mcp { server_id } => visible(server_id),
+            ToolSource::Extension { plugin_id } => {
+                crate::extension::visibility::owner_visible_via(extensions, plugin_id, &visibility)
+            }
+            _ => true,
+        };
         if self.canonical_registry.is_some() {
             let mut registry = crate::tools::runtime::LoopToolRegistry::new();
             let mut allowed = BTreeSet::new();
@@ -408,10 +443,7 @@ impl McpFace {
                 registry.bind_canonical_registry(source, visible.clone());
                 if registry.bind_canonical_facade(facade) {
                     for (name, entry) in entries.iter() {
-                        if !expose.contains(name)
-                            || matches!(&entry.descriptor.source,
-                                crate::tools::service::ToolSource::Mcp { server_id } if !visible(server_id))
-                        {
+                        if !expose.contains(name) || !source_visible(&entry.descriptor.source) {
                             continue;
                         }
                         registry.register(Box::new(
@@ -452,7 +484,10 @@ impl McpFace {
         {
             let snapshot = reg.entries_snapshot();
             for (name, entry) in snapshot.iter() {
-                if !expose.contains(name) || registry.get(name).is_some() {
+                if !expose.contains(name)
+                    || registry.get(name).is_some()
+                    || !source_visible(&entry.descriptor.source)
+                {
                     continue;
                 }
                 registry.register(Box::new(
@@ -474,29 +509,14 @@ impl McpFace {
         session: &SessionView,
         required: Option<&str>,
     ) -> Option<Arc<dyn ToolService>> {
-        let (global_tier, explicit) = match self.app_config.as_ref() {
-            Some(cfg) => {
-                let guard = cfg.read().await;
-                let perms = guard.policies.tool_permissions.clone();
-                let all_default = perms.default == crate::extension::PermissionAction::Allow
-                    && perms.overrides.is_empty();
-                (
-                    guard.policies.exec_tier,
-                    (!all_default).then(|| crate::gateway::execution_engine::TurnToolPolicy {
-                        policy: perms,
-                        pregranted: Default::default(),
-                        skill_pregrant: None,
-                    }),
-                )
-            }
-            None => Default::default(),
-        };
-        let exec_tier = crate::gateway::execution_engine::resolve_exec_tier(
-            global_tier,
-            None,
-            None,
-            Some(caller.role),
-        );
+        let (exec_tier, permissions) = self.tool_policy(caller).await;
+        let explicit = permissions
+            .filter(|perms| perms.default != PermissionAction::Allow || !perms.overrides.is_empty())
+            .map(|policy| crate::gateway::execution_engine::TurnToolPolicy {
+                policy,
+                pregranted: Default::default(),
+                skill_pregrant: None,
+            });
         let hook_executor = match crate::extension::try_extension_manager() {
             Some(ext) => {
                 let snapshot = ext.hook_executor_snapshot().await;
@@ -546,7 +566,7 @@ impl McpFace {
         caller: &McpCaller,
         session: &SessionView,
     ) -> Vec<ToolDefinition> {
-        self.prepare_discovery(None).await;
+        self.prepare_discovery(caller, None).await;
         self.list_published_tools(caller, session).await
     }
 
@@ -592,7 +612,7 @@ impl McpFace {
         tokio::select! {
             biased;
             () = cancel.cancelled() => {}
-            () = self.prepare_discovery(Some(name)) => {}
+            () = self.prepare_discovery(caller, Some(name)) => {}
         }
         if !self.expose().contains(name) {
             return Err(UnknownTool(name.to_string()));
@@ -617,7 +637,17 @@ impl McpFace {
             match crate::tools::execution_journal::ExecutionJournal::start_operation(name, owner)
                 .await
             {
-                Ok(journal) => journal,
+                Ok(journal) => {
+                    let expose = self.expose.clone();
+                    let name = name.to_owned();
+                    journal.with_entry_authorization(move || {
+                        if expose.borrow().contains(&name) {
+                            Ok(())
+                        } else {
+                            Err(ToolError::NotFound { name: name.clone() })
+                        }
+                    })
+                }
                 Err(error) => return Ok(operation_persistence_error(name, error)),
             };
         let outcome = crate::gateway::caller_identity::with_caller_identity(
@@ -627,12 +657,7 @@ impl McpFace {
             None,
             crate::tools::execution_journal::ExecutionJournal::scope(
                 Some(journal.clone()),
-                async {
-                    if !self.expose().contains(name) {
-                        return Err(ToolError::NotFound { name: name.into() });
-                    }
-                    svc.execute_with_cancel(name, arguments, cancel).await
-                },
+                svc.execute_with_cancel(name, arguments, cancel),
             ),
         )
         .await;
@@ -701,10 +726,31 @@ impl McpFace {
     }
 }
 
+fn discovery_allowed(
+    name: &str,
+    descriptor: Option<&crate::tools::descriptor::ToolCapabilityDescriptor>,
+    tier: ExecTier,
+    permissions: Option<&ToolPermissionsConfig>,
+) -> bool {
+    // A cold MCP catalog cannot establish read-only behavior. A published
+    // descriptor supplies the same declaration used by scoped dispatch.
+    let facts = ToolFacts::from_declared(
+        name,
+        DeclaredFacts {
+            idempotent: descriptor.is_some_and(|descriptor| descriptor.idempotent),
+            requires_confirmation: descriptor
+                .is_some_and(|descriptor| descriptor.requires_confirmation),
+        },
+    );
+    effective_permission(permissions, Some(tier), facts) != PermissionAction::Deny
+}
+
 fn unique_server_for_tool<'a>(name: &str, ids: impl Iterator<Item = &'a str>) -> Option<&'a str> {
-    let mut matches = ids.filter(|id| crate::tools::handlers::mcp::is_tool_key_of_server(id, name));
+    use crate::tools::handlers::mcp::{could_own_tool_key, is_stable_tool_key_of_server};
+
+    let mut matches = ids.filter(|id| could_own_tool_key(id, name));
     let server = matches.next()?;
-    matches.next().is_none().then_some(server)
+    (matches.next().is_none() && is_stable_tool_key_of_server(server, name)).then_some(server)
 }
 
 fn operation_persistence_error(name: &str, error: crate::session::SessionError) -> ToolCallResult {
@@ -1090,6 +1136,24 @@ mod tests {
             unique_server_for_tool("a__b__search", ["a", "a__b"].into_iter()),
             None
         );
+        let long_server = "s".repeat(62);
+        let saturated = crate::tools::handlers::mcp::qualified_tool_name(&long_server, "search");
+        assert_eq!(saturated.len(), 64);
+        assert_eq!(
+            unique_server_for_tool(&saturated, [long_server.as_str()].into_iter()),
+            None
+        );
+
+        let project = crate::extension::mcp_config::plugin_server_id("p_fixture", "project");
+        let hashed = crate::tools::handlers::mcp::qualified_tool_name(&project, "search");
+        assert_eq!(
+            unique_server_for_tool(&hashed, [project.as_str()].into_iter()),
+            Some(project.as_str())
+        );
+        assert_eq!(
+            unique_server_for_tool(&hashed, [project.as_str(), hashed.as_str()].into_iter()),
+            None
+        );
     }
 
     struct CountingCanonicalHandler {
@@ -1197,6 +1261,7 @@ mod tests {
         use futures::StreamExt;
 
         let (face, host, registry, effects, _root) = canonical_mcp_fixture(false).await;
+        face.apply_expose(&["mcp_policy_fixture".into(), "project_fixture".into()]);
         let face = Arc::new(face);
         let caller = operator();
         let session = session(&face);
@@ -1204,26 +1269,58 @@ mod tests {
         let stream = face.sessions().attach_stream(&caller, &session.id).unwrap();
         let changes = face
             .clone()
-            .tools_list_changes(caller, session, stream)
+            .tools_list_changes(caller.clone(), session.clone(), stream)
             .await;
         futures::pin_mut!(changes);
 
-        let definition = crate::tools::service::ToolDefinition {
-            name: "unexposed_fixture".into(),
-            description: "Unexposed MCP fixture".into(),
-            input_schema: json!({"type": "object"}),
-            source: crate::tools::service::ToolSource::Builtin,
-            metadata: Default::default(),
-        };
-        registry
-            .register(
-                crate::tools::descriptor::ToolCapabilityDescriptor::from_definition(&definition, 0),
-                Arc::new(CountingCanonicalHandler {
-                    definition,
-                    effects,
-                }),
+        for (name, source) in [
+            ("unexposed_fixture", ToolSource::Builtin),
+            (
+                "project_fixture",
+                ToolSource::Extension {
+                    plugin_id: "p_fixture".into(),
+                },
+            ),
+        ] {
+            let definition = crate::tools::service::ToolDefinition {
+                name: name.into(),
+                description: "Canonical fixture".into(),
+                input_schema: json!({"type": "object"}),
+                source,
+                metadata: Default::default(),
+            };
+            registry
+                .register(
+                    crate::tools::descriptor::ToolCapabilityDescriptor::from_definition(
+                        &definition,
+                        0,
+                    ),
+                    Arc::new(CountingCanonicalHandler {
+                        definition,
+                        effects: effects.clone(),
+                    }),
+                )
+                .unwrap();
+        }
+        let tools = face.list_tools(&caller, &session).await;
+        assert_eq!(
+            tools
+                .iter()
+                .map(|tool| tool.name.as_str())
+                .collect::<Vec<_>>(),
+            ["mcp_policy_fixture"]
+        );
+        assert!(face
+            .call_tool(
+                &caller,
+                &session,
+                "project_fixture",
+                json!({}),
+                CancellationToken::new()
             )
-            .unwrap();
+            .await
+            .is_err());
+        assert_eq!(effects.load(crate::sync_primitives::Ordering::SeqCst), 0);
         assert!(
             tokio::time::timeout(Duration::from_millis(30), changes.next())
                 .await

@@ -642,7 +642,9 @@ mod tests {
         use crate::mcp::manager::McpManagerConfig;
         use crate::mcp::{spawn_tool_bridge, McpManagerHandle};
 
-        let (face, host, registry, _, root) = canonical_mcp_fixture(false).await;
+        let (mut face, host, registry, _, root) = canonical_mcp_fixture(false).await;
+        let config = Arc::new(tokio::sync::RwLock::new(crate::Config::default()));
+        face.app_config = Some(config.clone());
         let runtime = McpProviderRuntime::new(
             root.path().join("aleph-server"),
             root.path().join("state"),
@@ -661,6 +663,14 @@ mod tests {
                 .await
                 .unwrap();
         }
+        let project = crate::extension::visibility::ScopeKey::project(root.path());
+        let scoped = manager
+            .add_scoped_server(
+                McpManagerConfig::stdio("project", "project", "unused").with_auto_start(true),
+                project,
+            )
+            .await
+            .unwrap();
         let bridge = spawn_tool_bridge(manager.clone(), registry, None);
         let fx = fixture_with_face(face.with_mcp_manager(manager.clone()), true);
         fx.face
@@ -713,7 +723,44 @@ mod tests {
         );
         assert_eq!(runtime.snapshot().state, ProviderState::Cold);
 
+        fx.face.apply_expose(&["project__lookup".into()]);
+        let out_of_scope = fx
+            .app
+            .clone()
+            .oneshot(request(Method::POST, LOCAL, &headers, Some(list.clone())))
+            .await
+            .unwrap();
+        assert_eq!(json_of(out_of_scope).await["result"]["tools"], json!([]));
+        assert_eq!(runtime.snapshot().state, ProviderState::Cold);
+        scoped.remove().await.unwrap();
+
         fx.face.apply_expose(&["inbound__lookup".into()]);
+        let mut policies = config.write().await;
+        let original_tier = policies.policies.exec_tier;
+        policies.policies.exec_tier = crate::config::types::policies::ExecTier::Plan;
+        drop(policies);
+        let plan_list = fx
+            .app
+            .clone()
+            .oneshot(request(Method::POST, LOCAL, &headers, Some(list.clone())))
+            .await
+            .unwrap();
+        assert_eq!(json_of(plan_list).await["result"]["tools"], json!([]));
+        let plan_call = fx
+            .app
+            .clone()
+            .oneshot(request(
+                Method::POST,
+                LOCAL,
+                &headers,
+                Some(json!({"jsonrpc": "2.0", "id": 4, "method": "tools/call",
+                    "params": {"name": "inbound__lookup"}})),
+            ))
+            .await
+            .unwrap();
+        assert_eq!(json_of(plan_call).await["error"]["code"], INVALID_PARAMS);
+        assert_eq!(runtime.snapshot().state, ProviderState::Cold);
+        config.write().await.policies.exec_tier = original_tier;
         let authorized = fx
             .app
             .clone()
