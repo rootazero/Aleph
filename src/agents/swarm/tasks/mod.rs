@@ -719,14 +719,6 @@ pub trait CoordTaskStore: Send + Sync {
 
     async fn get_task(&self, id: &str) -> crate::error::Result<Option<CoordTask>>;
 
-    /// Read one task and its team observation revision from the same snapshot.
-    async fn read_task_with_cut(
-        &self,
-        id: &str,
-    ) -> crate::error::Result<Option<(CoordTask, Option<TaskObservationCut>)>> {
-        Ok(self.get_task(id).await?.map(|task| (task, None)))
-    }
-
     /// Read a task and its durable settlement evidence from the same snapshot.
     async fn read_task_settlement(
         &self,
