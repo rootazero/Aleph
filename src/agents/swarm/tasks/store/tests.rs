@@ -11,6 +11,260 @@ async fn setup_store() -> SqliteCoordTaskStore {
     store
 }
 
+fn ordered_workflow_tasks(run_id: &str, revision: &str) -> Vec<NewCoordTask> {
+    use crate::workflow::compile::{
+        WORKFLOW_DEFINITION_REVISION_KEY, WORKFLOW_RUN_ID_KEY, WORKFLOW_STEP_KEY,
+    };
+    [("first", vec![]), ("second", vec!["first".into()])]
+        .into_iter()
+        .map(|(step, blocked_by)| NewCoordTask {
+            team_id: Some("ordered-team".into()),
+            subject: step.into(),
+            description: format!("do {step}"),
+            owner: Some("agent".into()),
+            priority: Priority::Normal,
+            blocked_by,
+            metadata: json!({
+                WORKFLOW_RUN_ID_KEY: run_id,
+                WORKFLOW_STEP_KEY: step,
+                WORKFLOW_DEFINITION_REVISION_KEY: revision,
+            }),
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn ordered_workflow_replays_one_atomic_materialization() {
+    use crate::agents::swarm::tasks::TaskObservation;
+    use crate::gateway::{
+        caller_identity::CALLER_USER, event_bus::GatewayEventBus, execution_engine::AUTHOR_USER_KEY,
+    };
+
+    let bus = Arc::new(GatewayEventBus::new());
+    let mut events = bus.subscribe();
+    let path = tempfile::tempdir().unwrap();
+    let db = path.path().join("tasks.sqlite");
+    let store =
+        SqliteCoordTaskStore::new(Connection::open(&db).unwrap()).with_event_bus(bus.clone());
+    store.migrate().await.unwrap();
+    let launch = ordered_workflow_tasks("stable-run", "rev-1");
+    let created = CALLER_USER
+        .scope(
+            Some("u-original".into()),
+            store.create_workflow_tasks("stable-run", launch.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created[0].status, CoordTaskStatus::Pending);
+    assert_eq!(created[1].status, CoordTaskStatus::Blocked);
+    assert_eq!(created[1].dependencies, [created[0].id.clone()]);
+    for task in &created {
+        assert_eq!(task.metadata[AUTHOR_USER_KEY], "u-original");
+        let event = events.try_recv().unwrap();
+        assert!(event.contains(r#""topic":"team.ordered-team.task.created""#));
+        assert!(event.contains(&task.id));
+    }
+
+    store
+        .update_task(
+            &created[0].id,
+            CoordTaskUpdate {
+                status: Some(CoordTaskStatus::Completed),
+                result: Some("original result".into()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    events.try_recv().unwrap();
+    let TaskObservation::Snapshot { cut, .. } = store
+        .read_task_observation("ordered-team", None)
+        .await
+        .unwrap()
+    else {
+        panic!("expected a team snapshot")
+    };
+    drop(store);
+
+    let reopened = SqliteCoordTaskStore::new(Connection::open(&db).unwrap()).with_event_bus(bus);
+    reopened.migrate().await.unwrap();
+    let replay = CALLER_USER
+        .scope(
+            Some("u-replay".into()),
+            reopened.create_workflow_tasks("stable-run", launch.clone()),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replay[0].id, created[0].id);
+    assert_eq!(replay[1].id, created[1].id);
+    assert_eq!(replay[0].metadata[AUTHOR_USER_KEY], "u-original");
+    assert_eq!(replay[0].result.as_deref(), Some("original result"));
+    assert_eq!(replay[0].status, CoordTaskStatus::Completed);
+    assert_eq!(replay[1].status, CoordTaskStatus::Pending);
+    assert_eq!(replay[1].dependencies, [created[0].id.clone()]);
+
+    let mut changed = launch.clone();
+    changed[0].description.push_str(" with changed input");
+    for conflict in [changed, ordered_workflow_tasks("stable-run", "rev-2")] {
+        let error = reopened
+            .create_workflow_tasks("stable-run", conflict)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("different launch request"));
+    }
+    assert!(matches!(
+        reopened.read_task_observation("ordered-team", Some(cut)).await.unwrap(),
+        TaskObservation::Unchanged { cut: replay_cut } if replay_cut == cut
+    ));
+    assert!(matches!(
+        events.try_recv(),
+        Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+    ));
+
+    assert_eq!(reopened.delete_team_tasks("ordered-team").await.unwrap(), 2);
+    let error = reopened
+        .create_workflow_tasks("stable-run", launch)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("is missing task"));
+    assert!(reopened.get_task(&created[0].id).await.unwrap().is_none());
+    assert!(reopened.get_task(&created[1].id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn ordered_workflow_rolls_back_rows_edges_and_observation_on_insert_and_commit_failure() {
+    use crate::agents::swarm::tasks::TaskObservation;
+    use crate::gateway::event_bus::GatewayEventBus;
+
+    let bus = Arc::new(GatewayEventBus::new());
+    let mut events = bus.subscribe();
+    let store = setup_store().await.with_event_bus(bus);
+    let TaskObservation::Snapshot { cut, .. } = store
+        .read_task_observation("ordered-team", None)
+        .await
+        .unwrap()
+    else {
+        panic!("expected an empty team snapshot")
+    };
+    let handle = store.connection_handle();
+    let launch = ordered_workflow_tasks("rollback-run", "rev-1");
+    for (setup, message) in [
+        (
+            "CREATE TRIGGER injected_failure BEFORE INSERT ON coord_task_dependencies
+          BEGIN SELECT RAISE(ABORT, 'injected edge failure'); END;",
+            "injected edge failure",
+        ),
+        (
+            "CREATE TABLE missing_parent (id TEXT PRIMARY KEY);
+          CREATE TABLE deferred_child (parent TEXT REFERENCES missing_parent(id)
+              DEFERRABLE INITIALLY DEFERRED);
+          CREATE TRIGGER injected_failure AFTER INSERT ON coord_task_dependencies
+          BEGIN INSERT INTO deferred_child VALUES ('missing'); END;",
+            "FOREIGN KEY constraint failed",
+        ),
+    ] {
+        handle.lock().await.execute_batch(setup).unwrap();
+        let error = store
+            .create_workflow_tasks("rollback-run", launch.clone())
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+        {
+            let conn = handle.lock().await;
+            assert!(conn.is_autocommit());
+            let counts: (i64, i64, i64) = conn
+                .query_row(
+                    "SELECT (SELECT count(*) FROM coord_tasks),
+                        (SELECT count(*) FROM coord_task_dependencies),
+                        (SELECT count(*) FROM coord_workflow_runs)",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(counts, (0, 0, 0));
+            conn.execute_batch("DROP TRIGGER injected_failure;")
+                .unwrap();
+        }
+        assert!(matches!(
+            store.read_task_observation("ordered-team", Some(cut)).await.unwrap(),
+            TaskObservation::Unchanged { cut: unchanged } if unchanged == cut
+        ));
+        assert!(matches!(
+            events.try_recv(),
+            Err(tokio::sync::broadcast::error::TryRecvError::Empty)
+        ));
+    }
+
+    let created = store
+        .create_workflow_tasks("rollback-run", launch)
+        .await
+        .unwrap();
+    let TaskObservation::Snapshot {
+        cut: after,
+        tasks,
+        truncated,
+        ..
+    } = store
+        .read_task_observation("ordered-team", Some(cut))
+        .await
+        .unwrap()
+    else {
+        panic!("expected the whole ordered run")
+    };
+    assert_eq!(after.revision, cut.revision + 3); // Two rows and one edge.
+    assert!(!truncated);
+    assert_eq!(tasks.len(), 2);
+    assert_eq!(created[1].dependencies, [created[0].id.clone()]);
+}
+
+#[tokio::test]
+async fn ordered_workflow_rejects_malformed_logical_batches_before_reserving_id() {
+    use crate::workflow::compile::{WORKFLOW_DEFINITION_REVISION_KEY, WORKFLOW_STEP_KEY};
+
+    let store = setup_store().await;
+    let launch = ordered_workflow_tasks("logical-run", "rev-1");
+    let mut duplicate_step = launch.clone();
+    duplicate_step[1].metadata[WORKFLOW_STEP_KEY] = json!("first");
+    let mut canonical_id_as_predecessor = launch.clone();
+    canonical_id_as_predecessor[1].blocked_by = vec![uuid::Uuid::new_v4().to_string()];
+    let mut duplicate_predecessor = launch.clone();
+    duplicate_predecessor[1].blocked_by.push("first".into());
+    let mut mixed_revision = launch.clone();
+    mixed_revision[1].metadata[WORKFLOW_DEFINITION_REVISION_KEY] = json!("rev-2");
+    for (malformed, message) in [
+        (duplicate_step, "repeats logical step"),
+        (canonical_id_as_predecessor, "preceding logical step"),
+        (duplicate_predecessor, "preceding logical step"),
+        (
+            mixed_revision,
+            "mismatched team, run ID, or definition revision",
+        ),
+        (
+            ordered_workflow_tasks("logical-run", ""),
+            "requires a definition revision",
+        ),
+    ] {
+        let error = store
+            .create_workflow_tasks("logical-run", malformed)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains(message), "{error}");
+    }
+    assert!(store
+        .list_tasks(CoordTaskFilter::default())
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        store
+            .create_workflow_tasks("logical-run", launch)
+            .await
+            .unwrap()
+            .len(),
+        2
+    );
+}
+
 #[tokio::test]
 async fn test_create_and_get_task() {
     let store = setup_store().await;
