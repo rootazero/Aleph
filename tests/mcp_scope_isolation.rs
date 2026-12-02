@@ -1,5 +1,7 @@
 //! Reference-only MCP tool scopes for subagents.
 
+use std::sync::{Arc, Mutex};
+
 use alephcore::agents::{AgentDef, AgentMode, McpInlineConfig, McpServerSpec};
 use alephcore::extension::registrar::mcp_registrar::{McpScope, McpScopeError};
 use alephcore::extension::{
@@ -91,7 +93,7 @@ async fn rejects_inline_servers_before_starting_any_process() {
             },
         },
     ]);
-    let registry = Arc::new(RwLock::new(PluginRegistry::new()));
+    let registry = Arc::new(tokio::sync::RwLock::new(PluginRegistry::new()));
     let error = McpScope::provision(&agent, registry, None)
         .await
         .unwrap_err();
