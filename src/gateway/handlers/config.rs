@@ -135,7 +135,9 @@ pub(crate) async fn reload_with_sources(
         }
     };
 
-    // 2. Reload app config (config.toml) and update shared state
+    // Serialize the disk read with patch and rollback so reload cannot
+    // republish a policy that was superseded while it waited for this lock.
+    let mut config_guard = app_config.write().await;
     match Config::load() {
         Ok(mut new_app_config) => {
             let has_profiles = !new_app_config.profiles.is_empty();
@@ -148,7 +150,6 @@ pub(crate) async fn reload_with_sources(
                 };
                 use crate::gateway::browser_provider::BrowserProviderDesired;
 
-                let mut config_guard = app_config.write().await;
                 let browser = browser_source.as_ref().and_then(|source| {
                     let runtime = source.runtime();
                     let desired = BrowserProviderDesired::from_config(&new_app_config);
@@ -192,6 +193,7 @@ pub(crate) async fn reload_with_sources(
                     mcp,
                 )
             };
+            drop(config_guard);
             if let Some(browser) = browser {
                 use crate::config::live_apply::{BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET};
                 browser_receipt = browser.wait().await;
@@ -278,6 +280,7 @@ pub(crate) async fn reload_with_sources(
             }
         }
         Err(e) => {
+            drop(config_guard);
             failed.push(("app_config".to_string(), e.to_string()));
         }
     }
