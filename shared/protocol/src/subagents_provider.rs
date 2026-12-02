@@ -5,6 +5,8 @@ use serde_json::Value;
 use uuid::Uuid;
 
 pub const SUBAGENTS_PROVIDER_PROTOCOL: u16 = 1;
+pub const DEFAULT_MAX_CONCURRENT_SUBAGENTS: usize = 4;
+pub const MAX_CONCURRENT_SUBAGENTS_CEILING: usize = 64;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct GenerationId {
@@ -49,8 +51,10 @@ pub enum ChildScope {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExecutionSettings {
-    pub max_turns: u32,
+    pub max_turns: Option<u32>,
     pub timeout_ms: u64,
+    pub consecutive_failure_cap: Option<u32>,
+    pub verifier_veto_cap: u32,
     pub model: ModelTarget,
     pub tools: Vec<ToolDefinition>,
 }
@@ -146,6 +150,7 @@ pub enum ProviderFault {
 pub enum HostOperation {
     OpenScope,
     CloseScope,
+    Harness(HarnessOperation),
     Attach {
         session: String,
     },
@@ -183,6 +188,10 @@ pub enum HostOperation {
 #[serde(tag = "kind", content = "data", rename_all = "snake_case")]
 pub enum HostResult {
     Ack,
+    Opened {
+        session: String,
+    },
+    Harness(HarnessReply),
     Attached {
         session: String,
         head_seq: u64,
@@ -204,6 +213,100 @@ pub enum HostResult {
     Verified {
         accepted: bool,
         feedback: Option<String>,
+    },
+}
+
+/// The worker sequences the phases. The host keeps model payloads, tool
+/// calls and session data inside the scope that authorized them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum HarnessOperation {
+    ResetPromptBoundary,
+    StallElapsed,
+    RecordActivity,
+    BeginTurn {
+        session: String,
+        iterations: u32,
+        tools: u32,
+    },
+    InvokeModel {
+        turn: u64,
+    },
+    ExecuteTools {
+        turn: u64,
+    },
+    ToolErrors {
+        session: String,
+    },
+    WarnConsecutiveFailures {
+        session: String,
+    },
+    HitLimit,
+    HasFollowup {
+        session: String,
+    },
+    FinishLimit {
+        session: String,
+        iterations: u32,
+        reason: HarnessLimit,
+    },
+    Finalize {
+        session: String,
+        reply_boundary: Option<u64>,
+        iterations: u32,
+        tools: u32,
+        outcome: Result<HarnessCompletion, ProviderFault>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum HarnessLimit {
+    Stall(u64),
+    ThinkTimeout,
+    ConsecutiveFailures(u32),
+    VerifierVeto(u32),
+    CostBudget,
+    Iterations(u32),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HarnessCompletion {
+    Completed,
+    HitLimit,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum HarnessReply {
+    StallElapsed(Option<u64>),
+    Turn(TurnPhase),
+    ToolErrors(u32),
+    HitLimit(bool),
+    HasFollowup(bool),
+    Finalized { text: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "data", rename_all = "snake_case")]
+pub enum TurnPhase {
+    Model {
+        turn: u64,
+    },
+    Tools {
+        turn: u64,
+    },
+    Done {
+        hit_limit: bool,
+    },
+    Continue {
+        executed: u32,
+        vetoed: bool,
+        split_child: Option<String>,
+    },
+    ThinkTimeout {
+        elapsed_ms: u64,
     },
 }
 

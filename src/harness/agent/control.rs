@@ -1,0 +1,204 @@
+use std::collections::VecDeque;
+use std::time::Duration;
+
+use aleph_harness_runtime::{HarnessPorts, Limit, Turn, TurnError};
+use async_trait::async_trait;
+use tokio_util::sync::CancellationToken;
+
+use super::think::GraceReason;
+use super::{AgentHarness, HarnessCallback, HarnessError, Ordering, SessionEvent, SessionId};
+use crate::harness::trait_def::{TurnState, TurnStep};
+use crate::orchestrator::dispatch::TerminateReason;
+use crate::verification::{ToolCallSummary, TOOL_HISTORY_WINDOW};
+
+pub(super) struct NativeControl<'a> {
+    harness: &'a AgentHarness,
+    callback: &'a mut dyn HarnessCallback,
+    history: VecDeque<ToolCallSummary>,
+}
+
+impl<'a> NativeControl<'a> {
+    pub(super) fn new(harness: &'a AgentHarness, callback: &'a mut dyn HarnessCallback) -> Self {
+        Self {
+            harness,
+            callback,
+            history: VecDeque::with_capacity(TOOL_HISTORY_WINDOW),
+        }
+    }
+}
+
+#[async_trait]
+impl HarnessPorts for NativeControl<'_> {
+    type Session = SessionId;
+    type Error = HarnessError;
+
+    async fn attach(&mut self, session: &SessionId) -> Option<u64> {
+        self.harness
+            .deps
+            .session
+            .attach(session.clone())
+            .await
+            .ok()
+            .map(|handle| handle.head_seq)
+    }
+
+    async fn reset_prompt_boundary(&mut self) {
+        self.harness.last_prompt_seq.store(0, Ordering::Relaxed);
+    }
+
+    async fn stall_elapsed(&mut self) -> Option<Duration> {
+        let tracker = self.harness.stall_tracker.as_ref()?;
+        if tracker.is_stalled().await {
+            Some(tracker.elapsed().await)
+        } else {
+            None
+        }
+    }
+
+    async fn record_activity(&mut self) {
+        if let Some(tracker) = &self.harness.stall_tracker {
+            tracker.record_activity().await;
+        }
+    }
+
+    fn cancelled(&mut self) -> HarnessError {
+        self.harness
+            .set_terminate_reason(TerminateReason::Cancelled);
+        HarnessError::Cancelled
+    }
+
+    async fn turn(
+        &mut self,
+        session: &SessionId,
+        iterations: usize,
+        tool_calls: usize,
+        cancel: &CancellationToken,
+    ) -> Result<Turn<SessionId>, TurnError<HarnessError>> {
+        match self
+            .harness
+            .run_turn_internal(
+                session,
+                self.callback,
+                iterations,
+                tool_calls,
+                &mut self.history,
+                cancel,
+            )
+            .await
+        {
+            Ok(TurnStep {
+                state: TurnState::Done,
+                ..
+            }) => Ok(Turn::Done),
+            Ok(TurnStep {
+                executed,
+                vetoed,
+                split_child,
+                state: TurnState::Continue,
+            }) => Ok(Turn::Continue {
+                executed,
+                vetoed,
+                split_child,
+            }),
+            Err(HarnessError::StalledTurn { elapsed }) => Err(TurnError::TimedOut(elapsed)),
+            Err(HarnessError::Cancelled) => Err(TurnError::Failed(self.cancelled())),
+            Err(error) => Err(TurnError::Failed(error)),
+        }
+    }
+
+    async fn tool_errors_in_turn(&mut self, session: &SessionId) -> Result<usize, HarnessError> {
+        let prompt_seq = self.harness.last_prompt_seq.load(Ordering::Relaxed);
+        let events = self
+            .harness
+            .deps
+            .session
+            .get_events(session, Some(prompt_seq.saturating_add(1)), None)
+            .await
+            .map_err(HarnessError::Session)?;
+        let last_assistant = events
+            .iter()
+            .rposition(|record| matches!(record.event, SessionEvent::AssistantMessage { .. }))
+            .unwrap_or(0);
+        Ok(events[last_assistant..]
+            .iter()
+            .filter(|record| matches!(record.event, SessionEvent::ToolError { .. }))
+            .count())
+    }
+
+    async fn warn_consecutive_failures(&mut self, session: &SessionId) {
+        let warning = SessionEvent::synthetic_user(
+            uuid::Uuid::new_v4(),
+            crate::thinker::nudges::SOFT_FAILURE_WARNING.to_string(),
+        );
+        if let Err(error) = self.harness.deps.session.emit_event(session, warning).await {
+            tracing::warn!(?session, ?error, "soft-failure warning emit failed");
+        }
+    }
+
+    fn hit_limit(&mut self) -> bool {
+        self.harness.hit_limit()
+    }
+
+    async fn has_unanswered_user_message(&mut self, session: &SessionId) -> bool {
+        self.harness.has_unanswered_user_message(session).await
+    }
+
+    async fn finish_limit(
+        &mut self,
+        session: &SessionId,
+        iterations: usize,
+        limit: Limit,
+        cancel: &CancellationToken,
+    ) {
+        let (reason, grace) = match limit {
+            Limit::Stall(elapsed) => (
+                TerminateReason::StallTimeout {
+                    elapsed_ms: elapsed.as_millis().try_into().unwrap_or(u64::MAX),
+                },
+                None,
+            ),
+            Limit::TurnTimeout(elapsed) => (
+                TerminateReason::TurnTimeout {
+                    phase: "Think".into(),
+                    elapsed_ms: elapsed.as_millis().try_into().unwrap_or(u64::MAX),
+                },
+                None,
+            ),
+            Limit::ConsecutiveFailures(count) => (
+                TerminateReason::ConsecutiveFailureCap {
+                    consecutive: count.try_into().unwrap_or(u32::MAX),
+                },
+                Some(GraceReason::ConsecutiveFailureCap),
+            ),
+            Limit::VerifierVeto(count) => (
+                TerminateReason::VerifierVeto {
+                    vetos: count.try_into().unwrap_or(u32::MAX),
+                },
+                Some(GraceReason::VerifierVeto),
+            ),
+            Limit::Iterations(count) => (
+                TerminateReason::HitMaxIterations {
+                    used: count.try_into().unwrap_or(u32::MAX),
+                },
+                Some(GraceReason::MaxIterations),
+            ),
+        };
+        if let Some(grace) = grace {
+            if !matches!(limit, Limit::Iterations(_)) {
+                tracing::warn!(?session, ?limit, "forcing Harness completion");
+            }
+            self.harness
+                .force_done_with_grace(session, self.callback, iterations, reason, grace, cancel)
+                .await;
+        } else {
+            tracing::warn!(
+                ?session,
+                ?limit,
+                "Harness watchdog tripped; forcing completion"
+            );
+            self.harness
+                .force_done_with_timeout(session, self.callback, iterations, reason, cancel)
+                .await;
+        }
+    }
+}
