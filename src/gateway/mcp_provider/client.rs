@@ -1,19 +1,22 @@
 //! Generation-scoped dispatch over the provider's private pipe.
 
 use std::collections::{HashMap, HashSet};
+use std::future::{poll_fn, Future};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::Poll;
 
 use aleph_mcp_provider_ipc::{
-    CallbackRequest, CallbackResponse, ConnectionKey, CoreFrame, Diagnosis, PreflightTarget,
-    ProviderFrame, Request, Response, WireFailure,
+    encode_frame_body, CallbackRequest, CallbackResponse, ConnectionKey, CoreFrame, Diagnosis,
+    PreflightTarget, ProviderFrame, Request, Response, WireFailure,
 };
+use tokio::io::AsyncWrite;
 use tokio::process::{ChildStdin, ChildStdout};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{timeout_at, Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    framing::{read_frame, write_frame},
+    framing::{read_frame, write_encoded_frame},
     ProviderSnapshot,
 };
 
@@ -147,6 +150,16 @@ impl ProviderSession {
         control: mpsc::Sender<ProviderControl>,
         status: watch::Sender<ProviderSnapshot>,
     ) -> Self {
+        let (session, receiver) = Self::new(generation, status);
+        tokio::spawn(session.clone().read(output, control));
+        tokio::spawn(session.clone().write(input, receiver));
+        session
+    }
+
+    fn new(
+        generation: u64,
+        status: watch::Sender<ProviderSnapshot>,
+    ) -> (Self, mpsc::Receiver<CoreFrame>) {
         let (outgoing, receiver) = mpsc::channel(CAPACITY);
         let session = Self(Arc::new(Client {
             generation,
@@ -160,9 +173,7 @@ impl ProviderSession {
                 callbacks: HashSet::new(),
             }),
         }));
-        tokio::spawn(session.clone().read(output, control));
-        tokio::spawn(session.clone().write(input, receiver));
-        session
+        (session, receiver)
     }
 
     pub fn generation(&self) -> u64 {
@@ -324,7 +335,8 @@ impl ProviderSession {
             }
             ProviderFrame::Response { .. } => unreachable!("responses handled above"),
         };
-        drop(state);
+        // Enqueue while holding the same gate as retirement. After fencing,
+        // even correctly keyed frames belong to a retired generation.
         permit.send(event);
         Ok(())
     }
@@ -337,34 +349,60 @@ impl ProviderSession {
                 frame = receiver.recv() => frame,
             };
             let Some(frame) = frame else { return };
-            if self.is_closed()
-                && !matches!(
-                    frame,
-                    CoreFrame::Request {
-                        request: Request::Shutdown,
-                        ..
-                    }
-                )
-            {
-                continue;
-            }
-            if let CoreFrame::Request { id, request } = &frame {
-                if !matches!(request, Request::Cancel { .. })
-                    && !self.0.lock().pending.contains_key(id)
-                {
-                    continue;
-                }
-            }
-            let written = tokio::select! {
+            let intact = tokio::select! {
                 biased;
                 _ = self.0.pipe_closed.cancelled() => return,
-                written = write_frame(&mut input, &frame) => written,
+                intact = self.write_admitted(&mut input, &frame) => intact,
             };
-            if written.is_err() {
+            if !intact {
                 self.close();
                 return;
             }
         }
+    }
+
+    async fn write_admitted(
+        &self,
+        input: &mut (impl AsyncWrite + Unpin),
+        frame: &CoreFrame,
+    ) -> bool {
+        let request = match frame {
+            CoreFrame::Request { id, request } => Some((*id, request)),
+            CoreFrame::CallbackResponse { .. } => None,
+        };
+        let shutdown = matches!(request, Some((_, Request::Shutdown)));
+        let body = encode_frame_body(frame);
+        let mut writing = std::pin::pin!(async {
+            match body {
+                Ok(body) => write_encoded_frame(input, &body).await.is_ok(),
+                Err(_) => false,
+            }
+        });
+        let mut retired = std::pin::pin!(self.0.admission_closed.cancelled());
+        let mut polled = false;
+        poll_fn(|cx| {
+            let state = self.0.lock();
+            if self.0.pipe_closed.is_cancelled() {
+                return Poll::Ready(false);
+            }
+            if !shutdown && retired.as_mut().poll(cx).is_ready() {
+                // A pending write may have emitted a prefix. Close the pipe
+                // instead of appending Shutdown to a potentially partial frame.
+                return Poll::Ready(!polled);
+            }
+            if !polled
+                && request.is_some_and(|(id, request)| {
+                    !matches!(request, Request::Cancel { .. }) && !state.pending.contains_key(&id)
+                })
+            {
+                return Poll::Ready(true);
+            }
+            polled = true;
+            // Each I/O poll is gated against retirement. Waiting for capacity
+            // releases the gate so the supervisor can fence and wake this task.
+            writing.as_mut().poll(cx)
+        })
+        .await
     }
 }
 
@@ -498,5 +536,164 @@ impl ExpectedResponse {
             | (Self::Shutdown, Response::Shutdown) => true,
             _ => false,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capability::provider::ProviderState;
+    use std::io;
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::task::{Context, Wake, Waker};
+
+    fn session() -> (ProviderSession, mpsc::Receiver<CoreFrame>) {
+        let (status, _) = watch::channel(ProviderSnapshot {
+            state: ProviderState::Ready,
+            generation: 1,
+            accepting: true,
+            enabled: true,
+            provider_revision: None,
+            active_revision: None,
+            cleanup_unconfirmed: false,
+            detail: None,
+        });
+        ProviderSession::new(1, status)
+    }
+
+    fn key() -> ConnectionKey {
+        ConnectionKey {
+            provider_generation: 1,
+            connection_generation: 2,
+            owner_token: "owner".into(),
+            scope_token: "scope".into(),
+            server_id: "fixture".into(),
+        }
+    }
+
+    struct ControlWake {
+        session: ProviderSession,
+        locked: AtomicBool,
+    }
+
+    impl Wake for ControlWake {
+        fn wake(self: Arc<Self>) {
+            self.locked
+                .store(self.session.0.state.try_lock().is_err(), Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn callback_and_catalog_enqueue_under_the_admission_gate() {
+        let (session, _outgoing) = session();
+        for frame in [
+            ProviderFrame::CatalogChanged {
+                key: key(),
+                revision: 1,
+            },
+            ProviderFrame::CallbackRequest {
+                id: 1,
+                key: key(),
+                request: CallbackRequest::OAuthRefresh,
+            },
+        ] {
+            let (control, mut intake) = mpsc::channel(1);
+            let wake = Arc::new(ControlWake {
+                session: session.clone(),
+                locked: AtomicBool::new(false),
+            });
+            let waker = Waker::from(wake.clone());
+            let mut context = Context::from_waker(&waker);
+            assert!(intake.poll_recv(&mut context).is_pending());
+            session.handle_frame(frame, &control).unwrap();
+            assert!(
+                wake.locked.load(Ordering::SeqCst),
+                "event enqueued outside admission"
+            );
+            assert!(intake.try_recv().is_ok());
+        }
+        session.fence(Diagnosis::Cancelled);
+        let (control, mut intake) = mpsc::channel(2);
+        session
+            .handle_frame(
+                ProviderFrame::CatalogChanged {
+                    key: key(),
+                    revision: 2,
+                },
+                &control,
+            )
+            .unwrap();
+        session
+            .handle_frame(
+                ProviderFrame::CallbackRequest {
+                    id: 2,
+                    key: key(),
+                    request: CallbackRequest::OAuthRefresh,
+                },
+                &control,
+            )
+            .unwrap();
+        assert!(matches!(
+            intake.try_recv(),
+            Err(mpsc::error::TryRecvError::Empty)
+        ));
+    }
+
+    #[derive(Default)]
+    struct BlockAfterPrefix {
+        writes: usize,
+        writable: bool,
+    }
+
+    impl AsyncWrite for BlockAfterPrefix {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if self.writes == 0 || self.writable {
+                self.writes += 1;
+                Poll::Ready(Ok(bytes.len()))
+            } else {
+                self.writable = true;
+                Poll::Pending
+            }
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn retirement_abandons_a_partially_written_old_frame() {
+        let (session, _outgoing) = session();
+        let frame = CoreFrame::CallbackResponse {
+            id: 1,
+            key: key(),
+            result: Err(rejected(Diagnosis::Cancelled)),
+        };
+        let mut output = BlockAfterPrefix::default();
+        // Make the underlying transport writable again only after admission
+        // is closed, with the previous frame's length already in the pipe.
+        let intact = {
+            let mut write = std::pin::pin!(session.write_admitted(&mut output, &frame));
+            poll_fn(|cx| {
+                assert!(write.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            session.fence(Diagnosis::Cancelled);
+            write.await
+        };
+        assert!(
+            !intact,
+            "a partially written frame requires closing the pipe"
+        );
+        assert_eq!(output.writes, 1, "the old frame wrote after fencing");
     }
 }

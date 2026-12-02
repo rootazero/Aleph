@@ -22,8 +22,15 @@ pub(super) async fn write_frame(
     frame: &impl Serialize,
 ) -> Result<(), WireError> {
     let body = encode_frame_body(frame)?;
+    write_encoded_frame(writer, &body).await
+}
+
+pub(super) async fn write_encoded_frame(
+    writer: &mut (impl AsyncWrite + Unpin),
+    body: &[u8],
+) -> Result<(), WireError> {
     writer.write_all(&(body.len() as u32).to_le_bytes()).await?;
-    writer.write_all(&body).await?;
+    writer.write_all(body).await?;
     writer.flush().await?;
     Ok(())
 }

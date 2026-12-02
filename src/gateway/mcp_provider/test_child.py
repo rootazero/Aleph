@@ -38,6 +38,10 @@ if MODE == "crash_with_open_stdout":
 first = receive()
 assert sys.argv[1:] == ["--stdio"] and first["request"]["type"] == "hello"
 hello = first["request"]["hello"]
+if MODE == "gated_hello":
+    (ROOT / "hello_received").touch()
+    while not (ROOT / "release_hello").exists():
+        time.sleep(0.005)
 if MODE == "late":
     time.sleep(30)
 if MODE == "malformed":
