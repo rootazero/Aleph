@@ -22,7 +22,7 @@ from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 
 import websockets
-from panel_live import owns_listener
+from gateway_fixture import owns_listener
 
 
 class Client:
