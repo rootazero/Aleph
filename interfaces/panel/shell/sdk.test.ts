@@ -97,6 +97,41 @@ function standIn() {
   };
 }
 
+test("invokeOnConnection completes after module disposal but stays fenced to its generation", async () => {
+  const fake = standIn();
+  const sdk = createSdk("aleph:overview", 1, fake.shell);
+  const call = sdk.invokeOnConnection("mcp_config.provider_start", { idempotency_key: "stable-key" });
+  sdk.dispose();
+  expect(fake.calls[0].envelope).toEqual({
+    method: "mcp_config.provider_start",
+    params: { idempotency_key: "stable-key" },
+  });
+  fake.answer({ state: "ready" });
+  await expect(call).resolves.toEqual({ state: "ready" });
+
+  const next = createSdk("aleph:overview", 1, fake.shell);
+  const stale = next.invokeOnConnection("mcp_config.provider_stop", { idempotency_key: "old-key" });
+  fake.reconnect();
+  fake.answer({ state: "stopped" });
+  await expect(stale).rejects.toThrow("connection changed");
+});
+
+test("connectionScope survives module remounts and changes across Gateway generations", () => {
+  const fake = standIn();
+  const first = createSdk("aleph:overview", 1, fake.shell);
+  const scope = first.connectionScope();
+  first.dispose();
+  const remounted = createSdk("aleph:overview", 1, fake.shell);
+  expect(remounted.connectionScope()).toBe(scope);
+  remounted.dispose();
+  fake.reconnect();
+  const nextGeneration = createSdk("aleph:overview", 2, fake.shell);
+  expect(nextGeneration.connectionScope()).not.toBe(scope);
+  const otherShell = standIn();
+  const otherConnection = createSdk("aleph:overview", 1, otherShell.shell);
+  expect(otherConnection.connectionScope()).not.toBe(scope);
+});
+
 test("invoke after dispose rejects", async () => {
   const { shell } = standIn();
   const sdk = createSdk("aleph:overview", 1, shell);
