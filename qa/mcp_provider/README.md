@@ -24,7 +24,7 @@ uv run --no-project --with 'websockets>=15' qa/mcp_provider/run.sh \
 
 - Boot a separate HOME with a real MCP plugin. Require passive mount and remount, discovery through the operator RPC, withdrawal on disable, one stdio initialization per mount, and complete process cleanup at Gateway shutdown. / 使用独立 HOME 启动真实 MCP 插件，验证挂载和重新挂载保持冷态、经管理 RPC 发起发现、禁用时撤回目录、每次挂载只完成一次 stdio 初始化，以及 Gateway 退出时完整回收进程。
 
-- Patch the live inbound whitelist, then restore it. Require an authorized SSE notification for each change and zero stdio dispatches while the tool is hidden. Exercise the existing confirmation gate with no approval surface connected. / 在线修改并恢复入站白名单。验证两次变更都通知授权 SSE 订阅者，隐藏期间没有 stdio 派发。另验证未连接审批界面时的现有确认闸。
+- Patch the live inbound whitelist, then restore it. Require an authorized SSE notification for each change and zero stdio dispatches while the tool is hidden. Resolve a confirmation through the canonical operator approval RPC and verify that denial prevents dispatch. / 在线修改并恢复入站白名单。验证两次变更都通知授权 SSE 订阅者，隐藏期间没有 stdio 派发。经统一操作员审批 RPC 解决一次确认请求，验证拒绝后不派发。
 
 - With Memory enabled in another isolated HOME, send a normal Gateway turn and require `memory.on_retrieve` to arrive exactly once at the owning plugin's stdio process. Verify that process and its Provider are reaped on shutdown. / 在另一个隔离 HOME 中启用 Memory，通过正常 Gateway 回合触发检索，确认所属插件的 stdio 进程恰好收到一次 `memory.on_retrieve`，并在 Gateway 退出时回收该进程及其 Provider。
 
@@ -38,7 +38,7 @@ uv run --no-project --with 'websockets>=15' python -B -m unittest discover -s qa
 
 ## Outbound HTTP and OAuth / 出站 HTTP 与 OAuth
 
-Run the HTTP fixture separately with a fresh work directory. It requires `ip`, `setpriv` and unprivileged Bubblewrap network and user namespaces. Within a private namespace with no default route, the runner verifies a rejected bearer, Core OAuth refresh and credential persistence, an SSE-framed outbound tool reply, and Provider stop. The OAuth store uses synthetic fixtures. / 使用新的目录独立运行 HTTP 夹具。需要 `ip`、`setpriv` 和 Bubblewrap 的非特权网络及用户命名空间。Runner 在无默认路由的独立网络内验证 Bearer 拒绝、Core 刷新与凭据持久化、通过 SSE 帧返回的出站工具结果，以及 Provider 停止。OAuth 存储使用合成夹具。
+Run the HTTP fixture separately with a fresh work directory. It requires `ip`, `setpriv` and unprivileged Bubblewrap network and user namespaces. Within a private namespace with no default route, the runner verifies a rejected bearer, Core OAuth refresh and credential persistence, an SSE-framed outbound tool reply, and Provider stop. With a mismatched stored issuer, it requires zero refresh requests and no tool publication. The OAuth store uses synthetic fixtures. / 使用新的目录独立运行 HTTP 夹具。需要 `ip`、`setpriv` 和 Bubblewrap 的非特权网络及用户命名空间。Runner 在无默认路由的独立网络内验证 Bearer 拒绝、Core 刷新与凭据持久化、通过 SSE 帧返回的出站工具结果，以及 Provider 停止。存储的签发方不匹配时，验证未提交刷新请求且未发布工具。OAuth 存储使用合成夹具。
 
 ```sh
 uv run --no-project --with 'websockets>=15' python -B qa/mcp_provider/remote.py \
