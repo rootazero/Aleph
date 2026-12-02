@@ -100,8 +100,16 @@ impl ManagedProviderProcess {
             let lock = StateLock::acquire(_state_dir, _owner).map_err(ProcessError::Ownership)?;
             lock.recover(_deadline.into_std())
                 .map_err(ProcessError::Ownership)?;
+            let dir = _owner
+                .uses_guardians
+                .then(|| _state_dir.canonicalize())
+                .transpose()
+                .map_err(ProcessError::Ownership)?;
             let evidence = Evidence::create(&lock).map_err(ProcessError::Ownership)?;
             command.env(_owner.token_env, evidence.token());
+            if let Some(dir) = dir {
+                command.env("ALEPH_MCP_GUARDIAN_STATE_DIR", dir);
+            }
             (lock, evidence)
         };
         let child = match command.spawn() {

@@ -1,10 +1,12 @@
 use std::{
     ffi::OsString,
+    fs::{self, File, OpenOptions},
     io::{self, Read, Write},
     os::{
         fd::{AsRawFd, FromRawFd, OwnedFd, RawFd},
-        unix::{net::UnixStream, process::CommandExt},
+        unix::{fs::OpenOptionsExt, net::UnixStream, process::CommandExt},
     },
+    path::PathBuf,
     process::{Command as SyncCommand, Stdio},
     sync::{Mutex, OnceLock},
     thread,
@@ -20,6 +22,7 @@ use super::*;
 const SUPERVISOR_ARGUMENT: &str = "--internal-stdio-supervisor";
 const OBSERVER_FD: &str = "ALEPH_MCP_GUARDIAN_FD";
 const OWNER_TOKEN: &str = "ALEPH_MCP_PROVIDER_OWNER_TOKEN";
+const GUARDIAN_STATE_DIR: &str = "ALEPH_MCP_GUARDIAN_STATE_DIR";
 const GUARDIAN_ROLE: &str = "ALEPH_MCP_PROVIDER_GUARDIAN";
 static OBSERVER: OnceLock<OwnedFd> = OnceLock::new();
 
@@ -111,9 +114,16 @@ impl ChildTree {
         configure(&mut process);
         let server_group = unsafe { libc::getpgrp() };
         process.process_group(0);
-        process.env(GUARDIAN_ROLE, "1");
+        process
+            .env(GUARDIAN_ROLE, "1")
+            .env_remove(OWNER_TOKEN)
+            .env_remove(OBSERVER_FD)
+            .env_remove(GUARDIAN_STATE_DIR);
         if let Some(token) = std::env::var_os(OWNER_TOKEN) {
             process.env(OWNER_TOKEN, token);
+        }
+        if let Some(dir) = std::env::var_os(GUARDIAN_STATE_DIR) {
+            process.env(GUARDIAN_STATE_DIR, dir);
         }
         let observer = OBSERVER.get().map(AsRawFd::as_raw_fd);
         if let Some(observer) = observer {
@@ -232,8 +242,13 @@ fn supervise(
         return Err(io::Error::last_os_error());
     }
     let observer = inherited_observer()?;
+    let pending = record_pending_guardian()?;
     if let Some(observer) = &observer {
-        emit(observer, 1)?;
+        if let Err(error) = emit(observer, 1) {
+            // No child has been admitted yet.
+            confirm_guardian_cleanup(pending)?;
+            return Err(error);
+        }
     }
     let mut process = SyncCommand::new(command);
     process
@@ -242,6 +257,7 @@ fn supervise(
         .process_group(group)
         .env_remove(OBSERVER_FD)
         .env_remove(OWNER_TOKEN)
+        .env_remove(GUARDIAN_STATE_DIR)
         .env_remove(GUARDIAN_ROLE);
     #[cfg(test)]
     process
@@ -259,9 +275,40 @@ fn supervise(
         let _ = (&control).read_exact(&mut [0]);
     }
     reap_descendants()?;
+    confirm_guardian_cleanup(pending)?;
     if let Some(observer) = &observer {
         // The per-binding proof is still valid if Core has already closed its reader.
         let _ = emit(observer, 2);
+    }
+    Ok(())
+}
+
+// Persist admission before spawning. A Guardian killed before ECHILD leaves
+// evidence even if the Core's live observation pipe was lost in the same crash.
+fn record_pending_guardian() -> io::Result<Option<PathBuf>> {
+    let Some(dir) = std::env::var_os(GUARDIAN_STATE_DIR) else {
+        return Ok(None);
+    };
+    let token = std::env::var(OWNER_TOKEN)
+        .ok()
+        .filter(|token| token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let dir = PathBuf::from(dir);
+    let path = dir.join(format!("{token}.{}.guardian", std::process::id()));
+    let file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    file.sync_all()?;
+    File::open(dir)?.sync_all()?;
+    Ok(Some(path))
+}
+
+fn confirm_guardian_cleanup(pending: Option<PathBuf>) -> io::Result<()> {
+    if let Some(path) = pending {
+        fs::remove_file(&path)?;
+        File::open(path.parent().expect("guardian evidence has a parent"))?.sync_all()?;
     }
     Ok(())
 }

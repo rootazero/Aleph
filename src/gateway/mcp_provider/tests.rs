@@ -543,6 +543,7 @@ async fn built_provider_stop_and_crash_reap_real_stdio_descendants() {
             .parse()
             .unwrap();
         assert!(live(pid) && live(child_pid) && live(detached_pid));
+        assert_eq!(pending_guardians(&fixture.state_dir), 1);
         if crash {
             let mut status = runtime.subscribe();
             // Only the fixture's Provider group receives SIGKILL. Its
@@ -561,11 +562,25 @@ async fn built_provider_stop_and_crash_reap_real_stdio_descendants() {
         assert!(!runtime.snapshot().accepting);
         assert!(!runtime.snapshot().cleanup_unconfirmed);
         assert!(!live(pid) && !live(child_pid) && !live(detached_pid));
+        assert_eq!(pending_guardians(&fixture.state_dir), 0);
         assert!(processes_for_executable(&executable).is_empty());
         fs::remove_file(&child_pid_file).unwrap();
         fs::remove_file(&detached_pid_file).unwrap();
     }
     runtime.shutdown().await.unwrap();
+}
+
+fn pending_guardians(state_dir: &Path) -> usize {
+    fs::read_dir(state_dir)
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|entry| {
+            entry
+                .path()
+                .extension()
+                .is_some_and(|suffix| suffix == "guardian")
+        })
+        .count()
 }
 
 fn processes_for_executable(executable: &Path) -> Vec<u32> {

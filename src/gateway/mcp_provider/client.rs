@@ -135,6 +135,8 @@ struct ClientState {
     next_id: u64,
     pending: HashMap<u64, Pending>,
     callbacks: HashSet<u64>,
+    #[cfg(any(target_os = "macos", test))]
+    admitted_stdio: bool,
 }
 
 struct Pending {
@@ -171,6 +173,8 @@ impl ProviderSession {
                 next_id: 2, // The handshake consumes forward ID 1.
                 pending: HashMap::new(),
                 callbacks: HashSet::new(),
+                #[cfg(any(target_os = "macos", test))]
+                admitted_stdio: false,
             }),
         }));
         (session, receiver)
@@ -198,11 +202,25 @@ impl ProviderSession {
         self.dispatch(request, deadline, false).await
     }
 
-    pub(super) async fn graceful_stop(&self, deadline: Instant) {
-        let _ = self.dispatch(Request::Shutdown, deadline, true).await;
+    pub(super) async fn graceful_stop(&self, deadline: Instant) -> bool {
+        matches!(
+            self.dispatch(Request::Shutdown, deadline, true).await,
+            Ok(Response::Shutdown)
+        )
+    }
+
+    #[cfg(any(target_os = "macos", test))]
+    pub(super) fn requires_stdio_cleanup_receipt(&self) -> bool {
+        self.0.lock().admitted_stdio
     }
 
     async fn dispatch(&self, request: Request, deadline: Instant, internal: bool) -> Reply {
+        #[cfg(any(target_os = "macos", test))]
+        let admits_stdio = matches!(
+            &request,
+            Request::Connect { spec }
+                if matches!(spec.transport, aleph_mcp_provider_ipc::ConnectionTransport::Stdio { .. })
+        );
         let expected = ExpectedResponse::from_request(&request, self.generation())?;
         let (guard, response) = {
             let mut state = self.0.lock();
@@ -229,6 +247,10 @@ impl ProviderSession {
                     self.0.close(&mut state, Diagnosis::TransportLost);
                     return Err(rejected(Diagnosis::TransportLost));
                 }
+            }
+            #[cfg(any(target_os = "macos", test))]
+            {
+                state.admitted_stdio |= admits_stdio;
             }
             state.pending.insert(id, Pending { expected, reply });
             (RequestGuard { session: self, id }, response)
@@ -569,6 +591,72 @@ mod tests {
             owner_token: "owner".into(),
             scope_token: "scope".into(),
             server_id: "fixture".into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn stdio_admission_and_shutdown_ack_are_fenced_independently() {
+        use aleph_mcp_provider_ipc::{ConnectionSpec, ConnectionTransport};
+
+        let (session, mut outgoing) = session();
+        let request = Request::Connect {
+            spec: ConnectionSpec {
+                key: key(),
+                transport: ConnectionTransport::Stdio {
+                    command: "fixture".into(),
+                    args: vec![],
+                    env: HashMap::new(),
+                    cwd: None,
+                    requires_runtime: None,
+                },
+                timeout_seconds: None,
+                sampling_enabled: false,
+            },
+        };
+        assert!(!session.requires_stdio_cleanup_receipt());
+        let deadline = Instant::now() + std::time::Duration::from_secs(1);
+        let binding = tokio::spawn({
+            let session = session.clone();
+            async move { session.request(request, deadline).await }
+        });
+        let Some(CoreFrame::Request { id, .. }) = outgoing.recv().await else {
+            panic!("expected a Connect frame");
+        };
+        assert!(session.requires_stdio_cleanup_receipt());
+        session
+            .0
+            .lock()
+            .pending
+            .remove(&id)
+            .unwrap()
+            .reply
+            .send(Err(rejected(Diagnosis::Cancelled)))
+            .unwrap();
+        assert!(binding.await.unwrap().is_err());
+        session.fence(Diagnosis::Cancelled);
+        for response in [Err(rejected(Diagnosis::Internal)), Ok(Response::Shutdown)] {
+            let shutdown = tokio::spawn({
+                let session = session.clone();
+                async move { session.graceful_stop(deadline).await }
+            });
+            let Some(CoreFrame::Request {
+                id,
+                request: Request::Shutdown,
+            }) = outgoing.recv().await
+            else {
+                panic!("expected a Shutdown frame after admission closed");
+            };
+            let acknowledged = response.is_ok();
+            session
+                .0
+                .lock()
+                .pending
+                .remove(&id)
+                .unwrap()
+                .reply
+                .send(response)
+                .unwrap();
+            assert_eq!(shutdown.await.unwrap(), acknowledged);
         }
     }
 

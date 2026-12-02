@@ -61,6 +61,8 @@ pub(super) struct Supervisor {
     closed: bool,
     stopped: bool,
     cleanup_unconfirmed: bool,
+    #[cfg(target_os = "macos")]
+    stdio_cleanup_unconfirmed: bool,
     detail: Option<String>,
 }
 
@@ -88,6 +90,8 @@ impl Supervisor {
             closed: false,
             stopped: false,
             cleanup_unconfirmed: false,
+            #[cfg(target_os = "macos")]
+            stdio_cleanup_unconfirmed: false,
             detail: None,
         }
     }
@@ -383,10 +387,14 @@ impl Supervisor {
         self.publish();
         let deadline = Instant::now() + STOP_BUDGET;
         if let Some(session) = self.session.take() {
-            if error.is_none() {
-                session
+            let _shutdown_acknowledged = error.is_none()
+                && session
                     .graceful_stop((Instant::now() + GRACEFUL_STOP).min(deadline))
                     .await;
+            #[cfg(target_os = "macos")]
+            {
+                self.stdio_cleanup_unconfirmed |=
+                    session.requires_stdio_cleanup_receipt() && !_shutdown_acknowledged;
             }
             session.close();
         }
@@ -406,6 +414,16 @@ impl Supervisor {
         } else {
             Ok(())
         };
+        #[cfg(target_os = "macos")]
+        let cleanup = cleanup.and_then(|()| {
+            if self.stdio_cleanup_unconfirmed {
+                Err(ProviderError::Cleanup(
+                    "MCP stdio descendant cleanup was not acknowledged".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        });
         if let Err(error) = cleanup {
             self.cleanup_unconfirmed = true;
             self.detail = Some(error.to_string());
