@@ -130,7 +130,7 @@ try {
             throw "Could not verify exact GitHub tag ${tag}: $($_.Exception.Message)"
         }
         if ($tagRef.ref -cne "refs/tags/$tag") { throw "GitHub did not confirm exact tag refs/tags/$tag" }
-        $sourceUri = "https://raw.githubusercontent.com/$repo/$tag/crates/aleph-mcp-provider-ipc/src/lib.rs"
+        $sourceUri = "https://raw.githubusercontent.com/$repo/refs/tags/$tag/crates/aleph-mcp-provider-ipc/src/lib.rs"
         try {
             $sourceText = (Invoke-WebRequest -UseBasicParsing -Uri $sourceUri).Content
         } catch {
