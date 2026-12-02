@@ -1,0 +1,220 @@
+"""Local runner checks that require no Aleph build."""
+
+import asyncio
+import json
+import os
+import platform
+import select
+import subprocess
+import tempfile
+import threading
+import tomllib
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+from drive import (
+    ECHO,
+    SERVER_ID,
+    Mcp,
+    Tree,
+    configure,
+    digest,
+    exited,
+    fixture_config,
+    fixture_processes,
+    kill_execution,
+    local_model,
+    process_table,
+    read_traffic,
+    sample,
+    stage_gateway,
+    stage_provider,
+    verify_model_tools,
+    wait_list_changed,
+)
+from fixture import LABEL, PROMPT_NAME, PROMPT_PREFIX, RESOURCE_TEXT, RESOURCE_URI, mock
+
+
+def request(method, params=None):
+    return {'jsonrpc': '2.0', 'id': 1, 'method': method, 'params': params or {}}
+
+
+class RunnerTests(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory()
+        self.addCleanup(workspace.cleanup)
+        self.root = Path(workspace.name)
+
+    def test_stage_copies_existing_manifest_and_rejects_tampering(self):
+        source = self.root / 'dev-test' / 'aleph-mcp-provider'
+        source.parent.mkdir()
+        source.write_bytes(b'fixture executable bytes')
+        source.chmod(0o755)
+        manifest = source.with_name('manifest.json')
+        manifest.write_text(json.dumps({'revision': source.parent.name,
+                                        'platform': f'linux-{platform.machine()}',
+                                        'protocol': 1, 'sha256': digest(source)}))
+        install = self.root / 'install'
+        gateway = stage_gateway(source, install)
+        self.assertNotEqual(gateway.stat().st_ino, source.stat().st_ino)
+        provider = stage_provider(source, install / 'aleph-providers/mcp')
+        self.assertEqual(provider.read_bytes(), source.read_bytes())
+        self.assertEqual(provider.with_name('manifest.json').read_bytes(), manifest.read_bytes())
+        self.assertEqual(provider.stat().st_mode & 0o777, 0o755)
+        source.write_bytes(b'tampered')
+        with self.assertRaisesRegex(ValueError, 'invalid staged Provider or manifest'):
+            stage_provider(source, self.root / 'other')
+        self.assertFalse((self.root / 'other').exists())
+
+    def test_feature_config_has_separate_inbound_and_policy_sections(self):
+        configure(self.root, 12345, True, model_port=12346)
+        config = tomllib.loads((self.root / 'home/.aleph/config.toml').read_text())
+        self.assertIn(ECHO, config['mcp_server']['expose'])
+        self.assertEqual(config['mcp_provider'], {'enabled': True})
+        self.assertEqual(config['unified_tools']['mcp'][SERVER_ID], fixture_config(self.root))
+        self.assertEqual(config['providers']['qa-local']['base_url'], 'http://127.0.0.1:12346')
+
+    def test_real_stdio_mock_with_resource_prompt_and_held_call(self):
+        fixture = fixture_config(self.root)
+        child = subprocess.Popen([fixture['command'], *fixture['args']],
+                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(child.stdin.close)
+        self.addCleanup(child.stdout.close)
+
+        def terminate():
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+
+        self.addCleanup(terminate)
+
+        def send(method, params=None):
+            print(json.dumps(request(method, params)), file=child.stdin, flush=True)
+
+        def read():
+            self.assertTrue(select.select([child.stdout], [], [], 5)[0], 'fixture did not respond')
+            return json.loads(child.stdout.readline())['result']
+
+        send('initialize')
+        self.assertEqual(set(read()['capabilities']), {'tools', 'resources', 'prompts'})
+        owned = Tree(self.root, os.getpid()).owned(None)
+        self.assertEqual(set(owned), {child.pid})
+        self.assertEqual(set(fixture_processes(process_table(), self.root)), {child.pid})
+        send('tools/list')
+        self.assertTrue(read()['tools'][0]['annotations']['readOnlyHint'])
+        send('resources/list')
+        self.assertEqual(read()['resources'][0]['uri'], RESOURCE_URI)
+        send('resources/read', {'uri': RESOURCE_URI})
+        self.assertEqual(read()['contents'][0]['text'], RESOURCE_TEXT)
+        send('prompts/list')
+        self.assertEqual(read()['prompts'][0]['name'], PROMPT_NAME)
+        send('prompts/get', {'name': PROMPT_NAME, 'arguments': {'message': 'test'}})
+        self.assertEqual(read()['messages'][0]['content']['text'], PROMPT_PREFIX + 'test')
+        hold = self.root / 'hold'
+        hold.touch()
+        send('tools/call', {'name': 'qa_echo', 'arguments': {'marker': 'hold-for-provider-exit'}})
+        self.assertFalse(select.select([child.stdout], [], [], 0.2)[0], 'held call returned early')
+        self.assertEqual(read_traffic(self.root)[-1]['marker'], 'hold-for-provider-exit')
+        hold.unlink()
+        self.assertEqual(json.loads(read()['content'][0]['text'])['label'], LABEL)
+        child.stdin.close()
+        self.assertEqual(child.wait(5), 0)
+        self.assertTrue(exited(owned, process_table()))
+
+    def test_pidfd_signal_requires_current_process_identity(self):
+        fixture = fixture_config(self.root)
+        child = subprocess.Popen([fixture['command'], *fixture['args']], stdin=subprocess.PIPE)
+        try:
+            start = process_table()[child.pid]
+            wrong_start = (start[0], '-1', *start[2:])
+            with self.assertRaisesRegex(AssertionError, 'provider identity changed'):
+                kill_execution(child.pid, wrong_start)
+            self.assertIsNone(child.poll())
+            kill_execution(child.pid, start)
+            self.assertEqual(child.wait(5), -9)
+            self.assertTrue(exited({child.pid: start}, process_table()))
+        finally:
+            child.stdin.close()
+            if child.poll() is None:
+                child.kill()
+            child.wait(5)
+
+    def test_model_snapshot_asserts_first_tools_request(self):
+        requests = self.root / 'model.jsonl'
+        body = {'messages': [{'content': 'first-demand'}], 'tools': [{'name': ECHO}]}
+        requests.write_text(json.dumps({'body': body}) + '\n')
+        verify_model_tools(requests, ['first-demand'])
+        early = {**body, 'tools': [{'name': 'other'}]}
+        requests.write_text('\n'.join(json.dumps({'body': entry}) for entry in (early, body)))
+        with self.assertRaisesRegex(AssertionError, 'first model tool snapshot'):
+            verify_model_tools(requests, ['first-demand'])
+
+
+class HttpAndProcessTests(unittest.IsolatedAsyncioTestCase):
+    async def test_local_model_and_quiet_pss(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = Path(scratch)
+            async with local_model(root) as (port, requests):
+                import http.client
+                conn = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                try:
+                    conn.request('POST', '/v1/messages', json.dumps({
+                        'model': 'qa-model', 'max_tokens': 64, 'messages': [{'role': 'user', 'content': 'probe'}],
+                    }), {'Content-Type': 'application/json'})
+                    reply = conn.getresponse()
+                    self.assertEqual(reply.status, 200)
+                    self.assertTrue(json.loads(reply.read())['content'])
+                    self.assertIn('probe', requests.read_text())
+                finally:
+                    conn.close()
+            pss = await sample(Tree(root, os.getpid()))
+            self.assertEqual(len(pss['samples']), 5)
+            self.assertGreater(pss['median']['gateway_kib'], 0)
+
+    async def test_loopback_http_and_sse_client(self):
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                payload = b': ready\n\ndata: {"method":"notifications/tools/list_changed"}\n\n'
+                self.respond('text/event-stream', payload)
+
+            def do_DELETE(self):
+                self.send_response(200)
+                self.end_headers()
+
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                frame = mock.answer(req, LABEL)
+                if frame is None:
+                    self.send_response(202)
+                    self.end_headers()
+                else:
+                    self.respond('application/json', json.dumps(frame).encode())
+
+            def respond(self, content_type, payload):
+                self.send_response(200)
+                self.send_header('Content-Type', content_type)
+                self.send_header('Content-Length', str(len(payload)))
+                self.send_header('Mcp-Session-Id', 'local-fixture-session')
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, *args):
+                pass
+
+        with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+            poller = threading.Thread(target=server.serve_forever, daemon=True)
+            poller.start()
+            try:
+                client = await Mcp(server.server_port).open()
+                self.assertEqual(await client.tools(), {'qa_echo'})
+                with client.events() as events:
+                    await asyncio.to_thread(wait_list_changed, events)
+                await client.close()
+            finally:
+                await asyncio.to_thread(server.shutdown)
+                poller.join()
+
+
+if __name__ == '__main__':
+    unittest.main()
