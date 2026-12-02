@@ -18,6 +18,7 @@ mod tool_adapter;
 mod watcher;
 
 pub use loader::{load_skills_from_dir, SkillLoadReport, SkillLoader};
+pub(crate) use parser::parse_skill_file as parse_markdown_tool;
 pub use registry_owner::{
     markdown_skill_registry_owner, set_markdown_skill_registry, MarkdownRegistryError,
     MarkdownSkillRegistryOwner,

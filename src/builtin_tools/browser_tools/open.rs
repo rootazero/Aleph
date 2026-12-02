@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
@@ -128,41 +128,29 @@ impl AlephTool for BrowserOpenTool {
                 return Ok(BrowserOpenOutput {
                     success: false,
                     tab_id: None,
-                    message: Some(super::backend_error_text(&self.manager, &e)),
+                    message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
                     engine: None,
                 });
             }
         };
 
-        // Resolve (and, for a cold profile, launch) the engine BEFORE the
-        // backend: `get_backend` is synchronous and cannot start a process, and
-        // an `engine` override against a live handle of the other engine is a
-        // refusal, not a relaunch — the profile's cookies are in that process.
-        // The refusal itself is `EngineRegistry`'s `EngineMismatch`, whose text
-        // already names `switch_engine`; this call site adds no second wording.
-        //
-        // `None` back from it is not a failure: it is a driver that has no
-        // engine at all (`managed`, `existing_session`), whose backend is built
-        // by `make_backend` just below.
-        let engine = match self.manager.prepare_engine(&profile, args.engine).await {
-            Ok(e) => e,
+        let prepared = async {
+            let backend = super::backend_for_key(&self.manager, &profile)?;
+            let engine = self
+                .manager
+                .prepare_engine(backend.as_ref(), &profile, args.engine)
+                .await?;
+            Ok::<_, crate::browser::error::BrowserError>((backend, engine))
+        }
+        .await;
+        let (backend, engine) = match prepared {
+            Ok(value) => value,
             Err(e) => {
                 return Ok(BrowserOpenOutput {
                     success: false,
                     tab_id: None,
-                    message: Some(super::backend_error_text(&self.manager, &e)),
+                    message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
                     engine: None,
-                });
-            }
-        };
-        let backend = match super::backend_for_key(&self.manager, &profile) {
-            Ok(b) => b,
-            Err(e) => {
-                return Ok(BrowserOpenOutput {
-                    success: false,
-                    tab_id: None,
-                    message: Some(super::backend_error_text(&self.manager, &e)),
-                    engine: engine.map(|e| e.as_str().to_string()),
                 });
             }
         };
@@ -174,15 +162,8 @@ impl AlephTool for BrowserOpenTool {
         .await
         {
             Ok(tab_id) => {
-                // Register the tab we just created. Every OTHER browser verb
-                // reaches the registry through `make_backend_and_tab`, but this
-                // one resolves no existing tab and so registered nothing — and
-                // both reapers take their candidate list from the registry
-                // (`TabRegistry::has_tabs`). A session that only ever called
-                // `browser_open` was therefore invisible to the LRU cap and to
-                // the idle sweep alike: the registry did not know about the one
-                // thing it exists to bound.
-                self.manager.touch_tab(&profile, &tab_id);
+                #[cfg(test)]
+                self.manager.touch_fixture_tab(&profile, &tab_id);
                 Ok(BrowserOpenOutput {
                     success: true,
                     tab_id: Some(tab_id),
@@ -212,7 +193,7 @@ impl AlephTool for BrowserOpenTool {
                 tab_id: None,
                 message: Some(format!(
                     "Failed to open tab: {}",
-                    super::backend_error_text(&self.manager, &e)
+                    super::operation_error_text(&self.manager, Self::NAME, &e)?
                 )),
                 engine: engine.map(|e| e.as_str().to_string()),
             }),
@@ -524,7 +505,7 @@ mod tests {
             block_private: false,
             ..Default::default()
         });
-        let tool = BrowserOpenTool::new(Arc::clone(&manager));
+        let tool = BrowserOpenTool::new(Arc::new(ProfileManager::from_native(manager)));
         let result = tool
             .call(BrowserOpenArgs {
                 url: "https://example.com".into(),

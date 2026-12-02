@@ -88,6 +88,8 @@ pub struct InboundContext {
     /// configured-bindings routing path; all other constructors default to
     /// `None` and keep the channel/agent workspace behavior.
     pub workspace: Option<std::path::PathBuf>,
+
+    pub(crate) ingress_receipt: Option<super::channel_registry::binding::ingress::IngressReceipt>,
 }
 
 impl InboundContext {
@@ -106,6 +108,7 @@ impl InboundContext {
             voice_reply_hint: false,
             transcribed_input: false,
             workspace: None,
+            ingress_receipt: None,
         }
     }
 

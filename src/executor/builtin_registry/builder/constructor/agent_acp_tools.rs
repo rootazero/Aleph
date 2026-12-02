@@ -241,7 +241,9 @@ impl BuiltinToolRegistry {
             );
             ut.parameters_schema = Some(acp_schema);
             tools.insert("acp_delegate".to_string(), ut);
-            let delegate = Some(AcpDelegateTool::new(Arc::clone(manager)));
+            let delegate = Some(
+                AcpDelegateTool::new(Arc::clone(manager)).with_facade(config.acp_facade.clone()),
+            );
 
             // acp_switch is always available when manager exists
             let mut ut = UnifiedTool::new(

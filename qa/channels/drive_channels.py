@@ -13,6 +13,8 @@ import sys
 import time
 import urllib.error
 import urllib.request
+
+from feishu_fixture import signed_callback
 from pathlib import Path
 
 STDOUT, LOGDIR, LARK, HOOK, TOKEN = sys.argv[1:6]
@@ -57,9 +59,9 @@ def wait_for_observation(pred, timeout=45):
     return None
 
 
-# ── 1-3. the factory table actually contains these three ──────────────────
+# ── Legacy factory registrations; Feishu is witnessed by start and delivery below.
 out = stdout_text()
-for chan in ("feishu", "line", "qq"):
+for chan in ("line", "qq"):
     line = f"Registered channel: {chan} ({chan})"
     check(
         f"{chan} is constructed from [channels.{chan}]",
@@ -148,12 +150,7 @@ event = {
         },
     },
 }
-req = urllib.request.Request(
-    HOOK,
-    data=json.dumps(event).encode(),
-    headers={"Content-Type": "application/json"},
-    method="POST",
-)
+req = signed_callback(HOOK, event)
 try:
     with urllib.request.urlopen(req, timeout=10) as r:
         status, body = r.status, r.read().decode()
@@ -181,36 +178,23 @@ if sent:
         f"receive_id={sent['body'].get('receive_id')}",
     )
 
-# ── 9. the streaming emitter is reachable at all ──────────────────────────
-# `try_create_feishu_emitter` rebuilt `FeishuConfig` from `Config.channels`,
-# where `app_secret` no longer is once the vault migration has run — so it
-# returned `None` on every deployment that had ever saved a channel, and the
-# streaming / typing-indicator emitter was dead. Nothing said so: the reply
-# still went out through the plain path. A card create is the observable that
-# separates the two.
+# A CardKit create confirms that the routed turn used the configured stream.
 card = wait_for_observation(lambda o: o["path"] == "/open-apis/cardkit/v1/cards", timeout=20)
 check(
-    "the streaming emitter was constructed (its config came from the channel)",
+    "the routed turn created a CardKit stream",
     card is not None,
-    "looked for POST /open-apis/cardkit/v1/cards; absent means "
-    "try_create_feishu_emitter returned None and nobody was told",
+    "looked for POST /open-apis/cardkit/v1/cards",
 )
 
-# ── 10. the inbound path reuses the channel's authenticated client ────────
-# `try_create_feishu_emitter` runs once per inbound feishu message and used to
-# build its own `TokenManager`, then call `refresh_token()` — the one method
-# that never consults the cache. So the token count is the observable: with the
-# shared handle it stays at the single request `start()` made; without it, it
-# is 1 + one per message. Nothing else about the reply distinguishes the two.
+# Activation and the first routed reply share the same app token.
 tokens = [
     o for o in observations()
     if o["path"] == "/open-apis/auth/v3/app_access_token/internal"
 ]
 check(
-    "the per-message emitter reuses start()'s client instead of re-authenticating",
+    "activation and delivery share the app token",
     len(tokens) == 1,
-    f"{len(tokens)} token request(s) after a full inbound->outbound round trip; "
-    "1 = the shared Arc<FeishuApi>, 2 = a second TokenManager per message",
+    f"observed {len(tokens)} token request(s) for startup and a full round trip",
 )
 
 print(f"\n{len(FAILURES)} failure(s) in {time.monotonic() - T0:.1f}s"

@@ -214,6 +214,63 @@ test("Dashboard reads scoped metrics and rescans the Core runtime inventory", as
   await app.waitFor("Gateway: healthy");
 });
 
+test("Runtimes consumes install progress and reloads the resolved inventory", async () => {
+  const runtime = { name: "git", status: "missing", deps: [], supported_on_current_os: true };
+  const app = await openPanel({ host: { handlers: gateway({
+    "runtimes.list": () => ({ runtimes: [runtime] }),
+    "runtimes.install": params => {
+      expect(params).toEqual({ capability: "git" });
+      return { accepted: true };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open runtimes");
+  await app.waitFor("Install git");
+  await app.press("Install git");
+  await app.waitFor("Installing git…");
+  const progress = (status: string, error?: string) => app.host.send("aleph.event", {
+    topic: "runtimes.install.progress", data: { step: "git", status, error },
+  });
+  await progress("started");
+  await progress("failed", "Fixture install failed");
+  await app.waitFor("Fixture install failed");
+  await app.press("Install git");
+  runtime.status = "ready";
+  await progress("done");
+  await app.waitFor("Ready");
+  expect(app.shows("Install git")).toBe(false);
+  expect(rpcCalls(app, "runtimes.install")).toBe(2);
+});
+
+test("Heartbeat shows the selected task's recorded runs and clears the detail when removed", async () => {
+  const task = { id: "heartbeat-qa", name: "Probe availability", agent_id: "main", enabled: true,
+    interval_ms: 60000, probe: { tool_name: "fixture_probe" }, state: { consecutive_errors: 0 } };
+  let tasks = [task];
+  const app = await openPanel({ host: { handlers: gateway({
+    "heartbeat.list": () => ({ tasks }),
+    "heartbeat.get": (params) => {
+      expect(params).toEqual({ task_id: task.id });
+      return { task };
+    },
+    "heartbeat.runs": (params) => {
+      expect(params).toEqual({ task_id: task.id, limit: 20 });
+      return { runs: [{ id: "current-run", created_at: 1700000000000,
+        trigger_source: "Interval", l1_status: "Error", error: "Probe unavailable" }] };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open Heartbeat");
+  await app.waitFor("Probe availability · Enabled");
+  await app.press("label:Open Heartbeat task Probe availability");
+  await app.waitFor("Probe unavailable");
+  expect(app.shows("Probe fixture_probe · Every 60 seconds")).toBe(true);
+  tasks = [];
+  await app.press("Refresh");
+  await app.waitFor("No Heartbeat tasks.");
+  expect(app.shows("Probe unavailable")).toBe(false);
+  expect(rpcCalls(app, "heartbeat.runs")).toBe(1);
+});
+
 test("Scheduled jobs shows scoped history and confirms status changes through Core", async () => {
   const job = { id: "job-qa", name: "Release notes", enabled: false, parked: false,
     schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main",
@@ -279,6 +336,37 @@ test("Scheduled jobs shows scoped history and confirms status changes through Co
   await app.press("Confirm job deletion");
   await app.waitFor("Scheduled job deleted.");
   await app.waitFor("No scheduled jobs.");
+});
+
+test("Scheduled job notifications refresh the current job and defer reads while editing", async () => {
+  const job = { id: "cron-live", name: "Original reminder", enabled: false, parked: false,
+    schedule_kind: { kind: "every", every_ms: 60000 }, agent_id: "main",
+    session_target: "isolated", prompt: "Reminder" };
+  let durationMs = 1200;
+  const app = await openPanel({ host: { handlers: gateway({
+    "cron.list": () => ({ jobs: [{ ...job }] }),
+    "cron.runs": () => ({ runs: [{ id: "run-qa", status: "ok", started_at: 1700000000000, duration_ms: durationMs }] }),
+  }) } });
+  const notify = () => app.host.send("aleph.event", { topic: "cron.job.changed", data: { job_id: job.id } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open scheduled jobs");
+  await app.waitFor("Original reminder · Disabled");
+  await app.press("label:Open scheduled job Original reminder");
+  await app.waitFor("1200 ms");
+  durationMs = 1900;
+  await notify();
+  await app.waitFor("1900 ms");
+  await app.press("Edit scheduled job");
+  await app.waitFor("Save job changes");
+  const before = rpcCalls(app, "cron.list");
+  job.name = "Renamed elsewhere";
+  await notify();
+  await notify();
+  expect(rpcCalls(app, "cron.list")).toBe(before);
+  expect(app.shows("Save job changes")).toBe(true);
+  await app.press("Return to scheduled jobs");
+  await app.waitFor("Renamed elsewhere");
+  expect(rpcCalls(app, "cron.list")).toBe(before + 1);
 });
 
 test("Scheduled job editor preserves a single-time schedule when only the name changes", async () => {
@@ -402,6 +490,30 @@ test("Dashboard usage refreshes Core metrics and clears unavailable rows", async
   await app.waitFor("This Gateway does not report run-slot limits.");
   expect(app.shows("0 / 0 slots in use")).toBe(false);
   expect(app.shows("Queued messages · 3")).toBe(true);
+});
+
+test("Dashboard team usage follows the selected team and clears withdrawn rows", async () => {
+  let visible = true;
+  const totals = { call_count: 1, input_tokens: 382, output_tokens: 176, cache_read_tokens: 7,
+    cache_creation_tokens: 2, reasoning_tokens: 19, cache_hit_ratio: 0.018 };
+  const app = await openPanel({ host: { handlers: gateway({
+    "teams.list": () => ({ teams: visible ? [{ id: "one", name: "Editing" }, { id: "two", name: "Review" }] : [] }),
+    "teams.usage": (params) => {
+      const { team_id } = params as { team_id: string };
+      return { team_id, member_count: 1, total: totals, per_agent: [{ ...totals, agent_id: `agent-${team_id}` }] };
+    },
+  }) } });
+  await app.waitFor("Gateway: healthy");
+  await app.press("Open usage");
+  await app.waitFor("agent-one");
+  await app.press("Review");
+  await app.waitFor("agent-two");
+  expect(app.shows("agent-one")).toBe(false);
+  visible = false;
+  await app.press("Refresh usage");
+  await app.waitFor("No visible teams.");
+  expect(app.shows("agent-two")).toBe(false);
+  expect(rpcParams(app, "teams.usage").map((params) => params.team_id)).toEqual(["one", "two"]);
 });
 
 test("an ordinary Web entry preserves the saved active tab", async () => {
@@ -928,6 +1040,39 @@ test("Phone Alerts reuses approved execution actions across visible conversation
   await app.waitUntil(() => !app.shows("2 pending"));
 });
 
+test("Phone Telecom approvals resolve only the fully reviewed request", async () => {
+  const request = {
+    id: "telecom-fixture", stage: "disclosure", channel: "sms", preview: "Preview only",
+    binding_ref: "fixture-binding", connection_generation: 1, caller_digest: "fixture-caller",
+    turn_id: "fixture-turn", session_epoch: 2, expires_at_ms: Date.now() + 60000, truncated: true,
+  };
+  const body = "Full fixture request\nSecond line";
+  let pending = [request];
+  const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
+    ...gateway({
+      "telecom.approval.pending": () => ({ pending }),
+      "telecom.approval.review": () => ({ ...request, body, complete: true }),
+      "telecom.approval.resolve": () => { pending = []; return { ok: true, stage: request.stage }; },
+    }),
+    "aleph.initialRoute": () => ({ overlay: "more" }),
+  } } });
+  await app.waitFor("More modules");
+  expect(rpcCalls(app, "telecom.approval.pending")).toBe(0);
+  await app.press("label:More: Alerts");
+  await app.waitFor("Telecom approval");
+  expect(app.shows("Preview only…")).toBe(true);
+  expect(rpcCalls(app, "telecom.approval.resolve")).toBe(0);
+  await app.press("Review full request");
+  await app.waitFor(body);
+  expect(app.shows("Binding fixture-binding")).toBe(true);
+  await app.press("Deny");
+  expect(rpcParams(app, "telecom.approval.resolve")).toEqual([{ id: request.id, stage: request.stage, body, approve: false }]);
+  await app.waitUntil(() => !app.shows("Telecom approval"));
+  await app.host.send("aleph.route.changed", { overlay: "more" });
+  await app.waitFor("More modules");
+  expect(app.shows(body)).toBe(false);
+});
+
 test("Web More uses a restorable route without replacing the active module", async () => {
   const app = await openPanel({ platform: "web", width: 390, height: 844, host: { handlers: {
     ...gateway({}),
@@ -945,6 +1090,25 @@ test("Web More uses a restorable route without replacing the active module", asy
   expect(app.shows("More modules")).toBe(false);
   expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data)
     .toEqual({ section: null, replace: true });
+});
+
+test("Web Chat History bookmark opens the scoped conversation and follows browser history", async () => {
+  const fixture = chatGateway();
+  const handlers = {
+    ...fixture.handlers,
+    "aleph.initialRoute": () => ({ module: "aleph:sessions" }),
+  };
+  const app = await openPanel({ platform: "web", width: 390, host: { handlers } });
+  await app.waitFor("label:Open chat Release notes");
+  await app.press("label:Open chat Release notes");
+  await app.waitFor("Earlier answer");
+  expect(app.host.calls().filter((call) => call.name === "aleph.navigate").at(-1)?.data)
+    .toEqual({ module: "aleph:chat" });
+  await app.host.send("aleph.route.changed", { module: "aleph:sessions" });
+  await app.waitFor("label:Open chat Release notes");
+  await app.host.send("aleph.route.changed", { module: "aleph:chat" });
+  await app.waitFor("Earlier answer");
+  expect(rpcParams(app, "chat.history").map((params) => params.session_key)).toEqual(["s-1", "s-1"]);
 });
 
 test("Web Memory and Project routes reuse modules and clear stale fragments", async () => {

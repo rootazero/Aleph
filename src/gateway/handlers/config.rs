@@ -5,17 +5,18 @@
 use crate::providers::model_catalog::discovery_authority;
 use crate::sync_primitives::Arc;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 use tracing::{debug, info};
 
+use crate::capability::browser_source::BrowserCapabilitySource;
 use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::config::patcher::{ConfigPatcher, PatchRequest};
-use crate::config::{generate_config_schema_json, Config, ConfigUiHints};
+use crate::config::{Config, ConfigUiHints, generate_config_schema_json};
 use crate::gateway::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use crate::gateway::handlers::parse_params;
 use crate::gateway::hot_reload::ConfigWatcher;
-use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
+use crate::gateway::protocol::{INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse};
 
 #[cfg(test)]
 mod terminal_tests;
@@ -99,6 +100,7 @@ pub(crate) async fn reload_with_terminal_source(
         terminal_source,
         None,
         None,
+        None,
     )
     .await
 }
@@ -109,6 +111,7 @@ pub(crate) async fn reload_with_sources(
     app_config: Arc<RwLock<Config>>,
     event_bus: Arc<GatewayEventBus>,
     terminal_source: Option<Arc<TerminalCapabilitySource>>,
+    browser_source: Option<Arc<BrowserCapabilitySource>>,
     _channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
 ) -> JsonRpcResponse {
@@ -116,6 +119,7 @@ pub(crate) async fn reload_with_sources(
 
     let mut reloaded = Vec::new();
     let mut failed: Vec<(String, String)> = Vec::new();
+    let mut browser_receipt = None;
 
     // 1. Reload gateway config (aleph.toml)
     let gateway_config = match watcher.reload().await {
@@ -131,15 +135,31 @@ pub(crate) async fn reload_with_sources(
 
     // 2. Reload app config (config.toml) and update shared state
     match Config::load() {
-        Ok(new_app_config) => {
+        Ok(mut new_app_config) => {
             let has_profiles = !new_app_config.profiles.is_empty();
             let has_providers = !new_app_config.generation.providers.is_empty();
 
-            let (mut live_applied, terminal) = {
+            let (mut live_applied, terminal, browser) = {
                 use crate::config::live_apply::{
-                    apply_live_sections_without_terminal, submit_terminal_live,
+                    BROWSER_POLICY_TARGET, apply_live_sections_without_terminal,
+                    submit_terminal_live,
                 };
+                use crate::gateway::browser_provider::BrowserProviderDesired;
+
                 let mut config_guard = app_config.write().await;
+                let browser = browser_source.as_ref().and_then(|source| {
+                    let runtime = source.runtime();
+                    let desired = BrowserProviderDesired::from_config(&new_app_config);
+                    match runtime.preflight(&desired) {
+                        Ok(()) => Some(runtime.submit_reconcile(desired)),
+                        Err(error) => {
+                            new_app_config.policies.browser = config_guard.policies.browser.clone();
+                            new_app_config.general.browser = config_guard.general.browser.clone();
+                            failed.push((BROWSER_POLICY_TARGET.into(), error.to_string()));
+                            None
+                        }
+                    }
+                });
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
                 let targets = crate::config::reload_impact::live_targets();
                 let terminal = submit_terminal_live(
@@ -151,8 +171,29 @@ pub(crate) async fn reload_with_sources(
                 (
                     apply_live_sections_without_terminal(&config_guard, &targets),
                     terminal,
+                    browser,
                 )
             };
+            if let Some(browser) = browser {
+                use crate::config::live_apply::{BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET};
+                browser_receipt = browser.wait().await;
+                match &browser_receipt {
+                    Some(receipt) if receipt.applied => {
+                        live_applied.extend([BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET]);
+                    }
+                    Some(receipt) => failed.push((
+                        BROWSER_POLICY_TARGET.into(),
+                        receipt.error.as_ref().map_or_else(
+                            || "Browser Provider did not confirm the configuration".into(),
+                            ToString::to_string,
+                        ),
+                    )),
+                    None => failed.push((
+                        BROWSER_POLICY_TARGET.into(),
+                        "Browser Provider did not return a configuration receipt".into(),
+                    )),
+                }
+            }
             match terminal.wait().await {
                 Ok(true) => live_applied.push(crate::config::live_apply::TERMINAL_TARGET),
                 Ok(false) => {}
@@ -161,12 +202,32 @@ pub(crate) async fn reload_with_sources(
                     error.to_string(),
                 )),
             }
+            let desired = app_config.read().await.policies.computer_use.clone();
+            match crate::config::live_apply::reconcile_computer_use(&desired).await {
+                Ok(true) => live_applied.push(crate::config::live_apply::COMPUTER_USE_TARGET),
+                Ok(false) => failed.push((
+                    "policies.computer_use".into(),
+                    "canonical provider is unavailable or intent was superseded".into(),
+                )),
+                Err(error) => failed.push(("policies.computer_use".into(), error)),
+            }
             if let Some(runtime) = &memory_runtime {
                 use crate::config::live_apply::GRAPH_RECOMPUTE_TARGET;
                 match runtime.reconcile_graph_recompute().await {
                     Ok(true) => live_applied.push(GRAPH_RECOMPUTE_TARGET),
                     Ok(false) => {}
                     Err(error) => failed.push((GRAPH_RECOMPUTE_TARGET.into(), error.to_string())),
+                }
+            }
+            {
+                use crate::config::live_apply::{
+                    SKILLS_PROVIDER_TARGET, reconcile_skills_provider,
+                };
+                let config = app_config.read().await;
+                match reconcile_skills_provider(&config).await {
+                    Ok(true) => live_applied.push(SKILLS_PROVIDER_TARGET),
+                    Ok(false) => {}
+                    Err(error) => failed.push((SKILLS_PROVIDER_TARGET.into(), error.to_string())),
                 }
             }
             reloaded.push("app_config".to_string());
@@ -185,12 +246,23 @@ pub(crate) async fn reload_with_sources(
     }
 
     #[cfg(not(test))]
-    if let Some(channels) = _channels.filter(|_| reloaded.iter().any(|value| value == "app_config")) {
+    if let Some(channels) = _channels.filter(|_| reloaded.iter().any(|value| value == "app_config"))
+    {
+        let feishu_failures = channels.refresh_feishu_providers(None).await;
+        failed.extend(
+            feishu_failures
+                .into_iter()
+                .map(|(id, error)| (format!("feishu_provider:{id}"), error)),
+        );
         let webhook_failures = channels.refresh_webhook_providers().await;
         if webhook_failures.is_empty() {
             reloaded.push("live:webhook_provider".into());
         }
-        failed.extend(webhook_failures.into_iter().map(|(id, error)| (format!("webhook_provider:{id}"), error)));
+        failed.extend(
+            webhook_failures
+                .into_iter()
+                .map(|(id, error)| (format!("webhook_provider:{id}"), error)),
+        );
     }
 
     let ok = failed.is_empty();
@@ -222,6 +294,13 @@ pub(crate) async fn reload_with_sources(
             })).collect::<Vec<_>>(),
             "config": config_summary,
             "terminal_provider": terminal_provider_status(terminal_source.as_deref()),
+            "browser_provider": browser_receipt.map(|receipt| json!({
+                "persisted": receipt.persisted,
+                "applied": receipt.applied,
+                "snapshot": receipt.snapshot,
+            })),
+            "skills_provider": crate::skill::provider::current().map(|provider| provider.status()),
+            "computer_use_provider": crate::config::live_apply::computer_use_runtime_projection(),
         }),
     )
 }
@@ -564,7 +643,11 @@ pub async fn handle_patch_config(
     }
 
     // Delegate to ConfigPatcher (full pipeline: validate, backup, save)
-    let result = match patcher.apply(patch_request).await {
+    let secrets = (!pending_secrets.is_empty()).then_some((&*vault, pending_secrets.as_slice()));
+    let result = match patcher
+        .apply_with_channel_secrets(patch_request, secrets)
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             return JsonRpcResponse::error(
@@ -575,31 +658,18 @@ pub async fn handle_patch_config(
         }
     };
 
-    // Now that the patch is applied, the channel secrets it carried may
-    // become live. A dry run applied nothing, so it must change no
-    // credential either. A failure here is reported as a failure: the
-    // credential stays as it was, so the operator's rotation did not
-    // half-happen, and the error names the field that did not land.
-    if !dry_run {
-        for secret in &pending_secrets {
-            if let Err(e) = vault.store_secret(&secret.key, &secret.value) {
-                tracing::error!(
-                    channel = %secret.key,
-                    field = secret.field,
-                    error = %e,
-                    "Config applied, but the channel secret could not be stored"
-                );
-                return JsonRpcResponse::error(
-                    req.id,
-                    INTERNAL_ERROR,
-                    format!(
-                        "Config applied, but storing the channel secret '{}' failed: {e}",
-                        secret.field
-                    ),
-                );
-            }
+    let feishu_failures = if !dry_run && (path == "channels" || path.starts_with("channels.")) {
+        if let Some(registry) = crate::gateway::event_emitter::origin_fanout::channel_registry() {
+            let target = path
+                .strip_prefix("channels.")
+                .and_then(|path| path.split('.').next());
+            registry.refresh_feishu_providers(target).await
+        } else {
+            Vec::new()
         }
-    }
+    } else {
+        Vec::new()
+    };
 
     // Broadcast ConfigChanged event — but only when something actually changed.
     // The patcher now treats a value-identical patch as a no-op (empty diff,
@@ -639,6 +709,14 @@ pub async fn handle_patch_config(
 
     match serde_json::to_value(&result) {
         Ok(mut v) => {
+            if !feishu_failures.is_empty() {
+                v["feishu_reconcile_failures"] = json!(
+                    feishu_failures
+                        .iter()
+                        .map(|(id, error)| (id.as_str(), error))
+                        .collect::<Vec<_>>()
+                );
+            }
             // Attach the reload impact so Panel users get the same
             // "takes effect live / needs restart" signal the `self_config`
             // tool gives the agent. Reapplying a pending terminal intent can
@@ -658,6 +736,12 @@ pub async fn handle_patch_config(
                         impact.wire(impact.user_hint_zh()),
                     );
                 }
+            }
+            if let Some(obj) = v.as_object_mut() {
+                obj.insert(
+                    "computer_use_provider".into(),
+                    crate::config::live_apply::computer_use_runtime_projection(),
+                );
             }
             JsonRpcResponse::success(req.id, v)
         }
@@ -900,7 +984,7 @@ pub async fn handle_update_tool_permissions(
                          `plan` is a per-conversation posture, not an install default — \
                          set it on a session with sessions.patch or chat.send."
                     ),
-                )
+                );
             }
         },
         None => None,
@@ -914,7 +998,7 @@ pub async fn handle_update_tool_permissions(
                     request.id,
                     INVALID_PARAMS,
                     format!("Unknown mode '{id}' (expected chat / work / code)"),
-                )
+                );
             }
         },
         None => None,
@@ -971,7 +1055,7 @@ pub async fn handle_update_tool_permissions(
                     request.id,
                     INTERNAL_ERROR,
                     format!("Failed to serialize tool permissions: {e}"),
-                )
+                );
             }
         }
     };
@@ -1255,8 +1339,8 @@ model = "claude-opus-4-5"
 
     #[tokio::test]
     async fn test_handle_get_full_config() {
-        use crate::gateway::security::store::SecurityStore;
         use crate::gateway::security::SharedTokenManager;
+        use crate::gateway::security::store::SecurityStore;
 
         let dir = tempfile::TempDir::new().unwrap();
         let store = Arc::new(SecurityStore::in_memory().unwrap());
@@ -1504,7 +1588,7 @@ model = "claude-opus-4-5"
     /// `interfaces/webchat/src/api/tool_permissions.rs`.
     #[tokio::test]
     async fn the_emitted_key_sets_are_exactly_the_declared_wire_contract() {
-        use aleph_protocol::tool_permissions::{all_keys, MEMBER_VISIBLE_KEYS};
+        use aleph_protocol::tool_permissions::{MEMBER_VISIBLE_KEYS, all_keys};
 
         let member: Vec<String> = tool_permissions_as(Some("member"))
             .await

@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
@@ -139,14 +139,14 @@ impl AlephTool for BrowserDialogTool {
                         success: false,
                         message: Some(format!(
                             "Dialog handling failed: {}",
-                            super::backend_error_text(&self.manager, &e)
+                            super::operation_error_text(&self.manager, Self::NAME, &e)?
                         )),
                     }),
                 }
             }
             Err(e) => Ok(BrowserDialogOutput {
                 success: false,
-                message: Some(super::backend_error_text(&self.manager, &e)),
+                message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
             }),
         }
     }

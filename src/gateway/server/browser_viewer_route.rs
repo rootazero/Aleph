@@ -67,8 +67,9 @@ use axum::routing::{get, post};
 use axum::Router;
 
 use crate::browser::live::grant::ViewerGrantStore;
+#[cfg(test)]
 use crate::browser::live::viewer_backend::{PreparedViewer, ViewerBackend};
-use crate::gateway::origin_policy::OriginPolicy;
+use crate::gateway::origin_policy::{one_header, request_authority, OriginPolicy};
 use crate::gateway::trusted_proxy::resolve_client;
 use crate::sync_primitives::Arc;
 
@@ -99,7 +100,7 @@ const PARKED_TTL: Duration = Duration::from_secs(120);
 /// booting a gateway.
 pub(crate) struct BrowserViewerRouteState {
     store: ViewerGrantStore,
-    backend: Arc<dyn ViewerBackend>,
+    backend: RouteBackend,
     origin_policy: Arc<OriginPolicy>,
     trusted_proxy_enabled: bool,
     trusted_proxy_ips: Vec<IpAddr>,
@@ -113,15 +114,48 @@ pub(crate) struct BrowserViewerRouteState {
     auth_timeout: Duration,
 }
 
+#[derive(Clone)]
+pub(crate) enum RouteBackend {
+#[cfg(test)]
+    Native(Arc<dyn ViewerBackend>),
+    Provider(Arc<super::browser_provider_viewer::ProviderViewerBackend>),
+}
+
+#[cfg(test)]
+impl From<Arc<dyn ViewerBackend>> for RouteBackend {
+    fn from(backend: Arc<dyn ViewerBackend>) -> Self { Self::Native(backend) }
+}
+
+#[cfg(test)]
+impl<T: ViewerBackend + 'static> From<Arc<T>> for RouteBackend {
+    fn from(backend: Arc<T>) -> Self { Self::Native(backend) }
+}
+
+enum RoutePrepared {
+#[cfg(test)]
+    Native(PreparedViewer),
+    Provider(super::browser_provider_viewer::PreparedProviderViewer),
+}
+
+impl RoutePrepared {
+    fn snapshot(&self) -> &aleph_protocol::browser_live::BrowserLiveSnapshot {
+        match self {
+#[cfg(test)]
+            Self::Native(viewer) => &viewer.snapshot,
+            Self::Provider(viewer) => &viewer.snapshot,
+        }
+    }
+}
+
 struct ParkedViewer {
-    prepared: PreparedViewer,
+    prepared: RoutePrepared,
     deadline: Instant,
 }
 
 impl BrowserViewerRouteState {
     pub(crate) fn new(
         store: ViewerGrantStore,
-        backend: Arc<dyn ViewerBackend>,
+        backend: impl Into<RouteBackend>,
         origin_policy: Arc<OriginPolicy>,
         trusted_proxy_enabled: bool,
         trusted_proxy_ips: Vec<IpAddr>,
@@ -130,7 +164,7 @@ impl BrowserViewerRouteState {
     ) -> Self {
         Self {
             store,
-            backend,
+            backend: backend.into(),
             origin_policy,
             trusted_proxy_enabled,
             trusted_proxy_ips,
@@ -154,7 +188,7 @@ impl BrowserViewerRouteState {
     /// the grant, whose `S0` can no longer go live) if nobody authenticates
     /// within [`PARKED_TTL`]. Dropping — never invalidating — the control
     /// plane: it may be shared with other viewers of the same target.
-    fn park(self: &Arc<Self>, grant_id: String, prepared: PreparedViewer) {
+    fn park(self: &Arc<Self>, grant_id: String, prepared: RoutePrepared) {
         let deadline = Instant::now() + PARKED_TTL;
         self.lock_parked()
             .insert(grant_id.clone(), ParkedViewer { prepared, deadline });
@@ -184,7 +218,7 @@ impl BrowserViewerRouteState {
 
     /// Claim the parked viewer (single-use). An overdue entry is dropped, not
     /// handed out.
-    fn take_parked(&self, grant_id: &str) -> Option<PreparedViewer> {
+    fn take_parked(&self, grant_id: &str) -> Option<RoutePrepared> {
         let mut parked = self.lock_parked();
         let entry = parked.remove(grant_id)?;
         if Instant::now() >= entry.deadline {
@@ -219,6 +253,7 @@ fn preflight(
     state: &BrowserViewerRouteState,
     peer: SocketAddr,
     headers: &HeaderMap,
+    uri: &Uri,
 ) -> Result<ViewerOrigin, (StatusCode, &'static str)> {
     let resolved = resolve_client(
         peer.ip(),
@@ -230,14 +265,16 @@ fn preflight(
     if refuse_insecure_remote(resolved.local, secure, state.allow_insecure_remote) {
         return Err((StatusCode::UPGRADE_REQUIRED, "transport requires TLS"));
     }
-    let origin_raw = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok());
-    let host = headers.get(header::HOST).and_then(|v| v.to_str().ok());
-    if !state.origin_policy.is_allowed(origin_raw, host) {
+    let origin_raw =
+        one_header(headers, header::ORIGIN).ok_or((StatusCode::FORBIDDEN, "origin required"))?;
+    let authority = request_authority(headers, uri)
+        .ok_or((StatusCode::FORBIDDEN, "request authority rejected"))?;
+    if !state
+        .origin_policy
+        .is_allowed(Some(origin_raw), Some(authority))
+    {
         return Err((StatusCode::FORBIDDEN, "origin not allowed"));
     }
-    let Some(origin_raw) = origin_raw else {
-        return Err((StatusCode::FORBIDDEN, "origin required"));
-    };
     parse_viewer_origin(origin_raw).ok_or((StatusCode::FORBIDDEN, "origin rejected"))
 }
 
@@ -279,10 +316,11 @@ fn parse_viewer_origin(raw: &str) -> Option<ViewerOrigin> {
 async fn consume_nonce(
     State(state): State<Arc<BrowserViewerRouteState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let origin = match preflight(&state, peer, &headers) {
+    let origin = match preflight(&state, peer, &headers, &uri) {
         Ok(origin) => origin,
         Err(refusal) => return refusal.into_response(),
     };
@@ -308,10 +346,11 @@ async fn consume_nonce(
 async fn exchange_ticket(
     State(state): State<Arc<BrowserViewerRouteState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Response {
-    let origin = match preflight(&state, peer, &headers) {
+    let origin = match preflight(&state, peer, &headers, &uri) {
         Ok(origin) => origin,
         Err(refusal) => return refusal.into_response(),
     };
@@ -322,7 +361,12 @@ async fn exchange_ticket(
         Ok(grant) => grant,
         Err(_) => return denied(),
     };
-    let prepared = match state.backend.prepare(&grant).await {
+    let result = match &state.backend {
+#[cfg(test)]
+        RouteBackend::Native(backend) => backend.prepare(&grant).await.map(RoutePrepared::Native),
+        RouteBackend::Provider(backend) => backend.prepare(&grant).await.map(RoutePrepared::Provider),
+    };
+    let prepared = match result {
         Ok(prepared) => prepared,
         Err(_) => {
             // The ticket is already consumed; fail closed by revoking the
@@ -338,7 +382,7 @@ async fn exchange_ticket(
         current_secret: grant.current_secret,
         ws_path: VIEWER_WS_PATH.to_string(),
         expires_at_ms: grant.expires_at_ms,
-        snapshot: prepared.snapshot.clone(),
+        snapshot: prepared.snapshot().clone(),
     };
     state.park(grant.grant_id, prepared);
     axum::Json(response).into_response()
@@ -350,10 +394,11 @@ async fn exchange_ticket(
 async fn viewer_ws_upgrade(
     State(state): State<Arc<BrowserViewerRouteState>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    uri: Uri,
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Response {
-    let origin = match preflight(&state, peer, &headers) {
+    let origin = match preflight(&state, peer, &headers, &uri) {
         Ok(origin) => origin,
         Err(refusal) => return refusal.into_response(),
     };
@@ -448,6 +493,13 @@ async fn run_viewer_socket(
         state.store.revoke(&hello.grant_id);
         return;
     }
+    match prepared {
+        RoutePrepared::Provider(viewer) => {
+            viewer.run(&mut socket, &state.store, &hello.grant_id).await;
+            state.store.revoke(&hello.grant_id);
+        }
+        #[cfg(test)]
+        RoutePrepared::Native(prepared) => {
     let lease = match prepared.control.register_viewer(
         &commit.viewer_session_id,
         commit.ws_generation,
@@ -475,6 +527,8 @@ async fn run_viewer_socket(
     // the grant leaves no usable secret behind.
     let _ = control.revoke(&lease, InterventionEnd::Revoked);
     state.store.revoke(&hello.grant_id);
+        }
+    }
 }
 
 fn same_origin(a: &ViewerOrigin, b: &ViewerOrigin) -> bool {
@@ -528,6 +582,7 @@ fn now_ms() -> i64 {
 /// The authenticated loop: frames and control flow server->client as
 /// `ViewerWsFrame` binaries and `ViewerServerMessage` text; client->server
 /// only `ViewerClientMessage` text. Client binary is always rejected.
+#[cfg(test)]
 async fn run_live_loop(
     socket: &mut WebSocket,
     state: &Arc<BrowserViewerRouteState>,
@@ -665,6 +720,7 @@ async fn run_live_loop(
 }
 
 /// One post-auth client message. Returns false when the socket should close.
+#[cfg(test)]
 async fn handle_client_message(
     socket: &mut WebSocket,
     state: &Arc<BrowserViewerRouteState>,
@@ -733,7 +789,8 @@ async fn handle_client_message(
             let seq = request.seq;
             match control.queue_input(lease, request) {
                 Ok(queued) => {
-                    let backend = state.backend.clone();
+                    let RouteBackend::Native(backend) = &state.backend else { return false };
+                    let backend = backend.clone();
                     let route = input_route.clone();
                     match control
                         .dispatch(queued, move |event| async move {
@@ -773,7 +830,7 @@ async fn handle_client_message(
     }
 }
 
-async fn send_server(socket: &mut WebSocket, message: &ViewerServerMessage) -> bool {
+pub(super) async fn send_server(socket: &mut WebSocket, message: &ViewerServerMessage) -> bool {
     let Ok(text) = serde_json::to_string(message) else {
         return false;
     };
@@ -1033,6 +1090,34 @@ mod tests {
             .await
             .expect("body");
         serde_json::from_slice(&bytes).expect("json")
+    }
+
+    #[tokio::test]
+    async fn viewer_accepts_http2_authority_without_host() {
+        let (state, store, _backend) = test_state(Duration::from_secs(2));
+        let app = browser_viewer_routes(state);
+        let (grant_id, nonce) = issue(&store, &grant_origin());
+        let consume = || serde_json::json!({"grant_id": grant_id, "nonce": nonce}).to_string();
+        let target = format!("{ORIGIN}{CONSUME_PATH}");
+
+        let mut cross_origin = post(&target, Some("https://other.example"), consume());
+        cross_origin.headers_mut().remove(header::HOST);
+        let response = app.clone().oneshot(cross_origin).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let mut conflicting_host = post(&target, Some(ORIGIN), consume());
+        conflicting_host.headers_mut().insert(
+            header::HOST,
+            axum::http::HeaderValue::from_static("other.example"),
+        );
+        let response = app.clone().oneshot(conflicting_host).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        let mut matching = post(&target, Some(ORIGIN), consume());
+        matching.headers_mut().remove(header::HOST);
+        *matching.version_mut() = axum::http::Version::HTTP_2;
+        let response = app.oneshot(matching).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
     }
 
     #[tokio::test]

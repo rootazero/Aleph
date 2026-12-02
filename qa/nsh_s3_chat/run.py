@@ -42,7 +42,7 @@ def keys(pid, body):
     subprocess.run(['osascript', '-e', script], check=True, capture_output=True, timeout=20)
 
 
-def native_text(desktop, pid, shot, expected, timeout=15):
+def native_text(desktop, pid, shot, expected, timeout=15, *, words=False):
     """Wait for text actually rendered in the owned native window."""
     path = desktop.out / f'{shot}.png'
     deadline = time.monotonic() + timeout
@@ -58,7 +58,7 @@ def native_text(desktop, pid, shot, expected, timeout=15):
                 capture_error = error
             else:
                 # Vision may cold-start its text model while the fixture is building.
-                scan = subprocess.check_output([str(desktop.native_view), 'read', str(path)], timeout=45)
+                scan = subprocess.check_output([str(desktop.native_view), 'words' if words else 'read', str(path)], timeout=45)
                 rows = json.loads(scan)
                 match = next((row for row in rows if expected.search(row['text'])), None)
                 if match:
@@ -154,16 +154,43 @@ def pick_attachment(desktop, pid, path):
     keys(pid, f'''
       set focusedField to value of attribute "AXFocusedUIElement"
       if role of focusedField is not "AXTextField" and role of focusedField is not "AXComboBox" then error "Folder path field is not focused"
-      set value of focusedField to {json.dumps(str(path.parent))}
+      set value of focusedField to {json.dumps(str(path.parent) + '/')}
       key code 36
+      delay 0.5
+      key code 19 using {{command down}}
     ''')
-    choice = native_text(desktop, pid, 'desktop-attachment-choice', re.compile(re.escape(path.name), re.I))
+    choice = native_text(desktop, pid, 'desktop-attachment-choice', re.compile(re.escape(path.stem), re.I))
     native_input(desktop, pid, 'click', choice)
     button = native_text(desktop, pid, 'desktop-attachment-open', re.compile(r'^Open$'))
     native_input(desktop, pid, 'click', button)
+    keys(pid, '''
+      repeat 30 times
+        if not (exists sheet 1 of window 1) then exit repeat
+        delay 0.2
+      end repeat
+      if exists sheet 1 of window 1 then error "Open panel remained open after selection"
+    ''')
     native_text(desktop, pid, 'desktop-attachment-draft', re.compile(re.escape(path.name), re.I))
     composer = native_text(desktop, pid, 'desktop-attachment-composer', re.compile(r'Message Aleph', re.I))
     native_input(desktop, pid, 'click', composer)
+
+
+def verify_image_preview(attachment, screenshot):
+    from io import BytesIO
+    from PIL import Image, ImageChops, ImageCms
+
+    with Image.open(attachment) as source, Image.open(screenshot) as captured:
+        frame = captured.convert('RGB')
+        if profile := captured.info.get('icc_profile'):
+            frame = ImageCms.profileToProfile(frame, BytesIO(profile), ImageCms.createProfile('sRGB'))
+        for x in (source.width // 4, 3 * source.width // 4):
+            sample = source.convert('RGB').getpixel((x, source.height // 2))
+            delta = ImageChops.difference(frame, Image.new('RGB', frame.size, sample))
+            red, green, blue = delta.split()
+            worst = ImageChops.lighter(ImageChops.lighter(red, green), blue)
+            count = sum(worst.histogram()[:6])
+            s2.require(count >= 256, f'{attachment.name}: only {count} pixels match {sample}')
+            print(f'{attachment.name}: {count} preview pixels match {sample}', flush=True)
 
 
 def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=None):
@@ -203,6 +230,21 @@ def type_and_send(desktop, text, live_capture=None, continuity=None, attachment=
                 release.touch()
         # Let the transcript refetch committed history after the run closes.
         time.sleep(4)
+        if attachment is not None:
+            for shot, label in [('files', 'Files'), ('preview', 'Preview')]:
+                row = native_text(desktop, pid, f'desktop-file-{shot}', re.compile(f'^{label}$'), words=True)
+                native_input(desktop, pid, 'click', row)
+            if attachment.suffix == '.txt':
+                expected_content = attachment.read_text(encoding='utf-8').strip()
+                native_text(desktop, pid, 'desktop-file-content', re.compile(re.escape(expected_content), re.I))
+            else:
+                native_text(desktop, pid, 'desktop-file-content', re.compile('Back to files', re.I))
+                verify_image_preview(attachment, desktop.out / 'desktop-file-content.png')
+            for shot, label in [('back', 'Back to files'), ('close', 'Close')]:
+                row = native_text(desktop, pid, f'desktop-file-{shot}', re.compile(f'^{label}$'),
+                                  words=label == 'Close')
+                native_input(desktop, pid, 'click', row)
+            native_text(desktop, pid, 'desktop-file-composer', re.compile(r'Message Aleph', re.I))
         if continuity is not None:
             marker = re.compile('desktophello$', re.IGNORECASE)
             native_text(desktop, pid, 'desktop-before-settings', marker)
@@ -309,8 +351,15 @@ def receipt(args):
         shell_env = {**env, 'ALEPH_SHELL_PANEL': 'tsx', 'ALEPH_SHELL_HOTKEY': 'disabled'}
         attachment = None
         if args.attachment:
-            attachment = root / 'native-fixture.txt'
-            attachment.write_bytes(b'NSH desktop attachment QA\n')
+            if args.attachment == 'text':
+                attachment = root / 'native-fixture.txt'
+                attachment.write_bytes(b'NSH desktop attachment QA\n')
+            else:
+                from PIL import Image
+                attachment = root / f'native-fixture.{args.attachment}'
+                image = Image.new('RGB', (96, 72), (220, 49, 122))
+                image.paste((35, 179, 96), (48, 0, 96, 72))
+                image.save(attachment)
         desktop = s2.Desktop(args.shell, args.winlist, root, shell_env, out)
         if args.continuity or attachment is not None:
             desktop.native_view = root / 'native-view'
@@ -386,7 +435,8 @@ def main():
     parser.add_argument('--out', type=Path, required=True, help='new directory for evidence')
     parser.add_argument('--rich', action='store_true', help='exercise actual Write/Edit via a loopback scripted provider')
     parser.add_argument('--continuity', action='store_true', help='verify Chat survives reconnect and preserves the selected session without a send')
-    parser.add_argument('--attachment', action='store_true', help='run native picker and Core archive QA only')
+    parser.add_argument('--attachment', nargs='?', const='text', choices=['text', 'png', 'jpeg'],
+                        help='run native picker, archive and preview QA (image modes require Pillow)')
     args = parser.parse_args()
     if args.attachment and (args.rich or args.continuity):
         parser.error('--attachment has its own fixture and cannot be combined with --rich or --continuity')

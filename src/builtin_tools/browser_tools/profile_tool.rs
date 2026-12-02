@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
@@ -85,10 +85,11 @@ impl AlephTool for BrowserProfileTool {
                         });
                     }
                 };
-                let profiles = self
-                    .manager
-                    .list_profiles_for(principal.as_deref())
-                    .into_iter()
+                let profiles = match self.manager.list_profiles_for(principal.as_deref()).await {
+                    Ok(profiles) => profiles,
+                    Err(error) => return Ok(failed(&self.manager, &error)),
+                };
+                let profiles = profiles.into_iter()
                     .map(|(name, active)| {
                         let driver = self
                             .manager
@@ -121,7 +122,10 @@ impl AlephTool for BrowserProfileTool {
                         });
                     }
                 };
-                let active = self.manager.session_active(&key);
+                let active = match self.manager.session_active(&key).await {
+                    Ok(active) => active,
+                    Err(error) => return Ok(failed(&self.manager, &error)),
+                };
                 let driver = self
                     .manager
                     .get_driver(&key)
@@ -137,6 +141,15 @@ impl AlephTool for BrowserProfileTool {
                 })
             }
         }
+    }
+}
+
+fn failed(manager: &ProfileManager, error: &crate::browser::error::BrowserError) -> BrowserProfileOutput {
+    BrowserProfileOutput {
+        success: false,
+        profiles: None,
+        state: None,
+        message: Some(super::backend_error_text(manager, error)),
     }
 }
 

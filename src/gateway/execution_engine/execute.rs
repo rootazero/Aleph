@@ -1507,7 +1507,23 @@ where
             rescue_run = %rescue.run_id,
             "post-run steering rescue: unanswered steering burst detected; re-driving loop",
         );
-        if let Err(e) = Box::pin(self.execute(rescue, agent.clone(), emitter.clone())).await {
+        let result = if let Some(receipt) =
+            crate::gateway::inbound_router::current_ingress_receipt()
+        {
+            let cancellation = crate::gateway::execution_adapter::ChatRunCancellation::for_ingress(
+                &receipt.cancellation,
+            );
+            Box::pin(self.execute_with_chat_cancellation(
+                rescue,
+                agent.clone(),
+                emitter.clone(),
+                Some(&cancellation),
+            ))
+            .await
+        } else {
+            Box::pin(self.execute(rescue, agent.clone(), emitter.clone())).await
+        };
+        if let Err(e) = result {
             warn!(
                 session = %request.session_key.to_key_string(),
                 error = %e,
@@ -1875,7 +1891,12 @@ pub(super) fn spawn_continuation_run(
         telecom_public.clone(),
     );
     let cont_agent_id = session_key.agent_id().to_string();
-    tokio::spawn(async move {
+    let receipt = crate::gateway::inbound_router::current_ingress_receipt();
+    let inherited = receipt.clone();
+    let continuation = async move {
+        if receipt.as_ref().is_some_and(|receipt| !receipt.is_live()) {
+            return;
+        }
         // Loop cadence: wait the requested delay before this tick fires. Goal
         // continuations pass None (immediate); loop ticks pass Some(interval).
         if let Some(d) = delay_ms {
@@ -2126,11 +2147,22 @@ pub(super) fn spawn_continuation_run(
                     reg.clone(),
                     ch.clone(),
                     conv.clone(),
-                ),
+                )
+                .with_derived_origin(),
             ),
             None => base,
         };
-        if let Err(e) = adapter.execute(cont_request, cont_agent, emitter).await {
+        let result = if let Some(receipt) = receipt {
+            let cancellation = crate::gateway::execution_adapter::ChatRunCancellation::for_ingress(
+                &receipt.cancellation,
+            );
+            adapter
+                .execute_chat_run(cont_request, cont_agent, emitter, cancellation)
+                .await
+        } else {
+            adapter.execute(cont_request, cont_agent, emitter).await
+        };
+        if let Err(e) = result {
             // A cancelled run means the user interrupted — leave the goal/loop
             // as-is so the next interaction resumes (same rationale as the
             // post-run steering rescue's Completed-only guard). Any other
@@ -2158,21 +2190,19 @@ pub(super) fn spawn_continuation_run(
                 // failed run never reaches the continuation hook, so nothing
                 // re-armed the goal).
                 let (delay_ms, next_kind) = match kind {
-                    ContinuationKind::Loop { instance, .. } => {
-                        match rearm_loop_after_busy(
-                            &session_key_str,
-                            instance,
-                            origin.as_ref(),
-                            "agent busy",
-                        )
-                        .await
-                        {
-                            Some((delay_ms, wake_ms)) => {
-                                (Some(delay_ms), ContinuationKind::Loop { wake_ms, instance })
-                            }
-                            None => (None, kind),
+                    ContinuationKind::Loop { instance, .. } => match rearm_loop_after_busy(
+                        &session_key_str,
+                        instance,
+                        origin.as_ref(),
+                        "agent busy",
+                    )
+                    .await
+                    {
+                        Some((delay_ms, wake_ms)) => {
+                            (Some(delay_ms), ContinuationKind::Loop { wake_ms, instance })
                         }
-                    }
+                        None => (None, kind),
+                    },
                     ContinuationKind::Goal { .. } => {
                         match super::goal_continuation::rearm_goal_after_busy(
                             &session_key_str,
@@ -2253,7 +2283,11 @@ pub(super) fn spawn_continuation_run(
                 );
             }
         }
-    });
+    };
+    tokio::spawn(crate::gateway::inbound_router::with_ingress_receipt(
+        inherited,
+        continuation,
+    ));
 }
 
 /// Loop sibling of [`super::goal_continuation::rearm_goal_after_busy`]: a woken
@@ -2618,8 +2652,13 @@ pub(super) async fn notify_origin(origin: Option<&OriginRoute>, text: String) {
         let masker = crate::exec::masker::SecretMasker::new();
         let msg = crate::gateway::channel::OutboundMessage::text(conv.clone(), masker.mask(&text));
         if let Err(e) = reg
-            .send(&crate::gateway::channel::ChannelId::new(ch.clone()), msg)
+            .send_derived_origin_reported(
+                &crate::gateway::channel::ChannelId::new(ch.clone()),
+                msg,
+                crate::gateway::inbound_router::current_ingress_receipt(),
+            )
             .await
+            .result
         {
             warn!(channel = %ch, error = %e, "continuation: failed to deliver origin notice");
         }

@@ -132,7 +132,11 @@ def process_table():
         path = ctypes.create_string_buffer(4096)
         table = {}
         for line in result.stdout.splitlines():
-            pid, parent, day, month, date, time, year, state, command = line.split(maxsplit=8)
+            fields = line.split(maxsplit=8)
+            if len(fields) < 8 or not fields[0].isdigit() or not fields[1].isdigit():
+                continue
+            pid, parent, day, month, date, time, year, state = fields[:8]
+            command = fields[8] if len(fields) == 9 else ''
             if not state.startswith('Z'):
                 executable = os.fsdecode(path.value) if libproc.proc_pidpath(int(pid), path, len(path)) > 0 else None
                 table[int(pid)] = (int(parent), f'{day} {month} {date} {time} {year}', executable, command)
@@ -760,7 +764,7 @@ if __name__ == '__main__':
     args.server = args.server.resolve(strict=True)
     if args.companion is None:
         installation = args.server.parent
-        if installation.name == 'MacOS' and installation.parent.name == 'Contents':
+        if platform.system() == 'Darwin' and installation.parts[-2:] == ('Contents', 'MacOS'):
             resources = installation.parent / 'Resources'
             if (resources / 'aleph-providers').is_dir():
                 installation = resources

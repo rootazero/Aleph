@@ -5,7 +5,7 @@
 
 use crate::sync_primitives::Arc;
 use async_trait::async_trait;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 
 use crate::executor::ToolRegistry;
@@ -491,15 +491,22 @@ impl<R: ToolRegistry + ?Sized + 'static> LoopTool for RegistryToolAdapter<R> {
         // we drop the registry-execute future. Drop semantics propagate down
         // to whatever the registry's per-tool impl is doing (kill_on_drop
         // for spawned subprocesses, reqwest abort, etc.).
-        let outcome = tokio::select! {
-            biased;
-            _ = cancel.cancelled() => {
-                return ToolResult::Error {
-                    error: format!("tool {} cancelled", self.name),
-                    retryable: false,
-                };
+        let outcome = if let Some(settle) = self
+            .registry
+            .execute_cancellable_tool(&self.name, &input, &cancel)
+        {
+            settle.await
+        } else {
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => {
+                    return ToolResult::Error {
+                        error: format!("tool {} cancelled", self.name),
+                        retryable: false,
+                    };
+                }
+                r = self.registry.execute_tool(&self.name, input) => r,
             }
-            r = self.registry.execute_tool(&self.name, input) => r,
         };
         match outcome {
             Ok(output) => ToolResult::Success { output },
@@ -861,10 +868,12 @@ mod tests {
             "Grant a context capability",
         )];
         let context_registry = build_registry_from_tools(tool_registry.clone(), &context_tools);
-        assert!(context_registry
-            .get("context_plugin")
-            .unwrap()
-            .requires_confirmation());
+        assert!(
+            context_registry
+                .get("context_plugin")
+                .unwrap()
+                .requires_confirmation()
+        );
 
         // A plain read-only tool does not.
         let plain_tools = vec![make_unified_tool("search", "Search")];
@@ -921,7 +930,7 @@ mod tests {
 
     #[tokio::test]
     async fn node_invoke_claim_folds_spelling_variants_onto_one_scope() {
-        use crate::tools::concurrency::{claims_conflict, ConcurrencyClaim};
+        use crate::tools::concurrency::{ConcurrencyClaim, claims_conflict};
 
         let tool_registry = Arc::new(MockRegistry {
             results: HashMap::new(),

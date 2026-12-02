@@ -237,59 +237,23 @@ pub(crate) const REGISTRY: &[RegistryEntry] = &[
     },
 ];
 
-/// Which bucket `err` belongs in.
-///
-/// Exhaustive on purpose, and there is no wildcard arm to add: the day
-/// `BrowserError` grows a variant, this function stops compiling until
-/// somebody decides what the new failure *means* for recovery. That decision
-/// is the whole contract — it may not be defaulted.
-///
-/// `Unknown` is the answer for genuinely heterogeneous string-typed failures
-/// (`ActionFailed`, the MCP/CLI server-verdict buckets) and for setup-state
-/// errors the category list has no honest bucket for (not-installed,
-/// no-session, profile/ownership states). Mapping those to a near-enough
-/// bucket would tell the model a fact we did not observe (判据 §8).
+/// Project the shared native and remote failure classes into recovery hints.
 pub fn classify(err: &BrowserError) -> BrowserFailureCategory {
+    use aleph_slot_api::browser::BrowserFailureClass as Class;
     use BrowserFailureCategory as C;
-    match err {
-        // A launch that never reached a usable browser is the channel never
-        // coming up — the transport bucket's pre-flight half.
-        BrowserError::LaunchFailed { .. } => C::Transport,
-        // "I never heard of that tab id" is an addressing miss, not a
-        // vanished tab (that is TabGone — the two license different
-        // recoveries, which is why they are different variants).
-        BrowserError::TabNotFound(_) => C::SelectorMiss,
-        BrowserError::TabGone { .. } => C::TabGone,
-        // `NavigationFailed` is also what the read-time SSRF re-check
-        // (`make_backend_and_tab_guarded`) returns — blocked and failed-share
-        // one bucket because the model's move is the same: get to an allowed
-        // page first.
-        BrowserError::NavigationFailed(_) => C::NavigateBlocked,
-        BrowserError::ActionFailed(_) => C::Unknown,
-        BrowserError::HumanHasControl { .. } => C::HumanHasControl,
-        BrowserError::Timeout(_) => C::WaitTimeout,
-        BrowserError::ChromiumNotFound => C::Unknown,
-        BrowserError::EngineUnavailable { .. } => C::Unknown,
-        BrowserError::ScreenshotFailed(_) => C::Unknown,
-        BrowserError::AttachFailed(_) => C::Transport,
-        BrowserError::ChromeMcpError(_) => C::Unknown,
-        BrowserError::ChromeMcpTransport(_) => C::Transport,
-        BrowserError::PlaywrightCliError(_) => C::Unknown,
-        BrowserError::PlaywrightCliNotInstalled => C::Unknown,
-        BrowserError::NoSession(_) => C::Unknown,
-        // A stop/status against a recording that is not running is a
-        // setup-state fact, in the same family as `NoSession`.
-        BrowserError::NoActiveRecording(_) => C::Unknown,
-        BrowserError::AlreadyOnEngine { .. } => C::Unknown,
-        BrowserError::Io(_) => C::Transport,
-        BrowserError::ProfileNotFound(_) => C::Unknown,
-        BrowserError::EngineBusy { .. } => C::EngineBusy,
-        BrowserError::UnsupportedByEngine { .. } => C::UnsupportedByEngine,
-        BrowserError::EngineFailure { .. } => C::Transport,
-        BrowserError::EngineMismatch { .. } => C::Unknown,
-        BrowserError::StaleRef { .. } => C::StaleRef,
-        BrowserError::EffectNotDelivered { .. } => C::EffectNotDelivered,
-        BrowserError::Cdp { .. } => C::Transport,
+
+    match err.failure_class() {
+        Class::NavigateBlocked => C::NavigateBlocked,
+        Class::StaleRef => C::StaleRef,
+        Class::TabGone => C::TabGone,
+        Class::EngineBusy => C::EngineBusy,
+        Class::UnsupportedByEngine => C::UnsupportedByEngine,
+        Class::WaitTimeout => C::WaitTimeout,
+        Class::SelectorMiss => C::SelectorMiss,
+        Class::HumanHasControl => C::HumanHasControl,
+        Class::Transport => C::Transport,
+        Class::EffectNotDelivered => C::EffectNotDelivered,
+        Class::Unknown => C::Unknown,
     }
 }
 

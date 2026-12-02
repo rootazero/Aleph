@@ -9,8 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::cdp_backend::routes::{NewRouteRule, RouteKind, RouteRuleInfo, RouteScope};
-use crate::browser::manager::ProfileManager;
+use aleph_slot_api::browser::routes::{NewRouteRule, RouteKind, RouteRuleInfo, RouteScope};
+use crate::browser::remote_manager::ProfileManager;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
@@ -303,10 +303,7 @@ impl AlephTool for BrowserNetworkTool {
             match super::make_backend_and_tab_guarded(&self.manager, &args.profile).await {
                 Ok(pair) => pair,
                 Err(e) => {
-                    return Ok(BrowserNetworkOutput::failed(super::backend_error_text(
-                        &self.manager,
-                        &e,
-                    )));
+                    return Ok(BrowserNetworkOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?));
                 }
             };
         match request {
@@ -326,7 +323,7 @@ impl AlephTool for BrowserNetworkTool {
                 }
                 Err(e) => Ok(BrowserNetworkOutput::failed(format!(
                     "Network log read failed: {}",
-                    super::backend_error_text(&self.manager, &e)
+                    super::operation_error_text(&self.manager, Self::NAME, &e)?
                 ))),
             },
             NetworkRequest::MockAdd { rule, .. } => match backend.route_add(&tab_id, rule).await {
@@ -347,7 +344,7 @@ impl AlephTool for BrowserNetworkTool {
                 }
                 Err(e) => Ok(BrowserNetworkOutput::failed(format!(
                     "mock_add failed: {}",
-                    super::backend_error_text(&self.manager, &e)
+                    super::operation_error_text(&self.manager, Self::NAME, &e)?
                 ))),
             },
             NetworkRequest::MockList { scope } => match backend.route_list().await {
@@ -365,7 +362,7 @@ impl AlephTool for BrowserNetworkTool {
                 }
                 Err(e) => Ok(BrowserNetworkOutput::failed(format!(
                     "mock_list failed: {}",
-                    super::backend_error_text(&self.manager, &e)
+                    super::operation_error_text(&self.manager, Self::NAME, &e)?
                 ))),
             },
             NetworkRequest::MockRemove { rule_id } => match backend.route_remove(&rule_id).await {
@@ -380,7 +377,7 @@ impl AlephTool for BrowserNetworkTool {
                 }),
                 Err(e) => Ok(BrowserNetworkOutput::failed(format!(
                     "mock_remove failed: {}",
-                    super::backend_error_text(&self.manager, &e)
+                    super::operation_error_text(&self.manager, Self::NAME, &e)?
                 ))),
             },
             NetworkRequest::MockClear { scope } => {
@@ -397,7 +394,7 @@ impl AlephTool for BrowserNetworkTool {
                     }),
                     Err(e) => Ok(BrowserNetworkOutput::failed(format!(
                         "mock_clear failed: {}",
-                        super::backend_error_text(&self.manager, &e)
+                        super::operation_error_text(&self.manager, Self::NAME, &e)?
                     ))),
                 }
             }

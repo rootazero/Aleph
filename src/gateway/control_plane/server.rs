@@ -145,7 +145,7 @@ fn accepts_brotli(headers: &HeaderMap) -> bool {
 }
 
 /// Serve the index.html file
-async fn serve_index() -> Response {
+pub(in crate::gateway) async fn serve_index() -> Response {
     match ControlPlaneAssets::get_index_html() {
         // index.html is the tiny entry point and references the JS/WASM by a
         // stable name, so it must always be revalidated — never serve a stale

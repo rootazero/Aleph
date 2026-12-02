@@ -594,8 +594,8 @@ mod tests {
     use super::*;
     use std::time::Duration;
 
-    const FIXTURE: &str = include_str!("fixtures/thirteen-node.rawdom.json");
-    const GOLDEN: &str = include_str!("fixtures/thirteen-node.golden.txt");
+    const FIXTURE: &str = include_str!("../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/thirteen-node.rawdom.json");
+    const GOLDEN: &str = include_str!("../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/thirteen-node.golden.txt");
 
     fn fixture() -> RawDom {
         serde_json::from_str(FIXTURE).expect("the thirteen-node fixture parses as a RawDom")

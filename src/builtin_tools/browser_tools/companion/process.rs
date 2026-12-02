@@ -86,9 +86,8 @@ impl CompanionProcess for SandboxProcess {
 /// Only an exact loopback literal (`127.0.0.1` or `::1`) with a non-zero port
 /// is admitted; anything else (including `localhost`, whose resolution is not
 /// ours to pin, and other `127/8` addresses) is refused here, before any
-/// approval card or spawn. Windows gets an exact loopback-port request (the
-/// managed launcher confines by AppContainer SID + port); other platforms keep
-/// the loopback host allowlist their drivers enforce.
+/// approval card or spawn. macOS and Windows request the exact loopback port
+/// so the OS driver can confine the listener to the approved endpoint.
 fn managed_network(req: &LaunchRequest) -> Result<NetworkPolicy, LaunchError> {
     let (host, port) = req.endpoint.host_port();
     let ip: std::net::IpAddr = host
@@ -112,7 +111,7 @@ fn managed_network(req: &LaunchRequest) -> Result<NetworkPolicy, LaunchError> {
     if port == 0 {
         return Err(LaunchError::Refused("companion endpoint port is 0".into()));
     }
-    if cfg!(windows) {
+    if cfg!(any(target_os = "macos", windows)) {
         Ok(NetworkPolicy::LoopbackPorts { ports: vec![port] })
     } else {
         Ok(NetworkPolicy::AllowHosts {
@@ -483,8 +482,7 @@ mod tests {
     }
 
     /// The network grant is derived once from the endpoint: exact loopback
-    /// literal + port. On Windows that is an exact loopback-port request, never
-    /// an `AllowHosts` entry the driver would have to reinterpret.
+    /// literal and listener port. macOS and Windows use the per-port policy.
     #[test]
     fn network_grant_is_the_exact_loopback_port_of_the_endpoint() {
         for (endpoint, host, port) in [
@@ -492,7 +490,7 @@ mod tests {
             ("http://[::1]:8443/", "::1", 8443),
         ] {
             let net = managed_network(&request(endpoint)).expect("loopback");
-            if cfg!(windows) {
+            if cfg!(any(target_os = "macos", windows)) {
                 assert_eq!(net, NetworkPolicy::LoopbackPorts { ports: vec![port] });
             } else {
                 assert_eq!(

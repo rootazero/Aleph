@@ -1,7 +1,7 @@
 //! Bundled official skills and plugins, embedded at compile time.
 //!
-//! On startup, these are extracted to `~/.aleph/` if the bundled version
-//! differs from what's already installed.
+//! At Gateway boot the plugin snapshot is prepared. The Skills owner prepares
+//! its installed snapshot on the first authorized catalog request.
 
 mod extractor;
 pub mod manifest;
@@ -12,7 +12,7 @@ use include_dir::{include_dir, Dir};
 /// Official skills directory tree, embedded at compile time via `include_dir!`.
 ///
 /// At build time, the contents of `skills/` are read and embedded into the binary.
-/// On startup, `extract_bundled_content()` extracts these to `~/.aleph/skills/`.
+/// The Skills provider owner extracts these to `~/.aleph/skills/` on demand.
 pub static BUNDLED_SKILLS: Dir = include_dir!("$CARGO_MANIFEST_DIR/skills");
 
 /// Official plugins (marketplace), embedded at compile time via `include_dir!`.
@@ -34,7 +34,9 @@ pub const BUNDLED_VERSION: &str = env!("ALEPH_VERSION");
 pub const OFFICIAL_SKILLS_REPO: &str = "https://github.com/rootazero/Aleph-skills";
 pub const OFFICIAL_PLUGINS_REPO: &str = "https://github.com/rootazero/Aleph-plugins";
 
-pub(crate) use extractor::copy_skill_leaf;
+pub(crate) use extractor::{copy_skill_leaf, extract_bundled_skills};
 pub(crate) use sync::{clone_or_update, clone_or_update_at};
 
-pub use extractor::{extract_bundled_content, sync_official_now, SyncKind, SyncReport};
+pub use extractor::{
+    extract_bundled_content, extract_bundled_plugins, sync_official_now, SyncKind, SyncReport,
+};

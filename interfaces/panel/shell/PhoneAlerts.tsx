@@ -1,9 +1,12 @@
 import { Overlay, Scroll, Text, View } from "nsh";
 import { Button } from "nsh/base";
 import { type createExecutionApprovals, ExecutionApprovalList } from "../modules/chat/ExecutionApprovals";
+import type { PanelSdk } from "./sdk";
+import { TelecomApprovals } from "./TelecomApprovals";
 
 export function PhoneAlerts(props: {
   approvals: ReturnType<typeof createExecutionApprovals>;
+  sdk: PanelSdk;
   back: () => void;
   close: () => void;
 }) {
@@ -19,6 +22,7 @@ export function PhoneAlerts(props: {
           <View accessibilityLabel="Phone execution approvals">
             <ExecutionApprovalList state={props.approvals} />
           </View>
+          <TelecomApprovals sdk={props.sdk} />
         </Scroll>
       </View>
     </Overlay>

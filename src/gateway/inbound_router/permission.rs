@@ -6,8 +6,8 @@ use tracing::{info, warn};
 use crate::gateway::channel::OutboundMessage;
 use crate::gateway::inbound_context::InboundContext;
 
-use super::types::{ChannelConfig, DmPolicy, GroupPolicy, RoutingError};
 use super::InboundMessageRouter;
+use super::types::{ChannelConfig, DmPolicy, GroupPolicy, RoutingError};
 
 #[cfg(target_os = "macos")]
 use crate::gateway::interfaces::imessage::normalize_phone;
@@ -63,14 +63,35 @@ fn contains_word_sequence(tokens: &[&str], name: &str) -> bool {
     })
 }
 
+pub(super) enum PermissionDecision {
+    Authorized(InboundContext),
+    PairingRequired(InboundContext),
+}
+
 impl InboundMessageRouter {
     /// Check if message is permitted
     pub(super) async fn check_permission(
         &self,
-        mut ctx: InboundContext,
+        ctx: InboundContext,
     ) -> Result<InboundContext, RoutingError> {
-        let channel_id = ctx.message.channel_id.as_str();
-        let mut channel_config = self.channel_policy.get(channel_id).unwrap_or_default();
+        let policy = self
+            .channel_policy
+            .get(ctx.message.channel_id.as_str())
+            .unwrap_or_default();
+        match self.evaluate_permission(ctx, policy).await? {
+            PermissionDecision::Authorized(ctx) => Ok(ctx),
+            PermissionDecision::PairingRequired(ctx) => {
+                self.send_pairing_request(&ctx).await?;
+                Err(RoutingError::PermissionDenied("Pairing required".into()))
+            }
+        }
+    }
+
+    pub(super) async fn evaluate_permission(
+        &self,
+        mut ctx: InboundContext,
+        mut channel_config: ChannelConfig,
+    ) -> Result<PermissionDecision, RoutingError> {
         let mut telegram_chat_id = None;
         if let Some(handle) = self.channel_registry.get(&ctx.message.channel_id).await {
             let channel = handle.read().await;
@@ -92,8 +113,8 @@ impl InboundMessageRouter {
                         ctx.message.conversation_id.as_str(),
                     )
                     .map_err(|error| RoutingError::PermissionDenied(error.to_string()))?
-                    .0
                      .0
+                    .0
                     .to_string(),
                 );
             }
@@ -172,8 +193,7 @@ impl InboundMessageRouter {
             .approved_sender(ctx.message.channel_id.as_str(), &ctx.sender_normalized)
             .await?;
         if requires_pairing && approval.is_none() {
-            self.send_pairing_request(&ctx).await?;
-            return Err(RoutingError::PermissionDenied("Pairing required".into()));
+            return Ok(PermissionDecision::PairingRequired(ctx));
         }
 
         let sender_user_id = approval.and_then(|approval| approval.user_id);
@@ -194,7 +214,7 @@ impl InboundMessageRouter {
             }
         }
         ctx.sender_user_id = sender_user_id;
-        Ok(ctx.authorize())
+        Ok(PermissionDecision::Authorized(ctx.authorize()))
     }
 
     /// Check if sender is in allowlist
@@ -305,8 +325,7 @@ impl InboundMessageRouter {
         let outbound = OutboundMessage::text(ctx.reply_route.conversation_id.as_str(), message);
 
         if let Err(e) = self
-            .channel_registry
-            .send(&ctx.reply_route.channel_id, outbound)
+            .send_inbound_reply(&ctx.reply_route.channel_id, outbound)
             .await
         {
             warn!(

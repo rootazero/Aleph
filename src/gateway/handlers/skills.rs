@@ -24,8 +24,41 @@ pub(crate) async fn ensure_shared_system_initialized() {
 // skills.status
 // ============================================================================
 
-/// Return full status for all skills
+/// Return the current status without launching the provider.
 pub async fn handle_status(request: JsonRpcRequest) -> JsonRpcResponse {
+    status(request, false).await
+}
+
+/// Refresh the catalog after an explicit administration action.
+pub async fn handle_refresh(request: JsonRpcRequest) -> JsonRpcResponse {
+    status(request, true).await
+}
+
+async fn status(request: JsonRpcRequest, refresh: bool) -> JsonRpcResponse {
+    if let Some(provider) = crate::skill::provider::current() {
+        let observation = crate::skill::management::Management::global(&provider)
+            .status(refresh)
+            .await;
+        let (entries, catalog) = match observation {
+            Ok(entries) => (entries, "ready"),
+            Err(crate::skill::management::ManagementError::Provider(
+                crate::skill::provider::SkillProviderError::Dormant,
+            )) => (vec![], "dormant"),
+            Err(crate::skill::management::ManagementError::Provider(
+                crate::skill::provider::SkillProviderError::Disabled,
+            )) => (vec![], "disabled"),
+            Err(error) => {
+                tracing::debug!(%error, "Skills catalog unavailable");
+                (vec![], "unavailable")
+            }
+        };
+        return JsonRpcResponse::success(
+            request.id,
+            json!({
+                "skills": entries, "provider": provider.status(), "catalog": catalog,
+            }),
+        );
+    }
     ensure_shared_system_initialized().await;
     let entries = shared_system().full_status().await;
     JsonRpcResponse::success(request.id, json!({ "skills": entries }))
@@ -35,12 +68,12 @@ pub async fn handle_status(request: JsonRpcRequest) -> JsonRpcResponse {
 // skills.update
 // ============================================================================
 
-#[derive(Debug, Deserialize)]
+#[derive(Deserialize)]
 pub struct UpdateParams {
     pub skill_id: String,
     pub enabled: Option<bool>,
     pub scope: Option<String>,
-    // Note: api_key handling deferred — requires Vault wiring into gateway
+    pub api_key: Option<String>,
 }
 
 pub async fn handle_update(request: JsonRpcRequest) -> JsonRpcResponse {
@@ -76,6 +109,29 @@ pub async fn handle_update(request: JsonRpcRequest) -> JsonRpcResponse {
         },
     };
 
+    if let Some(provider) = crate::skill::provider::current() {
+        let updates = params
+            .enabled
+            .map(SkillConfigUpdate::SetEnabled)
+            .into_iter()
+            .chain(scope.map(SkillConfigUpdate::SetScope))
+            .collect();
+        let management = crate::skill::management::Management::global(&provider);
+        return match management
+            .update(&params.skill_id, updates, params.api_key)
+            .await
+        {
+            Ok(entry) => JsonRpcResponse::success(request.id, json!({ "skill": entry })),
+            Err(error) => management_error(request.id, error),
+        };
+    }
+    if params.api_key.is_some() {
+        return JsonRpcResponse::error(
+            request.id,
+            INTERNAL_ERROR,
+            "Skills credential storage is unavailable".to_string(),
+        );
+    }
     ensure_shared_system_initialized().await;
 
     let skill_id = SkillId::new(&params.skill_id);
@@ -138,6 +194,18 @@ pub async fn handle_install_dep(request: JsonRpcRequest) -> JsonRpcResponse {
         Err(e) => return e,
     };
 
+    if let Some(provider) = crate::skill::provider::current() {
+        let management = crate::skill::management::Management::global(&provider);
+        return match management
+            .install_dependency(&params.skill_id, params.spec_id.as_deref())
+            .await
+        {
+            Ok((result, skill)) => {
+                JsonRpcResponse::success(request.id, json!({"result": result, "skill": skill}))
+            }
+            Err(error) => management_error(request.id, error),
+        };
+    }
     ensure_shared_system_initialized().await;
 
     let skill_id = SkillId::new(&params.skill_id);
@@ -181,6 +249,13 @@ pub async fn handle_remove(request: JsonRpcRequest) -> JsonRpcResponse {
         Err(e) => return e,
     };
 
+    if let Some(provider) = crate::skill::provider::current() {
+        let management = crate::skill::management::Management::global(&provider);
+        return match management.remove(&params.skill_id).await {
+            Ok(()) => JsonRpcResponse::success(request.id, json!({ "ok": true })),
+            Err(error) => management_error(request.id, error),
+        };
+    }
     ensure_shared_system_initialized().await;
 
     let skill_id = SkillId::new(&params.skill_id);
@@ -192,6 +267,21 @@ pub async fn handle_remove(request: JsonRpcRequest) -> JsonRpcResponse {
             format!("Failed to remove skill: {e}"),
         ),
     }
+}
+
+fn management_error(
+    id: Option<serde_json::Value>,
+    error: crate::skill::management::ManagementError,
+) -> JsonRpcResponse {
+    use crate::skill::management::ManagementError;
+    let code = match error {
+        ManagementError::Missing(_) => -32004,
+        ManagementError::SourceManaged
+        | ManagementError::NoCredential
+        | ManagementError::EmptyCredential => INVALID_PARAMS,
+        _ => INTERNAL_ERROR,
+    };
+    JsonRpcResponse::error(id, code, error.to_string())
 }
 
 #[cfg(test)]

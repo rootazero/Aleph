@@ -156,7 +156,7 @@ pub(crate) fn strip(metadata: &mut HashMap<String, String>) {
 /// - what that mapping drops: a scoped `Bash(git *)` (rather than folded into
 ///   `bash` — pre-granting the whole tool for a grant scoped to one command
 ///   widens an approval skip), and anything
-///   [`is_glob_pattern`](crate::config::types::policies::is_glob_pattern)
+///   [`is_glob_pattern`](aleph_skills_parser::frontmatter::is_glob_pattern)
 ///   accepts (`*`, `?*`, `file_*`, `mcp__s__*` → `s__*`): the fold writes
 ///   exact entries, and the policy reads such a key back as a glob;
 /// - anything `registered` does not name: the file is re-read at turn start
@@ -508,7 +508,7 @@ mod wire_tests {
 
     use crate::command::CommandParser;
     use crate::executor::ToolRegistry;
-    use crate::gateway::inbound_router::{serialize_parsed_command, SLASH_COMMAND_MODE_KEY};
+    use crate::gateway::inbound_router::{SLASH_COMMAND_MODE_KEY, serialize_parsed_command};
     use crate::skill::SkillInfo;
     use crate::tool_metadata::{ToolCatalog, ToolSource, UnifiedTool};
 

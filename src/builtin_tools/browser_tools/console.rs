@@ -4,7 +4,7 @@ use async_trait::async_trait;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
@@ -62,14 +62,14 @@ impl AlephTool for BrowserConsoleTool {
                     messages: String::new(),
                     message: Some(format!(
                         "Console read failed: {}",
-                        super::backend_error_text(&self.manager, &e)
+                        super::operation_error_text(&self.manager, Self::NAME, &e)?
                     )),
                 }),
             },
             Err(e) => Ok(BrowserConsoleOutput {
                 success: false,
                 messages: String::new(),
-                message: Some(super::backend_error_text(&self.manager, &e)),
+                message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
             }),
         }
     }

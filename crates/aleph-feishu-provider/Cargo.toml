@@ -1,0 +1,37 @@
+[package]
+name = "aleph-feishu-provider"
+version.workspace = true
+edition = "2021"
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+aleph-feishu-provider-ipc = { path = "../aleph-feishu-provider-ipc" }
+aleph-slot-api = { path = "../aleph-slot-api" }
+aes_cbc = { package = "aes", version = "0.9" }
+axum = { version = "0.8", features = ["ws"] }
+base64 = { workspace = true }
+cbc = { version = "0.2", features = ["alloc", "block-padding"] }
+chrono = { workspace = true }
+futures-util = "0.3"
+hex = "0.4"
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
+prost = "0.14"
+reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "native-tls", "query"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+subtle = "2"
+tokio = { workspace = true, features = ["io-std", "net"] }
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

@@ -73,6 +73,16 @@ pub(crate) async fn atomic_write_bytes_with_rename_guard<G: Send + 'static>(
             suggestion: None,
         })?;
 
+    publish_staged_file(path, tmp, guard).await
+}
+
+/// Sync and publish a completed file staged in the destination directory.
+pub(crate) async fn publish_staged_file<G: Send + 'static>(
+    path: &Path,
+    tmp: tempfile::NamedTempFile,
+    guard: G,
+) -> Result<(), AlephError> {
+    let tmp_path = tmp.path().to_path_buf();
     // Reopen with write access for the durability fsync. Windows'
     // `FlushFileBuffers` (what `sync_all` calls) requires a handle with write
     // access and fails with `ERROR_ACCESS_DENIED` (os error 5) on a read-only

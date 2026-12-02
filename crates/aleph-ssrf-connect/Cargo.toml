@@ -1,0 +1,19 @@
+[package]
+name = "aleph-ssrf-connect"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+schemars = { version = "1.2", features = ["derive"] }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+url = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }
+
+[features]
+test-support = []

@@ -58,6 +58,9 @@ pub struct Config {
     /// Memory module configuration
     #[serde(default)]
     pub memory: MemoryConfig,
+    /// Lifecycle settings for the on-demand Skills companion.
+    #[serde(default)]
+    pub skills: crate::skill::provider::SkillsConfig,
     /// AI provider configurations (Phase 5)
     /// Note: Not exposed through `UniFFI` dictionary, managed via separate methods
     #[serde(default, skip_serializing_if = "HashMap::is_empty")]
@@ -166,6 +169,8 @@ pub struct Config {
     /// disk to come back at the next load.
     #[serde(default)]
     pub channels: HashMap<String, serde_json::Value>,
+    #[serde(skip)]
+    pub(crate) feishu_intent_revisions: HashMap<String, (u64, tokio_util::sync::CancellationToken)>,
     /// Dedicated public telecom history. Absent keeps one-turn-only behavior;
     /// configured keys and retention are applied at startup, not live.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -333,6 +338,78 @@ impl ChannelInstanceConfig {
 }
 
 impl Config {
+    pub(crate) fn feishu_intent_revision(&self, id: &str) -> u64 {
+        self.feishu_intent_revisions
+            .get(id)
+            .map_or(0, |(revision, _)| *revision)
+    }
+
+    pub(crate) fn advance_feishu_activation(&mut self, id: &str) {
+        let (revision, _) = self
+            .feishu_intent_revisions
+            .entry(id.to_owned())
+            .or_default();
+        *revision = revision
+            .checked_add(1)
+            .expect("Feishu intent revision exhausted");
+    }
+
+    pub(crate) fn advance_feishu_intent(&mut self, id: &str) {
+        self.advance_feishu_activation(id);
+        if let Some((_, cancellation)) = self.feishu_intent_revisions.get_mut(id) {
+            cancellation.cancel();
+            *cancellation = tokio_util::sync::CancellationToken::new();
+        }
+    }
+
+    pub(crate) fn prepare_feishu_intent(&mut self, id: &str) -> u64 {
+        self.feishu_intent_revisions
+            .entry(id.to_owned())
+            .or_default()
+            .0
+    }
+
+    pub(crate) fn feishu_intent_token(
+        &self,
+        id: &str,
+    ) -> Option<&tokio_util::sync::CancellationToken> {
+        self.feishu_intent_revisions.get(id).map(|(_, token)| token)
+    }
+
+    // Call after persistence, with the live configuration write guard held.
+    pub(crate) fn inherit_feishu_intent(&mut self, previous: &Self) {
+        self.feishu_intent_revisions
+            .clone_from(&previous.feishu_intent_revisions);
+        let changed: Vec<_> = previous
+            .channels
+            .keys()
+            .chain(self.channels.keys())
+            .filter(|id| previous.channels.get(*id) != self.channels.get(*id))
+            .filter(|id| {
+                [previous.channels.get(*id), self.channels.get(*id)]
+                    .into_iter()
+                    .flatten()
+                    .any(|value| {
+                        crate::ChannelInstanceConfig::declared_type(id, value) == Some("feishu")
+                    })
+            })
+            .cloned()
+            .collect::<std::collections::HashSet<_>>()
+            .into_iter()
+            .collect();
+        for id in changed {
+            if crate::gateway::interfaces::feishu::bound::saved_ingress_is_compatible(
+                &id,
+                previous.channels.get(&id),
+                self.channels.get(&id),
+            ) {
+                self.advance_feishu_activation(&id);
+            } else {
+                self.advance_feishu_intent(&id);
+            }
+        }
+    }
+
     /// The `[context_budget]` section in force, or `None` when mid-run context
     /// management is switched off. The one derivation of that decision: every
     /// reader asks here instead of reading [`Self::context_budget`], whose
@@ -406,6 +483,7 @@ impl Default for Config {
         Self {
             general: GeneralConfig::default(),
             memory: MemoryConfig::default(),
+            skills: crate::skill::provider::SkillsConfig::default(),
             providers: HashMap::new(),
             // AI-first: no builtin rules, user defines custom rules in config.toml
             rules: vec![],
@@ -433,6 +511,7 @@ impl Default for Config {
             secrets_config: SecretsConfig::default(),
             prompt: PromptSectionConfig::default(),
             channels: HashMap::new(),
+            feishu_intent_revisions: HashMap::new(),
             telecom_public_history: None,
             telecom_private_read: None,
             a2a: crate::a2a::config::A2AConfig::default(),
