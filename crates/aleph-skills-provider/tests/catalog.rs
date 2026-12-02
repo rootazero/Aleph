@@ -2,8 +2,8 @@ use std::{fs, path::Path};
 
 use aleph_skills_provider::Catalog;
 use aleph_skills_provider_ipc::{
-    ObservationKey, RootLayout, RootSpec, WireError, WirePath,
     domain::{PluginId, SkillSource},
+    ObservationKey, RootLayout, RootSpec, WireError, WirePath,
 };
 
 fn key(scope: &str) -> ObservationKey {
@@ -55,11 +55,10 @@ fn scoped_collision_and_stale_body_ticket() {
     let obs = catalog.observe(key("one"), &roots).unwrap();
     assert!(obs.complete);
     assert_eq!(obs.entries.len(), 2);
-    assert!(
-        obs.entries
-            .iter()
-            .any(|entry| entry.metadata.source == plugin_source)
-    );
+    assert!(obs
+        .entries
+        .iter()
+        .any(|entry| entry.metadata.source == plugin_source));
     let winner = obs
         .entries
         .iter()
@@ -133,12 +132,10 @@ fn root_failure_never_becomes_complete() {
     skill(&good.join("new"), "new", "Changed");
     let incomplete = catalog.observe(key("one"), &roots).unwrap();
     assert!(!incomplete.complete);
-    assert!(
-        incomplete
-            .issues
-            .iter()
-            .any(|issue| matches!(issue.error, WireError::UnreadableRoot(_)))
-    );
+    assert!(incomplete
+        .issues
+        .iter()
+        .any(|issue| matches!(issue.error, WireError::UnreadableRoot(_))));
     assert!(catalog.read(ticket).is_ok());
     let new = incomplete
         .entries

@@ -11,7 +11,7 @@ use std::time::Duration;
 const DEFAULT_REMOTE_TIMEOUT_SECS: u64 = 300;
 
 use crate::error::{AlephError, Result};
-use crate::mcp::external::{McpServerConnection, RuntimeKind, check_runtime};
+use crate::mcp::external::{check_runtime, McpServerConnection, RuntimeKind};
 use crate::mcp::sampling::SamplingHandler;
 use crate::mcp::transport::{
     HttpTransport, HttpTransportConfig, McpTransport, SseTransport, SseTransportConfig,

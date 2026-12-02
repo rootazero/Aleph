@@ -28,13 +28,13 @@ use crate::builtin_tools::mcp_resource::{
 };
 use crate::mcp::manager::{McpManagerEvent, McpManagerHandle, McpTransportType};
 use crate::tool_metadata::ToolCatalog;
-use crate::tools::AlephToolDyn;
 use crate::tools::descriptor::ToolCapabilityDescriptor;
 use crate::tools::handlers::builtin::BuiltinHandler;
 use crate::tools::handlers::registration::{register_mcp_tools, unregister_mcp_tools};
 use crate::tools::handlers::{McpServerFilter, ToolHandler};
 use crate::tools::registration_scope::ToolRegistrationScope;
 use crate::tools::registry::ToolHandlerRegistry;
+use crate::tools::AlephToolDyn;
 
 /// Registry name of the capability-gated resource-reading builtin.
 pub(crate) const RESOURCE_TOOL: &str = "mcp_read_resource";

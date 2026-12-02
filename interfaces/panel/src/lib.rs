@@ -249,7 +249,10 @@ const SHELL_PUBLIC_BASE: &str = "shell/";
 fn is_shell_module(key: &PanelTabKey) -> bool {
     key.plugin_id == BUILTIN_NAMESPACE
         && (key.tab_id == aleph_protocol::memory_graph::NEBULA_TAB_ID
-            || matches!(key.tab_id.as_str(), "voice" | "teams" | "agents" | "projects")
+            || matches!(
+                key.tab_id.as_str(),
+                "voice" | "teams" | "agents" | "projects"
+            )
             || SHELL_MODULES
                 .iter()
                 .any(|module| module.tab_id == key.tab_id))
@@ -430,8 +433,8 @@ impl PanelModel {
     /// Project admitted live and replay trace entries with the shared Panel preset.
     pub fn trace_rows(entries: JsonValue) -> JsonValue {
         use aleph_protocol::{
-            AgentTracePresentationPreset, AgentTraceReplayEntry,
-            present_agent_trace_event_with_preset,
+            present_agent_trace_event_with_preset, AgentTracePresentationPreset,
+            AgentTraceReplayEntry,
         };
 
         let Ok(entries) = serde_json::from_value::<Vec<AgentTraceReplayEntry>>(entries) else {
@@ -453,13 +456,15 @@ impl PanelModel {
 
     /// Arrange an admitted subagent snapshot using the shared tree projection.
     pub fn subagent_trees(nodes: JsonValue, sort: String, filter: String) -> JsonValue {
-        use aleph_protocol::subagent_tree::{SubagentNode, build_tree};
-        use shared_ui_logic::subagent_tree::{FilterMode, SortMode, arrange};
+        use aleph_protocol::subagent_tree::{build_tree, SubagentNode};
+        use shared_ui_logic::subagent_tree::{arrange, FilterMode, SortMode};
         use std::collections::BTreeMap;
 
         let (Some(sort), Some(filter)) = (
             SortMode::ALL.into_iter().find(|mode| mode.label() == sort),
-            FilterMode::ALL.into_iter().find(|mode| mode.label() == filter),
+            FilterMode::ALL
+                .into_iter()
+                .find(|mode| mode.label() == filter),
         ) else {
             return JsonValue::Null;
         };
@@ -468,10 +473,14 @@ impl PanelModel {
         };
         let mut sessions: BTreeMap<String, Vec<SubagentNode>> = BTreeMap::new();
         for node in nodes {
-            sessions.entry(node.root_session.clone()).or_default().push(node);
+            sessions
+                .entry(node.root_session.clone())
+                .or_default()
+                .push(node);
         }
         JsonValue::Array(
-            sessions.into_iter()
+            sessions
+                .into_iter()
                 .filter_map(|(session, nodes)| {
                     let roots = arrange(build_tree(&nodes), sort, filter);
                     (!roots.is_empty()).then(|| json!({ "session": session, "roots": roots }))

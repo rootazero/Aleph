@@ -1,6 +1,6 @@
 //! Legacy voice energy detector and echo-aware barge-in.
 
-pub(crate) use shared_ui_logic::voice::{VadConfig, VadEvent, VadState, vad_step};
+pub(crate) use shared_ui_logic::voice::{vad_step, VadConfig, VadEvent, VadState};
 
 /// Echo-aware barge-in detector, used ONLY while the assistant is Speaking.
 ///

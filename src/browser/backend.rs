@@ -4,15 +4,15 @@ use std::path::Path;
 
 use async_trait::async_trait;
 
-use aleph_slot_api::browser::{
-    NewRouteRule, RecordStartOptions, RecordingReceipt, RecordingStatus, RouteRuleInfo, RouteScope,
-};
 use super::engine::Engine;
 use super::error::BrowserError;
 use super::profile::BrowserDriver;
 use super::types::{
     ActionTarget, CookieOp, EmulateOptions, HistoryNav, PresentedSnapshot, ScreenshotOpts,
     ScreenshotOutput, ScrollDirection, SnapshotOutput, TabId, TabLine, WaitCondition,
+};
+use aleph_slot_api::browser::{
+    NewRouteRule, RecordStartOptions, RecordingReceipt, RecordingStatus, RouteRuleInfo, RouteScope,
 };
 
 #[async_trait]

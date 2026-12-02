@@ -8,9 +8,9 @@
 use std::collections::{HashMap, HashSet};
 
 use aleph_protocol::panel::{
-    PanelTabDescriptor, PanelTabKey, PanelTabStatus, PanelUiCapabilityDeclaration,
-    PanelUiCapabilityOrigin, PanelUiCapabilitySnapshot, PanelUiTrust, valid_identity_segment,
-    valid_relative_entry, valid_version_segment,
+    valid_identity_segment, valid_relative_entry, valid_version_segment, PanelTabDescriptor,
+    PanelTabKey, PanelTabStatus, PanelUiCapabilityDeclaration, PanelUiCapabilityOrigin,
+    PanelUiCapabilitySnapshot, PanelUiTrust,
 };
 
 use super::plugin_trust::OwnerTrustPolicy;
@@ -301,11 +301,9 @@ mod tests {
             projection.snapshot.declarations[0].descriptor.key.plugin_id,
             "valid"
         );
-        assert!(
-            projection
-                .diagnostics
-                .iter()
-                .any(|diagnostic| diagnostic.code == "panel.duplicate_key")
-        );
+        assert!(projection
+            .diagnostics
+            .iter()
+            .any(|diagnostic| diagnostic.code == "panel.duplicate_key"));
     }
 }

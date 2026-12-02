@@ -29,10 +29,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use super::effects::{DisposeReport, Disposer, EffectScope, async_disposer};
+use super::effects::{async_disposer, DisposeReport, Disposer, EffectScope};
 use super::error::ExtensionResult;
-use super::manifest::PluginManifest;
 use super::manifest::adapter::{AdapterOutput, AdapterRegistry};
+use super::manifest::PluginManifest;
 use super::plugin_state::Activation;
 use super::projection::Views;
 use super::registrar::mcp_registrar::ServerStartReceiver;
@@ -40,7 +40,7 @@ use super::registry::{DiagnosticLevel, PluginDiagnostic};
 use super::runtime_owner::RuntimeOwner;
 use super::types::{LoadSummary, PluginKind, PluginOrigin, PluginRecord, PluginStatus};
 use super::visibility::{PluginInstanceKey, ScopeKey};
-use super::{ExtensionManager, loader, mcp_config, readiness, registrar, slash_effect};
+use super::{loader, mcp_config, readiness, registrar, slash_effect, ExtensionManager};
 use crate::extension::capability::CapabilityDeclaration;
 use crate::sync_primitives::Arc;
 
@@ -2416,7 +2416,7 @@ mod tests {
         let dir = root.join("plugins").join("lazy-wasm");
         std::fs::create_dir_all(&dir).unwrap();
         use crate::extension::runtime::wasm::tests::guest_fixture::{
-            PAYLOAD_A, manifest_with_guest,
+            manifest_with_guest, PAYLOAD_A,
         };
         let manifest = manifest_with_guest(&dir, "lazy-wasm", PAYLOAD_A);
         crate::extension::runtime::wasm::tests::guest_fixture::write_barrier_guest(
@@ -2478,11 +2478,9 @@ handler = "handler"
         assert_eq!(canonical.revision(), revision + 1);
         let publication = canonical.canonical_publication();
         assert_eq!(publication.entries().len(), 1);
-        assert!(
-            canonical
-                .capture_entry("lazy_tool")
-                .is_some_and(|lease| lease.is_cold_declaration())
-        );
+        assert!(canonical
+            .capture_entry("lazy_tool")
+            .is_some_and(|lease| lease.is_cold_declaration()));
     }
 
     #[tokio::test]
@@ -2518,11 +2516,9 @@ handler = "handler"
         drop(loader);
         assert_eq!(canonical.revision(), 1);
         assert_eq!(canonical.canonical_publication().entries().len(), 1);
-        assert!(
-            canonical
-                .capture_entry("lazy_tool")
-                .is_some_and(|lease| lease.is_cold_declaration())
-        );
+        assert!(canonical
+            .capture_entry("lazy_tool")
+            .is_some_and(|lease| lease.is_cold_declaration()));
     }
 
     #[tokio::test]
@@ -2656,13 +2652,11 @@ handler = "handler"
         .unwrap();
         assert_eq!(enabled.data["ok"], true);
         assert_eq!(canonical.revision(), 2);
-        assert!(
-            manager
-                .plugin_loader
-                .read()
-                .await
-                .is_loaded(&project_instance(tmp.path(), "lazy-wasm").runtime_key())
-        );
+        assert!(manager
+            .plugin_loader
+            .read()
+            .await
+            .is_loaded(&project_instance(tmp.path(), "lazy-wasm").runtime_key()));
     }
 
     /// Explicitly record "the operator wants `lazy-wasm` loaded" in the
@@ -2855,13 +2849,11 @@ handler = "handler"
             .expect("stop must drain and dispose the exact owner scope");
         assert!(report.all_ok(), "{report:?}");
         assert!(!manager.plugin_loader.read().await.is_loaded("lazy-wasm"));
-        assert!(
-            manager
-                .get_plugin_registry()
-                .await
-                .list_tools_for_plugin("lazy-wasm")
-                .is_empty()
-        );
+        assert!(manager
+            .get_plugin_registry()
+            .await
+            .list_tools_for_plugin("lazy-wasm")
+            .is_empty());
         assert!(manager.runtime_owner("lazy-wasm").is_none());
         assert!(!manager.owner_is_current(&stale_owner));
         let replacement = manager
@@ -2891,7 +2883,7 @@ handler = "handler"
         use crate::discovery::ProjectPluginParent;
         use crate::extension::plugin_target::{PluginAccess, PluginTarget};
         use crate::extension::runtime::wasm::tests::guest_fixture::{
-            PAYLOAD_B, manifest_with_guest,
+            manifest_with_guest, PAYLOAD_B,
         };
         use crate::extension::visibility::VisibilityCtx;
 
@@ -2999,22 +2991,18 @@ handler = "handler"
             .unwrap();
             assert_eq!(result.value, serde_json::json!(payload));
         }
-        assert!(
-            crate::projects::with_project_root(
-                Some(project_b.clone()),
-                b3_call_canonical(canonical.clone(), &provider_a),
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            crate::projects::with_project_root(
-                None,
-                b3_call_canonical(canonical.clone(), &provider_a),
-            )
-            .await
-            .is_err()
-        );
+        assert!(crate::projects::with_project_root(
+            Some(project_b.clone()),
+            b3_call_canonical(canonical.clone(), &provider_a),
+        )
+        .await
+        .is_err());
+        assert!(crate::projects::with_project_root(
+            None,
+            b3_call_canonical(canonical.clone(), &provider_a),
+        )
+        .await
+        .is_err());
 
         manifest_with_guest(&project_a.join("plugins/lazy-wasm"), "lazy-wasm", PAYLOAD_B);
         let access =
@@ -3321,46 +3309,34 @@ handler = "handler"
 
         let row = manager.get_plugin_record("lazy-wasm").await.unwrap();
         assert_eq!(row.status, PluginStatus::Cold);
-        assert!(
-            manager
-                .discovered_plugin_ids()
-                .unwrap()
-                .ids
-                .iter()
-                .any(|(id, _)| id == "lazy-wasm")
-        );
-        assert!(
-            manager
-                .get_plugin_registry()
-                .await
-                .list_tools_for_plugin("lazy-wasm")
-                .is_empty()
-        );
-        assert!(
-            manager
-                .active_plugin_tools_snapshot()
-                .iter()
-                .any(|tool| tool.plugin_id == "lazy-wasm" && tool.name == "lazy_tool")
-        );
-        assert!(
-            manager
-                .mounted_plugin_tools_snapshot()
-                .iter()
-                .all(|tool| tool.plugin_id != "lazy-wasm")
-        );
+        assert!(manager
+            .discovered_plugin_ids()
+            .unwrap()
+            .ids
+            .iter()
+            .any(|(id, _)| id == "lazy-wasm"));
+        assert!(manager
+            .get_plugin_registry()
+            .await
+            .list_tools_for_plugin("lazy-wasm")
+            .is_empty());
+        assert!(manager
+            .active_plugin_tools_snapshot()
+            .iter()
+            .any(|tool| tool.plugin_id == "lazy-wasm" && tool.name == "lazy_tool"));
+        assert!(manager
+            .mounted_plugin_tools_snapshot()
+            .iter()
+            .all(|tool| tool.plugin_id != "lazy-wasm"));
         assert_eq!(canonical.canonical_publication().entries().len(), 2);
-        assert!(
-            canonical
-                .capture_entry("lazy_tool")
-                .is_some_and(|lease| lease.is_cold_declaration())
-        );
+        assert!(canonical
+            .capture_entry("lazy_tool")
+            .is_some_and(|lease| lease.is_cold_declaration()));
         assert!(!facade.describe(Scope::default()).capabilities.is_empty());
-        assert!(
-            !facade
-                .project(TransportTarget::Mcp, Scope::default())
-                .capabilities
-                .is_empty()
-        );
+        assert!(!facade
+            .project(TransportTarget::Mcp, Scope::default())
+            .capabilities
+            .is_empty());
 
         let loader = manager.plugin_loader.read().await;
         let probe = loader.wasm_load_probe();
@@ -3447,11 +3423,9 @@ handler = "handler"
         assert_eq!(probe.guest_byte_reads(), 1);
         assert_eq!(probe.guest_instance_created(), 1);
         drop(loader);
-        assert!(
-            canonical
-                .capture_entry("lazy_tool")
-                .is_some_and(|lease| !lease.is_cold_declaration())
-        );
+        assert!(canonical
+            .capture_entry("lazy_tool")
+            .is_some_and(|lease| !lease.is_cold_declaration()));
         assert!(manager.unmount("lazy-wasm").await.unwrap().all_ok());
     }
     #[tokio::test]
@@ -3504,7 +3478,7 @@ handler = "handler"
     async fn stage_g_production_host_replacement_fences_stale_facade_and_drops_exact_owner() {
         use crate::extension::plugin_state::PluginRuntimeOutcome;
         use crate::extension::runtime::wasm::tests::guest_fixture::{
-            PAYLOAD_B, manifest_with_guest,
+            manifest_with_guest, PAYLOAD_B,
         };
 
         let tmp = tempfile::tempdir().unwrap();
@@ -3570,14 +3544,12 @@ handler = "handler"
         assert!(owner.provider.acquire_call(old_generation).is_err());
         assert!(!old_receipt.is_dropped());
         assert_eq!(probe.guest_instance_dropped(), 0);
-        assert!(
-            manager
-                .plugin_loader
-                .read()
-                .await
-                .call_bound(&binding, serde_json::json!({}))
-                .is_err()
-        );
+        assert!(manager
+            .plugin_loader
+            .read()
+            .await
+            .call_bound(&binding, serde_json::json!({}))
+            .is_err());
         let stale = b4_execute_canonical(&service, "stage-g-stale").await;
         // The stale facade is fenced from the OLD incarnation, but the live
         // canonical registry now resolves the name to the REPLACEMENT's cold
@@ -3648,7 +3620,7 @@ handler = "handler"
         use crate::capability::provider::ProviderState;
         use crate::extension::plugin_state::PluginRuntimeOutcome;
         use crate::extension::runtime::wasm::tests::guest_fixture::{
-            PAYLOAD_B, manifest_with_guest,
+            manifest_with_guest, PAYLOAD_B,
         };
 
         let tmp = tempfile::tempdir().unwrap();
@@ -3693,14 +3665,12 @@ handler = "handler"
         assert!(owner.provider.acquire_call(old_generation).is_err());
         assert!(!old_receipt.is_dropped());
         assert_eq!(probe.guest_instance_dropped(), 0);
-        assert!(
-            manager
-                .plugin_loader
-                .read()
-                .await
-                .call_bound(&binding, serde_json::json!({}))
-                .is_err()
-        );
+        assert!(manager
+            .plugin_loader
+            .read()
+            .await
+            .call_bound(&binding, serde_json::json!({}))
+            .is_err());
 
         drop(owner);
         drop(old);
@@ -3765,12 +3735,10 @@ handler = "handler"
         assert_eq!(failed.runtime_outcome, PluginRuntimeOutcome::Failed);
         assert_eq!(failed.error_phase, Some(PluginControlPhase::Reconcile));
         assert_eq!(failed.actual_state, "failed");
-        assert!(
-            failed
-                .error
-                .as_deref()
-                .is_some_and(|error| error.contains("wasm_module"))
-        );
+        assert!(failed
+            .error
+            .as_deref()
+            .is_some_and(|error| error.contains("wasm_module")));
         assert_eq!(owner.provider.state(), ProviderState::Failed);
         assert!(!manager.plugin_loader.read().await.is_loaded("lazy-wasm"));
         let probe = manager.plugin_loader.read().await.wasm_load_probe();
@@ -3833,17 +3801,15 @@ handler = "handler"
             .unwrap_err();
         assert!(error.outcome.persisted, "{error}");
         assert_eq!(loser.provider.state(), ProviderState::Failed);
-        assert!(
-            loser
-                .failures
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|failure| matches!(
-                    failure,
-                    OwnerFailure::Publication(PluginPublicationError::ScopeOccupied)
-                ))
-        );
+        assert!(loser
+            .failures
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|failure| matches!(
+                failure,
+                OwnerFailure::Publication(PluginPublicationError::ScopeOccupied)
+            )));
         assert!(!other.plugin_loader.read().await.is_loaded("lazy-wasm"));
         assert_eq!(canonical.revision(), revision);
         assert!(canonical.capture_entry("lazy_tool").is_some());
@@ -3883,20 +3849,18 @@ handler = "handler"
         assert!(owner.acquire_permit().await.is_err());
         assert!(canonical.capture_entry("lazy_tool").is_none());
         assert!(owner.receipt.lock().unwrap().is_some());
-        assert!(
-            owner
-                .failures
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|failure| matches!(
-                    failure,
-                    OwnerFailure::Dispose(report)
-                        if report
-                            .failures()
-                        .any(|(step, cause)| step == "service" && cause == "stage-f disposer fault")
-                ))
-        );
+        assert!(owner
+            .failures
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|failure| matches!(
+                failure,
+                OwnerFailure::Dispose(report)
+                    if report
+                        .failures()
+                    .any(|(step, cause)| step == "service" && cause == "stage-f disposer fault")
+            )));
     }
 
     #[tokio::test]
@@ -3908,22 +3872,18 @@ handler = "handler"
             manager.get_plugin_record("lazy-wasm").await.unwrap().status,
             PluginStatus::Cold
         );
-        assert!(
-            manager
-                .get_plugin_registry()
-                .await
-                .list_tools_for_plugin("lazy-wasm")
-                .is_empty()
-        );
+        assert!(manager
+            .get_plugin_registry()
+            .await
+            .list_tools_for_plugin("lazy-wasm")
+            .is_empty());
         // The COLD declaration published at discovery IS the canonical
         // publication: the tool surface is advertised before the guest is
         // ready, so the publication holds the cold declarations.
         assert_eq!(canonical.canonical_publication().entries().len(), 2);
-        assert!(
-            canonical
-                .capture_entry("lazy_tool")
-                .is_some_and(|lease| lease.is_cold_declaration())
-        );
+        assert!(canonical
+            .capture_entry("lazy_tool")
+            .is_some_and(|lease| lease.is_cold_declaration()));
         {
             let loader = manager.plugin_loader.read().await;
             let probe = loader.wasm_load_probe();
@@ -3970,7 +3930,7 @@ handler = "handler"
     #[tokio::test]
     async fn stage_e_wasm_reload_drops_old_instance_once_before_new_instance_can_drop() {
         use crate::extension::runtime::wasm::tests::guest_fixture::{
-            PAYLOAD_B, manifest_with_guest,
+            manifest_with_guest, PAYLOAD_B,
         };
 
         let tmp = tempfile::tempdir().unwrap();
@@ -4012,14 +3972,12 @@ handler = "handler"
             PluginStatus::Cold
         );
         assert!(!old.validate(&canonical.canonical_publication()));
-        assert!(
-            manager
-                .plugin_loader
-                .read()
-                .await
-                .call_bound(&binding, serde_json::json!({}))
-                .is_err()
-        );
+        assert!(manager
+            .plugin_loader
+            .read()
+            .await
+            .call_bound(&binding, serde_json::json!({}))
+            .is_err());
         assert!(!old_receipt.is_dropped());
         assert_eq!(probe.guest_instance_dropped(), 0);
         drop(owner);
@@ -4079,7 +4037,7 @@ handler = "handler"
     #[tokio::test]
     async fn b4_production_canonical_route_returns_checked_real_guest_payload() {
         use crate::extension::runtime::wasm::tests::guest_fixture::{
-            PAYLOAD_A, manifest_with_checked_input_guest,
+            manifest_with_checked_input_guest, PAYLOAD_A,
         };
         use crate::tools::service::{ToolError, ToolService};
 
@@ -4134,7 +4092,7 @@ handler = "handler"
     async fn b4_production_canonical_reload_rejects_admitted_a_before_guest_and_runs_b() {
         use crate::capability::provider::ProviderState;
         use crate::extension::runtime::wasm::tests::guest_fixture::{
-            PAYLOAD_B, manifest_with_guest,
+            manifest_with_guest, PAYLOAD_B,
         };
         use crate::tools::service::ToolError;
 
@@ -4251,7 +4209,7 @@ handler = "handler"
     #[tokio::test]
     async fn b3_ready_real_guest_reload_and_old_receipt_are_incarnation_fenced() {
         use crate::extension::runtime::wasm::tests::guest_fixture::{
-            PAYLOAD_B, manifest_with_guest,
+            manifest_with_guest, PAYLOAD_B,
         };
         let tmp = tempfile::tempdir().unwrap();
         let _home = isolated_home(tmp.path());
@@ -4315,23 +4273,20 @@ handler = "handler"
         manager.activate_owner(replacement.clone()).await.unwrap();
         let current = canonical.canonical_publication();
         assert!(!old.validate(&current));
-        assert!(
-            old.entry()
-                .handler
-                .invoke(serde_json::json!({}))
-                .await
-                .is_err()
-        );
+        assert!(old
+            .entry()
+            .handler
+            .invoke(serde_json::json!({}))
+            .await
+            .is_err());
         assert!(receipt.revoke().is_err());
         assert_eq!(canonical.revision(), current.revision());
-        assert!(
-            manager
-                .plugin_loader
-                .read()
-                .await
-                .call_bound(&binding, serde_json::json!({}))
-                .is_err()
-        );
+        assert!(manager
+            .plugin_loader
+            .read()
+            .await
+            .call_bound(&binding, serde_json::json!({}))
+            .is_err());
         assert_eq!(
             b3_call_canonical(canonical.clone(), "lazy_tool")
                 .await
@@ -4407,8 +4362,8 @@ handler = "handler"
     }
 
     #[tokio::test]
-    async fn b3_cancelled_waiter_does_not_release_guest_permit_and_starting_stop_joins_without_deadlock()
-     {
+    async fn b3_cancelled_waiter_does_not_release_guest_permit_and_starting_stop_joins_without_deadlock(
+    ) {
         let tmp = tempfile::tempdir().unwrap();
         let _home = isolated_home(tmp.path());
         let (manager, canonical, owner) = b3_cold_manager(tmp.path()).await;
@@ -4550,12 +4505,10 @@ handler = "handler"
             if stage == "drain" {
                 assert!(owner.admission.available_permits() < RuntimeOwner::MAX_IN_FLIGHT as usize);
                 // Even a tool export cannot bypass stopping through hooks.
-                assert!(
-                    manager
-                        .execute_plugin_hook("lazy-wasm", "handler", serde_json::json!({}))
-                        .await
-                        .is_err()
-                );
+                assert!(manager
+                    .execute_plugin_hook("lazy-wasm", "handler", serde_json::json!({}))
+                    .await
+                    .is_err());
             }
             first.abort();
             assert!(first.await.unwrap_err().is_cancelled());
@@ -4665,20 +4618,16 @@ handler = "handler"
         let (manager, canonical, owner) = b3_cold_manager(tmp.path()).await;
         manager.activate_owner(owner.clone()).await.unwrap();
         let revision = canonical.revision();
-        assert!(
-            manager
-                .execute_plugin_hook("lazy-wasm", "handler", serde_json::json!({}))
-                .await
-                .is_err()
-        );
-        assert!(
-            manager
-                .plugin_loader
-                .read()
-                .await
-                .execute_hook("lazy-wasm", "handler", serde_json::json!({}))
-                .is_err()
-        );
+        assert!(manager
+            .execute_plugin_hook("lazy-wasm", "handler", serde_json::json!({}))
+            .await
+            .is_err());
+        assert!(manager
+            .plugin_loader
+            .read()
+            .await
+            .execute_hook("lazy-wasm", "handler", serde_json::json!({}))
+            .is_err());
         assert_eq!(
             owner.admission.available_permits(),
             RuntimeOwner::MAX_IN_FLIGHT as usize
@@ -4750,17 +4699,15 @@ handler = "handler"
             loser.provider.state(),
             crate::capability::provider::ProviderState::Failed
         );
-        assert!(
-            loser
-                .failures
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|failure| matches!(
-                    failure,
-                    OwnerFailure::Publication(PluginPublicationError::ScopeOccupied)
-                ))
-        );
+        assert!(loser
+            .failures
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|failure| matches!(
+                failure,
+                OwnerFailure::Publication(PluginPublicationError::ScopeOccupied)
+            )));
         assert!(!other.plugin_loader.read().await.is_loaded("lazy-wasm"));
         assert!(manager.plugin_loader.read().await.is_loaded("lazy-wasm"));
         assert_eq!(canonical.revision(), revision);
@@ -4807,14 +4754,12 @@ handler = "handler"
             current.provider.state(),
             crate::capability::provider::ProviderState::Failed
         );
-        assert!(
-            current
-                .failures
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|failure| matches!(failure, OwnerFailure::Revoke(_)))
-        );
+        assert!(current
+            .failures
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|failure| matches!(failure, OwnerFailure::Revoke(_))));
         assert!(current.acquire_permit().await.is_err());
         assert!(manager.owner_is_current(&current));
         assert!(manager.scope_steps("lazy-wasm").is_some());
@@ -4854,17 +4799,15 @@ handler = "handler"
                 owner.provider.state(),
                 crate::capability::provider::ProviderState::Failed
             );
-            assert!(
-                owner
-                    .failures
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|failure| matches!(
-                        (missing_receipt, failure),
-                        (true, OwnerFailure::MissingReceipt) | (false, OwnerFailure::MissingScope)
-                    ))
-            );
+            assert!(owner
+                .failures
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|failure| matches!(
+                    (missing_receipt, failure),
+                    (true, OwnerFailure::MissingReceipt) | (false, OwnerFailure::MissingScope)
+                )));
             assert!(owner.acquire_permit().await.is_err());
             assert!(manager.owner_is_current(&owner));
             assert!(manager.plugin_loader.read().await.is_loaded("lazy-wasm"));
@@ -4914,14 +4857,12 @@ handler = "handler"
             "residual retains exact mount evidence"
         );
         assert!(owner.receipt.lock().unwrap().is_none());
-        assert!(
-            owner
-                .failures
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|failure| matches!(failure, OwnerFailure::Publication(_)))
-        );
+        assert!(owner
+            .failures
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|failure| matches!(failure, OwnerFailure::Publication(_))));
         assert!(owner.failures.lock().unwrap().iter().any(|failure| matches!(failure, OwnerFailure::Dispose(report) if report.failures().any(|(step, cause)| step == "service" && cause == "publish cleanup fault"))));
         // Discovery published the cold batch; failed activation withdrew it.
         assert_eq!(canonical.revision(), 2);
@@ -4953,14 +4894,12 @@ handler = "handler"
             assert!(owner.receipt.lock().unwrap().is_none());
             assert!(canonical.canonical_publication().entries().is_empty());
             assert!(owner.identity.lock().unwrap().is_none());
-            assert!(
-                owner
-                    .failures
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .any(|failure| matches!(failure, OwnerFailure::Publication(_)))
-            );
+            assert!(owner
+                .failures
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|failure| matches!(failure, OwnerFailure::Publication(_))));
             assert!(!manager.plugin_loader.read().await.is_loaded("lazy-wasm"));
             assert!(manager.scope_steps("lazy-wasm").is_none());
             assert_eq!(canonical.revision(), before + 1);
@@ -4977,11 +4916,9 @@ handler = "handler"
                 events.try_recv(),
                 Err(tokio::sync::broadcast::error::TryRecvError::Empty)
             ));
-            assert!(
-                canonical
-                    .reconcile_plugin_tools(Default::default())
-                    .is_err()
-            );
+            assert!(canonical
+                .reconcile_plugin_tools(Default::default())
+                .is_err());
         }
     }
 
@@ -5016,14 +4953,12 @@ handler = "handler"
             live
         );
         assert_eq!(manager.scope_steps("alpha"), steps);
-        assert!(
-            manager
-                .get_plugin_record("alpha")
-                .await
-                .unwrap()
-                .status
-                .is_active()
-        );
+        assert!(manager
+            .get_plugin_record("alpha")
+            .await
+            .unwrap()
+            .status
+            .is_active());
         assert!(!manager.get_plugin_registry().await.list_skills().is_empty());
     }
 
@@ -5049,32 +4984,24 @@ handler = "handler"
         assert_eq!(failed.runtime_outcome, PluginRuntimeOutcome::Failed);
         assert_eq!(failed.actual_state, "failed");
         assert!(failed.error.as_deref().unwrap().contains("wasm_module"));
-        assert!(
-            failed
-                .cleanup_report
-                .iter()
-                .any(|s| s.step == "registry_row" && s.error.is_none())
-        );
-        assert!(
-            PluginsConfig::load(&cfg_path)
-                .unwrap()
-                .is_enabled_for("qa-wasm", PluginOrigin::Workspace)
-        );
-        assert!(
-            manager
-                .plugins_config
-                .read()
-                .await
-                .is_enabled_for("qa-wasm", PluginOrigin::Workspace)
-        );
+        assert!(failed
+            .cleanup_report
+            .iter()
+            .any(|s| s.step == "registry_row" && s.error.is_none()));
+        assert!(PluginsConfig::load(&cfg_path)
+            .unwrap()
+            .is_enabled_for("qa-wasm", PluginOrigin::Workspace));
+        assert!(manager
+            .plugins_config
+            .read()
+            .await
+            .is_enabled_for("qa-wasm", PluginOrigin::Workspace));
         assert!(manager.scope_steps("qa-wasm").is_none());
-        assert!(
-            !manager
-                .plugin_loader
-                .read()
-                .await
-                .is_loaded(&project_instance(tmp.path(), "qa-wasm").runtime_key())
-        );
+        assert!(!manager
+            .plugin_loader
+            .read()
+            .await
+            .is_loaded(&project_instance(tmp.path(), "qa-wasm").runtime_key()));
         // Same desired value is a retry, not a bool no-op. Repair only the guest.
         std::fs::write(&module, crate::extension::loader::EMPTY_WASM_MODULE).unwrap();
         let retry = manager.set_plugin_enabled("qa-wasm", true).await.unwrap();
@@ -5083,13 +5010,11 @@ handler = "handler"
         assert_eq!(retry.actual_state, "loaded");
         assert_ne!(retry.operation_id, failed.operation_id);
         assert_eq!(retry.provider_generation, None);
-        assert!(
-            manager
-                .plugin_loader
-                .read()
-                .await
-                .is_loaded(&project_instance(tmp.path(), "qa-wasm").runtime_key())
-        );
+        assert!(manager
+            .plugin_loader
+            .read()
+            .await
+            .is_loaded(&project_instance(tmp.path(), "qa-wasm").runtime_key()));
         let _ = manager.set_plugin_enabled("qa-wasm", false).await.unwrap();
     }
 
@@ -5103,11 +5028,9 @@ handler = "handler"
         assert!(outcome.persisted);
         assert_eq!(outcome.runtime_outcome, PluginRuntimeOutcome::NotDiscovered);
         assert_eq!(outcome.actual_state, "not_discovered");
-        assert!(
-            !PluginsConfig::load(&path)
-                .unwrap()
-                .is_enabled_for("absent", PluginOrigin::Global)
-        );
+        assert!(!PluginsConfig::load(&path)
+            .unwrap()
+            .is_enabled_for("absent", PluginOrigin::Global));
         assert!(manager.get_plugin_record("absent").await.is_none());
     }
 
@@ -5182,14 +5105,12 @@ handler = "handler"
                 .activation_for(&instance, PluginOrigin::Workspace),
             Activation::Enabled
         );
-        assert!(
-            manager
-                .get_plugin_record("alpha")
-                .await
-                .unwrap()
-                .status
-                .is_active()
-        );
+        assert!(manager
+            .get_plugin_record("alpha")
+            .await
+            .unwrap()
+            .status
+            .is_active());
         assert!(manager.scope_steps("alpha").is_some());
         let _ = manager.set_plugin_enabled("alpha", false).await.unwrap();
     }
@@ -5221,10 +5142,11 @@ handler = "handler"
         assert_eq!(failed.error_phase, Some(PluginControlPhase::Cleanup));
         assert_eq!(failed.runtime_outcome, PluginRuntimeOutcome::Failed);
         assert_eq!(failed.actual_state, "failed");
-        assert!(
-            failed.cleanup_report.iter().any(|s| s.step == "mcp_server"
-                && s.error.as_deref() == Some("injected cleanup failure"))
-        );
+        assert!(failed
+            .cleanup_report
+            .iter()
+            .any(|s| s.step == "mcp_server"
+                && s.error.as_deref() == Some("injected cleanup failure")));
         let repeated = manager
             .set_plugin_enabled("alpha", false)
             .await
@@ -5233,13 +5155,11 @@ handler = "handler"
         assert!(repeated.persisted && !repeated.preference_changed);
         assert_eq!(repeated.error_phase, Some(PluginControlPhase::Cleanup));
         assert_eq!(repeated.actual_state, "failed");
-        assert!(
-            repeated
-                .error
-                .as_deref()
-                .unwrap()
-                .contains("injected cleanup failure")
-        );
+        assert!(repeated
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("injected cleanup failure"));
         // This proves truthful reporting only, NOT retained/retryable P3 ownership.
         assert!(manager.scope_steps("alpha").is_none());
     }
@@ -5337,13 +5257,11 @@ handler = "handler"
             assert_eq!(outcome["actual_state"], "loaded");
         }
         assert_eq!(std::fs::read(&path).unwrap(), disk);
-        assert!(
-            manager
-                .plugin_loader
-                .read()
-                .await
-                .is_loaded(&project_instance(tmp.path(), "qa-wasm").runtime_key())
-        );
+        assert!(manager
+            .plugin_loader
+            .read()
+            .await
+            .is_loaded(&project_instance(tmp.path(), "qa-wasm").runtime_key()));
         manager.plugins_config_path = path;
         let _ = manager.set_plugin_enabled("qa-wasm", false).await.unwrap();
     }
@@ -5365,11 +5283,9 @@ handler = "handler"
             assert_eq!(outcome["actual_state"], "failed");
             assert!(!outcome["cleanup_report"].as_array().unwrap().is_empty());
         }
-        assert!(
-            PluginsConfig::load(&path)
-                .unwrap()
-                .is_enabled_for("qa-wasm", PluginOrigin::Workspace)
-        );
+        assert!(PluginsConfig::load(&path)
+            .unwrap()
+            .is_enabled_for("qa-wasm", PluginOrigin::Workspace));
         assert!(manager.scope_steps("qa-wasm").is_none());
     }
 
@@ -5380,7 +5296,7 @@ handler = "handler"
         status: PluginStatus,
     ) -> (PluginRecord, Disposer) {
         use crate::extension::runtime::wasm::tests::guest_fixture::{
-            PAYLOAD_A, manifest_with_guest,
+            manifest_with_guest, PAYLOAD_A,
         };
 
         let manifest = manifest_with_guest(dir, id, PAYLOAD_A);
@@ -5459,18 +5375,14 @@ handler = "handler"
             manager.get_plugin_record(&row.id).await.unwrap().status,
             PluginStatus::Disabled
         );
-        assert!(
-            manager
-                .call_plugin_tool(&row.id, HANDLER, serde_json::json!({}))
-                .await
-                .is_err()
-        );
-        assert!(
-            manager
-                .execute_plugin_hook(&row.id, HANDLER, serde_json::json!({}))
-                .await
-                .is_err()
-        );
+        assert!(manager
+            .call_plugin_tool(&row.id, HANDLER, serde_json::json!({}))
+            .await
+            .is_err());
+        assert!(manager
+            .execute_plugin_hook(&row.id, HANDLER, serde_json::json!({}))
+            .await
+            .is_err());
         assert_eq!(
             manager
                 .get_plugin_loader()
@@ -5713,7 +5625,7 @@ handler = "handler"
     ) -> (PluginRecord, Disposer) {
         use crate::extension::manifest::HookSection;
         use crate::extension::runtime::wasm::tests::guest_fixture::{
-            PAYLOAD_A, manifest_with_guest,
+            manifest_with_guest, PAYLOAD_A,
         };
 
         let mut manifest = manifest_with_guest(dir, id, PAYLOAD_A);
@@ -6389,14 +6301,12 @@ handler = "handler"
             serde_json::json!("A"),
             "the old instance keeps serving"
         );
-        assert!(
-            manager
-                .get_plugin_record("lazy-wasm")
-                .await
-                .unwrap()
-                .error
-                .is_none()
-        );
+        assert!(manager
+            .get_plugin_record("lazy-wasm")
+            .await
+            .unwrap()
+            .error
+            .is_none());
     }
 
     #[tokio::test]
@@ -6423,14 +6333,12 @@ handler = "handler"
         let (manager, _) = isolated_manager(tmp.path()).await;
         // No set_tool_catalog: the CLI shape.
         manager.load_all().await.unwrap();
-        assert!(
-            manager
-                .get_plugin_record("alpha")
-                .await
-                .unwrap()
-                .status
-                .is_active()
-        );
+        assert!(manager
+            .get_plugin_record("alpha")
+            .await
+            .unwrap()
+            .status
+            .is_active());
         assert_eq!(manager.scope_steps("alpha").unwrap(), vec!["registry_row"]);
         let skipped = manager.scope_skipped("alpha").unwrap();
         assert_eq!(skipped.len(), 1);
@@ -6684,20 +6592,16 @@ priority = 60
         );
         assert!(before.loaded.is_empty() && before.memory.is_empty() && before.services.is_empty());
 
-        assert!(
-            manager
-                .set_plugin_enabled("qa-wasm", true)
-                .await
-                .unwrap()
-                .changed()
-        );
-        assert!(
-            manager
-                .set_plugin_enabled("qa-mcp", true)
-                .await
-                .unwrap()
-                .changed()
-        );
+        assert!(manager
+            .set_plugin_enabled("qa-wasm", true)
+            .await
+            .unwrap()
+            .changed());
+        assert!(manager
+            .set_plugin_enabled("qa-mcp", true)
+            .await
+            .unwrap()
+            .changed());
         assert_eq!(
             manager.scope_steps("qa-wasm").unwrap(),
             vec![
@@ -6787,19 +6691,15 @@ priority = 60
             stopped.error_phase,
             Some(super::super::plugin_state::PluginControlPhase::Cleanup)
         );
-        assert!(
-            stopped
-                .cleanup_report
-                .iter()
-                .any(|step| step.step == "service" && step.error.is_some())
-        );
-        assert!(
-            manager
-                .set_plugin_enabled("qa-mcp", false)
-                .await
-                .unwrap()
-                .changed()
-        );
+        assert!(stopped
+            .cleanup_report
+            .iter()
+            .any(|step| step.step == "service" && step.error.is_some()));
+        assert!(manager
+            .set_plugin_enabled("qa-mcp", false)
+            .await
+            .unwrap()
+            .changed());
         let after = snapshot(&manager, &memory, &catalog).await;
         let mut expected = before;
         expected
@@ -7254,8 +7154,8 @@ priority = 60
     /// (判据 §8) — and `activation_settled` completes because the watcher has
     /// nothing left to await.
     #[tokio::test]
-    async fn mount_with_a_silent_manager_is_pending_on_the_server_and_a_dropped_answer_stays_a_wait()
-     {
+    async fn mount_with_a_silent_manager_is_pending_on_the_server_and_a_dropped_answer_stays_a_wait(
+    ) {
         use crate::mcp::manager::McpManagerActor;
         let dir = tempfile::tempdir().unwrap();
         let _home = isolated_home(dir.path());

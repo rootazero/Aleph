@@ -380,7 +380,10 @@ impl EventLogStore for SqliteEventLogStore {
             )
             .map_err(db_err)?;
         let mut events: Vec<TeamEvent> = stmt
-            .query_map(params![team_id, task_id, TASK_EVENT_HISTORY_CAP], read_event_row)
+            .query_map(
+                params![team_id, task_id, TASK_EVENT_HISTORY_CAP],
+                read_event_row,
+            )
             .map_err(db_err)?
             .collect::<rusqlite::Result<Vec<_>>>()
             .map_err(db_err)?
@@ -607,10 +610,15 @@ mod tests {
                 conn.execute(INSERT, params![format!("event-{index}"), "team-1", payload])
                     .unwrap();
             }
-            conn.execute(INSERT, params!["other-team", "team-2", payload]).unwrap();
-            conn.execute(INSERT, params!["other-task", "team-1", "{\"task_id\":\"task-2\"}"])
+            conn.execute(INSERT, params!["other-team", "team-2", payload])
                 .unwrap();
-            conn.execute(INSERT, params!["malformed", "team-1", "{"]).unwrap();
+            conn.execute(
+                INSERT,
+                params!["other-task", "team-1", "{\"task_id\":\"task-2\"}"],
+            )
+            .unwrap();
+            conn.execute(INSERT, params!["malformed", "team-1", "{"])
+                .unwrap();
         }
 
         let events = store.recent_task_events("team-1", "task-1").await.unwrap();

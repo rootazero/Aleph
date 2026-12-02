@@ -9,11 +9,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
 use crate::browser::artifact_paths::{default_recording_path, uniquify};
-use aleph_slot_api::browser::recording::{RecordStartOptions, RecordingReceipt, RecordingStatus,};
 use crate::browser::remote_manager::ProfileManager;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
+use aleph_slot_api::browser::recording::{RecordStartOptions, RecordingReceipt, RecordingStatus};
 
 /// The fps-cap bounds (spec §4: 1–60). The cap shapes the container
 /// timestamps; the screencast stream itself is repaint-driven, so this is an
@@ -256,7 +256,11 @@ impl AlephTool for BrowserRecordTool {
         let (backend, tab_id) = match pair {
             Ok(pair) => pair,
             Err(e) => {
-                return Ok(BrowserRecordOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?));
+                return Ok(BrowserRecordOutput::failed(super::operation_error_text(
+                    &self.manager,
+                    Self::NAME,
+                    &e,
+                )?));
             }
         };
         match request {
@@ -317,7 +321,11 @@ impl AlephTool for BrowserRecordTool {
                             receipt: Some(receipt),
                         })
                     }
-                    Err(e) => Ok(BrowserRecordOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?)),
+                    Err(e) => Ok(BrowserRecordOutput::failed(super::operation_error_text(
+                        &self.manager,
+                        Self::NAME,
+                        &e,
+                    )?)),
                 }
             }
             RecordRequest::Status => match backend.record_status(&tab_id).await {
@@ -344,7 +352,11 @@ impl AlephTool for BrowserRecordTool {
                     recording: None,
                     receipt: None,
                 }),
-                Err(e) => Ok(BrowserRecordOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?)),
+                Err(e) => Ok(BrowserRecordOutput::failed(super::operation_error_text(
+                    &self.manager,
+                    Self::NAME,
+                    &e,
+                )?)),
             },
         }
     }

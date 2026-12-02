@@ -114,8 +114,8 @@ impl Drop for InlineMcpHandle {
 }
 
 use crate::agents::{AgentDef, McpServerSpec};
-use crate::harness::TraceSink;
 use crate::harness::trace::LoopTraceEvent;
+use crate::harness::TraceSink;
 use std::collections::HashSet;
 
 /// Per-agent MCP server scope (P3 Stage I).
@@ -185,7 +185,7 @@ impl McpScope {
         // view. The guard is scoped to drop before Phase 2 so the registry lock
         // is never held across the inline-spawn await points.
         {
-            use crate::extension::plugin_target::{PluginAccess, PluginTarget, resolve_target};
+            use crate::extension::plugin_target::{resolve_target, PluginAccess, PluginTarget};
 
             let reg = registry.read().await;
             let access = PluginAccess::for_run();
@@ -384,7 +384,7 @@ async fn spawn_inline(
     })
 }
 
-use crate::extension::effects::{Disposer, async_disposer};
+use crate::extension::effects::{async_disposer, Disposer};
 use crate::mcp::{McpManagerConfig, McpManagerHandle};
 use std::collections::HashMap;
 use tokio::sync::oneshot;

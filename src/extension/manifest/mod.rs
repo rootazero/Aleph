@@ -50,10 +50,12 @@ pub fn parse_manifest_from_dir_cached_global(dir: &Path) -> ExtensionResult<Plug
             path: dir.to_owned(),
             message: error.to_string(),
         })?;
-    output.runtime_manifest.ok_or_else(|| ExtensionError::InvalidManifest {
-        path: dir.to_owned(),
-        message: "Package has no runtime manifest".into(),
-    })
+    output
+        .runtime_manifest
+        .ok_or_else(|| ExtensionError::InvalidManifest {
+            path: dir.to_owned(),
+            message: "Package has no runtime manifest".into(),
+        })
 }
 
 // Re-export TOML types and parsing

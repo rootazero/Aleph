@@ -5,11 +5,11 @@ use aleph_protocol::a2a_provider::{
 use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
-use super::{A2AProviderRuntime, ProviderCall, ProviderLease, not_sent};
+use super::{not_sent, A2AProviderRuntime, ProviderCall, ProviderLease};
 use crate::a2a::domain::{A2AError, AgentCard};
 use crate::a2a::port::RegisteredAgent;
 use crate::security::ssrf::SsrfPolicy;
-use aleph_a2a_wire::{DeliveryStatus, ResolvedEndpoint, RpcProtocol, http_url};
+use aleph_a2a_wire::{http_url, DeliveryStatus, ResolvedEndpoint, RpcProtocol};
 
 #[derive(Deserialize)]
 struct DiscoveryReply {

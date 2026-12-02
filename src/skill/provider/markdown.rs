@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use crate::capability::ownership::VisibilityScope;
 use crate::tools::markdown_skill::{
-    MarkdownCliTool, markdown_skill_registry_owner, parse_markdown_tool,
+    markdown_skill_registry_owner, parse_markdown_tool, MarkdownCliTool,
 };
 
 use super::{SkillAccess, SkillContext, SkillProviderError, SkillsProvider};

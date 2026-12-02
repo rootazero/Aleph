@@ -73,7 +73,7 @@ use crate::extension::visibility::ScopeKey;
 use crate::gateway::inbound_router::SLASH_COMMAND_MODE_KEY;
 use crate::skill::SkillSystem;
 
-use super::{RunRequest, slash_skill_scope};
+use super::{slash_skill_scope, RunRequest};
 
 #[cfg(test)]
 mod tests;
@@ -197,7 +197,7 @@ pub(super) async fn validate_provider_pregrant(
     request: &RunRequest,
     agent_id: &str,
 ) -> Option<std::sync::Arc<crate::skill::provider::SkillPregrant>> {
-    use crate::skill::provider::{SkillPregrant, admitted_entry};
+    use crate::skill::provider::{admitted_entry, SkillPregrant};
 
     let provider = crate::skill::provider::current()?;
     let context = request_skill_context(request, agent_id).await;

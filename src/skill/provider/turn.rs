@@ -7,7 +7,7 @@ use crate::domain::skill::{SkillContent, SkillManifest};
 use crate::routing::session_key::SessionKey;
 use crate::skill::eligibility::EligibilityService;
 use crate::skill::snapshot::SkillSnapshot;
-use crate::skill::usage::{SkillState, UsageStore, sidecar_dir_for_manifest};
+use crate::skill::usage::{sidecar_dir_for_manifest, SkillState, UsageStore};
 
 use super::{
     SkillAccess, SkillCatalog, SkillContext, SkillEntry, SkillProviderError, SkillsProvider,

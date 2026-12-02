@@ -2,7 +2,7 @@
 //!
 //! Resolves agents through `SmartRouter` and delegates through the outbound provider.
 
-use aleph_a2a_wire::{DeliveryStatus, artifact_text, fold_stream};
+use aleph_a2a_wire::{artifact_text, fold_stream, DeliveryStatus};
 use aleph_protocol::a2a_provider::OutboundRequest;
 use tokio_util::sync::CancellationToken;
 
@@ -13,9 +13,9 @@ use crate::a2a::port::RegisteredAgent;
 use crate::a2a::provider::transport;
 use crate::a2a::service::{CardRegistry, SmartRouter};
 use crate::agents::sub_agents::{SubAgentRequest, SubAgentResult};
-use crate::memory::extensions::MemoryExtensionRegistry;
 use crate::memory::extensions::insert_helper::insert_with_runtime_capture_filter;
 use crate::memory::extensions::types::CaptureCtx;
+use crate::memory::extensions::MemoryExtensionRegistry;
 use crate::memory::namespace::NamespaceScope;
 use crate::memory::store::raw_memory::{RawMemory, RawMemorySource, RawMemoryStore};
 use crate::sync_primitives::Arc;
@@ -593,7 +593,7 @@ pub(crate) async fn emit_delegation_primitives(
 mod tests {
     use super::*;
     use crate::a2a::domain::*;
-    use crate::a2a::port::{AgentHealth, AgentResolver, legacy_endpoint};
+    use crate::a2a::port::{legacy_endpoint, AgentHealth, AgentResolver};
     use crate::security::ssrf::SsrfPolicy;
 
     pub(super) fn local_policy() -> SsrfPolicy {
@@ -621,14 +621,12 @@ mod tests {
             .unwrap();
         assert!(outcome.agent.is_none());
         assert!(!outcome.result.success);
-        assert!(
-            outcome
-                .result
-                .error
-                .as_ref()
-                .unwrap()
-                .contains("No matching A2A agent")
-        );
+        assert!(outcome
+            .result
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("No matching A2A agent"));
     }
 
     #[tokio::test]
@@ -640,14 +638,12 @@ mod tests {
             .unwrap();
         assert!(outcome.agent.is_none());
         assert!(!outcome.result.success);
-        assert!(
-            outcome
-                .result
-                .error
-                .as_ref()
-                .unwrap()
-                .contains("ghost-agent")
-        );
+        assert!(outcome
+            .result
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("ghost-agent"));
     }
 
     use wiremock::matchers::{method, path};

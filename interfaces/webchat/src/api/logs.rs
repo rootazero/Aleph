@@ -21,7 +21,10 @@ impl LogsApi {
         let mut params = serde_json::json!({ "lines": lines });
         if let Some(lvl) = level {
             if let Some(map) = params.as_object_mut() {
-                map.insert("level".to_string(), serde_json::Value::String(lvl.to_string()));
+                map.insert(
+                    "level".to_string(),
+                    serde_json::Value::String(lvl.to_string()),
+                );
             }
         }
         let result = state.rpc_call("daemon.logs", params).await?;

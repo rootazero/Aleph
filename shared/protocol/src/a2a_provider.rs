@@ -4,7 +4,7 @@
 //! frames. Every request and event is scoped to one provider generation and
 //! request ID; neither type carries registry or lifecycle authority.
 
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
 
 /// Wire version extracted by the release packaging checks.
@@ -223,7 +223,7 @@ pub fn decode_frame<T: DeserializeOwned>(payload: &str) -> Result<T, serde_json:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::framing::{DEFAULT_MAX_PAYLOAD_BYTES, split_frame};
+    use crate::framing::{split_frame, DEFAULT_MAX_PAYLOAD_BYTES};
 
     #[test]
     fn request_round_trips_through_shared_framing() {

@@ -2741,7 +2741,9 @@ mod tests {
     fn capture_time_styles() -> Vec<String> {
         const PROBE: &str =
             "docs/superpowers/specs/2026-09-06-browser-dual-engine-evidence/probes/t0-lib.mjs";
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(PROBE);
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(PROBE);
         let src = std::fs::read_to_string(&path).unwrap_or_else(|e| {
             panic!(
                 "{PROBE} is what says which styles the fixtures were captured \
