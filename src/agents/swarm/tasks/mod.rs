@@ -254,6 +254,20 @@ pub struct TaskObservationCut {
     pub revision: i64,
 }
 
+/// A revision in one incarnation of a canonical task's status history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSettlementCut {
+    pub incarnation: [u8; 16],
+    pub revision: i64,
+}
+
+/// The bounded status evidence read alongside a task in one snapshot.
+#[derive(Debug)]
+pub struct TaskSettlementSnapshot {
+    pub cut: TaskSettlementCut,
+    pub latest_terminal_revisions: Vec<(CoordTaskStatus, i64)>,
+}
+
 #[derive(Debug)]
 pub enum TaskObservation {
     Snapshot {
@@ -710,6 +724,14 @@ pub trait CoordTaskStore: Send + Sync {
         &self,
         id: &str,
     ) -> crate::error::Result<Option<(CoordTask, Option<TaskObservationCut>)>> {
+        Ok(self.get_task(id).await?.map(|task| (task, None)))
+    }
+
+    /// Read a task and its durable settlement evidence from the same snapshot.
+    async fn read_task_settlement(
+        &self,
+        id: &str,
+    ) -> crate::error::Result<Option<(CoordTask, Option<TaskSettlementSnapshot>)>> {
         Ok(self.get_task(id).await?.map(|task| (task, None)))
     }
     async fn update_task(

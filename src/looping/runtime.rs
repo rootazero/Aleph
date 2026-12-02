@@ -281,12 +281,12 @@ impl WakeupRuntime {
                 .reestablish(async move { task_source.observe(&watch_for_read).await })
                 .await
             {
-                Ok(Some(task)) => {
+                Ok(Some(observation)) => {
                     let key = LoopKey {
                         session_id: state.session_id.clone(),
                         instance_id: state.instance,
                     };
-                    if let Err(error) = self.registry.observe_task(&key, watch, &task) {
+                    if let Err(error) = self.registry.observe_task(&key, watch, observation) {
                         tracing::warn!(%error, "Session wakeup task observation could not commit");
                     }
                 }

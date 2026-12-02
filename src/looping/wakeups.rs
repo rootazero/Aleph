@@ -182,12 +182,13 @@ impl LoopRegistry {
         &self,
         key: &LoopKey,
         expected: &super::task_events::TaskWatch,
-        task: &crate::agents::swarm::tasks::CoordTask,
+        observation: super::task_events::TaskWatchObservation,
     ) -> Result<()> {
         self.store.change(&key.session_id, |row| {
             let Some(state) = row.as_mut().filter(|state| {
                 state.instance == key.instance_id
                     && state.is_adjustable()
+                    && !expected.settled
                     && state.task_watch.as_ref() == Some(expected)
             }) else {
                 return;
@@ -195,28 +196,11 @@ impl LoopRegistry {
             let Some(watch) = &mut state.task_watch else {
                 return;
             };
-            watch.status = task.status.as_str().into();
-            if watch.settled {
-                return;
-            }
-            use crate::agents::swarm::tasks::CoordTaskStatus;
-            use aleph_protocol::loop_wakeups::TaskOutcome;
-            let status = match task.status {
-                CoordTaskStatus::Completed => TaskOutcome::Completed,
-                CoordTaskStatus::Failed => TaskOutcome::Failed,
-                CoordTaskStatus::Cancelled => TaskOutcome::Cancelled,
-                CoordTaskStatus::Skipped => TaskOutcome::Skipped,
-                _ => return,
-            };
-            watch.settled = true;
-            if watch.outcomes.is_empty() || watch.outcomes.contains(&status) {
-                record(
-                    state,
-                    WakeReason::TaskSettled {
-                        task_id: task.id.clone(),
-                        status,
-                    },
-                );
+            watch.status = observation.status.as_str().into();
+            if let Some(status) = observation.outcome {
+                watch.settled = true;
+                let task_id = watch.task_id.clone();
+                record(state, WakeReason::TaskSettled { task_id, status });
             }
         })
     }
