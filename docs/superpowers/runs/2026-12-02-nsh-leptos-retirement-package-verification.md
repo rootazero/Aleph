@@ -52,6 +52,19 @@ The installed Local app opened its native window with the embedded Panel. Its na
 | Save As cancel, bytes and cleanup | `0aa69c4825c4322349d15f67fde0707a47ed9b7fe4d3681e9d582667f0c9858a` |
 | Saved file / 文件 | `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5` |
 
+## macOS 开发签名预演 / macOS development-signing rehearsal
+
+用隔离开发密钥签名 macOS 预演清单。真实 NSH updater 校验清单签名与归档内容，执行 `Installation::stage` 与 `finish`，之后用上版已验签的完整应用目录恢复。两包的 Core 都实际报告 `26.9.1`。预演信任元数据使用 `26.9.0`，用于触发 updater 的版本选择，应用二进制和发行版本不改动。继续用替换后及恢复后的实际 Core 重启验证对话、配对身份、原位回退与停机 SQLite 快照恢复。
+
+The isolated development manifest authenticated the macOS archive through the real NSH updater. The fixture staged and replaced the complete application directory, then restored the verified S6 application directory. Both binaries reported `26.9.1`. The exercise used `26.9.0` in its private updater trust metadata to trigger version selection. It booted the actual old and new Core binaries to verify conversation history, device identity, in-place rollback and stopped SQLite snapshot restoration. This macOS preflight used a single-platform manifest.
+
+| 验证 / Check | SHA-256 |
+|---|---|
+| 上版 macOS 整包 / Verified S6 macOS archive | `7aacf9376aebb91406cdadc08d2f563fb7ec3b630d601b17eba744be86b31573` |
+| macOS 预演清单及签名 / Preflight manifest and signature | `63e64d9c5c4c05dacb30106304b8894b78a6724f521cd7f64e73c2b15ccf3308` / `f9add6422b3c08b5be47923b6fc497bef8014e54f4b39b3d8b0dbc0c3a743bc7` |
+| 对话与停机快照 / Conversation and stopped snapshot | `47250f1612a6a2a65d8d0427ac1328b3320c5dcd75e7f2e9728da00026d37287` |
+| 已有配对凭据 / Pre-existing paired credential | `6cef37ee0afb98f6c577cfa59b16eacc4ae4c398af57007560b2c7b8f052351d` |
+
 ## 源码和归档检查 / Active source and archive checks
 
 主要删除切片归档了 556 个删除文件和 48 个修改前原件，共 604 个文件、87,502,293 字节。两次生成一致，临时解包并逐项核验 Git 对象，四组小型补充归档也已单独验证。23 个 Cargo workspace 成员和 1,301 个锁定包中没有旧 Leptos Panel 及旧 Terminal UI crates。`interfaces/webchat` 与 `src/gateway/control_plane` 已从活动树删除。184 项 NSH headless 测试通过，四份 wire 审计通过。
