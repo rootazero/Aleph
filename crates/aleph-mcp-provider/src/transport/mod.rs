@@ -115,36 +115,29 @@ impl<T> PendingRequests<T> {
         waiting: Option<u64>,
         work: F,
     ) where
-        F: FnOnce(bool) -> Fut,
+        F: FnOnce() -> Fut,
         Fut: Future<Output = ()> + Send + 'static,
     {
         while jobs.try_join_next().is_some() {}
         if jobs.len() >= MAX_REVERSE_REQUESTS {
             return;
         }
-        let (associated, scope) = {
+        let scope = {
             let pending = self.0.lock().unwrap();
             let requests = &pending.requests;
             if let Some(id) = waiting {
-                (
-                    requests.contains_key(&id),
-                    requests.get(&id).and_then(|(_, scope)| scope.clone()),
-                )
+                requests.get(&id).and_then(|(_, scope)| scope.clone())
             } else if requests.len() == 1 && !pending.abandoned {
-                (
-                    true,
-                    requests
-                        .values()
-                        .next()
-                        .and_then(|(_, scope)| scope.clone()),
-                )
+                requests
+                    .values()
+                    .next()
+                    .and_then(|(_, scope)| scope.clone())
             } else {
-                // A shared stream cannot attribute a reverse request among
-                // concurrent operations or one that ended without a receipt.
-                (!requests.is_empty(), None)
+                // Ambiguous and idle reverse requests belong to the binding.
+                None
             }
         };
-        let future = work(associated);
+        let future = work();
         if let Some(scope) = scope {
             let tracker = scope.tasks.lock().unwrap();
             if !tracker.is_closed() {
@@ -199,14 +192,13 @@ impl Events {
         }
     }
 
-    async fn reply(&self, message: Value, associated: bool) -> Value {
+    async fn reply(&self, message: Value) -> Value {
         let id = message.get("id").cloned().unwrap_or(Value::Null);
         let method = message.get("method").and_then(Value::as_str);
         if method == Some("ping") {
             return json!({"jsonrpc":"2.0", "id":id, "result":{}});
         }
-        if associated
-            && method == Some("sampling/createMessage")
+        if method == Some("sampling/createMessage")
             && let Some(handler) = &self.sampling
         {
             let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -264,8 +256,7 @@ mod reverse_tests {
         let mut jobs = JoinSet::new();
         let (started, entered) = oneshot::channel();
         let (lifetime, mut completion) = oneshot::channel::<()>();
-        pending.spawn_reverse(&mut jobs, None, |associated| async move {
-            assert!(associated);
+        pending.spawn_reverse(&mut jobs, None, || async move {
             let _lifetime = lifetime;
             started.send(()).unwrap();
             std::future::pending::<()>().await;

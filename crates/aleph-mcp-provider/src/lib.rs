@@ -18,10 +18,16 @@ use aleph_mcp_provider_ipc::{jsonrpc, prompts, protocol, resources, types};
 use error_class::{McpErrorKind, classify_mcp_error};
 pub use runtime::serve;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[doc(hidden)]
 pub fn run_stdio_supervisor() -> Option<bool> {
     transport::process::supervisor_main(std::env::args_os())
+}
+
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn start_guardian_observation() -> std::io::Result<()> {
+    transport::process::start_guardian_observation()
 }
 
 async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(
