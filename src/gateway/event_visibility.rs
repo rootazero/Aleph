@@ -783,7 +783,9 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
         }
 
         // These notifications carry data from operator-only RPC families.
-        crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC | "cron.job.changed" => {
+        crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC
+        | crate::capability::group::TOPIC
+        | "cron.job.changed" => {
             SessionIdentity::OperatorOnly
         }
 
@@ -3455,7 +3457,8 @@ mod tests {
                 // withholds from a member, so the event plane must not
                 // volunteer them. See the frame's own doc.
                 GatewayEventFrame::WorkspaceChanged { .. } => SessionIdentity::OperatorOnly,
-                GatewayEventFrame::CronJobChanged { .. } => SessionIdentity::OperatorOnly,
+                GatewayEventFrame::CronJobChanged { .. }
+                | GatewayEventFrame::CapabilityGroupChanged { .. } => SessionIdentity::OperatorOnly,
                 GatewayEventFrame::AcpSessionsChanged
                 | GatewayEventFrame::TokenRotated
                 | GatewayEventFrame::DeviceRevoked { .. }
@@ -3705,6 +3708,18 @@ mod tests {
             GatewayEventFrame::TokenRotated,
             GatewayEventFrame::DeviceRevoked {
                 device_id: "d1".into(),
+            },
+            GatewayEventFrame::CapabilityGroupChanged {
+                id: crate::config::GroupId::new("workspace").unwrap(),
+                revision: serde_json::from_value(serde_json::json!({
+                    "incarnation": uuid::Uuid::nil(),
+                    "sequence": 1,
+                }))
+                .unwrap(),
+                member: Some(crate::config::GroupMember::Memory),
+                state: Some(crate::capability::group::ObservedState::Memory(
+                    crate::memory::runtime::MemoryState::Starting,
+                )),
             },
             GatewayEventFrame::CronJobChanged {
                 job_id: "j1".into(),

@@ -13,8 +13,8 @@
 //!
 //! See `docs/superpowers/specs/2026-12-02-capability-group-design.md`.
 
-use crate::config::types::policies::TerminalConfig;
 use crate::config::Config;
+use crate::config::types::policies::TerminalConfig;
 use crate::error::{AlephError, Result};
 use schemars::JsonSchema;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -306,15 +306,10 @@ mod tests {
         assert!(definition.members.is_empty());
     }
 
-    /// The section is skipped when empty, so an untouched config file does not
-    /// grow a table it never had.
     #[test]
-    fn capability_groups_skip_serialization_when_empty() {
+    fn capability_groups_serializes_empty_table_for_incremental_removal() {
         let toml_text = toml::to_string(&Config::default()).expect("serialize");
-        assert!(
-            !toml_text.contains("capability_groups"),
-            "an empty group section must not be emitted:\n{toml_text}"
-        );
+        assert!(toml_text.lines().any(|line| line == "[capability_groups]"));
     }
 
     // -- validation --------------------------------------------------------

@@ -101,6 +101,7 @@ pub(crate) async fn reload_with_terminal_source(
         None,
         None,
         None,
+        None,
     )
     .await
 }
@@ -114,6 +115,7 @@ pub(crate) async fn reload_with_sources(
     browser_source: Option<Arc<BrowserCapabilitySource>>,
     _channels: Option<Arc<crate::gateway::channel_registry::ChannelRegistry>>,
     memory_runtime: Option<Arc<crate::memory::runtime::MemoryRuntime>>,
+    patcher: Option<Arc<crate::ConfigPatcher>>,
 ) -> JsonRpcResponse {
     debug!("Handling config.reload with subsystem refresh");
 
@@ -133,20 +135,42 @@ pub(crate) async fn reload_with_sources(
         }
     };
 
-    // 2. Reload app config (config.toml) and update shared state
+    // Read the candidate while holding the same write guard as the patcher.
+    // Otherwise reload can overwrite a group commit made after the file read.
+    let mut config_guard = app_config.write().await;
+    let group_runtime = patcher.as_ref().and_then(|patcher| patcher.group_runtime());
+    let mtime = patcher.as_ref().and_then(|patcher| patcher.disk_mtime());
     match Config::load() {
-        Ok(mut new_app_config) => {
+        Ok(mut new_app_config) => 'app: {
             let has_profiles = !new_app_config.profiles.is_empty();
             let has_providers = !new_app_config.generation.providers.is_empty();
 
             let (mut live_applied, terminal, browser) = {
+                use crate::capability::group::{TerminalRefresh, assignment};
+                use crate::config::GroupMember;
                 use crate::config::live_apply::{
                     BROWSER_POLICY_TARGET, apply_live_sections_without_terminal,
                     submit_terminal_live,
                 };
                 use crate::gateway::browser_provider::BrowserProviderDesired;
 
-                let mut config_guard = app_config.write().await;
+                if let Some(patcher) = &patcher {
+                    if mtime.is_some() && mtime != patcher.disk_mtime() {
+                        failed.push((
+                            "app_config".into(),
+                            "Configuration changed while reloading; retry".into(),
+                        ));
+                        drop(config_guard);
+                        break 'app;
+                    }
+                }
+                if let Some(group) = group_runtime {
+                    if let Err(error) = group.preflight(&config_guard, &new_app_config) {
+                        failed.push(("app_config".into(), error.to_string()));
+                        drop(config_guard);
+                        break 'app;
+                    }
+                }
                 let browser = browser_source.as_ref().and_then(|source| {
                     let runtime = source.runtime();
                     let desired = BrowserProviderDesired::from_config(&new_app_config);
@@ -160,20 +184,36 @@ pub(crate) async fn reload_with_sources(
                         }
                     }
                 });
+                let grouped_terminal = group_runtime.as_ref().is_some_and(|group| {
+                    group.commit(
+                        &config_guard,
+                        &new_app_config,
+                        None,
+                        TerminalRefresh::Explicit,
+                    );
+                    assignment(&config_guard, GroupMember::Terminal).is_some()
+                        || assignment(&new_app_config, GroupMember::Terminal).is_some()
+                });
                 discovery_authority::replace_config(&mut config_guard, new_app_config);
+                if let Some(patcher) = &patcher {
+                    patcher.accept_mtime(mtime.or_else(|| patcher.disk_mtime()));
+                }
                 let targets = crate::config::reload_impact::live_targets();
-                let terminal = submit_terminal_live(
-                    &config_guard.policies.terminal,
-                    Some(&event_bus),
-                    terminal_source.as_ref(),
-                    true,
-                );
+                let terminal = (!grouped_terminal).then(|| {
+                    submit_terminal_live(
+                        &config_guard.effective_terminal(),
+                        Some(&event_bus),
+                        terminal_source.as_ref(),
+                        true,
+                    )
+                });
                 (
                     apply_live_sections_without_terminal(&config_guard, &targets),
                     terminal,
                     browser,
                 )
             };
+            drop(config_guard);
             if let Some(browser) = browser {
                 use crate::config::live_apply::{BROWSER_POLICY_TARGET, BROWSER_SETTINGS_TARGET};
                 browser_receipt = browser.wait().await;
@@ -194,13 +234,15 @@ pub(crate) async fn reload_with_sources(
                     )),
                 }
             }
-            match terminal.wait().await {
-                Ok(true) => live_applied.push(crate::config::live_apply::TERMINAL_TARGET),
-                Ok(false) => {}
-                Err(error) => failed.push((
-                    crate::config::live_apply::TERMINAL_TARGET.to_string(),
-                    error.to_string(),
-                )),
+            if let Some(terminal) = terminal {
+                match terminal.wait().await {
+                    Ok(true) => live_applied.push(crate::config::live_apply::TERMINAL_TARGET),
+                    Ok(false) => {}
+                    Err(error) => failed.push((
+                        crate::config::live_apply::TERMINAL_TARGET.to_string(),
+                        error.to_string(),
+                    )),
+                }
             }
             let desired = app_config.read().await.policies.computer_use.clone();
             match crate::config::live_apply::reconcile_computer_use(&desired).await {
@@ -241,6 +283,7 @@ pub(crate) async fn reload_with_sources(
             }
         }
         Err(e) => {
+            drop(config_guard);
             failed.push(("app_config".to_string(), e.to_string()));
         }
     }
@@ -829,7 +872,7 @@ fn exec_permissions_value(cfg: &Config) -> Result<Value, serde_json::Error> {
         // Memory injection. The global here is `[memory] enabled`, reported as
         // the dial's own id so a "follow global" row can name what it follows
         // instead of rendering a bare boolean the user never typed.
-        "memory": if cfg.memory.enabled {
+        "memory": if cfg.effective_memory_enabled() {
             crate::memory::session_memory_mode::MemoryMode::On.id()
         } else {
             crate::memory::session_memory_mode::MemoryMode::Off.id()
