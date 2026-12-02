@@ -26,6 +26,7 @@ members = [
 
     "crates/aleph-cdp",
     "crates/aleph-browser-provider-ipc",
+    "crates/aleph-browser-provider",
     "crates/aleph-slot-api",
     "crates/aleph-terminal-provider-ipc",
     "crates/aleph-terminal-provider",

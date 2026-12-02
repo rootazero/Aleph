@@ -104,7 +104,7 @@ use async_trait::async_trait;
 use crate::browser::engine::obscura::resolve_obscura_binary;
 use crate::browser::find_chromium;
 use crate::browser::profile::ObscuraRuntimeConfig;
-use crate::runtimes::{get_runtimes_dir, CapabilityLedger};
+use crate::runtimes::get_runtimes_dir;
 use crate::tool_metadata::{HealthReason, ProbeResult, ToolHealthProbe};
 
 /// TTL for browser-runtime probe results. Longer than the default because a
@@ -131,13 +131,7 @@ const MANAGED_CAPABILITY: &str = "playwright-cli";
 /// anything and never creates the ledger file — a sensor must not manufacture
 /// what it measures.
 pub(crate) fn managed_cli_path() -> Option<PathBuf> {
-    if let Ok(path) = which::which(MANAGED_CAPABILITY) {
-        return Some(path);
-    }
-    let dir = get_runtimes_dir().ok()?;
-    CapabilityLedger::load_or_create(dir.join("ledger.json"))
-        .executable(MANAGED_CAPABILITY)
-        .map(std::path::Path::to_path_buf)
+    crate::runtimes::installed_path(MANAGED_CAPABILITY, get_runtimes_dir().ok().as_deref())
 }
 
 /// Whether the managed driver could run without bootstrapping first.
