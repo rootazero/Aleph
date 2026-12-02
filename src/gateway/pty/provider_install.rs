@@ -183,6 +183,24 @@ pub(crate) fn resolve_graph_provider(
     )
 }
 
+pub(crate) fn resolve_subagents_provider(
+    server_exe: &Path,
+    selected_revision: Option<&str>,
+) -> Result<InstalledTerminalProvider, ProviderInstallError> {
+    let executable = if cfg!(windows) {
+        "aleph-subagents-provider.exe"
+    } else {
+        "aleph-subagents-provider"
+    };
+    resolve_provider(
+        server_exe,
+        selected_revision,
+        "subagents",
+        executable,
+        aleph_protocol::subagents_provider::SUBAGENTS_PROVIDER_PROTOCOL,
+    )
+}
+
 pub(crate) fn resolve_browser_provider(
     server_exe: &Path,
     selected_revision: Option<&str>,

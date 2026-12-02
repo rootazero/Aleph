@@ -5,6 +5,7 @@ use aleph_harness_runtime::{HarnessPorts, Limit, Turn, TurnError};
 use async_trait::async_trait;
 use tokio_util::sync::CancellationToken;
 
+use super::phases::PhaseGate;
 use super::think::GraceReason;
 use super::{AgentHarness, HarnessCallback, HarnessError, Ordering, SessionEvent, SessionId};
 use crate::harness::trait_def::{TurnState, TurnStep};
@@ -23,6 +24,54 @@ impl<'a> NativeControl<'a> {
             harness,
             callback,
             history: VecDeque::with_capacity(TOOL_HISTORY_WINDOW),
+        }
+    }
+
+    pub(super) async fn staged_turn(
+        &mut self,
+        session: &SessionId,
+        iterations: usize,
+        tool_calls: usize,
+        cancel: &CancellationToken,
+        gate: &PhaseGate,
+    ) -> (Result<Turn<SessionId>, TurnError<HarnessError>>, bool) {
+        let result = self
+            .harness
+            .run_turn_staged(
+                session,
+                self.callback,
+                iterations,
+                tool_calls,
+                &mut self.history,
+                cancel,
+                Some(gate),
+            )
+            .await;
+        (self.turn_result(result), self.harness.hit_limit())
+    }
+
+    fn turn_result(
+        &mut self,
+        result: Result<TurnStep, HarnessError>,
+    ) -> Result<Turn<SessionId>, TurnError<HarnessError>> {
+        match result {
+            Ok(TurnStep {
+                state: TurnState::Done,
+                ..
+            }) => Ok(Turn::Done),
+            Ok(TurnStep {
+                executed,
+                vetoed,
+                split_child,
+                state: TurnState::Continue,
+            }) => Ok(Turn::Continue {
+                executed,
+                vetoed,
+                split_child,
+            }),
+            Err(HarnessError::StalledTurn { elapsed }) => Err(TurnError::TimedOut(elapsed)),
+            Err(HarnessError::Cancelled) => Err(TurnError::Failed(self.cancelled())),
+            Err(error) => Err(TurnError::Failed(error)),
         }
     }
 }
@@ -74,7 +123,7 @@ impl HarnessPorts for NativeControl<'_> {
         tool_calls: usize,
         cancel: &CancellationToken,
     ) -> Result<Turn<SessionId>, TurnError<HarnessError>> {
-        match self
+        let result = self
             .harness
             .run_turn_internal(
                 session,
@@ -84,26 +133,8 @@ impl HarnessPorts for NativeControl<'_> {
                 &mut self.history,
                 cancel,
             )
-            .await
-        {
-            Ok(TurnStep {
-                state: TurnState::Done,
-                ..
-            }) => Ok(Turn::Done),
-            Ok(TurnStep {
-                executed,
-                vetoed,
-                split_child,
-                state: TurnState::Continue,
-            }) => Ok(Turn::Continue {
-                executed,
-                vetoed,
-                split_child,
-            }),
-            Err(HarnessError::StalledTurn { elapsed }) => Err(TurnError::TimedOut(elapsed)),
-            Err(HarnessError::Cancelled) => Err(TurnError::Failed(self.cancelled())),
-            Err(error) => Err(TurnError::Failed(error)),
-        }
+            .await;
+        self.turn_result(result)
     }
 
     async fn tool_errors_in_turn(&mut self, session: &SessionId) -> Result<usize, HarnessError> {
