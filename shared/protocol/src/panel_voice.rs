@@ -2,6 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
+pub const VOICE_STATUS_METHOD: &str = "voice.status";
+pub const VOICE_CAPABILITIES_CHANGED_TOPIC: &str = "capabilities.changed";
+
 pub const SAMPLE_RATE_HZ: u32 = 16_000;
 pub const MAX_UTTERANCE_SAMPLES: usize = SAMPLE_RATE_HZ as usize * 20;
 pub const MAX_PCM_BYTES: usize = MAX_UTTERANCE_SAMPLES * std::mem::size_of::<i16>();

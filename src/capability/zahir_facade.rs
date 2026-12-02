@@ -270,6 +270,7 @@ pub struct ZahirFacade {
     adapter: ToolBackendAdapter,
     provider_adapter: ProviderBackendAdapter,
     browser: Option<crate::capability::browser_source::BrowserCapabilitySource>,
+    voice: Option<std::sync::Weak<crate::gateway::voice::provider::VoiceProviderSupervisor>>,
     tree: Arc<OwnershipTree>,
     memory: Option<Arc<MemoryRuntime>>,
     policy: Arc<crate::capability::policy::PolicyEngine>,
@@ -298,6 +299,7 @@ impl ZahirFacade {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: None,
+            voice: None,
             policy: Arc::new(
                 crate::capability::policy::PolicyEngine::with_shared_tree(
                     tree.clone(),
@@ -342,6 +344,7 @@ impl ZahirFacade {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(ProviderRegistry::new()),
             browser: None,
+            voice: None,
             tree,
             memory: None,
             policy,
@@ -380,7 +383,7 @@ impl ZahirFacade {
         specials: CapabilityHandlerRegistry,
         events: Arc<crate::capability::events::InMemoryEventStream>,
     ) -> Arc<Self> {
-        Self::new_with_runtime_sources(registry, tree, memory, policy, specials, events, None)
+        Self::new_with_runtime_sources(registry, tree, memory, policy, specials, events, None, None)
     }
 
     pub(crate) fn new_with_runtime_sources(
@@ -391,6 +394,7 @@ impl ZahirFacade {
         specials: CapabilityHandlerRegistry,
         events: Arc<crate::capability::events::InMemoryEventStream>,
         browser: Option<&crate::capability::browser_source::BrowserCapabilitySource>,
+        voice: Option<&Arc<crate::gateway::voice::provider::VoiceProviderSupervisor>>,
     ) -> Arc<Self> {
         let providers = ProviderRegistry::new();
         providers
@@ -401,10 +405,16 @@ impl ZahirFacade {
                 .register(browser.provider_registration())
                 .expect("browser provider must be registered once");
         }
+        if let Some(voice) = voice {
+            providers
+                .register(voice.provider_registration())
+                .expect("voice provider must be registered once");
+        }
         let facade = Arc::new(Self {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: browser.cloned(),
+            voice: voice.map(Arc::downgrade),
             tree,
             memory: Some(memory),
             policy,
@@ -412,6 +422,13 @@ impl ZahirFacade {
             events,
             terminal_source: OnceLock::new(),
         });
+        if let Some(voice) = voice {
+            let entry = facade
+                .provider_adapter
+                .entry(&voice.capability_id())
+                .expect("voice provider was registered at startup");
+            facade.reconcile_provider_entry(&entry);
+        }
         facade.install_source_events();
         facade
     }
@@ -432,6 +449,7 @@ impl ZahirFacade {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: None,
+            voice: None,
             tree,
             memory: Some(memory),
             policy,
@@ -1902,14 +1920,35 @@ impl ZahirFacade {
     pub(crate) fn describe_browser_provider(
         &self,
         scope: &Scope,
-    ) -> Option<(CapabilityDescriptor, crate::gateway::browser_provider::BrowserProviderSnapshot)> {
+    ) -> Option<(
+        CapabilityDescriptor,
+        crate::gateway::browser_provider::BrowserProviderSnapshot,
+    )> {
         if self.adapter.registry.is_closed() {
             return None;
         }
-        let entry = self.provider_adapter.entry(&crate::capability::browser_source::browser_provider_id())?;
+        let entry = self
+            .provider_adapter
+            .entry(&crate::capability::browser_source::browser_provider_id())?;
         let source = self.browser.as_ref()?;
         ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
             .then(|| (entry.descriptor, source.snapshot()))
+    }
+
+    pub(crate) fn describe_voice_provider(
+        &self,
+        scope: &Scope,
+    ) -> Option<(
+        CapabilityDescriptor,
+        crate::gateway::voice::provider::VoiceProviderStatus,
+    )> {
+        if self.adapter.registry.is_closed() {
+            return None;
+        }
+        let source = self.voice.as_ref()?.upgrade()?;
+        let entry = self.provider_adapter.entry(&source.capability_id())?;
+        ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
+            .then(|| (entry.descriptor, source.status()))
     }
 
     fn resources_in_scope(&self, scope: &Scope) -> Vec<CapabilityDescriptor> {

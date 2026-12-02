@@ -1,0 +1,27 @@
+[package]
+name = "aleph-voice-provider"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+aleph-generation-api = { path = "../aleph-generation-api" }
+aleph-voice-provider-ipc = { path = "../aleph-voice-provider-ipc" }
+aleph-protocol = { path = "../../shared/protocol" }
+anyhow = "1.0"
+async-trait.workspace = true
+base64.workspace = true
+futures-util = "0.3"
+bytes = "1"
+hex = "0.4"
+percent-encoding = "2.3"
+reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "native-tls", "query", "stream", "system-proxy"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio-util.workspace = true
+tokio-tungstenite = { version = "0.30", features = ["native-tls"] }
+tracing.workspace = true
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+tokio = { workspace = true, features = ["io-std"] }

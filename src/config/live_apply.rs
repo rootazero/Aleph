@@ -32,22 +32,38 @@
 //! produced the bug.
 
 use super::reload_impact::{
-    LIVE_SECTIONS, LIVE_SUBSECTIONS, ReloadImpact, dotted_prefix_matches, live_target_for,
+    dotted_prefix_matches, live_target_for, ReloadImpact, LIVE_SECTIONS, LIVE_SUBSECTIONS,
 };
 use super::{Config, TerminalConfig};
 use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::gateway::browser_provider::{BrowserProviderApply, BrowserProviderDesired};
 use crate::gateway::event_bus::GatewayEventBus;
-use crate::gateway::pty::TerminalResidual;
 use crate::gateway::pty::provider::TerminalConfigReceipt;
+use crate::gateway::pty::TerminalResidual;
 use crate::sync_primitives::Arc;
 
 pub(crate) const COMPUTER_USE_TARGET: &str = "policies.computer_use";
+pub(crate) const VOICE_ENABLE_TARGET: &str = "voice.enabled";
 
 use crate::gateway::desktop_capability::provider::{ComputerUseProvider, ComputerUseStatus};
 use std::sync::{OnceLock, RwLock, Weak};
 
+use crate::gateway::voice::provider::VoiceProviderSupervisor;
+
 static COMPUTER_USE_PROVIDER: OnceLock<RwLock<Weak<ComputerUseProvider>>> = OnceLock::new();
+static VOICE_PROVIDER: OnceLock<RwLock<Weak<VoiceProviderSupervisor>>> = OnceLock::new();
+
+/// Bind live config writes to the voice provider owned by Gateway startup.
+pub fn install_voice_provider(provider: &Arc<VoiceProviderSupervisor>) {
+    *VOICE_PROVIDER
+        .get_or_init(|| RwLock::new(Weak::new()))
+        .write()
+        .unwrap() = Arc::downgrade(provider);
+}
+
+pub(crate) fn voice_provider() -> Option<Arc<VoiceProviderSupervisor>> {
+    VOICE_PROVIDER.get()?.read().unwrap().upgrade()
+}
 
 /// Register the canonical provider. Startup resources retain its strong owner.
 pub fn install_computer_use_provider(provider: Arc<ComputerUseProvider>) {
@@ -224,7 +240,11 @@ pub async fn apply_live_sections(
     event_bus: Option<&Arc<GatewayEventBus>>,
     terminal_source: Option<&Arc<TerminalCapabilitySource>>,
 ) -> Vec<&'static str> {
+    let voice = submit_voice_live(cfg, top_sections);
     let mut applied = apply_live_sections_without_terminal(cfg, top_sections);
+    if voice_landed(voice).await {
+        applied.push(VOICE_ENABLE_TARGET);
+    }
     let requested = top_sections
         .iter()
         .any(|section| dotted_prefix_matches(section, TERMINAL_TARGET));
@@ -247,6 +267,39 @@ pub async fn apply_live_sections(
         applied.push(COMPUTER_USE_TARGET);
     }
     applied
+}
+
+pub(crate) fn submit_voice_live(
+    cfg: &Config,
+    requested: &[&str],
+) -> Option<Arc<VoiceProviderSupervisor>> {
+    if !requested
+        .iter()
+        .any(|section| dotted_prefix_matches(section, VOICE_ENABLE_TARGET))
+    {
+        return None;
+    }
+    let provider = voice_provider()?;
+    match provider.set_enabled(cfg.voice_local.enabled) {
+        Ok(()) => Some(provider),
+        Err(error) => {
+            tracing::warn!(%error, "voice live application was refused");
+            None
+        }
+    }
+}
+
+pub(crate) async fn voice_landed(provider: Option<Arc<VoiceProviderSupervisor>>) -> bool {
+    let Some(provider) = provider else {
+        return false;
+    };
+    match provider.wait_while_disabling().await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, "voice live application did not complete");
+            false
+        }
+    }
 }
 
 pub(crate) async fn terminal_landed(apply: TerminalLiveApply) -> bool {
@@ -331,7 +384,8 @@ pub(crate) fn apply_live_sections_without_terminal(
             // this function's return value (see `reload_impact::classify`'s
             // doc on the bare "policies" path).
             "policies.spend" => crate::spend::update_policy(cfg.policies.spend.clone()),
-            COMPUTER_USE_TARGET
+            VOICE_ENABLE_TARGET
+            | COMPUTER_USE_TARGET
             | TERMINAL_TARGET
             | BROWSER_POLICY_TARGET
             | BROWSER_SETTINGS_TARGET
@@ -424,6 +478,7 @@ mod tests {
             BROWSER_SETTINGS_TARGET,
             GRAPH_RECOMPUTE_TARGET,
             SKILLS_PROVIDER_TARGET,
+            VOICE_ENABLE_TARGET,
         ];
         for target in LIVE_SECTIONS.iter().chain(LIVE_SUBSECTIONS.iter()) {
             assert!(
@@ -646,11 +701,9 @@ mod tests {
     async fn policies_spend_arm_fires_from_the_coarse_top_level_name() {
         crate::spend::install_policy(crate::config::types::policies::SpendPolicy::default());
         let cfg = Config::default();
-        assert!(
-            apply_live_sections(&cfg, &["policies"], None, None)
-                .await
-                .contains(&"policies.spend")
-        );
+        assert!(apply_live_sections(&cfg, &["policies"], None, None)
+            .await
+            .contains(&"policies.spend"));
     }
 
     /// A sibling subsection under the same top-level parent (e.g. a patch to
@@ -1007,16 +1060,14 @@ mod computer_use_live_apply_tests {
                 .await
                 .unwrap()
         );
-        assert!(
-            provider
-                .clone()
-                .acquire(
-                    CancellationToken::new(),
-                    Instant::now() + Duration::from_secs(1)
-                )
-                .await
-                .is_err()
-        );
+        assert!(provider
+            .clone()
+            .acquire(
+                CancellationToken::new(),
+                Instant::now() + Duration::from_secs(1)
+            )
+            .await
+            .is_err());
         assert_eq!(driver.starts.load(Ordering::SeqCst), 0);
         config.enabled = true;
         assert!(
@@ -1068,17 +1119,15 @@ mod computer_use_live_apply_tests {
     #[tokio::test]
     async fn computer_use_live_apply_missing_handle_never_claims_applied() {
         for enabled in [true, false] {
-            assert!(
-                !reconcile_computer_use_with_provider(
-                    &ComputerUseConfig {
-                        enabled,
-                        provider_revision: None
-                    },
-                    None
-                )
-                .await
-                .unwrap()
-            );
+            assert!(!reconcile_computer_use_with_provider(
+                &ComputerUseConfig {
+                    enabled,
+                    provider_revision: None
+                },
+                None
+            )
+            .await
+            .unwrap());
         }
         assert_eq!(
             ReloadImpact::classify("policies.computer_use.provider_revision"),

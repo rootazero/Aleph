@@ -501,6 +501,7 @@ const MEMBER_CARVE_OUTS: &[&str] = &[
 /// on the other side of the file. The two tables naming the same method is a
 /// contradiction, and `no_admin_method_is_also_a_carve_out` fails on it.
 const ADMIN_METHODS: &[&str] = &[
+    "voice.restart",
     "memory.compress",
     "memory.reembed",
     "memory.reembed.cancel",

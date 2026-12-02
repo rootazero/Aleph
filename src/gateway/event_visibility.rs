@@ -674,7 +674,8 @@ pub(crate) fn classify(topic: &str, data: Option<&Value>) -> Option<SessionIdent
                 None => SessionIdentity::OperatorOnly,
             }
         }
-        "pairing.requested" | "pairing.completed" | "config.changed" => SessionIdentity::Global,
+        "pairing.requested" | "pairing.completed" | "config.changed"
+        | aleph_protocol::panel_voice::VOICE_CAPABILITIES_CHANGED_TOPIC => SessionIdentity::Global,
 
         // Whiteboard applies (`GatewayEventFrame::CanvasUpdated`). The frame
         // self-reports its owner and project link — there is no run/session
@@ -921,19 +922,28 @@ impl EventVisibilityIndex {
         Self::default()
     }
 
-    pub(crate) fn bind_terminal(&self, manager: &std::sync::Arc<crate::gateway::pty::manager::PtyManager>) {
+    pub(crate) fn bind_terminal(
+        &self,
+        manager: &std::sync::Arc<crate::gateway::pty::manager::PtyManager>,
+    ) {
         let _ = self.terminal.set(std::sync::Arc::downgrade(manager));
     }
 
-    pub(crate) fn terminal_manager(&self) -> Option<std::sync::Arc<crate::gateway::pty::manager::PtyManager>> {
+    pub(crate) fn terminal_manager(
+        &self,
+    ) -> Option<std::sync::Arc<crate::gateway::pty::manager::PtyManager>> {
         self.terminal.get()?.upgrade()
     }
 
     pub(crate) fn terminal_frame_admits(&self, topic: &str, data: Option<&Value>) -> bool {
-        if !matches!(topic, aleph_protocol::pty::PTY_SCREEN_TOPIC | aleph_protocol::pty::PTY_EXIT_TOPIC) {
+        if !matches!(
+            topic,
+            aleph_protocol::pty::PTY_SCREEN_TOPIC | aleph_protocol::pty::PTY_EXIT_TOPIC
+        ) {
             return true;
         }
-        self.terminal_manager().is_some_and(|manager| manager.frame_admits(topic, data))
+        self.terminal_manager()
+            .is_some_and(|manager| manager.frame_admits(topic, data))
     }
 
     /// Seed the run→session cache from a delivered frame. Called
@@ -1158,7 +1168,8 @@ impl EventVisibilityIndex {
             // session that is already gone — see `SessionIdentity::ByPtySession`'s
             // doc — so there is no store round-trip and no "unresolvable"
             // case to fail closed on the way `ByRunId` does.
-            SessionIdentity::ByPtySession(session_id) => self.terminal_manager()
+            SessionIdentity::ByPtySession(session_id) => self
+                .terminal_manager()
                 .is_some_and(|manager| manager.owner_of(&session_id).admits(caller_user)),
             // Only delegation, by ruling: this is the third face of the
             // canvas verb, and it must resolve the SAME predicate as the RPC
@@ -2884,7 +2895,10 @@ mod tests {
     #[test]
     fn runtime_install_progress_is_operator_only() {
         let topic = crate::gateway::event_bus::RUNTIME_INSTALL_PROGRESS_TOPIC;
-        assert_eq!(session_identity_of(topic, None), SessionIdentity::OperatorOnly);
+        assert_eq!(
+            session_identity_of(topic, None),
+            SessionIdentity::OperatorOnly
+        );
     }
 
     /// The unregistered names below matter more than any real topic would:

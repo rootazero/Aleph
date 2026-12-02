@@ -14,8 +14,8 @@ use crate::gateway::execution_engine::{ExecutionError, RunRequest};
 use crate::gateway::inbound_context::InboundContext;
 use crate::gateway::reply_emitter::{ReplyEmitter, ReplyEmitterConfig};
 
-use super::InboundMessageRouter;
 use super::types::{ChannelConfig, RoutingError, SLASH_COMMAND_MODE_KEY};
+use super::InboundMessageRouter;
 
 /// Resolve the run identity a channel's inbound messages execute under:
 /// the `caller_role` fed to the tool-dispatch config-tier gate, and the
@@ -123,7 +123,8 @@ impl InboundMessageRouter {
             .channel_registry
             .get_voice_state(ctx.reply_route.channel_id.as_str())
             .await;
-        let voice_enabled = voice_state.is_active() || ctx.voice_reply_hint;
+        let voice_enabled = crate::gateway::voice::provider::voice_enabled()
+            && (voice_state.is_active() || ctx.voice_reply_hint);
 
         // Create a ReplyEmitter config based on output_mode
         let mut reply_config = match &self.app_config {
@@ -207,19 +208,19 @@ impl InboundMessageRouter {
         let pending_media: crate::gateway::media::PendingMedia =
             Arc::new(tokio::sync::Mutex::new(Vec::new()));
 
-        let is_telegram = if let Some(handle) = self.channel_registry.get(&ctx.reply_route.channel_id).await {
-            handle.read().await.channel_type() == "telegram"
-        } else {
-            false
-        };
+        let is_telegram =
+            if let Some(handle) = self.channel_registry.get(&ctx.reply_route.channel_id).await {
+                handle.read().await.channel_type() == "telegram"
+            } else {
+                false
+            };
 
         // Always attach voice deps so that mid-request voice_mode_set
         // tool calls can take effect immediately (dynamic should_voice check)
         let attach_voice = |emitter: ReplyEmitter| -> ReplyEmitter {
-            if let (Some(gen_reg), Some(gen_cfg)) = (
-                self.generation_registry.as_ref(),
-                self.generation_config.as_ref(),
-            ) {
+            if let (Some(gen_reg), Some(gen_cfg)) =
+                (self.generation_registry.as_ref(), self.app_config.as_ref())
+            {
                 return emitter.with_voice(voice_state.clone(), gen_reg.clone(), gen_cfg.clone());
             }
             emitter
@@ -536,7 +537,7 @@ impl InboundMessageRouter {
         let ingress_receipt = ctx.ingress_receipt.clone();
         let inherited = ingress_receipt.clone();
         let run = async move {
-            use crate::gateway::busy_queue::{DeliveryOutcome, deliver::deliver_with_cancellation};
+            use crate::gateway::busy_queue::{deliver::deliver_with_cancellation, DeliveryOutcome};
             let cancellation = ingress_receipt.as_ref().map(|receipt| {
                 crate::gateway::execution_adapter::ChatRunCancellation::for_ingress(
                     &receipt.cancellation,
@@ -677,8 +678,6 @@ impl InboundMessageRouter {
         Ok(())
     }
 
-
-
     /// Try to create a `TelegramEventEmitter` for telegram channels.
     async fn try_create_telegram_emitter(
         &self,
@@ -688,7 +687,7 @@ impl InboundMessageRouter {
         pending_media: crate::gateway::media::PendingMedia,
     ) -> Option<crate::gateway::interfaces::telegram::streaming::TelegramEventEmitter> {
         use crate::gateway::interfaces::telegram::streaming::TelegramEventEmitter;
-        use crate::gateway::interfaces::telegram::{TelegramChannel, config_v2::StreamingMode};
+        use crate::gateway::interfaces::telegram::{config_v2::StreamingMode, TelegramChannel};
 
         let delivery = {
             let handle = self
@@ -1372,9 +1371,9 @@ mod trusted_scope_lifecycle_tests {
     //! 2. with no OperatorControl wired in, no scope is opened (E-4).
 
     use super::*;
-    use crate::gateway::telecom::TelecomPublicContext;
     use crate::gateway::telecom::operator_control::OperatorControl;
     use crate::gateway::telecom::public_approval::PublicApprovalLedger;
+    use crate::gateway::telecom::TelecomPublicContext;
 
     fn ctx_for(binding: &str) -> TelecomPublicContext {
         crate::gateway::telecom::public_context::test_support::sample_public_context(binding)

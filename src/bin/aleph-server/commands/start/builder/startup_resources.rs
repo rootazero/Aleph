@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::Notify;
 
-use super::super::helpers::{ShutdownRequest, wait_for_graceful_shutdown};
+use super::super::helpers::{wait_for_graceful_shutdown, ShutdownRequest};
 use crate::cli::Args;
 
 /// Keeps acquired startup resources reachable until common cleanup completes.
@@ -21,6 +21,7 @@ pub(in crate::commands::start) struct StartupResources {
     memory: Option<Arc<MemoryRuntime>>,
     group_runtime: Option<Arc<alephcore::capability::group::GroupRuntime>>,
     skills: Option<Arc<alephcore::skill::provider::SkillsProvider>>,
+    voice: Option<Arc<alephcore::gateway::voice::provider::VoiceProviderSupervisor>>,
     projection_host: Option<Arc<ProjectionHost>>,
     ownership_tree: Option<Arc<alephcore::capability::ownership::OwnershipTree>>,
     runtime_withdrawn: bool,
@@ -53,6 +54,7 @@ impl StartupResources {
             memory: None,
             group_runtime: None,
             skills: None,
+            voice: None,
             projection_host: None,
             ownership_tree: None,
             runtime_withdrawn: false,
@@ -73,6 +75,13 @@ impl StartupResources {
             inbound_worker: None,
             cleanup_called: AtomicBool::new(false),
         }
+    }
+
+    pub(in crate::commands::start) fn install_voice_provider(
+        &mut self,
+        provider: Arc<alephcore::gateway::voice::provider::VoiceProviderSupervisor>,
+    ) {
+        self.voice = Some(provider);
     }
 
     pub(in crate::commands::start) fn install_computer_use(
@@ -168,7 +177,9 @@ impl StartupResources {
             .shutdown(super::super::helpers::ORDERLY_BROWSER_STOP_BUDGET)
             .await;
         if let Some(error) = receipt.error {
-            return Err(AlephError::other(format!("browser provider cleanup failed: {error}")));
+            return Err(AlephError::other(format!(
+                "browser provider cleanup failed: {error}"
+            )));
         }
         self.browser_provider = None;
         match companion_cleanup {
@@ -327,10 +338,19 @@ impl StartupResources {
             group.close_admission().await;
         }
         let mut observation_failure = None;
+        if let Some(voice) = &self.voice {
+            if let Err(error) = voice.shutdown().await {
+                observation_failure =
+                    Some(AlephError::other(format!("Voice cleanup failed: {error}")));
+            } else {
+                self.voice = None;
+            }
+        }
         if let Some(skills) = &self.skills {
             if let Err(error) = skills.stop().await {
-                observation_failure =
-                    Some(AlephError::other(format!("Skills cleanup failed: {error}")));
+                observation_failure.get_or_insert_with(|| {
+                    AlephError::other(format!("Skills cleanup failed: {error}"))
+                });
             } else {
                 self.skills = None;
             }
@@ -888,12 +908,10 @@ mod tests {
             let result = owner
                 .finish(Err::<(), _>(AlephError::other("registration rejected")))
                 .await;
-            assert!(
-                result
-                    .unwrap_err()
-                    .to_string()
-                    .contains("registration rejected")
-            );
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("registration rejected"));
             assert_eq!(runtime.status().state, MemoryState::Off);
             let status = host.diagnostic_status();
             assert_eq!(
@@ -923,12 +941,10 @@ mod tests {
         let result = owner
             .finish(Err::<(), _>(AlephError::other("original startup failure")))
             .await;
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("original startup failure")
-        );
+        assert!(result
+            .unwrap_err()
+            .to_string()
+            .contains("original startup failure"));
         assert_eq!(
             runtime.status().state,
             MemoryState::Off,

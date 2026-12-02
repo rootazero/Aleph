@@ -43,6 +43,16 @@ async fn describe_mounted(
     let facade = host.facade();
     let (cursor, entries) = facade.describe_special(&scope);
     let mut descriptions = special_descriptions(entries);
+    if let Some((descriptor, status)) = facade.describe_voice_provider(&scope) {
+        let mut descriptor = wire_descriptor(&descriptor);
+        descriptor["provider_status"] = json!(status);
+        descriptions.push(CapabilityDescription {
+            descriptor,
+            schema: json!(schemars::schema_for!(
+                crate::gateway::voice::provider::VoiceProviderStatus
+            )),
+        });
+    }
     let channel_cursor = if crate::gateway::caller_identity::caller_is_member() {
         None
     } else {
@@ -59,7 +69,9 @@ async fn describe_mounted(
             descriptor["provider_status"] = json!(status);
             descriptions.push(CapabilityDescription {
                 descriptor,
-                schema: json!(schemars::schema_for!(crate::gateway::browser_provider::BrowserProviderSnapshot)),
+                schema: json!(schemars::schema_for!(
+                    crate::gateway::browser_provider::BrowserProviderSnapshot
+                )),
             });
         }
         host.describe_channels(&scope).await.map(|(cursor, rows)| {
@@ -136,6 +148,7 @@ fn wire_descriptor(descriptor: &CapabilityDescriptor) -> serde_json::Value {
         "facets": {
             "callable": descriptor.facets.contains(CapabilityFacet::Callable),
             "external_effect": descriptor.facets.contains(CapabilityFacet::ExternalEffect),
+            "provider_lifecycle": descriptor.facets.contains(CapabilityFacet::ProviderLifecycle),
         },
     })
 }

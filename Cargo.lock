@@ -430,6 +430,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-generation-api"
+version = "26.9.1"
+dependencies = [
+ "reqwest 0.13.5",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "aleph-graph-provider"
 version = "26.9.1"
 dependencies = [
@@ -687,6 +700,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-voice-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-generation-api",
+ "aleph-protocol",
+ "aleph-voice-provider-ipc",
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "hex",
+ "percent-encoding",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "aleph-voice-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-generation-api",
+ "aleph-protocol",
+ "anyhow",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "aleph-webhook-provider"
 version = "26.9.1"
 dependencies = [
@@ -731,6 +783,7 @@ dependencies = [
  "aleph-desktop-macos",
  "aleph-desktop-windows",
  "aleph-feishu-provider-ipc",
+ "aleph-generation-api",
  "aleph-graph-provider-ipc",
  "aleph-logging",
  "aleph-protocol",
@@ -739,6 +792,7 @@ dependencies = [
  "aleph-slot-api",
  "aleph-ssrf-connect",
  "aleph-terminal-provider-ipc",
+ "aleph-voice-provider-ipc",
  "aleph-webhook-provider-ipc",
  "anyhow",
  "arc-swap",

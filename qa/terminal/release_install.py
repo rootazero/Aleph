@@ -35,7 +35,7 @@ def verify(installation, assets, triple):
     revision, *protocols = settings.split()
     if not re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+', revision) or len(revision) > 128:
         raise ValueError('Invalid release revision')
-    kinds = ('terminal', 'computer-use', 'webhook', 'graph', 'a2a', 'feishu', 'browser', 'skills')
+    kinds = ('terminal', 'computer-use', 'webhook', 'graph', 'a2a', 'feishu', 'browser', 'skills', 'voice')
     helper_entry = provider_entries.pop() if triple == 'aarch64-apple-darwin' and provider_entries else None
     if (triple == 'aarch64-apple-darwin' and helper_entry is None
             or not 4 <= len(protocols) <= len(kinds) or len(protocols) != len(provider_entries)):

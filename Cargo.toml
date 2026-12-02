@@ -41,6 +41,9 @@ members = [
     "crates/aleph-feishu-provider",
     "crates/aleph-graph-provider-ipc",
     "crates/aleph-skills-provider-ipc",
+    "crates/aleph-generation-api",
+    "crates/aleph-voice-provider-ipc",
+    "crates/aleph-voice-provider",
     "crates/aleph-skills-provider",
     "crates/aleph-skills-parser",
     "crates/aleph-graph-provider",
@@ -326,6 +329,8 @@ aleph-webhook-provider-ipc = { path = "crates/aleph-webhook-provider-ipc" }
 aleph-feishu-provider-ipc = { path = "crates/aleph-feishu-provider-ipc" }
 aleph-graph-provider-ipc = { path = "crates/aleph-graph-provider-ipc" }
 aleph-skills-provider-ipc = { path = "crates/aleph-skills-provider-ipc" }
+aleph-generation-api = { path = "crates/aleph-generation-api" }
+aleph-voice-provider-ipc = { path = "crates/aleph-voice-provider-ipc" }
 aleph-skills-parser = { path = "crates/aleph-skills-parser", features = ["guard"] }
 strip-ansi-escapes = "0.2"
 printpdf = "0.12"
