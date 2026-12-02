@@ -156,10 +156,12 @@ pub struct GatewayServerConfig {
     /// a private listener reached through a literal loopback address.
     #[serde(default)]
     pub panel_web_dir: Option<std::path::PathBuf>,
-    /// Serve migrated bookmarks from the NSH Web Panel.
+    /// Redirect supported bookmarks to the NSH Panel. Explicit false disables
+    /// these aliases and leaves the canonical `/v1/panel/` route available.
     #[serde(default = "use_bundled_web_entry")]
     pub panel_web_preview_bookmarks: bool,
-    /// Serve the NSH Web Panel from the Gateway root.
+    /// Redirect the Gateway root to the NSH Panel. Explicit false leaves `/`
+    /// unmounted and keeps the canonical `/v1/panel/` route available.
     #[serde(default = "use_bundled_web_entry")]
     pub panel_web_root: bool,
     /// Native in-process TLS. See [`GatewayTlsConfig`].

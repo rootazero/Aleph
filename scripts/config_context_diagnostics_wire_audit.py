@@ -81,16 +81,9 @@ def check_config_live():
             "handle_get_full_config", "config.get must stay registered")
     absent("config/live", "src/bin/aleph-server/commands/start/builder/handlers/settings.rs",
            "config_handlers::handle_get(", "the unregistered handler must not come back")
-    acp = read("interfaces/webchat/src/api/acp.rs")
-    call = acp.find('rpc_call("config.get"')
-    if call < 0:
-        bad("config/live", "the Panel must read the acp section through config.get")
-    else:
-        payload = acp[call: call + 200]
-        if '"section"' not in payload:
-            bad("config/live", "the Panel's config.get call must name the section it wants")
-        if '"key"' in payload:
-            bad("config/live", "the Panel's config.get call must not send `key` - the server never read it")
+    present("config/live", "interfaces/panel/shell/GatewayAcp.tsx",
+            'invoke("config.get", { section: "acp" })',
+            "the Panel must read the acp section through config.get")
     present("config/live", "src/config/live_apply.rs", "LIVE_SUBSECTIONS",
             "the live-apply guard must keep watching the live subsections")
     present("config/live", "src/config/tests/guide_doc_drift.rs", "every_deployed_guide_section_and_key_exists_in_the_config_schema",
@@ -112,12 +105,9 @@ def check_config_live():
             bad("config/live", f"{producer} must use ReloadImpact::wire, not a hand-rolled shape")
     if re.search(r'"reload_impact"\s*:\s*"', prod("src/gateway/handlers/execution_config.rs")):
         bad("config/live", "a bare verdict string is a second reload_impact shape")
-    absent("config/cut", "interfaces/webchat/src/api/settings.rs", "pub typing_speed",
-           "the Panel must not ask for a field the server retired")
-    absent("config/cut", "interfaces/webchat/src/platform/wide/views/settings/behavior.rs",
-           "TypingSpeedSection", "the Panel's dead typing-speed knob must stay gone")
-    absent("config/cut", "interfaces/webchat/src/state/typewriter.rs", "pub cps:",
-           "the Panel clock must not carry a server-owned rate field")
+    for panel in ("interfaces/panel/shell/GatewayBehavior.tsx", "interfaces/panel/modules/Chat.tsx"):
+        absent("config/cut", panel, "typing_speed",
+               "the Panel must not ask for a field the server retired")
 
 
 def check_diagnostics_cuts():

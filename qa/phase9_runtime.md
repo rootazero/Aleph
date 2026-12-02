@@ -1,5 +1,9 @@
 # Phase9 runtime QA / 运行时 QA
 
+当前 Gateway 夹具从 `/v1/panel/index.html` 读取 NSH 清单，保留实际引擎和应用资源字节，退出前复验它们的摘要。下方旧 receipt 注入步骤记录早期比较实验。可从[退役归档](../archive/removed-leptos-panel/README.md)恢复对应源码。
+
+The current Gateway fixture reads the NSH manifest at `/v1/panel/index.html`, saves the served engine and app bytes, and verifies their digests again at exit. The old-receipt injection below records the historical comparison. The [retirement archive](../archive/removed-leptos-panel/README.md) contains the corresponding sources.
+
 This suite opens real macOS native windows hosting the production Panel. The deterministic model endpoint replaces only the model protocol; it does not supply Gateway RPC replies, artifact values, or UI projections. / 本套件实际打开 macOS 原生窗口并托管生产 Panel；模型夹具只替代模型协议，Gateway、存储与 UI 仍走生产实现。
 
 ## Inputs and ownership / 输入与所有权

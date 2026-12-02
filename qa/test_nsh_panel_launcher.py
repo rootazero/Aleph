@@ -306,9 +306,14 @@ class RuntimeBoundaryTests(unittest.TestCase):
             document = launcher.collect_process([sys.executable, str(script)], root, {}, "run", "owned", "nsh",
                                                 {"binary": sys.executable, "binary_sha256": launcher.file_sha256(sys.executable)}, root / "capture", 3)
             assets = {}
-            for name in ["index.html", "aleph_panel.js", "aleph_panel_bg.wasm", "tailwind.css"]:
+            for name in ["index.html", "nsh.abcdef.wasm", "app.abcd12.js"]:
                 path = root / name
-                path.write_text("owned HTTP bytes: " + name)
+                if name == "index.html":
+                    path.write_text('<script type="application/json" id="nsh-app">'
+                                    '{"id":"com.aleph.panel","wasm":"nsh.abcdef.wasm","code":"app.abcd12.js"}'
+                                    '</script>')
+                else:
+                    path.write_text("owned HTTP bytes: " + name)
                 assets[name] = {"capture": str(path), "sha256": launcher.file_sha256(path), "bytes": path.stat().st_size}
             document["gateway"]["panel_assets"] = assets
             listing = '''

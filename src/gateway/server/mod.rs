@@ -22,7 +22,6 @@ mod panel_asset_route_tests;
 mod per_client_buffer;
 mod probe;
 
-use super::control_plane::create_control_plane_router;
 use super::openai_api::{openai_routes, OpenAiApiState};
 use crate::capability::tool_adapters::TerminalCapabilitySource;
 use crate::sync_primitives::{Arc, AtomicBool, Mutex, Ordering, PoisonError};
@@ -217,7 +216,7 @@ pub(crate) fn invalidate_device_sessions_locked(
     hit
 }
 
-/// Shared state for the unified axum server (WebSocket + `ControlPlane`)
+/// Shared state for the Gateway HTTP and WebSocket server.
 #[derive(Clone)]
 pub struct GatewaySharedState {
     pub handlers: Arc<HandlerRegistry>,
@@ -408,7 +407,7 @@ impl Default for GatewayConfig {
 
 /// Unified Gateway Server
 ///
-/// Serves WebSocket connections at `/ws` and the `ControlPlane` UI as fallback,
+/// Serves WebSocket connections at `/ws` and mounts the available HTTP routes,
 /// dispatching JSON-RPC 2.0 requests to registered handlers.
 ///
 /// # Example
@@ -1065,7 +1064,7 @@ impl GatewayServer {
         self.connections.read().await.len()
     }
 
-    /// Build a unified axum Router with WebSocket + `ControlPlane` UI routes.
+    /// Build the Gateway HTTP and WebSocket router.
     /// WebSocket connections are handled at `/ws`, everything else serves the Panel UI.
     pub fn build_router(&self) -> Router {
         self.router_from_shared(self.build_shared_state())
@@ -1136,13 +1135,6 @@ impl GatewayServer {
     }
 
     fn router_from_shared(&self, shared: Arc<GatewaySharedState>) -> Router {
-        // Strip query strings from the Panel/control-plane fallback before any
-        // static-file or SPA handler sees the request. This prevents bootstrap
-        // tickets, legacy tokens, or device tokens from appearing in server logs
-        // or error traces even if a future tracing layer is enabled.
-        let control_plane =
-            create_control_plane_router().layer(super::middleware::RedactQueryLayer::new());
-
         // OpenAI-compatible API routes (/v1/models, /v1/health, /v1/chat/completions)
         let openai_state = Arc::new(OpenAiApiState {
             server_id: format!("aleph-{}", self.addr),
@@ -1169,11 +1161,7 @@ impl GatewayServer {
         });
         let openai = openai_routes(openai_state);
 
-        // Capability-gated artifact bytes. Registered as a real route so it is
-        // matched before `control_plane`, which would otherwise answer
-        // `/artifact/...` with the Panel's SPA shell. It carries its own copy of
-        // the transport / origin / rate-limit guards — see `artifact_route`,
-        // which explains why none of `/ws`'s protections are inherited.
+        // Capability-gated artifact bytes carry their own transport, origin and rate-limit guards.
         let artifacts = match crate::artifacts::ArtifactStore::default_root() {
             Ok(root) => Some(artifact_route::artifact_routes(Arc::new(
                 artifact_route::ArtifactRouteState::new(
@@ -1192,11 +1180,7 @@ impl GatewayServer {
             }
         };
 
-        // Capability-gated whiteboard asset bytes — the artifact route's twin
-        // (registered as a real route so `control_plane`'s SPA fallback never
-        // answers `/canvas-asset/...`). Mounted only when boot installed the
-        // one shared `CanvasStore`; see `canvas_asset_route` for why none of
-        // `/ws`'s protections are inherited.
+        // Canvas asset delivery requires the shared Core store and its own ingress guards.
         let canvas_assets = self.canvas_store.as_ref().map(|store| {
             canvas_asset_route::canvas_asset_routes(Arc::new(
                 canvas_asset_route::CanvasAssetRouteState::new(
@@ -1231,7 +1215,6 @@ impl GatewayServer {
             .route("/health", get(probe::handle_health))
             .route("/ready", get(probe::handle_ready))
             .route("/metrics", get(metrics_endpoint::handle_metrics))
-            .fallback_service(control_plane)
             .with_state(shared.clone())
             .merge(openai);
 
@@ -3175,7 +3158,7 @@ mod tests {
         //
         // Boundary: this scans only `server/mod.rs`. A `/webhook/...` route
         // registered in a router merged in from another file (`openai_routes`,
-        // `a2a_routes`, `artifact_routes`, `control_plane`, the `/v1/admin`
+        // `a2a_routes`, `artifact_routes`, the `/v1/admin`
         // nest) would NOT be caught — none exists today.
         //
         // The needles use the escaped-quote form (`.route(\"` here vs `.route("`

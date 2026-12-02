@@ -84,7 +84,8 @@ computer_use_protocol="$(sed -n 's/^pub const COMPUTER_USE_PROVIDER_PROTOCOL: u1
 webhook_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-webhook-provider-ipc/src/lib.rs")"
 graph_protocol="$(sed -n 's/^pub const PROTOCOL_VERSION: u16 = \([0-9][0-9]*\);$/\1/p' "$root/crates/aleph-graph-provider-ipc/src/lib.rs")"
 if [ -z "$server" ]; then
-    ALEPH_TERMINAL_PROVIDER_REVISION="$version" cargo build --locked --release \
+    bash "$root/scripts/nsh_web_package.sh" --stage-core
+    ALEPH_TERMINAL_PROVIDER_REVISION="$version" cargo build --locked --release --features alephcore/bundled-web-panel \
         -p alephcore -p aleph-terminal-provider -p aleph-computer-use-provider -p aleph-webhook-provider -p aleph-graph-provider \
         --bin aleph-server --bin aleph-terminal-provider --bin aleph-computer-use-provider --bin aleph-webhook-provider --bin aleph-graph-provider \
         --manifest-path "$root/Cargo.toml"

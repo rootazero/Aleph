@@ -20,8 +20,8 @@ env:
   NSH_VERSION: v0.7.2
 
 jobs:
-  panel-dist-check:
-    name: Panel dist pairing, WebView baseline and NSH Web package
+  nsh-web-panel:
+    name: Build the NSH Web Panel
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v6
@@ -29,8 +29,6 @@ jobs:
           submodules: recursive
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
-      - run: node scripts/check_panel_dist.mjs
-      - run: node scripts/check_webview_baseline.mjs
       - name: Build the shared NSH Web package
         shell: bash
         run: |
@@ -54,7 +52,7 @@ jobs:
 
   desktop-app:
     name: Desktop App (${{ matrix.platform }})
-    needs: panel-dist-check
+    needs: nsh-web-panel
     strategy:
       fail-fast: false
       matrix:
@@ -296,10 +294,11 @@ jobs:
                 exec sudo -u "$1" -- "$2" qa/terminal/history_access.py --server "$3"
               ' bash "$USER" "$(command -v python)" "$install/aleph-server"
               browser="$RUNNER_TEMP/aleph-panel-browser"
-              npm install --prefix "$browser" --no-audit --no-fund playwright@1.65.1
-              python qa/terminal/panel_live.py --server "$install/aleph-server" \
-                --dist interfaces/webchat/dist --playwright "$browser/node_modules/playwright/index.mjs" \
-                --chromium "$(command -v google-chrome)"
+              npm install --prefix "$browser" --no-audit --no-fund @playwright/test@1.65.1 ws@8
+              NODE_PATH="$browser/node_modules" python qa/terminal/nsh_terminal.py \
+                "$install/aleph-server" target/nsh-web-panel \
+                "$install/aleph-providers/terminal/$(<VERSION)/aleph-terminal-provider" \
+                "$RUNNER_TEMP/aleph-nsh-terminal" --bundled --bookmark
             fi
           fi
 

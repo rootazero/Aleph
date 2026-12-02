@@ -668,14 +668,15 @@ async fn web_root_requires_enabled_entry_and_an_installed_panel_index() {
         |response: &axum::response::Response| response.headers().contains_key(header::LOCATION);
 
     gateway.config.panel_web_root = true;
-    assert!(!has_redirect(
-        &get_panel(build_router(&gateway, true), "/").await
-    ));
+    assert_eq!(
+        get_panel(build_router(&gateway, true), "/").await.status(),
+        StatusCode::NOT_FOUND
+    );
     std::fs::write(package.path().join("index.html"), "fixture panel").unwrap();
     gateway.config.panel_web_root = false;
-    assert!(!has_redirect(
-        &get_panel(build_router(&gateway, true), "/").await
-    ));
+    let disabled = build_router(&gateway, true);
+    assert_eq!(get_panel(disabled.clone(), "/").await.status(), StatusCode::NOT_FOUND);
+    assert_eq!(get_panel(disabled, "/v1/panel/").await.status(), StatusCode::OK);
 
     gateway.config.panel_web_root = true;
     let app = build_router(&gateway, true);
@@ -732,6 +733,7 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
         )
     };
     let default = get_panel(build_router(&gateway), "/dashboard/logs").await;
+    assert_eq!(default.status(), StatusCode::NOT_FOUND);
     assert!(!default.headers().contains_key(header::LOCATION));
     let bookmarks = [
         ("/chat", "/v1/panel/#/chat"),
@@ -805,14 +807,10 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
             "/v1/panel/#/settings/embedding-providers",
         ),
     ];
-    let legacy = build_router(&gateway);
+    let disabled = build_router(&gateway);
     for (url, _) in bookmarks {
-        let response = get_panel(legacy.clone(), url).await;
-        if url == "/panel/community.fixture/notes" {
-            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{url}");
-        } else {
-            assert_eq!(response.status(), default.status(), "{url}");
-        }
+        let response = get_panel(disabled.clone(), url).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{url}");
         assert!(!response.headers().contains_key(header::LOCATION), "{url}");
     }
 

@@ -1,9 +1,6 @@
 //! Server initialization helpers for Aleph Gateway
 //!
-//! This module contains helper functions for server initialization,
-//! including `WebChat` serving and agent run handling.
-
-use std::path::PathBuf;
+//! This module contains helper functions for agent runs.
 
 use alephcore::sync_primitives::Arc;
 
@@ -14,62 +11,6 @@ use alephcore::gateway::event_bus::GatewayEventBus;
 use alephcore::gateway::handlers::agent::AgentRunManager;
 use alephcore::gateway::router::AgentRouter;
 use alephcore::gateway::{AgentRegistry, ExecutionEngine, GatewayEventEmitter};
-
-/// Serve `WebChat` static files on a listener owned by the caller.
-///
-/// This module is also included by run-handler integration fixtures that do not
-/// exercise the WebChat listener; production startup calls it from config handlers.
-///
-/// Keeping the listener with the startup task lets the gateway preflight the
-/// bind and later stop the same task as part of gateway shutdown.
-#[cfg_attr(test, allow(dead_code))]
-pub(crate) async fn serve_webchat_on_listener(
-    listener: tokio::net::TcpListener,
-    static_dir: PathBuf,
-) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    use axum::Router;
-    use tower_http::services::{ServeDir, ServeFile};
-
-    tracing::info!("Starting WebChat server on {}", listener.local_addr()?);
-
-    // Create fallback for SPA routing
-    let index_path = static_dir.join("index.html");
-    let serve_dir = ServeDir::new(&static_dir)
-        .append_index_html_on_directories(true)
-        .precompressed_br()
-        .precompressed_gzip()
-        .fallback(
-            ServeFile::new(&index_path)
-                .precompressed_br()
-                .precompressed_gzip(),
-        );
-
-    // Loopback-only origin rule, shared with the `/ws` upgrade guard so the
-    // same-machine parsing lives in one place (`OriginPolicy`) instead of
-    // being duplicated inline. The static-asset server has no same-origin
-    // notion, so `host` is `None`: nonempty origins need an allow-list match.
-    let policy = alephcore::gateway::origin_policy::OriginPolicy::loopback_only();
-    let allowed_origins = tower_http::cors::AllowOrigin::predicate(move |origin, _| {
-        policy.is_allowed(origin.to_str().ok(), None)
-    });
-    let app = Router::new().fallback_service(serve_dir).layer(
-        tower_http::cors::CorsLayer::new()
-            .allow_origin(allowed_origins)
-            .allow_methods([
-                axum::http::Method::GET,
-                axum::http::Method::HEAD,
-                axum::http::Method::OPTIONS,
-            ])
-            .allow_headers([
-                axum::http::header::ACCEPT,
-                axum::http::header::CONTENT_TYPE,
-                axum::http::header::AUTHORIZATION,
-            ]),
-    );
-
-    axum::serve(listener, app).await?;
-    Ok(())
-}
 
 /// Map a `BuildRunError` onto the wire.
 ///

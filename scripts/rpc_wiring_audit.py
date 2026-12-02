@@ -58,7 +58,7 @@ def rs_files(*rel_dirs: str) -> list[Path]:
         if base.is_file():
             files.append(base)
         elif base.is_dir():
-            files.extend(base.rglob("*.rs"))
+            files.extend(path for path in base.rglob("*.rs") if not path.name.endswith("_tests.rs"))
     return files
 
 
@@ -89,6 +89,12 @@ HANDLED_PATTERNS = [
     re.compile(r'\.route\(\s*"([^"]+)"'),  # admin_api axum routers (path, not rpc — filtered below)
 ]
 
+TYPED_HANDLER_PATTERNS = [
+    re.compile(r'\.register(?:_query|_mutate|_notify)?\(\s*(aleph_protocol::\w+::[A-Z][A-Z0-9_]+)\s*,'),
+]
+RPC_CONSTANT_RE = re.compile(r'\bpub const ([A-Z][A-Z0-9_]+): &str = "([^"]+)";')
+
+
 # CLASSIFIER: method literals inside the rate/lane policy surfaces only.
 CLASSIFIER_PATTERNS = [re.compile(r'"([a-z][a-zA-Z0-9_.]*)"')]
 
@@ -98,6 +104,7 @@ CLIENT_PATTERNS = [
     re.compile(r'rpc_call\(\s*"([^"]+)"', re.DOTALL),
     re.compile(r'\.call(?:::<.*?>)?\(\s*"([^"]+)"', re.DOTALL),
 ]
+PANEL_CLIENT_PATTERNS = [re.compile(r'\bsdk\.invoke(?:<[^>]+>)?\(\s*"([^"]+)"')]
 
 # Methods served OUTSIDE the .register/register_handler! path — protocol-level
 # special-cases dispatched directly in server/handler.rs. Not severed.
@@ -124,9 +131,14 @@ KNOWN_SEVERED: set[str] = set()
 
 
 def main() -> int:
-    handled_raw = scan(
-        rs_files("src/gateway", "src/bin/aleph-server"), HANDLED_PATTERNS
-    )
+    server_files = rs_files("src/gateway", "src/bin/aleph-server")
+    handled_raw = scan(server_files, HANDLED_PATTERNS)
+    typed_handlers = scan(server_files, TYPED_HANDLER_PATTERNS)
+    for reference, locations in typed_handlers.items():
+        _, module, constant = reference.split("::")
+        source = ROOT / "shared/protocol/src" / f"{module}.rs"
+        constants = dict(RPC_CONSTANT_RE.findall(source.read_text(encoding="utf-8")))
+        handled_raw.setdefault(constants[constant], []).extend(locations)
     handled = {m for m in handled_raw if HANDLED_METHOD_RE.match(m)}
     handled |= PROTOCOL_ALLOWLIST
 
@@ -147,9 +159,14 @@ def main() -> int:
     }
 
     client_raw = scan(
-        rs_files("interfaces/webchat", "interfaces/cli", "interfaces/tui", "shared/client"),
+        rs_files("interfaces/panel/src", "interfaces/cli", "interfaces/tui", "shared/client"),
         CLIENT_PATTERNS,
     )
+    panel = ROOT / "interfaces/panel"
+    panel_files = [source for folder in ("modules", "shell")
+                   for source in (panel / folder).rglob("*.tsx") if not source.name.endswith(".test.tsx")]
+    for method, locations in scan(panel_files, PANEL_CLIENT_PATTERNS).items():
+        client_raw.setdefault(method, []).extend(locations)
     client = set(client_raw)
 
     client_severed = sorted(client - handled)

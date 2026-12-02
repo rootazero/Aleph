@@ -12,21 +12,35 @@ from unittest.mock import patch
 import nsh_panel_gateway as gateway
 
 
+HTTP_GATEWAY = '''import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+class Handler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        if self.path == "/v1/panel/index.html":
+            self.wfile.write(b'<script type="application/json" id="nsh-app">'
+                             b'{"id":"com.aleph.panel","wasm":"nsh.abcdef.wasm","code":"app.abcd12.js"}'
+                             b'</script>')
+        else:
+            self.wfile.write(b"fixture asset")
+
+HTTPServer(("127.0.0.1", int(sys.argv[2])), Handler).serve_forever()
+'''
+
+
+def write_server(path):
+    path.write_text(f"#!{sys.executable}\n" + HTTP_GATEWAY)
+    path.chmod(0o755)
+
+
 class GatewayExitTests(unittest.TestCase):
     def exercise_failure(self, stop_server):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             binary = root / "http-gateway"
-            binary.write_text(f"#!{sys.executable}\n" + '''import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"fixture asset")
-HTTPServer(("127.0.0.1", int(sys.argv[2])), Handler).serve_forever()
-''')
-            binary.chmod(0o755)
+            write_server(binary)
             output = root / "evidence"
             with self.assertRaisesRegex(ValueError, "collector-failure"):
                 with gateway.isolated_gateway(binary, output) as receipt:
@@ -46,16 +60,7 @@ HTTPServer(("127.0.0.1", int(sys.argv[2])), Handler).serve_forever()
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             binary = root / "http-gateway"
-            binary.write_text(f"#!{sys.executable}\n" + '''import sys
-from http.server import BaseHTTPRequestHandler, HTTPServer
-class Handler(BaseHTTPRequestHandler):
-    def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"fixture asset")
-HTTPServer(("127.0.0.1", int(sys.argv[2])), Handler).serve_forever()
-''')
-            binary.chmod(0o755)
+            write_server(binary)
             output, target, seen = root / "evidence", [], []
             poll = gateway.subprocess.Popen.poll
             def exit_after_poll(child):

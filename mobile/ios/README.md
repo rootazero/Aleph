@@ -1,11 +1,13 @@
 # Aleph Panel — iOS Shell
 
-A **thin native shell** (~90 lines of Swift) that hosts the existing Aleph WASM
-panel in a full-screen `WKWebView` on an iPhone. It is **not** a UI rewrite — all
-panel UI lives in `interfaces/webchat/src/platform/phone/` (Leptos → WASM) and is
-served by an `aleph-server`. This shell only loads that panel and adapts the phone
-form-factor (safe-area insets / `viewport-fit=cover`). See R2 (single source of UI
-truth) and R6 (one core, many channels) in the root `CLAUDE.md`.
+The iOS shell loads the Gateway's shared NSH Panel in a full-screen `WKWebView`.
+The app handles connection setup, certificate prompts and safe-area insets.
+The Panel source lives in `interfaces/panel`, and the Gateway serves it at
+`/v1/panel/`.
+
+Use an HTTPS Gateway URL for the shared Panel. The browser's device session and
+`/v1/session` pairing flow follow the Gateway contract. A Gateway's local
+plaintext listener serves its own loopback clients.
 
 ## Connecting
 
