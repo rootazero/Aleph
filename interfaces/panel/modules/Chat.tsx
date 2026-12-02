@@ -451,6 +451,7 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       hasSessionRecord = true;
       apply(model.resolveSend(result.session_key, result.run_id, Date.now()) as Patch);
       if (recovering()) void load();
+      return "sent";
     } catch (failure) {
       if (!sdk.active()) return "unknown";
       apply(model.resolveSend(key ?? "", null, Date.now()) as Patch);
@@ -470,13 +471,15 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
       } else {
         report(failure);
       }
+      return "unknown";
     } finally {
       if (sdk.active()) sending.set(false);
     }
   };
 
+  const send = () => sendMessage(draft().trim());
+
   const stop = async () => {
-      return "sent";
     const runId = activeRun();
     if (!runId) return;
     try {
@@ -494,14 +497,11 @@ export function Chat(props: { sdk: PanelSdk; setReaderMode: (active: boolean) =>
           <Sessions sdk={sdk} workspace={{
             selected: sessionKey,
             disabled: () => !canChangeConversation(),
-      return "unknown";
             select: switchConversation,
             openTeam: (selected) => { showCanvas.set(false); team.set(selected); },
           }} />
         </View>
       </If>
-  const send = () => sendMessage(draft().trim());
-
       <If when={team()}>{(selected) => <TeamConversationView sdk={sdk} team={selected} close={() => team.set(null)} />}</If>
       <If when={canvasOpen() && !team()}>
         <CanvasLibrary sdk={sdk} canSend={canSend} send={sendMessage} close={() => showCanvas.set(false)} />
