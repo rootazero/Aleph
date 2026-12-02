@@ -32,7 +32,9 @@ type ProviderAction = {
   message?: string;
 };
 type ProviderActionStore = { action: ProviderAction | null; listeners: Set<() => void> };
+type ConnectionWriteLocks = { extensions: boolean; provider: boolean };
 type ConfigPatchResult = { success?: boolean; warnings?: string[]; live_applied?: string[] };
+type WriteLane = "extensions" | "provider";
 
 function isProviderStatus(value: unknown): value is ProviderStatus {
   if (!value || typeof value !== "object") return false;
@@ -44,6 +46,7 @@ function isProviderStatus(value: unknown): value is ProviderStatus {
 }
 
 const providerActionStores = new WeakMap<object, ProviderActionStore>();
+const connectionWriteLocks = new WeakMap<object, ConnectionWriteLocks>();
 function providerActionStore(connection: object): ProviderActionStore {
   let store = providerActionStores.get(connection);
   if (!store) {
@@ -51,6 +54,14 @@ function providerActionStore(connection: object): ProviderActionStore {
     providerActionStores.set(connection, store);
   }
   return store;
+}
+function connectionLocks(connection: object): ConnectionWriteLocks {
+  let locks = connectionWriteLocks.get(connection);
+  if (!locks) {
+    locks = { extensions: false, provider: false };
+    connectionWriteLocks.set(connection, locks);
+  }
+  return locks;
 }
 function publishProviderAction(store: ProviderActionStore, action: ProviderAction) {
   store.action = action;
@@ -89,8 +100,29 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
   const provider = signal<ProviderStatus | null>(null);
   const installedError = signal<string | null>(null);
   const providerError = signal<string | null>(null);
+  const catalogError = signal<string | null>(null);
   const actionStore = providerActionStore(props.sdk.connectionScope());
+  const locks = connectionLocks(props.sdk.connectionScope());
+  const extensionWritesPaused = signal(locks.extensions);
+  const providerWritesPaused = signal(locks.provider);
+  const setExtensionWritesPaused = (paused: boolean) => {
+    locks.extensions = paused;
+    extensionWritesPaused.set(paused);
+  };
+  const setProviderWritesPaused = (paused: boolean) => {
+    locks.provider = paused;
+    providerWritesPaused.set(paused);
+  };
   const action = signal(actionStore.action);
+  if (action()?.phase === "unknown" || action()?.phase === "pending" || action()?.method === "config.patch") {
+    setProviderWritesPaused(true);
+  }
+  const storedStatus = action()?.status;
+  if (storedStatus) {
+    provider.set(storedStatus);
+    providerError.set(null);
+    setProviderWritesPaused(false);
+  }
   const updateAction = () => action.set(actionStore.action);
   actionStore.listeners.add(updateAction);
   cleanup(() => { actionStore.listeners.delete(updateAction); });
@@ -100,8 +132,6 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
   const pending = signal(false);
   const error = signal<string | null>(null);
   const notice = signal<string | null>(null);
-  const writesPaused = signal(false);
-  if (action()?.phase === "unknown") writesPaused.set(true);
   const review = signal<{ entry: Extension; detail: Disclosure; missing: string[] } | null>(null);
   const remove = signal<Extension | null>(null);
   const values = signal<Record<string, string>>({});
@@ -110,31 +140,37 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
   const active = () => mounted && props.sdk.active();
 
   async function refresh() {
-    const [extensionsResult, providerResult] = await Promise.allSettled([
-      props.sdk.invoke("extensions.installed") as Promise<{ extensions: Extension[] }>,
-      props.sdk.invoke("mcp_config.provider_status") as Promise<ProviderStatus>,
-    ]);
-    if (!active()) return;
-    if (extensionsResult.status === "fulfilled" && Array.isArray(extensionsResult.value?.extensions)) {
-      installed.set(extensionsResult.value.extensions);
-      installedError.set(null);
-    } else {
-      installedError.set(extensionsResult.status === "rejected"
-        ? (extensionsResult.reason as Error).message : "Core returned an invalid installed extensions response.");
-    }
-    if (providerResult.status === "fulfilled" && isProviderStatus(providerResult.value)) {
-      provider.set(providerResult.value);
-      providerError.set(null);
-      writesPaused.set(false);
-    } else {
-      providerError.set(providerResult.status === "rejected"
-        ? (providerResult.reason as Error).message : "Core returned an invalid MCP Provider status.");
-    }
+    const providerRead = props.sdk.invoke("mcp_config.provider_status") as Promise<ProviderStatus>;
+    const installedRead = props.sdk.invoke("extensions.installed") as Promise<{ extensions: Extension[] }>;
+    const installedUpdate = installedRead.then((result) => {
+      if (!active()) return;
+      if (Array.isArray(result?.extensions)) {
+        installed.set(result.extensions);
+        installedError.set(null);
+        setExtensionWritesPaused(false);
+      } else {
+        installedError.set("Core returned an invalid installed extensions response.");
+      }
+    }, (failure: unknown) => {
+      if (active()) installedError.set((failure as Error).message);
+    });
+    const providerUpdate = providerRead.then((result) => {
+      if (!active()) return;
+      if (isProviderStatus(result)) {
+        provider.set(result);
+        providerError.set(null);
+        setProviderWritesPaused(false);
+      } else {
+        providerError.set("Core returned an invalid MCP Provider status.");
+      }
+    }, (failure: unknown) => {
+      if (active()) providerError.set((failure as Error).message);
+    });
+    await Promise.all([installedUpdate, providerUpdate]);
     if (showCatalog()) await readCatalog();
   }
 
   async function refreshAfterWrite() {
-    writesPaused.set(true);
     try {
       await refresh();
     } catch (failure) {
@@ -143,12 +179,21 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
   }
 
   async function readCatalog() {
-    const result = await props.sdk.invoke("extensions.catalog", { query: query().trim() }) as { extensions: Extension[] };
-    if (active()) catalog.set(result.extensions);
+    try {
+      const result = await props.sdk.invoke("extensions.catalog", { query: query().trim() }) as { extensions: Extension[] };
+      if (!active()) return;
+      catalog.set(result.extensions);
+      catalogError.set(null);
+    } catch (failure) {
+      if (active()) catalogError.set((failure as Error).message);
+    }
   }
 
-  async function perform(operation: () => Promise<void>, write = false) {
-    if (pending() || !active() || (write && writesPaused())) return;
+  async function perform(operation: () => Promise<void>, write?: WriteLane) {
+    const paused = write === "extensions" ? extensionWritesPaused() : write === "provider" ? providerWritesPaused() : false;
+    if (pending() || !active() || paused) return;
+    if (write === "extensions") setExtensionWritesPaused(true);
+    if (write === "provider") setProviderWritesPaused(true);
     pending.set(true);
     error.set(null);
     try {
@@ -156,7 +201,8 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
     } catch (failure) {
       if (!active()) return;
       if (write && failure instanceof RpcError && failure.code === HOST_UNAVAILABLE) {
-        writesPaused.set(true);
+        if (write === "extensions") setExtensionWritesPaused(true);
+        if (write === "provider") setProviderWritesPaused(true);
         closeReview();
         remove.set(null);
         error.set("The outcome is unknown. Refresh installed extensions before repeating the action.");
@@ -196,11 +242,13 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
       }) as InstallResult;
       if (!active()) return;
       if (result.needs_ack && result.disclosure) {
+        setExtensionWritesPaused(false);
         review.set({ ...current, detail: { ...current.detail, disclosure: result.disclosure,
           injection_findings: result.injection_findings } });
         return;
       }
       if (result.ok === false && result.missing) {
+        setExtensionWritesPaused(false);
         review.set({ ...current, missing: result.missing });
         error.set(`Required values: ${result.missing.join(", ")}.`);
         return;
@@ -212,7 +260,7 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
         : `${current.entry.name} installed.`;
       notice.set([verification, current.detail.post_install].filter(Boolean).join("\n"));
       await refreshAfterWrite();
-    }, true);
+    }, "extensions");
   }
 
   async function updateProviderEnabled(enabled: boolean) {
@@ -245,10 +293,10 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
         publishProviderAction(actionStore, { ...attempt, phase: unknown ? "unknown" : "failed", message });
         if (active()) {
           error.set(message);
-          if (unknown) writesPaused.set(true);
+          if (unknown) setProviderWritesPaused(true);
         }
       }
-    }, true);
+    }, "provider");
   }
 
   async function controlProvider(method: "mcp_config.provider_start" | "mcp_config.provider_stop") {
@@ -283,10 +331,10 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
         publishProviderAction(actionStore, { ...attempt, phase: unknown ? "unknown" : "failed", message });
         if (active()) {
           error.set(message);
-          if (unknown) writesPaused.set(true);
+          if (unknown) setProviderWritesPaused(true);
         }
       }
-    }, true);
+    }, "provider");
   }
 
   function change(entry: Extension, method: "extensions.toggle" | "extensions.uninstall") {
@@ -298,7 +346,7 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
       if (result.ok !== true) throw new Error("Core did not confirm the change.");
       remove.set(null);
       await refreshAfterWrite();
-    }, true);
+    }, "extensions");
   }
 
   const reviewFields = () => {
@@ -335,13 +383,13 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
             <Text class="text-muted-foreground">Actual revision · {status().actual_revision ?? "—"}</Text>
             <If when={status().error}>{(message) => <Text class="text-destructive">Provider error · {message()}</Text>}</If>
             <View class="flex-row flex-wrap gap-2">
-              <Button disabled={pending() || writesPaused() || action()?.phase === "pending"} accessibilityLabel={`${status().enabled ? "Disable" : "Enable"} MCP Provider`}
+              <Button disabled={pending() || providerWritesPaused() || action()?.phase === "pending"} accessibilityLabel={`${status().enabled ? "Disable" : "Enable"} MCP Provider`}
                 onPress={() => void updateProviderEnabled(!status().enabled)}>
                 <Text>{status().enabled ? "Disable" : "Enable"} Provider</Text>
               </Button>
-              <Button disabled={pending() || writesPaused() || !status().enabled || action()?.phase === "pending"} accessibilityLabel="Start MCP Provider"
+              <Button disabled={pending() || providerWritesPaused() || !status().enabled || action()?.phase === "pending"} accessibilityLabel="Start MCP Provider"
                 onPress={() => void controlProvider("mcp_config.provider_start")}><Text>Start Provider</Text></Button>
-              <Button disabled={pending() || writesPaused() || action()?.phase === "pending"} accessibilityLabel="Stop MCP Provider"
+              <Button disabled={pending() || providerWritesPaused() || action()?.phase === "pending"} accessibilityLabel="Stop MCP Provider"
                 onPress={() => void controlProvider("mcp_config.provider_stop")}><Text>Stop Provider</Text></Button>
               <Button disabled={pending()} accessibilityLabel="Refresh MCP Provider status" onPress={() => void perform(refresh)}>
                 <Text>Refresh Provider status</Text>
@@ -373,7 +421,7 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
             </List>
             <View class="flex-row flex-wrap gap-2">
               <Button disabled={pending()} onPress={closeReview}><Text>Cancel installation</Text></Button>
-              <Button disabled={pending() || writesPaused()} onPress={install}><Text>{current().detail.disclosure.ack_required ? "Accept risk and install" : "Install extension"}</Text></Button>
+              <Button disabled={pending() || extensionWritesPaused()} onPress={install}><Text>{current().detail.disclosure.ack_required ? "Accept risk and install" : "Install extension"}</Text></Button>
             </View>
           </View>
         )}
@@ -392,6 +440,7 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
             <Input class="flex-1" accessibilityLabel="Search extension catalog" value={query()} onChange={({ value }) => query.set(value)} />
             <Button disabled={pending()} onPress={() => void perform(readCatalog)}><Text>Search</Text></Button>
           </View>
+          <If when={catalogError()}>{(message) => <Text class="text-destructive">Extension catalog unavailable · {message()}</Text>}</If>
           <List each={catalog()} keyExtractor={entry => entry.id} class="flex-1"
             empty={<Text class="text-muted-foreground">No catalog matches</Text>}>
             {(entry) => (
@@ -400,7 +449,7 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
                 <Text class="text-muted-foreground">{entry().kind}{entry().source_label ? ` · ${entry().source_label}` : ""}</Text>
                 <If when={entry().description}>{(description) => <Text class="text-foreground">{description()}</Text>}</If>
                 <If when={!entry().installed} else={<Text class="text-muted-foreground">Installed</Text>}>
-                  <Button disabled={pending() || writesPaused()} accessibilityLabel={`Review extension ${entry().name}`} onPress={() => openReview(entry())}>
+                  <Button disabled={pending() || extensionWritesPaused()} accessibilityLabel={`Review extension ${entry().name}`} onPress={() => openReview(entry())}>
                     <Text>Review installation</Text>
                   </Button>
                 </If>
@@ -417,9 +466,9 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
                 <Text class="text-muted-foreground">{entry().enabled ? "Enabled" : "Disabled"}{entry().version ? ` · ${entry().version}` : ""}</Text>
                 <If when={entry().update_available}><Text class="text-muted-foreground">Update available</Text></If>
                 <View class="flex-row flex-wrap gap-2">
-                  <Button disabled={pending() || writesPaused()} accessibilityLabel={`${entry().enabled ? "Disable" : "Enable"} ${entry().name}`}
+                  <Button disabled={pending() || extensionWritesPaused()} accessibilityLabel={`${entry().enabled ? "Disable" : "Enable"} ${entry().name}`}
                     onPress={() => change(entry(), "extensions.toggle")}><Text>{entry().enabled ? "Disable" : "Enable"}</Text></Button>
-                  <Button disabled={pending() || writesPaused()} accessibilityLabel={`Remove ${entry().name}`} onPress={() => remove.set(entry())}><Text>Remove</Text></Button>
+                  <Button disabled={pending() || extensionWritesPaused()} accessibilityLabel={`Remove ${entry().name}`} onPress={() => remove.set(entry())}><Text>Remove</Text></Button>
                 </View>
               </View>
             )}
@@ -430,7 +479,7 @@ export function Extensions(props: { sdk: PanelSdk; onClose: () => void }) {
                 <Text class="text-foreground">Remove {entry().name}?</Text>
                 <View class="flex-row gap-2">
                   <Button disabled={pending()} onPress={() => remove.set(null)}><Text>Cancel removal</Text></Button>
-                  <Button disabled={pending() || writesPaused()} onPress={() => change(entry(), "extensions.uninstall")}><Text>Confirm removal</Text></Button>
+                  <Button disabled={pending() || extensionWritesPaused()} onPress={() => change(entry(), "extensions.uninstall")}><Text>Confirm removal</Text></Button>
                 </View>
               </View>
             )}
