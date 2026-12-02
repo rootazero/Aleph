@@ -1112,14 +1112,6 @@ impl AgentHarness {
             (Stop, verdict_metrics, TurnStep::done())
         } else if let VerifierVerdict::Veto { reason, .. } = verdict {
             tracing::info!(?session_id, reason = %reason, "verifier vetoed; forcing continue");
-            // Surface the interception reason on the user-facing trace stream
-            // (Panel / CLI follow / channel push), not just the model-facing
-            // synthetic `[verifier veto]` message below. Pure observability —
-            // mirrors an already-computed reason, adds no loop cognition.
-            self.emit(|| crate::harness::trace::LoopTraceEvent::VerifierVeto {
-                iteration: iterations,
-                reason: reason.clone(),
-            });
             let new_turn = uuid::Uuid::new_v4();
             let mut close_out = vec![SessionEvent::synthetic_user(
                 new_turn,
@@ -1138,6 +1130,15 @@ impl AgentHarness {
                 .session
                 .emit_batch(session_id, close_out, None)
                 .await?;
+            // Surface the interception reason on the user-facing trace stream
+            // (Panel / CLI follow / channel push), not just the model-facing
+            // synthetic `[verifier veto]` message. Pure observability, sent
+            // only once the close-out landed, so it never announces a turn
+            // that ended in a storage error.
+            self.emit(|| crate::harness::trace::LoopTraceEvent::VerifierVeto {
+                iteration: iterations,
+                reason: reason.clone(),
+            });
             let step = TurnStep {
                 vetoed: true,
                 ..TurnStep::cont(0)
