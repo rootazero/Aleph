@@ -90,3 +90,28 @@ Tree `afb96b6d1` = stage 2 (`5bf47b727`, `20d011305`, `fc108d6a3`, `b3c84072a`) 
 Harness surface 5367 lines (`CEILING` 5423 → 5367).
 
 Real machine (`qa/run_halt`, server built from `afb96b6d1`): truncated 8/8, stop 9/9, steer 7/7, crash 6/6, cap 5/5. The first run failed at boot: upstream moved `[skills] enabled` to `[skills.provider] enabled` with `deny_unknown_fields`, and the shared patcher `qa/busy_input/patch_config.py` still wrote the old key. Fixed there. The `[skills] enabled = false` literals in `qa/nsh_*`, `qa/memory_lifecycle/*` and `qa/capability_i3/probe.py` have the same problem and are left to their owners.
+
+## Stage 3 acceptance / 阶段 3 验收 (2026-12-02)
+
+Tree `591431863` = stage 3 (`c1b3c82f0`, `75f40dce3`, `bf81006f1`, `591431863`) on top of `07011e290`. `origin/main` had no new commits at acceptance.
+
+Scope as approved: only the model-call step is split out (`call_model`, with `call_with_rescue` for the non-streaming re-issues), the end branches of a turn build one outcome, and a halted or vetoed turn's close-out is one `emit_batch`. The full four-way split measured 5494 lines and was dropped. / 按批准的范围：只拆出调用模型一步，turn 的结束分支合成一个结果，halt/veto 的收尾改为一次批写；完整四段拆分实测 5494 行，已放弃。
+
+| Group | Passed | Failed (all pre-existing) |
+|---|---|---|
+| `harness::` | 231 | `per_tool_budget_overrun_recovers_as_tool_error_not_run_abort` |
+| `session::` | 374 | `the_event_store_reader_census_matches_the_tree` |
+| `orchestrator::` | 319 | `the_terminal_settle_runs_on_both_arms_of_a_finished_run`; upstream `the_harness_spawn_carries_gateway_run_context` |
+| `agents::` | 479 | `fork_kinds_track_the_prompt_builder` |
+| `tools::scoped` | 299 | `every_production_dispatch_into_the_scoped_gate_is_scoped_by_a_call_identity` |
+| `gateway::session_snapshot` | 16 | — |
+
+New tests `halt_close_out_lands_in_one_batch`, `veto_close_out_lands_in_one_batch` and `a_failed_halt_batch_ends_the_turn_with_the_error` were watched fail first: a refused closing left the verdict message and the other closing in the log, and a failed halt did not end the turn. / 三个新测试先观察到失败：拒写一条收尾时，消息和另一条收尾仍留在日志里；halt 写入失败也没有结束本轮。
+
+Behaviour change: a refused close-out now ends the turn with the storage error (no salvage turn, no further turn), where the old per-event writes logged a warning and went on. The `VerifierVeto` trace is sent only after the close-out landed. / 行为变化：收尾拒写时本轮以存储错误结束，不再跑补救轮或下一轮；旧的逐条写入只记警告然后继续。`VerifierVeto` trace 改在收尾写入成功之后发出。
+
+`cargo clippy -p alephcore --all-targets`: EXIT 0; no harness warnings after the review fix (pre-existing `src/session/actor.rs:26`). Harness surface 5359 lines (`CEILING` 5367 → 5359).
+
+Real machine (`qa/run_halt`, server built from `591431863`): truncated 8/8, stop 9/9, steer 7/7, crash 6/6, cap 5/5.
+
+Independent review (`afb96b6d1..75f40dce3`): ship, three minors. Fixed: the veto trace announced a continue before its write; the close-out tests did not check the returned state, the refused error or turn ids. Deferred, pre-existing for every error exit: the `SessionCompleted` trace of a failed run still carries the default terminate reason (`FlowOutcome` normalises it to `failed`). / 独立审阅：可合入，三条次要意见；两条已修，第三条（失败运行的终态 trace 仍带默认结束原因）是所有错误出口既有的行为，延后。
