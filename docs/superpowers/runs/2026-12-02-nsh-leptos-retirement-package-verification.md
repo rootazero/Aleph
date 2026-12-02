@@ -52,6 +52,25 @@ The installed Local app opened its native window with the embedded Panel. Its na
 | Save As cancel, bytes and cleanup | `0aa69c4825c4322349d15f67fde0707a47ed9b7fe4d3681e9d582667f0c9858a` |
 | Saved file / 文件 | `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5` |
 
+在默认系统信任下，正式 macOS 整包的原生 Remote 拒绝了回环自签名 TLS。夹具 Core 退出 0。报告 SHA-256 `a9c0d2796699a60d11f8bc4631db14b399f48b3cf0335d11ca0640055fd5178d`。Earlier native TLS acceptance used a phase-two build with process-local fixture trust. The final macOS package rejected the isolated self-signed loopback certificate under the default system trust policy. The fixture Core exited 0.
+
+## Windows Local 原生 / Windows Local desktop
+
+Windows-test 的 x64 MSVC 构建实际返回 0。`zou` 在 Console Session 1 以 Limited 计划任务打开整包 WebView2，进入中文 NSH 页面并使用 Microsoft Pinyin 预编辑、提交及发送 `你`。关闭窗口后 Core 继续健康，第二次启动恢复原 HWND 和 Shell/Core PID。夹具退出后监听关闭、计划任务移除。停机后的 SQLite 3.50.4 只读核验找到一条 UTF-8 `E4BDA0`，且没有预编辑 `ni`。源端和接收端的 DB、WAL、SHM 摘要一致。
+
+The x64 MSVC build completed on Windows-test. The installed WebView2 rendered NSH in the unelevated `zou` console session. Microsoft Pinyin produced preedit, then committed and sent `你`. Closing the window left the Core healthy. A second launch restored the original window and processes. After fixture cleanup, the listener was closed and the task removed. A read-only SQLite check of the stopped fixture found one committed UTF-8 `E4BDA0` and no preedit `ni`. Database file digests matched at both ends.
+
+| 验证 / Check | SHA-256 |
+|---|---|
+| Windows ZIP | `8b9797819133143796d323aba7597617d4cf4550813f8db4b64165f95557a650` |
+| Windows Core | `05644727a0ce9fe46f4a063e74138af6edb92974be0672957cad616125a9ce15` |
+| Windows Shell | `06c0f9f0953a553eb6cc0ddebb996c79149da82f23819ef52b78131203e06bc92` |
+| 原生任务报告 / Interactive task report | `5f26cad256dff72959d640e110d474c862766597a00a7b8a462cd38f58b45ff7` |
+| 停机 SQLite / Stopped SQLite readback | `0dc7bef65f0fd24a5f2c9f84004cc371f1207aba11fc79b154a68ee456d356de` |
+| 原生另存为报告 / Native Save As report | `25a6d66b2c8bbbd18c99e1957407c28726aa6b676b9bce35f78086de792706d0` |
+
+Local WebView2 从 NSH 打开原生另存为对话框。第一次取消后无输出，第二次成功保存 44 个字节，SHA-256 `bf1a21bef1847c986db088c3fb728489afa578ae617e92724749a17bf81deed3`，无临时文件残留。交互任务退出 0，夹具监听关闭。Local WebView2 opened the native Save As dialog from NSH. Cancel produced no file. Save wrote the 44 original bytes with the expected SHA-256 and left no temporary file. The interactive task exited 0 and the fixture listener closed.
+
 ## macOS 开发签名预演 / macOS development-signing rehearsal
 
 用隔离开发密钥签名 macOS 预演清单。真实 NSH updater 校验清单签名与归档内容，执行 `Installation::stage` 与 `finish`，之后用上版已验签的完整应用目录恢复。两包的 Core 都实际报告 `26.9.1`。预演信任元数据使用 `26.9.0`，用于触发 updater 的版本选择，应用二进制和发行版本不改动。继续用替换后及恢复后的实际 Core 重启验证对话、配对身份、原位回退与停机 SQLite 快照恢复。
