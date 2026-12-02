@@ -720,8 +720,8 @@ impl AgentHarness {
                 }
                 Admission::Ready(admitted) => {
                     rewritten |= admitted.sanitized;
+                    ready_claims.push((admitted.call.id.clone(), claim.clone()));
                     ready.push(*admitted);
-                    ready_claims.push(claim.clone());
                 }
             }
         }

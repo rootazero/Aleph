@@ -1085,8 +1085,8 @@ impl ScopedToolService {
         // A parallel group was formed by the claim the live handler gave at
         // scheduling. Only the captured handler, with the final input, decides
         // what this call touches; if it now claims otherwise the grouping no
-        // longer holds, so the call does not run. The model reads a plain
-        // not-executed error and decides whether to retry.
+        // longer holds, so the call does not run. The model reads a retryable
+        // not-executed error and decides whether to call again.
         if let (Some(entry), Some(scheduled)) = (
             captured.as_ref(),
             crate::tools::concurrency::scheduled_claim(),
@@ -1097,10 +1097,7 @@ impl ScopedToolService {
                 if let Some(ref l) = ledger {
                     l.commit_refusal(&effective_input, reason).await;
                 }
-                return Err(ToolError::Execution {
-                    name: name.into(),
-                    cause: reason.into(),
-                });
+                return Err(ToolError::ClaimChanged { name: name.into() });
             }
         }
         *capture = Some(effective_input.clone());
