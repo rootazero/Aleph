@@ -26,15 +26,16 @@ use crate::builtin_tools::mcp_prompt::{McpGetPromptTool, McpListPromptsTool};
 use crate::builtin_tools::mcp_resource::{
     McpListResourceTemplatesTool, McpListResourcesTool, McpReadResourceTool, VisibleServers,
 };
+use crate::mcp::manager::McpConnection;
 use crate::mcp::manager::{McpManagerEvent, McpManagerHandle, McpTransportType};
 use crate::tool_metadata::ToolCatalog;
-use crate::tools::AlephToolDyn;
 use crate::tools::descriptor::ToolCapabilityDescriptor;
 use crate::tools::handlers::builtin::BuiltinHandler;
-use crate::tools::handlers::registration::{register_mcp_tools, unregister_mcp_tools};
+use crate::tools::handlers::registration::{register_mcp_binding_tools, unregister_mcp_tools};
 use crate::tools::handlers::{McpServerFilter, ToolHandler};
 use crate::tools::registration_scope::ToolRegistrationScope;
 use crate::tools::registry::ToolHandlerRegistry;
+use crate::tools::AlephToolDyn;
 
 /// Registry name of the capability-gated resource-reading builtin.
 pub(crate) const RESOURCE_TOOL: &str = "mcp_read_resource";
@@ -108,6 +109,7 @@ pub fn spawn_tool_bridge(
     // while the reconcile is in flight then arrives as an event, and
     // `sync_server` is idempotent about the overlap.
     let mut events = handle.subscribe();
+    let mut barriers = handle.install_tool_projection_barrier();
     tokio::spawn(async move {
         tracing::info!("MCP tool bridge started");
         // Whether each capability cluster is currently live in the registry.
@@ -138,7 +140,26 @@ pub fn spawn_tool_bridge(
         )
         .await;
         loop {
-            match events.recv().await {
+            // Admissions publish catalog events before their caller requests a
+            // barrier. Drain ready events (including lag reconciliation) first.
+            let event = tokio::select! {
+                biased;
+                event = events.recv() => event,
+                Some(ack) = async {
+                    match &mut barriers {
+                        Some(receiver) => receiver.recv().await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    let _ = ack.send(());
+                    continue;
+                }
+            };
+            match event {
+                Ok(McpManagerEvent::ManagerShutdown) | Err(RecvError::Closed) => {
+                    dispose_bridge_scopes(&mut server_scopes, &mut capabilities).await;
+                    break;
+                }
                 Ok(event) => {
                     apply_event(&handle, &registry, catalog, &mut server_scopes, event).await;
                     reconcile_capability_tools(
@@ -167,11 +188,6 @@ pub fn spawn_tool_bridge(
                     )
                     .await;
                 }
-                Err(RecvError::Closed) => {
-                    tracing::info!("MCP manager event channel closed; tool bridge exiting");
-                    dispose_bridge_scopes(&mut server_scopes, &mut capabilities).await;
-                    break;
-                }
             }
         }
     })
@@ -193,6 +209,16 @@ async fn apply_event(
         McpManagerEvent::ServerStopped { server_id, .. }
         | McpManagerEvent::ServerCrashed { server_id, .. }
         | McpManagerEvent::ServerRemoved { server_id, .. } => {
+            if handle
+                .get_binding(&server_id)
+                .await
+                .ok()
+                .flatten()
+                .is_some()
+            {
+                sync_server(handle, registry, tool_catalog, server_scopes, &server_id).await;
+                return;
+            }
             // Dispose exactly the departing server's scope. Its handles are
             // generation-guarded, so a stale scope can never delete a
             // replacement; every other server's scope is left untouched.
@@ -218,6 +244,26 @@ async fn apply_event(
     }
 }
 
+async fn bridge_connection(
+    handle: &McpManagerHandle,
+    server_id: &str,
+) -> Option<(McpConnection, Option<u64>)> {
+    #[cfg(test)]
+    if handle.provider_runtime().is_none() {
+        let client = handle.get_client(server_id).await.ok().flatten()?;
+        let timeout = handle
+            .list_server_configs()
+            .await
+            .ok()
+            .and_then(|configs| configs.into_iter().find(|config| config.id == server_id))
+            .and_then(|config| config.timeout_seconds);
+        return Some((McpConnection::Legacy(client), timeout));
+    }
+    let binding = handle.get_binding(server_id).await.ok().flatten()?;
+    let timeout = binding.timeout_seconds();
+    Some((McpConnection::Provider(binding), Some(timeout)))
+}
+
 /// Re-fetch one server's tools and replace its registry entries.
 ///
 /// Stale entries are cleared first so a server that drops a tool (a shrinking
@@ -229,32 +275,14 @@ async fn sync_server(
     server_scopes: &mut HashMap<String, ToolRegistrationScope>,
     server_id: &str,
 ) {
-    let client = match handle.get_client(server_id).await {
-        Ok(Some(client)) => client,
-        Ok(None) => {
-            tracing::debug!(
-                server_id,
-                "MCP tool bridge: no client for server; skipping sync"
-            );
-            return;
+    let Some((binding, timeout_seconds)) = bridge_connection(handle, server_id).await else {
+        if let Some(previous) = server_scopes.remove(server_id) {
+            dispose_server_scope(previous, server_id).await;
         }
-        Err(e) => {
-            tracing::warn!(server_id, error = %e, "MCP tool bridge: get_client failed");
-            return;
-        }
+        return;
     };
-    // The server's configured request timeout bounds every tools/call
-    // roundtrip; the handlers declare it so the harness's per-tool wall clock
-    // sits above the MCP client's own and cannot preempt a call the client
-    // would still have returned. Unknown config → `None` → the client default.
-    let timeout_seconds = handle
-        .list_server_configs()
-        .await
-        .ok()
-        .and_then(|configs| configs.into_iter().find(|c| c.id == server_id))
-        .and_then(|c| c.timeout_seconds);
-    let tools = client.list_tools().await;
-    if client.is_retired() {
+    let tools = binding.list_tools().await;
+    if binding.is_retired() {
         return;
     }
     // Replace this server's previous scope. Disposing it first is what makes a
@@ -265,17 +293,17 @@ async fn sync_server(
         dispose_server_scope(previous, server_id).await;
     }
     let mut scope = ToolRegistrationScope::new(format!("mcp:server:{server_id}"));
-    let registered = register_mcp_tools(
+    let registered = register_mcp_binding_tools(
         registry,
         tool_catalog,
-        Arc::clone(&client),
+        binding.clone(),
         server_id,
         &tools,
         timeout_seconds,
         &mut scope,
     )
     .await;
-    if client.is_retired() {
+    if binding.is_retired() {
         dispose_server_scope(scope, server_id).await;
         return;
     }

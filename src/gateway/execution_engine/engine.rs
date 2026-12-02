@@ -106,6 +106,7 @@ pub struct ExecutionEngine<P: ThinkerProviderRegistry + 'static, R: ToolRegistry
     /// via `orchestrator_cell()`'s `.set(...)` once `initialize_orchestrator`
     /// completes.
     pub(super) orchestrator: Arc<std::sync::OnceLock<Arc<crate::orchestrator::Orchestrator>>>,
+    pub(super) mcp_manager: Option<crate::mcp::McpManagerHandle>,
     /// Continuation deps injected after boot assembly so the post-run hook
     /// can enqueue an autonomous continuation in the SAME session when the
     /// session's standing goal has `PursuitMode::Active` and `should_continue`.
@@ -185,6 +186,7 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
             // the same live state this engine's spawn path writes.
             background_tracker: crate::agents::background_tracker::BackgroundAgentTracker::global(),
             orchestrator: Arc::new(std::sync::OnceLock::new()),
+            mcp_manager: None,
             continuation_deps: Arc::new(std::sync::OnceLock::new()),
             channel_registry: Arc::new(tokio::sync::OnceCell::new()),
             planner_provider: None,
@@ -308,6 +310,11 @@ impl<P: ThinkerProviderRegistry + 'static, R: ToolRegistry + 'static> ExecutionE
     /// Share the live app-config handle so each turn resolves the current
     /// execution tier / tool permissions instead of a boot snapshot.
     #[must_use]
+    pub fn with_mcp_manager(mut self, manager: Option<crate::mcp::McpManagerHandle>) -> Self {
+        self.mcp_manager = manager;
+        self
+    }
+
     pub fn with_app_config(mut self, config: Arc<RwLock<crate::Config>>) -> Self {
         self.app_config = Some(config);
         self

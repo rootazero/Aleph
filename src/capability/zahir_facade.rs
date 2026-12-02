@@ -276,6 +276,7 @@ pub struct ZahirFacade {
     specials: CapabilityHandlerRegistry,
     events: Arc<crate::capability::events::InMemoryEventStream>,
     terminal_source: OnceLock<Weak<crate::capability::tool_adapters::TerminalCapabilitySource>>,
+    mcp_source: OnceLock<crate::mcp::McpManagerHandle>,
 }
 
 impl ZahirFacade {
@@ -308,6 +309,7 @@ impl ZahirFacade {
             tree,
             memory: None,
             specials: CapabilityHandlerRegistry::new(),
+            mcp_source: OnceLock::new(),
             events: Arc::new(crate::capability::events::InMemoryEventStream::default()),
             terminal_source: OnceLock::new(),
         });
@@ -346,6 +348,7 @@ impl ZahirFacade {
             memory: None,
             policy,
             specials,
+            mcp_source: OnceLock::new(),
             events: Arc::new(crate::capability::events::InMemoryEventStream::default()),
             terminal_source: OnceLock::new(),
         });
@@ -405,6 +408,7 @@ impl ZahirFacade {
             adapter: ToolBackendAdapter { registry },
             provider_adapter: ProviderBackendAdapter::new(providers),
             browser: browser.cloned(),
+            mcp_source: OnceLock::new(),
             tree,
             memory: Some(memory),
             policy,
@@ -435,6 +439,7 @@ impl ZahirFacade {
             tree,
             memory: Some(memory),
             policy,
+            mcp_source: OnceLock::new(),
             specials: CapabilityHandlerRegistry::new(),
             events: Arc::new(crate::capability::events::InMemoryEventStream::default()),
             terminal_source: OnceLock::new(),
@@ -1674,6 +1679,22 @@ impl ZahirFacade {
 
     /// Register the lifecycle handle once in the mounted provider registry.
     /// Diagnostic and discovery calls remain passive while the handle is cold.
+    pub fn register_mcp_source(
+        &self,
+        handle: crate::mcp::McpManagerHandle,
+    ) -> crate::error::Result<()> {
+        self.mcp_source
+            .set(handle)
+            .map_err(|_| crate::error::AlephError::other("MCP capability source already mounted"))
+    }
+
+    pub fn register_runtime_provider(
+        &self,
+        registration: crate::capability::provider_registry::ProviderRegistration,
+    ) -> Result<(), crate::capability::provider_registry::ProviderRegistryError> {
+        self.provider_adapter.registry.register(registration)
+    }
+
     pub fn register_skills_provider(
         &self,
         provider: ProviderHandle,
@@ -1902,11 +1923,16 @@ impl ZahirFacade {
     pub(crate) fn describe_browser_provider(
         &self,
         scope: &Scope,
-    ) -> Option<(CapabilityDescriptor, crate::gateway::browser_provider::BrowserProviderSnapshot)> {
+    ) -> Option<(
+        CapabilityDescriptor,
+        crate::gateway::browser_provider::BrowserProviderSnapshot,
+    )> {
         if self.adapter.registry.is_closed() {
             return None;
         }
-        let entry = self.provider_adapter.entry(&crate::capability::browser_source::browser_provider_id())?;
+        let entry = self
+            .provider_adapter
+            .entry(&crate::capability::browser_source::browser_provider_id())?;
         let source = self.browser.as_ref()?;
         ToolBackendAdapter::descriptor_in_scope(&entry.descriptor, scope)
             .then(|| (entry.descriptor, source.snapshot()))
@@ -1932,7 +1958,49 @@ impl ZahirFacade {
         if let Some((descriptor, _)) = self.describe_graph_recompute(scope) {
             capabilities.push(descriptor);
         }
+        capabilities.extend(
+            self.mcp_leases(&scope.visibility)
+                .into_iter()
+                .map(|lease| lease.descriptor)
+                .filter(|descriptor| ToolBackendAdapter::descriptor_in_scope(descriptor, scope)),
+        );
         capabilities
+    }
+
+    fn mcp_leases(
+        &self,
+        visibility: &crate::capability::ownership::VisibilityScope,
+    ) -> Vec<BackendLease> {
+        let Some(source) = self
+            .mcp_source
+            .get()
+            .filter(|_| !self.adapter.registry.is_closed())
+        else {
+            return Vec::new();
+        };
+        let access = crate::extension::plugin_target::PluginAccess::for_run();
+        source
+            .resource_leases(&access)
+            .into_iter()
+            .filter(|lease| {
+                let descriptor = &lease.descriptor;
+                visibility
+                    .allowed_kinds
+                    .as_ref()
+                    .is_none_or(|kinds| kinds.iter().any(|kind| kind == "Resource"))
+                    && visibility
+                        .allowed_ids
+                        .as_ref()
+                        .is_none_or(|ids| ids.contains(&descriptor.id.name))
+                    && visibility.workspace.as_ref().is_none_or(|workspace| {
+                        descriptor
+                            .visibility
+                            .workspace
+                            .as_ref()
+                            .is_none_or(|owner| owner == workspace)
+                    })
+            })
+            .collect()
     }
 
     fn resolve_resource(&self, reference: &Reference) -> Result<BackendLease, ResolveError> {
@@ -2380,6 +2448,16 @@ impl Zahir for ZahirFacade {
     }
 
     fn resolve(&self, reference: Reference) -> Result<BackendLease, ResolveError> {
+        if matches!(
+            reference.id.namespace.as_str(),
+            "mcp.resource" | "mcp.resource-template" | "mcp.prompt"
+        ) {
+            return self
+                .mcp_leases(&reference.visibility)
+                .into_iter()
+                .find(|lease| lease.descriptor.id == reference.id)
+                .ok_or(ResolveError::Unknown);
+        }
         if reference.id.namespace == SKILL_NAMESPACE {
             return self.resolve_provider(&reference);
         }
@@ -2411,6 +2489,14 @@ impl Zahir for ZahirFacade {
     }
 
     fn validate_lease(&self, lease: &BackendLease) -> Result<(), ResolveError> {
+        if matches!(&lease.source, BackendSourceEvidence::McpResource(_)) {
+            return self
+                .mcp_leases(&lease.descriptor.visibility)
+                .into_iter()
+                .any(|current| current == *lease)
+                .then_some(())
+                .ok_or(ResolveError::StaleOwner);
+        }
         if lease.descriptor.id.namespace == SKILL_NAMESPACE
             || matches!(&lease.source, BackendSourceEvidence::Provider { .. })
         {

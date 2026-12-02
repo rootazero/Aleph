@@ -91,6 +91,9 @@ pub struct Config {
     /// MCP (Model Context Protocol) configuration (Tier 2: external servers)
     #[serde(default)]
     pub mcp: McpConfig,
+    /// Outbound MCP runtime policy. Older configurations inherit `[mcp].enabled`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_provider: Option<crate::gateway::mcp_provider::McpProviderPolicy>,
     /// Unified tools configuration (Phase 1 refactor: combines tools + mcp)
     /// If present, takes precedence over legacy \[tools\] and \[mcp\] sections
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -419,6 +422,15 @@ impl Config {
     /// knob at its derived default) and a present section with `enabled`
     /// omitted is on too; only an explicit `enabled = false` returns `None`.
     #[must_use]
+    pub fn effective_mcp_provider_policy(&self) -> crate::gateway::mcp_provider::McpProviderPolicy {
+        self.mcp_provider.clone().unwrap_or_else(|| {
+            crate::gateway::mcp_provider::McpProviderPolicy {
+                enabled: self.mcp.enabled,
+                provider_revision: None,
+            }
+        })
+    }
+
     pub fn effective_context_budget(&self) -> Option<Cow<'_, ContextBudgetToml>> {
         match self.context_budget.as_ref() {
             None => Some(Cow::Owned(ContextBudgetToml::default())),
@@ -493,6 +505,7 @@ impl Default for Config {
             fetch: None,
             tools: ToolsConfig::default(),
             mcp: McpConfig::default(),
+            mcp_provider: None,
             unified_tools: None, // Use legacy tools + mcp by default for backward compatibility
             tool_service: ToolServiceConfig::default(),
             sandbox: crate::sandbox::SandboxConfig::default(),

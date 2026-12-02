@@ -8,15 +8,19 @@
 //! - `McpManagerEvent` - Extended events for manager lifecycle
 //! - Health tracking types for circuit breaker pattern
 
+#[cfg(test)]
 use crate::sync_primitives::Arc;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use tokio::sync::oneshot;
 
-use crate::mcp::{McpClient, McpPrompt, McpResource, McpTool, McpToolFilter};
+#[cfg(test)]
+use crate::mcp::McpClient;
+use crate::mcp::{McpPrompt, McpResource, McpTool, McpToolFilter};
 
 /// Transport type for MCP servers
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -501,6 +505,7 @@ pub enum ListChangeKind {
 ///
 /// These commands are sent via channels to control the manager's behavior.
 /// Each command that expects a response includes a oneshot channel for the reply.
+#[cfg(test)]
 pub enum McpCommand {
     /// Add a new server configuration
     AddServer {
@@ -631,6 +636,7 @@ pub enum McpCommand {
     },
 }
 
+#[cfg(test)]
 impl std::fmt::Debug for McpCommand {
     // rust-doctor-disable-next-line high-cyclomatic-complexity
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

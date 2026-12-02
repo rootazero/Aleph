@@ -38,9 +38,19 @@ type StartResult = Result<ProviderSession, ProviderError>;
 type StartFlight = Arc<Mutex<Option<watch::Sender<Option<StartResult>>>>>;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default)]
 pub struct McpProviderPolicy {
     pub enabled: bool,
     pub provider_revision: Option<String>,
+}
+
+impl Default for McpProviderPolicy {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            provider_revision: None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, schemars::JsonSchema)]
@@ -81,6 +91,26 @@ pub struct ProviderReceipt {
     pub ready: bool,
     pub snapshot: ProviderSnapshot,
     pub error: Option<ProviderError>,
+}
+
+pub(crate) struct PendingProviderPolicy {
+    permit: mpsc::OwnedPermit<Command>,
+    pending_retirements: watch::Sender<usize>,
+    desired: McpProviderPolicy,
+}
+
+impl PendingProviderPolicy {
+    pub(crate) fn submit(self) -> oneshot::Receiver<ProviderReceipt> {
+        let (reply, receipt) = oneshot::channel();
+        self.pending_retirements.send_modify(|pending| {
+            *pending += 1;
+            self.permit.send(Command::Reconcile {
+                desired: self.desired,
+                reply,
+            });
+        });
+        receipt
+    }
 }
 
 #[derive(Clone)]
@@ -273,6 +303,25 @@ impl McpProviderRuntime {
             verify(&self.0.server_exe, desired).await?;
         }
         Ok(())
+    }
+
+    pub(crate) async fn reserve_policy(
+        &self,
+        desired: McpProviderPolicy,
+    ) -> Result<PendingProviderPolicy, ProviderError> {
+        self.preflight(&desired).await?;
+        let permit = self
+            .0
+            .commands
+            .clone()
+            .reserve_owned()
+            .await
+            .map_err(|_| ProviderError::Unavailable)?;
+        Ok(PendingProviderPolicy {
+            permit,
+            pending_retirements: self.0.pending_retirements.clone(),
+            desired,
+        })
     }
 
     pub async fn reconcile(&self, desired: McpProviderPolicy) -> ProviderReceipt {

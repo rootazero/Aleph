@@ -3,6 +3,7 @@
 //! Allows LLM to read resources from connected MCP servers.
 
 use std::pin::Pin;
+#[cfg(test)]
 use std::sync::Arc;
 
 use futures::Future;
@@ -11,8 +12,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::error::Result;
-use crate::mcp::manager::{McpManagerHandle, McpServerInfo, McpServerStatusDetail};
-use crate::mcp::{McpClient, ResourceContent};
+use crate::extension::plugin_target::PluginAccess;
+use crate::mcp::manager::{McpConnection, McpManagerHandle, McpServerInfo, McpServerStatusDetail};
+use crate::mcp::ResourceContent;
 use crate::tool_metadata::{ToolCategory, ToolDefinition};
 use crate::tools::handlers::McpServerFilter;
 use crate::tools::AlephToolDyn;
@@ -46,11 +48,24 @@ impl VisibleServers {
     }
 
     /// The client for `server_id`; `None` when it is absent OR invisible.
-    pub(crate) async fn get_client(&self, server_id: &str) -> Result<Option<Arc<McpClient>>> {
+    pub(crate) async fn get_client(&self, server_id: &str) -> Result<Option<McpConnection>> {
         if !(self.visible)(server_id) {
             return Ok(None);
         }
-        self.handle.get_client(server_id).await
+        #[cfg(test)]
+        if self.handle.provider_runtime().is_none() {
+            return Ok(self
+                .handle
+                .get_client(server_id)
+                .await?
+                .map(McpConnection::Legacy));
+        }
+        Ok(self
+            .handle
+            .get_binding(server_id)
+            .await?
+            .filter(|binding| binding.allows(&PluginAccess::for_run()))
+            .map(McpConnection::Provider))
     }
 
     /// The status of `server_id`; `None` when it is absent OR invisible.
@@ -257,7 +272,7 @@ fn server_prefix_candidates(qualified: &str) -> Vec<(&str, &str)> {
 pub(crate) async fn resolve_server_qualified<'a>(
     servers: &VisibleServers,
     qualified: &'a str,
-) -> Option<(Arc<McpClient>, &'a str)> {
+) -> Option<(McpConnection, &'a str)> {
     for (candidate, remainder) in server_prefix_candidates(qualified) {
         if let Ok(Some(client)) = servers.get_client(candidate).await {
             return Some((client, remainder));

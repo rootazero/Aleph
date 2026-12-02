@@ -206,15 +206,15 @@ pub use config::{handle_get_full_config, handle_patch_config};
 pub use identity::{IdentityHandlerContext, SharedIdentityCtx};
 
 use crate::gateway::event_bus::GatewayEventBus;
-use crate::gateway::security::SharedTokenManager;
 use crate::gateway::security::store::SecurityStore;
+use crate::gateway::security::SharedTokenManager;
 use crate::sync_primitives::{Arc, AsyncRwLock};
 use std::collections::HashMap;
 use std::future::Future;
 use std::pin::Pin;
 
 use super::protocol::{
-    INTERNAL_ERROR, INVALID_PARAMS, JsonRpcRequest, JsonRpcResponse, METHOD_NOT_FOUND,
+    JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS, METHOD_NOT_FOUND,
     SERVICE_UNAVAILABLE,
 };
 
@@ -232,8 +232,8 @@ fn service_unavailable(req: JsonRpcRequest, reason: &'static str) -> JsonRpcResp
 /// Each call loads (or creates) the ledger from `~/.aleph/runtimes/ledger.json`.
 /// This avoids threading shared state through the registry while remaining correct —
 /// the ledger is persisted on disk, so concurrent callers see the same data.
-pub fn make_runtime_ledger()
--> Result<Arc<AsyncRwLock<crate::runtimes::ledger::CapabilityLedger>>, String> {
+pub fn make_runtime_ledger(
+) -> Result<Arc<AsyncRwLock<crate::runtimes::ledger::CapabilityLedger>>, String> {
     let dir = crate::runtimes::get_runtimes_dir().map_err(|e| format!("runtimes dir: {e}"))?;
     let ledger = crate::runtimes::ledger::CapabilityLedger::load_or_create(dir.join("ledger.json"));
     Ok(Arc::new(AsyncRwLock::new(ledger)))
@@ -556,14 +556,6 @@ impl HandlerRegistry {
                 "memory.sessions.update_compression requires MarkdownSessionStore — wire in Gateway startup".to_string(),
             )
         });
-
-        // MCP Approval handlers
-        registry.register(
-            "mcp.list_pending_approvals",
-            mcp::handle_list_pending_approvals,
-        );
-        registry.register("mcp.respond_approval", mcp::handle_respond_approval);
-        registry.register("mcp.cancel_approval", mcp::handle_cancel_approval);
 
         // Unified skill management (via SkillSystem)
         registry.register("skills.status", skills::handle_status);
@@ -1455,7 +1447,7 @@ mod tests {
     #[tokio::test]
     async fn panel_snapshot_advertises_teams_only_when_both_handlers_are_mounted() {
         use aleph_protocol::panel::{
-            PANEL_BUILTIN_NAMESPACE, PANEL_UI_CAPABILITY_SNAPSHOT_METHOD, PanelUiCapabilitySnapshot,
+            PanelUiCapabilitySnapshot, PANEL_BUILTIN_NAMESPACE, PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
         };
 
         fn has_teams_tab(result: &serde_json::Value) -> bool {
@@ -1670,14 +1662,6 @@ mod tests {
         assert!(registry.has_method("services.stop"));
         assert!(registry.has_method("services.list"));
         assert!(registry.has_method("services.status"));
-    }
-
-    #[test]
-    fn test_mcp_approval_handlers_registered() {
-        let registry = HandlerRegistry::new();
-        assert!(registry.has_method("mcp.list_pending_approvals"));
-        assert!(registry.has_method("mcp.respond_approval"));
-        assert!(registry.has_method("mcp.cancel_approval"));
     }
 
     #[test]

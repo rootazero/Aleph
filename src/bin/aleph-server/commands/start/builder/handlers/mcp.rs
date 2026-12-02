@@ -49,6 +49,24 @@ pub(in crate::commands::start) fn register_mcp_config_handlers(
 ) {
     use alephcore::gateway::handlers::mcp_config;
 
+    macro_rules! provider_control {
+        ($method:literal, $handler:path) => {{
+            let handle = handle.clone();
+            server
+                .handlers_mut()
+                .register($method, move |request| $handler(request, handle.clone()));
+        }};
+    }
+    provider_control!(
+        "mcp_config.provider_status",
+        mcp_config::handle_provider_status
+    );
+    provider_control!(
+        "mcp_config.provider_start",
+        mcp_config::handle_provider_start
+    );
+    provider_control!("mcp_config.provider_stop", mcp_config::handle_provider_stop);
+
     {
         let handle = handle.clone();
         server

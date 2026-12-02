@@ -16,6 +16,8 @@ use tracing::{error, info};
 use super::super::event_bus::{ConfigChangedEvent, GatewayEvent, GatewayEventBus};
 use super::super::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use super::parse_params;
+use crate::extension::plugin_target::PluginAccess;
+use crate::gateway::mcp_provider::ProviderSnapshot;
 use crate::gateway::security::SharedTokenManager;
 use crate::hub::secrets::{field_key, secret_ref};
 use crate::hub::types::ExtensionKind;
@@ -200,6 +202,77 @@ async fn attach_usage(servers: &mut [McpServerInfo], mcp: &McpManagerHandle) {
 // ============================================================================
 
 /// List all MCP servers (persisted actor configs).
+pub async fn handle_provider_status(
+    request: JsonRpcRequest,
+    mcp: McpManagerHandle,
+) -> JsonRpcResponse {
+    let Some(runtime) = mcp.provider_runtime() else {
+        return provider_unavailable(request);
+    };
+    provider_response(request, runtime.snapshot(), None)
+}
+
+pub async fn handle_provider_start(
+    request: JsonRpcRequest,
+    mcp: McpManagerHandle,
+) -> JsonRpcResponse {
+    let Some(runtime) = mcp.provider_runtime() else {
+        return provider_unavailable(request);
+    };
+    let error = match runtime.start().await {
+        Ok(_) => {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+            let discovery = mcp.prepare_scope(&PluginAccess::global(), deadline).await;
+            match discovery {
+                Ok(()) => mcp
+                    .wait_for_tool_projection(deadline)
+                    .await
+                    .err()
+                    .map(|error| error.to_string()),
+                Err(error) => Some(error.to_string()),
+            }
+        }
+        Err(error) => Some(error.to_string()),
+    };
+    provider_response(request, runtime.snapshot(), error)
+}
+
+pub async fn handle_provider_stop(
+    request: JsonRpcRequest,
+    mcp: McpManagerHandle,
+) -> JsonRpcResponse {
+    let Some(runtime) = mcp.provider_runtime() else {
+        return provider_unavailable(request);
+    };
+    let error = runtime.stop().await.err().map(|error| error.to_string());
+    provider_response(request, runtime.snapshot(), error)
+}
+
+fn provider_unavailable(request: JsonRpcRequest) -> JsonRpcResponse {
+    JsonRpcResponse::error(
+        request.id,
+        INTERNAL_ERROR,
+        "MCP provider supervisor is unavailable",
+    )
+}
+
+fn provider_response(
+    request: JsonRpcRequest,
+    status: ProviderSnapshot,
+    error: Option<String>,
+) -> JsonRpcResponse {
+    JsonRpcResponse::success(
+        request.id,
+        json!({
+            "state": format!("{:?}", status.state).to_ascii_lowercase(),
+            "enabled": status.enabled,
+            "desired_revision": status.provider_revision,
+            "actual_revision": status.active_revision,
+            "error": error.or(status.detail),
+        }),
+    )
+}
+
 pub async fn handle_list(request: JsonRpcRequest, mcp: McpManagerHandle) -> JsonRpcResponse {
     match mcp.list_server_configs().await {
         Ok(configs) => {
@@ -502,12 +575,10 @@ pub async fn handle_delete(
 }
 
 // ============================================================================
-// One-time migration: config.unified_tools.mcp -> actor store
+// Legacy MCP definitions -> persisted Core definitions
 // ============================================================================
 
-/// Build an actor `McpManagerConfig` from a legacy `unified_tools.mcp` entry,
-/// routing secret env vars into the vault. Returns the config plus the vault
-/// writes the caller must persist. Pure (no I/O) so it is unit-testable.
+/// Convert an effective legacy server and plan its Vault writes.
 pub(crate) fn unified_entry_to_manager_config(
     name: &str,
     sc: &crate::config::McpServerConfig,
@@ -528,42 +599,41 @@ pub(crate) fn unified_entry_to_manager_config(
     (cfg, writes)
 }
 
-/// Migrate any legacy `config.unified_tools.mcp` servers into the live actor
-/// store, then clear the migrated entries from `config.toml`. Idempotent: an
-/// entry whose derived id already exists in the actor store is treated as
-/// migrated (cleared, not re-added). Best-effort: failures are warn-logged and
-/// leave the source entry in place; boot continues regardless.
-pub async fn migrate_unified_to_actor(
+/// Import the effective legacy MCP list without activating the provider.
+/// Persisted definitions take precedence. Clear migrated source entries so a
+/// later delete does not resurrect them at boot.
+pub async fn migrate_legacy_definitions(
     config: &crate::sync_primitives::Arc<tokio::sync::RwLock<crate::config::Config>>,
     mcp: &McpManagerHandle,
     vault: &crate::sync_primitives::Arc<crate::gateway::security::SharedTokenManager>,
 ) {
-    // Snapshot the legacy entries under a read lock.
-    let entries: Vec<(String, crate::config::McpServerConfig)> = {
-        let cfg = config.read().await;
-        match &cfg.unified_tools {
-            Some(u) if !u.mcp.is_empty() => {
-                u.mcp.iter().map(|(k, v)| (k.clone(), v.clone())).collect()
-            }
-            _ => return,
+    let (uses_unified, entries) = {
+        let config = config.read().await;
+        let entries = config
+            .get_effective_tools_config()
+            .mcp
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        (config.unified_tools.is_some(), entries)
+    };
+    if entries.is_empty() {
+        return;
+    }
+
+    let configs = match mcp.list_server_configs().await {
+        Ok(configs) => configs,
+        Err(error) => {
+            tracing::warn!(%error, "MCP migration could not read persisted definitions");
+            return;
         }
     };
-
-    let existing_configs: std::collections::HashMap<String, String> = mcp
-        .list_server_configs()
-        .await
-        .unwrap_or_default()
-        .into_iter()
-        .map(|c| (c.id, c.name))
-        .collect();
-
-    let mut migrated: Vec<String> = Vec::new();
+    let mut existing: HashMap<_, _> = configs.into_iter().map(|c| (c.id, c.name)).collect();
+    let mut migrated = std::collections::HashSet::new();
     for (name, sc) in entries {
         let id = derive_server_id(&name);
-        if let Some(existing_name) = existing_configs.get(&id) {
+        if let Some(existing_name) = existing.get(&id) {
             if existing_name == &name {
-                // Actor store already has it (e.g. Hub-installed) — clear the dup.
-                migrated.push(name);
+                migrated.insert(name);
             } else {
                 tracing::warn!(
                     server = %name,
@@ -588,8 +658,9 @@ pub async fn migrate_unified_to_actor(
         }
         match mcp.add_server(cfg).await {
             Ok(()) => {
-                info!(id = %id, name = %name, "mcp migration: imported into actor store");
-                migrated.push(name);
+                info!(id = %id, name = %name, "MCP migration imported a persisted definition");
+                existing.insert(id, name.clone());
+                migrated.insert(name);
             }
             Err(e) => {
                 tracing::warn!(server = %name, error = %e, "mcp migration: add_server failed; leaving source entry");
@@ -597,17 +668,27 @@ pub async fn migrate_unified_to_actor(
         }
     }
 
-    // Clear migrated entries from config.toml (prevents resurrection on delete).
-    if !migrated.is_empty() {
-        let mut cfg = config.write().await;
-        if let Some(u) = cfg.unified_tools.as_mut() {
-            for name in &migrated {
-                u.mcp.remove(name);
-            }
-        }
-        if let Err(e) = cfg.save_incremental(&["unified_tools"]) {
-            tracing::warn!(error = %e, "mcp migration: failed to persist cleared unified_tools.mcp");
-        }
+    if migrated.is_empty() {
+        return;
+    }
+    let mut config = config.write().await;
+    let mut candidate = config.clone();
+    let section = if uses_unified {
+        let Some(unified) = candidate.unified_tools.as_mut() else {
+            return;
+        };
+        unified.mcp.retain(|name, _| !migrated.contains(name));
+        "unified_tools"
+    } else {
+        candidate
+            .mcp
+            .external_servers
+            .retain(|server| !migrated.contains(&server.name));
+        "mcp"
+    };
+    match candidate.save_incremental(&[section]) {
+        Ok(()) => *config = candidate,
+        Err(error) => tracing::warn!(%error, section, "MCP migration could not clear its source"),
     }
 }
 

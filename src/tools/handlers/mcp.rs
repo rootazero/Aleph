@@ -1,28 +1,24 @@
-//! `McpHandler` — forwards to MCP tools/call via `McpClient::call_tool`. Task 4.
-//!
-//! Each handler instance wraps one discovered MCP tool. The handler:
-//! - Holds an `Arc<McpClient>` (shared across all tools from the same manager)
-//! - Pins its originating `server_id` into `ToolSource::Mcp { server_id }`
-//! - Maps transport-like `AlephError` variants to `ToolError::Transport` /
-//!   `ToolError::Timeout` and everything else to `ToolError::Execution`
-//!   (design §6).
-//!
-//! The qualified tool name injected into the registry is `{server_id}__{tool}`
-//! to avoid collisions across servers — see design §4.3.
+//! A tool handler preserves the MCP binding and the remote dispatch outcome.
 
+#[cfg(test)]
 use crate::sync_primitives::Arc;
 
+use aleph_mcp_provider_ipc::{Diagnosis, WireFailure};
 use async_trait::async_trait;
 use serde_json::Value;
 
+#[cfg(test)]
 use crate::error::AlephError;
+use crate::extension::plugin_target::PluginAccess;
+use crate::mcp::manager::McpConnection;
+#[cfg(test)]
 use crate::mcp::McpClient;
 use crate::session::events::{ToolOutput, ToolOutputMetadata};
 use crate::tools::handlers::ToolHandler;
 use crate::tools::service::{ToolDefinition, ToolDefinitionMetadata, ToolError, ToolSource};
 
 pub struct McpHandler {
-    client: Arc<McpClient>,
+    binding: McpConnection,
     server_id: String,
     tool_name: String,
     description: String,
@@ -40,6 +36,7 @@ pub struct McpHandler {
 }
 
 impl McpHandler {
+    #[cfg(test)]
     pub fn new(
         client: Arc<McpClient>,
         server_id: String,
@@ -47,8 +44,24 @@ impl McpHandler {
         description: String,
         input_schema: Value,
     ) -> Self {
+        Self::from_binding(
+            McpConnection::Legacy(client),
+            server_id,
+            tool_name,
+            description,
+            input_schema,
+        )
+    }
+
+    pub(crate) fn from_binding(
+        binding: McpConnection,
+        server_id: String,
+        tool_name: String,
+        description: String,
+        input_schema: Value,
+    ) -> Self {
         Self {
-            client,
+            binding,
             server_id,
             tool_name,
             description,
@@ -192,50 +205,52 @@ fn sanitize_tool_name(raw: &str) -> String {
 #[async_trait]
 impl ToolHandler for McpHandler {
     async fn invoke(&self, input: Value) -> Result<ToolOutput, ToolError> {
-        if self.client.is_retired() {
+        if self.binding.is_retired() {
             return Err(ToolError::NotFound {
                 name: self.qualified_name(),
             });
         }
-        if is_project_server(&self.server_id) {
+        let access = PluginAccess::for_run();
+        #[cfg(test)]
+        if matches!(&self.binding, McpConnection::Legacy(_)) && is_project_server(&self.server_id) {
             let authorized =
                 crate::extension::mcp_config::owning_plugin_of_server_id(&self.server_id)
                     .and_then(|owner| {
                         crate::extension::try_extension_manager()?.plugin_scope_key(owner)
                     })
-                    .is_some_and(|scope| {
-                        crate::extension::plugin_target::PluginAccess::for_run().allows(&scope)
-                    });
+                    .is_some_and(|scope| access.allows(&scope));
             if !authorized {
                 return Err(ToolError::NotFound {
                     name: self.qualified_name(),
                 });
             }
         }
-        // The underlying McpClient resolves tools by their *inner* name (the
-        // short name reported by the server), not the qualified form.
-        match self.client.call_tool(&self.tool_name, input).await {
-            Ok(result) => {
-                if result.success {
-                    Ok(ToolOutput {
-                        value: result.content,
-                        metadata: ToolOutputMetadata::default(),
-                    })
-                } else {
-                    let error_msg = result
-                        .error
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or_else(|| "MCP tool returned failure without message".to_string());
-                    Err(ToolError::Execution {
-                        name: self.qualified_name(),
-                        cause: crate::mcp::redact_mcp_error(&error_msg),
-                    })
-                }
-            }
-            // The qualified name only labels a failure, so it is computed on
-            // the error path rather than on every call.
-            Err(e) => Err(map_mcp_error(self.qualified_name(), e)),
+        let result = match &self.binding {
+            #[cfg(test)]
+            McpConnection::Legacy(client) => client
+                .call_tool(&self.tool_name, input)
+                .await
+                .map_err(|error| map_mcp_error(self.qualified_name(), error)),
+            McpConnection::Provider(binding) => binding
+                .call_tool(&access, &self.tool_name, input)
+                .await
+                .map_err(|error| map_provider_error(self.qualified_name(), error)),
+        }?;
+        if result.success {
+            return Ok(ToolOutput {
+                value: result.content,
+                metadata: ToolOutputMetadata::default(),
+            });
         }
+        let error = result.error.filter(|message| !message.is_empty());
+        Err(ToolError::Execution {
+            name: self.qualified_name(),
+            cause: crate::mcp::redact_mcp_error(
+                error
+                    .as_deref()
+                    .unwrap_or("MCP tool returned failure without message"),
+            ),
+        })
     }
 
     fn concurrency_claim(&self, _input: &Value) -> crate::tools::concurrency::ConcurrencyClaim {
@@ -262,6 +277,37 @@ impl ToolHandler for McpHandler {
     }
 }
 
+pub(crate) fn map_provider_error(name: String, error: WireFailure) -> ToolError {
+    match error {
+        WireFailure::OutcomeUnknown { .. } => ToolError::OutcomeUnknown { name },
+        WireFailure::NotDispatched {
+            diagnosis: Diagnosis::ConnectionUnavailable,
+        } => ToolError::NotFound { name },
+        WireFailure::NotDispatched {
+            diagnosis: Diagnosis::TimedOut,
+        } => ToolError::Timeout {
+            name,
+            elapsed_ms: 0,
+        },
+        WireFailure::NotDispatched {
+            diagnosis: diagnosis @ (Diagnosis::TransportLost | Diagnosis::Transient),
+        } => ToolError::Transport {
+            name,
+            cause: diagnosis.to_string(),
+        },
+        WireFailure::NotDispatched {
+            diagnosis: Diagnosis::InvalidRequest,
+        } => ToolError::ValidationFailed {
+            name,
+            cause: Diagnosis::InvalidRequest.to_string(),
+        },
+        error => ToolError::Execution {
+            name,
+            cause: error.to_string(),
+        },
+    }
+}
+
 /// Map an `AlephError` from a tools/call roundtrip into a `ToolError`.
 ///
 /// Transport-like variants (network, I/O, timeouts) are marked retryable via
@@ -271,6 +317,7 @@ impl ToolHandler for McpHandler {
 /// Free-text `cause` strings are passed through [`crate::mcp::redact_mcp_error`]
 /// so a server that echoes back a secret-bearing argument or URL cannot leak
 /// it into conversation history.
+#[cfg(test)]
 fn map_mcp_error(name: String, err: AlephError) -> ToolError {
     match err {
         AlephError::NetworkError { message, .. } => ToolError::Transport {
