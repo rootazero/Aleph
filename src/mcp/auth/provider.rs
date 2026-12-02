@@ -256,12 +256,20 @@ impl OAuthProvider {
         &self,
         metadata: &OAuthServerMetadata,
     ) -> Result<Option<ClientInfo>> {
-        let Some(stored) = self.storage.get_client_info(&self.server_name).await? else {
-            return Ok(None);
-        };
+        Ok(self.check_client_issuer(
+            self.storage.get_client_info(&self.server_name).await?,
+            metadata,
+        ))
+    }
 
+    pub(super) fn check_client_issuer(
+        &self,
+        stored: Option<ClientInfo>,
+        metadata: &OAuthServerMetadata,
+    ) -> Option<ClientInfo> {
+        let stored = stored?;
         if stored.issuer == metadata.issuer {
-            return Ok(Some(stored));
+            return Some(stored);
         }
 
         tracing::info!(
@@ -271,7 +279,7 @@ impl OAuthProvider {
             "Authorization server issuer changed; re-registering rather than \
              reusing client credentials"
         );
-        Ok(None)
+        None
     }
 
     /// Start the authorization flow
