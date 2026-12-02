@@ -78,8 +78,6 @@ struct AdmittedCall {
     cache_key: Option<(String, String)>,
     /// A guardrail rewrote the arguments after the batch computed its claims.
     sanitized: bool,
-    /// When admission began.
-    started: Instant,
 }
 
 /// How long an aborting parallel group waits for calls already in flight.
@@ -443,14 +441,7 @@ impl AgentHarness {
                     iteration,
                 )
                 .await?;
-            let AdmittedCall {
-                call,
-                private_input,
-                journal,
-                cache_key,
-                started,
-                ..
-            } = match admission {
+            let mut admitted = match admission {
                 Admission::Settled { executed } => {
                     executed_count += usize::from(executed);
                     continue;
@@ -458,62 +449,19 @@ impl AgentHarness {
                 Admission::Ready(admitted) => admitted,
             };
 
-            // Fork a per-call cancel token from the run's parent so a
-            // selective tool-level abort (or run-wide cancel) drops THIS
-            // call's future without affecting earlier completed events.
-            let call_cancel = run_cancel.child_token();
-            // Gap B follow-up — surface this call's per-call token to the
-            // gateway via the in-flight registry so `tools.cancel_call` can
-            // fire it by `tool_call_id`. The guard removes the entry on drop
-            // (normal completion, `?` early-return, or panic alike).
-            let _in_flight_guard = self
-                .deps
-                .in_flight_tool_calls
-                .as_ref()
-                .map(|reg| reg.register(&call.id, &call.name, call_cancel.clone()));
-            // The tool layer owns the wall clock below approval; the task-local
-            // identity keeps approval records exact, and owned futures satisfy
-            // the spawned-runtime `Send` boundary.
-            let inner = {
-                let tools = self.deps.tools.clone();
-                let name = call.name.clone();
-                let args = call.arguments.clone();
-                // BoxFuture erases the task-local future's spawned-runtime HRTB.
-                let fut: BoxFuture<'static, JournaledOutcome> =
-                    Box::pin(crate::context::fabric::tool_admission::with_tool_admission(
-                        self.deps.context_fabric.clone(),
-                        session_id.to_key_string(),
-                        call_cancel.clone(),
-                        crate::approval::with_call_identity(
-                            Some(crate::approval::CallIdentity {
-                                turn_id,
-                                call_id: call.id.clone(),
-                            }),
-                            ExecutionJournal::scope(journal, async move {
-                                match private_input {
-                                    Some(input) => (
-                                        tools.execute_shell_jsonl(&name, input, call_cancel).await,
-                                        None,
-                                    ),
-                                    None => {
-                                        tools
-                                            .execute_with_cancel_effective(&name, args, call_cancel)
-                                            .await
-                                    }
-                                }
-                            }),
-                        ),
-                    ));
-                fut.await
-            };
-            let dur_ms: u64 = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+            // A per-call child of the run token, so a selective tool-level
+            // abort (or a run-wide cancel) drops only THIS call.
+            let (execution, _in_flight_guard) =
+                self.execute_call(session_id, turn_id, &mut admitted, run_cancel.child_token());
+            let (outcome, dur_ms) = execution.await;
+            let cache_key = admitted.cache_key;
             let committed = self
                 .commit_call(
                     session_id,
                     turn_id,
-                    &call,
+                    &admitted.call,
                     cache_key.is_none(),
-                    inner,
+                    outcome,
                     dur_ms,
                     callback,
                     iteration,
@@ -714,7 +662,6 @@ impl AgentHarness {
             journal,
             cache_key,
             sanitized,
-            started,
         }))
     }
 }
@@ -772,48 +719,17 @@ impl AgentHarness {
         // Keep cancellation registrations alive while dispatches are in flight.
         let mut in_flight_guards: Vec<crate::tools::in_flight::InFlightGuard> = Vec::new();
         for (idx, admitted) in ready.iter_mut().enumerate() {
-            let journal = admitted.journal.take();
-            let call = &admitted.call;
-            let tools = self.deps.tools.clone();
-            let name = call.name.clone();
-            let args = call.arguments.clone();
             // Each parallel call owns a fresh child token, so a cancelled run
             // or an aborting group short-circuits every in-flight call.
-            let call_cancel = abort.child_token();
+            let (execution, guard) =
+                self.execute_call(session_id, turn_id, admitted, abort.child_token());
+            in_flight_guards.extend(guard);
             let aborting = aborting.clone();
-            if let Some(reg) = self.deps.in_flight_tool_calls.as_ref() {
-                in_flight_guards.push(reg.register(&call.id, &call.name, call_cancel.clone()));
-            }
-            // Ambient call identity (parallel parity with the serial path):
-            // exact per-future scoping is what lets approval-gated calls share
-            // a batch — each concurrent card stamps its own (turn, call.id).
-            let identity = crate::approval::CallIdentity {
-                turn_id,
-                call_id: call.id.clone(),
-            };
-            let admission_fabric = self.deps.context_fabric.clone();
-            let admission_session = session_id.to_key_string();
             live_futs.push(Box::pin(async move {
                 if aborting.load(Ordering::SeqCst) {
                     return None;
                 }
-                // Start the wall clock on first poll, not admission.
-                let started = Instant::now();
-                let outcome = crate::context::fabric::tool_admission::with_tool_admission(
-                    admission_fabric,
-                    admission_session,
-                    call_cancel.clone(),
-                    crate::approval::with_call_identity(
-                        Some(identity),
-                        ExecutionJournal::scope(journal, async move {
-                            tools
-                                .execute_with_cancel_effective(&name, args, call_cancel)
-                                .await
-                        }),
-                    ),
-                )
-                .await;
-                let dur_ms = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+                let (outcome, dur_ms) = execution.await;
                 Some((idx, outcome, dur_ms))
             }));
         }
@@ -872,6 +788,70 @@ impl AgentHarness {
         }
 
         aborted.map_or(Ok(executed_count), |(error, _)| Err(error))
+    }
+
+    /// The execution future of one admitted call. It times itself from its
+    /// first poll and runs under the tool admission, the call identity (so
+    /// approval records stay exact even inside a parallel group) and the
+    /// execution journal; private input takes the protected JSONL route. The
+    /// tool layer owns the wall clock below approval. The guard keeps the call
+    /// cancellable by id (`tools.cancel_call`) until it is dropped.
+    fn execute_call(
+        &self,
+        session_id: &SessionId,
+        turn_id: TurnId,
+        admitted: &mut AdmittedCall,
+        cancel: CancellationToken,
+    ) -> (
+        BoxFuture<'static, (JournaledOutcome, u64)>,
+        Option<crate::tools::in_flight::InFlightGuard>,
+    ) {
+        let call = &admitted.call;
+        let guard = self
+            .deps
+            .in_flight_tool_calls
+            .as_ref()
+            .map(|reg| reg.register(&call.id, &call.name, cancel.clone()));
+        let tools = self.deps.tools.clone();
+        let name = call.name.clone();
+        let args = call.arguments.clone();
+        let private_input = admitted.private_input.take();
+        let journal = admitted.journal.take();
+        let identity = crate::approval::CallIdentity {
+            turn_id,
+            call_id: call.id.clone(),
+        };
+        let fabric = self.deps.context_fabric.clone();
+        let admission_session = session_id.to_key_string();
+        // Owned and boxed, which erases the task-local future's
+        // spawned-runtime HRTB and satisfies the `Send` boundary.
+        let execution = async move {
+            let started = Instant::now();
+            let outcome = crate::context::fabric::tool_admission::with_tool_admission(
+                fabric,
+                admission_session,
+                cancel.clone(),
+                crate::approval::with_call_identity(
+                    Some(identity),
+                    ExecutionJournal::scope(journal, async move {
+                        match private_input {
+                            Some(input) => {
+                                (tools.execute_shell_jsonl(&name, input, cancel).await, None)
+                            }
+                            None => {
+                                tools
+                                    .execute_with_cancel_effective(&name, args, cancel)
+                                    .await
+                            }
+                        }
+                    }),
+                ),
+            )
+            .await;
+            let dur_ms = started.elapsed().as_millis().try_into().unwrap_or(u64::MAX);
+            (outcome, dur_ms)
+        };
+        (Box::pin(execution), guard)
     }
 
     /// Commit one finished call, then publish it: the effective-input marker,
