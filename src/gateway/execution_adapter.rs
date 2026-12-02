@@ -273,6 +273,22 @@ pub trait ExecutionAdapter: Send + Sync {
         emitter: Arc<dyn EventEmitter + Send + Sync>,
     ) -> Result<(), ExecutionError>;
 
+    /// Launch an already-authorized session-owned batch item with the native
+    /// subagent provider. Success means the exact dispatch ID is registered.
+    /// `DeliveryUnconfirmed` means an incumbent intent makes retry unsafe.
+    async fn launch_loop_batch_item(
+        &self,
+        _request: RunRequest,
+        _agent: Arc<AgentInstance>,
+        _dispatch_id: &str,
+        _input: serde_json::Value,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), ExecutionError> {
+        Err(ExecutionError::Failed(
+            "native loop batch dispatch is unavailable".to_owned(),
+        ))
+    }
+
     /// Opt in only if `execute_chat_run` consumes this handle through admission and execution.
     fn chat_run_cancellation(&self) -> Option<ChatRunCancellation> {
         None

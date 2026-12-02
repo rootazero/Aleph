@@ -32,6 +32,18 @@ where
         Self::execute(self, request, agent, wrapper).await
     }
 
+    async fn launch_loop_batch_item(
+        &self,
+        request: RunRequest,
+        agent: Arc<AgentInstance>,
+        dispatch_id: &str,
+        input: serde_json::Value,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> Result<(), ExecutionError> {
+        self.launch_native_loop_batch_item(&request, &agent, dispatch_id, &input, &cancel)
+            .await
+    }
+
     fn chat_run_cancellation(&self) -> Option<ChatRunCancellation> {
         Some(ChatRunCancellation::default())
     }
