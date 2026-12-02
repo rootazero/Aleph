@@ -175,6 +175,7 @@ mod tests {
             }, tree.clone());
             let host = ProjectionHost::mount_with_runtime_and_events(
                 ToolHandlerRegistry::new(), tree, memory.clone(), CapabilityHandlerRegistry::new(), policy, events.clone(), false,
+                None,
             );
             host.wait_until_ready().await;
             memory.start().await.unwrap();

@@ -15,6 +15,7 @@ pub struct ExecutionPolicy {
     pub(crate) capabilities: SandboxCapabilities,
     pub(crate) root: std::path::PathBuf,
     pub(crate) dispatch_paths: Option<super::workspace::DispatchPaths>,
+    pub(crate) provider_generation: Option<u64>,
 }
 
 #[async_trait]
@@ -26,8 +27,14 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
     /// Whether the sandbox mechanism is available on the current host.
     fn is_supported(&self) -> bool;
 
+    /// Read the driver's admission gate without preparing the backend.
+    fn check_admission(&self) -> Result<(), SandboxError> {
+        Ok(())
+    }
+
     /// Reject known missing prerequisites; success does not certify native launch.
     fn execution_preflight(&self) -> Result<(), SandboxError> {
+        self.check_admission()?;
         if self.is_supported() {
             Ok(())
         } else {
@@ -39,8 +46,8 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
     }
 
     /// Wait for the owned backend after approval and before final path revalidation.
-    async fn prepare_execution(&self) -> Result<(), SandboxError> {
-        Ok(())
+    async fn prepare_execution(&self) -> Result<Option<u64>, SandboxError> {
+        Ok(None)
     }
 
     fn execution_policy(
@@ -52,6 +59,7 @@ pub trait OsSandboxDriverTrait: Send + Sync + 'static {
             capabilities: capabilities.clone(),
             root: cwd.to_owned(),
             dispatch_paths: None,
+            provider_generation: None,
         })
     }
 

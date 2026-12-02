@@ -199,6 +199,7 @@ impl Sandbox for WorkspaceSandbox {
     fn summary(&self) -> Option<crate::sandbox::summary::SandboxSummary> {
         use crate::sandbox::summary::{NetworkState, PolicyTier, SandboxPosture, SandboxSummary};
 
+        self.os_driver.check_admission().ok()?;
         let workspace = super::context::current_exec_workspace_binding();
         let root = match workspace.as_ref() {
             Some(binding) if binding.is_owned_worktree() => resolve_owned_root(binding.root()).ok(),
@@ -927,14 +928,15 @@ impl WorkspaceSandbox {
         })?;
         let deadline =
             startup_deadline.map_or(command_deadline, |fixed| fixed.min(command_deadline));
-        tokio::time::timeout_at(deadline, self.os_driver.prepare_execution())
-            .await
-            .map_err(|_| SandboxError::Timeout {
-                elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
-                partial_stdout: Vec::new(),
-                partial_stderr: Vec::new(),
-                drain_incomplete: false,
-            })??;
+        let provider_generation =
+            tokio::time::timeout_at(deadline, self.os_driver.prepare_execution())
+                .await
+                .map_err(|_| SandboxError::Timeout {
+                    elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+                    partial_stdout: Vec::new(),
+                    partial_stderr: Vec::new(),
+                    drain_incomplete: false,
+                })??;
         let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
         if timeout.is_zero() {
             return Err(SandboxError::Timeout {
@@ -964,6 +966,7 @@ impl WorkspaceSandbox {
             .os_driver
             .execution_policy(&cmd.capabilities, policy_root)?;
         profile.dispatch_paths = Some(dispatch_paths);
+        profile.provider_generation = provider_generation;
         if let Some(root) = owned_root {
             cmd.env.insert(
                 "CARGO_TARGET_DIR".into(),
@@ -1285,12 +1288,12 @@ mod tests {
             true
         }
 
-        async fn prepare_execution(&self) -> Result<(), SandboxError> {
+        async fn prepare_execution(&self) -> Result<Option<u64>, SandboxError> {
             if let Some(started) = &self.startup {
                 started.notify_one();
                 std::future::pending::<()>().await;
             }
-            Ok(())
+            Ok(None)
         }
 
         async fn run(
@@ -1370,6 +1373,7 @@ mod tests {
                 capabilities: capabilities.clone(),
                 root: cwd.to_owned(),
                 dispatch_paths: None,
+                provider_generation: None,
             })
         }
 
@@ -1446,6 +1450,7 @@ mod tests {
                 capabilities: capabilities.clone(),
                 root: cwd.to_owned(),
                 dispatch_paths: None,
+                provider_generation: None,
             })
         }
         async fn run(
@@ -2437,6 +2442,7 @@ mod tests {
                 capabilities: capabilities.clone(),
                 root: cwd.to_owned(),
                 dispatch_paths: None,
+                provider_generation: None,
             })
         }
 
@@ -3030,6 +3036,7 @@ mod tests {
                 capabilities: caps.clone(),
                 root: policy_root.to_owned(),
                 dispatch_paths: None,
+                provider_generation: None,
             })
         }
         async fn run(
@@ -3698,6 +3705,7 @@ mod scrub_integration_tests {
                 capabilities: capabilities.clone(),
                 root: cwd.to_owned(),
                 dispatch_paths: None,
+                provider_generation: None,
             })
         }
         async fn run(
@@ -3925,6 +3933,7 @@ mod denial_dialect_tests {
                 capabilities: capabilities.clone(),
                 root: cwd.to_owned(),
                 dispatch_paths: None,
+                provider_generation: None,
             })
         }
         fn denial_signatures(&self) -> &'static [&'static str] {
