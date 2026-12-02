@@ -24,7 +24,9 @@
 
 The baseline and candidate use the same Linux host, release profile and enabled outbound stdio fixture. The baseline also has a no-definition boot arm. Each run isolates account state, verifies the Gateway PID through the bound socket, and samples `/proc/<pid>/smaps_rollup` for the live process tree. Both active arms exercise the same Tool, Resource, and Prompt calls. Baseline retirement deletes its definition and candidate retirement uses Provider Stop.
 
-基线 release 已构建，隔离预跑通过 Plan、获准首轮、Tool、Resource、Prompt 和停止场景。同配置 PSS 等待候选 release。/ The baseline release built and passed an isolated fixture run covering Plan, eligible turns, Tool, Resource, Prompt and retirement. The matched PSS comparison awaits the candidate release.
+基线 release 已构建，隔离预跑覆盖 Plan、获准首轮、Tool、Resource、Prompt 和停止场景。早期候选搭配 debug Provider 的功能预检随后通过了 Sampling、目录变化与 SSE、在线 expose、操作员显式拒绝、强杀后回收及无重放、持久禁用和插件、Memory、项目隔离。该轮为绕过已经识别的首次定义写入问题而额外重启了一次，并跳过了版本切换。在线版本切换暴露的计数错误由监督器回归测试先复现，再验证修复。后续同配置 PSS 与完整旅程使用新的 release 候选。
+
+The baseline release passed an isolated fixture run covering Plan, eligible turns, Tool, Resource, Prompt, and retirement. An early candidate with the debug Provider also passed Sampling, catalog changes and SSE, live exposure, explicit operator denial, forced-kill cleanup without replay, persistent disablement, and the plugin, Memory, and project-scope paths. That run restarted once to work around the previously identified first-definition write defect and omitted revision replacement. A focused supervisor regression reproduced the live replacement counter bug and verified its correction. The matched PSS comparison and complete journey use the subsequent release candidate.
 
 ## 实施边界 / Implementation boundary
 
