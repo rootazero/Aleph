@@ -66,8 +66,8 @@ enum Admission {
     /// (`executed` is true only for a memo hit). `sanitized` keeps a rewrite
     /// that preceded the answer, so the group still serializes.
     Settled { executed: bool, sanitized: bool },
-    /// Requested and cleared to execute.
-    Ready(AdmittedCall),
+    /// Requested and cleared to execute; boxed, being far larger than `Settled`.
+    Ready(Box<AdmittedCall>),
 }
 
 /// A call cleared to execute, with what execution and commit need.
@@ -448,7 +448,7 @@ impl AgentHarness {
                     executed_count += usize::from(executed);
                     continue;
                 }
-                Admission::Ready(admitted) => admitted,
+                Admission::Ready(admitted) => *admitted,
             };
 
             // A per-call child of the run token, so a selective tool-level
@@ -670,13 +670,13 @@ impl AgentHarness {
             });
         }
 
-        Ok(Admission::Ready(AdmittedCall {
+        Ok(Admission::Ready(Box::new(AdmittedCall {
             call,
             private_input,
             journal,
             cache_key,
             sanitized,
-        }))
+        })))
     }
 }
 
@@ -725,7 +725,7 @@ impl AgentHarness {
                 }
                 Admission::Ready(admitted) => {
                     rewritten |= admitted.sanitized;
-                    ready.push(admitted);
+                    ready.push(*admitted);
                 }
             }
         }
