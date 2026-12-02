@@ -273,8 +273,8 @@ async def gateway_scenario(server, root, model, *, extended, endpoint):
                              "The loop never settled after stop")
             receipt["iterations_after_resume"] = resumed["iterations_used"]
 
-            team = (await rpc.result("teams.create", {"name": "Wakeup QA", "leader_id": "main"}))["team"]
-            task = (await rpc.result("teams.create_task", {"team_id": team["id"], "subject": "QA settlement"}))["task"]
+            team_id = (await rpc.result("teams.create", {"name": "Wakeup QA", "leader_id": "main"}))["team_id"]
+            task = (await rpc.result("teams.create_task", {"team_id": team_id, "subject": "QA settlement"}))["task"]
             await rpc.result("loop.wakeup.manage", {
                 "action": "start", "session": session, "prompt": "QA task wake",
                 "max_iterations": 1,
@@ -302,7 +302,7 @@ async def gateway_scenario(server, root, model, *, extended, endpoint):
 
             await rpc.result("loop.wakeup.manage", {
                 "action": "start", "session": session, "prompt": "QA workflow wake",
-                "trigger": {"kind": "workflow", "team_id": team["id"], "selection": {
+                "trigger": {"kind": "workflow", "team_id": team_id, "selection": {
                     "mode": "stages", "objective": "QA single objective", "stages": [
                         {"agent": "main", "prompt": "QA first workflow stage"},
                         {"agent": "main", "prompt": "QA second workflow stage"},
@@ -312,7 +312,7 @@ async def gateway_scenario(server, root, model, *, extended, endpoint):
             ordered = await recovered()
 
             async def workflow_tasks():
-                result = await rpc.result("teams.list_tasks", {"team_id": team["id"]})
+                result = await rpc.result("teams.list_tasks", {"team_id": team_id})
                 return [entry for entry in result["tasks"] if entry["id"] != task["id"]]
 
             stages = await wait_until(workflow_tasks, lambda tasks: len(tasks) == 2,
@@ -359,7 +359,7 @@ async def gateway_scenario(server, root, model, *, extended, endpoint):
             ), "Native children or the aggregated parent wake did not reach the provider")
             receipt["batch_wake"] = batch["key"]
             if extended:
-                await extended_scenario(rpc, model, root, session, team["id"], recovered, receipt)
+                await extended_scenario(rpc, model, root, session, team_id, recovered, receipt)
         if extended:
             receipt["interrupted_budget_wake"] = await interrupted_wake(server, root, env, port, model, session)
     return receipt
