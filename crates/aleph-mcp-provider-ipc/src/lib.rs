@@ -2,8 +2,8 @@
 //!
 //! Core issues the binding identities and decides visibility and authorization.
 //! The private JSON frames can contain authorized connection credentials. Write
-//! them only to the private pipe. Debug output and wire failure diagnoses omit
-//! credential values and remote error text.
+//! them only to the private pipe. Debug output omits credentials and IPC
+//! correlation values. Wire failure diagnoses omit remote error text.
 
 mod framing;
 pub mod jsonrpc;
@@ -28,12 +28,20 @@ pub const PROTOCOL_VERSION: u16 = 1;
 pub const PROVIDER_ID: &str = "aleph-mcp-provider";
 pub const MAX_FRAME_BYTES: usize = 16 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hello {
     pub protocol_version: u16,
     pub provider_id: String,
     pub provider_generation: u64,
+}
+
+impl fmt::Debug for Hello {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Hello")
+            .field("protocol_version", &self.protocol_version)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Hello {
@@ -67,7 +75,7 @@ impl Hello {
 }
 
 /// Compare all fields as a single identity. Scope and owner tokens are opaque to the provider.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConnectionKey {
     pub provider_generation: u64,
@@ -75,6 +83,12 @@ pub struct ConnectionKey {
     pub scope_token: String,
     pub owner_token: String,
     pub server_id: String,
+}
+
+impl fmt::Debug for ConnectionKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConnectionKey").finish_non_exhaustive()
+    }
 }
 
 /// Access material resolved by Core for one connection. Only private IPC
@@ -188,7 +202,7 @@ impl fmt::Debug for PreflightTarget {
 }
 
 /// Core uses one forward request ID namespace for the lifetime of the pipe.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CoreFrame {
     Request {
@@ -200,6 +214,21 @@ pub enum CoreFrame {
         key: ConnectionKey,
         result: Result<CallbackResponse, WireFailure>,
     },
+}
+
+impl fmt::Debug for CoreFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Request { request, .. } => f
+                .debug_struct("Request")
+                .field("request", request)
+                .finish_non_exhaustive(),
+            Self::CallbackResponse { result, .. } => f
+                .debug_struct("CallbackResponse")
+                .field("result", result)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl CoreFrame {
@@ -223,7 +252,7 @@ impl CoreFrame {
 }
 
 /// Provider callback IDs use a namespace independent of forward request IDs.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ProviderFrame {
     Response {
@@ -237,6 +266,25 @@ pub enum ProviderFrame {
     },
     /// Invalidate the cached catalog after committing a complete revision.
     CatalogChanged { key: ConnectionKey, revision: u64 },
+}
+
+impl fmt::Debug for ProviderFrame {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Response { result, .. } => f
+                .debug_struct("Response")
+                .field("result", result)
+                .finish_non_exhaustive(),
+            Self::CallbackRequest { request, .. } => f
+                .debug_struct("CallbackRequest")
+                .field("request", request)
+                .finish_non_exhaustive(),
+            Self::CatalogChanged { revision, .. } => f
+                .debug_struct("CatalogChanged")
+                .field("revision", revision)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 impl ProviderFrame {
