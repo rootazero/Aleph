@@ -7,6 +7,7 @@ import { DashboardMetrics } from "./DashboardMetrics";
 import { GatewayLogs } from "./GatewayLogs";
 import { Runtimes } from "./Runtimes";
 import { ScheduledJobs } from "./ScheduledJobs";
+import { SessionWakeups } from "./SessionWakeups";
 import { Heartbeat } from "./Heartbeat";
 import { Subagents } from "./Subagents";
 import { UsageMetrics } from "./UsageMetrics";
@@ -14,7 +15,7 @@ import { UsageMetrics } from "./UsageMetrics";
 type Health = { status?: string };
 
 function Tasks(props: { sdk: PanelSdk; onClose: () => void }) {
-  const tab = signal<"cron" | "heartbeat">("cron");
+  const tab = signal<"cron" | "wakeups" | "heartbeat">("cron");
   return (
     <View class="flex-1">
       <View class="flex-row gap-2 border-b border-border p-3">
@@ -26,12 +27,20 @@ function Tasks(props: { sdk: PanelSdk; onClose: () => void }) {
         </Button>
         <Button
           class="rounded-md border border-border px-3 py-2 selected:bg-accent"
+          accessibilityLabel="Session wakeups tab"
+          role="tab" selected={tab() === "wakeups"} onPress={() => tab.set("wakeups")}
+        >
+          <Text>Session wakeups</Text>
+        </Button>
+        <Button
+          class="rounded-md border border-border px-3 py-2 selected:bg-accent"
           role="tab" selected={tab() === "heartbeat"} onPress={() => tab.set("heartbeat")}
         >
           <Text>Heartbeat</Text>
         </Button>
       </View>
       <If when={tab() === "cron"}><ScheduledJobs sdk={props.sdk} onClose={props.onClose} /></If>
+      <If when={tab() === "wakeups"}><SessionWakeups sdk={props.sdk} onClose={props.onClose} /></If>
       <If when={tab() === "heartbeat"}><Heartbeat sdk={props.sdk} onClose={props.onClose} /></If>
     </View>
   );
