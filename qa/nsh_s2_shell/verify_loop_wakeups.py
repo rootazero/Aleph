@@ -1,0 +1,225 @@
+"""Exercise session wakeups and Cron through an isolated production Gateway."""
+
+import argparse
+import asyncio
+from contextlib import asynccontextmanager
+import json
+from pathlib import Path
+import sys
+import tempfile
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "memory"))
+from graph_provider_lifecycle import (  # noqa: E402
+    Gateway, HOST, Model, configure, connect, socket_port, websockets,
+)
+
+
+class WakeupModel(Model):
+    def __init__(self):
+        super().__init__()
+        self.requests = []
+
+    def sse(self, request, text):
+        self.requests.append(request["messages"])
+        return super().sse(request, "Session wakeup QA reply")
+
+
+@asynccontextmanager
+async def gateway(server, root, env, port, label):
+    with (root / f"{label}.log").open("wb") as log:
+        process = await asyncio.create_subprocess_exec(
+            str(server), "--port", str(port), "start", cwd=root, env=env,
+            stdout=log, stderr=log,
+        )
+        try:
+            async with await connect(process, port) as socket:
+                rpc = Gateway(socket)
+                await rpc.result("connect", {"client_type": "cli"})
+                yield rpc
+                await rpc.result("daemon.shutdown")
+            assert await asyncio.wait_for(process.wait(), timeout=20) == 0
+        finally:
+            if process.returncode is None:
+                process.kill()
+                await process.wait()
+
+
+async def wait_until(read, condition, label, timeout=25):
+    deadline = time.monotonic() + timeout
+    while True:
+        value = await read()
+        if condition(value):
+            return value
+        if time.monotonic() >= deadline:
+            raise AssertionError(f"{label}: {value!r}")
+        await asyncio.sleep(0.2)
+
+
+async def scenario(server, root):
+    model = WakeupModel()
+    async with await asyncio.start_server(model.handle, HOST, 0) as model_server:
+        port = socket_port()
+        config, env = configure(root, port, model_server.sockets[0].getsockname()[1])
+        config.write_text(
+            config.read_text().replace("[cron]\nenabled = false", "[cron]\nenabled = true\ncheck_interval_secs = 1")
+            .replace("[memory]\nenabled = true", "[memory]\nenabled = false")
+            .replace("[skills]\nenabled = false\n", ""), encoding="utf-8",
+        )
+
+        async with gateway(server, root, env, port, "gateway-first") as rpc:
+            identity = await rpc.result("users.me")
+            seeded = await rpc.result("chat.send", {"message": "QA original context", "channel": "gui:loop-qa"})
+            session = seeded["session_key"]
+
+            async def chat(message):
+                return await rpc.result("chat.send", {"message": message, "session_key": session})
+
+            async def row():
+                return (await rpc.result("loop.wakeup.manage", {"action": "status", "session": session}))["row"]
+
+            await wait_until(read_model(model), lambda requests: any(
+                "QA original context" in json.dumps(messages) for messages in requests
+            ), "Original context never reached the provider")
+            await chat("/loop 2s QA fixed wake")
+            first = await wait_until(row, lambda current: current and current["iterations_used"] >= 1,
+                                     "The fixed wake never acquired an actual run slot")
+            await wait_until(read_model(model), lambda requests: any(
+                "QA original context" in json.dumps(messages) and "QA fixed wake" in json.dumps(messages)
+                for messages in requests
+            ), "No real provider turn inherited the original conversation")
+            present = await rpc.result("loop.list")
+            assert any(item["key"] == first["key"] for item in present["rows"]), present
+
+            principal = await rpc.result("users.create", {"display_name": "Wakeup QA Member", "role": "member"})
+            ticket = await rpc.result("gateway.ticket.create", {"user_id": principal["user"]["user_id"]})
+            async with websockets.connect(f"ws://{HOST}:{port}/ws", proxy=None) as socket:
+                member = Gateway(socket)
+                await member.result("connect", {"client_type": "panel", "bootstrap_ticket": ticket["ticket"],
+                                                "device_id": "qa-loop-member", "device_name": "Loop QA"})
+                visible = await member.result("loop.list")
+                assert all(item["key"] != first["key"] for item in visible["rows"]), visible
+                denied = await member.call("loop.wakeup.manage", {"action": "stop", "session": session})
+                assert "error" in denied, denied
+
+            await rpc.result("loop.wakeup.manage", {"action": "pause", "session": session})
+            paused = await wait_until(row, lambda current: current["status"] == "paused" and not current["cleanup_pending"],
+                                      "The fixed loop never finished pausing")
+            await chat('/cron manage create --name "QA independent Cron" --prompt "QA cron tick" '
+                       '--schedule \'{"type":"every","every_ms":3600000}\'')
+            cron_list = lambda: rpc.result("cron.list")
+            cron = await wait_until(cron_list, lambda result: any(
+                job["name"] == "QA independent Cron" for job in result["jobs"]
+            ), "Slash-created job never reached the Cron RPC projection")
+            job = next(item for item in cron["jobs"] if item["name"] == "QA independent Cron")
+            job_id = job["id"]
+            await chat(f"/cron manage run {job_id}")
+
+            async def history():
+                return (await rpc.result("cron.runs", {"job_id": job_id}))["runs"]
+
+            runs = await wait_until(history, lambda entries: any(entry.get("ended_at") for entry in entries),
+                                    "Manually triggered Cron job never reached history")
+            await wait_until(read_model(model), lambda requests: any(
+                "QA cron tick" in json.dumps(messages) and "QA original context" not in json.dumps(messages)
+                for messages in requests
+            ), "Cron did not use an independent conversation")
+            receipt = {"session": session, "creator": identity["user"]["user_id"], "loop_key": first["key"],
+                       "cron_job": job_id, "cron_runs": runs, "iterations_after_pause": paused["iterations_used"]}
+
+        async with gateway(server, root, env, port, "gateway-restarted") as rpc:
+            async def recovered():
+                return (await rpc.result("loop.wakeup.manage", {"action": "status", "session": session}))["row"]
+
+            restored = await recovered()
+            assert restored["key"] == first["key"] and restored["status"] == "paused", restored
+            assert restored["iterations_used"] == paused["iterations_used"], restored
+            await rpc.result("loop.wakeup.manage", {"action": "resume", "session": session})
+            resumed = await wait_until(recovered, lambda current: current["iterations_used"] > restored["iterations_used"],
+                                       "The persisted loop did not fire after resume")
+            await rpc.result("loop.wakeup.manage", {"action": "stop", "session": session})
+            await wait_until(recovered, lambda current: current["status"] == "stopped" and not current["cleanup_pending"],
+                             "The loop never settled after stop")
+            receipt["iterations_after_resume"] = resumed["iterations_used"]
+
+            team = (await rpc.result("teams.create", {"name": "Wakeup QA", "leader_id": "main"}))["team"]
+            task = (await rpc.result("teams.create_task", {"team_id": team["id"], "subject": "QA settlement"}))["task"]
+            await rpc.result("loop.wakeup.manage", {
+                "action": "start", "session": session, "prompt": "QA task wake",
+                "max_iterations": 1,
+                "trigger": {"kind": "event", "source": "task_settlement", "id": task["id"]},
+            })
+            watching = await recovered()
+            assert watching["iterations_used"] == 0 and watching["key"] != first["key"], watching
+            await rpc.result("teams.update_task", {"task_id": task["id"], "status": "completed", "result": "done"})
+            task_wake = await wait_until(recovered, lambda current: current["iterations_used"] == 1 and not current["cleanup_pending"],
+                                         "A committed task did not yield exactly one settled wakeup")
+            await wait_until(read_model(model), lambda requests: any(
+                "QA original context" in json.dumps(messages) and "QA task wake" in json.dumps(messages)
+                for messages in requests
+            ), "Task settlement did not reach the original conversation")
+            await rpc.result("loop.wakeup.manage", {
+                "action": "start", "session": session, "prompt": "QA terminal snapshot must not wake",
+                "trigger": {"kind": "event", "source": "task_settlement", "id": task["id"]},
+            })
+            await asyncio.sleep(2.0)
+            terminal_snapshot = await recovered()
+            assert terminal_snapshot["iterations_used"] == 0 and not terminal_snapshot["cleanup_pending"], terminal_snapshot
+            await rpc.result("loop.wakeup.manage", {"action": "stop", "session": session})
+            receipt["task_wake"] = task_wake["key"]
+            receipt["terminal_task_snapshot"] = terminal_snapshot["observed_status"]
+
+            await rpc.result("loop.wakeup.manage", {
+                "action": "start", "session": session, "prompt": "QA workflow wake",
+                "trigger": {"kind": "workflow", "team_id": team["id"], "selection": {
+                    "mode": "stages", "objective": "QA single objective", "stages": [
+                        {"agent": "main", "prompt": "QA first workflow stage"},
+                        {"agent": "main", "prompt": "QA second workflow stage"},
+                    ],
+                }},
+            })
+            ordered = await recovered()
+
+            async def workflow_tasks():
+                result = await rpc.result("teams.list_tasks", {"team_id": team["id"]})
+                return [entry for entry in result["tasks"] if entry["id"] != task["id"]]
+
+            stages = await wait_until(workflow_tasks, lambda tasks: len(tasks) == 2,
+                                      "Ordered workflow tasks were not materialized together")
+            lead, tail = sorted(stages, key=lambda entry: len(entry["blocked_by"]))
+            assert lead["blocked_by"] == [] and tail["blocked_by"] == [lead["id"]], stages
+            await wait_until(recovered, lambda current: current["iterations_used"] == 1 and not current["cleanup_pending"],
+                             "Ordered workflow did not settle and wake its conversation", timeout=60)
+            await wait_until(read_model(model), lambda requests: any(
+                "QA original context" in json.dumps(messages) and "QA workflow wake" in json.dumps(messages)
+                for messages in requests
+            ), "Workflow settlement did not reach the original conversation")
+            await rpc.result("loop.wakeup.manage", {"action": "stop", "session": session})
+            receipt["workflow_wake"] = ordered["key"]
+            receipt["ordered_tasks"] = [lead["id"], tail["id"]]
+    return receipt
+
+
+def read_model(model):
+    async def read():
+        return model.requests
+
+    return read
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--server", type=Path, required=True)
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    evidence = args.out.resolve()
+    evidence.mkdir(parents=True, exist_ok=True)
+    root = Path(tempfile.mkdtemp(prefix="aleph-wakeups-qa-", dir=evidence))
+    print(f"Isolated wakeup evidence: {root}", flush=True)
+    receipt = asyncio.run(scenario(args.server.resolve(), root))
+    (root / "report.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    print("PASS real Gateway slash, same-session wake, scope, Cron and restart")
+
+
+if __name__ == "__main__":
+    main()
