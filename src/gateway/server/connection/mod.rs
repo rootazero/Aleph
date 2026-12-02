@@ -153,25 +153,6 @@ pub(super) const V1_METHODS: &[&str] = &[
     "behavior_config.update",
     "execution_config.get",
     "execution_config.update",
-    "mcp_config.list",
-    "mcp_config.get",
-    "mcp_config.create",
-    "mcp_config.update",
-    "mcp_config.delete",
-    "workspace.list",
-    "workspace.get",
-    "workspace.create",
-    "workspace.update",
-    "workspace.archive",
-    "workspace.unarchive",
-    "browser_config.get",
-    "browser_config.update",
-    "environments.list",
-    "cluster.enroll",
-    "cluster.deregister",
-    "general_config.get",
-    "general_config.update",
-    "config.reload",
     "providers.catalog",
     "providers.list",
     "providers.get",
@@ -187,13 +168,13 @@ pub(super) const V1_METHODS: &[&str] = &[
     "skills.status",
     "skills.update",
     "teams.list",
+    "teams.chat.history",
+    "teams.chat.send",
+    "teams.chat.cancel",
     "teams.usage",
     "teams.get",
     "teams.rename",
     "teams.list_tasks",
-    "teams.chat.history",
-    "teams.chat.send",
-    "teams.chat.cancel",
     "teams.create_task",
     "teams.task.pause",
     "teams.task.resume",
@@ -220,6 +201,56 @@ pub(super) const V1_METHODS: &[&str] = &[
     "extensions.install",
     "extensions.toggle",
     "extensions.uninstall",
+    "browser_config.get",
+    "browser_config.update",
+    "environments.list",
+    "cluster.enroll",
+    "cluster.deregister",
+    "general_config.get",
+    "general_config.update",
+    "config.reload",
+    "generation_config.get",
+    "generation_config.update",
+    "generation_providers.list",
+    "generation_providers.list_presets",
+    "generation_providers.get",
+    "generation_providers.create",
+    "generation_providers.update",
+    "generation_providers.delete",
+    "generation_providers.setDefault",
+    "generation_providers.test",
+    "generation_providers.voices",
+    "rerank_config.get",
+    "rerank_config.update",
+    "rerank_config.test",
+    "search_config.get",
+    "search_config.update",
+    "search_config.test",
+    "search_config.deleteBackend",
+    "fetch_config.get",
+    "fetch_config.update",
+    "fetch_config.test",
+    "mcp_config.list",
+    "mcp_config.get",
+    "mcp_config.create",
+    "mcp_config.update",
+    "mcp_config.delete",
+    "channels.list",
+    "channel.create",
+    "channel.start",
+    "channel.stop",
+    "channel.delete",
+    "channel.pairing.list",
+    "channel.pairing.approved",
+    "channel.pairing.approve",
+    "channel.pairing.reject",
+    "channel.pairing.revoke",
+    "acp.list",
+    "acp.get",
+    "acp.create",
+    "acp.update",
+    "acp.delete",
+    "acp.test",
     "plugins.list",
     "plugins.enable",
     "plugins.disable",
@@ -247,6 +278,12 @@ pub(super) const V1_METHODS: &[&str] = &[
     "projects.create",
     "projects.workspace.list",
     "projects.workspace.read",
+    "workspace.list",
+    "workspace.get",
+    "workspace.create",
+    "workspace.update",
+    "workspace.archive",
+    "workspace.unarchive",
     aleph_protocol::panel::PANEL_UI_CAPABILITY_SNAPSHOT_METHOD,
     aleph_protocol::panel::PANEL_MODULE_CHUNK_METHOD,
     aleph_protocol::memory_graph::GRAPH_QUERY_METHOD,
@@ -261,35 +298,15 @@ pub(super) const V1_METHODS: &[&str] = &[
     "canvas.create",
     "canvas.apply",
     "chat.models.list",
-    "config.get_tool_permissions",
-    "generation_config.get",
-    "generation_config.update",
-    "generation_providers.list",
-    "generation_providers.list_presets",
-    "generation_providers.get",
-    "generation_providers.create",
-    "generation_providers.update",
-    "generation_providers.delete",
-    "generation_providers.setDefault",
-    "generation_providers.test",
-    "generation_providers.voices",
-    "rerank_config.get",
-    "rerank_config.update",
-    "rerank_config.test",
-    "search_config.get",
-    "search_config.update",
-    "search_config.test",
-    "search_config.deleteBackend",
-    "fetch_config.get",
-    "fetch_config.update",
-    "fetch_config.test",
-    "acp.list",
-    "acp.get",
-    "acp.create",
-    "acp.update",
-    "acp.delete",
-    "acp.test",
+    "security_config.get",
+    "security_config.update",
+    "gateway.devices.list",
+    "gateway.devices.revoke",
+    "gateway.token.current",
+    "gateway.token.rotate",
+    "gateway.ticket.create",
     "agents.tools_schema",
+    "config.get_tool_permissions",
     "config.update_tool_permissions",
     "sessions.patch",
     "chat.send",
@@ -322,12 +339,17 @@ fn v1_request_mounted(request: &crate::gateway::protocol::JsonRpcRequest) -> boo
 
     match request.method.as_str() {
         "config.get" => request.params.as_ref().is_some_and(|params| {
-            params.get("section").and_then(Value::as_str) == Some("acp")
+            matches!(params.get("section").and_then(Value::as_str), Some("acp" | "channels"))
         }),
         "config.patch" => request.params.as_ref().is_some_and(|params| {
             let Some(path) = params.get("path").and_then(Value::as_str) else { return false };
             let Some(patch) = params.get("patch").and_then(Value::as_object) else { return false };
-            path == "acp" && patch.len() == 1 && patch.get("enabled").is_some_and(Value::is_boolean)
+            if path == "acp" {
+                return patch.len() == 1 && patch.get("enabled").is_some_and(Value::is_boolean);
+            }
+            path.strip_prefix("channels.").is_some_and(|id| !id.is_empty() && !id.contains('.'))
+                && !patch.is_empty()
+                && patch.keys().all(|key| key != "type" && !key.starts_with("has_"))
         }),
         method => v1_mounted(method),
     }
@@ -347,7 +369,12 @@ fn v1_config_requests_are_scoped_to_panel_settings() {
     assert!(!mounted("config.patch", Some(json!({"path": "acp.adapters", "patch": {"enabled": false}}))));
     assert!(!mounted("config.patch", Some(json!({"path": "acp", "patch": {"enabled": false, "adapters": {}}}))));
     assert!(!mounted("config.patch", Some(json!({"path": "acp", "patch": {"enabled": "false"}}))));
-    assert!(!mounted("config.get", Some(json!({"section": "channels"}))));
+    assert!(mounted("config.get", Some(json!({"section": "channels"}))));
+    assert!(mounted("config.patch", Some(json!({"path": "channels.fixture", "patch": {"enabled": false}}))));
+    for path in ["channels", "channels.", "channels.fixture.child", "gateway"] {
+        assert!(!mounted("config.patch", Some(json!({"path": path, "patch": {"enabled": false}}))));
+    }
+    assert!(!mounted("config.patch", Some(json!({"path": "channels.fixture", "patch": {"type": "telegram"}}))));
 }
 
 /// The optional `system.hello` features both v1 entries implement. Granted
@@ -384,9 +411,9 @@ pub(super) const V1_EVENT_TOPICS: &[&str] = &[
     "cron.job.changed",
     aleph_protocol::subagent_tree::TOPIC,
     aleph_protocol::chat_transcript::CHAT_TOOL_TOPIC,
-    "connection.warning",
     aleph_protocol::pty::PTY_SCREEN_TOPIC,
     aleph_protocol::pty::PTY_EXIT_TOPIC,
+    "connection.warning",
 ];
 
 fn visibility_payload<'a>(

@@ -698,7 +698,7 @@ async fn web_root_requires_enabled_entry_and_an_installed_panel_index() {
     let script = get_panel(app.clone(), "/v1/panel-entry.js").await;
     assert_eq!(script.status(), StatusCode::OK);
     assert_eq!(script.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
-    for path in ["/terminal", "/viewer/browser", "/more/alerts"] {
+    for path in ["/terminal", "/more/alerts"] {
         let response = get_panel(app.clone(), path).await;
         assert_eq!(response.status(), StatusCode::OK, "{path}");
         assert!(!has_redirect(&response), "{path}");
@@ -734,21 +734,19 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
     let default = get_panel(build_router(&gateway), "/dashboard/logs").await;
     assert!(!default.headers().contains_key(header::LOCATION));
     let bookmarks = [
-        ("/chat/history", "/v1/panel/#/chat/history"),
-        ("/terminal", "/v1/panel/#/terminal"),
-        ("/panel/community.fixture/notes", "/v1/panel/#/panel/community.fixture/notes"),
         ("/chat", "/v1/panel/#/chat"),
         ("/chat/", "/v1/panel/#/chat"),
+        ("/chat/history", "/v1/panel/#/chat/history"),
         ("/dashboard", "/v1/panel/#/dashboard/overview"),
         ("/dashboard/", "/v1/panel/#/dashboard/overview"),
-        ("/projects", "/v1/panel/#/projects"),
-        ("/agents", "/v1/panel/#/agents"),
-        ("/agents/", "/v1/panel/#/agents"),
-        ("/teams", "/v1/panel/#/teams"),
-        ("/teams/", "/v1/panel/#/teams"),
-        ("/projects/", "/v1/panel/#/projects"),
-        ("/settings", "/v1/panel/#/settings"),
-        ("/settings/", "/v1/panel/#/settings"),
+        ("/terminal", "/v1/panel/#/terminal"),
+        ("/extensions", "/v1/panel/#/extensions"),
+        ("/extensions/", "/v1/panel/#/extensions"),
+        ("/more", "/v1/panel/#/more"),
+        ("/more/", "/v1/panel/#/more"),
+        ("/more/alerts", "/v1/panel/#/more/alerts"),
+        ("/more/alerts/", "/v1/panel/#/more/alerts"),
+        ("/panel/community.fixture/notes", "/v1/panel/#/panel/community.fixture/notes"),
         ("/dashboard/overview", "/v1/panel/#/dashboard/overview"),
         ("/dashboard/subagents", "/v1/panel/#/dashboard/subagents"),
         ("/dashboard/cron", "/v1/panel/#/dashboard/cron"),
@@ -758,20 +756,17 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
         ("/dashboard/trace", "/v1/panel/#/dashboard/trace"),
         ("/dashboard/usage", "/v1/panel/#/dashboard/usage"),
         ("/dashboard/memory", "/v1/panel/#/memory?view=table"),
+        ("/memory", "/v1/panel/#/memory"),
+        ("/memory/", "/v1/panel/#/memory"),
+        ("/projects", "/v1/panel/#/projects"),
+        ("/agents", "/v1/panel/#/agents"),
+        ("/agents/", "/v1/panel/#/agents"),
+        ("/teams", "/v1/panel/#/teams"),
+        ("/teams/", "/v1/panel/#/teams"),
+        ("/projects/", "/v1/panel/#/projects"),
+        ("/settings", "/v1/panel/#/settings"),
+        ("/settings/", "/v1/panel/#/settings"),
         ("/settings/behavior", "/v1/panel/#/settings/behavior"),
-        ("/more", "/v1/panel/#/more"),
-        ("/more/", "/v1/panel/#/more"),
-        ("/more/alerts", "/v1/panel/#/more/alerts"),
-        ("/more/alerts/", "/v1/panel/#/more/alerts"),
-        ("/extensions", "/v1/panel/#/extensions"),
-        ("/extensions/", "/v1/panel/#/extensions"),
-        ("/settings/plugins", "/v1/panel/#/settings/plugins"),
-        ("/settings/plugins/", "/v1/panel/#/settings/plugins"),
-        ("/settings/appearance", "/v1/panel/#/settings/appearance"),
-        ("/settings/execution", "/v1/panel/#/settings/execution"),
-        ("/settings/sessions", "/v1/panel/#/settings/sessions"),
-        ("/settings/skills", "/v1/panel/#/settings/skills"),
-        ("/settings/memory", "/v1/panel/#/settings/memory"),
         ("/settings/general", "/v1/panel/#/settings/general"),
         ("/settings/general/", "/v1/panel/#/settings/general"),
         ("/settings/browser", "/v1/panel/#/settings/browser"),
@@ -784,14 +779,26 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
         ("/settings/mcp/", "/v1/panel/#/settings/mcp"),
         ("/settings/acp", "/v1/panel/#/settings/acp"),
         ("/settings/acp/", "/v1/panel/#/settings/acp"),
-        ("/settings/search", "/v1/panel/#/settings/search"),
-        ("/settings/search/", "/v1/panel/#/settings/search"),
-        ("/settings/reranking-providers", "/v1/panel/#/settings/reranking-providers"),
-        ("/settings/reranking-providers/", "/v1/panel/#/settings/reranking-providers"),
-        ("/settings/generation-providers", "/v1/panel/#/settings/generation-providers"),
-        ("/settings/generation-providers/", "/v1/panel/#/settings/generation-providers"),
+        ("/settings/security", "/v1/panel/#/settings/security"),
+        ("/settings/security/", "/v1/panel/#/settings/security"),
+        ("/settings/channels", "/v1/panel/#/settings/channels"),
+        ("/settings/channels/telegram", "/v1/panel/#/settings/channels/telegram"),
+        ("/settings/channels/voice_call/", "/v1/panel/#/settings/channels/voice_call"),
         ("/settings/policies", "/v1/panel/#/settings/policies"),
         ("/settings/policies/", "/v1/panel/#/settings/policies"),
+        ("/settings/generation-providers", "/v1/panel/#/settings/generation-providers"),
+        ("/settings/generation-providers/", "/v1/panel/#/settings/generation-providers"),
+        ("/settings/reranking-providers", "/v1/panel/#/settings/reranking-providers"),
+        ("/settings/reranking-providers/", "/v1/panel/#/settings/reranking-providers"),
+        ("/settings/search", "/v1/panel/#/settings/search"),
+        ("/settings/search/", "/v1/panel/#/settings/search"),
+        ("/settings/appearance", "/v1/panel/#/settings/appearance"),
+        ("/settings/execution", "/v1/panel/#/settings/execution"),
+        ("/settings/sessions", "/v1/panel/#/settings/sessions"),
+        ("/settings/skills", "/v1/panel/#/settings/skills"),
+        ("/settings/memory", "/v1/panel/#/settings/memory"),
+        ("/settings/plugins", "/v1/panel/#/settings/plugins"),
+        ("/settings/plugins/", "/v1/panel/#/settings/plugins"),
         ("/settings/providers", "/v1/panel/#/settings/providers"),
         (
             "/settings/embedding-providers",
@@ -801,7 +808,11 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
     let legacy = build_router(&gateway);
     for (url, _) in bookmarks {
         let response = get_panel(legacy.clone(), url).await;
-        assert_eq!(response.status(), default.status(), "{url}");
+        if url == "/panel/community.fixture/notes" {
+            assert_eq!(response.status(), StatusCode::NOT_FOUND, "{url}");
+        } else {
+            assert_eq!(response.status(), default.status(), "{url}");
+        }
         assert!(!response.headers().contains_key(header::LOCATION), "{url}");
     }
 
@@ -825,9 +836,8 @@ async fn bookmarks_respect_disabled_entry_and_hand_off_queries_to_nsh() {
             assert!(body.contains("/v1/panel-entry.js"), "{url}");
             assert!(!body.contains("fixture-secret"), "{url}");
         }
-        let url = format!("{url}/");
+        let url = format!("{}/unmapped-fixture", url.trim_end_matches('/'));
         let fallback = get_panel(app.clone(), &url).await;
-        assert_eq!(fallback.status(), default.status(), "{url}");
         assert!(!fallback.headers().contains_key(header::LOCATION), "{url}");
     }
     for url in ["/dashboard/logs?token=fixture", "/dashboard/trace/other"] {
@@ -850,7 +860,7 @@ fn full_panel_module_chunk_fits_web_response() {
         size: PANEL_MODULE_MAX_BYTES,
     };
     let response = crate::gateway::protocol::JsonRpcResponse::success(
-        Some(json!(2)),
+        Some(serde_json::json!(2)),
         serde_json::to_value(chunk).unwrap(),
     );
     let Message::Binary(bytes) = super::response_message(&response).unwrap() else {

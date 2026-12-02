@@ -454,6 +454,50 @@ pub struct PanelModel;
 
 #[module]
 impl PanelModel {
+    /// Decode the canonical paired-device roster before rendering any row.
+    pub fn paired_devices(result: JsonValue) -> Option<JsonValue> {
+        let roster = serde_json::from_value::<aleph_protocol::devices::PairedDeviceList>(result).ok()?;
+        Some(serde_json::Value::Array(roster.devices.iter().map(|device| serde_json::json!({
+            "device_id": device.device_id,
+            "device_name": device.device_name,
+            "connected": device.connected,
+            "last_seen_at": device.last_seen_at,
+            "connected_since": device.connected_since,
+            "owner": device.owner_label(),
+        })).collect()))
+    }
+
+    /// Driver spellings accepted by the Gateway Browser settings handler.
+    pub fn browser_drivers() -> Vec<String> {
+        aleph_protocol::browser::BROWSER_DRIVER_WIRE.map(str::to_owned).to_vec()
+    }
+
+    /// Metadata for the shared messaging channel forms.
+    pub fn channel_settings() -> JsonValue {
+        use shared_ui_logic::channels::{ALL_CHANNELS, FieldKind};
+
+        let platforms: Vec<_> = ALL_CHANNELS.iter().map(|channel| {
+            let fields: Vec<_> = channel.fields.iter().map(|field| {
+                let (kind, min, max) = match field.kind {
+                    FieldKind::Text => ("text", None, None),
+                    FieldKind::Secret => ("secret", None, None),
+                    FieldKind::Url => ("url", None, None),
+                    FieldKind::Number { min, max } => ("number", Some(min), Some(max)),
+                    FieldKind::Toggle => ("toggle", None, None),
+                    FieldKind::TagList => ("tags", None, None),
+                    FieldKind::Select => ("select", None, None),
+                };
+                json!({"key": field.key, "label": field.label, "kind": kind,
+                    "placeholder": field.placeholder, "help": field.help,
+                    "required": field.required, "default_value": field.default_value,
+                    "options": field.options, "min": min, "max": max})
+            }).collect();
+            json!({"id": channel.id, "name": channel.name,
+                "description": channel.description, "fields": fields})
+        }).collect();
+        json!(platforms)
+    }
+
     /// Configurable reranking providers published by the shared UI.
     pub fn reranking_presets() -> JsonValue {
         json!(shared_ui_logic::reranking::RERANK_PRESETS
@@ -478,11 +522,6 @@ impl PanelModel {
             }))
             .collect();
         json!(rows)
-    }
-
-    /// Driver spellings accepted by the Gateway Browser settings handler.
-    pub fn browser_drivers() -> Vec<String> {
-        aleph_protocol::browser::BROWSER_DRIVER_WIRE.map(str::to_owned).to_vec()
     }
 
     /// Runtime dependencies associated with a configured browser driver.

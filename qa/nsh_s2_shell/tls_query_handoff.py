@@ -72,6 +72,9 @@ def main():
     scenarios.add_argument('--reranking-settings', action='store_true')
     scenarios.add_argument('--generation-settings', action='store_true')
     scenarios.add_argument('--policies', action='store_true')
+    scenarios.add_argument('--security-settings', action='store_true')
+    scenarios.add_argument('--channels-settings', action='store_true')
+    scenarios.add_argument('--bookmark-inventory', action='store_true')
     scenarios.add_argument('--primary-bookmark',
                            choices=('/agents/', '/chat/', '/dashboard/', '/projects/', '/settings/', '/teams/'))
     args = parser.parse_args()
@@ -87,21 +90,30 @@ def main():
         env = dict(os.environ, HOME=str(home), ALEPH_HOME=str(aleph), NO_PROXY='localhost,127.0.0.1')
         port = fixture_port()
         write_config(aleph, port, web, reverse_proxy=args.transport == 'proxy',
+                     memory_enabled=args.bookmark_inventory,
+                     cron_enabled=args.bookmark_inventory,
                      preview_bookmarks=bool(args.dashboard_bookmarks or args.phone_alerts
                                             or args.primary_bookmark or args.general_settings
                                             or args.network_settings or args.browser_settings
                                             or args.workspace_settings or args.mcp_settings
                                             or args.acp_settings or args.search_settings
-                                            or args.reranking_settings or args.generation_settings or args.policies))
+                                            or args.reranking_settings or args.generation_settings or args.policies
+                                            or args.security_settings or args.channels_settings
+                                            or args.bookmark_inventory))
         config = aleph / 'config.toml'
         if not args.external_assets:
             config.write_text(''.join(line for line in config.read_text().splitlines(keepends=True)
                                       if not line.startswith('panel_web_dir =')))
         if args.general_settings:
             config.write_text(config.read_text() + '\n[general]\nlanguage = "en"\n')
-        if args.acp_settings:
+        if args.acp_settings or args.bookmark_inventory:
             config.write_text(config.read_text().replace('[acp]\nenabled = false',
                                                          '[acp]\nenabled = true', 1))
+        if args.bookmark_inventory:
+            # Each original URL starts a new document, then repeats the handshake on reload.
+            config.write_text(config.read_text().replace('[gateway]\n', '[gateway]\npanel_web_root = true\n', 1)
+                              + '\n[gateway.rate_limit.auth]\nmax_requests = 256\n'
+                              + '[gateway.rate_limit.rpc_default]\nmax_requests = 1024\n')
         with (out / 'gateway.log').open('w') as log:
             gateway = Gateway(server, root, env, port, log)
             proxy = None
@@ -140,10 +152,13 @@ def main():
                     'rerankingUrl': provider_url if args.reranking_settings else None,
                     'generationUrl': provider_url if args.generation_settings else None,
                     'policies': args.policies,
+                    'security': args.security_settings,
+                    'channels': args.channels_settings,
+                    'bookmarkInventory': args.bookmark_inventory,
                     'primaryBookmark': args.primary_bookmark,
                 }
                 subprocess.run(['node', str(Path(__file__).with_suffix('.cjs'))], input=json.dumps(fixture),
-                               text=True, check=True, timeout=100)
+                               text=True, check=True, timeout=720 if args.bookmark_inventory else 100)
                 if args.general_settings or args.browser_settings:
                     with config.open('rb') as saved:
                         general = tomllib.load(saved)['general']
@@ -175,6 +190,10 @@ def main():
                         persisted_policies = tomllib.load(saved)['policies']
                     assert persisted_policies['tool_permissions']['default'] == 'ask'
                     assert persisted_policies['mode'] == 'chat'
+                if args.security_settings:
+                    with config.open('rb') as saved:
+                        persisted_security = tomllib.load(saved)
+                    assert persisted_security['ssrf']['max_redirects'] == 6
             finally:
                 if proxy is not None:
                     proxy_exit = stop(proxy)

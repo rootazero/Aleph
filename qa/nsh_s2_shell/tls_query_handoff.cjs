@@ -75,6 +75,116 @@ async function verifyDashboardBookmarks(page) {
   return results;
 }
 
+const BOOKMARK_READS = new Map([
+  ['#/agents', 'agents.list'],
+  ['#/chat/history', 'sessions.list'],
+  ['#/dashboard/cron', 'cron.list'],
+  ['#/dashboard/logs', 'daemon.logs'],
+  ['#/dashboard/overview', 'health'],
+  ['#/dashboard/subagents', 'subagent.tree'],
+  ['#/extensions', 'extensions.installed'],
+  ['#/projects', 'projects.list'],
+  ['#/settings/acp', 'config.get:acp'],
+  ['#/settings/behavior', 'behavior_config.get'],
+  ['#/settings/browser', 'browser_config.get'],
+  ['#/settings/channels', 'config.get:channels'],
+  ['#/settings/channels/discord', 'config.get:channels'],
+  ['#/settings/channels/voice_call', 'config.get:channels'],
+  ['#/settings/embedding-providers', 'embedding_providers.list'],
+  ['#/settings/execution', 'execution_config.get'],
+  ['#/settings/general', 'general_config.get'],
+  ['#/settings/generation-providers', 'generation_providers.list'],
+  ['#/settings/mcp', 'mcp_config.list'],
+  ['#/settings/memory', 'memory_config.summary'],
+  ['#/settings/plugins', 'plugins.list'],
+  ['#/settings/policies', 'config.get_tool_permissions'],
+  ['#/settings/providers', 'providers.list'],
+  ['#/settings/reranking-providers', 'rerank_config.get'],
+  ['#/settings/search', 'search_config.get'],
+  ['#/settings/security', 'security_config.get'],
+  ['#/settings/workspaces', 'workspace.list'],
+  ['#/teams', 'teams.list'],
+  ['#/terminal', 'pty.list'],
+]);
+
+const BOOKMARK_READ_ACTIONS = new Map([
+  ['#/settings/behavior', 'Configure reply delivery'],
+  ['#/settings/browser', 'Load browser settings'],
+  ['#/settings/embedding-providers', 'Open embedding providers'],
+  ['#/settings/execution', 'Configure execution limits'],
+  ['#/settings/memory', 'Open Gateway memory settings'],
+  ['#/settings/providers', 'Open model providers'],
+]);
+
+async function verifyBookmarkInventory(context) {
+  const bookmarks = JSON.parse(fs.readFileSync(path.join(__dirname, 'bookmark_inventory.json')));
+  const receipts = [];
+  for (const [route, hash] of Object.entries(bookmarks)) {
+    const page = await context.newPage();
+    const assets = [];
+    const errors = [];
+    const observedReads = new Set();
+    const expectedRead = BOOKMARK_READS.get(hash);
+    let successfulSnapshots = 0;
+    page.on('pageerror', error => errors.push(String(error)));
+    page.on('request', request => {
+      const url = new URL(request.url());
+      if (/aleph_panel|leptos|panel_loader\.js|trunk/i.test(url.pathname)) assets.push(url.pathname);
+    });
+    page.on('websocket', socket => {
+      if (new URL(socket.url()).pathname !== '/v1/ws') return;
+      const reads = new Map();
+      socket.on('framesent', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const call = JSON.parse(payload.subarray(4));
+        const method = call.method === 'config.get' ? `config.get:${call.params?.section}` : call.method;
+        if (method === 'panel.capabilities.snapshot' || method === expectedRead) reads.set(call.id, method);
+      });
+      socket.on('framereceived', ({ payload }) => {
+        if (!Buffer.isBuffer(payload)) return;
+        const reply = JSON.parse(payload.subarray(4));
+        const method = reads.get(reply.id);
+        reads.delete(reply.id);
+        if (!method || Object.hasOwn(reply, 'error') || !Object.hasOwn(reply, 'result')) return;
+        if (method === 'panel.capabilities.snapshot') successfulSnapshots++;
+        else observedReads.add(socket);
+      });
+    });
+    try {
+      const engine = page.waitForResponse(response => response.ok() &&
+        /^\/v1\/panel\/nsh\..+\.wasm$/.test(new URL(response.url()).pathname), { timeout: 12000 });
+      // Handling the independent timeout here preserves the navigation failure that triggered it.
+      engine.catch(() => {});
+      const response = await page.goto(`${fixture.origin}${route}`);
+      assert.equal(response.status(), 200);
+      await page.waitForURL(`${fixture.origin}/v1/panel/${hash}`, { timeout: 10000 });
+      const wasm = await engine;
+      assert.match(wasm.headers()['content-type'], /^application\/wasm/);
+      const readAction = BOOKMARK_READ_ACTIONS.get(hash);
+      const openRead = () => readAction
+        ? page.getByRole('button', { name: readAction, exact: true }).click({ timeout: 12000 })
+        : Promise.resolve();
+      await expect.poll(() => successfulSnapshots, { timeout: 12000 }).toBe(1);
+      await openRead();
+      if (expectedRead) await expect.poll(() => observedReads.size, { timeout: 12000 }).toBe(1);
+      await page.reload();
+      await expect.poll(() => successfulSnapshots, { timeout: 12000 }).toBe(2);
+      await openRead();
+      if (expectedRead) await expect.poll(() => observedReads.size, { timeout: 12000 }).toBe(2);
+      assert.deepEqual(assets, []);
+      assert.deepEqual(errors, []);
+      receipts.push({ route, hash, successfulSnapshots, expectedRead, successfulReadConnections: observedReads.size, legacyAssets: 0 });
+    } catch (error) {
+      receipts.push({ route, hash, actual: page.url(), successfulSnapshots, expectedRead, successfulReadConnections: observedReads.size, assets, errors, failure: String(error) });
+    } finally {
+      await page.close();
+    }
+  }
+  fs.writeFileSync(path.join(fixture.out, 'inventory.json'), JSON.stringify(receipts, null, 2));
+  assert.deepEqual(receipts.filter(receipt => receipt.failure).map(({ route, failure }) => ({ route, failure })), []);
+  return { bookmarks: receipts.length, legacyAssets: 0 };
+}
+
 async function verifyPrimaryBookmark(page, route) {
   const definitions = {
     '/agents/': ["#/agents", () => page.getByRole('button', { name: 'Refresh agents', exact: true }), 'agents.list'],
@@ -642,6 +752,110 @@ async function verifyPolicies(page, browser, options) {
   return { route, defaultPermission: 'ask', mode: 'chat', fullCancelled: true, memberReadOnly: true, legacyAssets: 0 };
 }
 
+async function verifyChannels(page, browser, options) {
+  const route = '/settings/channels/webhook/';
+  const canonical = `${fixture.origin}/v1/panel/#/settings/channels/webhook`;
+  const failures = [];
+  const legacyAssets = [];
+  page.on('pageerror', error => failures.push(String(error)));
+  page.on('request', request => {
+    if (/aleph_panel(?:_bg)?\.(?:wasm|js)|panel_loader\.js/.test(request.url())) legacyAssets.push(request.url());
+  });
+  await page.goto(`${fixture.origin}${route}`);
+  await page.waitForURL(canonical);
+  await expect(page.getByText('Channels loaded.')).toBeVisible();
+  await expect(page.getByRole('heading', {name: 'Webhook', exact: true})).toBeVisible();
+  await page.getByLabel('Channel ID', {exact: true}).fill('nsh-webhook-fixture');
+  await page.getByText('Create channel', {exact: true}).click();
+  await expect(page.getByRole('heading', {name: 'nsh-webhook-fixture', exact: true})).toBeVisible();
+  const secret = page.locator('input[aria-label="Secret"]');
+  await secret.fill('isolated-nsh-secret');
+  const callback = page.locator('input[aria-label="Callback URL"]');
+  await callback.fill('https://example.invalid/nsh-channel');
+  await page.getByText('Save channel settings', {exact: true}).click();
+  await expect(page.getByText('Channel change read back from Core.')).toBeVisible();
+  await expect(secret).toHaveValue('');
+  await page.reload();
+  await expect(page.getByText('Channels loaded.')).toBeVisible();
+  await page.getByText(/^nsh-webhook-fixture · /).click();
+  await expect(callback).toHaveValue('https://example.invalid/nsh-channel');
+  await expect(page.getByText('Sender pairing', {exact: true})).toBeVisible();
+  await page.getByText('Delete channel', {exact: true}).click();
+  await page.getByText('Cancel', {exact: true}).click();
+  await expect(page.getByText(/^nsh-webhook-fixture · /)).toBeVisible();
+  await page.getByText('Delete channel', {exact: true}).click();
+  await page.getByText('Confirm delete channel', {exact: true}).click();
+  await expect(page.getByText(/^nsh-webhook-fixture · /)).toHaveCount(0);
+  assert.deepEqual(failures, []);
+  assert.deepEqual(legacyAssets, []);
+  return { route, created: true, updated: true, deleted: true, pairingRoster: true, legacyAssets: legacyAssets.length };
+}
+
+async function verifySecurity(page, browser, options) {
+  const route = '/settings/security/';
+  const canonical = `${fixture.origin}/v1/panel/#/settings/security`;
+  const assets = [];
+  const mintedTickets = [];
+  page.on('request', request => assets.push(new URL(request.url()).pathname));
+  page.on('websocket', socket => {
+    if (new URL(socket.url()).pathname !== '/v1/ws') return;
+    const pending = new Set();
+    socket.on('framesent', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const call = JSON.parse(payload.subarray(4));
+      if (call.method === 'gateway.ticket.create') pending.add(call.id);
+    });
+    socket.on('framereceived', ({ payload }) => {
+      if (!Buffer.isBuffer(payload)) return;
+      const reply = JSON.parse(payload.subarray(4));
+      if (pending.delete(reply.id) && typeof reply.result?.ticket === 'string') {
+        mintedTickets.push(reply.result.ticket);
+      }
+    });
+  });
+  await page.goto(`${fixture.origin}${route}`);
+  await page.waitForURL(canonical);
+  const button = name => page.getByRole('button', { name, exact: true });
+  const redirects = page.getByRole('textbox', { name: 'Maximum redirects', exact: true });
+  await redirects.fill('256');
+  await button('Save security settings').click();
+  await expect(page.getByText('Maximum redirects must be a whole number from 0 to 255.')).toBeVisible();
+  await redirects.fill('6');
+  await button('Save security settings').click();
+  await expect(page.getByText(/^Security settings saved\./)).toBeVisible();
+  await page.reload();
+  await expect(redirects).toHaveValue('6');
+  await button('Rotate Gateway token').click();
+  await expect(button('Confirm credential change')).toBeVisible();
+  await button('Cancel credential change').click();
+  await expect(button('Confirm credential change')).toHaveCount(0);
+  await page.getByRole('textbox', { name: 'Pairing user ID', exact: true }).fill('u-legacy-bookmark-fixture');
+  await button('Create pairing ticket').click();
+  await expect.poll(() => mintedTickets.length).toBe(1);
+  const [ticket] = mintedTickets;
+  assert(/^[\da-f-]{36}$/i.test(ticket.slice('aleph-bt-'.length)) && ticket.startsWith('aleph-bt-'),
+    'Core returned an unexpected pairing ticket format');
+  const code = page.getByText(ticket, { exact: true });
+  await expect(code).toBeVisible();
+  const memberContext = await browser.newContext(options);
+  try {
+    const member = await openBookmark(memberContext, ticket);
+    assert.equal(member.status, 204);
+    await member.page.goto(`${fixture.origin}${route}`);
+    await member.page.waitForURL(canonical);
+    await expect(member.page.getByRole('button', { name: 'Refresh security settings' })).toBeEnabled();
+    await expect(member.page.getByRole('button', { name: 'Save security settings' })).toHaveCount(0);
+    await expect(member.page.getByRole('button', { name: 'Create pairing ticket' })).toHaveCount(0);
+  } finally {
+    await memberContext.close();
+  }
+  await button('Hide pairing ticket').click();
+  await expect(code).toHaveCount(0);
+  assert(assets.some(path => /^\/v1\/panel\/nsh\..+\.wasm$/.test(path)));
+  assert(!assets.some(path => /aleph_panel|leptos|trunk/i.test(path)));
+  return { route, redirects: 6, rotationCancelled: true, boundInviteRedeemed: true, memberReadOnly: true, legacyAssets: 0 };
+}
+
 async function verifyPhoneAlerts(page) {
   const legacy = [];
   const pending = [];
@@ -720,10 +934,11 @@ async function verifyPhoneAlerts(page) {
       }, null, 2));
       return;
     }
-    if (fixture.primaryBookmark || fixture.phoneAlerts || fixture.generalSettings || fixture.networkSettings || fixture.browserSettings || fixture.workspaceSettings || fixture.mcpSettings || fixture.acpSettings || fixture.searchSettings || fixture.rerankingUrl || fixture.generationUrl || fixture.policies) {
+    if (fixture.primaryBookmark || fixture.phoneAlerts || fixture.generalSettings || fixture.networkSettings || fixture.browserSettings || fixture.workspaceSettings || fixture.mcpSettings || fixture.acpSettings || fixture.searchSettings || fixture.rerankingUrl || fixture.generationUrl || fixture.policies || fixture.security || fixture.channels || fixture.bookmarkInventory) {
       try {
         let report;
-        if (fixture.primaryBookmark) report = { bookmark: await verifyPrimaryBookmark(first.page, fixture.primaryBookmark) };
+        if (fixture.bookmarkInventory) report = { inventory: await verifyBookmarkInventory(paired) };
+        else if (fixture.primaryBookmark) report = { bookmark: await verifyPrimaryBookmark(first.page, fixture.primaryBookmark) };
         else if (fixture.phoneAlerts) report = { alerts: await verifyPhoneAlerts(first.page) };
         else if (fixture.networkSettings) report = { network: await verifyNetworkSettings(first.page) };
         else if (fixture.browserSettings) report = { browser: await verifyBrowserSettings(first.page) };
@@ -734,6 +949,8 @@ async function verifyPhoneAlerts(page) {
         else if (fixture.rerankingUrl) report = { reranking: await verifyRerankingSettings(first.page, fixture.rerankingUrl) };
         else if (fixture.generationUrl) report = { generation: await verifyGenerationSettings(first.page, fixture.generationUrl) };
         else if (fixture.policies) report = { policies: await verifyPolicies(first.page, browser, options) };
+        else if (fixture.security) report = { security: await verifySecurity(first.page, browser, options) };
+        else if (fixture.channels) report = { channels: await verifyChannels(first.page, browser, options) };
         else report = { general: await verifyGeneralSettings(first.page) };
         fs.writeFileSync(path.join(fixture.out, 'report.json'), JSON.stringify({
           width: fixture.width, transport: fixture.transport, ...report,

@@ -4,10 +4,11 @@ pub mod canvas_ops;
 pub mod connection;
 pub mod markdown_stream;
 pub mod nebula;
-pub mod reranking;
 #[cfg(feature = "panel")]
 pub mod panel;
 pub mod prefs;
+pub mod channels;
+pub mod reranking;
 pub mod safety;
 pub mod state;
 pub mod subagent_tree;
