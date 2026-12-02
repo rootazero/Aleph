@@ -1,5 +1,4 @@
 use std::{
-    collections::HashMap,
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
@@ -18,13 +17,10 @@ use reqwest::{
     header::{self, HeaderMap, HeaderName, HeaderValue},
 };
 use serde_json::Value;
-use tokio::{
-    sync::{Mutex as AsyncMutex, oneshot},
-    task::JoinSet,
-};
+use tokio::{sync::Mutex as AsyncMutex, task::JoinSet};
 use url::Url;
 
-use super::{Events, McpTransport, malformed, result_message};
+use super::{Events, McpTransport, PendingRequests, malformed, result_message};
 use crate::{
     error::{EngineError, Result, mark_dispatched, transport_lost},
     jsonrpc::{JsonRpcNotification, JsonRpcRequest, JsonRpcResponse},
@@ -36,11 +32,12 @@ const VERSION: HeaderName = HeaderName::from_static(modern_headers::HEADER_PROTO
 const HTTP_ACCEPT: &str = "application/json, text/event-stream";
 const SSE: &str = "text/event-stream";
 
-type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
+type ReverseJobs = Arc<Mutex<JoinSet<()>>>;
 
 pub(crate) struct RemoteTransport {
     peer: Arc<Peer>,
     jobs: AsyncMutex<JoinSet<()>>,
+    reverse_jobs: ReverseJobs,
     listener_started: AtomicBool,
 }
 
@@ -52,7 +49,7 @@ struct Peer {
     headers: HeaderMap,
     session: Mutex<Option<HeaderValue>>,
     dialect: Mutex<Option<McpDialect>>,
-    pending: Pending,
+    pending: PendingRequests<Value>,
     legacy: bool,
 }
 
@@ -74,11 +71,12 @@ impl RemoteTransport {
             legacy,
             session: Mutex::new(None),
             dialect: Mutex::new(None),
-            pending: Pending::default(),
+            pending: PendingRequests::default(),
         });
         let remote = Self {
             peer,
             jobs: AsyncMutex::new(JoinSet::new()),
+            reverse_jobs: ReverseJobs::default(),
             listener_started: AtomicBool::new(false),
         };
         if legacy {
@@ -116,6 +114,7 @@ impl RemoteTransport {
 
     async fn spawn_listener(&self, stream: Option<SseReader>) {
         let peer = self.peer.clone();
+        let reverse_jobs = self.reverse_jobs.clone();
         self.jobs.lock().await.spawn(async move {
             let listen = async {
                 let mut stream = match stream {
@@ -134,7 +133,7 @@ impl RemoteTransport {
                 };
                 while let Ok(Some(event)) = stream.next().await {
                     if let Ok(message) = serde_json::from_str(&event.data)
-                        && peer.handle_message(message, None).await.is_err()
+                        && peer.handle_message(message, None, &reverse_jobs).is_err()
                     {
                         break;
                     }
@@ -241,24 +240,41 @@ impl Peer {
             .await
     }
 
-    async fn handle_message(
-        &self,
+    fn handle_message(
+        self: &Arc<Self>,
         message: Value,
         waiting: Option<u64>,
+        reverse_jobs: &ReverseJobs,
     ) -> Result<Option<JsonRpcResponse>> {
+        if message.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+            return Err(malformed());
+        }
         if let Some(method) = message.get("method").and_then(Value::as_str) {
             if message.get("id").is_none() {
                 self.events.notification(method);
             } else {
-                let response = self.events.reply(message).await;
-                let response = serde_json::to_vec(&response).map_err(|_| malformed())?;
-                check_status(&self.post(response, &[], None).await?)?;
+                let mut jobs = reverse_jobs.lock().unwrap();
+                self.pending
+                    .spawn_reverse(&mut jobs, waiting, |associated| {
+                        let peer = self.clone();
+                        async move {
+                            let result = async {
+                                let response = peer.events.reply(message, associated).await;
+                                let response =
+                                    serde_json::to_vec(&response).map_err(|_| malformed())?;
+                                check_status(&peer.post(response, &[], None).await?)
+                            };
+                            if result.await.is_err() {
+                                peer.events.lost.cancel();
+                            }
+                        }
+                    });
             }
         } else if let Some(id) = message.get("id").and_then(Value::as_u64) {
             if waiting == Some(id) {
                 return result_message(message, id).map(Some);
             }
-            if let Some(sender) = self.pending.lock().unwrap().remove(&id) {
+            if let Some(sender) = self.pending.take(id) {
                 let _ = sender.send(message);
             }
         }
@@ -276,9 +292,7 @@ impl McpTransport for RemoteTransport {
         let peer = &self.peer;
         let id = request.id;
         let body = serde_json::to_vec(request).map_err(|_| malformed())?;
-        let (tx, mut rx) = oneshot::channel();
-        peer.pending.lock().unwrap().insert(id, tx);
-        let _pending = PendingRequest(peer.pending.clone(), id);
+        let (_pending, mut rx) = peer.pending.insert(id);
         let operation = async {
             let mut response = peer.post(body, headers, Some(request)).await?;
             let modern_error = response.status() == StatusCode::BAD_REQUEST
@@ -299,10 +313,16 @@ impl McpTransport for RemoteTransport {
                 *peer.session.lock().unwrap() = Some(session.clone());
             }
             if is_sse(&response) {
+                if modern_error {
+                    return Err(EngineError::Transport(Diagnosis::RemoteError));
+                }
                 let mut stream = SseReader::new(response);
                 while let Some(event) = stream.next().await? {
                     let message = serde_json::from_str(&event.data).map_err(|_| malformed())?;
-                    if let Some(result) = peer.handle_message(message, Some(id)).await? {
+                    if let Some(result) =
+                        peer.handle_message(message, Some(id), &self.reverse_jobs)?
+                    {
+                        peer.pending.take(id);
                         return Ok(result);
                     }
                 }
@@ -324,7 +344,10 @@ impl McpTransport for RemoteTransport {
                 .map_err(|_| malformed())
                 .and_then(|body| result_message(body, id));
             if modern_error && !parsed.as_ref().is_ok_and(|message| message.error.is_some()) {
-                return Err(EngineError::Rejected(Diagnosis::RemoteError));
+                return Err(EngineError::Transport(Diagnosis::RemoteError));
+            }
+            if parsed.is_ok() {
+                peer.pending.take(id);
             }
             parsed
         };
@@ -350,6 +373,8 @@ impl McpTransport for RemoteTransport {
     async fn close(&self) -> Result<()> {
         self.peer.events.lost.cancel();
         self.jobs.lock().await.shutdown().await;
+        let mut reverse_jobs = std::mem::take(&mut *self.reverse_jobs.lock().unwrap());
+        reverse_jobs.shutdown().await;
         let session = self.peer.session.lock().unwrap().is_some();
         if session && !self.peer.legacy {
             let _ = self
@@ -360,19 +385,36 @@ impl McpTransport for RemoteTransport {
         Ok(())
     }
 
+    fn diagnostic_secrets(&self) -> Vec<String> {
+        let session = self.peer.session.lock().unwrap();
+        self.peer
+            .headers
+            .values()
+            .chain(session.iter())
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| {
+                let token = value.split_once(' ').and_then(|(scheme, token)| {
+                    (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("basic"))
+                        .then_some(token)
+                });
+                std::iter::once(value).chain(token)
+            })
+            .map(str::to_owned)
+            .chain(
+                self.peer
+                    .url
+                    .query_pairs()
+                    .map(|(_, value)| value.into_owned()),
+            )
+            .collect()
+    }
+
     fn mirrors_param_headers(&self) -> bool {
         !self.peer.legacy
     }
 
     fn set_dialect(&self, dialect: &McpDialect) {
         *self.peer.dialect.lock().unwrap() = Some(dialect.clone());
-    }
-}
-
-struct PendingRequest(Pending, u64);
-impl Drop for PendingRequest {
-    fn drop(&mut self) {
-        self.0.lock().unwrap().remove(&self.1);
     }
 }
 
@@ -397,10 +439,7 @@ fn check_status(response: &Response) -> Result<()> {
         StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE => Diagnosis::Transient,
         _ => Diagnosis::RemoteError,
     };
-    if status.is_server_error() {
-        return Err(EngineError::Transport(diagnosis));
-    }
-    Err(EngineError::Rejected(diagnosis))
+    Err(EngineError::Transport(diagnosis))
 }
 
 fn endpoint_url(url: &str) -> Result<Url> {
@@ -442,12 +481,21 @@ pub(crate) async fn preflight(
     let private: Vec<_> = request.headers.keys().cloned().collect();
     let response = safe_open(url.as_str(), policy, request, || {}, &private).await;
     match response {
-        Ok(response) if response.status().is_success() && media_type(&response) == "text/html" => {
+        Ok(response)
+            if response.status().is_success()
+                && matches!(
+                    media_type(&response).to_ascii_lowercase().as_str(),
+                    "text/html" | "application/xhtml+xml"
+                ) =>
+        {
             Err(EngineError::Rejected(Diagnosis::PreflightFailed))
         }
-        Err(SsrfError::BlockedAddress(_) | SsrfError::InvalidUrl(_) | SsrfError::NoHost) => {
-            Err(EngineError::Local(Diagnosis::PreflightFailed))
-        }
+        Err(
+            SsrfError::BlockedAddress(_)
+            | SsrfError::InvalidUrl(_)
+            | SsrfError::NoHost
+            | SsrfError::DnsResolutionFailed { .. },
+        ) => Err(EngineError::Local(Diagnosis::PreflightFailed)),
         _ => Ok(()),
     }
 }

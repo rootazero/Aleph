@@ -83,6 +83,7 @@ impl Callbacks {
                     WireFailure::NotDispatched { diagnosis }
                     | WireFailure::Definitive { diagnosis }
                     | WireFailure::OutcomeUnknown { diagnosis } => diagnosis,
+                    WireFailure::ToolError { .. } => Diagnosis::ProtocolError,
                 };
                 EngineError::Local(diagnosis)
             })

@@ -548,7 +548,7 @@ fn transport_and_reverse_credentials_round_trip_but_are_absent_from_diagnostics(
             },
         ),
     ] {
-        let serialized = serde_json::to_value(failure).unwrap();
+        let serialized = serde_json::to_value(&failure).unwrap();
         assert_eq!(serialized["outcome"], outcome);
         assert!(!serialized.to_string().contains(secret));
         assert_eq!(round_trip(&failure), failure);
@@ -563,6 +563,30 @@ fn transport_and_reverse_credentials_round_trip_but_are_absent_from_diagnostics(
         ),
         Err(WireError::InvalidFrame)
     );
+}
+
+#[test]
+fn tool_error_diagnostic_is_redacted_bounded_and_safe_to_format() {
+    let diagnostic = ToolDiagnostic::from_text(
+        [
+            "failure on document",
+            "Bear\u{200b}er sensitive-auth",
+            "echo: configured-secret",
+        ],
+        &["configured-secret"],
+    );
+    let failure = WireFailure::ToolError { diagnostic };
+    assert_eq!(round_trip(&failure), failure);
+    assert_eq!(
+        serde_json::to_value(&failure).unwrap(),
+        json!({
+            "outcome": "tool_error", "diagnostic": "failure on document\n[redacted]\n[redacted]"
+        })
+    );
+    assert!(!format!("{failure:?} {failure}").contains("failure on document"));
+    let oversized =
+        json!({"outcome": "tool_error", "diagnostic": "a".repeat(ToolDiagnostic::MAX_BYTES + 1)});
+    assert!(serde_json::from_value::<WireFailure>(oversized).is_err());
 }
 
 #[test]

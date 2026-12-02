@@ -8,7 +8,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 
 class Peer:
-    def __init__(self):
+    def __init__(self, mode="normal", marker=None):
+        self.mode = mode
+        self.marker = marker
         self.epoch = 1
         self.sampling = False
         self.pending = None
@@ -18,6 +20,13 @@ class Peer:
         ident = message.get('id')
         params = message.get('params', {})
         if method == 'server/discover':
+            if self.mode == 'modern-rediscovery-fails':
+                self.epoch += 1
+                code = -32020 if self.epoch == 2 else -32603
+                return {'jsonrpc': '2.0', 'id': ident, 'error': {'code': code, 'message': 'cannot discover'}}
+            if self.mode == 'modern':
+                return reply(ident, {'supportedVersions': ['2026-07-28'],
+                                     'capabilities': {'tools': {'listChanged': True}}})
             return {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32601, 'message': 'legacy'}}
         if method == 'initialize':
             self.sampling = 'sampling' in params['capabilities']
@@ -26,6 +35,12 @@ class Peer:
                                  'serverInfo': {'name': 'fixture', 'version': '1'},
                                  'instructions': 'Fixture instructions'})
         if method in ('tools/list', 'resources/list', 'resources/templates/list', 'prompts/list'):
+            if method == 'tools/list' and (self.mode == 'pages' or self.epoch == 2 and self.mode == 'refresh-pages'):
+                page = int(params.get('cursor', '1'))
+                if page == 100:
+                    self.refresh_marker()
+                return reply(ident, {'tools': [{'name': f'page-{page}', 'inputSchema': {'type': 'object'}}],
+                                     'nextCursor': str(page + 1)})
             page = 2 if params.get('cursor') == 'next' else 1
             suffix = f'{self.epoch}-{page}'
             item = {'tools/list': ('tools', {'name': 'tool-' + suffix, 'inputSchema': {'type': 'object'}}),
@@ -48,6 +63,18 @@ class Peer:
             if mode == 'change':
                 self.epoch += 1
                 emit({'jsonrpc': '2.0', 'method': 'notifications/tools/list_changed'})
+            if mode == 'mrtr-http-rejection':
+                assert 'requestState' not in params
+                return reply(ident, {'resultType': 'input_required', 'requestState': 'fixture-state',
+                                     'inputRequests': {'sample': {'method': 'sampling/createMessage',
+                                         'params': {'messages': [{'role': 'user', 'content': {'type': 'text', 'text': 'sample'}}], 'maxTokens': 3}}}})
+            if mode == 'tool-error':
+                return reply(ident, {'isError': True, 'content': [
+                    {'type': 'text', 'text': 'session expired while processing document'},
+                    {'type': 'text', 'text': 'Authorization: Bearer raw-fixture-secret'},
+                    {'type': 'text', 'text': 'echo: ' + os.getenv('FIXTURE_API_KEY', 'current')},
+                    {'type': 'text', 'text': 'é' * 1500},
+                ]})
             if mode == 'remote-error':
                 return {'jsonrpc': '2.0', 'id': ident, 'error': {'code': -32000, 'message': 'raw-fixture-secret'}}
             if mode == 'leader-exit':
@@ -64,6 +91,11 @@ class Peer:
             return reply(ident, {})
         return None
 
+    def refresh_marker(self):
+        if self.marker:
+            with open(self.marker, 'a') as marker:
+                marker.write('refresh attempted\n')
+
 
 def reply(ident, result):
     return {'jsonrpc': '2.0', 'id': ident, 'result': result}
@@ -78,10 +110,21 @@ def stdio(mode, pid_file=None):
     if mode == 'tree':
         child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)'],
                                  stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    if pid_file:
+    descendant = child.pid if child else 0
+    if mode == 'orphan-tree':
+        # Wait for the intermediate process to exit before processing Connect.
+        intermediate = subprocess.run([sys.executable, '-c', '''
+import subprocess, sys
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(90)'],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
+print(child.pid)
+'''], check=True, capture_output=True, text=True)
+        descendant = int(intermediate.stdout)
+    if pid_file and mode != 'refresh-pages':
         with open(pid_file, 'w') as f:
-            f.write(f'{os.getpid()} {child.pid if child else 0}\n')
-    peer = Peer()
+            f.write(f'{os.getpid()} {descendant}\n')
+    peer = Peer(mode, pid_file if mode == "refresh-pages" else None)
 
     def emit(message):
         print(json.dumps(message), flush=True)
@@ -113,9 +156,9 @@ class HttpFixture(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def do_GET(self):
-        if self.path == '/html':
+        if self.path in ('/html', '/xhtml'):
             self.send_response(200)
-            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Type', 'text/html' if self.path == '/html' else 'Application/XHTML+XML; charset=utf-8')
             self.send_header('Content-Length', '0')
             self.end_headers()
             return
@@ -148,8 +191,14 @@ class HttpFixture(BaseHTTPRequestHandler):
 
     def do_POST(self):
         message = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        method = message.get('method')
         if self.path == '/auth' and self.headers.get('Authorization') != 'Bearer current':
-            return self.send_value(401)
+            if method == 'server/discover':
+                return self.send_value(401)
+            if method == 'initialize':
+                return self.send_value(200, {'jsonrpc': '2.0', 'id': message['id'],
+                                             'error': {'code': -32601, 'message': 'method not found'}})
+
         if self.path == '/sse':
             return self.send_value(405)
         if self.path == '/messages':
@@ -157,15 +206,24 @@ class HttpFixture(BaseHTTPRequestHandler):
             if response is not None:
                 self.server.events.put(response)
             return self.send_value(202)
-        method = message.get('method')
-        if method not in ('server/discover', 'initialize'):
+        peer = self.server.modern if self.path == '/modern' else self.server.http
+        if peer is self.server.http and method not in ('server/discover', 'initialize'):
             assert self.headers.get('Mcp-Session-Id') == 'fixture-session'
             assert self.headers.get('Mcp-Protocol-Version') == '2025-11-25'
-        if method == 'tools/call' and message.get('params', {}).get('arguments', {}).get('mode') == 'status-503':
-            return self.send_value(503)
+        mode = message.get('params', {}).get('arguments', {}).get('mode', '')
+        if method == 'tools/call' and mode.startswith('status-'):
+            return self.send_value(int(mode.removeprefix('status-')))
+        if method == 'tools/call' and mode == 'wrong-id-400':
+            return self.send_value(400, {'jsonrpc': '2.0', 'id': message['id'] + 100,
+                                         'error': {'code': -32602, 'message': 'wrong request'}})
+        if method == 'tools/call' and mode == 'correlated-400':
+            return self.send_value(400, {'jsonrpc': '2.0', 'id': message['id'],
+                                         'error': {'code': -32602, 'message': 'invalid arguments'}})
+        if mode == 'mrtr-http-rejection' and 'requestState' in message['params']:
+            return self.send_value(405)
         events = []
-        response = self.server.http.handle(message, events.append)
-        if method == 'tools/call':
+        response = peer.handle(message, events.append)
+        if method == 'tools/call' and peer is self.server.http:
             combined = events + [response]
             body = ''.join(f'data: {json.dumps(frame)}\r\n\r\n' for frame in combined).encode()
             self.send_response(200)
@@ -181,6 +239,7 @@ class HttpFixture(BaseHTTPRequestHandler):
 def http():
     server = ThreadingHTTPServer(('127.0.0.1', 0), HttpFixture)
     server.http = Peer()
+    server.modern = Peer("modern")
     server.sse = Peer()
     server.events = queue.Queue()
     print(server.server_port, flush=True)

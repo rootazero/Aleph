@@ -18,6 +18,12 @@ use aleph_mcp_provider_ipc::{jsonrpc, prompts, protocol, resources, types};
 use error_class::{McpErrorKind, classify_mcp_error};
 pub use runtime::serve;
 
+#[cfg(target_os = "linux")]
+#[doc(hidden)]
+pub fn run_stdio_supervisor() -> Option<bool> {
+    transport::process::supervisor_main(std::env::args_os())
+}
+
 async fn read_frame<R: AsyncRead + Unpin, T: DeserializeOwned>(
     reader: &mut R,
 ) -> Result<Option<T>, WireError> {
