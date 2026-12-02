@@ -728,7 +728,7 @@ fn view(row: StoredLoop, mut editable: bool) -> LoopView {
                     .as_ref()
                     .map(super::batch::BatchWatch::summary)
             }),
-        next_wake_ms: state.pending_tick_wake_ms.or(state.next_wake_ms),
+        next_wake_ms: state.next_wake_ms,
         iterations_used: state.iterations_used,
         max_iterations: state.max_iterations,
         deadline_ms: state.deadline_ms,
