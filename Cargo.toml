@@ -34,6 +34,7 @@ members = [
     "crates/aleph-browser-provider",
     "crates/aleph-slot-api",
     "crates/aleph-terminal-provider-ipc",
+    "crates/aleph-subagents-provider-ipc",
     "crates/aleph-terminal-provider",
     "crates/aleph-webhook-provider-ipc",
     "crates/aleph-webhook-provider",
