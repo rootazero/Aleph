@@ -196,6 +196,8 @@ pub struct DiagnosticStatusReport {
     /// Tool-id names of the most recent applied replacement `Snapshot`,
     /// sorted by name for wire stability.
     pub last_replacement_tool_ids: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sandbox_provider: Option<crate::sandbox::provider::SandboxProviderStatus>,
 }
 
 impl From<DiagnosticStatus> for DiagnosticStatusReport {
@@ -223,6 +225,7 @@ impl From<DiagnosticStatus> for DiagnosticStatusReport {
             applied_replacement_count: s.applied_replacement_count,
             last_replacement_registry_cursor: s.last_replacement_registry_cursor.map(|c| c.0),
             last_replacement_tool_ids,
+            sandbox_provider: s.sandbox_provider,
         }
     }
 }
@@ -1300,6 +1303,7 @@ mod tests {
             applied_replacement_count: 2,
             last_replacement_registry_cursor: Some(Cursor(99)),
             last_replacement_tool_ids: vec!["b".to_string(), "a".to_string()],
+            sandbox_provider: None,
         };
         let report: DiagnosticStatusReport = status.into();
         let value = serde_json::to_value(&report).expect("status serialises");

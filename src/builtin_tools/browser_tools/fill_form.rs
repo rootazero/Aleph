@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::types::ActionTarget;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
@@ -152,10 +152,7 @@ impl AlephTool for BrowserFillFormTool {
             match super::make_backend_and_tab(&self.manager, &args.profile).await {
                 Ok(pair) => pair,
                 Err(e) => {
-                    return Ok(BrowserFillFormOutput::failed(super::backend_error_text(
-                        &self.manager,
-                        &e,
-                    )));
+                    return Ok(BrowserFillFormOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?));
                 }
             };
 
@@ -168,10 +165,7 @@ impl AlephTool for BrowserFillFormTool {
                     super::precheck_ref(&self.manager, &backend, &args.profile, &tab_id, ref_id)
                         .await
                 {
-                    return Ok(BrowserFillFormOutput::failed(super::backend_error_text(
-                        &self.manager,
-                        &e,
-                    )));
+                    return Ok(BrowserFillFormOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?));
                 }
             }
         }
@@ -187,7 +181,7 @@ impl AlephTool for BrowserFillFormTool {
             }),
             Err(e) => Ok(BrowserFillFormOutput::failed(format!(
                 "Fill form failed: {}",
-                super::backend_error_text(&self.manager, &e)
+                super::operation_error_text(&self.manager, Self::NAME, &e)?
             ))),
         }
     }

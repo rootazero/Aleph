@@ -12,7 +12,6 @@
 //! `subagent.list`. All three live on the Query lane (registered in
 //! `Lane::override_for`).
 
-use crate::agents::background_tracker::BackgroundAgentTracker;
 use crate::gateway::router::SessionKey;
 use crate::gateway::session_store::SessionStore;
 use crate::gateway::visibility;
@@ -22,6 +21,8 @@ use serde_json::json;
 
 use super::super::lane::LaneManager;
 use super::super::protocol::{JsonRpcRequest, JsonRpcResponse};
+use crate::gateway::subagents::SubagentRunView;
+
 use super::agent::AgentRunManager;
 
 /// Handle `gateway.metrics.lanes`. Returns the live occupancy snapshot of
@@ -225,25 +226,25 @@ pub async fn handle_gateway_metrics_run_concurrency(
 }
 
 /// Round-8 (§4.11) — Handle `gateway.metrics.subagent_concurrency`. Returns
-/// the live background-sub-agent occupancy snapshot from
-/// [`BackgroundAgentTracker::subagent_snapshot`]: live sub-agents per
-/// session (sorted by session key), the presence-only subtotal (sync
+/// the Core's live background-sub-agent occupancy snapshot, including
+/// live sub-agents per session (sorted by session key), the presence-only subtotal (sync
 /// fan-out seats that are not enumerated by the `subagent` tool but DO
 /// count against the parent's Interrupt-demote budget), and the
 /// `completed_total` / `consumed_total` pair so a panel can surface the
 /// `consumed / completed` dedup-hygiene ratio.
 ///
-/// Process-wide by default; pass `params = {"scope": "agent:<id>:peer:user"}`
-/// to limit to one session.
+/// Pass `params = {"scope": "agent:<id>:peer:user"}` to limit the snapshot
+/// to one session.
 pub async fn handle_gateway_metrics_subagent_concurrency(
     request: JsonRpcRequest,
+    view: &SubagentRunView,
 ) -> JsonRpcResponse {
     let scope = request
         .params
         .as_ref()
         .and_then(|p| p.get("scope"))
         .and_then(|v| v.as_str());
-    let snap = BackgroundAgentTracker::global().subagent_snapshot(scope);
+    let snap = view.snapshot(scope);
     JsonRpcResponse::success(request.id, json!({ "subagent_concurrency": snap }))
 }
 
@@ -512,15 +513,15 @@ mod tests {
     }
 
     /// Round-8 — `gateway.metrics.subagent_concurrency` reads the
-    /// process-global `BackgroundAgentTracker` directly. We seed a couple of
-    /// entries (with unique ids so the process-global map stays isolated
-    /// across cargo-test invocations) and assert the snapshot reflects them.
+    /// The handler reports the Core's seeded live, completed and consumed rows.
     #[tokio::test]
     async fn subagent_concurrency_reports_tracker_occupancy() {
         use crate::agents::background_tracker::{CompletedOutcome, SpawnMeta};
+        use crate::gateway::subagents::SubagentsCapability;
         use tokio_util::sync::CancellationToken;
 
-        let tracker = crate::agents::background_tracker::BackgroundAgentTracker::global();
+        let capability = SubagentsCapability::default();
+        let tracker = capability.tracker();
         let live_id = format!("gmc-live-{}", uuid::Uuid::new_v4());
         let done_id = format!("gmc-done-{}", uuid::Uuid::new_v4());
         tracker.register_with_meta(
@@ -546,15 +547,13 @@ mod tests {
         tracker.mark_completed(&done_id, CompletedOutcome::ok_text("x"));
         tracker.mark_consumed(&done_id);
 
-        // Process-wide view.
+        // Core-wide view.
         let req = JsonRpcRequest::with_id("gateway.metrics.subagent_concurrency", None, json!(1));
-        let resp = handle_gateway_metrics_subagent_concurrency(req).await;
+        let resp = handle_gateway_metrics_subagent_concurrency(req, capability.view()).await;
         assert!(resp.is_success());
         let result = resp.result.expect("ok");
         let snap = &result["subagent_concurrency"];
-        // `running_total` reflects the process-global set, which other
-        // tests in this run may have populated; the exact number is
-        // unstable. Instead we assert OUR id is in `running_per_session`.
+        assert_eq!(snap["running_total"], 1);
         let per_session = snap["running_per_session"]
             .as_array()
             .expect("running_per_session is an array");
@@ -562,13 +561,9 @@ mod tests {
             .iter()
             .find(|r| r["session"] == "agent:main:peer:user")
             .expect("our seeded session must appear");
-        assert!(
-            own_session["count"].as_u64().unwrap() >= 1,
-            "seeded live id must count toward the session's running tally"
-        );
-        // Completed / consumed are also process-global, so we just check
-        // our id was seen by the dedup counter:
-        assert!(snap["consumed_total"].as_u64().unwrap() >= 1);
+        assert_eq!(own_session["count"], 1);
+        assert_eq!(snap["completed_total"], 1);
+        assert_eq!(snap["consumed_total"], 1);
 
         // Scoped view: ask for the seeded session and assert the count
         // matches.
@@ -577,7 +572,8 @@ mod tests {
             Some(json!({ "scope": "agent:main:peer:user" })),
             json!(2),
         );
-        let resp_scoped = handle_gateway_metrics_subagent_concurrency(req_scoped).await;
+        let resp_scoped =
+            handle_gateway_metrics_subagent_concurrency(req_scoped, capability.view()).await;
         assert!(resp_scoped.is_success());
         let snap_scoped = resp_scoped.result.unwrap();
         let own_session_scoped = snap_scoped["subagent_concurrency"]["running_per_session"]

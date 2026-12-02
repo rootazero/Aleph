@@ -84,7 +84,7 @@ enabled = false
 enabled = false
 [evolution]
 enabled = false
-[skills]
+[skills.provider]
 enabled = {'true' if skills_enabled else 'false'}
 ''', encoding='utf-8')
 

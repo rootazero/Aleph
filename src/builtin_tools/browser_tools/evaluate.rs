@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::error::Result;
 use crate::sync_primitives::Arc;
 use crate::tools::AlephTool;
@@ -140,13 +140,10 @@ impl AlephTool for BrowserEvaluateTool {
                 }
                 Err(e) => Ok(BrowserEvaluateOutput::failed(format!(
                     "Evaluate failed: {}",
-                    super::backend_error_text(&self.manager, &e)
+                    super::operation_error_text(&self.manager, Self::NAME, &e)?
                 ))),
             },
-            Err(e) => Ok(BrowserEvaluateOutput::failed(super::backend_error_text(
-                &self.manager,
-                &e,
-            ))),
+            Err(e) => Ok(BrowserEvaluateOutput::failed(super::operation_error_text(&self.manager, Self::NAME, &e)?)),
         }
     }
 }

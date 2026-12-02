@@ -247,14 +247,6 @@ pub enum Command {
         #[arg(long)]
         check: bool,
     },
-    /// SP-2 internal: apply landlock + seccomp then exec target. Invoked
-    /// by `BubblewrapDriver` inside the bwrap namespace; not for users.
-    #[command(hide = true)]
-    SandboxInit {
-        /// Remaining argv passed through to `sandbox_init::run_init`.
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
-    },
     /// Smoke-test the active sandbox profile by running a command under it.
     /// Useful for diagnosing why a tool call failed under sandbox.
     ///
@@ -303,15 +295,6 @@ pub enum Command {
         /// and is re-enrolled. `--center` is not needed for it.
         #[arg(long)]
         reset_identity: bool,
-    },
-    /// SP-3a internal: apply restricted token + Low IL then spawn target
-    /// via `CreateProcessAsUserW`. Invoked by `WindowsSandboxDriver`; not
-    /// for users.
-    #[command(hide = true)]
-    SandboxInitWindows {
-        /// Remaining argv passed through to `windows_init::run_init`.
-        #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
-        args: Vec<String>,
     },
 }
 

@@ -26,6 +26,7 @@
 
 pub mod admin_api;
 pub mod announce_delivery;
+pub mod browser_provider;
 pub mod btw;
 pub mod capability_events;
 #[cfg(test)]
@@ -41,6 +42,7 @@ pub mod events;
 pub(crate) mod fire_gate;
 pub mod formatter;
 pub mod handlers;
+pub mod mcp_provider;
 pub mod mdns_broadcaster;
 pub mod memory_monitor;
 pub mod middleware;
@@ -49,6 +51,7 @@ pub mod origin_policy;
 pub(crate) mod panel_project_context;
 pub mod process_announce;
 pub mod protocol;
+mod provider_process;
 pub mod pty;
 pub mod router;
 pub mod runtime_footer;
@@ -57,6 +60,7 @@ pub mod server;
 pub mod shutdown_forensics;
 pub mod subagent_announce;
 pub mod subagent_tree_relay;
+pub mod subagents;
 pub mod surface;
 pub mod tls;
 pub mod tool_display;

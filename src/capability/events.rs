@@ -688,6 +688,10 @@ pub(crate) fn invocation_audience(
             provider_id,
             provider_generation,
         } => Some(format!("provider/{provider_id:?}/{provider_generation}")),
+        BackendSourceEvidence::McpResource(key) => Some(format!(
+            "mcp/{}/{}",
+            key.provider_generation, key.connection_generation
+        )),
         BackendSourceEvidence::MemoryResource(source) => source
             .upgrade()
             .and_then(|runtime| {

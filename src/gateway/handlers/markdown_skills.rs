@@ -466,6 +466,67 @@ pub async fn handle_install(request: JsonRpcRequest) -> JsonRpcResponse {
         }
     }
 
+    if let Some(provider) = crate::skill::provider::current() {
+        let mut root = plan.load.clone();
+        if root.is_file() && !is_inside(&root, &skills_dir) {
+            let Some(file_name) = root.file_name().and_then(|name| name.to_str()) else {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INVALID_PARAMS,
+                    "Invalid skill filename",
+                );
+            };
+            let target = skills_dir.join(file_name);
+            let copied = async {
+                let mut source = tokio::fs::File::open(&root).await?;
+                let mut destination = tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)
+                    .await?;
+                if let Err(error) = tokio::io::copy(&mut source, &mut destination).await {
+                    drop(destination);
+                    let _ = tokio::fs::remove_file(&target).await;
+                    return Err(error);
+                }
+                Ok::<(), std::io::Error>(())
+            }
+            .await;
+            if let Err(error) = copied {
+                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error.to_string());
+            }
+            root = target;
+        }
+        let root = match root.canonicalize() {
+            Ok(root) => root,
+            Err(error) => {
+                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, error.to_string())
+            }
+        };
+        provider.invalidate(crate::skill::provider::SkillCatalogChange::All);
+        return match provider.installed_markdown_tools(&root).await {
+            Ok(tools) if !tools.is_empty() => {
+                let rows: Vec<_> = tools
+                    .iter()
+                    .map(|tool| MarkdownSkillInfo {
+                        source_path: Some(root.to_string_lossy().to_string()),
+                        ..MarkdownSkillInfo::from(tool)
+                    })
+                    .collect();
+                JsonRpcResponse::success(
+                    request.id,
+                    json!({ "skills": rows, "count": rows.len(), "failed_count": 0, "failed": "" }),
+                )
+            }
+            Ok(_) => JsonRpcResponse::error(
+                request.id,
+                INVALID_PARAMS,
+                "No Markdown CLI tools were registered from this source",
+            ),
+            Err(error) => JsonRpcResponse::error(request.id, INTERNAL_ERROR, error.to_string()),
+        };
+    }
+
     // Load skills from the directory.
     //
     // The report carries the per-file failures as well as the tools. It used

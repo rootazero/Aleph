@@ -113,7 +113,7 @@ impl OAuthProvider {
     /// endpoint, the registration endpoint, etc.) is operator-supplied config,
     /// but a malicious MCP server entry can name `http://169.254.169.254`
     /// or `http://localhost:…` and use this client as a credential-bearing
-    /// proxy. The HTTP transport (`src/mcp/transport/http.rs`) already
+    /// proxy. The provider HTTP transport already
     /// routes through `safe_fetch`; OAuth did not, and any code/client_secret
     /// posted to a bad endpoint would leak. Reuse the shared SSRF policy.
     async fn ensure_ssrf_safe(&self, url: &str, purpose: &str) -> Result<()> {
@@ -256,12 +256,20 @@ impl OAuthProvider {
         &self,
         metadata: &OAuthServerMetadata,
     ) -> Result<Option<ClientInfo>> {
-        let Some(stored) = self.storage.get_client_info(&self.server_name).await? else {
-            return Ok(None);
-        };
+        Ok(self.check_client_issuer(
+            self.storage.get_client_info(&self.server_name).await?,
+            metadata,
+        ))
+    }
 
+    pub(super) fn check_client_issuer(
+        &self,
+        stored: Option<ClientInfo>,
+        metadata: &OAuthServerMetadata,
+    ) -> Option<ClientInfo> {
+        let stored = stored?;
         if stored.issuer == metadata.issuer {
-            return Ok(Some(stored));
+            return Some(stored);
         }
 
         tracing::info!(
@@ -271,7 +279,7 @@ impl OAuthProvider {
             "Authorization server issuer changed; re-registering rather than \
              reusing client credentials"
         );
-        Ok(None)
+        None
     }
 
     /// Start the authorization flow

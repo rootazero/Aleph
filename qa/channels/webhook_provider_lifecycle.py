@@ -119,7 +119,7 @@ class Fixtures:
                     else:
                         self.turns.append(request)
                         text = AGENT_REPLY
-                    self.respond(writer, self.sse(request, text), "text/event-stream")
+                    await self.respond_model(writer, request, text)
                 else:
                     writer.write(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n")
                 await writer.drain()
@@ -131,6 +131,9 @@ class Fixtures:
     def respond(writer, body, content_type, status="200 OK"):
         writer.write((f"HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\n"
                       f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n").encode() + body)
+
+    async def respond_model(self, writer, request, text):
+        self.respond(writer, self.sse(request, text), "text/event-stream")
 
     def sse(self, request, text):
         events = [

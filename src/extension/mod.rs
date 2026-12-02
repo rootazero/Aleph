@@ -220,9 +220,7 @@ pub struct ExtensionManager {
     /// One lifecycle-owned generation of Panel declarations, immutable bytes and internal scope.
     panel_publication: Arc<StdRwLock<panel_publication::PanelAssetPublicationStore>>,
 
-    /// Serialises every transition: the lifecycle primitives, `ensure_loaded`,
-    /// and a server-start watcher's final readiness write + view recompute
-    /// (`lifecycle.rs::watch_server_starts`) — which is why it is shared.
+    /// Serialises lifecycle transitions and plugin mounts.
     load_guard: Arc<Mutex<()>>,
 
     /// Serialises the whole boot pass of [`Self::ensure_loaded`].
@@ -280,7 +278,7 @@ pub struct ExtensionManager {
     /// servers as **transient** (runtime-only) servers (`mcp_server` step).
     /// `None` until [`Self::set_mcp_handle`] at boot; CLI/test paths leave it
     /// unset and the step is recorded as skipped. Wrapped in `RwLock<Option<_>>`
-    /// because the manager is behind an `Arc` by the time the MCP actor
+    /// because the manager is behind an `Arc` by the time the MCP manager
     /// materialises, mirroring the `memory_registry` injection pattern.
     mcp_handle: crate::sync_primitives::RwLock<Option<crate::mcp::McpManagerHandle>>,
 
@@ -332,12 +330,6 @@ pub struct ExtensionManager {
     /// Retained activation work may borrow the live manager's authorities
     /// without retaining the manager and creating a self-cycle.
     activation_manager: StdMutex<Option<Weak<ExtensionManager>>>,
-
-    /// Join handles of the per-plugin server-start watchers
-    /// (`lifecycle.rs::watch_server_starts`), so `activation_settled()` can
-    /// wait for the MCP half of a mount to reach its verdict. Std mutex,
-    /// never held across an `await`.
-    activation_watchers: StdMutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 /// Convert a plugin-shipped agent registration into an [`crate::agents::AgentDef`]
@@ -520,7 +512,6 @@ impl ExtensionManager {
             scopes: Arc::new(StdMutex::new(HashMap::new())),
             runtime_owners: Arc::new(StdMutex::new(HashMap::new())),
             activation_manager: StdMutex::new(None),
-            activation_watchers: StdMutex::new(Vec::new()),
             owner_trust_policy: Arc::new(crate::sync_primitives::RwLock::new(owner_trust_policy)),
             plugins_config,
             plugins_config_path,
@@ -975,11 +966,11 @@ impl ExtensionManager {
             // Route to the cheapest correct reload path.
             match effective.change_type {
                 ExtensionChangeType::Skill => {
-                    // SkillWatcher already handles SKILL.md targeted reloads;
-                    // running full reload() here would double-fire.
+                    // The Gateway callback invalidates the Skills provider
+                    // catalog. Skill edits do not require remounting plugins.
                     tracing::trace!(
                         paths = ?effective.changed_paths,
-                        "Extension watcher: skill change deferred to SkillWatcher"
+                        "Extension watcher: reported Skills source change"
                     );
                 }
                 ExtensionChangeType::HooksConfig => {

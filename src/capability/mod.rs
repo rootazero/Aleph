@@ -33,6 +33,7 @@
 use crate::sync_primitives::{Arc, OnceLock};
 
 pub mod backend;
+pub mod browser_source;
 pub mod computer_use;
 pub mod constraints;
 pub mod descriptor;
@@ -43,6 +44,7 @@ pub mod events;
 #[cfg(test)]
 mod events_scoped_tests;
 pub mod facade;
+pub mod group;
 pub mod ownership;
 pub mod policy;
 pub mod policy_runtime;

@@ -31,6 +31,7 @@ pub(super) async fn init_tool_catalog(
     daemon: bool,
     tool_catalog: Arc<alephcore::tool_metadata::ToolCatalog>,
     canonical_tools: Arc<alephcore::tools::ToolHandlerRegistry>,
+    facade: Option<Arc<alephcore::capability::zahir_facade::ZahirFacade>>,
     capability_policy: Arc<alephcore::capability::policy::PolicyEngine>,
 ) -> Arc<alephcore::tool_metadata::ToolCatalog> {
     use alephcore::executor::BUILTIN_TOOL_DEFINITIONS;
@@ -153,38 +154,13 @@ pub(super) async fn init_tool_catalog(
             .await;
     }
 
-    // Register skills and plugin tools from ExtensionManager (if initialized)
+    // Register plugin tools from ExtensionManager (if initialized).
     {
         use alephcore::gateway::handlers::plugins::get_extension_manager;
         if let Ok(ext_manager) = get_extension_manager() {
             // Ensure extensions are discovered and loaded (skills + plugins)
             if let Err(e) = ext_manager.ensure_loaded().await {
                 tracing::warn!("Failed to load extensions: {}", e);
-            }
-
-            {
-                let skill_manifests = ext_manager.skill_system().list_skills().await;
-                // One projection (`From<&SkillManifest>`), so the catalog row
-                // carries the same six fields plus the owning plugin
-                // (`SkillSource::Plugin`) that every other producer of a
-                // `SkillInfo` does — the literal that used to live here was a
-                // second, field-for-field copy of that impl.
-                let skill_infos: Vec<alephcore::skill::SkillInfo> = skill_manifests
-                    .iter()
-                    .filter(|s| s.is_user_invocable())
-                    .map(alephcore::skill::SkillInfo::from)
-                    .collect();
-                // Every skill registers: an `allowed-tools:` entry that can
-                // pre-grant nothing (an unknown name, a Claude Code tool with
-                // no Aleph counterpart, a scoped `Bash(...)`) is dropped with
-                // a warn naming the skill and the entry.
-                tool_catalog.register_skills(&skill_infos).await;
-                if !daemon {
-                    println!(
-                        "  Dispatch registry: {} skills registered",
-                        skill_infos.len()
-                    );
-                }
             }
 
             // Register plugin tools from discovered manifests
@@ -296,13 +272,23 @@ pub(super) async fn init_tool_catalog(
             }
             r
         };
+        let group_tool = facade.map(|facade| {
+            alephcore::gateway::handlers::tools_invoke::group_tool_ingress(
+                canonical_tools, facade, capability_policy.clone(),
+            )
+        });
         server.handlers_mut().register("tools.invoke", move |req| {
             let registry = reg.clone();
             let agents = Some(agents_for_invoke.clone());
             let policy = Arc::clone(&capability_policy);
+            let group_tool = group_tool.clone();
             async move {
-                alephcore::gateway::handlers::tools_invoke::handle_invoke(
-                    req, registry, agents, policy,
+                alephcore::gateway::handlers::tools_invoke::handle_invoke_with_group(
+                    req,
+                    registry,
+                    agents,
+                    policy,
+                    group_tool,
                 )
                 .await
             }

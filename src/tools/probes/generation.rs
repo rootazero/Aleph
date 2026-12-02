@@ -45,6 +45,16 @@ impl GenerationProbe {
 #[async_trait]
 impl ToolHealthProbe for GenerationProbe {
     async fn probe(&self) -> ProbeResult {
+        if matches!(
+            self.gen_type,
+            GenerationType::Speech | GenerationType::Transcription
+        ) && !crate::gateway::voice::provider::voice_enabled()
+        {
+            return ProbeResult::Unhealthy {
+                reason: HealthReason::DependencyDown(Cow::Borrowed("voice is disabled")),
+                retry_after: None,
+            };
+        }
         // Poison-safe read: a panicking writer must not permanently disable
         // the capability gate (P7 lock safety).
         let reg = self.registry.read().unwrap_or_else(|e| e.into_inner());

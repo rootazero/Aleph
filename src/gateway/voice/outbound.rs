@@ -173,15 +173,18 @@ pub(crate) async fn generate_tts_outcome(
     generation_registry: &GenerationProviderRegistry,
     generation_config: &GenerationConfig,
 ) -> TtsOutcome {
-    synthesize_tts(
+    match super::provider::run_voice_work(synthesize_tts(
         text,
         voice_state,
         generation_registry,
         generation_config,
         TtsPolicy::Legacy,
-    )
+    ))
     .await
-    .unwrap_or(TtsOutcome::Failed)
+    {
+        Ok(result) => result.unwrap_or(TtsOutcome::Failed),
+        Err(_) => TtsOutcome::Skipped,
+    }
 }
 
 /// One attempt per candidate, with the existing single provider fallback.

@@ -141,7 +141,7 @@ impl BuiltinToolRegistry {
             CodeCheckTool::new()
         };
         // NOTE: also needs the browser driver's config, which is built further
-        // down; `with_playwright_config` is applied there rather than here.
+        // down; `with_browser_provider` is applied there rather than here.
         let pdf_generate_tool = if let Some(ref tc) = config.tool_context {
             PdfGenerateTool::new().with_tool_context(Arc::clone(tc))
         } else {
@@ -564,22 +564,10 @@ impl BuiltinToolRegistry {
         crate::strategy::init_global(strategy_store.clone());
         let strategy_tool = crate::builtin_tools::StrategyTool::new(strategy_store);
 
-        // Browser tools — always available, use ProfileManager from config or create default
-        let browser_profile_manager = config.browser_profile_manager.clone().unwrap_or_else(|| {
-            Arc::new(crate::browser::manager::ProfileManager::new(
-                crate::browser::profile::BrowserSystemConfig::default(),
-            ))
-        });
-        // The PDF browser engine drives a `playwright-cli` session of its own —
-        // and, since the managed driver started launching browsers itself, a
-        // Chromium of its own too. So it needs BOTH halves of the settings the
-        // browser tools got; inheriting one and defaulting the other is how an
-        // operator's pinned binary ends up honoured in one place and ignored in
-        // the other. See `PdfGenerateTool::with_playwright_config` /
-        // `with_browser_runtime`.
-        let pdf_generate_tool = pdf_generate_tool
-            .with_playwright_config(browser_profile_manager.playwright_cli_config().clone())
-            .with_browser_runtime(browser_profile_manager.runtime_config().clone());
+        let browser_profile_manager = Arc::new(crate::browser::remote_manager::ProfileManager::with_runtime(
+            config.browser_provider.clone(),
+        ));
+        let pdf_generate_tool = pdf_generate_tool.with_browser_provider(config.browser_provider.clone());
         // The registry's own producer (shared resource/grant stores + event bus),
         // or None: boot leaves it unset, so tools publish nothing by default.
         let browser_live_producer = config.browser_live_producer().ok();
@@ -663,7 +651,6 @@ impl BuiltinToolRegistry {
         let browser_session_tool = BrowserSessionTool::new(Arc::clone(&browser_profile_manager))
             .with_approval_policy(Arc::clone(&approval_policy));
         // Start the idle-profile reaper (sweeps stale browsers every 60s).
-        browser_profile_manager.spawn_idle_reaper(60);
         let browser_profile_tool = BrowserProfileTool::new(browser_profile_manager);
 
         // Retrieval tools exist only in Tools / Hybrid mode. In Context mode the

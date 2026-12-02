@@ -14,10 +14,14 @@ use crate::cli::Args;
 /// Keeps acquired startup resources reachable until common cleanup completes.
 pub(in crate::commands::start) struct StartupResources {
     acp_manager: Option<Arc<alephcore::acp::manager::AcpAdapterManager>>,
+    acp_projection: Option<tokio::task::JoinHandle<()>>,
     acp_persistence: Option<alephcore::acp::manager::AcpPersistence>,
     acp_drain:
         Option<std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), AlephError>> + Send>>>,
     memory: Option<Arc<MemoryRuntime>>,
+    group_runtime: Option<Arc<alephcore::capability::group::GroupRuntime>>,
+    skills: Option<Arc<alephcore::skill::provider::SkillsProvider>>,
+    voice: Option<Arc<alephcore::gateway::voice::provider::VoiceProviderSupervisor>>,
     projection_host: Option<Arc<ProjectionHost>>,
     ownership_tree: Option<Arc<alephcore::capability::ownership::OwnershipTree>>,
     runtime_withdrawn: bool,
@@ -27,7 +31,14 @@ pub(in crate::commands::start) struct StartupResources {
     computer_use:
         Option<Arc<alephcore::gateway::desktop_capability::provider::ComputerUseProvider>>,
     terminal_source: Option<Arc<alephcore::capability::tool_adapters::TerminalCapabilitySource>>,
+    browser_provider: Option<alephcore::gateway::browser_provider::BrowserProviderRuntime>,
+    mcp_manager: Option<alephcore::mcp::McpManagerHandle>,
+    mcp_workers: Vec<tokio::task::JoinHandle<()>>,
+    subagents: Option<Arc<alephcore::gateway::subagents::SubagentsCapability>>,
+    sandbox_provider: Option<Arc<alephcore::sandbox::provider::SandboxProvider>>,
     a2a_registry: Option<Arc<alephcore::a2a::service::CardRegistry>>,
+    a2a_outbound: Option<Arc<alephcore::a2a::provider::A2AProviderRuntime>>,
+    a2a_bridge: Option<Arc<alephcore::a2a::adapter::server::AgentLoopBridge>>,
     a2a_workers: Vec<tokio::task::JoinHandle<()>>,
     channels: Option<Arc<alephcore::gateway::channel_registry::ChannelRegistry>>,
     channel_health: Option<alephcore::gateway::channel_health_monitor::ChannelHealthMonitor>,
@@ -41,9 +52,13 @@ impl StartupResources {
     pub(in crate::commands::start) fn new() -> Self {
         Self {
             acp_manager: None,
+            acp_projection: None,
             acp_persistence: None,
             acp_drain: None,
             memory: None,
+            group_runtime: None,
+            skills: None,
+            voice: None,
             projection_host: None,
             ownership_tree: None,
             runtime_withdrawn: false,
@@ -52,7 +67,14 @@ impl StartupResources {
             bridge: None,
             computer_use: None,
             terminal_source: None,
+            browser_provider: None,
+            mcp_manager: None,
+            mcp_workers: Vec::new(),
+            subagents: None,
+            sandbox_provider: None,
             a2a_registry: None,
+            a2a_outbound: None,
+            a2a_bridge: None,
             a2a_workers: Vec::new(),
             channels: None,
             channel_health: None,
@@ -61,6 +83,13 @@ impl StartupResources {
             inbound_worker: None,
             cleanup_called: AtomicBool::new(false),
         }
+    }
+
+    pub(in crate::commands::start) fn install_voice_provider(
+        &mut self,
+        provider: Arc<alephcore::gateway::voice::provider::VoiceProviderSupervisor>,
+    ) {
+        self.voice = Some(provider);
     }
 
     pub(in crate::commands::start) fn install_computer_use(
@@ -79,8 +108,29 @@ impl StartupResources {
         self.acp_persistence = Some(persistence);
     }
 
+    pub(in crate::commands::start) fn install_acp_projection(
+        &mut self,
+        projection: tokio::task::JoinHandle<()>,
+    ) {
+        self.acp_projection = Some(projection);
+    }
+
+    pub(in crate::commands::start) fn install_group_runtime(
+        &mut self,
+        runtime: Arc<alephcore::capability::group::GroupRuntime>,
+    ) {
+        self.group_runtime = Some(runtime);
+    }
+
     pub(in crate::commands::start) fn install_memory(&mut self, runtime: Arc<MemoryRuntime>) {
         self.memory = Some(runtime);
+    }
+
+    pub(in crate::commands::start) fn install_skills(
+        &mut self,
+        provider: Arc<alephcore::skill::provider::SkillsProvider>,
+    ) {
+        self.skills = Some(provider);
     }
 
     pub(in crate::commands::start) fn install_ownership_tree(
@@ -115,6 +165,87 @@ impl StartupResources {
         self.terminal_source = Some(source);
     }
 
+    pub(in crate::commands::start) fn install_browser_provider(
+        &mut self,
+        provider: alephcore::gateway::browser_provider::BrowserProviderRuntime,
+    ) {
+        self.browser_provider = Some(provider);
+    }
+
+    pub(in crate::commands::start) fn install_mcp_manager(
+        &mut self,
+        manager: alephcore::mcp::McpManagerHandle,
+        worker: tokio::task::JoinHandle<()>,
+    ) {
+        self.mcp_manager = Some(manager);
+        self.track_mcp_worker(worker);
+    }
+
+    pub(in crate::commands::start) fn track_mcp_worker(
+        &mut self,
+        worker: tokio::task::JoinHandle<()>,
+    ) {
+        self.mcp_workers.push(worker);
+    }
+
+    async fn shutdown_mcp(&mut self) -> Result<(), AlephError> {
+        if let Some(manager) = &self.mcp_manager {
+            manager.shutdown().await?;
+            self.mcp_manager = None;
+        }
+        let mut failure = None;
+        while let Some(worker) = self.mcp_workers.last_mut() {
+            if let Err(error) = worker.await {
+                failure.get_or_insert_with(|| {
+                    AlephError::other(format!("MCP worker join failed: {error}"))
+                });
+            }
+            self.mcp_workers.pop();
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    pub(in crate::commands::start) fn install_subagents(
+        &mut self,
+        subagents: Arc<alephcore::gateway::subagents::SubagentsCapability>,
+    ) {
+        self.subagents = Some(subagents);
+    }
+
+    async fn shutdown_browser(&mut self) -> Result<(), AlephError> {
+        let Some(provider) = &self.browser_provider else {
+            return Ok(());
+        };
+        let companion_cleanup = tokio::time::timeout(
+            std::time::Duration::from_secs(15),
+            alephcore::builtin_tools::browser_tools::companion::shutdown_all_companions(),
+        )
+        .await;
+        let receipt = provider
+            .shutdown(super::super::helpers::ORDERLY_BROWSER_STOP_BUDGET)
+            .await;
+        if let Some(error) = receipt.error {
+            return Err(AlephError::other(format!(
+                "browser provider cleanup failed: {error}"
+            )));
+        }
+        self.browser_provider = None;
+        match companion_cleanup {
+            Ok(0) => Ok(()),
+            Ok(unconfirmed) => Err(AlephError::other(format!(
+                "{unconfirmed} managed companion exits were unconfirmed"
+            ))),
+            Err(_) => Err(AlephError::other("managed companion shutdown timed out")),
+        }
+    }
+
+    pub(in crate::commands::start) fn install_sandbox_provider(
+        &mut self,
+        provider: Arc<alephcore::sandbox::provider::SandboxProvider>,
+    ) {
+        self.sandbox_provider = Some(provider);
+    }
+
     fn policy(&self) -> Option<Arc<alephcore::capability::policy::PolicyEngine>> {
         self.policy.clone().or_else(|| {
             self.projection_host
@@ -144,7 +275,11 @@ impl StartupResources {
         daemon_shutdown: Arc<Notify>,
     ) -> Result<(), GatewayError> {
         let gateway = server.run_with_desktop_ipc_ready(control, desktop_ipc);
-        let request = Arc::new(ShutdownRequest::new(shutdown, self.policy()));
+        let request = Arc::new(ShutdownRequest::new(
+            shutdown,
+            self.policy(),
+            self.sandbox_provider.clone(),
+        ));
         let desktop_rx = args
             .desktop_shutdown_stdin
             .then(|| request.spawn_desktop_reader());
@@ -169,6 +304,20 @@ impl StartupResources {
             tracing::warn!(%error, "Terminal shutdown will be retried in owned cleanup");
         }
         result
+    }
+
+    pub(in crate::commands::start) fn install_a2a_outbound(
+        &mut self,
+        outbound: Arc<alephcore::a2a::provider::A2AProviderRuntime>,
+    ) {
+        self.a2a_outbound = Some(outbound);
+    }
+
+    pub(in crate::commands::start) fn install_a2a_bridge(
+        &mut self,
+        bridge: Arc<alephcore::a2a::adapter::server::AgentLoopBridge>,
+    ) {
+        self.a2a_bridge = Some(bridge);
     }
 
     pub(in crate::commands::start) fn install_a2a_registry(
@@ -244,7 +393,30 @@ impl StartupResources {
         if let Some(policy) = &policy {
             policy.stop_admission();
         }
+        if let Some(provider) = &self.sandbox_provider {
+            provider.seal_admission();
+        }
+        if let Some(group) = &self.group_runtime {
+            group.close_admission().await;
+        }
         let mut observation_failure = None;
+        if let Some(voice) = &self.voice {
+            if let Err(error) = voice.shutdown().await {
+                observation_failure =
+                    Some(AlephError::other(format!("Voice cleanup failed: {error}")));
+            } else {
+                self.voice = None;
+            }
+        }
+        if let Some(skills) = &self.skills {
+            if let Err(error) = skills.stop().await {
+                observation_failure.get_or_insert_with(|| {
+                    AlephError::other(format!("Skills cleanup failed: {error}"))
+                });
+            } else {
+                self.skills = None;
+            }
+        }
         if let Some(channels) = &self.channels {
             channels.close_channel_admission().await;
         }
@@ -280,8 +452,16 @@ impl StartupResources {
                 *worker = None;
             }
         }
-        if let Some(registry) = &self.a2a_registry {
+        if let Some(registry) = self.a2a_registry.take() {
             registry.close().await;
+        }
+        if let Some(outbound) = &self.a2a_outbound {
+            outbound.close().await;
+            self.a2a_outbound = None;
+        }
+        if let Some(bridge) = &self.a2a_bridge {
+            bridge.close_and_await().await;
+            self.a2a_bridge = None;
         }
         for worker in &self.a2a_workers {
             worker.abort();
@@ -297,6 +477,12 @@ impl StartupResources {
         }
         if let Some(manager) = &self.acp_manager {
             manager.shutdown_all().await;
+        }
+        if let Some(projection) = self.acp_projection.as_mut() {
+            if let Err(error) = projection.await {
+                observation_failure.get_or_insert_with(|| AlephError::other(error.to_string()));
+            }
+            self.acp_projection = None;
         }
         if self.acp_drain.is_none() {
             if let Some(writer) = self.acp_persistence.take() {
@@ -323,20 +509,45 @@ impl StartupResources {
                 }
             }
         }
+        if let Some(subagents) = self.subagents.take() {
+            subagents.shutdown().await;
+        }
         let terminal_failure = self.shutdown_terminal().await.err();
         observation_failure = observation_failure.or(terminal_failure);
+        let browser_failure = self.shutdown_browser().await.err();
+        observation_failure = observation_failure.or(browser_failure);
         // Join the timers while Memory is available to their dispatch paths.
         quiesce_producers.await;
+        if let Some(provider) = &self.sandbox_provider {
+            let unconfirmed = alephcore::builtin_tools::bash_exec::shutdown_background_jobs().await;
+            if unconfirmed > 0 {
+                tracing::warn!(unconfirmed, "shell cleanup was not confirmed on shutdown");
+            }
+            if let Err(error) = provider.close().await {
+                tracing::warn!(%error, "sandbox provider cleanup was not confirmed on shutdown");
+                observation_failure.get_or_insert_with(|| {
+                    AlephError::other(format!("sandbox provider cleanup failed: {error}"))
+                });
+            } else {
+                self.sandbox_provider = None;
+            }
+        }
         let failure = match &self.memory {
             Some(memory) => memory.stop().await.err(),
             None => None,
         };
+        if let Some(group) = &self.group_runtime {
+            group.wait_closed().await;
+            self.group_runtime = None;
+        }
         if let Some(policy) = &policy {
             policy.wait_for_idle().await;
         }
         // A ready Gateway can now announce its stop while the hook's Runtime
         // binding is still live. Startup-failure cleanup has no announcement.
         gateway_stop.await;
+        let mcp_failure = self.shutdown_mcp().await.err();
+        observation_failure = observation_failure.or(mcp_failure);
         if !self.runtime_withdrawn {
             if let Some(host) = &self.projection_host {
                 if let Some(tree) = &self.ownership_tree {
@@ -397,7 +608,10 @@ impl StartupResources {
                 } else {
                     Some(AlephError::other(format!(
                         "projection host did not quiesce: source_joined={}, applier_joined={}, source_failed={}, applier_failed={}",
-                        outcome.source_joined, outcome.applier_joined, outcome.source_failed, outcome.applier_failed
+                        outcome.source_joined,
+                        outcome.applier_joined,
+                        outcome.source_failed,
+                        outcome.applier_failed
                     )))
                 }
             }
@@ -584,9 +798,9 @@ mod tests {
         use alephcore::capability::facade::Zahir;
         use alephcore::capability::ownership::LifetimeScope;
         use alephcore::capability::projection_host::ProjectionHost;
-        use alephcore::tools::ToolRegistrationScope;
         use alephcore::tools::descriptor::ToolCapabilityDescriptor;
         use alephcore::tools::registry::ToolHandlerRegistry;
+        use alephcore::tools::ToolRegistrationScope;
 
         tokio::time::timeout(Duration::from_secs(10), async {
             for close_after_mutation in [false, true] {
@@ -605,7 +819,7 @@ mod tests {
                 let mut forwarded = bus.subscribe();
                 let bridge = crate::commands::start::capability_init::start_capability_event_bridge(&events, bus);
                 let registry = ToolHandlerRegistry::new();
-                let host = ProjectionHost::mount_with_runtime_and_events(registry.clone(), tree.clone(), memory.clone(), alephcore::capability::special::CapabilityHandlerRegistry::new(), policy.clone(), events.clone(), false);
+                let host = ProjectionHost::mount_with_runtime_and_events(registry.clone(), tree.clone(), memory.clone(), alephcore::capability::special::CapabilityHandlerRegistry::new(), policy.clone(), events.clone(), false, None);
                 assert!(host.wait_until_ready().await);
                 let definition: alephcore::tools::service::ToolDefinition = serde_json::from_value(serde_json::json!({
                     "name": "retained_shutdown_tool", "description": "Actual retained scope", "input_schema": {"type": "object"}, "source": alephcore::tools::descriptor::ToolSource::Builtin
@@ -688,7 +902,7 @@ mod tests {
             owner.install_memory(runtime.clone());
             owner.install_ownership_tree(tree.clone());
             owner.install_capability_events(policy.clone(), events.clone(), bridge);
-            let host = alephcore::capability::projection_host::ProjectionHost::mount_with_runtime_and_events(alephcore::tools::registry::ToolHandlerRegistry::new(), tree, runtime.clone(), alephcore::capability::special::CapabilityHandlerRegistry::new(), policy.clone(), events.clone(), false);
+            let host = alephcore::capability::projection_host::ProjectionHost::mount_with_runtime_and_events(alephcore::tools::registry::ToolHandlerRegistry::new(), tree, runtime.clone(), alephcore::capability::special::CapabilityHandlerRegistry::new(), policy.clone(), events.clone(), false, None);
             assert!(host.wait_until_ready().await);
             owner.install_projection_host(host);
             runtime.start().await.unwrap();

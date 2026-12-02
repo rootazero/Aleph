@@ -1,24 +1,17 @@
-//! One-shot startup refresh of placeholder Agent Cards, plus an optional
-//! periodic agent health monitor.
-//!
-//! `CardRegistry::load_from_config` seeds config-declared agents with
-//! placeholder cards (no skills/description, `version = "unknown"`). This
-//! module fetches each agent's real Agent Card once at startup and upserts it,
-//! so explicit agent name/alias resolution and `a2a_agents list` see current
-//! Agent Card data.
-//!
-//! The health monitor (opt-in via `a2a.health_check_interval_secs > 0`) keeps
-//! each agent's `health` field current by probing reachability on an interval.
+//! Periodic checks for the active outbound provider generation.
 
 use std::time::Duration;
 
 use crate::sync_primitives::Arc;
 
 use super::card_registry::CardRegistry;
+#[cfg(test)]
 use crate::a2a::adapter::client::A2AClientPool;
 use crate::a2a::port::AgentHealth;
+use crate::a2a::provider::{ProviderLease, transport};
 
 /// Discover each registered card and replace the record if it is still current.
+#[cfg(test)]
 pub async fn refresh_all_cards(registry: &CardRegistry) -> usize {
     let mut refreshed = 0;
     for agent in registry.snapshot().await {
@@ -44,17 +37,8 @@ pub async fn refresh_all_cards(registry: &CardRegistry) -> usize {
     refreshed
 }
 
-/// Spawn a background task that runs one card-refresh pass at startup.
-///
-/// Non-blocking — never delays startup.
-pub fn spawn_card_refresh(registry: Arc<CardRegistry>) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let n = refresh_all_cards(&registry).await;
-        tracing::info!(refreshed = n, "A2A startup card refresh complete");
-    })
-}
-
 /// Probe the selected record and apply liveness to the same registration.
+#[cfg(test)]
 pub async fn health_check_pass(registry: &CardRegistry, pool: &A2AClientPool) -> usize {
     let agents = registry.snapshot().await;
     for agent in &agents {
@@ -71,19 +55,46 @@ pub async fn health_check_pass(registry: &CardRegistry, pool: &A2AClientPool) ->
 /// interval is non-zero and owns the returned worker.
 pub fn spawn_health_monitor(
     registry: Arc<CardRegistry>,
-    pool: Arc<A2AClientPool>,
     interval: Duration,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
-        let mut ticker = tokio::time::interval(interval);
-        // Skip the immediate first tick — startup card refresh already probed.
-        ticker.tick().await;
-        loop {
-            ticker.tick().await;
-            let n = health_check_pass(&registry, &pool).await;
-            tracing::debug!(probed = n, "A2A agent health monitor pass complete");
+        let Some(runtime) = registry.outbound() else {
+            return;
+        };
+        while let Some(lease) = runtime.wait_active().await {
+            let mut ticker =
+                tokio::time::interval_at(tokio::time::Instant::now() + interval, interval);
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            tokio::select! {
+                biased;
+                _ = lease.stopped() => {},
+                _ = async {
+                    loop {
+                        ticker.tick().await;
+                        probe_live_generation(&registry, &lease).await;
+                    }
+                } => {},
+            }
         }
     })
+}
+
+async fn probe_live_generation(registry: &CardRegistry, lease: &ProviderLease) {
+    for agent in registry.snapshot().await {
+        let result = match transport::health_probe(lease, &agent, registry.network_policy()) {
+            Ok(call) => call.outcome().await,
+            Err(_) => continue,
+        };
+        if !lease.is_current() {
+            break;
+        }
+        let health = if result.is_ok() {
+            AgentHealth::Healthy
+        } else {
+            AgentHealth::Unreachable
+        };
+        registry.record_health_if_current(&agent, health).await;
+    }
 }
 
 #[cfg(test)]

@@ -7,7 +7,7 @@
 //! 2. validate cwd (None → workspace root; Some(p) must live under root)
 //! 3. capability check: within baseline → pass; else consult granted cache then
 //!    `ApprovalGate::request_approval_for_action`
-//! 4. `OsSandboxDriverTrait::profile_for`
+//! 4. `OsSandboxDriverTrait::execution_policy`
 //! 5. `OsSandboxDriverTrait::run`, then label the result with
 //!    `SandboxDenialHint` if the driver's own denial dialect appears in stderr
 //! 6. emit `capability_ledger` tracing audit record
@@ -199,6 +199,7 @@ impl Sandbox for WorkspaceSandbox {
     fn summary(&self) -> Option<crate::sandbox::summary::SandboxSummary> {
         use crate::sandbox::summary::{NetworkState, PolicyTier, SandboxPosture, SandboxSummary};
 
+        self.os_driver.check_admission().ok()?;
         let workspace = super::context::current_exec_workspace_binding();
         let root = match workspace.as_ref() {
             Some(binding) if binding.is_owned_worktree() => resolve_owned_root(binding.root()).ok(),
@@ -241,47 +242,20 @@ impl Sandbox for WorkspaceSandbox {
     }
 
     #[cfg(target_os = "linux")]
-    fn as_workspace(&self) -> Option<&Self> {
-        Some(self)
-    }
-
-    fn managed(&self) -> Option<&dyn crate::sandbox::managed::ManagedSandbox> {
-        Some(self)
-    }
-}
-
-#[derive(Clone, Copy)]
-enum WorkspaceExecution<'a> {
-    Foreground,
-    Controlled(&'a super::shell_lifecycle::ShellLifecycle),
-    #[cfg(target_os = "linux")]
-    FixedJsonl {
-        control: &'a super::shell_lifecycle::ShellLifecycle,
-        workspace: &'a super::shell_workspace::ShellWorkspace,
-        deadline: tokio::time::Instant,
-    },
-}
-
-#[cfg(target_os = "linux")]
-fn fixed_jsonl_startup_expired() -> SandboxError {
-    SandboxError::ExecutionFailed("fixed JSONL startup deadline elapsed".into())
-}
-
-impl WorkspaceSandbox {
-    #[cfg(target_os = "linux")]
-    pub(crate) fn fixed_jsonl_policy(&self) -> Option<&Arc<super::shell_policy::ShellPolicy>> {
-        self.shell_policy.as_ref()
+    fn fixed_jsonl_policy(&self) -> Option<Arc<super::shell_policy::ShellPolicy>> {
+        self.shell_policy.clone()
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) fn can_run_fixed_jsonl(&self, config: &crate::Config) -> bool {
-        self.fixed_jsonl_policy()
+    fn can_run_fixed_jsonl(&self, config: &crate::Config) -> bool {
+        self.shell_policy
+            .as_ref()
             .is_some_and(|policy| policy.matches_config(config))
             && self.os_driver.can_run_fixed_jsonl()
     }
 
     #[cfg(target_os = "linux")]
-    pub(crate) async fn execute_fixed_jsonl(
+    async fn execute_fixed_jsonl(
         &self,
         cmd: SandboxCommand,
         workspace: &super::shell_workspace::ShellWorkspace,
@@ -325,6 +299,76 @@ impl WorkspaceSandbox {
         .await
     }
 
+    fn managed_preflight(&self) -> Result<(), SandboxError> {
+        self.os_driver.managed_spawn_preflight()
+    }
+
+    /// Same admission as `execute` (`prepare_command`: hooks, cwd containment,
+    /// approval request, second cwd revalidation, proxy/DNS, profile), then the
+    /// OS driver spawns and the live child is returned to the owner instead of
+    /// being drained. The proxy guard rides along in `keepalive`.
+    async fn spawn_managed(
+        &self,
+        cmd: SandboxCommand,
+    ) -> Result<crate::sandbox::managed::ManagedSpawn, SandboxError> {
+        if cmd.stdin.is_some() {
+            return Err(SandboxError::Other(
+                "managed spawn takes no pre-baked stdin: the owner writes the launch secret".into(),
+            ));
+        }
+        // Single-process contract: nothing here can prove that forked
+        // descendants die with the service (no tree kill exists), so a
+        // managed request that permits fork is refused BEFORE approval is
+        // even asked, and again on the prepared command below.
+        self.refuse_managed_fork(&cmd)?;
+        // Fail closed BEFORE admission: a driver that can never hand over the
+        // live service child must not make the user approve an elevation card
+        // for a spawn that is then refused. Callers also preflight, but this
+        // seam must not depend on that.
+        self.managed_preflight()?;
+        let PreparedCommand {
+            cmd,
+            cwd,
+            profile,
+            timeout,
+            active_proxy,
+        } = self.prepare_command(cmd, None, true).await?;
+        let spawned = self
+            .os_driver
+            .spawn_managed(&cmd.program, &cmd.args, &cmd.env, &cwd, &profile, timeout)
+            .await?;
+        let mut keepalive: Vec<Box<dyn std::any::Any + Send>> = Vec::new();
+        if let Some(driver_keep) = spawned.keepalive {
+            keepalive.push(driver_keep);
+        }
+        if let Some(proxy) = active_proxy {
+            keepalive.push(Box::new(proxy));
+        }
+        Ok(crate::sandbox::managed::ManagedSpawn {
+            process: spawned.process,
+            keepalive,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum WorkspaceExecution<'a> {
+    Foreground,
+    Controlled(&'a super::shell_lifecycle::ShellLifecycle),
+    #[cfg(target_os = "linux")]
+    FixedJsonl {
+        control: &'a super::shell_lifecycle::ShellLifecycle,
+        workspace: &'a super::shell_workspace::ShellWorkspace,
+        deadline: tokio::time::Instant,
+    },
+}
+
+#[cfg(target_os = "linux")]
+fn fixed_jsonl_startup_expired() -> SandboxError {
+    SandboxError::ExecutionFailed("fixed JSONL startup deadline elapsed".into())
+}
+
+impl WorkspaceSandbox {
     // rust-doctor-disable-next-line high-cyclomatic-complexity
     async fn execute_in_mode(
         &self,
@@ -343,11 +387,14 @@ impl WorkspaceSandbox {
         let prepare = async {
             #[cfg(target_os = "linux")]
             if let WorkspaceExecution::FixedJsonl { deadline, .. } = mode {
-                return tokio::time::timeout_at(deadline, self.prepare_command(cmd))
-                    .await
-                    .map_err(|_| fixed_jsonl_startup_expired())?;
+                return tokio::time::timeout_at(
+                    deadline,
+                    self.prepare_command(cmd, Some(deadline), false),
+                )
+                .await
+                .map_err(|_| fixed_jsonl_startup_expired())?;
             }
-            self.prepare_command(cmd).await
+            self.prepare_command(cmd, None, false).await
         };
         let prepared = if let Some(control) = lifecycle {
             tokio::select! {
@@ -486,13 +533,38 @@ impl WorkspaceSandbox {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct DispatchPaths {
+    workspace_root: PathBuf,
+    requested_cwd: PathBuf,
+    approved_cwd: PathBuf,
+    owned_root: Option<(PathBuf, PathBuf)>,
+}
+
+impl DispatchPaths {
+    pub(crate) fn revalidate(&self) -> Result<PathBuf, SandboxError> {
+        if let Some((path, root)) = &self.owned_root {
+            if resolve_owned_root(path)? != *root {
+                return Err(SandboxError::CapabilityDenied {
+                    reason: "owned worktree root changed while preparing execution".into(),
+                });
+            }
+        }
+        revalidate_cwd_containment(
+            &self.workspace_root,
+            &self.requested_cwd,
+            &self.approved_cwd,
+        )
+    }
+}
+
 /// Everything `execute` / `spawn_managed` need after the one shared admission
 /// pass: the (possibly proxy/DNS-rewritten) command, the checked cwd, the OS
 /// profile and the effective timeout. `active_proxy` must outlive the child.
 struct PreparedCommand {
     cmd: SandboxCommand,
     cwd: PathBuf,
-    profile: crate::sandbox::driver::OsSandboxProfile,
+    profile: crate::sandbox::driver::ExecutionPolicy,
     timeout: Duration,
     active_proxy: Option<ActiveProxy>,
 }
@@ -502,6 +574,8 @@ impl WorkspaceSandbox {
     async fn prepare_command(
         &self,
         mut cmd: SandboxCommand,
+        startup_deadline: Option<tokio::time::Instant>,
+        managed: bool,
     ) -> Result<PreparedCommand, SandboxError> {
         let workspace = super::context::current_exec_workspace_binding();
         let owned_path = workspace
@@ -542,7 +616,7 @@ impl WorkspaceSandbox {
         let mut cwd = if cmd.cwd.is_none() {
             // The session workspace root itself. Handed to the driver in the
             // same lexical form the rest of the policy is built from —
-            // deliberately NOT canonicalised, because `profile_for` derives its
+            // deliberately NOT canonicalised, because `execution_policy` derives its
             // writable-root rules from this exact string and rewriting
             // `/var/…` to `/private/var/…` here would change the profile, not
             // just the working directory.
@@ -581,13 +655,6 @@ impl WorkspaceSandbox {
                 }
             }
         };
-
-        // Did this call actually park on a human? Set at the one place that
-        // awaits the gate — NOT derived from "is a requester configured":
-        // an unconfigured gate answers instantly, a cached session grant never
-        // asks at all, and neither of those opens a window. Only a real await
-        // does, and only a real await pays for the re-check below.
-        let mut awaited_approval = false;
 
         let normalized_caps = cmd.capabilities.normalized();
         if !cmd.capabilities.is_within(&ws.baseline) {
@@ -665,7 +732,7 @@ impl WorkspaceSandbox {
                 // From here the call is parked on a person: the card can sit on
                 // a screen for minutes, and everything the earlier cwd check
                 // observed goes stale the moment we yield.
-                awaited_approval = true;
+
                 let response = self
                     .approval_gate
                     .request_approval_for_action(&action)
@@ -841,35 +908,65 @@ impl WorkspaceSandbox {
         // fallback path where AllowHosts goes straight to the driver.
         dns::resolve_hosts_in_capabilities(&mut cmd.capabilities).await?;
 
-        // Phase two of the cwd containment check — see `revalidate_cwd_containment`.
-        // Placed here rather than straight after the gate returns so the window
-        // it leaves open is as small as it can be: the proxy spawn and the DNS
-        // pre-resolution above are both awaits too, and DNS in particular is
-        // network-paced. Everything from this line to `run` is machine-paced.
-        if let (Some(path), Some(root)) = (owned_path, owned_root.as_ref()) {
-            if resolve_owned_root(path)? != *root {
-                return Err(SandboxError::CapabilityDenied {
-                    reason: "owned worktree root changed while preparing execution".into(),
-                });
-            }
+        if managed {
+            self.refuse_managed_fork(&cmd)?;
         }
-        if awaited_approval || owned_root.is_some() {
-            let reverified = revalidate_cwd_containment(&ws.cwd, &requested_cwd, &cwd)?;
-            if cmd.cwd.is_some() {
-                // Execute in the path the SECOND check resolved, not the one
-                // the first check did. They are equal or we would have bailed,
-                // but deriving the value from the fresh check is what keeps
-                // this a containment guarantee rather than a logged opinion.
-                cwd = reverified;
-            }
-            // `cmd.cwd == None` keeps the lexical workspace root it was given:
-            // the profile's writable-root rules are built from that exact
-            // string (see the resolution above), so substituting the canonical
-            // form here would silently rewrite the policy.
+
+        // Effective wall-clock timeout, most-specific first: an explicit
+        // per-command `timeout` wins; else the capability-level `timeout_secs`
+        // override (the documented per-call ceiling); else the sandbox-wide
+        // default. This is the single authoritative timeout for execution:
+        // `SandboxCapabilities.timeout_secs` is the only timeout carrier — no
+        // OS-profile timeout is derived or enforced.
+        let timeout = cmd
+            .timeout
+            .or_else(|| cmd.capabilities.timeout_secs.map(Duration::from_secs))
+            .unwrap_or(self.default_timeout);
+        let started = tokio::time::Instant::now();
+        let command_deadline = started.checked_add(timeout).ok_or_else(|| {
+            SandboxError::ExecutionFailed("sandbox command timeout is out of range".into())
+        })?;
+        let deadline =
+            startup_deadline.map_or(command_deadline, |fixed| fixed.min(command_deadline));
+        let provider_generation =
+            tokio::time::timeout_at(deadline, self.os_driver.prepare_execution())
+                .await
+                .map_err(|_| SandboxError::Timeout {
+                    elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+                    partial_stdout: Vec::new(),
+                    partial_stderr: Vec::new(),
+                    drain_incomplete: false,
+                })??;
+        let timeout = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if timeout.is_zero() {
+            return Err(SandboxError::Timeout {
+                elapsed_ms: started.elapsed().as_millis().try_into().unwrap_or(u64::MAX),
+                partial_stdout: Vec::new(),
+                partial_stderr: Vec::new(),
+                drain_incomplete: false,
+            });
+        }
+
+        // Recheck after approval, proxy/DNS work and backend startup. The provider
+        // uses these same facts after waiting for transport admission.
+        let dispatch_paths = DispatchPaths {
+            workspace_root: ws.cwd.clone(),
+            requested_cwd,
+            approved_cwd: cwd.clone(),
+            owned_root: owned_path.map(Path::to_owned).zip(owned_root.clone()),
+        };
+        let reverified = dispatch_paths.revalidate()?;
+        // The implicit cwd keeps the lexical workspace root used to build the policy.
+        if cmd.cwd.is_some() {
+            cwd = reverified;
         }
 
         let policy_root = owned_root.as_deref().unwrap_or(&cwd);
-        let profile = self.os_driver.profile_for(&cmd.capabilities, policy_root)?;
+        let mut profile = self
+            .os_driver
+            .execution_policy(&cmd.capabilities, policy_root)?;
+        profile.dispatch_paths = Some(dispatch_paths);
+        profile.provider_generation = provider_generation;
         if let Some(root) = owned_root {
             cmd.env.insert(
                 "CARGO_TARGET_DIR".into(),
@@ -895,16 +992,6 @@ impl WorkspaceSandbox {
                 .or_insert_with(|| "1".to_string());
         }
 
-        // Effective wall-clock timeout, most-specific first: an explicit
-        // per-command `timeout` wins; else the capability-level `timeout_secs`
-        // override (the documented per-call ceiling); else the sandbox-wide
-        // default. This is the single authoritative timeout for execution:
-        // `SandboxCapabilities.timeout_secs` is the only timeout carrier — no
-        // OS-profile timeout is derived or enforced.
-        let timeout = cmd
-            .timeout
-            .or_else(|| cmd.capabilities.timeout_secs.map(Duration::from_secs))
-            .unwrap_or(self.default_timeout);
         Ok(PreparedCommand {
             cmd,
             cwd,
@@ -948,61 +1035,6 @@ impl WorkspaceSandbox {
             });
         }
         Ok(())
-    }
-}
-
-#[async_trait]
-impl crate::sandbox::managed::ManagedSandbox for WorkspaceSandbox {
-    /// Same admission as `execute` (`prepare_command`: hooks, cwd containment,
-    /// approval request, second cwd revalidation, proxy/DNS, profile), then the
-    /// OS driver spawns and the live child is returned to the owner instead of
-    /// being drained. The proxy guard rides along in `keepalive`.
-    fn preflight(&self) -> Result<(), SandboxError> {
-        self.os_driver.managed_spawn_preflight()
-    }
-
-    async fn spawn_managed(
-        &self,
-        cmd: SandboxCommand,
-    ) -> Result<crate::sandbox::managed::ManagedSpawn, SandboxError> {
-        if cmd.stdin.is_some() {
-            return Err(SandboxError::Other(
-                "managed spawn takes no pre-baked stdin: the owner writes the launch secret".into(),
-            ));
-        }
-        // Single-process contract: nothing here can prove that forked
-        // descendants die with the service (no tree kill exists), so a
-        // managed request that permits fork is refused BEFORE approval is
-        // even asked, and again on the prepared command below.
-        self.refuse_managed_fork(&cmd)?;
-        // Fail closed BEFORE admission: a driver that can never hand over the
-        // live service child must not make the user approve an elevation card
-        // for a spawn that is then refused. Callers also preflight, but this
-        // seam must not depend on that.
-        self.os_driver.managed_spawn_preflight()?;
-        let PreparedCommand {
-            cmd,
-            cwd,
-            profile,
-            timeout: _,
-            active_proxy,
-        } = self.prepare_command(cmd).await?;
-        self.refuse_managed_fork(&cmd)?;
-        let spawned = self
-            .os_driver
-            .spawn_managed(&cmd.program, &cmd.args, &cmd.env, &cwd, &profile)
-            .await?;
-        let mut keepalive: Vec<Box<dyn std::any::Any + Send>> = Vec::new();
-        if let Some(driver_keep) = spawned.keepalive {
-            keepalive.push(driver_keep);
-        }
-        if let Some(proxy) = active_proxy {
-            keepalive.push(Box::new(proxy));
-        }
-        Ok(crate::sandbox::managed::ManagedSpawn {
-            process: spawned.process,
-            keepalive,
-        })
     }
 }
 
@@ -1127,7 +1159,7 @@ mod tests {
     use std::path::Path;
 
     use crate::sandbox::capabilities::NetworkPolicy;
-    use crate::sandbox::driver::OsSandboxProfile;
+    use crate::sandbox::driver::ExecutionPolicy;
     use crate::sandbox::exec_approval::gate::ApprovalRequester;
     use crate::sync_primitives::Mutex;
 
@@ -1165,8 +1197,7 @@ mod tests {
                 Default::default(),
                 &app.security,
             );
-            let workspace = sandbox.as_workspace().unwrap();
-            let policy = workspace.fixed_jsonl_policy().unwrap();
+            let policy = sandbox.fixed_jsonl_policy().unwrap();
             assert!(policy.matches_config(&app));
             let launch = SandboxCommand {
                 session_id: crate::routing::session_key::SessionKey::ephemeral(
@@ -1181,7 +1212,7 @@ mod tests {
                 capabilities: SandboxCapabilities::session_baseline(),
                 timeout: None,
             };
-            assert!(workspace.prepare_command(launch.clone()).await.is_ok());
+            assert!(sandbox.execute(launch.clone()).await.is_ok());
             let alpha = JsonlFrame::from_record(&json!("POLICY_ALPHA")).unwrap();
             for (prefix, input, block, warn) in [
                 (&[][..], "POLICY_ALPHA", false, false),
@@ -1189,13 +1220,13 @@ mod tests {
                 (alpha.bytes(), "POLICY_BETA", true, false),
                 (&[][..], "INPUT_ADVISORY", false, true),
                 (&[][..], "普通文本", false, false),
-                // Inert policy text. Only prepare_command runs in this test.
+                // The fake driver records admitted invocations without running them.
                 (&[][..], "rm -rf /", true, false),
             ] {
                 let frame = JsonlFrame::from_record(&json!(input)).unwrap();
                 let mut prepared = launch.clone();
                 prepared.stdin = Some([prefix, frame.bytes()].concat());
-                let prepared = workspace.prepare_command(prepared).await;
+                let prepared = sandbox.execute(prepared).await;
                 let live = policy.check_frame(&launch, prefix, &frame);
                 if block {
                     assert!(
@@ -1224,19 +1255,21 @@ mod tests {
             let mut changed = app.clone();
             changed.security.enable_custom_patterns = false;
             assert!(!policy.matches_config(&changed));
-            assert_eq!(*driver.run_count.read().await, 0);
+            assert_eq!(*driver.run_count.read().await, 5);
         }
     }
 
     /// A no-op driver for tests — avoids invoking the real macOS sandbox-exec.
     struct FakeDriver {
         run_count: Arc<RwLock<u32>>,
+        startup: Option<Arc<tokio::sync::Notify>>,
     }
 
     impl FakeDriver {
         fn new() -> Self {
             Self {
                 run_count: Arc::new(RwLock::new(0)),
+                startup: None,
             }
         }
     }
@@ -1255,17 +1288,12 @@ mod tests {
             true
         }
 
-        fn profile_for(
-            &self,
-            _capabilities: &SandboxCapabilities,
-            _cwd: &Path,
-        ) -> Result<OsSandboxProfile, SandboxError> {
-            Ok(OsSandboxProfile {
-                contents: String::new(),
-                max_memory_mb: None,
-                linux_init_policy: None,
-                windows_init_policy: None,
-            })
+        async fn prepare_execution(&self) -> Result<Option<u64>, SandboxError> {
+            if let Some(started) = &self.startup {
+                started.notify_one();
+                std::future::pending::<()>().await;
+            }
+            Ok(None)
         }
 
         async fn run(
@@ -1275,7 +1303,7 @@ mod tests {
             _env: &HashMap<String, String>,
             _stdin: Option<&[u8]>,
             _cwd: &Path,
-            _profile: &OsSandboxProfile,
+            _profile: &ExecutionPolicy,
             _timeout: Duration,
             _max_output_bytes: usize,
             _lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
@@ -1332,20 +1360,20 @@ mod tests {
             true
         }
 
-        fn profile_for(
+        fn execution_policy(
             &self,
             capabilities: &SandboxCapabilities,
-            _cwd: &Path,
-        ) -> Result<OsSandboxProfile, SandboxError> {
+            cwd: &Path,
+        ) -> Result<ExecutionPolicy, SandboxError> {
             // Capture the (post-proxy-rewrite, post-DNS) capabilities at the
             // exact moment the OS driver would build its profile.
             *self.captured_caps.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(capabilities.clone());
-            Ok(OsSandboxProfile {
-                contents: String::new(),
-                max_memory_mb: None,
-                linux_init_policy: None,
-                windows_init_policy: None,
+            Ok(ExecutionPolicy {
+                capabilities: capabilities.clone(),
+                root: cwd.to_owned(),
+                dispatch_paths: None,
+                provider_generation: None,
             })
         }
 
@@ -1356,7 +1384,7 @@ mod tests {
             env: &HashMap<String, String>,
             _stdin: Option<&[u8]>,
             _cwd: &Path,
-            _profile: &OsSandboxProfile,
+            _profile: &ExecutionPolicy,
             _timeout: Duration,
             _max_output_bytes: usize,
             _lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
@@ -1411,18 +1439,18 @@ mod tests {
         fn is_supported(&self) -> bool {
             true
         }
-        fn profile_for(
+        fn execution_policy(
             &self,
             capabilities: &SandboxCapabilities,
-            _cwd: &Path,
-        ) -> Result<OsSandboxProfile, SandboxError> {
+            cwd: &Path,
+        ) -> Result<ExecutionPolicy, SandboxError> {
             *self.captured_caps.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(capabilities.clone());
-            Ok(OsSandboxProfile {
-                contents: String::new(),
-                max_memory_mb: None,
-                linux_init_policy: None,
-                windows_init_policy: None,
+            Ok(ExecutionPolicy {
+                capabilities: capabilities.clone(),
+                root: cwd.to_owned(),
+                dispatch_paths: None,
+                provider_generation: None,
             })
         }
         async fn run(
@@ -1432,7 +1460,7 @@ mod tests {
             env: &HashMap<String, String>,
             _stdin: Option<&[u8]>,
             _cwd: &Path,
-            _profile: &OsSandboxProfile,
+            _profile: &ExecutionPolicy,
             _timeout: Duration,
             _max_output_bytes: usize,
             _lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
@@ -1847,6 +1875,38 @@ mod tests {
         }
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn sandbox_command_deadline_expires_during_cold_startup_without_dispatch() {
+        let tmp = tempfile::tempdir().unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let driver = Arc::new(FakeDriver {
+            startup: Some(started.clone()),
+            ..FakeDriver::new()
+        });
+        let requester = Arc::new(FixedRequester::new(ApprovalOutcome::Approved));
+        let calls = requester.calls.clone();
+        let sandbox = build_sandbox(
+            &tmp,
+            driver.clone(),
+            Arc::new(ApprovalGate::new(Some(requester))),
+            SandboxHooks::new(),
+        );
+        let mut command = workspace_probe_command(None);
+        command.capabilities.network = NetworkPolicy::AllowAll;
+        command.timeout = Some(Duration::from_secs(1));
+        let execute = sandbox.execute(command);
+        let (result, ()) = tokio::join!(execute, async {
+            started.notified().await;
+            tokio::time::advance(Duration::from_secs(1)).await;
+        });
+        assert!(
+            matches!(result, Err(SandboxError::Timeout { .. })),
+            "{result:?}"
+        );
+        assert_eq!(*calls.read().await, 1);
+        assert_eq!(*driver.run_count.read().await, 0);
+    }
+
     #[tokio::test]
     async fn yield_during_approval_then_cancel_never_reaches_the_driver() {
         use crate::builtin_tools::bash_exec::{BashExecArgs, BashExecTool};
@@ -1992,19 +2052,6 @@ mod tests {
             true
         }
 
-        fn profile_for(
-            &self,
-            _capabilities: &SandboxCapabilities,
-            _cwd: &Path,
-        ) -> Result<OsSandboxProfile, SandboxError> {
-            Ok(OsSandboxProfile {
-                contents: String::new(),
-                max_memory_mb: None,
-                linux_init_policy: None,
-                windows_init_policy: None,
-            })
-        }
-
         async fn run(
             &self,
             _program: &str,
@@ -2012,7 +2059,7 @@ mod tests {
             _env: &HashMap<String, String>,
             _stdin: Option<&[u8]>,
             _cwd: &Path,
-            _profile: &OsSandboxProfile,
+            _profile: &ExecutionPolicy,
             _timeout: Duration,
             _max_output_bytes: usize,
             _lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
@@ -2369,8 +2416,10 @@ mod tests {
 
     /// Driver that supports managed spawn and counts how many children it
     /// started. The child is a real trivial process so `ManagedChild` is real.
+    #[derive(Default)]
     struct ManagedFakeDriver {
         spawned: Arc<std::sync::atomic::AtomicU32>,
+        admission: Mutex<Option<(SandboxCapabilities, PathBuf)>>,
     }
 
     #[async_trait]
@@ -2383,16 +2432,17 @@ mod tests {
             true
         }
 
-        fn profile_for(
+        fn execution_policy(
             &self,
-            _capabilities: &SandboxCapabilities,
-            _cwd: &Path,
-        ) -> Result<OsSandboxProfile, SandboxError> {
-            Ok(OsSandboxProfile {
-                contents: String::new(),
-                max_memory_mb: None,
-                linux_init_policy: None,
-                windows_init_policy: None,
+            capabilities: &SandboxCapabilities,
+            cwd: &Path,
+        ) -> Result<ExecutionPolicy, SandboxError> {
+            *self.admission.lock().unwrap() = Some((capabilities.clone(), cwd.to_path_buf()));
+            Ok(ExecutionPolicy {
+                capabilities: capabilities.clone(),
+                root: cwd.to_owned(),
+                dispatch_paths: None,
+                provider_generation: None,
             })
         }
 
@@ -2406,8 +2456,10 @@ mod tests {
             _args: &[String],
             _env: &HashMap<String, String>,
             cwd: &Path,
-            _profile: &OsSandboxProfile,
+            _profile: &ExecutionPolicy,
+            _timeout: Duration,
         ) -> Result<crate::sandbox::managed::ManagedChild, SandboxError> {
+            assert_eq!(self.admission.lock().unwrap().as_ref().unwrap().1, cwd);
             self.spawned
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             #[cfg(windows)]
@@ -2420,6 +2472,9 @@ mod tests {
             let mut command = tokio::process::Command::new("true");
             let child = command
                 .current_dir(cwd)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
                 .kill_on_drop(true)
                 .spawn()
                 .map_err(|e| SandboxError::Io(e.to_string()))?;
@@ -2436,7 +2491,7 @@ mod tests {
             _env: &HashMap<String, String>,
             _stdin: Option<&[u8]>,
             _cwd: &Path,
-            _profile: &OsSandboxProfile,
+            _profile: &ExecutionPolicy,
             _timeout: Duration,
             _max_output_bytes: usize,
             _lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
@@ -2459,67 +2514,109 @@ mod tests {
         }
     }
 
-    /// The managed seam runs the SAME elevation approval as `execute`: a
-    /// denied approval means the driver never spawns anything.
     #[tokio::test]
-    async fn managed_spawn_goes_through_the_same_approval_and_denial_spawns_nothing() {
+    async fn sandbox_denied_before_driver_dispatch() {
+        use crate::sandbox::shell_lifecycle::ShellLifecycle;
+
         let tmp = tempfile::tempdir().unwrap();
-        let spawned = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let driver: Arc<dyn OsSandboxDriverTrait> = Arc::new(ManagedFakeDriver {
-            spawned: Arc::clone(&spawned),
-        });
-        let sandbox = build_sandbox(
+        let driver = Arc::new(ManagedFakeDriver::default());
+        let sandbox: Arc<dyn Sandbox> = Arc::new(build_sandbox(
             &tmp,
-            driver,
+            driver.clone(),
             build_gate_with(ApprovalOutcome::Denied),
             SandboxHooks::new(),
-        );
+        ));
         let elevated = SandboxCapabilities {
             network: NetworkPolicy::AllowAll,
             ..SandboxCapabilities::strict()
         };
-        let managed = Sandbox::managed(&sandbox).expect("workspace sandbox is managed-capable");
-        let err = managed
-            .spawn_managed(managed_command(elevated))
+        sandbox.managed_preflight().expect("driver can spawn");
+        let err = sandbox
+            .spawn_managed(managed_command(elevated.clone()))
             .await
             .map(|_| ())
             .expect_err("denied approval must refuse");
+        assert!(matches!(err, SandboxError::CapabilityDenied { .. }));
+        assert!(driver.admission.lock().unwrap().is_none());
+        assert_eq!(driver.spawned.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        struct CancelDuringApproval(Arc<ShellLifecycle>);
+
+        #[async_trait]
+        impl ApprovalRequester for CancelDuringApproval {
+            async fn request_approval(
+                &self,
+                _action: &crate::sandbox::exec_approval::ApprovalAction,
+            ) -> crate::sandbox::exec_approval::ApprovalResponse {
+                self.0.request_cancel();
+                std::future::pending().await
+            }
+        }
+
+        let control = Arc::new(ShellLifecycle::default());
+        let driver = Arc::new(FakeDriver::new());
+        let gate = Arc::new(ApprovalGate::new(Some(Arc::new(CancelDuringApproval(
+            control.clone(),
+        )))));
+        let sandbox: Arc<dyn Sandbox> = Arc::new(build_sandbox(
+            &tmp,
+            driver.clone(),
+            gate,
+            SandboxHooks::new(),
+        ));
+        let err = tokio::time::timeout(
+            Duration::from_secs(5),
+            sandbox.execute_controlled(managed_command(elevated), &control),
+        )
+        .await
+        .expect("cancellation must interrupt approval")
+        .expect_err("cancelled approval must refuse");
         assert!(
-            matches!(err, SandboxError::CapabilityDenied { .. }),
-            "{err:?}"
+            matches!(err, SandboxError::ExecutionFailed(reason) if reason == "shell launch cancelled")
         );
-        assert_eq!(spawned.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert_eq!(*driver.run_count.read().await, 0);
     }
 
     #[tokio::test]
-    async fn managed_spawn_after_approval_returns_the_driver_vouched_pid() {
+    async fn sandbox_managed_admission_preserves_session_and_stdio() {
         let tmp = tempfile::tempdir().unwrap();
-        let spawned = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let driver: Arc<dyn OsSandboxDriverTrait> = Arc::new(ManagedFakeDriver {
-            spawned: Arc::clone(&spawned),
-        });
-        let sandbox = build_sandbox(
+        let driver = Arc::new(ManagedFakeDriver::default());
+        let sandbox: Arc<dyn Sandbox> = Arc::new(build_sandbox(
             &tmp,
-            driver,
+            driver.clone(),
             build_gate_with(ApprovalOutcome::Approved),
             SandboxHooks::new(),
-        );
+        ));
         let elevated = SandboxCapabilities {
             network: NetworkPolicy::AllowAll,
             ..SandboxCapabilities::strict()
         };
-        let managed = Sandbox::managed(&sandbox).expect("managed-capable");
-        let mut spawn = managed
-            .spawn_managed(managed_command(elevated))
+        let mut command = managed_command(elevated.clone());
+        let cwd = session_workspace_dir(tmp.path(), &command.session_id).join("service");
+        std::fs::create_dir_all(&cwd).unwrap();
+        command.cwd = Some(cwd.clone());
+        let canonical_cwd = std::fs::canonicalize(&cwd).unwrap();
+        sandbox.managed_preflight().unwrap();
+        let mut spawn = sandbox
+            .spawn_managed(command)
             .await
             .expect("approved spawn");
-        assert_eq!(spawned.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(driver.spawned.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(
+            *driver.admission.lock().unwrap(),
+            Some((elevated, canonical_cwd))
+        );
         assert!(spawn.process.service_pid() > 0);
-        let _ = spawn.process.wait().await;
+        let stdio = spawn.process.take_stdio();
+        assert!(stdio.stdin.is_some() && stdio.stdout.is_some() && stdio.stderr.is_some());
+        drop(stdio);
+        let stdio = spawn.process.take_stdio();
+        assert!(stdio.stdin.is_none() && stdio.stdout.is_none() && stdio.stderr.is_none());
+        assert_eq!(spawn.process.wait().await.unwrap().code, Some(0));
         // Pre-baked stdin is refused: only the owner writes the launch secret.
         let mut with_stdin = managed_command(SandboxCapabilities::strict());
         with_stdin.stdin = Some(b"secret".to_vec());
-        assert!(managed.spawn_managed(with_stdin).await.is_err());
+        assert!(sandbox.spawn_managed(with_stdin).await.is_err());
     }
 
     /// A managed service is a single process (no tree kill exists): a request
@@ -2531,6 +2628,7 @@ mod tests {
         let spawned = Arc::new(std::sync::atomic::AtomicU32::new(0));
         let driver: Arc<dyn OsSandboxDriverTrait> = Arc::new(ManagedFakeDriver {
             spawned: Arc::clone(&spawned),
+            ..Default::default()
         });
         let sandbox = build_sandbox(
             &tmp,
@@ -2538,12 +2636,11 @@ mod tests {
             build_gate_with(ApprovalOutcome::Approved),
             SandboxHooks::new(),
         );
-        let managed = Sandbox::managed(&sandbox).expect("managed-capable");
         let forking = SandboxCapabilities {
             spawn_subprocess: true,
             ..SandboxCapabilities::strict()
         };
-        let err = managed
+        let err = sandbox
             .spawn_managed(managed_command(forking))
             .await
             .map(|_| ())
@@ -2553,7 +2650,7 @@ mod tests {
             "{err:?}"
         );
         assert_eq!(spawned.load(std::sync::atomic::Ordering::SeqCst), 0);
-        let mut ok = managed
+        let mut ok = sandbox
             .spawn_managed(managed_command(SandboxCapabilities::strict()))
             .await
             .expect("single-process request is admitted");
@@ -2573,12 +2670,11 @@ mod tests {
             build_gate_with(ApprovalOutcome::Approved),
             SandboxHooks::new(),
         );
-        let managed = Sandbox::managed(&sandbox).expect("seam present");
         assert!(matches!(
-            managed.preflight(),
+            sandbox.managed_preflight(),
             Err(SandboxError::UnsupportedPolicy { .. })
         ));
-        let err = managed
+        let err = sandbox
             .spawn_managed(managed_command(SandboxCapabilities::strict()))
             .await
             .map(|_| ())
@@ -2603,8 +2699,7 @@ mod tests {
             network: NetworkPolicy::AllowAll,
             ..SandboxCapabilities::strict()
         };
-        let managed = Sandbox::managed(&sandbox).expect("seam present");
-        let err = managed
+        let err = sandbox
             .spawn_managed(managed_command(elevated))
             .await
             .map(|_| ())
@@ -2629,10 +2724,10 @@ mod tests {
         let requester = Arc::new(FixedRequester::new(ApprovalOutcome::Approved));
         let calls = Arc::clone(&requester.calls);
         let gate = Arc::new(ApprovalGate::new(Some(requester)));
-        let driver: Arc<dyn OsSandboxDriverTrait> =
-            Arc::new(crate::sandbox::platforms::windows::driver::WindowsSandboxDriver::new());
+        let driver: Arc<dyn OsSandboxDriverTrait> = crate::sandbox::provider::SandboxProvider::new(
+            crate::sandbox::SandboxConfig::default(),
+        );
         let sandbox = build_sandbox(&tmp, driver, gate, SandboxHooks::new());
-        let managed = Sandbox::managed(&sandbox).expect("seam present");
         for caps in [
             SandboxCapabilities::strict(),
             SandboxCapabilities {
@@ -2641,10 +2736,10 @@ mod tests {
             },
         ] {
             for err in [
-                managed
-                    .preflight()
+                sandbox
+                    .managed_preflight()
                     .expect_err("windows preflight must refuse"),
-                managed
+                sandbox
                     .spawn_managed(managed_command(caps))
                     .await
                     .map(|_| ())
@@ -2656,7 +2751,7 @@ mod tests {
                     } => {
                         assert_eq!(feature, "managed_spawn");
                         assert!(!reason.contains("wrapper PID"), "{reason}");
-                        assert!(reason.contains("blocker(s)"), "{reason}");
+                        assert!(reason.contains("confined service process"), "{reason}");
                     }
                     other => panic!("expected UnsupportedPolicy, got {other:?}"),
                 }
@@ -2929,19 +3024,19 @@ mod tests {
         fn is_supported(&self) -> bool {
             self.supported
         }
-        fn profile_for(
+        fn execution_policy(
             &self,
             caps: &SandboxCapabilities,
             policy_root: &Path,
-        ) -> Result<OsSandboxProfile, SandboxError> {
+        ) -> Result<ExecutionPolicy, SandboxError> {
             let mut workspace = self.workspace.lock().unwrap();
             workspace.policy_root = policy_root.to_path_buf();
             workspace.writable_paths.clone_from(&caps.fs_write);
-            Ok(OsSandboxProfile {
-                contents: String::new(),
-                max_memory_mb: None,
-                linux_init_policy: None,
-                windows_init_policy: None,
+            Ok(ExecutionPolicy {
+                capabilities: caps.clone(),
+                root: policy_root.to_owned(),
+                dispatch_paths: None,
+                provider_generation: None,
             })
         }
         async fn run(
@@ -2951,7 +3046,7 @@ mod tests {
             env: &HashMap<String, String>,
             _stdin: Option<&[u8]>,
             cwd: &Path,
-            _profile: &OsSandboxProfile,
+            _profile: &ExecutionPolicy,
             _timeout: Duration,
             _max_output_bytes: usize,
             _lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
@@ -3162,7 +3257,7 @@ mod tests {
     #[ignore = "requires a host that permits native Seatbelt and a checkout outside system scratch"]
     async fn owned_worktree_seatbelt_native_write_boundary() {
         use crate::sandbox::context::with_exec_workspace_binding;
-        use crate::sandbox::platforms::macos::seatbelt::SeatbeltDriver;
+        use crate::sandbox::provider::SandboxProvider;
 
         let source = std::env::current_dir().unwrap().canonicalize().unwrap();
         let outside = tempfile::tempdir_in(&source).unwrap();
@@ -3178,7 +3273,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let sandbox = build_sandbox(
             &tmp,
-            Arc::new(SeatbeltDriver::new()),
+            SandboxProvider::new(crate::sandbox::SandboxConfig::default()),
             build_gate_auto_deny(),
             SandboxHooks::new(),
         );
@@ -3444,7 +3539,7 @@ mod tests {
         assert!(env.get("NO_PROXY").unwrap().contains("127.0.0.1"));
 
         // Capabilities reaching the OS driver have been collapsed to loopback.
-        let driver_caps = driver.caps().expect("profile_for not called");
+        let driver_caps = driver.caps().expect("execution_policy not called");
         match driver_caps.network {
             NetworkPolicy::AllowHosts { hosts } => {
                 assert_eq!(hosts, vec!["127.0.0.1".to_string()]);
@@ -3529,7 +3624,7 @@ mod tests {
         );
 
         // Capabilities reaching the driver are collapsed to loopback.
-        let driver_caps = driver.caps().expect("profile_for not called");
+        let driver_caps = driver.caps().expect("execution_policy not called");
         match driver_caps.network {
             NetworkPolicy::AllowHosts { hosts } => {
                 assert_eq!(hosts, vec!["127.0.0.1".to_string()])
@@ -3581,7 +3676,7 @@ mod tests {
 mod scrub_integration_tests {
     use super::approval::{sanitize_justification, JUSTIFICATION_MAX_CHARS};
     use super::*;
-    use crate::sandbox::driver::OsSandboxProfile;
+    use crate::sandbox::driver::ExecutionPolicy;
     use crate::sandbox::exec_approval::gate::ApprovalGate;
     use crate::sandbox::hooks::SandboxHooks;
     use std::path::Path;
@@ -3601,16 +3696,16 @@ mod scrub_integration_tests {
         fn is_supported(&self) -> bool {
             true
         }
-        fn profile_for(
+        fn execution_policy(
             &self,
-            _capabilities: &SandboxCapabilities,
-            _cwd: &Path,
-        ) -> Result<OsSandboxProfile, SandboxError> {
-            Ok(OsSandboxProfile {
-                contents: String::new(),
-                max_memory_mb: None,
-                linux_init_policy: None,
-                windows_init_policy: None,
+            capabilities: &SandboxCapabilities,
+            cwd: &Path,
+        ) -> Result<ExecutionPolicy, SandboxError> {
+            Ok(ExecutionPolicy {
+                capabilities: capabilities.clone(),
+                root: cwd.to_owned(),
+                dispatch_paths: None,
+                provider_generation: None,
             })
         }
         async fn run(
@@ -3620,7 +3715,7 @@ mod scrub_integration_tests {
             _env: &HashMap<String, String>,
             _stdin: Option<&[u8]>,
             _cwd: &Path,
-            _profile: &OsSandboxProfile,
+            _profile: &ExecutionPolicy,
             _timeout: Duration,
             _max_output_bytes: usize,
             _lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,
@@ -3807,7 +3902,7 @@ mod scrub_integration_tests {
 #[cfg(test)]
 mod denial_dialect_tests {
     use super::*;
-    use crate::sandbox::driver::OsSandboxProfile;
+    use crate::sandbox::driver::ExecutionPolicy;
     use crate::sandbox::exec_approval::gate::ApprovalGate;
     use crate::sandbox::hooks::SandboxHooks;
     use std::path::Path;
@@ -3829,16 +3924,16 @@ mod denial_dialect_tests {
         fn is_supported(&self) -> bool {
             true
         }
-        fn profile_for(
+        fn execution_policy(
             &self,
-            _capabilities: &SandboxCapabilities,
-            _cwd: &Path,
-        ) -> Result<OsSandboxProfile, SandboxError> {
-            Ok(OsSandboxProfile {
-                contents: String::new(),
-                max_memory_mb: None,
-                linux_init_policy: None,
-                windows_init_policy: None,
+            capabilities: &SandboxCapabilities,
+            cwd: &Path,
+        ) -> Result<ExecutionPolicy, SandboxError> {
+            Ok(ExecutionPolicy {
+                capabilities: capabilities.clone(),
+                root: cwd.to_owned(),
+                dispatch_paths: None,
+                provider_generation: None,
             })
         }
         fn denial_signatures(&self) -> &'static [&'static str] {
@@ -3851,7 +3946,7 @@ mod denial_dialect_tests {
             _env: &HashMap<String, String>,
             _stdin: Option<&[u8]>,
             _cwd: &Path,
-            _profile: &OsSandboxProfile,
+            _profile: &ExecutionPolicy,
             _timeout: Duration,
             _max_output_bytes: usize,
             _lifecycle: Option<&crate::sandbox::shell_lifecycle::ShellLifecycle>,

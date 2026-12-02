@@ -32,10 +32,9 @@ SELECTOR_TERMS = ["`%s`" % s for s in SELECTORS]
 
 # Terms every block must carry (the shared boundary).
 COMMON = [
-    "BROWSER_LIVE_VIEWER.md", "Gateway owns CDP", "I/O only", "browser_viewer_origin",
+    "BROWSER_LIVE_VIEWER.md", "The provider owns CDP", "I/O only", "browser_viewer_origin",
     "deny-only", "`Safe`", "`Pending`", "browser.viewer.resource.decide", "revision CAS",
-    "binding", "owner", "generation", "#27", "blocked", "NetworkContextGrant",
-    "not production ready",
+    "binding", "owner", "generation", "document epoch",
 ]
 
 R = "docs/reference/"

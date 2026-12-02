@@ -14,7 +14,7 @@ use crate::agents::background_tracker::{CompletedOutcome, SpawnMeta};
 use crate::agents::runtime::{
     AgentIdentity, AgentRuntime, AgentRuntimeConfig, Lifecycle, SpawnOverride,
 };
-use crate::agents::subagent_tree_events::{emit_tree_event, now_ms};
+use crate::agents::subagent_tree_events::now_ms;
 use crate::agents::AgentDef;
 use aleph_protocol::subagent_tree::{NodeLifecycle, SubagentNode, SubagentTreeEvent};
 
@@ -90,6 +90,21 @@ impl SubagentTool {
         token
     }
 
+    pub(super) async fn acquire_lease(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<Option<crate::gateway::subagents::Lease>, crate::tools::runtime::ToolResult> {
+        match &self.capability {
+            Some(capability) => capability.acquire(cancel).await.map_err(|fault| {
+                crate::tools::runtime::ToolResult::Error {
+                    error: format!("{fault:?}"),
+                    retryable: false,
+                }
+            }),
+            None => Ok(None),
+        }
+    }
+
     pub(super) fn spawn_background(
         &self,
         agent_def: AgentDef,
@@ -99,9 +114,9 @@ impl SubagentTool {
         timeout_secs: u64,
         child_chain: crate::harness::chain_context::ChainContext,
         harness_cancel: &CancellationToken,
-    ) -> String {
+        lease: Option<crate::gateway::subagents::Lease>,
+    ) -> Result<String, String> {
         let request_id = uuid::Uuid::new_v4().to_string();
-        let cancel_token = self.cancel_for_child_with(harness_cancel);
 
         // Phase 0/1 — capture tree identity before `child_chain` is moved into
         // `build_runtime`. `root_session` is the owning top-level session (the
@@ -110,7 +125,6 @@ impl SubagentTool {
         // background subagent attaches under the session root (see design doc).
         let depth = child_chain.depth;
         let root_session = self.memory.parent_session_id.clone().unwrap_or_default();
-        let tree_agent_id = self.agent_resolution.parent_agent_id.clone();
         // The child's persisted transcript address — same derivation the
         // spawner itself performs (`ephemeral_for(&req.agent_def.id,
         // req.request_id)`), exposed once so tree consumers can open the
@@ -121,6 +135,27 @@ impl SubagentTool {
         )
         .to_string();
 
+        let generation = lease
+            .as_ref()
+            .map(crate::gateway::subagents::Lease::generation);
+        let record = || {
+            self.background.background_tracker.store().record_intent(
+                &request_id,
+                &root_session,
+                &task,
+                &agent_def.id,
+                generation,
+            )
+        };
+        match &lease {
+            Some(lease) => lease
+                .commit_if_current(record)
+                .ok_or_else(|| "Subagents generation was revoked".to_owned())?,
+            None => record(),
+        }
+        .map_err(|error| format!("Could not persist subagent intent: {error}"))?;
+
+        let cancel_token = self.cancel_for_child_with(harness_cancel);
         self.background.background_tracker.register_with_meta(
             request_id.clone(),
             cancel_token.clone(),
@@ -133,24 +168,11 @@ impl SubagentTool {
                 child_session: Some(child_session.clone()),
             },
         );
-        // W24 — mirror the registration into the cross-process sidecar so a
-        // daemon restart can still tell this parent what became of its child.
-        // Deliberately here and not inside `insert_running`: that seam also
-        // carries *presence-only* registrations (sync fan-out seats), whose
-        // results are returned inline and which must never come back as
-        // pollable orphans. No-op until the boot path enables persistence.
-        crate::agents::background_persistence::record_start(
-            &request_id,
-            &root_session,
-            &task,
-            &agent_def.id,
-        );
-
         // Phase 1 — emit Spawned so the panel tree shows the node immediately.
-        emit_tree_event(
-            tree_agent_id.clone(),
-            root_session.clone(),
-            SubagentTreeEvent::Spawned {
+        self.background
+            .background_tracker
+            .events
+            .tree(SubagentTreeEvent::Spawned {
                 node: SubagentNode {
                     node_id: request_id.clone(),
                     parent_id: None,
@@ -179,14 +201,13 @@ impl SubagentTool {
         // it on completion, terminating the `cancel_for_child_with` bridge
         // watcher (otherwise it parks until process exit).
         let bridge_cancel = cancel_token.clone();
-        let mut runtime = self.build_runtime(child_chain, cancel_token);
+        let mut runtime = self.build_runtime(child_chain, cancel_token, true, lease.clone());
         if let Some(harness_sink) = self.trace.trace_sink.clone() {
             let wrapper: std::sync::Arc<dyn crate::harness::TraceSink> = std::sync::Arc::new(
                 crate::agents::forwarding_trace_sink::ForwardingTraceSink::new(
                     harness_sink,
                     self.background.background_tracker.clone(),
                     request_id.clone(),
-                    tree_agent_id.clone(),
                     root_session.clone(),
                 ),
             );
@@ -216,9 +237,6 @@ impl SubagentTool {
         // and this one has to survive into the `AgentRuntimeConfig` literal.
         let rid_for_child = request_id.clone();
         // Phase 1 — Settled emit captures (moved into the run task).
-        // The originals (`root_session`, `tree_agent_id`) are consumed by the
-        // emit-trees hook in `done()` later in this function; the inner
-        // `tokio::spawn` below clones them again for the run task itself.
         let settle_started = std::time::Instant::now();
         // P1 data isolation (also closes a pre-existing cross-project note
         // leak): captured BEFORE the spawn boundary — `tokio::spawn` does NOT
@@ -270,14 +288,20 @@ impl SubagentTool {
                 },
                 lifecycle: Lifecycle { timeout_secs },
             };
+            let (completion, deferred_effects) = if lease.is_some() {
+                let (send, receive) = tokio::sync::oneshot::channel();
+                (Some(send), Some(receive))
+            } else {
+                (None, None)
+            };
             let result = carried
                 .reestablish(async move {
-                    AssertUnwindSafe(runtime.run(runtime_config))
+                    AssertUnwindSafe(runtime.run_with_completion(runtime_config, completion))
                         .catch_unwind()
                         .await
                 })
                 .await;
-            let outcome = match result {
+            let mut outcome = match result {
                 Ok(Ok(r)) => {
                     let mut final_text = r.final_text.unwrap_or_else(|| "(no output)".to_string());
                     // R8 honesty: `CompletedOutcome` (background_tracker) has no
@@ -300,24 +324,58 @@ impl SubagentTool {
                 Ok(Err(e)) => CompletedOutcome::Err(e),
                 Err(_panic) => CompletedOutcome::Err("Sub-agent panicked".to_string()),
             };
-            // X1 C2: notify memory extensions that a delegated child finished.
-            // Fire-and-forget; dispatch has its own per-hook timeout + warn.
-            if let Some(reg) = deleg_registry {
-                let result_summary = match &outcome {
-                    CompletedOutcome::Ok { final_text, .. } => final_text.clone(),
-                    CompletedOutcome::Err(e) => format!("(error) {e}"),
+            let store = tracker.store();
+            const UNKNOWN: &str = "EffectOutcomeUnknown";
+            let label = match &outcome {
+                CompletedOutcome::Ok { .. } => "completed",
+                CompletedOutcome::Err(error) if error.starts_with(UNKNOWN) => {
+                    "effect_outcome_unknown"
+                }
+                CompletedOutcome::Err(_) => {
+                    match crate::agents::background_tracker::lifecycle_from_outcome(&outcome) {
+                        NodeLifecycle::Cancelled => "cancelled",
+                        NodeLifecycle::TimedOut => "timed_out",
+                        _ => "failed",
+                    }
+                }
+            };
+            let suppress_notice = matches!(label, "cancelled" | "effect_outcome_unknown");
+            let persist = || {
+                let text = match &outcome {
+                    CompletedOutcome::Ok { final_text, .. } => final_text,
+                    CompletedOutcome::Err(error) => error,
                 };
-                let ctx = crate::memory::extensions::types::DelegationCtx {
-                    agent_id: deleg_parent_agent_id,
-                    namespace: crate::memory::namespace::NamespaceScope::Owner,
-                    parent_session_id: deleg_parent_session_id.unwrap_or_default(),
-                    child_session_id: rid.clone(),
-                    task: deleg_task,
-                    result_summary,
-                };
-                reg.dispatch_owned_on_delegation(deleg_memory_runtime.as_ref(), ctx)
-                    .await;
-            }
+                store.record_terminal(&rid, generation, label, text, suppress_notice)
+            };
+            let committed = match &lease {
+                Some(lease) => lease.commit_if_current(persist),
+                None => Some(persist()),
+            };
+            let notify = match committed {
+                Some(Ok(())) => !suppress_notice,
+                Some(Err(error)) => {
+                    tracing::warn!(%error, request_id = %rid, "Subagent terminal result could not be persisted");
+                    outcome = CompletedOutcome::Err(format!(
+                        "{UNKNOWN}: could not commit subagent result"
+                    ));
+                    false
+                }
+                None => {
+                    let (label, text) = match &outcome {
+                        CompletedOutcome::Err(error) if suppress_notice => (label, error.clone()),
+                        _ => (
+                            "effect_outcome_unknown",
+                            format!("{UNKNOWN}: Subagents generation ended before commit"),
+                        ),
+                    };
+                    if let Err(error) = store.record_terminal(&rid, generation, label, &text, true)
+                    {
+                        tracing::warn!(%error, request_id = %rid, "Subagent revocation could not be persisted");
+                    }
+                    outcome = CompletedOutcome::Err(text);
+                    false
+                }
+            };
 
             // The tracker's single-source classifier, so live + cold-start
             // lifecycles never diverge. Computed here rather than beside its
@@ -325,7 +383,6 @@ impl SubagentTool {
             // the two must not disagree about what "cancelled" means.
             let tree_lifecycle =
                 crate::agents::background_tracker::lifecycle_from_outcome(&outcome);
-            let cancelled = tree_lifecycle == NodeLifecycle::Cancelled;
 
             // R5 announce: build the completion event before `outcome` moves
             // into the tracker. Broadcast AFTER `mark_completed` so an
@@ -342,55 +399,31 @@ impl SubagentTool {
             // announcing would spend a fresh turn on the session that was just
             // stopped, telling it to "take any follow-up actions the original
             // task implies". This is the promise `loop_tool`'s cancel note
-            let (
-                settled_iters,
-                settled_tools,
-                settled_tokens,
-                label,
-                final_text,
-                success,
-                summary,
-                error,
-            ) = match &outcome {
-                CompletedOutcome::Ok {
-                    final_text,
-                    iterations,
-                    tool_calls_made,
-                    total_tokens,
-                } => (
-                    *iterations,
-                    *tool_calls_made,
-                    *total_tokens,
-                    "completed",
-                    final_text.clone(),
-                    true,
-                    final_text.clone(),
-                    None,
-                ),
-                CompletedOutcome::Err(msg) => {
-                    let label = match tree_lifecycle {
-                        aleph_protocol::subagent_tree::NodeLifecycle::Cancelled => "cancelled",
-                        aleph_protocol::subagent_tree::NodeLifecycle::TimedOut => "timed_out",
-                        _ => "failed",
-                    };
-                    (
-                        0,
-                        0,
-                        0,
-                        label,
-                        msg.clone(),
-                        false,
-                        String::new(),
-                        Some(msg.clone()),
-                    )
-                }
-            };
+            let (settled_iters, settled_tools, settled_tokens, success, summary, error) =
+                match &outcome {
+                    CompletedOutcome::Ok {
+                        final_text,
+                        iterations,
+                        tool_calls_made,
+                        total_tokens,
+                    } => (
+                        *iterations,
+                        *tool_calls_made,
+                        *total_tokens,
+                        true,
+                        final_text.clone(),
+                        None,
+                    ),
+                    CompletedOutcome::Err(msg) => {
+                        (0, 0, 0, false, String::new(), Some(msg.clone()))
+                    }
+                };
 
             // already makes to the model ("you asked for it to stop, so its
             // outcome is not news") held for every producer, not just that one.
             // Suppression is exact-match only (`lifecycle_from_outcome`): a
             // timeout or a genuine failure is still news.
-            let announce = announce_session_id.filter(|_| !cancelled).map(|sid| {
+            let announce = announce_session_id.filter(|_| notify).map(|sid| {
                 let result = crate::event::SubAgentCompletionEvent {
                     agent_id: announce_agent_id.clone(),
                     child_session_id: rid.clone(),
@@ -405,22 +438,27 @@ impl SubagentTool {
                 };
                 (sid, result)
             });
-            // Phase 1 — emit Settled (typed lifecycle + metrics) before the
-            // outcome moves into the tracker.
-            // W24 — stamp the terminal state into the sidecar BEFORE handing
-            // the outcome to the tracker: from here on the disk record says
-            // "settled", so the next boot's orphan sweep leaves it alone. The
-            // terminal text goes down the same masked trail as the progress
-            // lines (one file, one redaction gate).
-            {
-                crate::agents::background_persistence::record_settled(&rid, label, &final_text);
-                if cancelled {
-                    // Suppressing the announce above is only half of it: a
-                    // `Settled` record nobody was ever told about is exactly
-                    // what the boot reconcile hands back as an undelivered
-                    // completion, so without this stamp the next restart
-                    // announces the child we just decided to stay quiet about.
-                    crate::agents::background_persistence::record_announced(&rid);
+            if notify {
+                if let Some(receive) = deferred_effects {
+                    if let Ok(effects) = receive.await {
+                        effects.await;
+                    }
+                }
+                if let Some(reg) = deleg_registry {
+                    let result_summary = match &outcome {
+                        CompletedOutcome::Ok { final_text, .. } => final_text.clone(),
+                        CompletedOutcome::Err(e) => format!("(error) {e}"),
+                    };
+                    let ctx = crate::memory::extensions::types::DelegationCtx {
+                        agent_id: deleg_parent_agent_id,
+                        namespace: crate::memory::namespace::NamespaceScope::Owner,
+                        parent_session_id: deleg_parent_session_id.unwrap_or_default(),
+                        child_session_id: rid.clone(),
+                        task: deleg_task,
+                        result_summary,
+                    };
+                    reg.dispatch_owned_on_delegation(deleg_memory_runtime.as_ref(), ctx)
+                        .await;
                 }
             }
             tracker.mark_completed(&rid, outcome);
@@ -428,39 +466,32 @@ impl SubagentTool {
             // observing Settled can immediately query the tracker for the
             // result without racing ahead of the completed-map insert. R4
             // audit AGENTS-R4-05.
-            emit_tree_event(
-                tree_agent_id.clone(),
-                root_session.clone(),
-                SubagentTreeEvent::Settled {
-                    node_id: rid.clone(),
-                    root_session: root_session.clone(),
-                    lifecycle: tree_lifecycle,
-                    duration_ms: settle_started
-                        .elapsed()
-                        .as_millis()
-                        .try_into()
-                        .unwrap_or(u64::MAX),
-                    iterations: settled_iters,
-                    tool_calls_made: settled_tools,
-                    total_tokens: settled_tokens,
-                },
-            );
+            tracker.events.tree(SubagentTreeEvent::Settled {
+                node_id: rid.clone(),
+                root_session: root_session.clone(),
+                lifecycle: tree_lifecycle,
+                duration_ms: settle_started
+                    .elapsed()
+                    .as_millis()
+                    .try_into()
+                    .unwrap_or(u64::MAX),
+                iterations: settled_iters,
+                tool_calls_made: settled_tools,
+                total_tokens: settled_tokens,
+            });
             // Terminate the per-call cancel bridge watcher now the child run is
             // done (no-op if it already fired via cancel). Keeps background
             // spawns from leaking one parked task apiece.
             bridge_cancel.cancel();
             if let Some((session_id, result)) = announce {
-                crate::event::GlobalBus::global()
-                    .broadcast(
-                        &announce_agent_id,
-                        &session_id,
-                        crate::event::AlephEvent::SubAgentCompleted(result),
-                    )
+                tracker
+                    .events
+                    .completed(&announce_agent_id, &session_id, result)
                     .await;
             }
         }));
 
-        request_id
+        Ok(request_id)
     }
 
     /// Build an `AgentRuntime` with every inheritable field this tool carries
@@ -470,6 +501,8 @@ impl SubagentTool {
         &self,
         child_chain: crate::harness::chain_context::ChainContext,
         cancel: CancellationToken,
+        background: bool,
+        lease: Option<crate::gateway::subagents::Lease>,
     ) -> AgentRuntime {
         let mut runtime = AgentRuntime::new(
             self.providers.provider.clone(),
@@ -479,6 +512,21 @@ impl SubagentTool {
             self.tools.parent_tools.clone(),
         )
         .with_parent_agent_id(self.agent_resolution.parent_agent_id.clone());
+        if let Some(lease) = lease {
+            use aleph_protocol::subagents_provider::ChildScope;
+            let session = self.memory.parent_session_id.clone().unwrap_or_default();
+            let scope = if background {
+                ChildScope::Session { session }
+            } else {
+                ChildScope::Run {
+                    session,
+                    run_id: self.parent_run_id.clone().unwrap_or_default(),
+                }
+            };
+            runtime = runtime.with_subagents(lease, scope);
+        } else {
+            runtime = runtime.with_subagent_semaphore(self.background.subagent_semaphore.clone());
+        }
         runtime.sandbox_factory = self.sandbox_factory.clone();
         if let Some(w) = self.memory.raw_memory_writer.clone() {
             runtime = runtime.with_raw_memory_writer(w);
@@ -492,7 +540,6 @@ impl SubagentTool {
         if let Some(sid) = self.memory.parent_session_id.clone() {
             runtime = runtime.with_parent_session_id(sid);
         }
-        runtime = runtime.with_subagent_semaphore(self.background.subagent_semaphore.clone());
         if let Some(reg) = self.agent_resolution.plugin_registry.clone() {
             runtime = runtime.with_plugin_registry(reg);
         }

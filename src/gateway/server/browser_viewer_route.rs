@@ -67,6 +67,7 @@ use axum::routing::{get, post};
 use axum::Router;
 
 use crate::browser::live::grant::ViewerGrantStore;
+#[cfg(test)]
 use crate::browser::live::viewer_backend::{PreparedViewer, ViewerBackend};
 use crate::gateway::origin_policy::{one_header, request_authority, OriginPolicy};
 use crate::gateway::trusted_proxy::resolve_client;
@@ -99,7 +100,7 @@ const PARKED_TTL: Duration = Duration::from_secs(120);
 /// booting a gateway.
 pub(crate) struct BrowserViewerRouteState {
     store: ViewerGrantStore,
-    backend: Arc<dyn ViewerBackend>,
+    backend: RouteBackend,
     origin_policy: Arc<OriginPolicy>,
     trusted_proxy_enabled: bool,
     trusted_proxy_ips: Vec<IpAddr>,
@@ -113,15 +114,48 @@ pub(crate) struct BrowserViewerRouteState {
     auth_timeout: Duration,
 }
 
+#[derive(Clone)]
+pub(crate) enum RouteBackend {
+#[cfg(test)]
+    Native(Arc<dyn ViewerBackend>),
+    Provider(Arc<super::browser_provider_viewer::ProviderViewerBackend>),
+}
+
+#[cfg(test)]
+impl From<Arc<dyn ViewerBackend>> for RouteBackend {
+    fn from(backend: Arc<dyn ViewerBackend>) -> Self { Self::Native(backend) }
+}
+
+#[cfg(test)]
+impl<T: ViewerBackend + 'static> From<Arc<T>> for RouteBackend {
+    fn from(backend: Arc<T>) -> Self { Self::Native(backend) }
+}
+
+enum RoutePrepared {
+#[cfg(test)]
+    Native(PreparedViewer),
+    Provider(super::browser_provider_viewer::PreparedProviderViewer),
+}
+
+impl RoutePrepared {
+    fn snapshot(&self) -> &aleph_protocol::browser_live::BrowserLiveSnapshot {
+        match self {
+#[cfg(test)]
+            Self::Native(viewer) => &viewer.snapshot,
+            Self::Provider(viewer) => &viewer.snapshot,
+        }
+    }
+}
+
 struct ParkedViewer {
-    prepared: PreparedViewer,
+    prepared: RoutePrepared,
     deadline: Instant,
 }
 
 impl BrowserViewerRouteState {
     pub(crate) fn new(
         store: ViewerGrantStore,
-        backend: Arc<dyn ViewerBackend>,
+        backend: impl Into<RouteBackend>,
         origin_policy: Arc<OriginPolicy>,
         trusted_proxy_enabled: bool,
         trusted_proxy_ips: Vec<IpAddr>,
@@ -130,7 +164,7 @@ impl BrowserViewerRouteState {
     ) -> Self {
         Self {
             store,
-            backend,
+            backend: backend.into(),
             origin_policy,
             trusted_proxy_enabled,
             trusted_proxy_ips,
@@ -154,7 +188,7 @@ impl BrowserViewerRouteState {
     /// the grant, whose `S0` can no longer go live) if nobody authenticates
     /// within [`PARKED_TTL`]. Dropping — never invalidating — the control
     /// plane: it may be shared with other viewers of the same target.
-    fn park(self: &Arc<Self>, grant_id: String, prepared: PreparedViewer) {
+    fn park(self: &Arc<Self>, grant_id: String, prepared: RoutePrepared) {
         let deadline = Instant::now() + PARKED_TTL;
         self.lock_parked()
             .insert(grant_id.clone(), ParkedViewer { prepared, deadline });
@@ -184,7 +218,7 @@ impl BrowserViewerRouteState {
 
     /// Claim the parked viewer (single-use). An overdue entry is dropped, not
     /// handed out.
-    fn take_parked(&self, grant_id: &str) -> Option<PreparedViewer> {
+    fn take_parked(&self, grant_id: &str) -> Option<RoutePrepared> {
         let mut parked = self.lock_parked();
         let entry = parked.remove(grant_id)?;
         if Instant::now() >= entry.deadline {
@@ -327,7 +361,12 @@ async fn exchange_ticket(
         Ok(grant) => grant,
         Err(_) => return denied(),
     };
-    let prepared = match state.backend.prepare(&grant).await {
+    let result = match &state.backend {
+#[cfg(test)]
+        RouteBackend::Native(backend) => backend.prepare(&grant).await.map(RoutePrepared::Native),
+        RouteBackend::Provider(backend) => backend.prepare(&grant).await.map(RoutePrepared::Provider),
+    };
+    let prepared = match result {
         Ok(prepared) => prepared,
         Err(_) => {
             // The ticket is already consumed; fail closed by revoking the
@@ -343,7 +382,7 @@ async fn exchange_ticket(
         current_secret: grant.current_secret,
         ws_path: VIEWER_WS_PATH.to_string(),
         expires_at_ms: grant.expires_at_ms,
-        snapshot: prepared.snapshot.clone(),
+        snapshot: prepared.snapshot().clone(),
     };
     state.park(grant.grant_id, prepared);
     axum::Json(response).into_response()
@@ -454,6 +493,13 @@ async fn run_viewer_socket(
         state.store.revoke(&hello.grant_id);
         return;
     }
+    match prepared {
+        RoutePrepared::Provider(viewer) => {
+            viewer.run(&mut socket, &state.store, &hello.grant_id).await;
+            state.store.revoke(&hello.grant_id);
+        }
+        #[cfg(test)]
+        RoutePrepared::Native(prepared) => {
     let lease = match prepared.control.register_viewer(
         &commit.viewer_session_id,
         commit.ws_generation,
@@ -481,6 +527,8 @@ async fn run_viewer_socket(
     // the grant leaves no usable secret behind.
     let _ = control.revoke(&lease, InterventionEnd::Revoked);
     state.store.revoke(&hello.grant_id);
+        }
+    }
 }
 
 fn same_origin(a: &ViewerOrigin, b: &ViewerOrigin) -> bool {
@@ -534,6 +582,7 @@ fn now_ms() -> i64 {
 /// The authenticated loop: frames and control flow server->client as
 /// `ViewerWsFrame` binaries and `ViewerServerMessage` text; client->server
 /// only `ViewerClientMessage` text. Client binary is always rejected.
+#[cfg(test)]
 async fn run_live_loop(
     socket: &mut WebSocket,
     state: &Arc<BrowserViewerRouteState>,
@@ -671,6 +720,7 @@ async fn run_live_loop(
 }
 
 /// One post-auth client message. Returns false when the socket should close.
+#[cfg(test)]
 async fn handle_client_message(
     socket: &mut WebSocket,
     state: &Arc<BrowserViewerRouteState>,
@@ -739,7 +789,8 @@ async fn handle_client_message(
             let seq = request.seq;
             match control.queue_input(lease, request) {
                 Ok(queued) => {
-                    let backend = state.backend.clone();
+                    let RouteBackend::Native(backend) = &state.backend else { return false };
+                    let backend = backend.clone();
                     let route = input_route.clone();
                     match control
                         .dispatch(queued, move |event| async move {
@@ -779,7 +830,7 @@ async fn handle_client_message(
     }
 }
 
-async fn send_server(socket: &mut WebSocket, message: &ViewerServerMessage) -> bool {
+pub(super) async fn send_server(socket: &mut WebSocket, message: &ViewerServerMessage) -> bool {
     let Ok(text) = serde_json::to_string(message) else {
         return false;
     };

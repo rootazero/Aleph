@@ -1,12 +1,17 @@
 //! The page state tree: `RawDom` → `PageState` → text + JSON (spec §4).
 
+#[path = "../../../crates/aleph-browser-provider/src/browser/page_state/accname.rs"]
 pub mod accname;
 pub mod build;
 pub mod fetch_chromium;
 pub mod fetch_obscura;
+#[path = "../../../crates/aleph-browser-provider/src/browser/page_state/raw.rs"]
 pub mod raw;
+#[path = "../../../crates/aleph-browser-provider/src/browser/page_state/refs.rs"]
 pub mod refs;
+#[path = "../../../crates/aleph-browser-provider/src/browser/page_state/render.rs"]
 pub mod render;
+#[path = "../../../crates/aleph-browser-provider/src/browser/page_state/roles.rs"]
 pub mod roles;
 
 use serde::{Deserialize, Serialize};

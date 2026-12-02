@@ -228,6 +228,9 @@ pub(super) fn build_scoped_request_tool_service(
         svc = svc.with_subagent_tool(st);
     }
     if let Some(explicit) = tool_permissions {
+        if let Some(grant) = explicit.skill_pregrant.clone() {
+            svc = svc.with_skill_pregrant(grant, explicit.policy_without_pregrant());
+        }
         svc = svc
             .with_tool_permissions(explicit.policy)
             .with_pregranted(explicit.pregranted);
@@ -292,7 +295,7 @@ mod tests {
     use super::*;
     use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult};
     use async_trait::async_trait;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use tokio_util::sync::CancellationToken;
 
     /// See `session::service::tests::the_accessor_exposes_this_handle_to_the_roster`
@@ -501,7 +504,7 @@ mod progressive_tests {
     use super::*;
     use crate::tools::runtime::{LoopTool, LoopToolRegistry, ToolResult};
     use async_trait::async_trait;
-    use serde_json::{json, Value};
+    use serde_json::{Value, json};
     use std::collections::BTreeSet;
     use tokio_util::sync::CancellationToken;
 

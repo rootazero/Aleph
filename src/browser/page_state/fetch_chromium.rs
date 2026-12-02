@@ -2475,22 +2475,22 @@ mod tests {
     use aleph_cdp::testkit::Responder;
     use serde_json::Value;
 
-    const TWO_DOCS: &str = include_str!("fixtures/domsnapshot-two-documents.json");
+    const TWO_DOCS: &str = include_str!("../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/domsnapshot-two-documents.json");
     /// Captured from a real Chrome by Task 0 — the bare `result` object of
     /// `DOMSnapshot.captureSnapshot`, not the JSON-RPC envelope. Every
     /// `include_str!` here parses the result directly; nothing indexes
     /// `["result"]`.
-    const HN: &str = include_str!("fixtures/hn-chromium.domsnapshot.json");
+    const HN: &str = include_str!("../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/hn-chromium.domsnapshot.json");
     /// The page whose iframe is SAME origin: one call, two documents, the
     /// child placed through the owner's `contentDocumentIndex`. The only
     /// fixture that reaches the multi-document path (ruling R57).
-    const SAMEORIGIN: &str = include_str!("fixtures/local-sameorigin-iframe.domsnapshot.json");
+    const SAMEORIGIN: &str = include_str!("../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/local-sameorigin-iframe.domsnapshot.json");
     /// The same page with a CROSS-origin iframe, parent session: one document,
     /// the `<iframe>` element present, its content absent (ruling R57).
-    const OOPIF_PARENT: &str = include_str!("fixtures/local-oopif-parent.domsnapshot.json");
+    const OOPIF_PARENT: &str = include_str!("../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/local-oopif-parent.domsnapshot.json");
     /// The child session's own capture, coordinates frame-local exactly as CDP
     /// returned them.
-    const OOPIF_CHILD: &str = include_str!("fixtures/local-oopif-child.domsnapshot.json");
+    const OOPIF_CHILD: &str = include_str!("../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/local-oopif-child.domsnapshot.json");
     /// The page whose `opacity: 0`, `visibility: hidden` and `display: none`
     /// containers each hold ELEMENTS at depth 1 and depth 2, with a
     /// `display: contents` break and a shadow-root `<slot>` mid-chain and a
@@ -2529,7 +2529,7 @@ mod tests {
     /// neighbouring *"four siblings"* is a DIFFERENT and sound convention and
     /// stays: it is true as of THIS capture and never re-evaluates.
     const HIDDEN_CONTAINERS: &str =
-        include_str!("fixtures/local-hidden-containers.domsnapshot.json");
+        include_str!("../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/local-hidden-containers.domsnapshot.json");
     /// The page whose ONE `opacity: 0` container holds, at various depths, a
     /// modal `<dialog>`, a shown popover, a fullscreen element — and four
     /// things that must stay hidden.
@@ -2545,7 +2545,7 @@ mod tests {
     /// * `#neg-plain` is a **sibling of the dialog under the same `#wrap-b`**,
     ///   so "exempt the dialog" and "exempt everything under `#wrap-b`" produce
     ///   different answers for it, and the two are told apart by name.
-    const TOP_LAYER: &str = include_str!("fixtures/local-top-layer.domsnapshot.json");
+    const TOP_LAYER: &str = include_str!("../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/local-top-layer.domsnapshot.json");
     /// `DOM.getTopLayerElements`, resolved to backendNodeIds, **for the same
     /// render** as [`TOP_LAYER`] — written by the same run of the same probe.
     ///
@@ -2553,7 +2553,7 @@ mod tests {
     /// is the whole reason production pays for a second call. Recording it
     /// beside the capture is what makes the parse falsifiable against the
     /// engine's own answer instead of against a set the test chose.
-    const TOP_LAYER_COMPANION: &str = include_str!("fixtures/local-top-layer.toplayer.json");
+    const TOP_LAYER_COMPANION: &str = include_str!("../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/local-top-layer.toplayer.json");
     /// The page whose hidden containers each hold an **`<iframe>`** instead of
     /// an element — nine documents, one capture.
     ///
@@ -2581,7 +2581,7 @@ mod tests {
     ///   (`display: contents`, so Chrome lays out no box for it) are the two
     ///   owners with **no reading at all**, and each owns a document with zero
     ///   laid-out nodes.
-    const NESTED_FRAMES: &str = include_str!("fixtures/local-nested-frames.domsnapshot.json");
+    const NESTED_FRAMES: &str = include_str!("../../../crates/aleph-browser-provider/src/browser/page_state/fixtures/local-nested-frames.domsnapshot.json");
 
     fn json(text: &str) -> Value {
         serde_json::from_str(text).expect("the fixture is valid JSON")

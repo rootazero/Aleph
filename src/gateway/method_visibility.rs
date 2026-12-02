@@ -418,7 +418,7 @@
 //!
 //! `teams.chat.cancel` is the one entry that is addressed by something other
 //! than a `team_id` or a `task_id`: its key is the fan-out tree's `run_id`. It
-//! resolves that to a team through `teams::broadcast::team_of_fanout_run` — an
+//! resolves that to a team through the Core’s fan-out ownership index — an
 //! index written at the single point a tree run id is minted — and then calls
 //! the same `gate_team` as its siblings, so it is `KeyChecked` through one
 //! indirection rather than a third derivation of the predicate. It was
@@ -681,7 +681,7 @@ pub const SCOPED_METHODS: &[(&str, Treatment)] = &[
     ("teams.usage", Treatment::KeyChecked),
     ("teams.chat.send", Treatment::KeyChecked),
     // Addressed by the fan-out tree's `run_id`, resolved to its team through
-    // `teams::broadcast::team_of_fanout_run` before the shared `gate_team`.
+    // the Core’s fan-out ownership index before the shared `gate_team`.
     ("teams.chat.cancel", Treatment::KeyChecked),
     ("teams.chat.thread", Treatment::KeyChecked),
     ("teams.chat.history", Treatment::KeyChecked),

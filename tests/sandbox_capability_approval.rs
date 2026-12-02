@@ -25,14 +25,11 @@ use alephcore::sandbox::exec_approval::{
 };
 use alephcore::sandbox::rate_limit::SandboxRateLimitConfig;
 use alephcore::sandbox::{
-    build_sandbox, NetworkPolicy, OsSandboxDriverTrait, OsSandboxProfile, Sandbox,
+    build_sandbox, ExecutionPolicy, NetworkPolicy, OsSandboxDriverTrait, Sandbox,
     SandboxCapabilities, SandboxCommand, SandboxConfig, SandboxError, SandboxOutput,
 };
 
-/// Recording driver — every `run` call increments `run_count` and stashes
-/// the `profile.max_memory_mb` it received. Tests can assert whether the
-/// pipeline reached the OS driver stage (step 5) and what policy fields
-/// threaded all the way through, without touching the real `sandbox-exec`.
+/// Records the effective capabilities that reach the driver's execution boundary.
 struct RecordingDriver {
     run_count: Arc<RwLock<u32>>,
     last_max_memory_mb: Arc<RwLock<Option<u64>>>,
@@ -68,33 +65,6 @@ impl OsSandboxDriverTrait for RecordingDriver {
         true
     }
 
-    fn profile_for(
-        &self,
-        capabilities: &SandboxCapabilities,
-        _cwd: &Path,
-    ) -> Result<OsSandboxProfile, SandboxError> {
-        // Thread capabilities.max_memory_mb into the profile so the
-        // integration test can verify the foundation layer (S1) wiring.
-        // SP-4: also snapshot the network policy so the DNS-resolution
-        // integration test can confirm hostnames were pre-resolved before
-        // reaching the driver.
-        let net_snapshot = capabilities.network.clone();
-        let max_mem = capabilities.max_memory_mb;
-        let net_slot = self.last_network.clone();
-        // try_write avoids the async-in-sync constraint of profile_for; the
-        // sandbox calls profile_for once per execute() so the slot has no
-        // contention.
-        if let Ok(mut slot) = net_slot.try_write() {
-            *slot = Some(net_snapshot);
-        }
-        Ok(OsSandboxProfile {
-            contents: String::new(),
-            max_memory_mb: max_mem,
-            linux_init_policy: None,
-            windows_init_policy: None,
-        })
-    }
-
     async fn run(
         &self,
         _program: &str,
@@ -102,13 +72,15 @@ impl OsSandboxDriverTrait for RecordingDriver {
         _env: &HashMap<String, String>,
         _stdin: Option<&[u8]>,
         _cwd: &Path,
-        profile: &OsSandboxProfile,
+        policy: &ExecutionPolicy,
         _timeout: Duration,
         _max_output_bytes: usize,
         _lifecycle: Option<&alephcore::sandbox::shell_lifecycle::ShellLifecycle>,
     ) -> Result<SandboxOutput, SandboxError> {
+        let capabilities = policy.capabilities();
         *self.run_count.write().await += 1;
-        *self.last_max_memory_mb.write().await = profile.max_memory_mb;
+        *self.last_max_memory_mb.write().await = capabilities.max_memory_mb;
+        *self.last_network.write().await = Some(capabilities.network.clone());
         Ok(SandboxOutput {
             stdout: b"ok".to_vec(),
             exit_code: Some(0),
@@ -160,7 +132,7 @@ fn build_test_sandbox(
     Arc<dyn Sandbox>,
     Arc<RwLock<u32>>,                   // driver run_count
     Arc<RwLock<u32>>,                   // approval call count
-    Arc<RwLock<Option<u64>>>,           // last profile.max_memory_mb seen by driver
+    Arc<RwLock<Option<u64>>>,           // last effective memory cap seen by driver
     Arc<RwLock<Option<NetworkPolicy>>>, // last capabilities.network seen by driver
     tempfile::TempDir,
 ) {
@@ -369,12 +341,9 @@ async fn approval_outcome_is_cached_per_session() {
 }
 
 #[tokio::test]
-async fn max_memory_mb_threads_capabilities_to_driver_profile() {
-    // Foundation S1 guarantee: a per-call max_memory_mb on the caller's
-    // SandboxCapabilities must reach the platform driver's OsSandboxProfile
-    // unchanged. The driver is then responsible for applying it via the
-    // OS-specific mechanism (rlimit on macOS/Linux, JobObject on Windows);
-    // here we assert only that the value made the trip.
+async fn max_memory_mb_threads_capabilities_to_driver_policy() {
+    // The per-call limit must reach the effective policy at the driver's
+    // execution boundary. The native mechanisms apply that limit separately.
     let (sandbox, runs, _approvals, last_mem, _last_net, _tmp) =
         build_test_sandbox(ApprovalOutcome::Approved);
 
@@ -401,12 +370,12 @@ async fn max_memory_mb_threads_capabilities_to_driver_profile() {
     assert_eq!(
         *last_mem.read().await,
         Some(128),
-        "profile.max_memory_mb must equal capabilities.max_memory_mb"
+        "the driver's effective policy must keep the requested memory limit"
     );
 }
 
 #[tokio::test]
-async fn dns_resolution_threads_resolved_ips_to_driver_profile() {
+async fn dns_resolution_threads_resolved_ips_to_driver_policy() {
     // SP-4 guarantee: hostnames in AllowHosts must be pre-resolved to IP
     // literals before the OS driver sees the capabilities. Drivers (Seatbelt
     // `(remote ip ...)`, future iptables, future WFP) all expect IP-only

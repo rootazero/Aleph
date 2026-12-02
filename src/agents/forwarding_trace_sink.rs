@@ -22,7 +22,6 @@ use crate::sync_primitives::Arc;
 
 use crate::agents::background_tracker::{progress_activity, BackgroundAgentTracker};
 use crate::agents::progress::{ProgressKind, SubagentProgress};
-use crate::agents::subagent_tree_events::emit_tree_event;
 use crate::harness::trace::{LoopTraceEvent, LoopTraceSessionOutcome, LoopTraceState};
 use crate::harness::TraceSink;
 use aleph_protocol::subagent_tree::SubagentTreeEvent;
@@ -39,7 +38,6 @@ pub struct ForwardingTraceSink {
     tracker: Arc<BackgroundAgentTracker>,
     request_id: String,
     /// Owning agent id — scope for the live `Progress` tree event.
-    agent_id: String,
     /// Owning top-level session — the tree this node belongs to. Empty disables
     /// live tree emission (CLI / tests with no panel).
     root_session: String,
@@ -50,14 +48,12 @@ impl ForwardingTraceSink {
         inner: Arc<dyn TraceSink>,
         tracker: Arc<BackgroundAgentTracker>,
         request_id: String,
-        agent_id: String,
         root_session: String,
     ) -> Self {
         Self {
             inner,
             tracker,
             request_id,
-            agent_id,
             root_session,
         }
     }
@@ -142,18 +138,14 @@ impl TraceSink for ForwardingTraceSink {
             let step = progress.step;
             let tool_name = progress.tool_name.clone();
             if let Some(tool_count) = self.tracker.push_progress(&self.request_id, progress) {
-                emit_tree_event(
-                    self.agent_id.clone(),
-                    self.root_session.clone(),
-                    SubagentTreeEvent::Progress {
-                        node_id: self.request_id.clone(),
-                        root_session: self.root_session.clone(),
-                        step,
-                        activity: progress_activity(kind).to_string(),
-                        tool_name,
-                        tool_count,
-                    },
-                );
+                self.tracker.events.tree(SubagentTreeEvent::Progress {
+                    node_id: self.request_id.clone(),
+                    root_session: self.root_session.clone(),
+                    step,
+                    activity: progress_activity(kind).to_string(),
+                    tool_name,
+                    tool_count,
+                });
             }
         }
         self.inner.on_trace(event);
@@ -201,15 +193,9 @@ mod tests {
         let tracker = Arc::new(BackgroundAgentTracker::new());
         tracker.register("rid".into(), CancellationToken::new(), "task".into());
         let inner_dyn: Arc<dyn TraceSink> = inner.clone();
-        // Empty root_session → `emit_tree_event` no-ops, so these sync `#[test]`s
-        // need no Tokio runtime; the tracker-side behaviour is what's asserted.
-        let wrapper = ForwardingTraceSink::new(
-            inner_dyn,
-            tracker.clone(),
-            "rid".into(),
-            "agent".into(),
-            String::new(),
-        );
+        // Only tracker-side progress is asserted.
+        let wrapper =
+            ForwardingTraceSink::new(inner_dyn, tracker.clone(), "rid".into(), String::new());
         (inner, tracker, wrapper)
     }
 

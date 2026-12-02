@@ -444,6 +444,61 @@ async def exercise(owner, other, root, workspace, core, executable, port):
           'provider crash, natural exit, explicit close and Core death.', flush=True)
 
 
+async def idle_unloading(root, server, companion):
+    cli = {'client_type': 'cli'}
+    async with gateway(root, server) as (core, port, workspace):
+        async with connected('127.0.0.1', port, cli) as owner:
+            cold = (await owner.result('config.get'))['terminal_provider']
+            assert cold['state'] == 'Cold', cold
+            async with await paired_device(owner, port, 'member') as member:
+                denied = await member.call('config.get')
+                assert 'error' in denied and not denied.get('result'), denied
+            patched = await owner.result('config.patch', {
+                'path': 'policies.terminal.idle_timeout_seconds', 'patch': 2,
+            })
+            assert patched['success'] and 'policies.terminal' in patched['live_applied'], patched
+            assert (await owner.result('config.get'))['terminal_provider'] == cold
+            assert (await owner.result('pty.list'))['sessions'] == []
+            assert not provider_processes(await asyncio.to_thread(process_table), core.pid, companion)
+
+            session = (await owner.result('pty.spawn', spawn_params(workspace)))['session_id']
+            active = (await owner.result('config.get'))['terminal_provider']
+            assert active['state'] == 'Ready' and active['generation'] > cold['generation'], active
+            incumbent, _, jobs = await running_pids(root, {session}, core.pid, companion)
+            working_set = await asyncio.to_thread(resident_memory, incumbent)
+
+        await asyncio.sleep(3)
+        assert provider_processes(await asyncio.to_thread(process_table), core.pid, companion) == incumbent
+        async with connected('127.0.0.1', port, cli) as owner:
+            assert (await owner.result('config.get'))['terminal_provider'] == active
+            assert [item['session_id'] for item in (await owner.result('pty.list'))['sessions']] == [session]
+            await owner.result('pty.close', {'session_id': session})
+            await eventually(lambda: confirm_settled(incumbent | jobs),
+                             'idle cleanup left companion or shell process live')
+            async with asyncio.timeout(10):
+                while (retired := (await owner.result('config.get'))['terminal_provider'])['state'] != 'Cold':
+                    await asyncio.sleep(0.1)
+            assert retired['generation'] == active['generation'], retired
+            assert retired['active_revision'] is None, retired
+            assert (await owner.result('pty.list'))['sessions'] == []
+            assert (await owner.result('config.get'))['terminal_provider'] == retired
+            assert not provider_processes(await asyncio.to_thread(process_table), core.pid, companion)
+
+            next_session = (await owner.result('pty.spawn', spawn_params(workspace)))['session_id']
+            replacement = (await owner.result('config.get'))['terminal_provider']
+            assert replacement['state'] == 'Ready' and replacement['generation'] > retired['generation'], replacement
+            next_provider, _, next_jobs = await running_pids(root, {next_session}, core.pid, companion)
+            assert await asyncio.to_thread(confirm_settled, incumbent)
+            assert (await owner.result('daemon.shutdown'))['status'] == 'shutting_down'
+            assert await asyncio.wait_for(core.wait(), 30) == 0
+            await eventually(lambda: confirm_settled(next_provider | next_jobs),
+                             'shutdown left the restarted companion or shell live')
+            print(f'Passed idle unload: generation {active["generation"]}, '
+                  f'companion working set {working_set}, PIDs {sorted(incumbent)} retired, '
+                  f'cold reads left zero companions, generation {replacement["generation"]} '
+                  f'started with PIDs {sorted(next_provider)}.', flush=True)
+
+
 async def paired_device(owner, port, role):
     principal = await owner.result('users.create', {'display_name': f'QA Terminal {role}', 'role': role})
     ticket = await owner.result('gateway.ticket.create', {'user_id': principal['user']['user_id']})
@@ -671,6 +726,8 @@ async def run(args):
                 assert not provider_processes(await asyncio.to_thread(process_table), core.pid, companion)
             async with await paired_device(owner, port, 'admin') as other:
                 await exercise(owner, other, root, workspace, core, companion, port)
+
+    await idle_unloading(root / 'idle', server, companion)
 
     graceful = root / 'graceful'
     async with gateway(graceful, server) as (core, port, workspace):

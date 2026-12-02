@@ -42,6 +42,7 @@ async fn create_or_update_secret(
         .await
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
+    crate::gateway::handlers::secrets::reconcile_channel_secret(&key).await;
     Ok(Json(SecretSummary { key }))
 }
 
@@ -87,6 +88,7 @@ async fn delete_secret(
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
         .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?;
     if removed {
+        crate::gateway::handlers::secrets::reconcile_channel_secret(&key).await;
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err((StatusCode::NOT_FOUND, format!("no secret: {key}")))
@@ -97,15 +99,15 @@ async fn delete_secret(
 mod tests {
     use super::*;
     use crate::sync_primitives::Arc;
-    use axum::body::{to_bytes, Body};
+    use axum::body::{Body, to_bytes};
     use axum::http::Request;
     use tempfile::TempDir;
     use tower::ServiceExt;
 
     fn test_app() -> (Router, TempDir, String) {
         use crate::config::agent_manager::AgentManager;
-        use crate::gateway::security::store::SecurityStore;
         use crate::gateway::security::SharedTokenManager;
+        use crate::gateway::security::store::SecurityStore;
 
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(SecurityStore::in_memory().expect("in-memory store"));

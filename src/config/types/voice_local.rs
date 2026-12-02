@@ -204,8 +204,11 @@ fn field_default_true() -> bool {
 
 /// `[voice]` config section wrapper — local BYO endpoint, streaming STT, and
 /// post-transcription formatting.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct VoiceSection {
+    /// Admit conversational voice, speech generation, and transcription.
+    #[serde(default = "field_default_true")]
+    pub enabled: bool,
     #[serde(default)]
     pub local: VoiceLocalConfig,
     /// Real-time streaming STT (`[voice.streaming]`). Disabled by default;
@@ -247,6 +250,20 @@ pub struct VoiceSection {
     /// working cloud stream; WhisperLiveKit ignores query parameters anyway.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vocabulary: Vec<String>,
+}
+
+impl Default for VoiceSection {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            local: VoiceLocalConfig::default(),
+            streaming: StreamingConfig::default(),
+            format: FormatConfig::default(),
+            llm_provider: String::new(),
+            llm_model: String::new(),
+            vocabulary: Vec::new(),
+        }
+    }
 }
 
 /// Character ceiling on the rendered vocabulary hint. Whisper's `initial_prompt`
@@ -602,6 +619,21 @@ mod tests {
         );
         assert!(cfg.generation.speech_providers.contains_key("openai_tts"));
         assert!(!cfg.generation.speech_providers.contains_key("local"));
+    }
+
+    #[test]
+    fn voice_master_switch_preserves_existing_config_and_round_trips_disabled() {
+        let existing: VoiceSection = toml::from_str("[local]\nenabled = false\n").unwrap();
+        assert_eq!(
+            toml::Value::try_from(existing).unwrap()["enabled"].as_bool(),
+            Some(true)
+        );
+
+        let disabled: VoiceSection = toml::from_str("enabled = false\n").unwrap();
+        assert_eq!(
+            toml::Value::try_from(disabled).unwrap()["enabled"].as_bool(),
+            Some(false)
+        );
     }
 
     #[test]

@@ -218,6 +218,37 @@ fn assert_row(id: &str, outcome: &str, code: Option<i32>, screen: &str) {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn terminal_idle_waits_for_early_exit_spawn_settlement() {
+    let _journal = process_journal::test_gate();
+    let root = tempfile::tempdir().unwrap();
+    process_journal::init_and_reconcile(root.path().to_owned());
+    let mut fixture = Fixture::new();
+    fixture.manager.update_idle_timeout(1);
+    let (task, request, id) = fixture.begin_spawn().await;
+    fixture.natural_exit(&id, 0, "exited during spawn").await;
+    assert!(
+        time::timeout(Duration::from_secs(2), fixture.peer.stopped())
+            .await
+            .is_err()
+    );
+    assert_eq!(fixture.manager.snapshot().state, ProviderState::Ready);
+    assert!(fixture
+        .manager
+        .sessions()
+        .active
+        .get(&id)
+        .is_some_and(|session| session.natural_exit.is_some()));
+
+    fixture.launched(request, &id).await;
+    complete(task).await.unwrap();
+    assert!(!fixture.manager.sessions().active.contains_key(&id));
+    time::timeout(Duration::from_secs(3), fixture.peer.stopped())
+        .await
+        .unwrap();
+    assert_eq!(fixture.manager.snapshot().state, ProviderState::Stopping);
+}
+
 #[tokio::test]
 async fn terminal_journal_preserves_exact_exit_before_publication_and_cleanup() {
     let _journal = process_journal::test_gate();

@@ -15,7 +15,13 @@ on:
       - 'interfaces/panel/**'
       - 'desktop/nsh-shell/nsh.json'
       - 'crates/aleph-slot-api/**'
+      - 'crates/aleph-generation-api/**'
+      - 'crates/aleph-voice-provider*/**'
       - 'scripts/test-shared.sh'
+      - 'scripts/stage_dev_provider.sh'
+      - 'scripts/stage_development_provider.sh'
+      - 'scripts/build_release_binaries.sh'
+      - 'scripts/nsh_package.sh'
       - 'qa/browser_live/check_memory.py'
       - '.github/workflows/aleph-core-ci.yml'
   pull_request:
@@ -31,7 +37,13 @@ on:
       - 'interfaces/panel/**'
       - 'desktop/nsh-shell/nsh.json'
       - 'crates/aleph-slot-api/**'
+      - 'crates/aleph-generation-api/**'
+      - 'crates/aleph-voice-provider*/**'
       - 'scripts/test-shared.sh'
+      - 'scripts/stage_dev_provider.sh'
+      - 'scripts/stage_development_provider.sh'
+      - 'scripts/build_release_binaries.sh'
+      - 'scripts/nsh_package.sh'
       - 'qa/browser_live/check_memory.py'
       - '.github/workflows/aleph-core-ci.yml'
 
@@ -182,6 +194,10 @@ jobs:
       - name: Run shared crate tests
         shell: bash
         run: bash scripts/ci_run_with_resource_log.sh bash scripts/test-shared.sh
+
+      - name: Run voice provider tests
+        shell: bash
+        run: cargo test --locked -p aleph-generation-api -p aleph-voice-provider-ipc -p aleph-voice-provider
 
       - name: Run sandbox tests
         run: cargo test -p alephcore --lib sandbox

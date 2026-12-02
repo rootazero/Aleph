@@ -11,8 +11,6 @@ use crate::sync_primitives::{AtomicBool, Mutex, Ordering, RwLock};
 
 use super::backend::BrowserBackend;
 use super::cdp_backend::migration;
-use super::chrome_mcp::ChromeMcpDriver;
-use super::chrome_mcp_backend::ChromeMcpBackend;
 use super::engine;
 use super::engine::process::{EngineProcess, LaunchRequest};
 use super::engine::registry::EngineRegistry;
@@ -92,28 +90,9 @@ pub async fn shutdown_browsers_global(budget: Duration) -> usize {
     }
 }
 
-/// Manages the lifecycle of browser profiles.
-/// What a completed [`ProfileManager::switch_engine`] actually moved.
-///
-/// Counts, not booleans: "the switch succeeded" and "the switch carried your
-/// login" are different facts, and only the numbers tell them apart.
-#[derive(Debug)]
-pub struct SwitchReport {
-    pub from: Engine,
-    pub to: Engine,
-    pub cookies_moved: usize,
-    pub tabs_reopened: usize,
-    pub local_storage_origins: usize,
-    /// Everything the migration could not carry. Rendered to the model
-    /// verbatim; empty means nothing was lost, not "nothing was checked".
-    pub warnings: Vec<String>,
-    /// The new page tree, or `None` when the switch landed but the tree could
-    /// not be read. `None` is not a failure of the switch — see
-    /// [`ProfileManager::switch_engine`]'s note on the point of no return — and
-    /// the reason is in [`Self::warnings`].
-    pub snapshot: Option<super::types::SnapshotOutput>,
-}
+pub use aleph_browser_provider_ipc::SwitchReport;
 
+/// Manages the lifecycle of browser profiles.
 pub struct ProfileManager {
     profiles: RwLock<HashMap<String, ManagedProfile>>,
     /// Live SSRF policy. Swappable because `browser.update` writes a new one at
@@ -121,7 +100,6 @@ pub struct ProfileManager {
     /// the RPC reported success while the running guard never changed.
     ssrf_guard: ArcSwap<BrowserSsrfGuard>,
     config: BrowserSystemConfig,
-    chrome_mcp_driver: Arc<ChromeMcpDriver>,
     playwright_cli_driver: Arc<PlaywrightCliDriver>,
     idle_reaper_started: AtomicBool,
     /// Per-tab lifecycle tracking for Managed/Cdp profiles (idle reclamation
@@ -261,15 +239,6 @@ impl ProfileManager {
         // Chrome itself (engine preference, proxy, user-data-dir, extra args).
         // Hand it the merged set — including the auto-injected "default"/"user"
         // entries above — so its view matches what the manager routes on.
-        let chrome_mcp_driver = Arc::new(ChromeMcpDriver::new(
-            config.chrome_mcp.clone(),
-            profiles
-                .iter()
-                .map(|(name, p)| (name.clone(), p.config.clone()))
-                .collect(),
-        ));
-
-        // Read out of `config` before it moves into `Self` below.
         let mut processes: HashMap<Engine, Arc<dyn EngineProcess>> = HashMap::new();
         processes.insert(
             Engine::Chromium,
@@ -305,7 +274,6 @@ impl ProfileManager {
             profiles: RwLock::new(profiles),
             ssrf_guard,
             config,
-            chrome_mcp_driver,
             playwright_cli_driver,
             idle_reaper_started: AtomicBool::new(false),
             tab_registry: Arc::new(TabRegistry::new()),
@@ -505,7 +473,6 @@ impl ProfileManager {
     /// Route a profile to its appropriate `BrowserBackend` instance.
     ///
     /// - `BrowserDriver::Managed`         → `PlaywrightCliBackend`
-    /// - `BrowserDriver::ExistingSession` → `ChromeMcpBackend`
     /// - `BrowserDriver::Cdp`             → `CdpBackend` (either engine)
     ///
     /// The backend is constructed per call and never stored, which is why it
@@ -527,11 +494,9 @@ impl ProfileManager {
                     SessionLaunch::from_profile(&cfg, headless),
                 )))
             }
-            BrowserDriver::ExistingSession => Ok(Arc::new(ChromeMcpBackend::new(
-                self.chrome_mcp_driver.clone(),
-                profile_name.to_string(),
-                self.ssrf_guard.load_full(),
-            ))),
+            BrowserDriver::ExistingSession => Err(BrowserError::ActionFailed(
+                "ExistingSession dispatch requires the Browser Provider".into(),
+            )),
             BrowserDriver::Cdp => {
                 // ONE source for both halves of the backend's identity:
                 // `launch_request_for` writes `req.profile` AND
@@ -1046,8 +1011,6 @@ impl ProfileManager {
     /// Sweep idle profiles past their `idle_timeout_secs`, both drivers.
     /// Returns the number of profiles reaped (best-effort; safe to call any time).
     ///
-    /// - `ExistingSession` → tear down the Chrome MCP session. Liveness comes
-    ///   from the driver's session map (the only place a session exists).
     /// - `Managed` → `playwright-cli close` (which now only disconnects the CLI
     ///   session) **and then** killing Aleph's own Chromium. Under the previous
     ///   arrangement `close` destroyed the browser the CLI had launched; under
@@ -1059,10 +1022,6 @@ impl ProfileManager {
     /// that a real possibility rather than a hypothetical one.
     pub async fn reap_idle(&self) -> usize {
         let mut reaped = 0;
-        for name in self.idle_existing_session_profiles() {
-            self.chrome_mcp_driver.destroy_session(&name).await;
-            reaped += 1;
-        }
         for name in self.idle_managed_profiles() {
             match self
                 .playwright_cli_driver
@@ -1149,7 +1108,6 @@ impl ProfileManager {
 
     /// Whether the profile currently has a live browser session, derived from
     /// the real session-tracking surfaces rather than a state flag:
-    /// - `ExistingSession` → a Chrome MCP session exists in the driver.
     /// - `Managed` → Aleph's Chromium for the profile is running. Exact since
     ///   the launch-chain flip; it used to be "the tab registry has tabs",
     ///   which its own doc called an approximation. Exact about **this
@@ -1158,7 +1116,7 @@ impl ProfileManager {
     ///   it, which is the sweep's job rather than this predicate's.
     pub fn session_active(&self, name: &str) -> bool {
         match self.get_driver(name) {
-            Some(BrowserDriver::ExistingSession) => self.chrome_mcp_driver.has_session(name),
+            Some(BrowserDriver::ExistingSession) => false,
             Some(BrowserDriver::Managed) => self.playwright_cli_driver.chromium_alive(name),
             // The engine registry's own answer, on the same terms as the
             // `Managed` arm above: it asks the browser, not the bookkeeping.
@@ -1169,26 +1127,6 @@ impl ProfileManager {
             Some(BrowserDriver::Cdp) => self.engines.is_live(name),
             None => false,
         }
-    }
-
-    /// `ExistingSession` profiles that have a live Chrome MCP session AND have
-    /// been idle longer than their configured timeout. Only these are reaped —
-    /// a session that no longer exists needs no teardown, and recent activity
-    /// protects live sessions.
-    fn idle_existing_session_profiles(&self) -> Vec<String> {
-        let profiles = self.profiles.read().unwrap_or_else(|e| e.into_inner());
-        // One clock read for the whole sweep, so every profile is judged
-        // against the same instant.
-        let now = std::time::Instant::now();
-        profiles
-            .iter()
-            .filter(|(name, p)| {
-                p.config.driver == BrowserDriver::ExistingSession
-                    && is_idle(p.last_activity, now, p.config.idle_timeout_secs)
-                    && self.chrome_mcp_driver.has_session(name)
-            })
-            .map(|(name, _)| name.clone())
-            .collect()
     }
 
     /// Record activity on a specific tab so its idle timer resets.
@@ -2213,19 +2151,6 @@ mod tests {
              fallback arm names"
         );
 
-        // And the other two arms must not have moved onto it. Asserted in both
-        // directions because "everything is a CdpBackend now" would satisfy the
-        // claim above on its own.
-        // POSITIVE downcasts, not `is_none::<CdpBackend>()`. "Not a
-        // CdpBackend" is true of every other backend there is, including a
-        // fourth one nobody meant to route to — so the assertion would have
-        // been weaker than the sentence beside it claimed, which is the same
-        // gap `is_ok()` left in the first arm.
-        // The Managed control is an EXPLICITLY managed profile, not `default`.
-        // It used to be `default`, which stopped being a control the moment the
-        // dual-engine flip made the default driver `Cdp` — a control that
-        // silently becomes a copy of the thing it is controlling for
-        // (判据 §3: the guard's green only covers the shape it enumerates).
         let managed = manager.get_backend("managed").expect("managed routes");
         assert!(
             managed
@@ -2234,15 +2159,6 @@ mod tests {
                 .downcast_ref::<PlaywrightCliBackend>()
                 .is_some(),
             "the Managed arm must still produce a PlaywrightCliBackend"
-        );
-        let existing = manager.get_backend("user").expect("user routes");
-        assert!(
-            existing
-                .as_ref()
-                .as_any()
-                .downcast_ref::<ChromeMcpBackend>()
-                .is_some(),
-            "the ExistingSession arm must still produce a ChromeMcpBackend"
         );
     }
 
@@ -2274,14 +2190,6 @@ mod tests {
             !manager.engines().is_live("cdp"),
             "resolving a backend must not have started a browser"
         );
-    }
-
-    #[test]
-    fn test_get_backend_routes_user_to_chrome_mcp() {
-        let config = BrowserSystemConfig::default();
-        let manager = ProfileManager::new(config);
-        let backend = manager.get_backend("user");
-        assert!(backend.is_ok());
     }
 
     /// Tracked for the drivers whose browser Aleph launched, never for the
@@ -3061,15 +2969,6 @@ mod tests {
     /// test pins is unaffected — it is about the driver gate, not the launcher
     /// — but a present-tense clause here would be a second author for a
     /// mechanism that now has one.
-    ///
-    /// **Asserted at this level rather than through `BrowserOpenTool`, and the
-    /// reason is not convenience.** The tool-level version would continue into
-    /// `make_backend` → `ChromeMcpBackend::open_tab` →
-    /// `ChromeMcpDriver::ensure_session` → `create_session`, whose failure arm
-    /// **launches Chrome**. A unit test that spawns the developer's browser is
-    /// not a test. What the tool adds over this is one `match` arm, and
-    /// `browser_open`'s own `engine: None` field is asserted by
-    /// `an_engine_override_against_a_live_other_engine_names_switch_engine`.
     ///
     /// `launches()` is the effect, not the call (判据 §4): it is the list the
     /// fake launcher appends to inside `launch`, so a green here means no

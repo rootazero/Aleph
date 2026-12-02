@@ -119,7 +119,14 @@ impl AlephToolDyn for McpGetPromptTool {
                 )));
             };
 
-            let result = client.get_prompt(prompt_name, args.arguments).await?;
+            let result = client
+                .get_prompt(
+                    &crate::extension::plugin_target::PluginAccess::for_run(),
+                    prompt_name,
+                    args.arguments,
+                )
+                .await
+                .map_err(|failure| crate::error::AlephError::other(failure.to_string()))?;
 
             let messages: Vec<PromptOutputMessage> = result
                 .messages
@@ -272,10 +279,10 @@ impl AlephToolDyn for McpListPromptsTool {
                         continue;
                     }
                 }
-                let Some(client) = self.servers.get_client(&info.id).await? else {
+                let Some(client) = self.servers.get_binding(&info.id).await? else {
                     continue;
                 };
-                for p in client.list_prompts().await {
+                for p in client.list_prompts() {
                     if entries.len() >= MAX_PROMPT_ENTRIES {
                         truncated = true;
                         break 'servers;

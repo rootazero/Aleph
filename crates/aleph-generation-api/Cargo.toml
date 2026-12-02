@@ -1,0 +1,16 @@
+[package]
+name = "aleph-generation-api"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars = "1.2"
+thiserror.workspace = true
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "system-proxy", "json"] }
+tracing.workspace = true
+tokio.workspace = true

@@ -12,6 +12,7 @@
 
 mod parser;
 
+pub(crate) use parser::provider_skill_is_invocable;
 pub use parser::{CommandContext, CommandParser, ParsedCommand};
 
 /// Deferred handle to the process's [`CommandParser`].

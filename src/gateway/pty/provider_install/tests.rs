@@ -25,9 +25,27 @@ pub(crate) fn select_default(root: &Path, revision: &str) {
 }
 
 pub(crate) fn stage_revision(root: &Path, revision: &str, executable: &Path) -> PathBuf {
-    let directory = root.join("aleph-providers/terminal").join(revision);
+    stage_artifact(
+        root,
+        "terminal",
+        revision,
+        executable,
+        EXECUTABLE,
+        TERMINAL_PROVIDER_PROTOCOL,
+    )
+}
+
+fn stage_artifact(
+    root: &Path,
+    provider: &str,
+    revision: &str,
+    executable: &Path,
+    name: &str,
+    protocol: u16,
+) -> PathBuf {
+    let directory = root.join("aleph-providers").join(provider).join(revision);
     fs::create_dir_all(&directory).unwrap();
-    let candidate = directory.join(EXECUTABLE);
+    let candidate = directory.join(name);
     fs::copy(executable, &candidate).unwrap();
     #[cfg(unix)]
     {
@@ -39,10 +57,56 @@ pub(crate) fn stage_revision(root: &Path, revision: &str, executable: &Path) -> 
         &directory,
         revision,
         &platform_id(),
-        TERMINAL_PROVIDER_PROTOCOL,
+        protocol,
         &hex::encode(digest),
     );
     directory
+}
+
+#[test]
+fn skills_provider_install_binds_the_skills_path_protocol_and_digest() {
+    let (root, server, _) = install_metadata();
+    let source = root.path().join("source");
+    let name = format!(
+        "{}{}",
+        aleph_skills_provider_ipc::PROVIDER_ID,
+        std::env::consts::EXE_SUFFIX,
+    );
+    let revision = "27.1.1";
+    let protocol = aleph_skills_provider_ipc::PROTOCOL_VERSION;
+    let directory = stage_artifact(root.path(), "skills", revision, &source, &name, protocol);
+    fs::write(
+        directory.parent().unwrap().join("default-revision"),
+        revision,
+    )
+    .unwrap();
+    {
+        let selected = resolve_skills_provider(&server, None).unwrap();
+        assert_eq!(selected.revision, revision);
+        assert_eq!(
+            selected.executable,
+            directory.join(&name).canonicalize().unwrap()
+        );
+        selected.revalidate().unwrap();
+    }
+
+    fs::write(directory.join(&name), b"replaced").unwrap();
+    assert!(matches!(
+        resolve_skills_provider(&server, Some(revision)),
+        Err(ProviderInstallError::Digest)
+    ));
+    stage_artifact(
+        root.path(),
+        "skills",
+        revision,
+        &source,
+        &name,
+        protocol + 1,
+    );
+    assert!(matches!(
+        resolve_skills_provider(&server, Some(revision)),
+        Err(ProviderInstallError::Metadata)
+    ));
 }
 
 fn write_manifest(directory: &Path, revision: &str, platform: &str, protocol: u16, digest: &str) {
@@ -62,6 +126,59 @@ pub(crate) fn install_metadata() -> (tempfile::TempDir, PathBuf, PathBuf) {
     fs::write(&bytes, b"candidate fixture").unwrap();
     let (server, directory) = stage(root.path(), "26.9.1", &bytes);
     (root, server, directory)
+}
+
+#[test]
+fn sandbox_provider_install_resolves_default_and_explicit_revision() {
+    let root = tempfile::tempdir().unwrap();
+    let server = root
+        .path()
+        .join(format!("aleph-server{}", std::env::consts::EXE_SUFFIX));
+    fs::write(&server, b"server fixture").unwrap();
+    let sandbox = root.path().join("aleph-providers/sandbox");
+    let executable = format!("aleph-sandbox-provider{}", std::env::consts::EXE_SUFFIX);
+    for revision in ["26.9.1", "26.9.2"] {
+        let directory = sandbox.join(revision);
+        fs::create_dir_all(&directory).unwrap();
+        let candidate = directory.join(&executable);
+        fs::write(&candidate, revision.as_bytes()).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&candidate, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        write_manifest(
+            &directory,
+            revision,
+            &platform_id(),
+            aleph_sandbox_provider_ipc::PROTOCOL_VERSION,
+            &hex::encode(Sha256::digest(revision.as_bytes())),
+        );
+    }
+    fs::write(sandbox.join("default-revision"), b"26.9.1\n").unwrap();
+    for (selector, expected) in [
+        (None, "26.9.1"),
+        (Some("bundled"), "26.9.1"),
+        (Some("26.9.2"), "26.9.2"),
+    ] {
+        let installed = resolve_sandbox_provider(&server, selector).unwrap();
+        assert_eq!(installed.revision, expected);
+        assert_eq!(
+            installed.executable,
+            sandbox
+                .join(expected)
+                .join(&executable)
+                .canonicalize()
+                .unwrap()
+        );
+    }
+    fs::remove_file(sandbox.join("default-revision")).unwrap();
+    assert_eq!(
+        resolve_sandbox_provider(&server, Some("26.9.2"))
+            .unwrap()
+            .revision,
+        "26.9.2"
+    );
 }
 
 #[test]
@@ -181,7 +298,7 @@ fn terminal_provider_install_rejects_invalid_revision_and_metadata() {
 #[cfg(unix)]
 #[test]
 fn terminal_provider_install_rejects_substitution_and_untrusted_unix_permissions() {
-    use std::os::unix::fs::{symlink, PermissionsExt};
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     let (_root, server, directory) = install_metadata();
     let installed = resolve_terminal_provider(&server, None).unwrap();

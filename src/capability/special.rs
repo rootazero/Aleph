@@ -26,6 +26,12 @@ pub enum CapabilityDispatchError {
     InvalidInput(String),
     #[error("capability handler execution failed: {0}")]
     Execution(String),
+    #[error("capability handler execution failed ({code}): {message}")]
+    CodedExecution {
+        code: String,
+        message: String,
+        retryable: bool,
+    },
     #[error("special capability source is unavailable")]
     Unavailable,
     /// Unavailable for a reason the caller can act on: the message carries the

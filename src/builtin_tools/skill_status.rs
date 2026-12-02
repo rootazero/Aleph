@@ -90,7 +90,14 @@ impl AlephTool for SkillStatusTool {
             )));
         };
 
-        let all_entries = self.system.full_status().await;
+        let all_entries = if let Some(turn) = crate::skill::provider::current_turn() {
+            crate::skill::management::Management::scoped(&turn.provider, turn.context)
+                .status(false)
+                .await
+                .map_err(|error| crate::error::AlephError::tool(error.to_string()))?
+        } else {
+            self.system.full_status().await
+        };
         let total = all_entries.len();
         let filtered: Vec<SkillStatusEntry> = all_entries
             .into_iter()

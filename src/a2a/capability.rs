@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -23,8 +23,8 @@ use crate::capability::provider::{
     ProviderHandle, ProviderId, ProviderLifecycle, ProviderTransport,
 };
 use crate::capability::special::{
-    canonical_schema_bytes, CapabilityDispatchError, CapabilityHandler, CapabilityHandlerCall,
-    CapabilityHandlerRegistry, SpecialRegistration, SpecialRegistrationHandle,
+    CapabilityDispatchError, CapabilityHandler, CapabilityHandlerCall, CapabilityHandlerRegistry,
+    SpecialRegistration, SpecialRegistrationHandle, canonical_schema_bytes,
 };
 use crate::capability::special_dispatch::CapabilityInvocationOrigin;
 use crate::capability::zahir_facade::ZahirFacade;
@@ -85,11 +85,9 @@ impl CapabilityHandler for RemoteAgentHandler {
             .registry
             .dispatch_target(&self.peer_id, self.generation)
             .map_err(|_| CapabilityDispatchError::Unavailable)?;
-        let outcome = tokio::select! {
-            biased;
-            () = cancel.cancelled() => return Err(CapabilityDispatchError::Cancelled),
-            result = sub_agent.execute_registered_delegation(&target, &request) => result,
-        };
+        let outcome = sub_agent
+            .execute_registered_delegation(&target, &request, &cancel)
+            .await;
         serde_json::to_value(outcome)
             .map_err(|error| CapabilityDispatchError::Execution(error.to_string()))
     }
@@ -100,6 +98,7 @@ pub(crate) async fn invoke_remote_agent(
     registry: &CardRegistry,
     target: &RegisteredAgent,
     request: &SubAgentRequest,
+    cancel: CancellationToken,
 ) -> crate::error::Result<DelegationOutcome> {
     let context = CapabilityCallContext::for_current_turn(request.id.clone());
     let reference = Reference {
@@ -123,7 +122,7 @@ pub(crate) async fn invoke_remote_agent(
             CapabilityHandlerCall::new(context, Vec::new()),
             CapabilityInvocationOrigin::CanonicalIngress,
             ResourceUse::Allocate,
-            CancellationToken::new(),
+            cancel,
         )
         .await
         .map_err(|error| crate::error::AlephError::tool(error.to_string()))?;
@@ -336,11 +335,9 @@ mod tests {
         assert!(host.wait_until_ready().await);
         let facade = host.facade();
         let sub_agent = Arc::new(
-            A2ASubAgent::new(
-                registry.clone(),
-                Arc::new(A2AClientPool::with_ssrf_policy(policy)),
-            )
-            .with_capability_facade(&facade),
+            A2ASubAgent::new(registry.clone())
+                .with_test_pool(Arc::new(A2AClientPool::with_ssrf_policy(policy)))
+                .with_capability_facade(&facade),
         );
         let worker = mount_remote_agents(&host, tree, registry.clone(), sub_agent.clone()).await;
         let reference = Reference {
@@ -376,6 +373,7 @@ mod tests {
             &registry,
             &selected,
             &SubAgentRequest::new("stale"),
+            CancellationToken::new(),
         )
         .await;
         assert!(result.is_err());

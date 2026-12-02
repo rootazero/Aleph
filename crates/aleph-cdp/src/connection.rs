@@ -14,17 +14,18 @@
 //!    nothing is answered with a default (判据 §8).
 
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use futures_util::{SinkExt, StreamExt};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::error::{CdpError, CloseReason, Result};
-use crate::events::{CdpEvent, EventStream, EVENT_CHANNEL_CAPACITY};
+use crate::events::{CdpEvent, EVENT_CHANNEL_CAPACITY, EventStream};
 use crate::ids::SessionId;
 
 /// Per-command budget when the caller does not name one.
@@ -224,6 +225,17 @@ mod shared_tests {
     }
 }
 
+struct PendingGuard<'a> {
+    shared: &'a Shared,
+    id: u64,
+}
+
+impl Drop for PendingGuard<'_> {
+    fn drop(&mut self) {
+        lock(&self.shared.pending).remove(&self.id);
+    }
+}
+
 struct Inner {
     shared: Arc<Shared>,
     outgoing: mpsc::UnboundedSender<Message>,
@@ -392,6 +404,32 @@ impl CdpConnection {
             tokio::time::sleep(widen).await;
         }
 
+        self.start_call_with_timeout(session, method, params, timeout)?
+            .await
+    }
+
+    /// Enqueue the command synchronously. The returned future only awaits the
+    /// reply, so callers can hold an admission lock across the enqueue alone.
+    pub fn start_call(
+        &self,
+        session: Option<&SessionId>,
+        method: &str,
+        params: Value,
+    ) -> Result<impl Future<Output = Result<Value>> + Send + use<'_>> {
+        self.start_call_with_timeout(session, method, params, self.inner.command_timeout)
+    }
+
+    fn start_call_with_timeout(
+        &self,
+        session: Option<&SessionId>,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<impl Future<Output = Result<Value>> + Send + use<'_>> {
+        if let Some(reason) = self.inner.shared.reason() {
+            return Err(CdpError::Disconnected(reason));
+        }
+
         // CDP ids start at 1; a 0 id is indistinguishable from "no id" in a hand-written peer.
         let id = self.inner.next_id.fetch_add(1, Ordering::Relaxed) + 1;
         let (tx, rx) = oneshot::channel();
@@ -435,29 +473,28 @@ impl CdpConnection {
             ));
         }
 
+        let method = method.to_owned();
+        let pending = PendingGuard {
+            shared: &self.inner.shared,
+            id,
+        };
         let started = Instant::now();
-        match tokio::time::timeout(timeout, rx).await {
-            Ok(Ok(outcome)) => outcome,
-            // The sender was dropped without sending: only reachable if `fail_all` raced the
-            // table drain. Report the close, never a success.
-            Ok(Err(_recv)) => Err(CdpError::Disconnected(
-                self.inner
-                    .shared
-                    .reason()
-                    .unwrap_or_else(unknown_close_reason),
-            )),
-            Err(_elapsed) => {
-                // Forget the slot so a late reply is discarded rather than handed to the next
-                // caller that happens to reuse the id space.
-                lock(&self.inner.shared.pending).remove(&id);
-                Err(CdpError::Timeout {
-                    method: method.to_string(),
-                    // The MEASURED wait, not the configured budget. The tool layer prints this to
-                    // the model as a runtime fact, and a configured number is a different claim.
+        Ok(async move {
+            let _pending = pending;
+            match tokio::time::timeout(timeout, rx).await {
+                Ok(Ok(outcome)) => outcome,
+                Ok(Err(_)) => Err(CdpError::Disconnected(
+                    self.inner
+                        .shared
+                        .reason()
+                        .unwrap_or_else(unknown_close_reason),
+                )),
+                Err(_) => Err(CdpError::Timeout {
+                    method,
                     waited: started.elapsed(),
-                })
+                }),
             }
-        }
+        })
     }
 
     pub fn closed(&self) -> watch::Receiver<Option<CloseReason>> {

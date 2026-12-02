@@ -1,11 +1,6 @@
 //! `OpenAI` Whisper transcription backend.
 
-use std::time::Duration;
-
 use async_trait::async_trait;
-use reqwest::multipart;
-use serde::Deserialize;
-use tracing::debug;
 
 use super::cache::CachedMedia;
 use super::transcription::{TranscriptionConfigError, TranscriptionResult, TranscriptionService};
@@ -16,23 +11,8 @@ const DEFAULT_BASE_URL: &str = "https://api.openai.com/v1";
 /// Default Whisper model.
 const DEFAULT_MODEL: &str = "whisper-1";
 
-/// Transcription API timeout (audio files can be large).
-const TRANSCRIPTION_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// `OpenAI` Whisper API transcription backend.
 pub struct WhisperTranscription {
-    api_key: String,
-    base_url: String,
-    model: String,
-    client: reqwest::Client,
-}
-
-/// JSON response from the Whisper API.
-#[derive(Debug, Deserialize)]
-struct WhisperResponse {
-    text: String,
-    #[serde(default)]
-    language: Option<String>,
+    config: aleph_voice_provider_ipc::SttConfig,
 }
 
 impl WhisperTranscription {
@@ -64,23 +44,17 @@ impl WhisperTranscription {
         base_url: Option<String>,
         model: Option<String>,
     ) -> Result<Self, TranscriptionConfigError> {
-        let client = reqwest::Client::builder()
-            .timeout(TRANSCRIPTION_TIMEOUT)
-            .build()
-            .map_err(|e| TranscriptionConfigError {
-                provider: provider_name.to_string(),
-                field: "client",
-                detail: format!("failed to build HTTP client: {e}"),
-            })?;
-
         let base_url = base_url.unwrap_or_else(|| DEFAULT_BASE_URL.to_string());
         Self::check_base_url(provider_name, &base_url)?;
 
         Ok(Self {
-            api_key,
-            base_url,
-            model: model.unwrap_or_else(|| DEFAULT_MODEL.to_string()),
-            client,
+            config: aleph_voice_provider_ipc::SttConfig {
+                api_key,
+                base_url,
+                model: model.unwrap_or_else(|| DEFAULT_MODEL.to_owned()),
+                vocabulary: String::new(),
+                timeout_seconds: 120,
+            },
         })
     }
 
@@ -136,90 +110,25 @@ impl TranscriptionService for WhisperTranscription {
         audio: &CachedMedia,
         language: Option<&str>,
     ) -> anyhow::Result<TranscriptionResult> {
-        const MAX_AUDIO_BYTES: u64 = 25 * 1024 * 1024;
-        if audio.size > MAX_AUDIO_BYTES {
-            anyhow::bail!(
-                "Audio file too large: {} bytes (max: {} bytes)",
-                audio.size,
-                MAX_AUDIO_BYTES
-            );
-        }
-        let file_bytes = {
-            // SECURITY (P1 MED-05): close the TOCTOU window between the
-            // trust-root check (in MediaCache::safe_local_media_path /
-            // the caller's `check_and_resolve_path`) and the read itself.
-            // `tokio::fs::read` follows symlinks; a planted symlink at
-            // the resolved leaf between check and read would let a hostile
-            // actor read an arbitrary file the process can reach. Open
-            // with `O_NOFOLLOW` so the kernel refuses to traverse a leaf
-            // symlink. Same defense as `MediaCache::to_base64`.
-            use tokio::io::AsyncReadExt as _;
-            let mut options = tokio::fs::OpenOptions::new();
-            options.read(true);
-            #[cfg(unix)]
-            {
-                options.custom_flags(libc::O_NOFOLLOW);
-            }
-            let mut file = options.open(&audio.local_path).await.map_err(|e| {
-                anyhow::anyhow!(
-                    "failed to open audio file {}: {e}",
-                    audio.local_path.display()
-                )
-            })?;
-            let mut bytes = Vec::with_capacity(audio.size as usize);
-            file.read_to_end(&mut bytes).await.map_err(|e| {
-                anyhow::anyhow!(
-                    "failed to read audio file {}: {e}",
-                    audio.local_path.display()
-                )
-            })?;
-            bytes
-        };
-        let file_name = audio
+        let bytes =
+            crate::gateway::voice::provider::media_file::read_cached_audio(&audio.local_path)
+                .await?;
+        let filename = audio
             .local_path
             .file_name()
-            .and_then(|n| n.to_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| "audio.bin".to_string());
-
-        let file_part = multipart::Part::bytes(file_bytes)
-            .file_name(file_name)
-            .mime_str(&audio.mime_type)?;
-
-        let mut form = multipart::Form::new()
-            .part("file", file_part)
-            .text("model", self.model.clone())
-            .text("response_format", "json");
-
-        if let Some(lang) = language {
-            form = form.text("language", lang.to_string());
-        }
-
-        let url = format!("{}/audio/transcriptions", self.base_url);
-        debug!(url = %url, model = %self.model, "sending Whisper transcription request");
-
-        let resp = self
-            .client
-            .post(&url)
-            .bearer_auth(&self.api_key)
-            .multipart(form)
-            .send()
-            .await?;
-
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let body = resp
-                .text()
-                .await
-                .unwrap_or_else(|e| format!("<failed to read body: {e}>"));
-            anyhow::bail!("Whisper API error {status}: {body}");
-        }
-
-        let whisper: WhisperResponse = resp.json().await?;
-
+            .and_then(|name| name.to_str())
+            .unwrap_or("audio.bin");
+        let result = crate::gateway::voice::provider::batch::transcribe_raw(
+            &self.config,
+            &bytes,
+            filename,
+            &audio.mime_type,
+            language,
+        )
+        .await?;
         Ok(TranscriptionResult {
-            text: whisper.text,
-            language: whisper.language,
+            text: result.text,
+            language: result.language,
         })
     }
 }
@@ -275,7 +184,7 @@ mod tests {
     fn the_default_base_url_needs_no_override() {
         let svc = WhisperTranscription::new("openai", "sk-x".into(), None, None)
             .expect("default endpoint is https");
-        assert_eq!(svc.base_url, DEFAULT_BASE_URL);
-        assert_eq!(svc.model, DEFAULT_MODEL);
+        assert_eq!(svc.config.base_url, DEFAULT_BASE_URL);
+        assert_eq!(svc.config.model, DEFAULT_MODEL);
     }
 }

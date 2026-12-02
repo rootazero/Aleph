@@ -378,29 +378,17 @@ pub(super) fn build_sqlite_session_service(
 /// Initialize the `ExtensionManager` for the plugin system.
 pub(super) async fn initialize_extension_manager(
     daemon: bool,
-    bundled_content_only: bool,
     ownership_tree: Arc<alephcore::capability::ownership::OwnershipTree>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    // Migrate old single-dir layout and update official skills. Resolve via the
-    // authoritative resolver (ALEPH_HOME / $HOME) so bundled content is
-    // extracted into the SAME ~/.aleph as the rest of the daemon's state.
-    let aleph_home = alephcore::utils::paths::get_config_dir()?;
-    // Bundled extraction may perform a one-time network clone on first run.
-    // It runs off the async executor so a slow clone never blocks the
-    // executor — but the daemon still waits for it, so the wait is bounded:
-    // a black-holed network would otherwise keep the daemon from ever
-    // starting. After the deadline the daemon boots and the extraction keeps
-    // running in the background; it writes the manifest when it finishes.
-    let home_for_extract = aleph_home.clone();
-    let extraction = tokio::task::spawn_blocking(move || {
-        alephcore::bundled::extract_bundled_content(&home_for_extract, bundled_content_only)
-    });
+    let home = alephcore::utils::paths::get_config_dir()?;
+    let extraction =
+        tokio::task::spawn_blocking(move || alephcore::bundled::extract_bundled_plugins(&home));
     match tokio::time::timeout(BUNDLED_EXTRACTION_TIMEOUT, extraction).await {
         Ok(Ok(Ok(()))) => {}
         Ok(Ok(Err(e))) => {
             tracing::error!(
                 error = %e,
-                "Bundled content extraction failed — the official skills and marketplace may be missing"
+                "Bundled plugin marketplace extraction failed"
             );
         }
         Ok(Err(e)) => {
@@ -418,9 +406,6 @@ pub(super) async fn initialize_extension_manager(
         .await
     {
         Ok(extension_manager) => {
-            // SkillSystem is now always initialized; load_all() will init it
-            // with discovered skill directories automatically.
-
             let manager = Arc::new(extension_manager);
             if let Err(_existing) = alephcore::gateway::init_extension_manager(manager) {
                 if !daemon {
@@ -482,13 +467,19 @@ enum ShutdownState {
 pub(super) struct ShutdownRequest {
     state: Mutex<ShutdownState>,
     policy: Option<Arc<PolicyEngine>>,
+    sandbox_provider: Option<Arc<alephcore::sandbox::provider::SandboxProvider>>,
 }
 
 impl ShutdownRequest {
-    pub(super) fn new(shutdown: GatewayShutdown, policy: Option<Arc<PolicyEngine>>) -> Self {
+    pub(super) fn new(
+        shutdown: GatewayShutdown,
+        policy: Option<Arc<PolicyEngine>>,
+        sandbox_provider: Option<Arc<alephcore::sandbox::provider::SandboxProvider>>,
+    ) -> Self {
         Self {
             state: Mutex::new(ShutdownState::Listening(shutdown)),
             policy,
+            sandbox_provider,
         }
     }
 
@@ -507,6 +498,9 @@ impl ShutdownRequest {
         else {
             unreachable!("the shutdown handle is still owned under this lock");
         };
+        if let Some(provider) = &self.sandbox_provider {
+            provider.seal_admission();
+        }
         if source == ShutdownSource::DesktopHost {
             // Arbitrate with listener readiness before acquiring the policy gate.
             shutdown.cancel();
@@ -562,6 +556,9 @@ impl ShutdownRequest {
             return true;
         }
         *state = ShutdownState::Finished;
+        if let Some(provider) = &self.sandbox_provider {
+            provider.seal_admission();
+        }
         false
     }
 }
@@ -701,7 +698,7 @@ mod tests {
                 .into_owned();
             std::fs::write(&args.pid_file, std::process::id().to_string()).unwrap();
             let (shutdown, _control, _ready) = GatewayRunControl::channel();
-            let request = Arc::new(ShutdownRequest::new(shutdown, None));
+            let request = Arc::new(ShutdownRequest::new(shutdown, None, None));
             let (notify, mut received) = oneshot::channel();
             let read_desktop_request = |notify| {
                 ShutdownRequest::read_desktop_request(
@@ -769,13 +766,6 @@ mod tests {
             "production boundary must exclude tests"
         );
         let production = alephcore::utils::source_scan::code_text(&prefix);
-        for reaper in ["shutdown_background_jobs", "shutdown_browsers_global"] {
-            assert!(
-                production.contains(&format!("{reaper}(")),
-                "the common teardown must still call {reaper}()"
-            );
-        }
-        assert!(production.contains("shutdown_background_jobs().await"));
         assert!(production
             .contains("startup_resources.install_terminal_source(terminal_source.clone())"));
         assert!(production.contains("startup_resources.finish(result).await"));
@@ -791,6 +781,28 @@ mod tests {
         let owner_prefix = alephcore::utils::source_scan::production_prefix(&owner_src);
         assert!(owner_prefix.len() < owner_src.len());
         let owner = alephcore::utils::source_scan::code_text(&owner_prefix);
+        let (_, cleanup) = owner
+            .split_once("async fn cleanup_with_gateway_stop(")
+            .expect("owned cleanup must remain");
+        let seal_at = cleanup.find("provider.seal_admission()").unwrap();
+        let group_seal_at = cleanup.find("group.close_admission().await").unwrap();
+        let provider_stop_at = cleanup.find("provider.close().await").unwrap();
+        let projection_stop_at = cleanup
+            .find("host.clone().close_and_await().await")
+            .unwrap();
+        let browser_stop_at = cleanup.find("self.shutdown_browser().await").unwrap();
+        assert!(seal_at < group_seal_at && group_seal_at < browser_stop_at);
+        assert!(browser_stop_at < provider_stop_at);
+        let (_, browser_cleanup) = owner.split_once("async fn shutdown_browser(").unwrap();
+        let (browser_cleanup, _) = browser_cleanup
+            .split_once("fn install_sandbox_provider(")
+            .unwrap();
+        assert!(browser_cleanup.contains("shutdown_all_companions()"));
+        assert!(browser_cleanup
+            .contains(".shutdown(super::super::helpers::ORDERLY_BROWSER_STOP_BUDGET)"));
+        let shell_stop_at = cleanup.find("shutdown_background_jobs().await").unwrap();
+        assert!(seal_at < shell_stop_at && shell_stop_at < provider_stop_at);
+        assert!(provider_stop_at < projection_stop_at);
         assert!(owner.contains("self.terminal_source = Some(source)"));
         assert!(owner.contains("self.cleanup().await"));
         assert!(owner.contains("if let Some(source) = &self.terminal_source"));

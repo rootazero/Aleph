@@ -73,10 +73,9 @@ pub struct ReplyEmitter {
     pub(crate) typing_cancel: CancellationToken,
 
     /// Generation provider registry for TTS (voice mode)
-    pub(crate) generation_registry: Option<Arc<crate::generation::GenerationProviderRegistry>>,
-    /// Generation config for TTS (voice mode)
-    pub(crate) generation_config:
-        Option<Arc<tokio::sync::RwLock<crate::config::types::generation::GenerationConfig>>>,
+    pub(crate) generation_registry:
+        Option<Arc<crate::sync_primitives::RwLock<crate::generation::GenerationProviderRegistry>>>,
+    pub(crate) voice_config: Option<Arc<tokio::sync::RwLock<crate::Config>>>,
     /// Per-channel voice state
     pub(crate) voice_state: Mutex<crate::gateway::voice::VoiceState>,
 
@@ -106,6 +105,9 @@ pub struct ReplyEmitter {
     /// Used to render the optional runtime-metadata footer; `None` if the run
     /// never emitted `ModelResolved` (older execution paths).
     pub(crate) model_label: Mutex<Option<String>>,
+
+    /// Receipt provenance for effects initiated by a Bound inbound run.
+    pub(super) bound_reply: Option<bound::BoundReplyDelivery>,
 
     /// Accumulated reasoning text from `StreamEvent::Reasoning`.
     pub(crate) reasoning_buffer: Mutex<String>,
@@ -139,7 +141,7 @@ impl ReplyEmitter {
             run_id,
             typing_cancel: CancellationToken::new(),
             generation_registry: None,
-            generation_config: None,
+            voice_config: None,
             voice_state: Mutex::new(Default::default()),
             pending_media,
             streaming: Mutex::new(StreamingController::new(StreamingConfig {
@@ -153,6 +155,7 @@ impl ReplyEmitter {
             fallback_info: Mutex::new(None),
             model_label: Mutex::new(None),
             reasoning_buffer: Mutex::new(String::new()),
+            bound_reply: None,
         }
     }
 
@@ -180,7 +183,7 @@ impl ReplyEmitter {
             run_id,
             typing_cancel: CancellationToken::new(),
             generation_registry: None,
-            generation_config: None,
+            voice_config: None,
             voice_state: Mutex::new(Default::default()),
             pending_media,
             streaming: Mutex::new(StreamingController::new(StreamingConfig {
@@ -194,6 +197,7 @@ impl ReplyEmitter {
             fallback_info: Mutex::new(None),
             model_label: Mutex::new(None),
             reasoning_buffer: Mutex::new(String::new()),
+            bound_reply: None,
         }
     }
 
@@ -223,14 +227,14 @@ impl ReplyEmitter {
     pub fn with_voice(
         mut self,
         voice_state: crate::gateway::voice::VoiceState,
-        generation_registry: Arc<crate::generation::GenerationProviderRegistry>,
-        generation_config: Arc<
-            tokio::sync::RwLock<crate::config::types::generation::GenerationConfig>,
+        generation_registry: Arc<
+            crate::sync_primitives::RwLock<crate::generation::GenerationProviderRegistry>,
         >,
+        voice_config: Arc<tokio::sync::RwLock<crate::Config>>,
     ) -> Self {
         self.voice_state = Mutex::new(voice_state);
         self.generation_registry = Some(generation_registry);
-        self.generation_config = Some(generation_config);
+        self.voice_config = Some(voice_config);
         self
     }
 
@@ -251,5 +255,6 @@ impl Drop for ReplyEmitter {
     }
 }
 
+mod bound;
 mod helpers;
 mod streaming;

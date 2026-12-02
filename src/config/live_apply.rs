@@ -31,22 +31,41 @@
 //! (every write surface re-implementing the poke) is the arrangement that
 //! produced the bug.
 
+pub(crate) const SUBAGENTS_TARGET: &str = "execution.subagents_enabled";
+
 use super::reload_impact::{
     dotted_prefix_matches, live_target_for, ReloadImpact, LIVE_SECTIONS, LIVE_SUBSECTIONS,
 };
 use super::{Config, TerminalConfig};
 use crate::capability::tool_adapters::TerminalCapabilitySource;
+use crate::gateway::browser_provider::{BrowserProviderApply, BrowserProviderDesired};
 use crate::gateway::event_bus::GatewayEventBus;
 use crate::gateway::pty::provider::TerminalConfigReceipt;
 use crate::gateway::pty::TerminalResidual;
 use crate::sync_primitives::Arc;
 
 pub(crate) const COMPUTER_USE_TARGET: &str = "policies.computer_use";
+pub(crate) const VOICE_ENABLE_TARGET: &str = "voice.enabled";
 
 use crate::gateway::desktop_capability::provider::{ComputerUseProvider, ComputerUseStatus};
 use std::sync::{OnceLock, RwLock, Weak};
 
+use crate::gateway::voice::provider::VoiceProviderSupervisor;
+
 static COMPUTER_USE_PROVIDER: OnceLock<RwLock<Weak<ComputerUseProvider>>> = OnceLock::new();
+static VOICE_PROVIDER: OnceLock<RwLock<Weak<VoiceProviderSupervisor>>> = OnceLock::new();
+
+/// Bind live config writes to the voice provider owned by Gateway startup.
+pub fn install_voice_provider(provider: &Arc<VoiceProviderSupervisor>) {
+    *VOICE_PROVIDER
+        .get_or_init(|| RwLock::new(Weak::new()))
+        .write()
+        .unwrap() = Arc::downgrade(provider);
+}
+
+pub(crate) fn voice_provider() -> Option<Arc<VoiceProviderSupervisor>> {
+    VOICE_PROVIDER.get()?.read().unwrap().upgrade()
+}
 
 /// Register the canonical provider. Startup resources retain its strong owner.
 pub fn install_computer_use_provider(provider: Arc<ComputerUseProvider>) {
@@ -121,8 +140,87 @@ pub(crate) async fn computer_use_landed(
     }
 }
 
+use crate::sandbox::{config::SandboxConfig, provider::SandboxProvider};
+
+pub(crate) const SANDBOX_TARGET: &str = "sandbox";
 pub(crate) const TERMINAL_TARGET: &str = "policies.terminal";
+pub(crate) const BROWSER_POLICY_TARGET: &str = "policies.browser";
+pub(crate) const BROWSER_SETTINGS_TARGET: &str = "general.browser";
 pub(crate) const GRAPH_RECOMPUTE_TARGET: &str = "memory.dreaming.graph_recompute";
+pub(crate) const SKILLS_PROVIDER_TARGET: &str = "skills.provider";
+pub(crate) const MCP_PROVIDER_TARGET: &str = "mcp_provider";
+pub(crate) const MCP_EXPOSE_TARGET: &str = "mcp_server.expose";
+
+pub(crate) async fn reconcile_skills_provider(
+    config: &Config,
+) -> Result<bool, crate::skill::provider::SkillProviderError> {
+    let Some(provider) = crate::skill::provider::current() else {
+        return Ok(false);
+    };
+    provider.reconcile(config.skills.provider.clone()).await
+}
+
+pub(crate) fn browser_changed_targets(before: &Config, after: &Config) -> Vec<&'static str> {
+    let mut targets = Vec::new();
+    if before.policies.browser != after.policies.browser {
+        targets.push(BROWSER_POLICY_TARGET);
+    }
+    if !BrowserProviderDesired::same_settings(&before.general.browser, &after.general.browser) {
+        targets.push(BROWSER_SETTINGS_TARGET);
+    }
+    targets
+}
+
+pub(crate) async fn browser_landed(
+    apply: Option<BrowserProviderApply>,
+    targets: Vec<&'static str>,
+    applied: &mut Vec<&'static str>,
+    warnings: &mut Vec<String>,
+) {
+    if let Some(apply) = apply {
+        match apply.wait().await {
+            Some(receipt) if receipt.applied => applied.extend(targets),
+            Some(receipt) => warnings.push(format!(
+                "Browser settings were saved. Runtime application is unconfirmed: {}",
+                receipt
+                    .error
+                    .map_or_else(|| "unknown outcome".into(), |error| error.to_string()),
+            )),
+            None => {
+                warnings.push("Browser settings were saved. The runtime receipt was lost.".into())
+            }
+        }
+    }
+}
+
+pub(crate) struct SandboxLiveApply(
+    Option<tokio::task::JoinHandle<Result<(), crate::sandbox::SandboxError>>>,
+);
+
+impl SandboxLiveApply {
+    pub(crate) async fn wait(self) -> Result<(), String> {
+        let receipt = self
+            .0
+            .ok_or_else(|| "sandbox provider is not mounted".to_owned())?;
+        receipt
+            .await
+            .map_err(|error| error.to_string())?
+            .map_err(|error| error.to_string())
+    }
+}
+
+pub(crate) fn sandbox_selection_changed(before: &SandboxConfig, after: &SandboxConfig) -> bool {
+    before.enabled != after.enabled || before.provider_revision != after.provider_revision
+}
+
+pub(crate) fn submit_sandbox_live(
+    config: &SandboxConfig,
+    owner: Option<&Arc<SandboxProvider>>,
+) -> SandboxLiveApply {
+    SandboxLiveApply(
+        owner.map(|owner| owner.submit_selection(config.enabled, config.provider_revision.clone())),
+    )
+}
 
 pub(crate) struct TerminalLiveApply(
     Result<Option<TerminalConfigReceipt>, TerminalResidual>,
@@ -130,6 +228,10 @@ pub(crate) struct TerminalLiveApply(
 );
 
 impl TerminalLiveApply {
+    pub(crate) fn immediate(landed: bool) -> Self {
+        Self(Ok(None), landed)
+    }
+
     pub(crate) async fn wait(self) -> Result<bool, TerminalResidual> {
         match self.0? {
             Some(receipt) => receipt.wait().await.map(|()| true),
@@ -146,7 +248,11 @@ pub(crate) fn submit_terminal_live(
 ) -> TerminalLiveApply {
     let receipt = match (source, event_bus) {
         (Some(source), Some(_)) => source.submit_terminal_config(terminal, explicit_reload),
-        (Some(source), None) if !terminal.enabled => source.submit_terminal_shutdown(),
+        (Some(source), None) if !terminal.enabled => {
+            let receipt = source.submit_terminal_shutdown();
+            source.update_idle_timeout(terminal.idle_timeout_seconds);
+            receipt
+        }
         _ => Ok(None),
     };
     TerminalLiveApply(receipt, !terminal.enabled)
@@ -170,13 +276,17 @@ pub async fn apply_live_sections(
     event_bus: Option<&Arc<GatewayEventBus>>,
     terminal_source: Option<&Arc<TerminalCapabilitySource>>,
 ) -> Vec<&'static str> {
+    let voice = submit_voice_live(cfg, top_sections);
     let mut applied = apply_live_sections_without_terminal(cfg, top_sections);
+    if voice_landed(voice).await {
+        applied.push(VOICE_ENABLE_TARGET);
+    }
     let requested = top_sections
         .iter()
         .any(|section| dotted_prefix_matches(section, TERMINAL_TARGET));
     if requested
         && terminal_landed(submit_terminal_live(
-            &cfg.policies.terminal,
+            &cfg.effective_terminal(),
             event_bus,
             terminal_source,
             false,
@@ -193,6 +303,39 @@ pub async fn apply_live_sections(
         applied.push(COMPUTER_USE_TARGET);
     }
     applied
+}
+
+pub(crate) fn submit_voice_live(
+    cfg: &Config,
+    requested: &[&str],
+) -> Option<Arc<VoiceProviderSupervisor>> {
+    if !requested
+        .iter()
+        .any(|section| dotted_prefix_matches(section, VOICE_ENABLE_TARGET))
+    {
+        return None;
+    }
+    let provider = voice_provider()?;
+    match provider.set_enabled(cfg.voice_local.enabled) {
+        Ok(()) => Some(provider),
+        Err(error) => {
+            tracing::warn!(%error, "voice live application was refused");
+            None
+        }
+    }
+}
+
+pub(crate) async fn voice_landed(provider: Option<Arc<VoiceProviderSupervisor>>) -> bool {
+    let Some(provider) = provider else {
+        return false;
+    };
+    match provider.wait_while_disabling().await {
+        Ok(()) => true,
+        Err(error) => {
+            tracing::warn!(%error, "voice live application did not complete");
+            false
+        }
+    }
 }
 
 pub(crate) async fn terminal_landed(apply: TerminalLiveApply) -> bool {
@@ -277,7 +420,16 @@ pub(crate) fn apply_live_sections_without_terminal(
             // this function's return value (see `reload_impact::classify`'s
             // doc on the bare "policies" path).
             "policies.spend" => crate::spend::update_policy(cfg.policies.spend.clone()),
-            COMPUTER_USE_TARGET | TERMINAL_TARGET | GRAPH_RECOMPUTE_TARGET => continue,
+            VOICE_ENABLE_TARGET
+            | COMPUTER_USE_TARGET
+            | TERMINAL_TARGET
+            | BROWSER_POLICY_TARGET
+            | BROWSER_SETTINGS_TARGET
+            | SKILLS_PROVIDER_TARGET
+            | MCP_PROVIDER_TARGET
+            | GRAPH_RECOMPUTE_TARGET
+            | SANDBOX_TARGET => continue,
+            MCP_EXPOSE_TARGET => reconcile_mcp_expose(cfg),
             // `[search]`'s handle is a boot-installed `SearchHandle`: an
             // `ArcSwap` over the whole `SearchRegistry` plus the vault handle
             // the rebuild needs, because `SearchBackendConfig::api_key` is
@@ -312,6 +464,14 @@ pub(crate) fn apply_live_sections_without_terminal(
     }
 
     applied
+}
+
+pub(crate) fn reconcile_mcp_expose(config: &Config) -> bool {
+    let Some(face) = crate::gateway::mcp_face::try_mcp_face() else {
+        return false;
+    };
+    face.apply_expose(&config.mcp_server.expose);
+    true
 }
 
 /// Classify `config_path`, downgrading a `Live` verdict to `Restart` when the
@@ -361,7 +521,14 @@ mod tests {
             "policies.terminal",
             COMPUTER_USE_TARGET,
             "search",
+            BROWSER_POLICY_TARGET,
+            BROWSER_SETTINGS_TARGET,
             GRAPH_RECOMPUTE_TARGET,
+            SKILLS_PROVIDER_TARGET,
+            MCP_PROVIDER_TARGET,
+            MCP_EXPOSE_TARGET,
+            VOICE_ENABLE_TARGET,
+            SANDBOX_TARGET,
         ];
         for target in LIVE_SECTIONS.iter().chain(LIVE_SUBSECTIONS.iter()) {
             assert!(
@@ -735,6 +902,14 @@ mod tests {
         let live_apply_src = strip_comment_lines(&production_prefix(
             &std::fs::read_to_string(root.join("src/config/live_apply.rs")).expect("live_apply.rs"),
         ));
+        let behavior_needs_no_handle = live_apply_src
+            .lines()
+            .filter_map(|line| line.trim().strip_suffix("=> true,"))
+            .any(|patterns| {
+                patterns
+                    .split('|')
+                    .any(|pattern| pattern.trim() == "\"behavior\"")
+            });
 
         let mut files: Vec<std::path::PathBuf> = Vec::new();
         let mut stack = vec![handlers.clone()];
@@ -801,7 +976,9 @@ mod tests {
                 // re-reads `output_mode` from the shared `Config`. Derived from
                 // that arm's source, so giving `behavior` a real handle turns
                 // this red and forces `behavior_config` to be wired.
-                if name == "behavior_config.rs" && live_apply_src.contains("\"behavior\" => true,")
+                if name == "behavior_config.rs"
+                    && *section == "behavior"
+                    && behavior_needs_no_handle
                 {
                     continue;
                 }

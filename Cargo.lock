@@ -82,6 +82,116 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-a2a-outbound"
+version = "26.9.1"
+dependencies = [
+ "aleph-a2a-wire",
+ "aleph-ssrf-connect",
+ "async-stream",
+ "chrono",
+ "futures",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "url",
+ "uuid",
+ "wiremock",
+]
+
+[[package]]
+name = "aleph-a2a-provider"
+version = "0.1.0"
+dependencies = [
+ "aleph-a2a-outbound",
+ "aleph-a2a-wire",
+ "aleph-protocol",
+ "aleph-ssrf-connect",
+ "futures",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
+name = "aleph-a2a-wire"
+version = "26.9.1"
+dependencies = [
+ "chrono",
+ "futures",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "aleph-browser-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-browser-provider-ipc",
+ "aleph-cdp",
+ "aleph-mcp-provider-ipc",
+ "aleph-protocol",
+ "aleph-sandbox-provider-ipc",
+ "aleph-skills-parser",
+ "aleph-slot-api",
+ "aleph-ssrf-connect",
+ "arc-swap",
+ "async-trait",
+ "base64 0.23.1",
+ "chrono",
+ "dirs 7.0.0",
+ "fs2",
+ "futures",
+ "idna",
+ "libc",
+ "once_cell",
+ "percent-encoding",
+ "proptest",
+ "rand 0.10.3",
+ "regex",
+ "reqwest 0.13.5",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "sha2 0.11.1",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "toml 1.1.8+spec-1.1.0",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "which",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aleph-browser-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-protocol",
+ "aleph-slot-api",
+ "base64 0.23.1",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "toml 1.1.8+spec-1.1.0",
+]
+
+[[package]]
 name = "aleph-cdp"
 version = "26.9.1"
 dependencies = [
@@ -279,6 +389,62 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-feishu-provider"
+version = "26.9.1"
+dependencies = [
+ "aes",
+ "aleph-feishu-provider-ipc",
+ "aleph-slot-api",
+ "axum",
+ "base64 0.23.1",
+ "cbc",
+ "chrono",
+ "futures-util",
+ "hex",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "prost",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "subtle",
+ "tempfile",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "aleph-feishu-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-slot-api",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "aleph-generation-api"
+version = "26.9.1"
+dependencies = [
+ "reqwest 0.13.5",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
 name = "aleph-graph-provider"
 version = "26.9.1"
 dependencies = [
@@ -295,6 +461,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-harness-runtime"
+version = "26.9.1"
+dependencies = [
+ "async-trait",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "aleph-logging"
 version = "26.9.1"
 dependencies = [
@@ -306,6 +481,38 @@ dependencies = [
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "aleph-mcp-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-mcp-provider-ipc",
+ "aleph-ssrf-connect",
+ "async-trait",
+ "base64 0.22.1",
+ "bytes",
+ "libc",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "url",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aleph-mcp-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -364,6 +571,79 @@ dependencies = [
  "schemars 1.2.3",
  "serde",
  "serde_json",
+ "uuid",
+]
+
+[[package]]
+name = "aleph-sandbox-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-sandbox-provider-ipc",
+ "async-trait",
+ "landlock",
+ "libc",
+ "seccompiler",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "uuid",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "aleph-sandbox-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-protocol",
+ "base64 0.23.1",
+ "libc",
+ "regex",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "aleph-skills-parser"
+version = "26.9.1"
+dependencies = [
+ "aleph-skills-provider-ipc",
+ "once_cell",
+ "regex",
+ "serde",
+ "tempfile",
+ "tracing",
+ "yaml_serde",
+]
+
+[[package]]
+name = "aleph-skills-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-skills-parser",
+ "aleph-skills-provider-ipc",
+ "cap-std",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
+name = "aleph-skills-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -385,6 +665,43 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+]
+
+[[package]]
+name = "aleph-ssrf-connect"
+version = "26.9.1"
+dependencies = [
+ "reqwest 0.13.5",
+ "schemars 1.2.3",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "aleph-subagents-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-harness-runtime",
+ "aleph-protocol",
+ "aleph-subagents-provider-ipc",
+ "async-trait",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
+name = "aleph-subagents-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-protocol",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
 ]
 
 [[package]]
@@ -443,6 +760,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "aleph-voice-provider"
+version = "26.9.1"
+dependencies = [
+ "aleph-generation-api",
+ "aleph-protocol",
+ "aleph-voice-provider-ipc",
+ "anyhow",
+ "async-trait",
+ "base64 0.23.1",
+ "bytes",
+ "futures-util",
+ "hex",
+ "percent-encoding",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-tungstenite 0.30.0",
+ "tokio-util",
+ "tracing",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "aleph-voice-provider-ipc"
+version = "26.9.1"
+dependencies = [
+ "aleph-generation-api",
+ "aleph-protocol",
+ "anyhow",
+ "async-trait",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "aleph-webhook-provider"
 version = "26.9.1"
 dependencies = [
@@ -477,17 +833,30 @@ dependencies = [
  "aes",
  "aes-gcm",
  "aho-corasick",
+ "aleph-a2a-outbound",
+ "aleph-a2a-wire",
+ "aleph-browser-provider-ipc",
  "aleph-cdp",
  "aleph-client",
  "aleph-desktop",
  "aleph-desktop-linux",
  "aleph-desktop-macos",
  "aleph-desktop-windows",
+ "aleph-feishu-provider-ipc",
+ "aleph-generation-api",
  "aleph-graph-provider-ipc",
+ "aleph-harness-runtime",
  "aleph-logging",
+ "aleph-mcp-provider-ipc",
  "aleph-protocol",
+ "aleph-sandbox-provider-ipc",
+ "aleph-skills-parser",
+ "aleph-skills-provider-ipc",
  "aleph-slot-api",
+ "aleph-ssrf-connect",
+ "aleph-subagents-provider-ipc",
  "aleph-terminal-provider-ipc",
+ "aleph-voice-provider-ipc",
  "aleph-webhook-provider-ipc",
  "anyhow",
  "arc-swap",
@@ -540,7 +909,6 @@ dependencies = [
  "jsonschema",
  "jsonwebtoken",
  "k256",
- "landlock",
  "lettre",
  "libc",
  "libyaml-rs",
@@ -577,7 +945,6 @@ dependencies = [
  "same-file",
  "schemars 1.2.3",
  "scraper",
- "seccompiler",
  "secrecy 0.10.3",
  "semver",
  "serde",

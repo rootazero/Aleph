@@ -14,6 +14,7 @@
 pub mod agent_manager;
 pub mod agent_resolver;
 pub mod backup;
+pub mod capability_groups;
 pub(crate) mod dead_keys;
 pub mod defaults_override;
 pub mod guides;
@@ -33,6 +34,10 @@ mod validate;
 
 // Re-export main types
 pub use structs::{ChannelInstanceConfig, Config, PluginMarketplaceEntry};
+
+// Re-export the capability-group intent types (stable group IDs, typed
+// members, group definitions).
+pub use capability_groups::{GroupDefinition, GroupId, GroupMember};
 
 // Re-export reload-impact classifier (self-management SSOT) and the
 // hot-apply that makes its `Live` verdict true.

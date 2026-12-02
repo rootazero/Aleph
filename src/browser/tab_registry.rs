@@ -27,15 +27,9 @@ use std::time::{Duration, Instant};
 
 use crate::sync_primitives::{Mutex, RwLock};
 
-/// Default ceiling on concurrently-tracked tabs per Managed profile. A runaway
-/// agent loop that opens tabs without closing them is capped here; the
-/// least-recently-used tabs beyond the cap are closed on the next sweep.
-/// (openclaw `DEFAULT_BROWSER_TAB_CLEANUP_MAX_TABS_PER_SESSION = 8`.)
-pub const DEFAULT_MAX_TABS_PER_PROFILE: usize = 8;
-
-/// Default per-tab idle timeout (seconds). Shorter than the profile-level idle
-/// timeout (1800s) — an unused tab is cheap to reopen, so reclaim it sooner.
-pub const DEFAULT_TAB_IDLE_TIMEOUT_SECS: u64 = 600;
+pub use aleph_browser_provider_ipc::config::{
+    DEFAULT_MAX_TABS_PER_PROFILE, DEFAULT_TAB_IDLE_TIMEOUT_SECS,
+};
 
 struct Tracked {
     last_used: Instant,

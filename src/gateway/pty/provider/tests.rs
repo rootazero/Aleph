@@ -265,6 +265,7 @@ pub(in crate::gateway::pty) struct TestPeer {
     to_host: WriteHalf<DuplexStream>,
     stop: CancellationToken,
     capacity: Arc<Semaphore>,
+    finished: watch::Sender<Option<CleanupEvidence>>,
 }
 
 impl TestPeer {
@@ -274,9 +275,6 @@ impl TestPeer {
             .transition(ProviderState::Starting)
             .unwrap()
             .generation;
-        assert!(runtime
-            .inner
-            .publish_ready(generation, "fixture".into(), [0; 32]));
         let (requests, mut receiver) = mpsc::channel(MAX_IN_FLIGHT);
         let stop = CancellationToken::new();
         let engine_stop = stop.clone();
@@ -296,17 +294,22 @@ impl TestPeer {
             .await
         });
         let capacity = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+        let (finished, finished_rx) = watch::channel(None);
         runtime.inner.state().active = Some(Active {
             identity: Arc::new(()),
+            activity: GenerationActivity::new(),
             generation,
             requests,
             stop: stop.clone(),
             retry: Arc::new(Notify::new()),
             ready: watch::channel(Some(Ok(generation))).1,
-            finished: watch::channel(None).1,
+            finished: finished_rx,
             capacity: capacity.clone(),
             worker: tokio::spawn(async {}),
         });
+        assert!(runtime
+            .inner
+            .publish_ready(generation, "fixture".into(), [0; 32]));
         Self {
             generation,
             engine,
@@ -314,7 +317,12 @@ impl TestPeer {
             to_host,
             stop,
             capacity,
+            finished,
         }
+    }
+
+    pub async fn stopped(&self) {
+        self.stop.cancelled().await;
     }
 
     pub async fn next(&mut self) -> HostFrame {
@@ -340,6 +348,283 @@ impl TestPeer {
         .unwrap()
         .unwrap()
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminal_idle_rearms_after_the_last_reservation_and_policy_change() {
+    let connection = Connection::new();
+    let runtime = &connection.runtime;
+    let generation = connection.peer.generation;
+    runtime.update_idle_timeout(2);
+    let work = runtime.reserve_work(generation).unwrap();
+    time::advance(Duration::from_secs(4)).await;
+    assert_eq!(runtime.snapshot().state, ProviderState::Ready);
+
+    drop(work);
+    time::advance(Duration::from_secs(1)).await;
+    runtime.update_idle_timeout(3);
+    time::advance(Duration::from_secs(2)).await;
+    assert_eq!(runtime.snapshot().state, ProviderState::Ready);
+
+    runtime.update_idle_timeout(0);
+    time::advance(Duration::from_secs(10)).await;
+    assert_eq!(runtime.snapshot().state, ProviderState::Ready);
+
+    runtime.update_idle_timeout(1);
+    time::timeout(Duration::from_secs(2), connection.peer.stop.cancelled())
+        .await
+        .unwrap();
+    assert_eq!(runtime.snapshot().state, ProviderState::Stopping);
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminal_idle_spawn_waits_only_for_its_idle_cleanup_receipt() {
+    let connection = Connection::new();
+    let runtime = &connection.runtime;
+    let generation = connection.peer.generation;
+    runtime.update_idle_timeout(1);
+    connection.peer.stopped().await;
+
+    let wait = runtime.ensure_spawn_ready();
+    tokio::pin!(wait);
+    assert!(time::timeout(Duration::from_secs(1), &mut wait)
+        .await
+        .is_err());
+    assert_eq!(runtime.snapshot().generation, generation);
+
+    let evidence = CleanupEvidence::Unconfirmed(residual(generation, "fixture cleanup failed"));
+    runtime
+        .inner
+        .record_cleanup(generation, evidence.clone(), false);
+    connection.peer.finished.send_replace(Some(evidence));
+    assert!(
+        matches!(wait.await, Err(TerminalProviderError::Unavailable(actual)) if actual == generation)
+    );
+    assert_eq!(runtime.snapshot().state, ProviderState::Failed);
+    assert!(
+        matches!(runtime.ensure_spawn_ready().await, Err(TerminalProviderError::Unavailable(actual)) if actual == generation)
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminal_idle_spawn_wait_is_bounded_without_discarding_cleanup() {
+    let connection = Connection::new();
+    let runtime = &connection.runtime;
+    let generation = connection.peer.generation;
+    runtime.update_idle_timeout(1);
+    connection.peer.stopped().await;
+    let started = Instant::now();
+    assert!(matches!(
+        runtime.ensure_spawn_ready().await,
+        Err(TerminalProviderError::Unavailable(actual)) if actual == generation
+    ));
+    assert!(started.elapsed() >= IDLE_STOP_WAIT);
+    assert_eq!(runtime.snapshot().state, ProviderState::Stopping);
+    assert!(connection.peer.finished.borrow().is_none());
+
+    let evidence = CleanupEvidence::ReclaimedCrash {
+        status: std::process::ExitStatus::default(),
+    };
+    runtime
+        .inner
+        .record_cleanup(generation, evidence.clone(), false);
+    assert_eq!(runtime.snapshot().state, ProviderState::Cold);
+    let wait = runtime.ensure_spawn_ready();
+    tokio::pin!(wait);
+    assert!(time::timeout(Duration::from_secs(1), &mut wait)
+        .await
+        .is_err());
+    assert_eq!(runtime.snapshot().generation, generation);
+
+    connection.peer.finished.send_replace(Some(evidence));
+    std::future::poll_fn(|cx| {
+        assert!(std::future::Future::poll(wait.as_mut(), cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    assert!(runtime.snapshot().generation > generation);
+    assert_eq!(runtime.snapshot().state, ProviderState::Starting);
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminal_idle_expiry_rechecks_spawn_admitted_while_waiting_for_reconcile() {
+    let connection = Connection::new();
+    let runtime = &connection.runtime;
+    let gate = runtime.inner.reconcile_gate.lock().await;
+    runtime.update_idle_timeout(1);
+    tokio::task::yield_now().await;
+    time::advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    let work = runtime.ensure_spawn_ready().await.unwrap();
+    assert_eq!(work.generation(), connection.peer.generation);
+    drop(gate);
+    assert!(
+        time::timeout(Duration::from_secs(2), connection.peer.stopped())
+            .await
+            .is_err()
+    );
+
+    drop(work);
+    time::timeout(Duration::from_secs(2), connection.peer.stopped())
+        .await
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminal_idle_old_deadline_cannot_retire_a_successor_generation() {
+    let connection = Connection::new();
+    let runtime = &connection.runtime;
+    let old = connection.peer.generation;
+    runtime.update_idle_timeout(3);
+    tokio::task::yield_now().await;
+    time::advance(Duration::from_secs(2)).await;
+
+    runtime.reclaim_generation(old);
+    let stopped = CleanupEvidence::ReclaimedCrash {
+        status: std::process::ExitStatus::default(),
+    };
+    runtime.inner.record_cleanup(old, stopped.clone(), false);
+    connection.peer.finished.send_replace(Some(stopped));
+    let successor = TestPeer::attach(runtime);
+    assert!(successor.generation > old);
+    assert!(time::timeout(Duration::from_secs(2), successor.stopped())
+        .await
+        .is_err());
+    assert_eq!(runtime.snapshot().state, ProviderState::Ready);
+
+    time::timeout(Duration::from_secs(2), successor.stopped())
+        .await
+        .unwrap();
+    assert_eq!(runtime.snapshot().generation, successor.generation);
+}
+
+#[tokio::test]
+async fn terminal_idle_observer_ends_on_provider_eof_even_with_unloading_disabled() {
+    let connection = Connection::new();
+    connection.runtime.update_idle_timeout(0);
+    let activity = connection
+        .runtime
+        .inner
+        .state()
+        .active
+        .as_ref()
+        .unwrap()
+        .activity
+        .clone();
+    assert_eq!(Arc::strong_count(&activity), 3);
+    drop(connection.peer.from_host);
+    drop(connection.peer.to_host);
+    assert!(connection.peer.engine.await.unwrap().is_err());
+    assert!(!connection.peer.stop.is_cancelled());
+
+    time::timeout(Duration::from_secs(1), async {
+        while Arc::strong_count(&activity) != 2 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminal_idle_abandoned_submitted_request_keeps_its_generation_until_reply() {
+    let mut connection = Connection::new();
+    let ticket = connection.submit(spawn_request("abandoned"), CancellationToken::new());
+    let HostFrame::Request { generation, id, .. } = connection.peer.next().await else {
+        panic!("expected submitted request");
+    };
+    drop(ticket);
+    connection.runtime.update_idle_timeout(1);
+    assert!(
+        time::timeout(Duration::from_secs(2), connection.peer.stopped())
+            .await
+            .is_err()
+    );
+    assert_eq!(connection.runtime.snapshot().state, ProviderState::Ready);
+
+    connection
+        .peer
+        .send(ProviderFrame::Response {
+            generation,
+            id,
+            result: Err(ProviderFailure::InvalidRequest {
+                message: "fixture".into(),
+            }),
+        })
+        .await;
+    time::timeout(Duration::from_secs(3), connection.peer.stopped())
+        .await
+        .unwrap();
+    assert_eq!(connection.runtime.snapshot().state, ProviderState::Stopping);
+}
+
+#[tokio::test(start_paused = true)]
+async fn terminal_idle_does_not_retire_an_incumbent_after_rejected_revision() {
+    let connection = Connection::new();
+    let runtime = &connection.runtime;
+    runtime.update_idle_timeout(1);
+    let changed = TerminalConfig {
+        provider_revision: Some("missing-revision".to_owned()),
+        idle_timeout_seconds: 1,
+        ..TerminalConfig::default()
+    };
+    assert!(runtime
+        .submit_config(&changed, false)
+        .unwrap()
+        .wait()
+        .await
+        .is_err());
+    assert!(runtime.config_pending(&changed));
+    assert!(
+        time::timeout(Duration::from_secs(4), connection.peer.stopped())
+            .await
+            .is_err()
+    );
+    let work = runtime.ensure_spawn_ready().await.unwrap();
+    assert_eq!(work.generation(), connection.peer.generation);
+    assert_eq!(
+        runtime.snapshot().active_revision.as_deref(),
+        Some("fixture")
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires ALEPH_TASK4A_COMPANION pointing to the native companion"]
+async fn terminal_idle_reaps_ready_generation_after_startup_caller_cancels() {
+    let (_installed, server) = crate::gateway::pty::provider_install::tests::install_companion();
+    let terminal = TerminalConfig {
+        idle_timeout_seconds: 1,
+        ..TerminalConfig::default()
+    };
+    let runtime = TerminalProviderRuntime::new(handle(), &terminal, server, |_| {}).unwrap();
+    let hello = &runtime.inner.startup_order.before_hello;
+    hello.enable();
+    let mut caller = Box::pin(runtime.ensure_spawn_ready());
+    tokio::select! {
+        result = &mut caller => panic!("startup bypassed the Hello barrier: {result:?}"),
+        () = hello.reached.notified() => {}
+    }
+    drop(caller);
+    let (old, mut retired) = {
+        let state = runtime.inner.state();
+        let active = state.active.as_ref().unwrap();
+        (active.generation, active.finished.clone())
+    };
+    hello.resume.notify_one();
+    let evidence = time::timeout(IDLE_STOP_WAIT, retired.wait_for(Option::is_some))
+        .await
+        .unwrap()
+        .unwrap()
+        .clone();
+    assert!(
+        matches!(evidence, Some(CleanupEvidence::Stopped { .. })),
+        "{evidence:?}"
+    );
+    assert_eq!(runtime.snapshot().state, ProviderState::Cold);
+    let ready = runtime.ensure_spawn_ready().await.unwrap();
+    assert!(ready.generation() > old);
+    assert_eq!(runtime.snapshot().state, ProviderState::Ready);
+    runtime.disable().await.unwrap();
 }
 
 #[tokio::test]

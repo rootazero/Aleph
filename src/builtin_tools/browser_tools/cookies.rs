@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::approval::{ActionType, ApprovalPolicy};
-use crate::browser::manager::ProfileManager;
+use crate::browser::remote_manager::ProfileManager;
 use crate::browser::types::{CookieOp, SameSite};
 use crate::error::Result;
 use crate::sync_primitives::Arc;
@@ -213,7 +213,7 @@ impl AlephTool for BrowserCookiesTool {
                 return Ok(BrowserCookiesOutput {
                     success: false,
                     cookies: None,
-                    message: Some(super::backend_error_text(&self.manager, &e)),
+                    message: Some(super::operation_error_text(&self.manager, Self::NAME, &e)?),
                 });
             }
         };
@@ -241,7 +241,7 @@ impl AlephTool for BrowserCookiesTool {
                 message: Some(format!(
                     "Cookie {:?} failed: {}",
                     args.action,
-                    super::backend_error_text(&self.manager, &e)
+                    super::operation_error_text(&self.manager, Self::NAME, &e)?
                 )),
             }),
         }

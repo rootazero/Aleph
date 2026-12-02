@@ -163,6 +163,10 @@ export type PanelSdk = {
   readonly generation: number;
   active(): boolean;
   invoke(method: string, params?: Record<string, unknown>): Promise<unknown>;
+  /** Stable identity for the live shell connection generation, shared across module remounts. */
+  connectionScope(): object;
+  /** A started request may finish after this module unmounts, while its shell generation remains current. */
+  invokeOnConnection(method: string, params?: Record<string, unknown>): Promise<unknown>;
   voiceActive(): boolean;
   invokeVoice<M extends keyof VoiceRpcParams>(method: M, params: VoiceRpcParams[M]): Promise<unknown>;
   sendOwnedChat(params: Record<string, unknown>): OwnedChatSend;
@@ -189,6 +193,15 @@ export type PanelSdk = {
   };
   dispose(): void;
 };
+
+const connectionScopes = new WeakMap<ShellAccess, { generation: number; scope: object }>();
+function scopeForConnection(shell: ShellAccess, generation: number): object {
+  const existing = connectionScopes.get(shell);
+  if (existing?.generation === generation) return existing.scope;
+  const scope = {};
+  connectionScopes.set(shell, { generation, scope });
+  return scope;
+}
 
 export function createSdk(key: string, generation: number, shell: ShellAccess): PanelSdk {
   let disposed = false;
@@ -225,12 +238,24 @@ export function createSdk(key: string, generation: number, shell: ShellAccess): 
     key,
     generation,
     active: current,
+    connectionScope: () => scopeForConnection(shell, generation),
     async invoke(method, params = {}) {
       if (!current()) throw new Error("disposed");
       try {
         return await shell.rpc(method, params);
       } finally {
         if (!current()) throw new Error("disposed");
+      }
+    },
+    async invokeOnConnection(method, params = {}) {
+      if (!current()) throw new Error("disposed");
+      try {
+        const result = await shell.rpc(method, params);
+        if (shell.generation() !== generation) throw new Error("connection changed");
+        return result;
+      } catch (error) {
+        if (shell.generation() !== generation) throw new Error("connection changed");
+        throw error;
       }
     },
     voiceActive,

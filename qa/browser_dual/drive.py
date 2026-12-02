@@ -34,21 +34,21 @@ MEASURED_ON = "0.2.7"
 
 def pinned_obscura_tag():
     """The tag Aleph installs, e.g. `v0.2.7` — read from the ledger's one
-    author (`obscura_tag!` in src/runtimes/specs.rs), never spelled here.
+    author (`obscura_tag!` in src/runtimes/obscura_tag.rs), never spelled here.
 
     Not `MEASURED_ON`: that dates this file's expectations, and a bump moves
     the pin first and the dates only once the stages have been re-run on the
     new build. Comparing an installed binary against the date instead of the
     pin is how `provision` once failed on a correct install.
     """
-    specs = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "..", "..", "src", "runtimes", "specs.rs")
-    with open(specs) as fh:
+    source = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "..", "..", "src", "runtimes", "obscura_tag.rs")
+    with open(source, encoding="utf-8") as fh:
         for line in fh:
             m = re.fullmatch(r'\s*"(v[0-9][0-9.]*)"\s*', line)
             if m:
                 return m.group(1)
-    raise SystemExit("could not read the pinned obscura tag from src/runtimes/specs.rs")
+    raise SystemExit(f"could not read the pinned obscura tag from {source}")
 
 
 def ps_lines(pattern):
@@ -313,21 +313,31 @@ async def goto(rpc, url, profile="default"):
 
 
 async def wait_for_install_job(rpc, led, job_id):
-    """Block on a `runtime_manage` install job and return its finished outcome.
+    """Poll the background install without holding a Gateway RPC open.
 
-    `bash{process_action:"wait"}` is the only reader of a background job's
-    result, and `bash` is denied on the gateway `tools.invoke` surface unless
-    `ALEPH_GATEWAY_TOOLS_ALLOW` names it (run.sh does, for this stage only). A
-    denied wait answers instantly with an rpc_error, which used to be dropped:
-    the stage then read nothing and guessed. Assert the wait itself answered.
+    The provision fixture enables `bash` explicitly. Preserve the finished
+    tool output, which is returned verbatim by `poll` once the job exits.
     """
-    # `ok` is not read: a failed install is a finished job whose own
-    # `success` is false, and the second caller below expects exactly that.
-    _, body = await rpc.invoke("bash", {"process_action": "wait", "process_id": job_id})
-    led.check(f"bash wait on install job {job_id} returned the job's outcome",
-              isinstance(body, dict) and "success" in body and "rpc_error" not in body,
-              json.dumps(body)[:400])
-    return body if isinstance(body, dict) else {}
+    deadline = time.monotonic() + 660
+    while True:
+        _, body = await rpc.invoke("bash", {"process_action": "poll", "process_id": job_id})
+        if not isinstance(body, dict) or "success" not in body or "rpc_error" in body:
+            led.check(f"bash poll on install job {job_id} answered", False, json.dumps(body)[:400])
+            return {}
+        try:
+            progress = json.loads(body.get("stdout") or "null")
+        except (TypeError, json.JSONDecodeError):
+            progress = None
+        if not (isinstance(progress, dict) and progress.get("process_id") == job_id):
+            led.check(f"bash poll on install job {job_id} returned a terminal outcome", True)
+            return body
+        if progress.get("status") not in {"starting", "running", "stopping"}:
+            led.check(f"install job {job_id} returned its completion output", False, json.dumps(progress)[:400])
+            return {}
+        if time.monotonic() >= deadline:
+            led.check(f"install job {job_id} finished within the wait budget", False, json.dumps(progress)[:400])
+            return {}
+        await asyncio.sleep(2)
 
 
 async def stage_provision(rpc, led, a):
@@ -359,12 +369,10 @@ async def stage_provision(rpc, led, a):
     m = re.search(r"process_id:(\d+)", message) or re.search(r"as job (\d+)", message)
     led.check("the install reported a pollable job id in its message", bool(m), message[:300])
     if m:
-        await wait_for_install_job(rpc, led, int(m.group(1)))
+        outcome = await wait_for_install_job(rpc, led, int(m.group(1)))
+        led.check("the install job completed successfully", outcome.get("success") is True,
+                  json.dumps(outcome)[:600])
 
-    for _ in range(300):
-        if os.path.exists(installed):
-            break
-        time.sleep(1)
     led.check("the binary landed at the ledger's tag-named path", os.path.exists(installed), installed)
     if not os.path.exists(installed):
         led.check("(the rest of this stage needs that binary)", False, server_log(a)[-1500:])
@@ -959,22 +967,7 @@ async def stage_stall(rpc, led, a):
 
 
 async def stage_reap(rpc, led, a):
-    """The boot sweep, with a negative half that can actually go red.
-
-    `reap_orphans` decides per RECORD: a sidecar's pid whose argv names that
-    sidecar's own `data_dir`, under that record's own engine flag, is killed.
-    So both engines' orphans are swept and neither is the other's control — an
-    earlier draft of this stage expected a live chromium orphan to be SPARED,
-    which is simply not what the sweep does.
-
-    The control that does work is a process the registry never recorded, whose
-    argv is a PREFIX-NEIGHBOUR of one it did: `<storage>-neighbour` against a
-    record of `<storage>`. `argv_names_dir` compares whole argv words, so it
-    must survive; an implementation that joined the argv and used `contains`
-    kills it. That is the `work` / `work-archive` case `argv_names_dir`'s own
-    doc names, and it is the only shape here whose verdict distinguishes the
-    two implementations.
-    """
+    """Verify parent-loss cleanup includes both engines and spares a neighbour."""
     await rpc.invoke("browser_open", {"profile": "default", "url": a.page_url})
     await rpc.invoke("browser_open", {"profile": "escape", "url": a.page_url})
     obs = token_processes(f"--storage-dir={a.obscura_storage}")
@@ -1001,59 +994,20 @@ async def stage_reap(rpc, led, a):
               f"{a.obscura_storage} vs {neighbour_dir}")
 
     os.kill(int(a.server_pid), 9)
-    time.sleep(3)
+    deadline = time.monotonic() + 15
+    while time.monotonic() < deadline:
+        if not token_processes(f"--storage-dir={a.obscura_storage}") and not main_processes(
+            f"--user-data-dir={a.chromium_udd}"
+        ):
+            break
+        await asyncio.sleep(0.25)
 
-    # --- the control, and it has to be THIS shape to discriminate anything ---
-    #
-    # A neighbour with no sidecar proves only that the sweep is registry-scoped,
-    # because `reap_orphans` iterates SIDECARS and reads each record's pid — a
-    # process nothing recorded is never looked at. Measured: with
-    # `argv_names_dir` mutated to `argv.join(" ").contains(&joined)`, the stage
-    # stayed fully GREEN. 判据 §3 — the control only covered a shape the hazard
-    # does not take.
-    #
-    # The hazard `argv_names_dir`'s own doc names is a RECORD whose pid now
-    # belongs to a process whose argv names a NEIGHBOURING directory ("a
-    # substring test therefore kills the neighbouring profile's browser"). So
-    # the fixture writes exactly that record: dir = the recorded one, pid = the
-    # neighbour's. Whole-word matching takes the recycled-pid arm — drop the
-    # record, kill nothing. Substring matching finds `--storage-dir=<X>` inside
-    # `--storage-dir=<X>-neighbour` and kills a browser that was never ours.
-    #
-    # Written after the server is dead so nothing overwrites it, and alongside
-    # the genuine record rather than replacing it, so the positive claims below
-    # still have their own orphan to sweep.
-    items = engine_record_items(a.aleph_home, "obscura")
-    genuine = [r for _, r in items]
-    led.check("the genuine obscura record is readable before the control is added",
-              len(items) == 1, json.dumps(genuine)[:300])
-    # The leaf is taken from the genuine record's OWN path, never spelled. It is
-    # the frozen literal `chromium` for both engines today, but that is
-    # `engine/process.rs`'s decision and a rename is a permitted act with a
-    # migration — on that day a hard-coded leaf would drop this control into a
-    # directory the sweep never walks, and the stage would stay green while
-    # proving less (判据 §3). No record, no control: the leaf is then a thing
-    # this fixture does not know, and inventing one would be reading an absent
-    # answer as a value (判据 §8), so the claim below goes red instead.
-    forged_path = (os.path.join(os.path.dirname(items[0][0]), "neighbour-probe.json")
-                   if items else None)
-    if forged_path:
-        with open(forged_path, "w") as fh:
-            json.dump({
-                "engine": "obscura",
-                "pid": neighbour_pids[0] if neighbour_pids else 0,
-                "http_url": None,
-                "user_data_dir": a.obscura_storage,
-                "aleph_version": genuine[0].get("aleph_version"),
-            }, fh)
-    led.check("the control record names the recorded dir but the neighbour's pid",
-              bool(forged_path) and os.path.exists(forged_path) and bool(neighbour_pids),
-              f"path={forged_path} pid={neighbour_pids} dir={a.obscura_storage}")
-    led.check("both engines survived the server's death (they are orphans now)",
-              bool(token_processes(f"--storage-dir={a.obscura_storage}"))
-              and bool(main_processes(f"--user-data-dir={a.chromium_udd}")),
-              f"obscura={[p for p, _ in token_processes(f'--storage-dir={a.obscura_storage}')]} "
-              f"chromium={[p for p, _ in main_processes(f'--user-data-dir={a.chromium_udd}')]}")
+    led.check("Obscura exited after Gateway death and before restart",
+              not token_processes(f"--storage-dir={a.obscura_storage}"))
+    led.check("Chromium exited after Gateway death and before restart",
+              not main_processes(f"--user-data-dir={a.chromium_udd}"))
+    led.check("the same independent neighbour survived containment cleanup",
+              neighbour_pids == [p for p, _ in token_processes(f"--storage-dir={neighbour_dir}")])
 
     proc = subprocess.Popen([a.server_bin, "start"], cwd=a.server_cwd,
                             stdout=open(os.path.join(a.qa_root, "server2.log"), "w"),
@@ -1078,20 +1032,12 @@ async def stage_reap(rpc, led, a):
     led.check("the replacement server came up", up, f"pid {proc.pid}")
     time.sleep(6)
 
-    led.check("the obscura orphan was swept",
-              not token_processes(f"--storage-dir={a.obscura_storage}"),
-              str([p for p, _ in token_processes(f"--storage-dir={a.obscura_storage}")]))
-    led.check("the chromium orphan was swept too (the census reaches both engines)",
-              not main_processes(f"--user-data-dir={a.chromium_udd}"),
-              str([l for _, l in main_processes(f"--user-data-dir={a.chromium_udd}")])[:300])
-    # The half that makes the other two mean something. A sweep that killed
-    # every obscura would pass both of those on its own, and so would one that
-    # matched its recorded directory as a SUBSTRING of the argv — which is what
-    # the control record above is there to catch.
-    led.check("the prefix-neighbour was NOT killed, though a record named its pid",
-              bool(token_processes(f"--storage-dir={neighbour_dir}")),
-              str([p for p, _ in token_processes(f"--storage-dir={neighbour_dir}")]))
-    led.check("and the swept records' sidecars are gone",
+    led.check("the replacement Gateway leaves both engines cold",
+              not token_processes(f"--storage-dir={a.obscura_storage}")
+              and not main_processes(f"--user-data-dir={a.chromium_udd}"))
+    led.check("the same independent neighbour survived Gateway restart",
+              neighbour_pids == [p for p, _ in token_processes(f"--storage-dir={neighbour_dir}")])
+    led.check("the exited engines' sidecars are gone",
               not engine_records(a.aleph_home, "obscura")
               and not engine_records(a.aleph_home, "chromium"),
               json.dumps(list(sidecars(a.aleph_home).values()))[:400])

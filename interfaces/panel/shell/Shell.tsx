@@ -152,7 +152,10 @@ export function Shell() {
     return navigated;
   }
 
+  let snapshotRequest = 0;
   const load = async (loading: number) => {
+    const request = ++snapshotRequest;
+    const current = () => loading === generation() && request === snapshotRequest;
     let next: unknown = null;
     let failure: string | null = null;
     try {
@@ -160,13 +163,13 @@ export function Shell() {
     } catch (error) {
       failure = `Capabilities unavailable: ${(error as Error).message}`;
     }
-    if (loading !== generation()) return;
+    if (!current()) return;
     const state = connection();
     const key = PanelModel.layoutKey(state.endpoint, state.subject);
     const stored = await Storage.getItem(key);
-    if (loading !== generation()) return;
+    if (!current()) return;
     const route = identity && initialRoute ? await initialRoute : null;
-    if (loading !== generation()) return;
+    if (!current()) return;
     if (identity) initialRoute = null;
     const made = PanelModel.view(next, stored) as PanelView;
     snapshot = next;
@@ -313,6 +316,9 @@ export function Shell() {
   const applyEvent = (event: PanelEvent) => {
     if (event?.topic?.startsWith("alerts.") && connection().state === "connected" &&
         alertModel.receive(event.topic, event.data ?? null)) publishAlerts();
+    if (event?.topic === "capabilities.changed" && connection().state === "connected") {
+      void load(generation());
+    }
     for (const listener of [...eventListeners]) listener(event);
   };
 

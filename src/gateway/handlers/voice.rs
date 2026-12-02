@@ -13,7 +13,7 @@ use tokio::sync::RwLock;
 
 use crate::config::Config;
 use crate::gateway::event_bus::GatewayEventBus;
-use crate::gateway::handlers::parse_params;
+use crate::gateway::handlers::{parse_params, HandlerRegistry};
 use crate::gateway::protocol::{JsonRpcRequest, JsonRpcResponse, INTERNAL_ERROR, INVALID_PARAMS};
 use crate::gateway::security::SharedTokenManager;
 use crate::gateway::voice::inbound::{resolve_stt_source, transcribe_with_source};
@@ -206,7 +206,130 @@ const NO_MICROPHONE_MESSAGE: &str =
 /// Returns `{}` on success. When native capture is unavailable, the error
 /// message is the `NATIVE_AUDIO_UNAVAILABLE` sentinel so the Panel falls back
 /// to browser capture.
-pub async fn handle_record_start(
+type LegacyStop = (
+    JsonRpcRequest,
+    tokio::sync::oneshot::Sender<JsonRpcResponse>,
+);
+
+struct LegacyRecording {
+    owner: String,
+    stop: Option<tokio::sync::oneshot::Sender<LegacyStop>>,
+}
+
+/// The bridge exposes one legacy recorder. Its task retains the capability
+/// admission through the stop receipt, even if the initiating RPC is dropped.
+pub fn register_legacy_recording(
+    registry: &mut HandlerRegistry,
+    platform: Arc<dyn aleph_desktop::DesktopPlatform>,
+    connections: Arc<RwLock<HashMap<String, crate::gateway::server::ConnectionState>>>,
+) {
+    let active = Arc::new(tokio::sync::Mutex::new(None::<LegacyRecording>));
+    let starting = active.clone();
+    registry.register("voice.record_start", move |request| {
+        let active = starting.clone();
+        let platform = platform.clone();
+        let connections = connections.clone();
+        async move {
+            let Some(owner) = crate::gateway::caller_identity::current_caller_conn_id() else {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    NATIVE_AUDIO_UNAVAILABLE,
+                );
+            };
+            let Some(connection) = connections
+                .read()
+                .await
+                .get(&owner)
+                .map(|state| state.voice_stream_lifetime.clone())
+            else {
+                return JsonRpcResponse::error(
+                    request.id,
+                    INTERNAL_ERROR,
+                    NATIVE_AUDIO_UNAVAILABLE,
+                );
+            };
+            let work = crate::config::live_apply::voice_provider()
+                .and_then(|provider| provider.admit().ok());
+            let Some(work) = work else {
+                return super::service_unavailable(request, "voice_disabled");
+            };
+            let mut slot = active.lock().await;
+            if slot.is_some() || work.cancellation().is_cancelled() || connection.is_cancelled() {
+                return JsonRpcResponse::error(request.id, INTERNAL_ERROR, "Recording unavailable");
+            }
+            let (stop, stop_request) = tokio::sync::oneshot::channel::<LegacyStop>();
+            let (started, ready) = tokio::sync::oneshot::channel();
+            *slot = Some(LegacyRecording {
+                owner,
+                stop: Some(stop),
+            });
+            drop(slot);
+            let response_id = request.id.clone();
+            tokio::spawn(async move {
+                let start = handle_record_start(request, platform.clone()).await;
+                if start.error.is_some() {
+                    active.lock().await.take();
+                    let _ = started.send(start);
+                    return;
+                }
+                let waiter = started.send(start);
+                let stop = if waiter.is_ok() {
+                    tokio::select! {
+                        biased;
+                        _ = work.cancellation().cancelled() => None,
+                        _ = connection.cancelled() => None,
+                        request = stop_request => request.ok(),
+                    }
+                } else {
+                    None
+                };
+                match stop {
+                    Some((request, reply)) => {
+                        let response = handle_record_stop(request, platform, &work).await;
+                        active.lock().await.take();
+                        let _ = reply.send(response);
+                    }
+                    None => {
+                        if let Some(media) = platform.media() {
+                            if let Ok(result) = media.record_audio_stop().await {
+                                let _ = tokio::fs::remove_file(result.file_path).await;
+                            }
+                        }
+                        active.lock().await.take();
+                    }
+                }
+            });
+            ready.await.unwrap_or_else(|_| {
+                JsonRpcResponse::error(response_id, INTERNAL_ERROR, "Recording unavailable")
+            })
+        }
+    });
+    registry.register("voice.record_stop", move |request| {
+        let active = active.clone();
+        async move {
+            let owner = crate::gateway::caller_identity::current_caller_conn_id();
+            let stop = active
+                .lock()
+                .await
+                .as_mut()
+                .filter(|recording| owner.as_deref() == Some(recording.owner.as_str()))
+                .and_then(|recording| recording.stop.take());
+            let id = request.id.clone();
+            if let Some(stop) = stop {
+                let (reply, result) = tokio::sync::oneshot::channel();
+                if stop.send((request, reply)).is_ok() {
+                    if let Ok(response) = result.await {
+                        return response;
+                    }
+                }
+            }
+            JsonRpcResponse::error(id, INTERNAL_ERROR, "Recording unavailable")
+        }
+    });
+}
+
+async fn handle_record_start(
     request: JsonRpcRequest,
     platform: Arc<dyn aleph_desktop::DesktopPlatform>,
 ) -> JsonRpcResponse {
@@ -245,9 +368,10 @@ pub async fn handle_record_start(
 /// Panel — it does NOT transcribe here (capture and transcription are separate
 /// steps, the same split as a file upload). Success:
 /// `{ audio_base64, mime_type, duration_secs }`.
-pub async fn handle_record_stop(
+async fn handle_record_stop(
     request: JsonRpcRequest,
     platform: Arc<dyn aleph_desktop::DesktopPlatform>,
+    work: &crate::gateway::voice::provider::VoiceWork,
 ) -> JsonRpcResponse {
     let Some(media) = platform.media() else {
         return JsonRpcResponse::error(request.id, INTERNAL_ERROR, NATIVE_AUDIO_UNAVAILABLE);
@@ -266,7 +390,16 @@ pub async fn handle_record_stop(
             )
         }
     };
-    let bytes = match tokio::fs::read(&result.file_path).await {
+    let bytes = if work.cancellation().is_cancelled() {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "recording retired",
+        ))
+    } else {
+        tokio::fs::read(&result.file_path).await
+    };
+    let _ = tokio::fs::remove_file(&result.file_path).await;
+    let bytes = match bytes {
         Ok(b) => b,
         Err(e) => {
             return JsonRpcResponse::error(
@@ -366,7 +499,7 @@ pub async fn handle_synthesize(
     }
 }
 
-pub(super) fn snapshot_generation_registry(
+pub(crate) fn snapshot_generation_registry(
     registry: &crate::sync_primitives::RwLock<crate::generation::GenerationProviderRegistry>,
 ) -> crate::generation::GenerationProviderRegistry {
     // Snapshot provider handles without holding the sync guard across await.
