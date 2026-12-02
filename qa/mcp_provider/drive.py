@@ -370,7 +370,7 @@ def tool_text(result):
 def tool_json(result):
     text = tool_text(result)
     header, _, rest = text.partition('\n')
-    fence = re.fullmatch(r'<<<EXTERNAL_UNTRUSTED_CONTENT id="([^"\n]+)" source="[^"\n]*">', header)
+    fence = re.fullmatch(r'<<<EXTERNAL_UNTRUSTED_CONTENT id="([^"\n]+)" source="[^\n]*">', header)
     if fence:
         body, separator, footer = rest.rpartition('\n')
         check(separator and footer == f'<<<END_EXTERNAL_UNTRUSTED_CONTENT id="{fence[1]}">',
