@@ -741,3 +741,135 @@ async fn admin_reconciler_resolves_current_runtime_generation_and_rejects_stale_
     assert!(!Arc::ptr_eq(&first, &second));
     runtime.stop().await.unwrap();
 }
+
+/// Wait until the runtime reaches `state`, using the runtime's own change
+/// notification rather than a fixed sleep.
+async fn wait_for_state(runtime: &Arc<MemoryRuntime>, state: MemoryState) {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        loop {
+            let changed = runtime.changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if runtime.status().state == state {
+                break;
+            }
+            changed.await;
+        }
+    })
+    .await
+    .expect("runtime did not reach the expected state");
+}
+
+/// The stop submission must close the admission fence synchronously, before
+/// anybody waits for the receipt.
+#[tokio::test]
+async fn group_stop_submission_fences_memory_before_wait() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = runtime(root.path());
+    runtime.start().await.unwrap();
+    let receipt = runtime.submit_stop();
+    assert_eq!(
+        runtime.status().state,
+        MemoryState::Draining,
+        "the submission must close admission before the receipt is awaited"
+    );
+    assert!(
+        runtime.capture(&reference()).is_err(),
+        "a fenced runtime must refuse new work"
+    );
+    assert_eq!(receipt.wait().await.unwrap().state, MemoryState::Off);
+}
+
+/// A receipt reports the stop it was issued for, never a later start.
+#[tokio::test]
+async fn stop_receipt_is_not_misattributed_after_a_later_start() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = runtime(root.path());
+    runtime.start().await.unwrap();
+    let receipt = runtime.submit_stop();
+    wait_for_state(&runtime, MemoryState::Off).await;
+    runtime.start().await.unwrap();
+    assert_eq!(runtime.status().state, MemoryState::Running);
+    let status = receipt.wait().await.unwrap();
+    assert_eq!(
+        status.state,
+        MemoryState::Off,
+        "the receipt must settle its own stop, not the later start"
+    );
+    assert_eq!(runtime.status().state, MemoryState::Running);
+}
+
+/// Cancelling the wait must not cancel the stop.
+#[tokio::test]
+async fn cancelled_stop_receipt_keeps_the_drain_running() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = runtime(root.path());
+    runtime.start().await.unwrap();
+    let receipt = runtime.submit_stop();
+    assert_eq!(runtime.status().state, MemoryState::Draining);
+    drop(receipt);
+    wait_for_state(&runtime, MemoryState::Off).await;
+    assert_eq!(runtime.stop().await.unwrap().state, MemoryState::Off);
+}
+
+/// A failed cleanup keeps the sticky first error and is retried by the next
+/// stop, exactly like the historical stop path.
+#[tokio::test]
+async fn stop_receipt_reports_a_failed_cleanup_and_later_stop_retries_it() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = configured_runtime(root.path(), true).await;
+    runtime.start().await.unwrap();
+    let operation = runtime.capture(&reference()).unwrap().admit().unwrap();
+    let backend = operation.backend().clone();
+    let statement = unfinalized_statement(&backend);
+    drop(operation);
+    let receipt = runtime.submit_stop();
+    assert!(receipt.wait().await.is_err());
+    assert_eq!(runtime.status().state, MemoryState::Failed);
+    drop(statement);
+    assert!(
+        runtime.stop().await.is_err(),
+        "the first error must stay sticky across the retry"
+    );
+    assert_eq!(runtime.status().state, MemoryState::Off);
+}
+
+/// A stop submitted while the runtime is still starting fences admission
+/// immediately and settles once the partial startup is drained.
+#[tokio::test]
+async fn stop_submission_during_start_fences_admission_immediately() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = runtime(root.path());
+    let (release, gate) = oneshot::channel();
+    *runtime.initialization_gate.lock().unwrap() = Some(gate);
+    let mut start = Box::pin(runtime.start());
+    assert!(matches!(futures::poll!(start.as_mut()), Poll::Pending));
+    let _backend = partial_backend(&runtime).await;
+    assert_eq!(runtime.status().state, MemoryState::Starting);
+    let receipt = runtime.submit_stop();
+    assert_eq!(
+        runtime.status().state,
+        MemoryState::Draining,
+        "a stop during start must fence without waiting"
+    );
+    assert!(runtime.capture(&reference()).is_err());
+    release.send(()).unwrap();
+    let status = receipt.wait().await.unwrap();
+    assert_eq!(status.state, MemoryState::Off);
+}
+
+/// A subscriber that subscribes before the snapshot still observes every
+/// later transition.
+#[tokio::test]
+async fn stop_status_subscription_observes_the_fence_and_the_settlement() {
+    let root = tempfile::tempdir().unwrap();
+    let runtime = runtime(root.path());
+    let status = runtime.subscribe_status();
+    assert_eq!(status.borrow().state, MemoryState::Off);
+    runtime.start().await.unwrap();
+    assert_eq!(status.borrow().state, MemoryState::Running);
+    let receipt = runtime.submit_stop();
+    assert_eq!(status.borrow().state, MemoryState::Draining);
+    receipt.wait().await.unwrap();
+    assert_eq!(status.borrow().state, MemoryState::Off);
+}

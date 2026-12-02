@@ -785,26 +785,23 @@ mod tests {
             .split_once("async fn cleanup_with_gateway_stop(")
             .expect("owned cleanup must remain");
         let seal_at = cleanup.find("provider.seal_admission()").unwrap();
+        let group_seal_at = cleanup.find("group.close_admission().await").unwrap();
         let provider_stop_at = cleanup.find("provider.close().await").unwrap();
         let projection_stop_at = cleanup
             .find("host.clone().close_and_await().await")
             .unwrap();
         let browser_stop_at = cleanup.find("self.shutdown_browser().await").unwrap();
-        assert!(seal_at < browser_stop_at && browser_stop_at < provider_stop_at);
+        assert!(seal_at < group_seal_at && group_seal_at < browser_stop_at);
+        assert!(browser_stop_at < provider_stop_at);
         let (_, browser_cleanup) = owner.split_once("async fn shutdown_browser(").unwrap();
         let (browser_cleanup, _) = browser_cleanup
             .split_once("fn install_sandbox_provider(")
             .unwrap();
         assert!(browser_cleanup.contains("shutdown_all_companions()"));
-        for reaper in [
-            "shutdown_background_jobs().await",
-            "shutdown_browsers_global(",
-        ] {
-            let reap_at = cleanup
-                .find(reaper)
-                .expect("the common teardown owns the reaper");
-            assert!(seal_at < reap_at && reap_at < provider_stop_at, "{reaper}");
-        }
+        assert!(browser_cleanup
+            .contains(".shutdown(super::super::helpers::ORDERLY_BROWSER_STOP_BUDGET)"));
+        let shell_stop_at = cleanup.find("shutdown_background_jobs().await").unwrap();
+        assert!(seal_at < shell_stop_at && shell_stop_at < provider_stop_at);
         assert!(provider_stop_at < projection_stop_at);
         assert!(owner.contains("self.terminal_source = Some(source)"));
         assert!(owner.contains("self.cleanup().await"));

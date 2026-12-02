@@ -145,11 +145,16 @@ mod tests {
             .chars()
             .filter(|character| !character.is_whitespace())
             .collect();
-        assert!(compact_catalog.contains("letpolicy=Arc::clone(&capability_policy);asyncmove{alephcore::gateway::handlers::tools_invoke::handle_invoke("));
+        assert!(compact_catalog.contains("letpolicy=Arc::clone(&capability_policy);letgroup_tool=group_tool.clone();asyncmove{alephcore::gateway::handlers::tools_invoke::handle_invoke_with_group("));
         exact_startup_call(
             &compact_catalog,
-            "alephcore::gateway::handlers::tools_invoke::handle_invoke",
-            "req, registry, agents, policy",
+            "alephcore::gateway::handlers::tools_invoke::group_tool_ingress",
+            "canonical_tools, facade, capability_policy.clone()",
+        );
+        exact_startup_call(
+            &compact_catalog,
+            "alephcore::gateway::handlers::tools_invoke::handle_invoke_with_group",
+            "req, registry, agents, policy, group_tool",
         );
     }
 
