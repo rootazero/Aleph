@@ -1,0 +1,59 @@
+# Leptos 退役整包验证 / Leptos retirement package verification
+
+## 同源输入 / Common source
+
+整包源码固定为 `624984fc462fdccf50a7116d3526c216bba88077`，Git tree 为 `902e5dffebbe4cacca3e139fa39da636c54a24ce`。`plugins` 为 `b35ad47fe8eec3196b2dee70e51eadeacf3a620c`，`skills` 为 `6c90f1b707378788e62db94ee00732f7b7feaa37`。NSH `0.7.2` 和 wasm-bindgen `0.2.129` 构建了一份供三个 Core 内嵌的 Web 包。后续的归档索引和验证夹具不参与生产构建。
+
+The packages use the pinned commit, tree and gitlinks above. NSH `0.7.2` and wasm-bindgen `0.2.129` produced the single Web archive supplied to all three Core builds. Subsequent archive indexing and verification fixtures do not participate in the product build.
+
+| 产物 / Artifact | SHA-256 |
+|---|---|
+| `nsh-web-panel.tar.gz` | `a6d638160b84cb109147ef5ac5bd5c89abd0f57a88c915e8aa4a9b096eaec475` |
+| 内嵌引擎 / Embedded engine `nsh.27aa41556e.wasm` | `27aa41556e13ea8296e3ec529b8cd6982fedc15828ad628ad7b754f35cb575cc` |
+| `Aleph-26.9.1-macos-aarch64.tar.gz` | `2cb1ede79f1598d168936025b22af61a1b8668b6f6e5041499a8e3ece22074d2` |
+| macOS Core | `a24420518eeb98b7559abf58f220e6e970c0605f5b74419a0919d694275c5438` |
+| macOS Shell | `aa0fb2a4cdd03edc3f596f6aef6f376e56e40988226361912141665a41af9a30` |
+
+## 内嵌 Web 验收 / Shipped Web acceptance
+
+从实际 macOS tar.gz 解包并用 `codesign --verify --deep --strict` 校验，使用包内 Core 和 Terminal provider。21 项 Chromium 验证退出码均为 0。每组书签覆盖 71 个旧入口，核对规范 URL、可见页面及对应 RPC，未请求旧 Leptos 资源。私有明文回环、代理头拒绝、两个旧配置开关的四种组合及旧资源 404 独立验收。
+
+The 21 Chromium scenarios ran against the Core and Terminal provider extracted from the verified macOS archive. Each of the four bookmark reports covers 71 legacy URLs with canonical navigation, visible rendering and route-specific RPCs. The plaintext loopback cases verify the forged-header refusals, all four combinations of the two legacy options and 404s for retired assets.
+
+| 验证 / Check | 回执 SHA-256 / Evidence SHA-256 |
+|---|---|
+| 旧开关及明文回环 / Entry options and plaintext loopback | `f6172ed3234d9afaf1dc89bd46d88b523c2600e55ce5a86fc2c75bd17a954cf6` |
+| Terminal 真实 PTY / Real Terminal PTY | `00065e04f484e42752167a6653a533fb62dd901024cbaf70cc303817918266e5` |
+| 四组书签 / Four identical bookmark inventories | `29c1a56fd77d5226f462e1f5e9b529872f84d8256dd32a9337ee9b25641c808c` |
+| 设备接续 / Device handoff, native 390 / 1100 | `fe5f040ba1356f2350ac0111eea22fbdb33fc7d4ae41cea9bf205b7194b69e70` / `b50655bc90151c08bb781eebdc30adae5ccdee8db52595e05a53eb24167cfa9f` |
+| 设备接续 / Device handoff, proxy 390 / 1100 | `3231f1021230897df16199b527b886eb5c420e57a19c0c9df20534bc8f7f20e9` / `8394416bbd36a8202935b99cd15a14affc53aff58f4fc0cc98e96d6f0d602a2b` |
+| 社区 DOM / Community DOM, native / proxy | `4b0c159f5a458c25759a88c0698599a86525dba443a58f659efde5652180bd5f` / `ebdac1de936df9a0b1af6811675cada0572d1d440a0f824fe0d22bb0aed29cac` |
+| Canvas HTML / image upload | `62225d32fff7ae847f4c81167e698d1b644fb5bd970e812de256035444f5cfa2` / `51e9daa28acd91b97bfe68008f30529cf5934ee1026bb4908deba9ad6bb7f63c` |
+| Canvas realtime / generation / annotation | `06937460001fa7b38b7937d6fc28e177469fc3ff8c0ef04df23876b79d76c73a` / `231523d6e09cc9a1a5f41ab712a2e56ed64f6aec7f9bd919ea08cf8ef7ab9ffe` / `997a95ac1744b4b2704713010adfc57755e648aad36d506ffac298ad85cc8108` |
+| Viewer 实际帧和目标关闭 / Live frame and target closure, native / proxy | `95b8037fb3fc20593c8fc92e3afcfedcd15bb5f05e17c7553cb5007ddaa1b18e` / `246cf0f786b4456c211a5f30a35c00aea43f823b33a78f55becdfceaeb50bf9f` |
+| Voice 实际浏览器回合 / Voice browser turn | `2f2af4987cc0f2530f6f7818311637bbae8f916bf7d38525d34d04b5b6d0dcaa` |
+| 独立 `/ws` Voice 队列 / Retained `/ws` Voice queue | `3cccd7b233175422a0550cc5af6a1ad59160cb67c4d209577e2b4c6c2d8dc521` |
+
+从仓库根目录运行 `qa/nsh_s2_shell/plain_loopback.py <core> <web> <out> --bundled --entry-options retired` 和 `qa/terminal/nsh_terminal.py <core> <web> <provider> <out> --bundled --bookmark`。对 `qa/nsh_s2_shell/tls_query_handoff.py` 分别运行 `native`、`proxy` 与 `390`、`1100` 的组合。先用 `--bookmark-inventory` 验证页面，再独立验收票据。社区、Canvas 和 Viewer 夹具使用内嵌模式，省略 `panel_web_dir`。Voice 使用本机 Chrome 和工作树外的独立输出目录，以 `--bundled --case success` 和 `--case exact-queue` 分别运行。
+
+Run the listed loopback, Terminal and TLS scripts from the repository root. Pass the extracted Core and provider. Run a separate bookmark and ticket case at each transport and width. The Community, Canvas and Viewer fixtures omit `panel_web_dir` for this package check. Voice uses installed Chrome and a private output directory outside the checkout. The initial Viewer proxy run appended an IP SAN already present in the current harness. The successful rerun used the current proxy without that shim. Playwright's default bundled browser rejected synthetic audio capture on this machine. The installed Chrome run completed the Voice turn.
+
+## macOS 原生 / macOS native
+
+整包 Local 窗口和内嵌 NSH 就绪。原生菜单退出后，已验证所属 Core 子进程及监听端口释放。原生 Remote 使用保存的 literal loopback HTTP 地址和无凭据连接，真实 Chat 可用，夹具关闭时 Core 退出 0。原生双拼以物理按键码产生预编辑和 `你`，发送前 SQLite 只有原始测试消息，发送后多一条 UTF-8 `E4BDA0`。Save As 第一次取消，第二次保存正好 26 字节，目录中只有目标文件。macOS Remote 的这一最终整包验证覆盖明文回环，独立 TLS 验证参见入口回执。
+
+The installed Local app opened its native window with the embedded Panel. Its native quit menu reclaimed the owned Core process and listener. The installed Remote app used a saved literal HTTP loopback target, connected without a credential and completed real Chat. The fixture shut its Core down with status 0. Shuangpin produced preedit followed by `你`; SQLite contained only the original test message before Send and one additional UTF-8 `E4BDA0` afterward. Cancel left the native Save As directory empty and Save wrote the exact 26-byte file. This installed Remote proof covers plaintext loopback. The separate TLS fixture is recorded in the [desktop entry receipt](2026-12-02-nsh-leptos-retirement-local-entry.md).
+
+| 验证 / Check | 回执 SHA-256 / Report SHA-256 |
+|---|---|
+| Local window, native menu and Core reclamation | `97ec64bb0aed3f2dee38f5ed439614a6baba74caf5b467c062e339a40af397ad` |
+| Saved Remote target and Chat | `6cfd4c039d30aaf55f53c5998ca3b70b73ea04a549cdb15eba5ef7eea0e4bc15` |
+| Shuangpin and Core SQLite | `3ff1e73d899802a10b30d165a870346a5561b6c01a0d8642457b73590505ecdc` |
+| Save As cancel, bytes and cleanup | `0aa69c4825c4322349d15f67fde0707a47ed9b7fe4d3681e9d582667f0c9858a` |
+| Saved file / 文件 | `c6da9683618e71879f3674efd2eadf5428be0a97ec6db7c16c777df870e645a5` |
+
+## 源码和归档检查 / Active source and archive checks
+
+主要删除切片归档了 556 个删除文件和 48 个修改前原件，共 604 个文件、87,502,293 字节。两次生成一致，临时解包并逐项核验 Git 对象，四组小型补充归档也已单独验证。23 个 Cargo workspace 成员和 1,301 个锁定包中没有旧 Leptos Panel 及旧 Terminal UI crates。`interfaces/webchat` 与 `src/gateway/control_plane` 已从活动树删除。184 项 NSH headless 测试通过，四份 wire 审计通过。
+
+The primary pre-removal archive contains 556 deleted files and 48 modified-file originals, totaling 604 files and 87,502,293 bytes. Two reproductions matched, temporary extraction verified every Git object, and the four smaller supplements were checked independently. Locked metadata reported 23 workspace members and 1,301 packages after removal. The 184 NSH headless tests and four wire audits passed. [Archive and reproduction commands](../../../archive/removed-leptos-panel/README.md)
