@@ -1,4 +1,4 @@
-//! Plugin MCP definitions and the reference-only subagent tool scope.
+//! Plugin MCP definitions and the authorized reference view for subagents.
 
 use crate::agents::{AgentDef, McpServerSpec};
 use crate::extension::plugin_target::{resolve_target, PluginAccess, PluginTarget};
@@ -11,7 +11,7 @@ use std::collections::HashSet;
 pub enum McpScopeError {
     #[error("reference '{0}' not found in global registry")]
     ReferenceNotFound(String),
-    #[error("inline MCP server '{0}' is not dispatchable; use a registered reference")]
+    #[error("inline MCP server '{0}' lacks an execution grant for this subagent run; use a configured MCP reference")]
     InlineUnsupported(String),
 }
 
@@ -38,17 +38,15 @@ impl McpScope {
         registry: Arc<tokio::sync::RwLock<PluginRegistry>>,
         trace_sink: Option<Arc<dyn TraceSink>>,
     ) -> Result<Self, McpScopeError> {
+        Self::check_inline_authority(agent_def)?;
         let access = PluginAccess::for_run();
         let mut references = HashSet::new();
         let mut tools = Vec::new();
         {
             let registry = registry.read().await;
             for spec in &agent_def.mcp_servers {
-                let name = match spec {
-                    McpServerSpec::Reference { name } => name,
-                    McpServerSpec::Inline { name, .. } => {
-                        return Err(McpScopeError::InlineUnsupported(name.clone()));
-                    }
+                let McpServerSpec::Reference { name } = spec else {
+                    continue;
                 };
                 let instance =
                     resolve_target(&registry, &PluginTarget::Bare(name.clone()), &access)
@@ -80,6 +78,17 @@ impl McpScope {
             });
         }
         Ok(scope)
+    }
+
+    pub(crate) fn check_inline_authority(agent_def: &AgentDef) -> Result<(), McpScopeError> {
+        // Project visibility, plugin visibility and a run's shell permission
+        // do not carry a grant for launching an inline MCP definition.
+        for spec in &agent_def.mcp_servers {
+            if let McpServerSpec::Inline { name, .. } = spec {
+                return Err(McpScopeError::InlineUnsupported(name.clone()));
+            }
+        }
+        Ok(())
     }
 
     #[must_use]
