@@ -454,6 +454,16 @@ pub struct PanelModel;
 
 #[module]
 impl PanelModel {
+    /// Driver spellings accepted by the Gateway Browser settings handler.
+    pub fn browser_drivers() -> Vec<String> {
+        aleph_protocol::browser::BROWSER_DRIVER_WIRE.map(str::to_owned).to_vec()
+    }
+
+    /// Runtime dependencies associated with a configured browser driver.
+    pub fn browser_required_runtimes(driver: String) -> JsonValue {
+        json!(shared_ui_logic::browser_settings::required_runtimes(&driver))
+    }
+
     pub fn native_artifact_save_available() -> bool {
         ARTIFACT_SAVER.get().is_some()
     }

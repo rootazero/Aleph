@@ -5,7 +5,10 @@ import { Button, Input } from "nsh/base";
 import { PanelModel } from "aleph/panel";
 import { APPLE, type ResolvedKey } from "./commands";
 import { GatewayBehavior } from "./GatewayBehavior";
+import { GatewayBrowser } from "./GatewayBrowser";
 import { GatewayExecution } from "./GatewayExecution";
+import { GatewayGeneral } from "./GatewayGeneral";
+import { GatewayNetwork } from "./GatewayNetwork";
 import { GatewayPlugins } from "./GatewayPlugins";
 import { GatewaySkills } from "./GatewaySkills";
 import { GatewayMemory } from "./GatewayMemory";
@@ -86,7 +89,7 @@ const AXES: Axis[] = [
   },
 ];
 
-const SETTINGS_SECTIONS = ["all", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "plugins"] as const;
+const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "plugins"] as const;
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number];
 
 export function isSettingsSection(value: unknown): value is SettingsSection {
@@ -106,6 +109,7 @@ export function Settings(props: {
   labelOf: (id: string) => string;
   onBinding: (id: string, binding: Binding | null) => void;
   gatewaySdk: () => PanelSdk | null;
+  onGatewayLanguage: (language: string | null) => void;
 }) {
   const sdk = props.gatewaySdk();
   const pluginsOpen = signal(false);
@@ -117,6 +121,15 @@ export function Settings(props: {
       <View class={`p-4 ${gap()}`}>
         <If when={props.saveFailed()}>
           <Text class="text-destructive">This device did not save your settings; they last until the Panel restarts.</Text>
+        </If>
+        <If when={sdk && shows("general")}>
+          {() => sdk && <GatewayGeneral sdk={sdk} onLanguage={props.onGatewayLanguage} />}
+        </If>
+        <If when={sdk && shows("browser")}>
+          {() => sdk && <GatewayBrowser sdk={sdk} />}
+        </If>
+        <If when={sdk && shows("network")}>
+          {() => sdk && <GatewayNetwork sdk={sdk} />}
         </If>
         <If when={shows("appearance")}>
           <Text class="text-lg text-foreground">Appearance</Text>

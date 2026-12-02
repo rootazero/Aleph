@@ -14,6 +14,26 @@ const CONNECTION_LABELS: Record<ConnectionState["state"], string> = {
   unavailable: "Unavailable",
 };
 
+const CHINESE_CONNECTION_LABELS: Record<ConnectionState["state"], string> = {
+  connecting: "连接中",
+  connected: "已连接",
+  disconnected: "已断开",
+  unavailable: "不可用",
+};
+
+const CHINESE_TABS: Record<string, string> = {
+  "aleph:overview": "概览",
+  "aleph:chat": "对话",
+  "aleph:sessions": "会话",
+  "aleph:projects": "项目",
+  "aleph:agents": "智能体",
+  "aleph:teams": "团队",
+  "aleph:memory-nebula": "记忆",
+  "aleph:capabilities": "能力",
+  "aleph:terminal": "终端",
+  "aleph:voice": "语音",
+};
+
 const CONNECTION_DOTS: Record<ConnectionState["state"], string> = {
   connecting: "bg-muted-foreground",
   connected: "bg-primary",
@@ -27,19 +47,25 @@ export function Sidebar(props: {
   settingsOpen: () => boolean;
   compact: () => boolean;
   density: () => Density;
+  chinese: () => boolean;
   onOpen: (key: string) => void;
   onSettings: () => void;
   onMore: () => void;
   pendingApprovals: () => number;
 }) {
-  const label = (key: string) => props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key;
+  const label = (key: string) => (props.chinese() ? CHINESE_TABS[key] : undefined)
+    ?? props.view()?.tabs.find((tab) => tab.key === key)?.label ?? key;
+  const moreText = () => props.chinese() ? "更多" : "More";
+  const settingsText = () => props.chinese() ? "设置" : "Settings";
+  const connectionLabel = () => (props.chinese() ? CHINESE_CONNECTION_LABELS : CONNECTION_LABELS)[props.connection().state];
   // Compact width keeps a rail of initials; the accessibility label stays full.
   const shown = (text: string) => (props.compact() ? text.slice(0, 1).toUpperCase() : text);
   const row = () => `rounded-(--radius) ${DENSITY_CLASSES[props.density()].row}`;
   const selected = (on: boolean) => (on ? "bg-sidebar-accent" : "active:bg-muted");
   const moreLabel = () => {
     const count = props.pendingApprovals();
-    if (!count) return "More";
+    if (!count) return moreText();
+    if (props.chinese()) return `更多，${count} 项待批准的执行请求`;
     return `More, ${count} execution ${count === 1 ? "approval" : "approvals"} pending`;
   };
 
@@ -58,7 +84,7 @@ export function Sidebar(props: {
               >
                 <Button
                   onPress={() => props.onOpen(slot().key)}
-                  accessibilityLabel={`Open ${label(slot().key)}`}
+                  accessibilityLabel={`${props.chinese() ? "打开" : "Open "}${label(slot().key)}`}
                   class={`${row()} ${selected(!props.settingsOpen() && slot().key === props.view()?.layout.active)}`}
                 >
                   <Text class="text-sidebar-foreground">{shown(label(slot().key))}</Text>
@@ -70,7 +96,7 @@ export function Sidebar(props: {
       </Scroll>
       <If when={props.compact() && props.view()?.slots.some((slot) => slot.state === "live")}>
         <Button onPress={props.onMore} accessibilityLabel={moreLabel()} class={row()}>
-          <Text class="text-sidebar-foreground">{shown("More")}</Text>
+          <Text class="text-sidebar-foreground">{shown(moreText())}</Text>
           <If when={props.pendingApprovals() > 0}>
             <Text class="text-xs font-semibold text-primary">{props.pendingApprovals()}</Text>
           </If>
@@ -78,15 +104,15 @@ export function Sidebar(props: {
       </If>
       <View
         class={`flex-row items-center gap-2 ${row()}`}
-        accessibilityLabel={`Connection: ${CONNECTION_LABELS[props.connection().state]}`}
+        accessibilityLabel={`${props.chinese() ? "连接：" : "Connection: "}${connectionLabel()}`}
       >
         <View class={`size-2 rounded-full ${CONNECTION_DOTS[props.connection().state]}`} />
         <If when={!props.compact()}>
-          <Text class="text-muted-foreground">{CONNECTION_LABELS[props.connection().state]}</Text>
+          <Text class="text-muted-foreground">{connectionLabel()}</Text>
         </If>
       </View>
-      <Button onPress={props.onSettings} accessibilityLabel="Settings" class={`${row()} ${selected(props.settingsOpen())}`}>
-        <Text class="text-sidebar-foreground">{shown("Settings")}</Text>
+      <Button onPress={props.onSettings} accessibilityLabel={settingsText()} class={`${row()} ${selected(props.settingsOpen())}`}>
+        <Text class="text-sidebar-foreground">{shown(settingsText())}</Text>
       </Button>
     </View>
   );

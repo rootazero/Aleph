@@ -37,7 +37,7 @@ const DASHBOARD_ROUTES = new Map([
   ["#/dashboard/usage", "usage"],
 ]);
 const SECTION_ROUTES = new Map([...DASHBOARD_ROUTES].map(([path, section]) => [section, path]));
-const SETTINGS_SECTIONS = ["all", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "plugins"];
+const SETTINGS_SECTIONS = ["all", "general", "appearance", "behavior", "providers", "embedding-providers", "execution", "sessions", "skills", "memory", "browser", "network", "plugins"];
 const SETTINGS_ROUTES = new Map(SETTINGS_SECTIONS.map((section) => [
   section === "all" ? "#/settings" : `#/settings/${section}`, section,
 ]));

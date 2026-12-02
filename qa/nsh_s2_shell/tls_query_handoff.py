@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import tomllib
 import sqlite3
 import subprocess
 import tempfile
@@ -25,6 +26,9 @@ def main():
     scenarios = parser.add_mutually_exclusive_group()
     scenarios.add_argument('--dashboard-bookmarks', action='store_true')
     scenarios.add_argument('--phone-alerts', action='store_true')
+    scenarios.add_argument('--general-settings', action='store_true')
+    scenarios.add_argument('--network-settings', action='store_true')
+    scenarios.add_argument('--browser-settings', action='store_true')
     scenarios.add_argument('--primary-bookmark',
                            choices=('/agents/', '/chat/', '/dashboard/', '/projects/', '/settings/', '/teams/'))
     args = parser.parse_args()
@@ -40,11 +44,14 @@ def main():
         port = fixture_port()
         write_config(aleph, port, web, reverse_proxy=args.transport == 'proxy',
                      preview_bookmarks=bool(args.dashboard_bookmarks or args.phone_alerts
-                                            or args.primary_bookmark))
+                                            or args.primary_bookmark or args.general_settings
+                                            or args.network_settings or args.browser_settings))
         config = aleph / 'config.toml'
         if not args.external_assets:
             config.write_text(''.join(line for line in config.read_text().splitlines(keepends=True)
                                       if not line.startswith('panel_web_dir =')))
+        if args.general_settings:
+            config.write_text(config.read_text() + '\n[general]\nlanguage = "en"\n')
         with (out / 'gateway.log').open('w') as log:
             gateway = Gateway(server, root, env, port, log)
             proxy = None
@@ -73,10 +80,20 @@ def main():
                     'transport': args.transport,
                     'dashboardBookmarks': args.dashboard_bookmarks,
                     'phoneAlerts': args.phone_alerts,
+                    'generalSettings': args.general_settings,
+                    'networkSettings': args.network_settings,
+                    'browserSettings': args.browser_settings,
                     'primaryBookmark': args.primary_bookmark,
                 }
                 subprocess.run(['node', str(Path(__file__).with_suffix('.cjs'))], input=json.dumps(fixture),
                                text=True, check=True, timeout=100)
+                if args.general_settings or args.browser_settings:
+                    with config.open('rb') as saved:
+                        general = tomllib.load(saved)['general']
+                    if args.general_settings:
+                        assert general['language'] == 'zh'
+                    else:
+                        assert general['browser']['playwright_cli']['nav_timeout_secs'] == 43
             finally:
                 if proxy is not None:
                     proxy_exit = stop(proxy)

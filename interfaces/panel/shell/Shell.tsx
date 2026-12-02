@@ -3,7 +3,7 @@
 // user's layout and personal preferences. Layout, projection and preference
 // rules live in Rust (`aleph/panel`, shared with the Leptos Panel); this file
 // only wires them.
-import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, platform, signal, Storage, Text, View, type ViewRef } from "nsh";
+import { batch, cleanup, colorScheme, computed, effect, horizontalSizeClass, host, locale, platform, signal, Storage, Text, View, type ViewRef } from "nsh";
 import { Button } from "nsh/base";
 import { AlertModel, PanelModel } from "aleph/panel";
 import { Agents } from "../modules/Agents";
@@ -75,6 +75,8 @@ export function Shell() {
   const view = signal<PanelView | null>(null);
   const notice = signal<string | null>(null);
   const settingsSection = signal<SettingsSection | null>(null);
+  const gatewayLanguage = signal<string | null>(null);
+  const chinese = () => (gatewayLanguage() ?? locale()).toLowerCase().startsWith("zh");
   const settingsOpen = () => settingsSection() !== null;
   const phoneOverlay = signal<PhoneOverlay | null>(null);
   const prefs = signal<Prefs | null>(null);
@@ -99,6 +101,7 @@ export function Shell() {
   const sendUnknown = signal(false);
   let pendingSend: ((unknown: boolean) => void) | null = null;
   const clearContinuity = () => {
+    gatewayLanguage.set(null);
     intents.clear();
     observationPositions.clear();
     sendUnknown.set(false);
@@ -546,6 +549,7 @@ export function Shell() {
               settingsOpen={settingsOpen}
               compact={() => horizontalSizeClass() === "compact"}
               density={() => current().density}
+              chinese={chinese}
               onOpen={openModule}
               onSettings={toggleSettings}
               onMore={() => showPhoneOverlay("more")}
@@ -594,6 +598,7 @@ export function Shell() {
                 labelOf={labelOf}
                 onBinding={changeBinding}
                 gatewaySdk={() => connection().state === "connected" ? createSdk("shell:settings", generation(), access) : null}
+                onGatewayLanguage={(language) => gatewayLanguage.set(language)}
               />
             </If>
           </View>
