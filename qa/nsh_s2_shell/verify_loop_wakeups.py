@@ -20,6 +20,21 @@ from graph_provider_lifecycle import (  # noqa: E402
 from run import pairing_ticket  # noqa: E402
 
 
+def most_recent_user_input(messages):
+    interjection = "<system-reminder>\nThe user sent the following message:\n"
+    end = "\n\nPlease address this message and continue with your tasks.\n</system-reminder>"
+    for index in reversed(range(len(messages))):
+        message = messages[index]
+        content = message["content"]
+        if message["role"] != "user" or not isinstance(content, str):
+            continue
+        if content.startswith(interjection) and content.endswith(end):
+            return index, content.removeprefix(interjection).removesuffix(end)
+        if not content.startswith("<system-reminder>"):
+            return index, content
+    return len(messages), ""
+
+
 class WakeupModel(Model):
     def __init__(self):
         super().__init__()
@@ -32,11 +47,7 @@ class WakeupModel(Model):
 
     async def respond_model(self, writer, request, text):
         messages = request["messages"]
-        user_index = next((index for index in reversed(range(len(messages)))
-                           if messages[index]["role"] == "user"
-                           and isinstance(messages[index]["content"], str)
-                           and not messages[index]["content"].startswith("<system-reminder>")), None)
-        prompt = messages[user_index]["content"] if user_index is not None else ""
+        user_index, prompt = most_recent_user_input(messages)
         if prompt == "QA hold the manual turn":
             self.held_turn_entered.set()
             await self.release_held_turn.wait()
@@ -190,6 +201,7 @@ async def gateway_scenario(server, root, model, *, extended, endpoint):
         config.write_text(
             config.read_text().replace("[cron]\nenabled = false", "[cron]\nenabled = true\ncheck_interval_secs = 1")
             .replace("[memory]\nenabled = true", "[memory]\nenabled = false")
+            .replace("timeout_seconds = 5\n", "timeout_seconds = 20\n", 1)
             .replace("[skills]\nenabled = false\n", "")
             + '\n[policies.tool_permissions]\nbash = "allow"\nsubagent = "allow"\n',
             encoding="utf-8",
